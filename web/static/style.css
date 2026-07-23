@@ -2285,6 +2285,11 @@ input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-off
 .msg-result:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* the keyboard-highlighted row — the top hit by default, so Enter just opens it */
 .msg-result.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+/* Conversations section: matching chats as avatar + name rows. The dropdown
+   floats over the chat list, so the chats a name-search finds must be
+   clickable in here — same consolidation as the native apps' search. */
+.msg-result.conv-result { display: flex; align-items: center; gap: 10px; }
+.conv-result-name { font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-result-top { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
 .msg-result-who { font-weight: 600; }
 .msg-result-where { color: var(--muted); flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

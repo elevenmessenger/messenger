@@ -195,14 +195,15 @@
           </div>
         </div>
       </div>
-      <!-- Message search results (#586, searchui.js): filled while the search
-           box holds a query; each row jumps to the message in its thread. A
-           dropdown under the search bar, floating over the thread list like the
-           filter menu beside it (the never-float rule covers toasts/nudges, not
-           a user-invoked, transient surface); the zero-height anchor keeps it
+      <!-- Consolidated search results (#586, searchui.js): filled while the
+           search box holds a query — matching conversations first (a row opens
+           the chat), then message hits (a row jumps to the message). A dropdown
+           under the search bar, floating over the thread list like the filter
+           menu beside it (the never-float rule covers toasts/nudges, not a
+           user-invoked, transient surface); the zero-height anchor keeps it
            out of the sidebar column's flow. -->
       <div class="msg-results-anchor">
-        <div class="msg-results hidden" id="msg-results" role="region" aria-label="Message search results"></div>
+        <div class="msg-results hidden" id="msg-results" role="region" aria-label="Search results"></div>
       </div>
       <!-- Inline passkey-backup nudge (backup.js fills it in). It occupies layout
            space in the sidebar — never a floating toast. -->

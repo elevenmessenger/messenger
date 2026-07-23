@@ -210,7 +210,7 @@ Object.assign(verbs, {
 });
 
 onThemeApplied(pushTheme); // live-retint mounted sandbox frames on theme change
-wireSearch({ openThread, chatAppFor, chatAppLoadOlder }); // navigation + thread predicate + scroll-back paging
+wireSearch({ openThread, chatAppFor, chatAppLoadOlder, threadAvatar: threadRowAvatarEl }); // navigation + thread predicate + scroll-back paging + row avatars
 
 // Ephemeral transport (ctx.emitEphemeral): same encryption as emit, but the
 // envelope's `ephemeral` flag asks the server to relay-and-forget — no store,
@@ -2979,6 +2979,37 @@ async function openThreadById(id) {
   if (threads.some((t) => t.id === id)) openThread(id);
 }
 
+// A thread's avatar node, as the chat list paints it: DM/self rows show the
+// person's profile photo, groups their thread photo, app-threads the app's
+// glyph (or its shipped image — Eleven wears the app icon). Shared with the
+// search dropdown's Conversations rows so the two surfaces can't drift.
+function threadRowAvatarEl(t) {
+  const appName = threadApp[t.id];
+  if (appName) {
+    const app = appByName(appName);
+    const av = document.createElement("span");
+    av.className = "avatar app-avatar";
+    // An app can ship an avatar image (Eleven wears the app icon); the glyph
+    // stays the fallback. In-code URLs only — never user content.
+    if (app && app.avatar) {
+      av.style.backgroundImage = `url(${app.avatar})`;
+      av.style.backgroundSize = "cover";
+      av.setAttribute("role", "img");
+      av.setAttribute("aria-label", (app && app.title) || appName);
+    } else {
+      appGlyphInto(av, app);
+    }
+    return av;
+  }
+  let loader = null;
+  if (t.kind === "group") loader = () => threadAvatarFor(t.id);
+  else {
+    const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
+    loader = () => avatarFor(u);
+  }
+  return avatarEl(threadName[t.id] || "?", loader);
+}
+
 function renderThreadList() {
   const list = document.getElementById("thread-list");
   if (!list) return;
@@ -3112,34 +3143,7 @@ function renderThreadList() {
     const row = document.createElement("button");
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
     row.dataset.id = t.id;
-
-    // DM/self rows show the person's profile photo; groups use initials (group
-    // photos are thread-scoped — phase 2). An app-thread shows the app's glyph.
-    const appName = threadApp[t.id];
-    if (appName) {
-      const app = appByName(appName);
-      const av = document.createElement("span");
-      av.className = "avatar app-avatar";
-      // An app can ship an avatar image (Eleven wears the app icon); the glyph
-      // stays the fallback. In-code URLs only — never user content.
-      if (app && app.avatar) {
-        av.style.backgroundImage = `url(${app.avatar})`;
-        av.style.backgroundSize = "cover";
-        av.setAttribute("role", "img");
-        av.setAttribute("aria-label", (app && app.title) || appName);
-      } else {
-        appGlyphInto(av, app);
-      }
-      row.appendChild(av);
-    } else {
-      let loader = null;
-      if (t.kind === "group") loader = () => threadAvatarFor(t.id);
-      else {
-        const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
-        loader = () => avatarFor(u);
-      }
-      row.appendChild(avatarEl(threadName[t.id] || "?", loader));
-    }
+    row.appendChild(threadRowAvatarEl(t));
 
     const body = document.createElement("span");
     body.className = "thread-row-body";
