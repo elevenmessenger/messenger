@@ -79,6 +79,7 @@ export const app = defineApp({
   title: "Stripe",
   blurb: "Balance, charges & payouts",
   glyph: "💳",
+  mark: "stripe", // native chrome: the vendored template asset iOS/Mac render (docs/icons.md)
   logo: LOGO_STRIPE,
   places: ["you"],
   // Only listed in New chat once Stripe is linked (shell.js gates on this).

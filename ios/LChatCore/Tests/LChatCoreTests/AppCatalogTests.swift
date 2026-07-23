@@ -48,10 +48,12 @@ final class AppCatalogTests: XCTestCase {
   }
 
   // Undecodable input is "no report", never an empty app set — an empty
-  // catalogue would read as "this space has no apps" downstream.
+  // catalogue would read as "this space has no apps" downstream. A malformed
+  // RECORD inside a valid report is dropped alone (per-record tolerance):
+  // one odd member-app manifest must not poison the whole catalogue.
   func testUndecodableReportIsNil() {
     XCTAssertNil(AppCatalog.decode(reportJSON: Data("not json".utf8)))
-    XCTAssertNil(AppCatalog.decode(reportJSON: Data(#"[{"name":"x"}]"#.utf8)))
+    XCTAssertEqual(AppCatalog.decode(reportJSON: Data(#"[{"name":"x"}]"#.utf8)), [])
   }
 
   // The record round-trips through Codable losslessly — what the per-origin

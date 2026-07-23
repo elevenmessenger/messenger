@@ -38,8 +38,10 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
     var sink: ((CommandHostEvent) -> Void)?
     private var ready = false
     private var queued: [String] = []
+    private let origin: String // the app-catalogue pull's registry key
 
     init(instance: SavedInstance, thread: ChatThread, myUserId: String, instanceKeyB64: String?) {
+        origin = instance.origin
         var seed: [String: Any] = [
             "token": instance.deviceToken,
             "name": instance.screenName,
@@ -121,6 +123,14 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
             let pending = queued
             queued = []
             for text in pending { run(text) }
+            // The host page loaded all three app tiers — pull the live
+            // catalogue into the registry (cheap once one report landed).
+            AppCatalogPull.pull(from: web, origin: origin)
+            return
+        }
+        if dict["catalogChanged"] != nil {
+            // The space's app set changed (apps_changed) — re-pull.
+            AppCatalogPull.pull(from: web, origin: origin, force: true)
             return
         }
         if dict.keys.contains("panel") {

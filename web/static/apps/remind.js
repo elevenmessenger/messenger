@@ -165,6 +165,7 @@ export const app = defineApp({
   title: schema.title,
   blurb: schema.blurb, // sidebar subtitle before first use (sync w/ native)
   glyph: schema.glyph,
+  symbol: "alarm", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_ALARM_CLOCK,
   // Also addable to a group chat (⋮ → Add apps): shared reminders for the whole
   // group — the server delivers remind.fire into the GROUP thread, so every

@@ -542,10 +542,26 @@ export function appCatalogReport() {
     name: app.name,
     title: app.title || app.name,
     glyph: app.glyph || "▦",
+    blurb: app.blurb || "",
     places: [...app.places],
     listed: !!app.listed,
     quiet: !!app.quiet,
     member: !!app.memberApp,
+    // Native chrome (docs/icons.md): the SF Symbols name / vendored template
+    // asset iOS and Mac render for this app — declared HERE, in the app's own
+    // spec beside its web `logo`, so no native table has to be kept in step.
+    // "" = none: the app's emoji glyph is its face everywhere.
+    symbol: app.symbol || "",
+    mark: app.mark || "",
+    // Some apps (board) gate their visible content behind an "open" event
+    // rather than rendering the moment they're added — the add flow fires it
+    // right after the install lands (installGroupApp), and native add paths
+    // must do the same or the app sits silently present but empty.
+    openEvent: app.openEvent || "",
+    // The connected-service gate ("" = ungated): DNSimple's app only
+    // "installs" once you've linked DNSimple — the pickers hide gated apps
+    // until /api/connected lists the service (newchat.js matchingApps).
+    requiresService: app.requiresService || "",
     // The presentation contract, pre-answered (same rules as appWantsChatView
     // / appChatOnly / appDefaultView) so native never re-derives it: companion
     // = has a Chat view; chatOnly = ONLY a Chat view; otherwise no companion

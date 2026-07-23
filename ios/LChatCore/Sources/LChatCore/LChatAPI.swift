@@ -157,6 +157,15 @@ public struct LChatAPI {
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
+    /// The space's connected third-party services (connect.go): the set the
+    /// pickers gate service apps on (AppRegistry.updateConnected). nil on a
+    /// network error so callers keep what they hold.
+    public func connectedServices() async -> Set<String>? {
+        struct Resp: Codable { let services: [String]? }
+        guard let r = try? await getJSON("/api/connected", Resp.self) else { return nil }
+        return Set(r.services ?? [])
+    }
+
     /// The instance's hidden space thread backing space-wide app installs
     /// (spacethread.go): (id, its open_key — the thread key wrapped under the
     /// INSTANCE key) once created, or (nil, "") when no space thread exists

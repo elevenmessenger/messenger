@@ -113,6 +113,9 @@ struct AppWebSurface: View {
 final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
                           WKScriptMessageHandler, WKUIDelegate {
     weak var webView: WKWebView?
+    // The instance origin, for the app-catalogue pull (set where the entry is
+    // built) — a ready page reports the space's live app set into AppRegistry.
+    var origin: String?
 
     // True once the page has real content. shell.js posts {ready:true} after
     // its first render — the honest "painted" moment; didFinish is only the
@@ -140,9 +143,17 @@ final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
 
     func userContentController(_ controller: WKUserContentController,
                                didReceive message: WKScriptMessage) {
-        guard message.name == "lchat", let body = message.body as? [String: Any],
-              body["ready"] as? Bool == true else { return }
+        guard message.name == "lchat", let body = message.body as? [String: Any] else { return }
+        if body["catalogChanged"] != nil, let web = webView, let origin {
+            // The space's app set changed (apps_changed) — the page already
+            // re-registered member apps live; re-pull the catalogue.
+            AppCatalogPull.pull(from: web, origin: origin, force: true)
+        }
+        guard body["ready"] as? Bool == true else { return }
         pageReady = true
+        // A ready page has loaded all three app tiers — pull the live
+        // catalogue into the registry (one pull per launch; cheap after).
+        if let web = webView, let origin { AppCatalogPull.pull(from: web, origin: origin) }
     }
 
     // Message links render as target="_blank" anchors — route them to the
@@ -223,6 +234,7 @@ final class AppWebViewCache {
         }
         if let old = entries.removeValue(forKey: key) { release(old) }
         let bridge = MacWebBridge()
+        bridge.origin = instance.origin // the app-catalogue pull's registry key
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         if let script = AppThreadWebView.bootScript(instance: instance, thread: thread,

@@ -26,6 +26,10 @@ public struct AppManifest: Codable, Equatable, Sendable, Identifiable {
     /// The web's emoji face — the universal fallback; native SF-symbol
     /// decoration keys off `name` and falls back to this, never to a blank.
     public var glyph: String
+    /// One-line subtitle before first use ("Create a to-do list"). Optional
+    /// on the wire: reports from instances still running the first bridge
+    /// version don't carry it, and a missing field must not fail the decode.
+    public var blurb: String?
     /// Where the app can live: any of "you" (personal), "chat" (per-group),
     /// "space" (space-wide).
     public var places: [String]
@@ -34,6 +38,22 @@ public struct AppManifest: Codable, Equatable, Sendable, Identifiable {
     /// A member-built app (user content, sandbox-executed) — vs built-in or
     /// admin-installed custom.
     public var member: Bool
+    /// Native chrome (docs/icons.md), declared in the app's own JS beside its
+    /// web logo: the SF Symbols name this app's avatar renders ("" = none)…
+    public var symbol: String?
+    /// …or the vendored template asset (Marks/<name>.png) for brand apps.
+    public var mark: String?
+    /// The event that makes the app's content visible after an add (board's
+    /// "board.open") — "" / missing = none. The add flows fire it right after
+    /// groupapps.add lands, like the web's installGroupApp; without it the
+    /// app is "silently present but empty" (board.js's own words).
+    public var openEvent: String?
+    /// The connected-service gate ("" / missing = ungated): the pickers hide
+    /// an app whose service isn't in the space's connected set — DNSimple's
+    /// app only "installs" once DNSimple is linked (the web's matchingApps
+    /// rule). Optional on the wire: reports from earlier bridge versions
+    /// don't carry it, and missing must read as ungated (their behaviour).
+    public var requiresService: String?
     // The presentation contract, pre-answered by the reporting page (the same
     // rules as appWantsChatView / appChatOnly / appDefaultView) so native
     // never re-derives it: companion = has a Chat view; chatOnly = ONLY a
@@ -53,9 +73,23 @@ public struct AppManifest: Codable, Equatable, Sendable, Identifiable {
 public enum AppCatalog {
     /// Decode one appCatalog() report (the JSON an evaluateJavaScript call
     /// returns). nil on undecodable input — a native shell must treat that as
-    /// "no report", never as an empty app set.
+    /// "no report", never as an empty app set. Per-record tolerant: ONE
+    /// malformed manifest (a member app with an odd shape) must not poison
+    /// the whole catalogue.
     public static func decode(reportJSON: Data) -> [AppManifest]? {
-        try? JSONDecoder().decode([AppManifest].self, from: reportJSON)
+        struct Row: Decodable { let manifest: AppManifest? }
+        guard let rows = try? JSONDecoder().decode([LenientManifest].self, from: reportJSON)
+        else { return nil }
+        return rows.compactMap(\.manifest)
+    }
+
+    // A wrapper whose init never throws: a record that doesn't decode becomes
+    // nil (and is dropped) instead of failing the array.
+    private struct LenientManifest: Decodable {
+        let manifest: AppManifest?
+        init(from decoder: Decoder) throws {
+            manifest = try? AppManifest(from: decoder)
+        }
     }
 
     // Parked per origin so pickers and routing have a catalogue before any

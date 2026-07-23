@@ -99,6 +99,7 @@ export const app = defineApp({
   name: "admin",
   title: "Admin",
   glyph: "🛠️",
+  symbol: "wrench.adjustable", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_WRENCH,
   places: [], // host-mounted (the admin thread) — never user-instantiable
   snapshot: false,

@@ -1,6 +1,13 @@
 # 🤖 Native apps × the app platform: apps as first-class citizens
 
-> Status: **DESIGN + PHASES 0–1 (2026-07-22)** — this branch ships the design,
+> Status: **DESIGN + PHASES 0–2 (2026-07-22)** — phase 2 (branch
+> `claude/native-apps-registry`) ships `AppRegistry`: the bundled seed
+> catalogue generated from the web framework (`tools/gen-app-catalog.mjs`,
+> drift-gated by `test/appcatalog-seed.test.mjs`), live `appCatalog()` pulls
+> from ready embeds (+`{catalogChanged}` re-pulls), and every lookup table
+> collapsed into registry reads: pickers (incl. a NEW iOS personal-apps
+> section), surface routing (`registry.presentation`), the install
+> read-filter, and per-app titles/glyphs/blurbs. This branch ships the design,
 > the web side of the app-host protocol (`appCatalog()` / `commandItems()` /
 > `catalogChanged`, pinned by `test/appcatalog.test.mjs`), and phase 1:
 > `SpaceApps`/`SpaceAppsStore` in LChatCore (space-thread fetch + `open_key`

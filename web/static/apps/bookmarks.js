@@ -54,6 +54,7 @@ export const app = defineApp({
   title: "Bookmarks",
   blurb: "Save a bookmark", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔖",
+  symbol: "bookmark", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_BOOKMARK,
   // The reference places-first declaration (docs/space-apps.md, phase 3):
   // your reading list or a group's shared link list — the same reducer

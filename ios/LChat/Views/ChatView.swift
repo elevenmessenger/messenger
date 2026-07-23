@@ -67,19 +67,39 @@ struct ChatView: View {
         self.store = store
         self.myUserId = myUserId
         self.instanceKeyB64 = instanceKeyB64
+        // First open honours the app's own declaration (the registry's
+        // presentation — the web's appDefaultView): a TAKEOVER app (Admin) is
+        // its interface, so seeding view:"chat" showed an empty chat instead
+        // of the app; a companion opens per its defaultView (iOS has no
+        // split, so "split" reads as chat-first). The member's own last
+        // choice, when they've made one, still wins.
+        let initial: String
+        switch AppRegistry.shared(origin: instance.origin).presentation(thread.appId ?? "") {
+        case .takeover:
+            initial = "interface"
+        case .companion(let defaultView, let chatOnly, _):
+            initial = (defaultView == "interface" && !chatOnly) ? "interface" : "chat"
+        default:
+            initial = "chat"
+        }
         bridge = FeedWebCache.shared.bridge(for: instance, thread: thread,
-                                            myUserId: myUserId, instanceKeyB64: instanceKeyB64)
-        _appView = State(initialValue: AppViewMemory.views[thread.id] ?? "chat")
+                                            myUserId: myUserId, instanceKeyB64: instanceKeyB64,
+                                            defaultView: initial)
+        _appView = State(initialValue: AppViewMemory.views[thread.id] ?? initial)
     }
 
     private var isMac: Bool { ProcessInfo.processInfo.isMacCatalystApp }
 
     // Companion app-threads (a Chat view AND an Interface view — To-do,
     // Reminders) get the header toggle; takeover apps are their interface
-    // already, and plain chats have nothing to toggle. The intros table is
-    // LChatCore's existing "which apps are companion" fact.
+    // already, chat-only companions have no Interface to toggle to, and
+    // plain chats have nothing to toggle. The registry's presentation
+    // (appWantsChatView + chatOnly, pre-answered) is the fact.
     private var isCompanionApp: Bool {
-        thread.appId.flatMap { AppChatProjection.intros[$0] } != nil
+        guard thread.isApp,
+              case .companion(_, let chatOnly, _) =
+                store.registry.presentation(thread.appId ?? "") else { return false }
+        return !chatOnly
     }
 
     private func setAppView(_ view: String) {
@@ -587,6 +607,10 @@ struct ChatView: View {
 // client's send() path, and receives staged-attachment state + errors back.
 final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     weak var webView: WKWebView?
+    // The instance origin, for the app-catalogue pull (set by FeedWebCache
+    // when it builds the entry) — a ready page reports the space's live app
+    // set into AppRegistry.
+    var origin: String?
 
     // True once the page has real content to show. The page posts {ready:true}
     // after its first render (shell.js bootEmbed) — that's the honest "painted"
@@ -917,7 +941,18 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     // {error: String} when an upload/stage fails. Both arrive on the one "lchat" handler.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "lchat", let body = message.body as? [String: Any] else { return }
-        if body["ready"] as? Bool == true { pageReady = true }
+        if body["ready"] as? Bool == true {
+            pageReady = true
+            // A ready page has loaded all three app tiers — pull the live
+            // catalogue into the registry (one pull per launch; cheap no-op
+            // after). {catalogChanged} below forces a refresh.
+            if let web = webView, let origin { AppCatalogPull.pull(from: web, origin: origin) }
+        }
+        if body["catalogChanged"] != nil, let web = webView, let origin {
+            // The space's app set changed (apps_changed): the page re-registered
+            // member apps live and told us — re-pull so pickers/routing follow.
+            AppCatalogPull.pull(from: web, origin: origin, force: true)
+        }
         if let staged = body["staged"] as? Bool { attachmentStaged = staged }
         if let err = body["error"] as? String { lastError = err }
         if body.keys.contains("replying") {

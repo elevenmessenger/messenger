@@ -74,11 +74,12 @@ final class GroupAppsVectorTests: XCTestCase {
   }
 
   // Unknown app names fold into state (log convergence) but are filtered at
-  // read time — the web's groupAppsFor rule.
+  // read time — the web's groupAppsFor rule, now the registry's known().
+  @MainActor
   func testUnknownAppsStayInert() {
     let out = fold([1: .init(type: "groupapps.add", app: "evil-app", by: "Mallory", ts: 0)])
     XCTAssertEqual(out.count, 1)
-    XCTAssertEqual(GroupApps.known(out), [])
+    XCTAssertEqual(AppRegistry.shared(origin: "https://vector-tests.example").known(out), [])
   }
 
   // The chat projection — apps.js groupAppsApp.groupFeedMessage, word for word

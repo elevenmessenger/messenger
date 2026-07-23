@@ -28,6 +28,7 @@ export const app = defineApp({
   name: "emoji",
   title: "Emoji",
   glyph: "😊",
+  symbol: "face.smiling", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_SMILE,
   // Command-only: no personal thread to route to (the command acts where you
   // typed it) and nothing to instantiate from the Apps menu.

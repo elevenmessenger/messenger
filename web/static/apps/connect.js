@@ -63,6 +63,7 @@ export const app = defineApp({
   // activity (mirrored natively in ThreadStore.appDescriptions — keep in sync).
   blurb: "Connect third-party services",
   glyph: "🔌",
+  mark: "plug", // native chrome: the vendored template asset iOS/Mac render (docs/icons.md)
   logo: LOGO_PLUG,
   places: ["you"],
   placeNote: "Connections use your own account credentials — each person links their own.",
