@@ -132,6 +132,9 @@ func TestCheckoutMintsSession(t *testing.T) {
 	if !strings.Contains(f.Get("success_url"), "upgraded="+host) {
 		t.Errorf("success_url = %q", f.Get("success_url"))
 	}
+	if f.Get("allow_promotion_codes") != "true" {
+		t.Errorf("allow_promotion_codes = %q, want true (dashboard promo codes must be redeemable)", f.Get("allow_promotion_codes"))
+	}
 	for k := range f {
 		if strings.Contains(k, "customer") || strings.Contains(k, "email") {
 			t.Errorf("checkout form leaks a customer field: %s", k)

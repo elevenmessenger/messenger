@@ -424,6 +424,10 @@ func (b *stripeBilling) createCheckoutSession(spaceID int64, tier billingTier, b
 	form.Set("subscription_data[metadata][band]", band)
 	form.Set("success_url", successURL)
 	form.Set("cancel_url", cancelURL)
+	// Promotion codes: lets a dashboard-minted code (e.g. an operator comp —
+	// a discounted space is entitlement-paid, so it stops counting against the
+	// free-space quota) ride the normal checkout instead of needing a side door.
+	form.Set("allow_promotion_codes", "true")
 	// Stripe Tax (docs/pricing-bands.md § VAT): consumer Prices are created
 	// tax-inclusive (the sticker is the total), Business tiers ex-VAT — so a
 	// Business checkout also collects an optional VAT ID for the EU reverse
