@@ -331,6 +331,12 @@ export function manifestOf(spec) {
     name: spec.name,
     title: spec.title,
     glyph: spec.glyph,
+    // Optional native chrome: an SF Symbols name iOS/Mac render for the app
+    // (docs/icons.md) — declared beside the emoji glyph, exactly like a
+    // built-in. The emoji stays the universal identity; a bad name just
+    // falls back to it. (Brand `mark`s are NOT a member-app field: naming a
+    // vendored asset would wear another product's logo.)
+    ...(typeof spec.symbol === "string" ? { symbol: spec.symbol } : {}),
     types: spec.types || [],
     commands: Object.entries(spec.commands || {}).map(([name, c]) => ({
       name,

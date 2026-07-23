@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
 
 // 🤖 AppIdentity — the native half of the icon system (docs/icons.md): which
 // mark an app wears in natively-rendered rows, headers, and pickers. Three
@@ -42,9 +47,35 @@ public enum AppIdentity {
     public static func symbol(for appId: String?) -> String? {
         guard let id = appId else { return nil }
         lock.lock()
-        defer { lock.unlock() }
-        return symbols[id]
+        let name = symbols[id]
+        lock.unlock()
+        // Member apps can declare a symbol too (their manifest, like a
+        // built-in's) — but a name this OS can't resolve must fall back to
+        // the glyph, never render a blank. Resolution is cached; the rows
+        // re-render constantly.
+        guard let name else { return nil }
+        return resolvable(name) ? name : nil
     }
+
+    private static func resolvable(_ name: String) -> Bool {
+        lock.lock()
+        if let known = resolvableCache[name] {
+            lock.unlock()
+            return known
+        }
+        lock.unlock()
+        #if canImport(UIKit)
+        let ok = UIImage(systemName: name) != nil
+        #else
+        let ok = NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
+        #endif
+        lock.lock()
+        resolvableCache[name] = ok
+        lock.unlock()
+        return ok
+    }
+
+    nonisolated(unsafe) private static var resolvableCache: [String: Bool] = [:]
 
     /// The vendored brand mark for an integration app, template-tinted by the
     /// caller. The app names its asset (manifest `mark`); only assets that
