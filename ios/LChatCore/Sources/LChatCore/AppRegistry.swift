@@ -87,6 +87,13 @@ public final class AppRegistry: ObservableObject {
     /// avoid re-pulling from every webview that becomes ready.
     public var hasLiveReport: Bool { reported }
 
+    /// The app set changed (an apps_changed frame reached a native socket):
+    /// drop the once-per-launch pull latch so the next ready page — or the
+    /// forced pull the caller fires — reports fresh.
+    public func invalidateLiveReport() {
+        reported = false
+    }
+
     /// Fold the connected-services set (ThreadStore fetches it) — gated apps
     /// appear/disappear from the pickers with it.
     public func updateConnected(_ services: Set<String>) {

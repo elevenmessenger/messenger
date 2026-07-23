@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import AVFoundation
@@ -687,8 +688,22 @@ public final class ChatFeedModel: ObservableObject {
     /// This space's app registry — the group-apps read filter and the Apps
     /// sheet both draw from it (docs/native-apps.md phase 2).
     public var registry: AppRegistry { AppRegistry.shared(origin: instance.origin) }
+    private var registryWatch: AnyCancellable?
+
+    /// The read-time install filter depends on the catalogue, which can learn
+    /// an app AFTER the fold ran (a member app deployed mid-session): refold
+    /// when it changes, or a fresh install stays invisible until the next
+    /// event happens to arrive.
+    private func watchRegistry() {
+        guard registryWatch == nil else { return }
+        registryWatch = registry.$manifests
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.recomputeGroupApps() }
+    }
 
     private func recomputeGroupApps() {
+        watchRegistry()
         // Read-time filter against the registry (the web's groupAppsFor):
         // installs of apps this client knows AND that are chat-capable
         // surface; anything else folds but stays inert.
