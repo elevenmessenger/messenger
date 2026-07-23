@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-23",
+  "operator": "Paul Campbell",
+  "window": "≈20:05–20:20 UTC (two short sessions)",
+  "why": "Checked cloud provisioner quota config for the space-quota question (read-only; /data/cloud.env turned out operator-unreadable — no values seen, no secrets transited the session). No deploys.",
+  "refs": []
+}
