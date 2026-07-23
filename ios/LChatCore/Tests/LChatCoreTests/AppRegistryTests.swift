@@ -116,4 +116,15 @@ final class AppRegistryTests: XCTestCase {
     XCTAssertTrue(r.personalApps.map(\.name).contains("github"))
     XCTAssertFalse(r.personalApps.map(\.name).contains("dnsimple"))
   }
+
+  // Decoration flows from the apps' own manifests (symbol/mark in each JS
+  // spec → the report → the registry → AppIdentity): nothing hand-kept
+  // natively. The seed alone must dress the built-ins.
+  func testDecorationComesFromManifests() {
+    _ = fresh("decoration") // init pushes the seed's decoration
+    XCTAssertEqual(AppIdentity.symbol(for: "todo"), "checkmark.square")
+    XCTAssertEqual(AppIdentity.symbol(for: "admin"), "wrench.adjustable")
+    XCTAssertNil(AppIdentity.symbol(for: "github")) // brand mark, not a symbol
+    XCTAssertNil(AppIdentity.symbol(for: "some-member-app")) // emoji is content
+  }
 }

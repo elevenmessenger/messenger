@@ -54,6 +54,7 @@ export const app = defineApp({
   name: "hello",            // unique lowercase id — rename for your app
   title: "Hello",           // shown in the Apps list
   glyph: "👋",              // one emoji
+  symbol: "puzzlepiece", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
 
   initialState: () => ({ count: 0 }),
 

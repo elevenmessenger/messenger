@@ -31,6 +31,7 @@ export const app = defineApp({
   title: schema.title,
   blurb: schema.blurb, // sidebar subtitle before first use (sync w/ native)
   glyph: schema.glyph,
+  symbol: "checkmark.square", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_SQUARE_CHECK,
   // Also addable to a group chat (⋮ → Add apps): one SHARED list for the whole
   // group — the same events and folds, applied to the group thread's log

@@ -158,6 +158,7 @@ export const app = defineApp({
   title: "Vault",
   blurb: "Keep secrets safe", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔒",
+  symbol: "lock", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_LOCK,
   // The SPACE place (a space vault as the team credential shelf — one shared
   // set of secrets for everyone the space already trusts) was a deliberate

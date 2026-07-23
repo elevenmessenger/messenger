@@ -35,6 +35,7 @@ defineApp({
   name: "memory",
   title: "Memory",
   glyph: "🧠",
+  symbol: "brain", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_BRAIN,
   places: [], // a scratchpad panel over the current DM — never a listed app
   commands: {
