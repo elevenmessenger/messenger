@@ -3144,6 +3144,7 @@ function renderThreadList() {
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
     row.dataset.id = t.id;
     row.appendChild(threadRowAvatarEl(t));
+    const appName = threadApp[t.id]; // the badge + blurb below still key off it
 
     const body = document.createElement("span");
     body.className = "thread-row-body";
