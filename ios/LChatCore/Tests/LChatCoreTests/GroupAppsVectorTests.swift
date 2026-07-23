@@ -95,6 +95,22 @@ final class GroupAppsVectorTests: XCTestCase {
     XCTAssertEqual(anonymous?.text, "added an app to this chat")
   }
 
+  // Group lines say where the item went — todo.js/remind.js chatMessage's
+  // opts.group branch, mirrored word for word (the group vector in
+  // test/event-vectors/todo.json pins the web side).
+  func testGroupWordingSaysWhere() {
+    let add = AppChatProjection.AppEvent(type: "todo.add", text: "buy milk")
+    XCTAssertEqual(AppChatProjection.project(add)?.text, "added “buy milk”")
+    XCTAssertEqual(AppChatProjection.project(add, group: true)?.text,
+                   "added “buy milk” to the to-dos")
+    var remind = AppChatProjection.AppEvent(type: "remind.add", text: "standup")
+    remind.when = 1_700_000_000_000
+    let personal = AppChatProjection.project(remind)?.text ?? ""
+    let grouped = AppChatProjection.project(remind, group: true)?.text ?? ""
+    XCTAssertTrue(personal.hasPrefix("set a reminder: “standup” — "), personal)
+    XCTAssertTrue(grouped.hasPrefix("set a reminder: “standup” for "), grouped)
+  }
+
   // A shared Reminders' fire speaks to everyone — remind.js chatMessage's
   // opts.group branch ("you asked me" would be wrong when another member set
   // it), threaded natively as project(_:group:).

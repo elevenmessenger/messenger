@@ -88,10 +88,16 @@ public enum AppChatProjection {
                     false, "remind")
         case "remind.add":
             let at = e.when.map(absTime) ?? ""
-            return ("set a reminder: “\(e.text ?? "")”" + (at.isEmpty ? "" : " — " + at),
-                    true, "remind")
+            // Group wording says when in prose ("for 9:00") — the line lands
+            // among unrelated conversation; the personal thread keeps the
+            // terse dash. Mirrors remind.js chatMessage exactly.
+            let when = at.isEmpty ? "" : (group ? " for " + at : " — " + at)
+            return ("set a reminder: “\(e.text ?? "")”" + when, true, "remind")
         case "todo.add":
-            return ("added “\(e.text ?? "")”", true, "todo")
+            // Mirrors todo.js chatMessage: a group line says where the item
+            // went; the personal thread IS the list.
+            return (group ? "added “\(e.text ?? "")” to the to-dos"
+                          : "added “\(e.text ?? "")”", true, "todo")
         // Adding/removing an app on a group is a visible act, like a rename —
         // apps.js groupAppsApp.chatMessage, word for word.
         case "groupapps.add":

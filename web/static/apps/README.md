@@ -1154,3 +1154,25 @@ Keep any non-trivial parsing pure and exported (like `parseReminder` in
       (`ios/LChatCore/.../SlashCommands.swift`) so the native apps forward it.
 - [ ] A user-facing changelog entry in `changelog/<date>-<slug>.md`.
 - [ ] No trailing whitespace; user content rendered with `textContent`.
+
+## 🤖 Voice: how one event speaks on every surface
+
+An app's events can surface in three places, each with its own hook — and a
+defaulting chain so declaring less still reads well everywhere:
+
+1. **The chat feed** — `chatMessage(e, opts)` / `groupFeedMessage(e)`.
+   Action lines are actor-neutral (`added “X” to the to-dos`); the HOST
+   prefixes the actor ("You" for the reader's own act, their name
+   otherwise) — never the app. Group lines should say where the data went
+   ("to the to-dos"); the personal thread IS the list, so it stays terse.
+2. **The thread-list preview** — `preview(e, opts)`, with `opts.you` when
+   the host resolved the actor as the reader. No hook → the chat
+   projection speaks for the sidebar too, actor-prefixed.
+3. **Notifications** — the event's `notice: {title, body}` when set;
+   otherwise the same projection chain as the preview. State-only events
+   (a whiteboard stroke) project null and stay silent everywhere.
+
+Native clients honour the same chain: schema apps project natively
+(AppChatProjection mirrors the wording — change both sides + the vectors
+together), everything else answers through the app host
+(`projectEvent`/`previewEvent`, docs/native-apps.md).

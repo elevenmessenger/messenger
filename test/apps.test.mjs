@@ -1276,7 +1276,7 @@ await test("apps opt into sidebar presence: poll previews + marks unread on crea
   assert.equal(appUnread({ type: "poll.vote", pollId: "p" }), false);
   // To-do opts in for adds (how a group notices shared-list activity); its
   // quiet events (done/reopen/remove) stay silent.
-  assert.equal(appPreview({ type: "todo.add", id: "a", text: "milk", name: "Ana" }), "✓ Ana added “milk”");
+  assert.equal(appPreview({ type: "todo.add", id: "a", text: "milk", name: "Ana" }), "✓ Ana added “milk” to the to-dos");
   assert.equal(appUnread({ type: "todo.add", id: "a" }), true);
   assert.equal(appPreview({ type: "todo.done", id: "a" }), null);
   assert.equal(appUnread({ type: "todo.done", id: "a" }), false);

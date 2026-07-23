@@ -36,6 +36,43 @@ public final class ThreadStore: ObservableObject {
     private var connectedFetchedAt = Date.distantPast
     private var catalogHostKicked = false
 
+    // The app's own preview hook, answered through the app host (the voice
+    // surfaces' override): cached per (thread, last_at) so refresh churn
+    // never re-queries an unchanged row.
+    private var previewCache: [String: (at: Int64, text: String)] = [:]
+
+    private func fillPreviews(_ queries: [PreviewQuery]) {
+        // Cached answers apply immediately; only genuinely new last-events
+        // ride to the host.
+        var pending: [PreviewQuery] = []
+        for q in queries {
+            if let hit = previewCache[q.threadID], hit.at == q.at {
+                applyPreview(q.threadID, at: q.at, text: hit.text)
+            } else {
+                pending.append(q)
+            }
+        }
+        guard !pending.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self,
+                  let t = self.threads.first(where: { !$0.threadKeyB64.isEmpty }) else { return }
+            let host = CommandHostCache.shared.host(for: self.instance, thread: t,
+                                                    myUserId: self.myUserId,
+                                                    instanceKeyB64: self.instanceKeyB64)
+            for q in pending {
+                guard let text = await host.previewEvent(q.eventJSON, you: q.you) else { continue }
+                self.previewCache[q.threadID] = (q.at, text)
+                self.applyPreview(q.threadID, at: q.at, text: text)
+            }
+        }
+    }
+
+    private func applyPreview(_ threadID: String, at: Int64, text: String) {
+        guard let i = threads.firstIndex(where: { $0.id == threadID }),
+              threads[i].lastAt == at, threads[i].preview != text else { return }
+        threads[i].preview = text
+    }
+
     /// An apps_changed frame reached the sidebar socket (someone deployed or
     /// changed a custom/member app): invalidate the catalogue and re-pull
     /// through a command host — minting one if no page is alive to answer.
@@ -340,6 +377,7 @@ public final class ThreadStore: ObservableObject {
                 ThreadListSnapshot.save(origin: origin, name: name, rows: rows)
             }
         }
+        fillPreviews(folded.previewQueries)
         // Space-wide installs: one full pass once the instance key is known —
         // a cheap no-op on every later refresh (space_thread prods and the
         // space thread's live frames carry changes from then on).
@@ -392,6 +430,16 @@ public final class ThreadStore: ObservableObject {
         // Raw server read watermarks by thread — merged into serverReadMarks
         // on the main actor (the fold runs detached and can't touch it).
         var readMarks: [String: Int64]
+        // Threads whose last event is an app event: the app's preview hook
+        // gets the final say, answered async by the app host.
+        var previewQueries: [PreviewQuery]
+    }
+
+    struct PreviewQuery: Sendable {
+        let threadID: String
+        let at: Int64
+        let eventJSON: String
+        let you: Bool
     }
 
     nonisolated private static func fold(instance: SavedInstance, myUserId: String,
@@ -490,6 +538,7 @@ public final class ThreadStore: ObservableObject {
 
         var rows: [ChatThread] = []
         var readMarks: [String: Int64] = [:]
+        var previewQueries: [PreviewQuery] = []
         for t in serverThreads {
             // Two key sources: the normal per-member ECIES wrap, or — for an
             // open community group joined self-serve, which has no per-member
@@ -560,7 +609,6 @@ public final class ThreadStore: ObservableObject {
             var lastMine = false
             if let lb = t.last_blob, !lb.isEmpty, let key,
                let p = try? key.decryptJSON(MessagePayload.self, blob: lb) {
-                preview = previewText(kind: t.kind, payload: p)
                 // A chat whose latest message is ours isn't unread — sending from
                 // any device means we've read it. Old payloads have no uid; fall
                 // back to the screen name (mirrors ownMessage in web/static/ui.js).
@@ -568,6 +616,32 @@ public final class ThreadStore: ObservableObject {
                     lastMine = uid == myUserId
                 } else if let n = p.name, !n.isEmpty {
                     lastMine = n == rosterLabels[myUserId]
+                }
+                if p.isRenderableChat || p.isReactionEvent {
+                    preview = previewText(kind: t.kind, payload: p)
+                } else {
+                    // An APP EVENT (docs/native-apps.md voice surfaces): the
+                    // raw payload text is app data, not a sidebar line ("buy
+                    // milk" isn't a preview; "James added “buy milk” to the
+                    // to-dos" is). Fast path: the chat projection, actor-
+                    // prefixed like the web's default chain; the app's own
+                    // preview hook answers async through the app host
+                    // (fillPreviews) and overrides this.
+                    if let proj = ChatFeedModel.renderable(lb, key: key,
+                                                           group: t.kind == "group",
+                                                           myUserId: myUserId) {
+                        let text = proj.text ?? ""
+                        if proj.action == true, t.kind != "group" {
+                            preview = "\(lastMine ? "You" : (p.name ?? "Someone")) \(text)"
+                        } else {
+                            preview = text // group action lines carry the actor already
+                        }
+                    }
+                    if let data = try? key.decryptData(blob: lb),
+                       let json = String(data: data, encoding: .utf8) {
+                        previewQueries.append(PreviewQuery(threadID: t.id, at: t.last_at ?? 0,
+                                                           eventJSON: json, you: lastMine))
+                    }
                 }
             }
             // An app thread with no activity yet shows its blurb instead of a
@@ -674,7 +748,7 @@ public final class ThreadStore: ObservableObject {
         return Folded(instanceKeyB64: instanceKeyB64, tierKeysB64: tierKeysB64, people: people,
                       rosterLabels: rosterLabels, nicknames: nicknames,
                       displayLabels: displayLabels, mutedPeople: mutedPeople,
-                      rows: rows, readMarks: readMarks)
+                      rows: rows, readMarks: readMarks, previewQueries: previewQueries)
     }
 
     // MARK: - Per-viewer names (#577)

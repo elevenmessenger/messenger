@@ -67,8 +67,14 @@ export const app = defineApp({
   // Adding a to-do reads as an action in the chat history (a /me-style line);
   // done/reopen/remove/move happen in the Interface view and carry no text, so
   // they don't clutter the chat. In a group the host prefixes the actor's name.
-  chatMessage(e) {
-    if (e.type === N.ev("add") && e.text) return { text: `added “${e.text}”`, action: true };
+  chatMessage(e, opts) {
+    // In a GROUP the line lands among unrelated conversation, so it says
+    // where the item went ("to the to-dos"); the personal thread IS the
+    // list, so the shorter line stands. The host prefixes the actor
+    // ("You"/their name) on action lines — never the app.
+    if (e.type === N.ev("add") && e.text) {
+      return { text: opts && opts.group ? `added “${e.text}” to the to-dos` : `added “${e.text}”`, action: true };
+    }
     return null;
   },
 
@@ -76,8 +82,13 @@ export const app = defineApp({
   // unread dot — how a group notices shared-list activity without opening the
   // thread. Your own adds never light the dot (the host's ownMessage gate), and
   // ticks/removals/moves stay quiet everywhere.
-  preview(e) {
-    if (e.type === N.ev("add") && e.text) return `✓ ${e.name || "Someone"} added “${e.text}”`;
+  preview(e, opts) {
+    // opts.you: the host resolved the actor as the reader (docs/native-apps
+    // voice contract) — sidebar lines read "You added…" for your own act.
+    if (e.type === N.ev("add") && e.text) {
+      const actor = opts && opts.you ? "You" : e.name || "Someone";
+      return `✓ ${actor} added “${e.text}” to the to-dos`;
+    }
     return null;
   },
   unread: (e) => e.type === N.ev("add"),

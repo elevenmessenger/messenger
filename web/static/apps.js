@@ -2417,11 +2417,29 @@ export function messageActionsFor(msg) {
 // the sidebar — so an app opts IN to presence (e.g. poll shows "📊 <question>"
 // and marks unread when someone starts a poll). This removes the host's
 // hardcoded "app events never preview/unread" special case: the app decides.
-export function appPreview(event) {
+export function appPreview(event, opts) {
   const app = typeOwner.get(event && event.type);
-  if (!app || !app.preview) return null;
+  if (!app) return null;
+  const you = !!(opts && opts.you);
+  if (app.preview) {
+    try {
+      return app.preview(event, { you }) || null;
+    } catch {
+      return null;
+    }
+  }
+  // The voice defaulting chain (docs/native-apps.md): no preview hook → the
+  // chat projection speaks for the sidebar too, actor-prefixed the way the
+  // feed prefixes action lines. Silent projections stay silent.
   try {
-    return app.preview(event) || null;
+    let line = null;
+    if (typeof app.groupFeedMessage === "function") line = app.groupFeedMessage(event);
+    else if (typeof app.chatMessage === "function") line = app.chatMessage(event, { group: true });
+    if (!line) return null;
+    if (typeof line === "string") return line;
+    if (typeof line.text !== "string" || !line.text) return null;
+    if (!line.action) return line.text;
+    return `${you ? "You" : event.name || "Someone"} ${line.text}`;
   } catch {
     return null;
   }
