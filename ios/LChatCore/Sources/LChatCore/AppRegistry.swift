@@ -70,7 +70,11 @@ public final class AppRegistry: ObservableObject {
     /// somehow reported a subset must not un-register todo. Persists per
     /// origin so the next launch starts from it.
     public func update(reportJSON: Data) {
-        guard let apps = AppCatalog.decode(reportJSON: reportJSON), !apps.isEmpty else { return }
+        guard let apps = AppCatalog.decode(reportJSON: reportJSON), !apps.isEmpty else {
+            catalogLog.notice("catalogue report didn't decode (\(reportJSON.count) bytes)")
+            return
+        }
+        catalogLog.notice("catalogue report: \(apps.count) apps")
         var merged: [String: AppManifest] = [:]
         for m in Self.seed { merged[m.name] = m }
         for m in apps { merged[m.name] = m }

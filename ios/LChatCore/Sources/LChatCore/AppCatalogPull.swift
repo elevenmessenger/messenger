@@ -1,4 +1,7 @@
 import WebKit
+import os
+
+let catalogLog = Logger(subsystem: "com.elevenmessenger.messenger", category: "catalog")
 
 // 🤖 The live half of the registry's catalogue (docs/native-apps.md app-host
 // protocol): any embed page that booted the web app framework can answer
@@ -17,8 +20,12 @@ public enum AppCatalogPull {
         guard force || !AppRegistry.shared(origin: origin).hasLiveReport else { return }
         let js = "window.lchatNative && window.lchatNative.appCatalog"
             + " ? JSON.stringify(window.lchatNative.appCatalog()) : null"
-        web.evaluateJavaScript(js) { result, _ in
-            guard let json = result as? String, !json.isEmpty else { return }
+        web.evaluateJavaScript(js) { result, err in
+            guard let json = result as? String, !json.isEmpty else {
+                let why = err.map(String.init(describing:)) ?? "bridge absent or page booting"
+                catalogLog.notice("catalogue pull: no report (\(why, privacy: .public))")
+                return
+            }
             Task { @MainActor in
                 AppRegistry.shared(origin: origin).update(reportJSON: Data(json.utf8))
             }

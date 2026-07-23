@@ -68,9 +68,23 @@ public struct AppManifest: Codable, Equatable, Sendable, Identifiable {
 public enum AppCatalog {
     /// Decode one appCatalog() report (the JSON an evaluateJavaScript call
     /// returns). nil on undecodable input — a native shell must treat that as
-    /// "no report", never as an empty app set.
+    /// "no report", never as an empty app set. Per-record tolerant: ONE
+    /// malformed manifest (a member app with an odd shape) must not poison
+    /// the whole catalogue.
     public static func decode(reportJSON: Data) -> [AppManifest]? {
-        try? JSONDecoder().decode([AppManifest].self, from: reportJSON)
+        struct Row: Decodable { let manifest: AppManifest? }
+        guard let rows = try? JSONDecoder().decode([LenientManifest].self, from: reportJSON)
+        else { return nil }
+        return rows.compactMap(\.manifest)
+    }
+
+    // A wrapper whose init never throws: a record that doesn't decode becomes
+    // nil (and is dropped) instead of failing the array.
+    private struct LenientManifest: Decodable {
+        let manifest: AppManifest?
+        init(from decoder: Decoder) throws {
+            manifest = try? AppManifest(from: decoder)
+        }
     }
 
     // Parked per origin so pickers and routing have a catalogue before any
