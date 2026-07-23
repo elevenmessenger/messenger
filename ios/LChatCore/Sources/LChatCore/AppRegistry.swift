@@ -134,16 +134,18 @@ public final class AppRegistry: ObservableObject {
 
     // ---- pickers ----------------------------------------------------------
 
-    /// Personal apps (New chat ▸ Apps): places ∋ "you", listed. The web's
-    /// personalCapableApps.
+    /// Personal apps (New chat ▸ Apps): places ∋ "you" — the web's
+    /// personalApps() exactly. Deliberately NOT gated on `listed`: that flag
+    /// feeds a different surface (the Apps directory), and member apps
+    /// (which rarely set it) must appear here like they do on the web.
     public var personalApps: [AppManifest] {
-        listedApps(place: "you")
+        placedApps(place: "you")
     }
 
-    /// Group-capable apps (⋮ ▸ Apps, new-group seeding): places ∋ "chat",
-    /// listed. The web's groupCapableApps.
+    /// Group-capable apps (⋮ ▸ Apps, new-group seeding): places ∋ "chat" —
+    /// the web's groupCapableApps. Same deliberate no-`listed` rule.
     public var groupApps: [AppManifest] {
-        listedApps(place: "chat")
+        placedApps(place: "chat")
     }
 
     /// Space-capable apps: places ∋ "space" (the web's spaceCapableApps —
@@ -153,8 +155,8 @@ public final class AppRegistry: ObservableObject {
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    private func listedApps(place: String) -> [AppManifest] {
-        manifests.values.filter { $0.places.contains(place) && $0.listed && serviceAvailable($0) }
+    private func placedApps(place: String) -> [AppManifest] {
+        manifests.values.filter { $0.places.contains(place) && serviceAvailable($0) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 

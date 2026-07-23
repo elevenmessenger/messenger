@@ -7,11 +7,17 @@ import SwiftUI
 // every member's fold agrees on. Shared by iOS and the Mac.
 public struct GroupAppsSheet: View {
     @ObservedObject private var model: ChatFeedModel
+    // Observed in its own right: the catalogue can learn an app while the
+    // sheet is open (a member app deployed from another client — the
+    // apps_changed pull), and the model only publishes when the FOLD
+    // changes, not when the registry does.
+    @ObservedObject private var registry: AppRegistry
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
 
     public init(model: ChatFeedModel) {
         self.model = model
+        self.registry = model.registry
     }
 
     public var body: some View {
@@ -30,7 +36,7 @@ public struct GroupAppsSheet: View {
                     // Every group-capable app from the registry (places ∋
                     // "chat", listed) — custom and member apps included, so
                     // the sheet matches the web's, not a hand-kept subset.
-                    ForEach(model.registry.groupApps) { app in
+                    ForEach(registry.groupApps) { app in
                         row(app)
                     }
                 } footer: {
