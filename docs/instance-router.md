@@ -675,12 +675,17 @@ else binds a unix socket and needs no capabilities (`CapabilityBoundingSet=`).
   `deploy/sudoers-operators` at `/etc/sudoers.d/lchat-operators` (mode `0440`)
   and the env-placement helper `deploy/lchat-env-install` at
   `/usr/local/sbin/lchat-env-install` (mode `0755`), add the WireGuard peers —
-  and then disable root logins with a drop-in
-  `/etc/ssh/sshd_config.d/10-lchat-noroot.conf` (`PermitRootLogin no`). The
-  `10-` prefix matters: sshd_config is first-match-wins, so the drop-in must
-  sort *before* the box's `50-hardening.conf` (which sets
-  `prohibit-password`) to take effect — confirm with `sshd -T | grep
-  permitrootlogin` before trusting the flip.
+  and then disable root logins: `lchat bootstrap --ssh-noroot` writes the
+  drop-in `/etc/ssh/sshd_config.d/10-lchat-noroot.conf` (`PermitRootLogin
+  no`), validates with `sshd -t`, and reloads sshd. The `10-` prefix matters:
+  sshd_config is first-match-wins, so the drop-in must sort *before* the
+  box's `50-hardening.conf` (which sets `prohibit-password`) to take effect —
+  confirm with `sshd -T | grep permitrootlogin` before trusting the flip.
+  The verb refuses until the `lchat-operators` group has members (a fresh box
+  can't shut root out before anyone else can get in), and every full
+  `bootstrap` run converges the same drop-in once operators exist — so a box
+  that missed the step picks it up on the next provision pass, via the
+  allowlisted `sudo -n /opt/lchat/lchat`, with no root shell needed.
   Thereafter operators are named users over the tunnel; root capability exists
   only through the allowlist, and anything new that needs root gets a line
   added **via a reviewed PR + redeploy**, never a root shell or a hand-edit on
