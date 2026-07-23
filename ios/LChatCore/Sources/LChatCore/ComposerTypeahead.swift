@@ -89,10 +89,35 @@ public enum TypeaheadItem: Equatable, Identifiable {
 public func typeaheadItems(_ token: ComposerToken, roster: [RosterEntry],
                            myUserId: String, hasBot: Bool,
                            appCommands: [(name: String, desc: String)] = [],
-                           displayNames: [String: String] = [:]) -> [TypeaheadItem] {
+                           displayNames: [String: String] = [:],
+                           rows: [CommandRow] = []) -> [TypeaheadItem] {
     switch token.kind {
     case .command:
         let q = token.query.lowercased()
+        // With a thread's live commandItems() rows (the command host reported
+        // them — docs/native-apps.md phase 3), the web's own per-thread
+        // catalogue drives the menu: every registered app's commands,
+        // place-stamped and ranked by the framework. Bot-answered rows still
+        // gate on a bot being present; /integrity (native-only, absent from
+        // the web catalogue) rides along. Without rows — booting host, older
+        // server — the hard-coded floor below stands, exactly as before.
+        if !rows.isEmpty {
+            let live = rows
+                .filter { !($0.bot ?? false) || hasBot }
+                .map { (name: $0.name, desc: $0.desc ?? "") }
+                + [integrityCommand]
+            var seenLive = Set<String>()
+            return live
+                .filter { $0.name.dropFirst().lowercased().hasPrefix(q) }
+                .filter { cmd in
+                    let key = cmd.name.lowercased()
+                    guard !seenLive.contains(key) else { return false }
+                    seenLive.insert(key)
+                    return true
+                }
+                .prefix(8)
+                .map { .command(name: $0.name, desc: $0.desc) }
+        }
         // The web's rule (shell.js typeaheadItems): bot-answered commands show
         // only where a bot can answer them; client-answered ones show in every
         // thread — a botless DM still offers what the client itself runs. The

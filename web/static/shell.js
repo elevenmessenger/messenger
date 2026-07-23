@@ -1428,6 +1428,11 @@ async function bootEmbed() {
     await openThread(tid);
     connectWS();
     installNativeBridge();
+    // Cross-thread command routing (docs/native-apps.md phase 3): resolving
+    // an app's personal thread needs decrypted name_blobs this page can't
+    // open — route the resolution through the native shell instead of the
+    // shell.js resolver (which would create a duplicate thread here).
+    setAppThreadResolver(embedResolveAppThread);
     // Command-host mode (the Mac shell's panel webview): this page exists to
     // RUN slash commands and show their panels — the native feed renders the
     // chat itself. See installCommandHost.
@@ -1442,6 +1447,85 @@ async function bootEmbed() {
   } finally {
     hideLoading();
   }
+}
+
+// ---- app-host key requests (docs/native-apps.md phase 3) -------------------
+// A command typed in one thread can legitimately land in another — a personal
+// /todo typed in a group routes to the todo app-thread (instanceThread). The
+// embed page holds a single thread's key, so that emit would silently fail;
+// instead it asks the NATIVE shell, which can unwrap exactly the threads this
+// member is in and hands back one narrow thread key — never the private key.
+// Two requests: {needKey: threadId} when the id is known, and
+// {needAppThread: {app, title}} when the app→thread resolution itself needs
+// native (the embed can't decrypt other threads' name_blobs, so resolving
+// here would mint a DUPLICATE app thread). Native answers by calling
+// __lchatProvideKey / __lchatProvideAppThread; a missing answer times out to
+// the same graceful failure as today.
+const nativeKeyWaits = new Map(); // threadId -> [resolve(bool)]
+const nativeAppThreadWaits = new Map(); // appName -> [resolve(threadId|null)]
+window.__lchatProvideKey = async (threadId, keyB64) => {
+  try {
+    if (threadId && keyB64 && !threadKeys[threadId]) {
+      threadKeys[threadId] = await importKey(keyB64);
+      threadKeyB64[threadId] = keyB64;
+    }
+  } catch {}
+  const waits = nativeKeyWaits.get(threadId) || [];
+  nativeKeyWaits.delete(threadId);
+  waits.forEach((r) => r(!!threadKeys[threadId]));
+};
+window.__lchatProvideAppThread = async (appName, threadId, keyB64) => {
+  await window.__lchatProvideKey(threadId, keyB64);
+  if (threadId && threadKeys[threadId]) threadApp[threadId] = appName;
+  const waits = nativeAppThreadWaits.get(appName) || [];
+  nativeAppThreadWaits.delete(appName);
+  waits.forEach((r) => r(threadId && threadKeys[threadId] ? threadId : null));
+};
+function requestNativeKey(threadId) {
+  if (!embed || !threadId) return Promise.resolve(false);
+  if (threadKeys[threadId]) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const waits = nativeKeyWaits.get(threadId) || [];
+    if (!waits.length) nativePost({ needKey: threadId }); // first asker posts; the rest share the answer
+    let done = false;
+    const once = (ok) => {
+      if (!done) {
+        done = true;
+        resolve(ok);
+      }
+    };
+    waits.push(once);
+    nativeKeyWaits.set(threadId, waits);
+    setTimeout(() => once(false), 4000);
+  });
+}
+function requestNativeAppThread(appName, title) {
+  if (!embed || !appName) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const waits = nativeAppThreadWaits.get(appName) || [];
+    if (!waits.length) nativePost({ needAppThread: { app: appName, title: title || appName } });
+    let done = false;
+    const once = (id) => {
+      if (!done) {
+        done = true;
+        resolve(id);
+      }
+    };
+    waits.push(once);
+    nativeAppThreadWaits.set(appName, waits);
+    // Creation is server round-trips on the native side — wait longer than needKey.
+    setTimeout(() => once(null), 8000);
+  });
+}
+// The embed's app→thread resolver: the active thread if it IS the app, else
+// ask native (which opens-or-creates and answers with id + key). Never create
+// from here — a duplicate app thread is worse than an honest miss.
+async function embedResolveAppThread(appName) {
+  for (const id in threadApp) {
+    if (threadApp[id] === appName && threadKeys[id]) return id;
+  }
+  const title = (appByName(appName) || {}).title || appName;
+  return requestNativeAppThread(appName, title);
 }
 
 // The bridge the native composer drives: forward typed text and staged photos into
@@ -4164,9 +4248,13 @@ registerFloorCommand("/integrity", {
 // Mini-app events ride the exact same encrypted-message path as chat: the app
 // only produces a typed payload, and the transport wraps it with the same
 // envelope (name/uid/ts) chat uses, encrypts to the thread key, and sends it.
-setEmitTransport((threadId, event) => {
-  const key = threadKeys[threadId];
-  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+setEmitTransport(async (threadId, event) => {
+  let key = threadKeys[threadId];
+  // An embed emitting into a thread it wasn't seeded with (a personal command
+  // typed in a group): ask the native shell for that one thread's key before
+  // giving up — the web app proper never hits this (it unwraps every thread).
+  if (!key && embed && (await requestNativeKey(threadId))) key = threadKeys[threadId];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
   const payload = { ...event, name: session.name, ts: Date.now() };
   if (myUserId) payload.uid = myUserId;
   // Tuck our verified chain head into the encrypted payload (tamper-evidence

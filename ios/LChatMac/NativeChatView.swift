@@ -637,6 +637,7 @@ struct NativeChatView: View {
                               isActive: isActive,
                               roster: store.roster,
                               instance: instance, instanceKeyB64: store.instanceKey(),
+                              store: store,
                               mentionAvatar: { [weak store] uid in
                                   store.flatMap { s in
                                       s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
@@ -1622,6 +1623,14 @@ struct NativeChatView: View {
             // spacethread.go) — fetch it and fold its installs.
             if frame.type == "space_thread" {
                 Task { await store.reloadSpaceApps() }
+                return
+            }
+            // The app set changed (a custom/member app deployed or updated,
+            // anywhere): refresh the catalogue — through a command host,
+            // minted if no page is alive to answer (an all-native session
+            // may have none).
+            if frame.type == "apps_changed" {
+                store.refreshAppCatalog()
                 return
             }
             // The space thread's own frames: fold installs in place — the

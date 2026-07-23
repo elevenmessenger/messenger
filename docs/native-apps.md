@@ -1,6 +1,15 @@
 # 🤖 Native apps × the app platform: apps as first-class citizens
 
-> Status: **DESIGN + PHASES 0–2 (2026-07-22)** — phase 2 (branch
+> Status: **DESIGN + PHASES 0–3 (2026-07-22)** — phase 3 (branch
+> `claude/native-apps-commands`) ships commands everywhere: the command host
+> moves to LChatCore and iOS gains it (panel + notices in the native
+> composer), both platforms forward every non-floor slash command
+> (`CommandRouting` over live `commandItems()` rows — bot-answered rides to
+> the conversation, framework-owned forwards), the "/" typeahead consumes the
+> per-thread rows, and the `needKey`/`needAppThread` bridge lets a command
+> typed in one thread emit into another (native answers with one narrow
+> thread key / an open-or-created app thread — never the private key).
+> Phase 2 (branch
 > `claude/native-apps-registry`) ships `AppRegistry`: the bundled seed
 > catalogue generated from the web framework (`tools/gen-app-catalog.mjs`,
 > drift-gated by `test/appcatalog-seed.test.mjs`), live `appCatalog()` pulls
@@ -207,7 +216,8 @@ runs any command, and already reports panels/replies/errors.
 | native → js | `dismissPanel()` | close the open panel | exists |
 | js → native | `{catalogChanged: kind}` | the app set changed (`apps_changed`); re-pull `appCatalog`, recreate stale webviews | **phase 0 (this branch)** |
 | js → native | `{commandHostReady}`, `{panel}`, `{panelHeight}`, `{notice}`, `{composerInsert}`, `{error}` | command-host lifecycle | exists |
-| js → native | `{needKey: threadId}` → native calls `__lchatProvideKey(threadId, keyB64)` | cross-thread routing: a personal command typed in a group must emit into the personal app-thread, whose key the single-key embed doesn't hold. Native unwraps (it can only unwrap threads the user is in) and provides. | phase 3 |
+| js → native | `{needKey: threadId}` → native calls `__lchatProvideKey(threadId, keyB64)` | cross-thread routing: a personal command typed in a group must emit into the personal app-thread, whose key the single-key embed doesn't hold. Native unwraps (it can only unwrap threads the user is in) and provides. | **phase 3 (shipped)** |
+| js → native | `{needAppThread: {app, title}}` → native calls `__lchatProvideAppThread(app, threadId, keyB64)` | the app→thread resolution itself: the embed can't decrypt other threads' name_blobs, so resolving there would mint a duplicate app thread. Native opens-or-creates (`openOrCreateAppThread`) and answers with the id + key. | **phase 3 (shipped)** |
 | native → js | `projectEvent(app, eventJSON, group)` → `{text, action?} \| null` | chat projection of an app event, for the native feed (companion Chat views, group narration) — the web's `chatMessage`/`groupFeedMessage` answered by the engine that owns them | phase 5 |
 
 Trust posture: the app host is a privileged surface *by job description* — it

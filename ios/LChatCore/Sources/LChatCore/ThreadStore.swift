@@ -34,6 +34,23 @@ public final class ThreadStore: ObservableObject {
     /// source for app titles, glyphs, places, presentation, and pickers.
     public var registry: AppRegistry { AppRegistry.shared(origin: instance.origin) }
     private var connectedFetchedAt = Date.distantPast
+    private var catalogHostKicked = false
+
+    /// An apps_changed frame reached the sidebar socket (someone deployed or
+    /// changed a custom/member app): invalidate the catalogue and re-pull
+    /// through a command host — minting one if no page is alive to answer.
+    public func refreshAppCatalog() {
+        registry.invalidateLiveReport()
+        guard let t = threads.first(where: { !$0.threadKeyB64.isEmpty }) else { return }
+        let host = CommandHostCache.shared.host(for: instance, thread: t,
+                                                myUserId: myUserId,
+                                                instanceKeyB64: instanceKeyB64)
+        // Reload, not just re-pull: a custom app is an ES module the page
+        // imported at boot, so a live page can never report a new one. The
+        // fresh boot's ready-pull reports the whole set (the latch above was
+        // just dropped).
+        host.reloadForCatalog()
+    }
     // Sealed-branding latch: the decrypted name, resolved at most once per
     // store lifetime (see refresh — the resolver is a 600k-iteration PBKDF2).
     private var sealedInstanceName: String?
@@ -328,6 +345,18 @@ public final class ThreadStore: ObservableObject {
         // space thread's live frames carry changes from then on).
         let ik = instanceKeyB64
         Task { await spaceApps.loadIfNeeded(instanceKeyB64: ik) }
+        // The catalogue's live report needs a page that runs the app framework
+        // (custom + member apps only exist there) — an all-native session may
+        // never open one, so mint the command host for any thread once per
+        // launch (the doc's "appCatalog() is thread-independent, any live
+        // embed can serve it"). It reports the catalogue when it boots.
+        if !registry.hasLiveReport, !catalogHostKicked,
+           let t = threads.first(where: { !$0.threadKeyB64.isEmpty }) {
+            catalogHostKicked = true
+            _ = CommandHostCache.shared.host(for: instance, thread: t,
+                                             myUserId: myUserId,
+                                             instanceKeyB64: instanceKeyB64)
+        }
         // Connected services (the pickers' service-app gate) — refresh fires
         // on every socket frame, so throttle the fetch to once a minute.
         if Date().timeIntervalSince(connectedFetchedAt) > 60 {
