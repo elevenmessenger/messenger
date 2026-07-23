@@ -16,6 +16,7 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops ship                # every fleet box catches up NOW
 ./deploy/ops canary create x     # per-session test instance (test-x.11ch.at)
 ./deploy/ops canary deploy x     # build THIS branch onto it — always pinned
+./deploy/ops canary reset x      # wipe back to first-run (iterate onboarding)
 ./deploy/ops canary destroy x    # reset + remove, data archived to trash
 ./deploy/ops dev plan            # dev-mesh tofu plan, AMI-replacement guarded
 ./deploy/ops dev apply           # tofu apply behind the same guard
