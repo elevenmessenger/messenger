@@ -1,0 +1,9 @@
+{
+  "date": "2026-07-23",
+  "operator": "Paul Campbell",
+  "window": "2026-07-23 midday",
+  "why": "Dev-mesh Dublin box recovery: this morning's ops dev apply replaced the instance via AMI drift (newer Canonical image; /data lost — no snapshot existed). Re-provisioned with the new ops dev rebuild --adopt (#1301): bootstrap, env files, mesh re-pair, dev home stood back up on build 82d240a0; AMI now lifecycle-pinned so routine applies can never replace the box again. Known gaps: mesh-seed pushed 0/10 hibernating routes (to retry), dev broker + demo/door envs await re-arming.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1301"
+  ]
+}
