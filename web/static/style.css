@@ -479,6 +479,7 @@ select:disabled { opacity: 0.5; cursor: default; }
   padding: 10px 12px;
   font-weight: 500;
   white-space: normal;
+  text-decoration: none; /* menu-upgrade is an <a>; buttons ignore this */
 }
 .menu-item:hover { background: var(--bubble-them); }
 /* Menu rows read danger by text colour alone — the red pill border

@@ -888,12 +888,15 @@ let nativeMenuSeq = 0;
 const nativeMenuPending = new Set();
 
 // Pop up `menuEl`'s items as a native menu, anchored under `anchorEl`. Skips
-// items the web layer has hidden (inline display:none — group-only entries, the
-// notifications toggle where push is unusable), so the native menu matches
-// exactly what the HTML one would show.
+// items the web layer has hidden — inline display:none (group-only entries,
+// the notifications toggle where push is unusable) or the `hidden` attribute
+// (Open in the app, Upgrade) — so the native menu matches exactly what the
+// HTML one would show. Missing the `hidden` half of this used to leak
+// Upgrade into the native NSMenu, which the caller deliberately keeps out of
+// native for App Store rules (see the Upgrade wiring below).
 function openNativeMenu(menuEl, anchorEl) {
   const items = [...menuEl.querySelectorAll(".menu-item")]
-    .filter((el) => el.style.display !== "none")
+    .filter((el) => el.style.display !== "none" && !el.hidden)
     .map((el) => ({ id: el.id, label: el.textContent.trim(), danger: el.classList.contains("danger") }));
   if (!items.length) return;
   const token = ++nativeMenuSeq;
@@ -2838,10 +2841,15 @@ function renderApp() {
     document.documentElement.classList.contains("native") ||
     !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lchat);
   if (window.__entitlement === "free" && window.__homeOrigin && !inNativeWrapper) {
-    document.getElementById("menu-upgrade").hidden = false;
-    wireItem("menu-upgrade", () =>
-      window.open(window.__homeOrigin + "/#upgrade=" + encodeURIComponent(location.host), "_blank"),
-    );
+    // A real <a> (not a button + window.open): ad/privacy-blocker extensions
+    // commonly swallow script-initiated window.open() popups silently — no
+    // console error, no address-bar indicator — while leaving ordinary link
+    // navigation alone. closeMenu() runs as a plain side effect; it never
+    // calls preventDefault, so the browser still follows href natively.
+    const upgradeLink = document.getElementById("menu-upgrade");
+    upgradeLink.hidden = false;
+    upgradeLink.href = window.__homeOrigin + "/#upgrade=" + encodeURIComponent(location.host);
+    upgradeLink.onclick = closeMenu;
   }
 
   // Demo countdown band (docs/demo-spaces.md): a demo space wears its 24-hour
