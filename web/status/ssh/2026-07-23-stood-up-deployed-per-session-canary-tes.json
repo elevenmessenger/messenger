@@ -1,0 +1,14 @@
+{
+  "date": "2026-07-23",
+  "operator": "James Adam",
+  "window": "19:40–19:58 UTC",
+  "why": "Stood up + deployed per-session canary test-native-apps.fi.dev.11ch.at (pinned to the native-apps preview stack) for James to evaluate the app-host PR chain end to end; destroyed after the stack squash-merged",
+  "refs": [
+    "#1256",
+    "#1314",
+    "#1315",
+    "#1316",
+    "#1317",
+    "#1318"
+  ]
+}
