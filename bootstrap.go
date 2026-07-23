@@ -485,35 +485,67 @@ var sshdCheck = func() error {
 	return nil
 }
 
+// sshdRootLogin reports sshd's EFFECTIVE permitrootlogin (`sshd -T`) — the
+// merged, first-match-wins truth, not the drop-in's content; a var so tests
+// can stand in for the daemon binary.
+var sshdRootLogin = func() (string, error) {
+	sshd, err := exec.LookPath("sshd")
+	if err != nil {
+		sshd = "/usr/sbin/sshd"
+	}
+	out, err := exec.Command(sshd, "-T").Output()
+	if err != nil {
+		return "", fmt.Errorf("sshd -T: %v", err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "permitrootlogin" {
+			return f[1], nil
+		}
+	}
+	return "", fmt.Errorf("sshd -T reported no permitrootlogin")
+}
+
 // applyNoRootSSH converges the drop-in: write, validate the merged config,
-// reload sshd — restoring the prior state if validation fails, so a bad write
-// can never leave config sshd would refuse on its next real restart. An
-// already-correct file is a quiet no-op with no reload. Reload only re-reads
-// config: existing sessions (including the one running this) are untouched,
-// and named-account logins are unaffected — only new root logins are refused.
+// reload sshd, then confirm sshd's EFFECTIVE permitrootlogin is "no". The
+// confirm runs even when the file was already correct, and it is the step
+// that matters: a correct drop-in can still lose sshd's first-match to an
+// earlier-sorting sshd_config.d file — kepler's 00-hardening.conf (2026-07-23)
+// made this verb report success while root login stayed enabled. A failed
+// `sshd -t` restores the prior state so a bad write can never leave config
+// sshd would refuse on its next real restart; a failed effective check leaves
+// the (inert, harmless) drop-in in place and errors with the cause. Reload
+// only re-reads config: existing sessions and named-account logins are
+// untouched — only new root logins are refused.
 func applyNoRootSSH(confPath string) (changed bool, err error) {
 	prev, prevErr := os.ReadFile(confPath)
-	if prevErr == nil && string(prev) == noRootConf {
-		return false, nil
-	}
-	if err := os.WriteFile(confPath, []byte(noRootConf), 0o644); err != nil {
-		return false, err
-	}
-	if err := sshdCheck(); err != nil {
-		if prevErr == nil {
-			os.WriteFile(confPath, prev, 0o644)
-		} else {
-			os.Remove(confPath)
+	if prevErr != nil || string(prev) != noRootConf {
+		if err := os.WriteFile(confPath, []byte(noRootConf), 0o644); err != nil {
+			return false, err
 		}
-		return false, err
-	}
-	// Ubuntu names the unit ssh; other distros sshd.
-	if err := systemctl("reload", "ssh"); err != nil {
-		if err2 := systemctl("reload", "sshd"); err2 != nil {
-			return false, fmt.Errorf("%v; %v", err, err2)
+		if err := sshdCheck(); err != nil {
+			if prevErr == nil {
+				os.WriteFile(confPath, prev, 0o644)
+			} else {
+				os.Remove(confPath)
+			}
+			return false, err
 		}
+		// Ubuntu names the unit ssh; other distros sshd.
+		if err := systemctl("reload", "ssh"); err != nil {
+			if err2 := systemctl("reload", "sshd"); err2 != nil {
+				return false, fmt.Errorf("%v; %v", err, err2)
+			}
+		}
+		changed = true
 	}
-	return true, nil
+	got, gerr := sshdRootLogin()
+	if gerr != nil {
+		return changed, fmt.Errorf("verify effective config: %v", gerr)
+	}
+	if got != "no" {
+		return changed, fmt.Errorf("drop-in in place but sshd's effective permitrootlogin is %q — sshd_config is first-match-wins, so a file sorting before %s (ls /etc/ssh/sshd_config.d) or a directive above the Include line is overriding it; rename the offender to sort after it and re-run", got, filepath.Base(confPath))
+	}
+	return changed, nil
 }
 
 // runBootstrap installs the systemd units + runtime dir and starts the router, so
