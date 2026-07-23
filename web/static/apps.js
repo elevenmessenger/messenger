@@ -547,6 +547,11 @@ export function appCatalogReport() {
     listed: !!app.listed,
     quiet: !!app.quiet,
     member: !!app.memberApp,
+    // Some apps (board) gate their visible content behind an "open" event
+    // rather than rendering the moment they're added — the add flow fires it
+    // right after the install lands (installGroupApp), and native add paths
+    // must do the same or the app sits silently present but empty.
+    openEvent: app.openEvent || "",
     // The connected-service gate ("" = ungated): DNSimple's app only
     // "installs" once you've linked DNSimple — the pickers hide gated apps
     // until /api/connected lists the service (newchat.js matchingApps).
