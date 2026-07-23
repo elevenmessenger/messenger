@@ -46,6 +46,17 @@ struct NativeChatScreen: View {
         }
         // Reopen on the view this group was last showing (chat or a shared app).
         _groupAppID = State(initialValue: GroupAppMemory.selection[thread.id])
+        // The app-host projection queries (docs/native-apps.md phase 5): the
+        // model asks the thread's command host to project app events it has
+        // no built-in projection for. Lazy — the host webview only spins up
+        // when a thread actually contains such an event.
+        let projInstance = instance, projThread = thread
+        let projUserId = store.myUserId, projIK = store.instanceKey()
+        model.projector = { eventJSON, group in
+            let host = CommandHostCache.shared.host(for: projInstance, thread: projThread,
+                                                    myUserId: projUserId, instanceKeyB64: projIK)
+            return await host.projectEvent(eventJSON, group: group)
+        }
     }
 
     // The pre-tap last-seen time; non-nil = this open should anchor unreads.

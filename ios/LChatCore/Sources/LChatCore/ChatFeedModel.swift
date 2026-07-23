@@ -1051,13 +1051,16 @@ public final class ChatFeedModel: ObservableObject {
         let screenName = self.instance.screenName
         let wantGroupApps = threadKind == "group"
         let foldSpan = Perf.begin("feed.foldPage", slowMs: 250)
-        let (fresh, stored, appEvents, reactionRows): ([Message], [MessageStore.StoredMessage],
-                                                       [(Int64, GroupApps.Event)], [MessagePayload]) =
+        let (fresh, stored, appEvents, reactionRows, unprojectedRows):
+            ([Message], [MessageStore.StoredMessage],
+             [(Int64, GroupApps.Event)], [MessagePayload],
+             [(Int64, Int64, AppChatProjection.UnprojectedAppEvent)]) =
             await Task.detached(priority: .userInitiated) {
             var out: [Message] = []
             var toStore: [MessageStore.StoredMessage] = []
             var events: [(Int64, GroupApps.Event)] = []
             var reacts: [MessagePayload] = []
+            var unproj: [(Int64, Int64, AppChatProjection.UnprojectedAppEvent)] = []
             for row in rows {
                 if (row.tombstone_of ?? 0) > 0 { continue } // evicted above; empty blob, nothing to fold
                 if wantGroupApps, let e = Self.groupAppsEvent(row.blob, key: key) {
@@ -1072,7 +1075,16 @@ public final class ChatFeedModel: ObservableObject {
                     continue
                 }
                 guard let p = Self.renderable(row.blob, key: key, group: wantGroupApps)
-                else { continue }
+                else {
+                    // An app event with no built-in projection: stash it for
+                    // the app-host query (docs/native-apps.md phase 5) — the
+                    // web engine answers with the app's own chat line, or
+                    // null (silent, exactly as it folds today).
+                    if let ev = AppChatProjection.unprojected(row.blob, key: key) {
+                        unproj.append((row.id, row.created_at, ev))
+                    }
+                    continue
+                }
                 toStore.append(.init(id: row.id, at: row.created_at,
                                      edited: (row.edited_at ?? 0) > 0,
                                      reactions: [], payload: p))
@@ -1086,7 +1098,7 @@ public final class ChatFeedModel: ObservableObject {
                                    attachments: p.attachments ?? [], reply: p.replyTo,
                                    reactions: [], raw: p))
             }
-            return (out, toStore, events, reacts)
+            return (out, toStore, events, reacts, unproj)
         }.value
         foldSpan.end("\(rows.count) rows")
         // Tamper-evidence (history): compare gossip from every message + reaction
@@ -1147,6 +1159,7 @@ public final class ChatFeedModel: ObservableObject {
         list.sort { $0.id < $1.id }
         Self.refreshReplyCounts(&list)
         messages = list
+        noteUnprojected(unprojectedRows)
     }
 
     private func apply(_ frame: ChatSocket.Frame) {
@@ -1170,16 +1183,19 @@ public final class ChatFeedModel: ObservableObject {
                    p.isReactionEvent {
                     return .reaction(p)
                 }
-                return .message(Self.renderable(blob, key: key, group: wantGroupApps),
-                                wantGroupApps ? Self.groupAppsEvent(blob, key: key) : nil)
+                let payload = Self.renderable(blob, key: key, group: wantGroupApps)
+                return .message(payload,
+                                wantGroupApps ? Self.groupAppsEvent(blob, key: key) : nil,
+                                payload == nil ? AppChatProjection.unprojected(blob, key: key) : nil)
             }) { model, inbound in
                 switch inbound {
                 case .reaction(let p):
                     model.applyReactionEvent(p)
-                case .message(let payload, let groupApps):
+                case .message(let payload, let groupApps, let unprojected):
                     model.foldDecrypted(id: id, at: at, payload: payload,
                                         edited: false, reactions: [])
                     if let e = groupApps { model.foldGroupAppsEvent(id: id, e) }
+                    if let ev = unprojected { model.noteUnprojected([(id, at, ev)]) }
                 }
             }
         case "typing":
@@ -1232,7 +1248,7 @@ public final class ChatFeedModel: ObservableObject {
     // possibly carrying a group-apps event alongside.
     private enum InboundStored: Sendable {
         case reaction(MessagePayload)
-        case message(MessagePayload?, GroupApps.Event?)
+        case message(MessagePayload?, GroupApps.Event?, AppChatProjection.UnprojectedAppEvent?)
     }
 
     // Fold one reaction event into a message and re-derive its rendered tally
@@ -1418,6 +1434,60 @@ public final class ChatFeedModel: ObservableObject {
     // Fold one already-decrypted payload into a working list (upsert by id —
     // history refetch and the live echo of an already-seen message must not
     // duplicate). Batch callers fold a whole page before publishing once.
+
+    // ---- app-host projection queries (docs/native-apps.md phase 5) --------
+    // AppChatProjection is the FAST PATH (schema apps + installs, sync, no
+    // flash); every other app event queries the app host — the web engine
+    // that owns chatMessage/groupFeedMessage — and its answer folds in as the
+    // same synthesized bubble renderable() builds. The platform feed views
+    // install the projector (a CommandHost call); without one, unknown
+    // events stay silent exactly as before.
+
+    /// Set by the platform feed view: project one decrypted event JSON
+    /// (group = a group feed) into its chat line, or nil for silent.
+    public var projector: (@MainActor (String, Bool) async -> AppChatProjection.ProjectedLine?)? {
+        didSet { fillProjections() }
+    }
+    private var pendingProjection: [Int64: (at: Int64, ev: AppChatProjection.UnprojectedAppEvent)] = [:]
+    private var projectionAsked: Set<Int64> = []
+    private var projectionTask: Task<Void, Never>?
+
+    private func noteUnprojected(_ batch: [(Int64, Int64, AppChatProjection.UnprojectedAppEvent)]) {
+        var added = false
+        for (id, at, ev) in batch where !projectionAsked.contains(id) {
+            pendingProjection[id] = (at, ev)
+            added = true
+        }
+        if added { fillProjections() }
+    }
+
+    private func fillProjections() {
+        guard projectionTask == nil, projector != nil, !pendingProjection.isEmpty else { return }
+        projectionTask = Task { @MainActor [weak self] in
+            defer { self?.projectionTask = nil }
+            let group = self?.threadKind == "group"
+            while let self, let projector = self.projector,
+                  let (id, item) = self.pendingProjection.min(by: { $0.key < $1.key }) {
+                self.pendingProjection.removeValue(forKey: id)
+                self.projectionAsked.insert(id)
+                guard let line = await projector(item.ev.eventJSON, group),
+                      !line.text.isEmpty else { continue }
+                // The same synthesized payload renderable() builds: an action
+                // line keeps the actor's attribution; a bot bubble wears the
+                // app's title. Folding via foldDecrypted also mirrors it into
+                // the store, so a reopen renders it without re-querying.
+                let p = MessagePayload(type: "chat",
+                                       uid: line.action ? item.ev.uid : nil,
+                                       name: line.action ? item.ev.name : line.title,
+                                       text: line.text,
+                                       ts: item.ev.ts.map { Int64($0) },
+                                       action: line.action,
+                                       attachments: nil,
+                                       replyTo: nil)
+                self.foldDecrypted(id: id, at: item.at, payload: p, edited: false, reactions: [])
+            }
+        }
+    }
 
     // App-thread events (todo.add, remind.fire, …) aren't type:"chat" — the
     // companion apps' Chat view projects them into chat lines on the web, and

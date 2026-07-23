@@ -1,6 +1,13 @@
 # 🤖 Native apps × the app platform: apps as first-class citizens
 
-> Status: **DESIGN + PHASES 0–4 (2026-07-22)** — phase 4 (branch
+> Status: **DESIGN + PHASES 0–5 (2026-07-22)** — phase 5 (branch
+> `claude/native-apps-projection`) ships projection queries: app events
+> AppChatProjection can't answer (the sync, vector-pinned fast path for
+> schema apps + installs) stash during the fold and query the thread's
+> command host (`projectEvent` — the web's own chatMessage/groupFeedMessage),
+> folding the answered lines in as the same synthesized bubbles. Open feeds
+> only (NSE/background sync keep the fast path); member apps stay silent
+> natively (their hooks run only in the sandbox). Phase 4 (branch
 > `claude/native-apps-space`) ships space routing + the space band: the
 > embed space-thread bail lifts when the native shell seeded the instance
 > key (space-installed apps' commands — /gif — route in the command host),
@@ -225,7 +232,7 @@ runs any command, and already reports panels/replies/errors.
 | js → native | `{commandHostReady}`, `{panel}`, `{panelHeight}`, `{notice}`, `{composerInsert}`, `{error}` | command-host lifecycle | exists |
 | js → native | `{needKey: threadId}` → native calls `__lchatProvideKey(threadId, keyB64)` | cross-thread routing: a personal command typed in a group must emit into the personal app-thread, whose key the single-key embed doesn't hold. Native unwraps (it can only unwrap threads the user is in) and provides. | **phase 3 (shipped)** |
 | js → native | `{needAppThread: {app, title}}` → native calls `__lchatProvideAppThread(app, threadId, keyB64)` | the app→thread resolution itself: the embed can't decrypt other threads' name_blobs, so resolving there would mint a duplicate app thread. Native opens-or-creates (`openOrCreateAppThread`) and answers with the id + key. | **phase 3 (shipped)** |
-| native → js | `projectEvent(app, eventJSON, group)` → `{text, action?} \| null` | chat projection of an app event, for the native feed (companion Chat views, group narration) — the web's `chatMessage`/`groupFeedMessage` answered by the engine that owns them | phase 5 |
+| native → js | `projectEvent(event, group)` → `{text, action, title} \| null` | chat projection of an app event, for the native feed (companion Chat views, group narration) — the web's `chatMessage`/`groupFeedMessage` answered by the engine that owns them. Ownership resolves in the engine via `appForType` (native never prefix-guesses — `webhooks.*` belongs to webhook-monitor); `title` rides along so native names the bubble. | **phase 5 (shipped)** |
 
 Trust posture: the app host is a privileged surface *by job description* — it
 is the command engine, so its reach is the union of the member's app threads,
