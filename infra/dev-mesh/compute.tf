@@ -29,7 +29,7 @@ resource "aws_key_pair" "ie_node" {
 variable "ssh_ingress_cidr" {
   description = "Operator IPs allowed to SSH (a /32 each)"
   type        = list(string)
-  default     = ["109.255.91.23/32", "51.155.205.89/32"] # paul, james
+  default     = ["136.206.228.80/32", "51.155.205.89/32"] # paul, james
 }
 
 resource "aws_security_group" "ie_node" {
