@@ -108,6 +108,13 @@ resource "aws_instance" "ie_node" {
     encrypted   = true
   }
 
+  # A newer Canonical AMI must never replace this box via a routine apply —
+  # that destroys /data (it did, 2026-07-23). Deliberate rebuilds still work:
+  # `ops dev rebuild` uses -replace, which overrides ignore_changes.
+  lifecycle {
+    ignore_changes = [ami]
+  }
+
   tags = { Name = "eleven-dev-mesh-ie" }
 }
 
