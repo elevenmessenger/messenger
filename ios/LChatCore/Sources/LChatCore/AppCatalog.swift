@@ -38,6 +38,11 @@ public struct AppManifest: Codable, Equatable, Sendable, Identifiable {
     /// A member-built app (user content, sandbox-executed) — vs built-in or
     /// admin-installed custom.
     public var member: Bool
+    /// The event that makes the app's content visible after an add (board's
+    /// "board.open") — "" / missing = none. The add flows fire it right after
+    /// groupapps.add lands, like the web's installGroupApp; without it the
+    /// app is "silently present but empty" (board.js's own words).
+    public var openEvent: String?
     /// The connected-service gate ("" / missing = ungated): the pickers hide
     /// an app whose service isn't in the space's connected set — DNSimple's
     /// app only "installs" once DNSimple is linked (the web's matchingApps

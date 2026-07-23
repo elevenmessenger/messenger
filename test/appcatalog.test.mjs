@@ -58,6 +58,7 @@ for (const a of report) {
   assert.strictEqual(typeof a.glyph, "string");
   assert.strictEqual(typeof a.blurb, "string");
   assert.strictEqual(typeof a.requiresService, "string");
+  assert.strictEqual(typeof a.openEvent, "string");
   assert.ok(Array.isArray(a.places));
   for (const p of a.places) assert.ok(["you", "chat", "space"].includes(p), `place ${p} unknown`);
   for (const k of ["listed", "quiet", "member", "companion", "chatOnly", "chatReadOnly"]) {

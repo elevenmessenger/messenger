@@ -724,7 +724,25 @@ public final class ChatFeedModel: ObservableObject {
                                    ts: Int64(Date().timeIntervalSince1970 * 1000))
         if !myUserId.isEmpty { payload.uid = myUserId }
         encryptAndSend(payload, via: socket)
+        // Apps that gate their content behind an "open" event (board) fire it
+        // right after the add, exactly like the web's installGroupApp —
+        // without it the app renders silently empty for every member.
+        if add, let ev = registry.manifest(app)?.openEvent, !ev.isEmpty {
+            var open = OpenEventOut(type: ev, name: instance.screenName,
+                                    ts: Int64(Date().timeIntervalSince1970 * 1000))
+            if !myUserId.isEmpty { open.uid = myUserId }
+            encryptAndSend(open, via: socket)
+        }
         return true
+    }
+
+    // The bare emit envelope for an app's openEvent — {type} stamped with
+    // name/ts/uid like every app event.
+    private struct OpenEventOut: Encodable {
+        let type: String
+        let name: String
+        let ts: Int64
+        var uid: String?
     }
 
     // The outgoing groupapps event — shell.js's emit envelope around

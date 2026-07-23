@@ -1307,6 +1307,12 @@ public final class ThreadStore: ObservableObject {
         let memberIDs = ids
         let memberPubs = pubs
         let seedApps = kind == "group" ? apps : []
+        // Apps gating content behind an openEvent (board) get it fired right
+        // after their add, like the web's installGroupApp — captured on the
+        // main actor (the registry is MainActor state; the build is detached).
+        let openEvents = Dictionary(uniqueKeysWithValues: seedApps.compactMap { app in
+            (registry.manifest(app)?.openEvent).flatMap { $0.isEmpty ? nil : (app, $0) }
+        })
         let screenName = instance.screenName
         let uid = myUserId
         let openIKB64 = (openGroup && kind == "group") ? instanceKeyB64 : nil
@@ -1348,6 +1354,14 @@ public final class ThreadStore: ObservableObject {
                         if let data = try? JSONSerialization.data(withJSONObject: payload),
                            let blob = try? key.encryptBytes(data).base64urlEncodedString() {
                             appBlobs.append(blob)
+                        }
+                        if let ev = openEvents[app] {
+                            var open: [String: Any] = ["type": ev, "name": screenName, "ts": ts]
+                            if !uid.isEmpty { open["uid"] = uid }
+                            if let data = try? JSONSerialization.data(withJSONObject: open),
+                               let blob = try? key.encryptBytes(data).base64urlEncodedString() {
+                                appBlobs.append(blob)
+                            }
                         }
                     }
                 }
