@@ -192,9 +192,13 @@ public final class CommandHost: NSObject, WKScriptMessageHandler {
             queued = []
             for text in pending { run(text) }
             // The host page loaded all three app tiers — pull the live
-            // catalogue into the registry (cheap once one report landed) and
-            // this thread's command rows for the typeahead.
-            AppCatalogPull.pull(from: web, origin: origin)
+            // catalogue into the registry, FORCED: a fresh boot's report is
+            // authoritative. The once-per-launch latch can't gate this — on
+            // apps_changed the old page's {catalogChanged} relay force-pulls
+            // its STALE set just before the reload, re-setting the latch, and
+            // the fresh page's report (the one that knows the new app) was
+            // the pull being skipped. Feed webviews stay latch-gated.
+            AppCatalogPull.pull(from: web, origin: origin, force: true)
             refreshCommandRows()
             return
         }
