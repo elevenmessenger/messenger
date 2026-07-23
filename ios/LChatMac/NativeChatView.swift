@@ -1743,17 +1743,36 @@ struct NativeChatView: View {
                     UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
                 return
             }
+            // An APP EVENT banners only what a feed would say — the same
+            // renderable() projection the iOS extension uses. A whiteboard
+            // stroke or a todo re-order (state-only, no projection) stays
+            // SILENT instead of buzzing "New message"; a projected event
+            // speaks the app's own line ("added “buy milk”"), and apps
+            // customise further via their events' notice field, which the
+            // projections already read (remind.fire).
+            var body = p
+            if !p.isRenderableChat {
+                guard let proj = ChatFeedModel.renderable(blob, key: key,
+                                                          group: thread.kind == "group")
+                else { return }
+                body = proj
+            }
             // The banner text mirrors the iOS extension exactly — and it must
             // never be empty: macOS re-lays-out a communication banner with no
             // body as "app name + sender", dropping the message entirely (a
             // textless app event rendered as the baffling "Eleven / James").
-            var text = markdownPlainText(p.text ?? "")
+            var text = markdownPlainText(body.text ?? "")
             if text.isEmpty {
-                let n = p.attachments?.count ?? 0
+                let n = body.attachments?.count ?? 0
                 text = n > 0 ? (n == 1 ? "📎 Attachment" : "📎 \(n) attachments") : "New message"
             }
-            // In a DM the title already names the sender; groups prefix them.
-            content.body = thread.kind == "group" ? "\(sender): \(text)" : text
+            // An action line reads as one sentence ("Bob added “buy milk”");
+            // in a DM the title already names the sender; groups prefix them.
+            if body.action == true {
+                content.body = "\(sender) \(text)"
+            } else {
+                content.body = thread.kind == "group" ? "\(sender): \(text)" : text
+            }
             content.sound = .default
             content.userInfo = ["instance": instanceID, "thread": tid]
             // Sender's face on the banner where possible — same restyle the
