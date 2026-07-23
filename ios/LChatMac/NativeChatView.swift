@@ -1625,6 +1625,14 @@ struct NativeChatView: View {
                 Task { await store.reloadSpaceApps() }
                 return
             }
+            // The app set changed (a custom/member app deployed or updated,
+            // anywhere): refresh the catalogue — through a command host,
+            // minted if no page is alive to answer (an all-native session
+            // may have none).
+            if frame.type == "apps_changed" {
+                store.refreshAppCatalog()
+                return
+            }
             // The space thread's own frames: fold installs in place — the
             // thread never appears in /api/threads, so a refresh would learn
             // nothing about it.
