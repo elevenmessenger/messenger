@@ -1,0 +1,9 @@
+{
+  "date": "2026-07-23",
+  "operator": "Paul Campbell",
+  "window": "10:23–11:15 UTC",
+  "why": "canary create/deploy/destroy for the consolidated-search PR (#1292) on the dev mesh",
+  "refs": [
+    "#1292"
+  ]
+}
