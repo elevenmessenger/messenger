@@ -102,4 +102,18 @@ final class AppRegistryTests: XCTestCase {
     r.update(reportJSON: Data("null".utf8))
     XCTAssertEqual(r.title("habits"), "Habit tracker")
   }
+
+  // Service-gated apps (manifest.requiresService — GitHub, DNSimple…) hide
+  // from the pickers until the space's connected set names their service:
+  // the web's matchingApps rule (newchat.js), so admin-native and member-web
+  // show the same list.
+  func testServiceGatedAppsHideUntilConnected() {
+    let r = fresh("services")
+    XCTAssertFalse(r.personalApps.map(\.name).contains("github"))
+    XCTAssertFalse(r.personalApps.map(\.name).contains("dnsimple"))
+    XCTAssertTrue(r.personalApps.map(\.name).contains("todo")) // ungated
+    r.updateConnected(["github"])
+    XCTAssertTrue(r.personalApps.map(\.name).contains("github"))
+    XCTAssertFalse(r.personalApps.map(\.name).contains("dnsimple"))
+  }
 }

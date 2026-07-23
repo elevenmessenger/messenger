@@ -38,6 +38,12 @@ public struct AppManifest: Codable, Equatable, Sendable, Identifiable {
     /// A member-built app (user content, sandbox-executed) — vs built-in or
     /// admin-installed custom.
     public var member: Bool
+    /// The connected-service gate ("" / missing = ungated): the pickers hide
+    /// an app whose service isn't in the space's connected set — DNSimple's
+    /// app only "installs" once DNSimple is linked (the web's matchingApps
+    /// rule). Optional on the wire: reports from earlier bridge versions
+    /// don't carry it, and missing must read as ungated (their behaviour).
+    public var requiresService: String?
     // The presentation contract, pre-answered by the reporting page (the same
     // rules as appWantsChatView / appChatOnly / appDefaultView) so native
     // never re-derives it: companion = has a Chat view; chatOnly = ONLY a
