@@ -238,6 +238,53 @@ manifest.json on this release is the signed channel feed instances update from �
   [ -n "$TABLE" ] && gh release edit server -R "$REPO" --notes "$TABLE" >/dev/null 2>&1 || true
 }
 
+# report_holds <status-table> <update-run-output>: spell out what the
+# supply-chain bake window is still holding back, at the END of a ship.
+#
+# Why this exists: ship already printed the facts, but as one `note:` line per
+# row among dozens, while the closing line read "every un-pinned instance is
+# current". An operator reasonably concluded the ship had worked and the box
+# was on the new build — then found `lchat version` unchanged and went looking
+# for a bug. The hold is a SECURITY MECHANISM working (bake.go: stable waits
+# 72h at the channel head before installing, so a compromised release that
+# gets caught and pulled back never reaches stable), and it should read that
+# way rather than as a silent failure.
+#
+# The control binary gets its own line because it is the one most likely to be
+# mistaken for a broken deploy: it is what `lchat bootstrap` and the ops verbs
+# execute, so while it is held, box-level provisioning still runs the OLD
+# build no matter how current the instances look.
+report_holds() {
+  _status="$1"; _updout="$2"
+  # Pinned rows are excluded: a pinned canary also reads as held, but it is
+  # someone's session instance left alone on purpose — a different reason,
+  # already reported on its own note line above.
+  _heldrows="$(printf '%s\n' "$_status" | awk 'NR>1 && /\(held/ && $3!="pinned" {print "    - " $1}')"
+  # The binary holds are only ever reported by `update run`, never by the
+  # status table — which is exactly why they were easy to miss.
+  _ctlhold="$(printf '%s\n' "$_updout" | grep -E '^update: control binary .*bake window' || true)"
+  _svchold="$(printf '%s\n' "$_updout" | grep -E '^update: service binaries .*bake window' || true)"
+  [ -n "$_heldrows$_ctlhold$_svchold" ] || return 0
+
+  echo
+  echo "ship: HELD by the supply-chain bake window — this is the mechanism working, not a failure."
+  if [ -n "$_ctlhold" ]; then
+    echo "    - the CONTROL binary (/opt/lchat/lchat)"
+    echo "      ${_ctlhold#update: control binary }"
+    echo "      ^ this is what \`lchat bootstrap\` and the ops verbs run, so box-level"
+    echo "        provisioning still sees the OLD build until it lands."
+  fi
+  [ -n "$_svchold" ] && echo "    - ${_svchold#update: }"
+  if [ -n "$_heldrows" ]; then
+    echo "    - instances holding their channel head:"
+    printf '%s\n' "$_heldrows" | sed 's/^    /      /'
+  fi
+  echo "  They install themselves when the window elapses — nothing to re-run."
+  echo "  stable bakes 72h, beta 24h, edge not at all (bake.go)."
+  echo "  Evacuating a BAD release never waits: a pull-back to a previously-seen"
+  echo "  version is eligible immediately, so this hold never blocks an incident."
+}
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
 publish)
@@ -432,7 +479,13 @@ ship)
   echo "ship: updating instances on $BOX until current (feed target: $VER)"
   DEADLINE=$(( $(date +%s) + 600 ))
   while :; do
-    ssh "$BOX" sudo -n /opt/lchat/lchat update run || true
+    # tee'd rather than captured: ship has to KEEP this output, because the
+    # binary holds (control + service) are reported only here and never in the
+    # status table — but an update pass downloads binaries and can run for
+    # minutes, so it must still stream live rather than going silent and
+    # printing everything at the end.
+    ssh "$BOX" sudo -n /opt/lchat/lchat update run 2>&1 | tee "$TMP/update-run.out" || true
+    UPDOUT="$(cat "$TMP/update-run.out" 2>/dev/null || true)"
     STATUS="$(ssh "$BOX" sudo -n /opt/lchat/lchat update status || true)"
     # Done when no un-pinned instance with a known channel head is behind, and
     # at least one row proves a feed landed at all. Pinned rows are someone's
@@ -443,12 +496,16 @@ ship)
     if [ -z "$BEHIND" ] && printf '%s\n' "$STATUS" | grep -q "(current)"; then
       printf '%s\n' "$STATUS"
       printf '%s\n' "$STATUS" | awk 'NR>1 && $3=="pinned" {print "note: " $1 " is pinned (a canary) - left alone"}'
-      printf '%s\n' "$STATUS" | awk 'NR>1 && /\(held/ {print "note: " $1 " is holding its channel head (safety hold) - not waited on"}'
+      # Qualified deliberately: "every un-pinned instance is current" read as
+      # "the box is on the new build" even when the control binary and a dozen
+      # stable instances were still held. Say what is actually true, then
+      # spell the holds out.
       if printf '%s\n' "$STATUS" | grep -q "$VER (current)"; then
-        echo "shipped $VER - every un-pinned instance is current"
+        echo "shipped $VER - every un-pinned instance outside a safety hold is current"
       else
-        echo "shipped - every un-pinned instance is current on its channel (none rides a channel pointing at $VER yet)"
+        echo "shipped - every un-pinned instance outside a safety hold is current on its channel (none rides a channel pointing at $VER yet)"
       fi
+      report_holds "$STATUS" "$UPDOUT"
       exit 0
     fi
     # Nothing behind and nothing current can still be a clean stop: every
@@ -456,7 +513,9 @@ ship)
     # stable right after a promote). They install when the window elapses.
     if [ -z "$BEHIND" ] && printf '%s\n' "$STATUS" | grep -q "(held"; then
       printf '%s\n' "$STATUS"
-      echo "shipped the feed - every remaining instance is holding its channel head inside the safety window (installs when it elapses; per-host override: lchat deploy <host> --version <ver>)"
+      echo "shipped the feed - nothing installed yet; everything remaining is inside its safety window"
+      report_holds "$STATUS" "$UPDOUT"
+      echo "  per-host override (root on the box, deliberate): lchat deploy <host> --version <ver>"
       exit 0
     fi
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then
