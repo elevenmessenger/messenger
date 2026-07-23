@@ -92,10 +92,14 @@ struct ChatView: View {
 
     // Companion app-threads (a Chat view AND an Interface view — To-do,
     // Reminders) get the header toggle; takeover apps are their interface
-    // already, and plain chats have nothing to toggle. The registry's
-    // manifest (appWantsChatView, pre-answered) is the fact.
+    // already, chat-only companions have no Interface to toggle to, and
+    // plain chats have nothing to toggle. The registry's presentation
+    // (appWantsChatView + chatOnly, pre-answered) is the fact.
     private var isCompanionApp: Bool {
-        thread.isApp && store.registry.isCompanion(thread.appId)
+        guard thread.isApp,
+              case .companion(_, let chatOnly, _) =
+                store.registry.presentation(thread.appId ?? "") else { return false }
+        return !chatOnly
     }
 
     private func setAppView(_ view: String) {

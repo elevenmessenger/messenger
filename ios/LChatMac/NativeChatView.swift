@@ -821,7 +821,21 @@ struct NativeChatView: View {
     @State private var appPaneDragStart: Double?
 
     private func isCompanion(_ t: ChatThread) -> Bool {
-        t.isApp && store.registry.isCompanion(t.appId)
+        // The full presentation decision, not the bare companion flag: Eleven's
+        // conversations (setup/welcome) are chatOnly companions on the web but
+        // run on the FLOW interpreter here — presentation() puts flow first,
+        // and a chat-only companion has no interface to split with, so both
+        // fall through to the ladder's later branches (a bare isCompanion
+        // check split Eleven into two copies of the same chat).
+        guard t.isApp else { return false }
+        switch store.registry.presentation(t.appId ?? "") {
+        case .schema(let companion):
+            return companion
+        case .companion(_, let chatOnly, _):
+            return !chatOnly
+        default:
+            return false // flow and takeover
+        }
     }
 
     private func appModeBinding(_ t: ChatThread) -> Binding<AppViewMode> {

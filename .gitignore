@@ -13,6 +13,7 @@
 # the dev bot's keys/device token. (The db they point at is covered by *.db.)
 .lchat-dev.json
 .lchat-dev-bot.json
+.lchat-dev-hooks.json
 .lchat-dev.db*
 .lchat-dev.vapid
 .lchat-dev-blobs/
