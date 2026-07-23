@@ -1067,7 +1067,13 @@ const spaceAppUnread = {}; // appName → unseen activity (local, like the rows 
 // band see the installs. Safe to call repeatedly — re-seeding + catch-up
 // converge.
 async function loadSpaceThread() {
-  if (embed || !instanceKey) return;
+  // Embeds included, when the native shell seeded the instance key (the
+  // phase-4 lift, docs/native-apps.md): a command host that knows the space
+  // thread routes space-installed apps' commands correctly — /gif works
+  // natively where installed. Without the key (not granted, or an old
+  // native shell), the bail stands and space commands answer "isn't
+  // available here yet", exactly as before.
+  if (!instanceKey) return;
   try {
     const r = await (await fetch(`/api/space-thread?token=${encodeURIComponent(session.token)}`)).json();
     if (!r.id || !r.open_key) return; // no space installs yet
@@ -1420,14 +1426,31 @@ async function bootEmbed() {
     // purely that app's interface). Assigned directly — the groupapps fold
     // hasn't run yet, so setAppThreadView's guard would reject it here; the
     // open below folds state and refreshGroupAppsUI applies the view.
-    if (embed.app) {
+    if (embed.app && !embed.space) {
       groupAppView[tid] = embed.app;
       appThreadView[tid] = "interface";
     }
     renderApp();
-    await openThread(tid);
+    if (embed.space && embed.app) {
+      // 🤖 A SPACE APP's surface (docs/native-apps.md phase 4): this page is
+      // that app rendered full-pane over the space thread — the web's own
+      // openSpaceApp path, never a chat (the space thread has no chat
+      // surface; without the flag the dm-fallback row above would mount the
+      // conversation feed). The seed's thread IS the space thread, so its
+      // key is already in place; fold its state, then open the app.
+      spaceThreadId = tid;
+      await seedAppState(tid, { full: true });
+      openSpaceApp(embed.app);
+    } else {
+      await openThread(tid);
+    }
     connectWS();
     installNativeBridge();
+    // Space-installed apps' commands route in this host too (phase 4): learn
+    // the space thread when the native shell seeded the instance key.
+    // Deliberately not awaited — {ready} must not wait on it; a command
+    // racing the load still answers honestly ("isn't available here yet").
+    if (!embed.space) loadSpaceThread();
     // Cross-thread command routing (docs/native-apps.md phase 3): resolving
     // an app's personal thread needs decrypted name_blobs this page can't
     // open — route the resolution through the native shell instead of the

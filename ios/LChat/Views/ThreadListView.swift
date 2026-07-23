@@ -106,6 +106,16 @@ struct ThreadListView: View {
                 if filtering { filterChip }
             }
         }
+        // The SPACE BAND (docs/native-apps.md phase 4): space-wide installs,
+        // folded from the space thread and filtered through the registry —
+        // in-layout via the inset, tucked above the home indicator.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if search.trimmingCharacters(in: .whitespaces).isEmpty {
+                SpaceBand(spaceApps: store.spaceApps, registry: store.registry) { app in
+                    path.append(.spaceApp(app))
+                }
+            }
+        }
         .searchable(text: $search, prompt: "Search chats")
         // A fresh member lands straight in Eleven's welcome conversation (the
         // web's maybeStartWelcome, natively): open the welcome app-thread on

@@ -61,7 +61,7 @@ for (const a of report) {
   assert.strictEqual(typeof a.openEvent, "string");
   assert.ok(Array.isArray(a.places));
   for (const p of a.places) assert.ok(["you", "chat", "space"].includes(p), `place ${p} unknown`);
-  for (const k of ["listed", "quiet", "member", "companion", "chatOnly", "chatReadOnly"]) {
+  for (const k of ["listed", "quiet", "member", "surface", "companion", "chatOnly", "chatReadOnly"]) {
     assert.strictEqual(typeof a[k], "boolean", `${a.name}.${k} is a boolean`);
   }
   assert.ok(["chat", "split", "interface"].includes(a.defaultView), `${a.name}.defaultView normalized`);

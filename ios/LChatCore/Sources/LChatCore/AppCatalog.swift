@@ -54,6 +54,11 @@ public struct AppManifest: Codable, Equatable, Sendable, Identifiable {
     /// rule). Optional on the wire: reports from earlier bridge versions
     /// don't carry it, and missing must read as ungated (their behaviour).
     public var requiresService: String?
+    /// Whether the app has an openable surface (a render) — command-only
+    /// apps (gif) get no sidebar/space-band row. Optional on the wire:
+    /// reports from earlier bridge versions don't carry it; treat missing
+    /// as "has one" (the safer default for rows).
+    public var surface: Bool?
     // The presentation contract, pre-answered by the reporting page (the same
     // rules as appWantsChatView / appChatOnly / appDefaultView) so native
     // never re-derives it: companion = has a Chat view; chatOnly = ONLY a

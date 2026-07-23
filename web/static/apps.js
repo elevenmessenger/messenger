@@ -562,6 +562,9 @@ export function appCatalogReport() {
     // "installs" once you've linked DNSimple — the pickers hide gated apps
     // until /api/connected lists the service (newchat.js matchingApps).
     requiresService: app.requiresService || "",
+    // Whether the app HAS an openable surface (a render) — command-only apps
+    // (gif) get no sidebar/space-band row anywhere, native included.
+    surface: typeof app.render === "function",
     // The presentation contract, pre-answered (same rules as appWantsChatView
     // / appChatOnly / appDefaultView) so native never re-derives it: companion
     // = has a Chat view; chatOnly = ONLY a Chat view; otherwise no companion
