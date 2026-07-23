@@ -176,7 +176,7 @@ struct NewChatPopover: View {
                             .padding(EdgeInsets(top: 10, leading: 8, bottom: 2, trailing: 0))
                         ForEach(store.registry.groupApps) { app in
                             groupAppRow((id: app.name, title: app.title, glyph: app.glyph,
-                                         symbol: AppIdentity.symbol(for: app.name) ?? "square.grid.2x2"))
+                                         symbol: AppIdentity.symbol(for: app.name)))
                         }
                     }
                 }
@@ -402,7 +402,7 @@ struct NewChatPopover: View {
 
     // A tickable row for a shared app in group mode — same shape as personRow's
     // multi-select, the app's glyph for a face.
-    private func groupAppRow(_ entry: (id: String, title: String, glyph: String, symbol: String)) -> some View {
+    private func groupAppRow(_ entry: (id: String, title: String, glyph: String, symbol: String?)) -> some View {
         Button {
             if selectedApps.contains(entry.id) {
                 selectedApps.remove(entry.id)
