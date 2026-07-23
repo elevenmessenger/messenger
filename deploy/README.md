@@ -93,8 +93,9 @@ ssh root@<box> '/opt/lchat/lchat add-instance chat.example.com'
 #    and deploy/lchat-env-install + deploy/lchat-svc -> /usr/local/sbin/ (0755),
 #    add each operator's WireGuard peer, close public 22, and run
 #    `lchat bootstrap --ssh-noroot` — writes the PermitRootLogin-no drop-in
-#    (/etc/ssh/sshd_config.d/10-lchat-noroot.conf; the 10- prefix wins sshd's
-#    first-match over the 50-hardening.conf default), validates, reloads sshd.
+#    (/etc/ssh/sshd_config.d/10-lchat-noroot.conf), validates, reloads sshd,
+#    and confirms the EFFECTIVE config reports no (sshd is first-match-wins;
+#    a pre-existing drop-in sorting before 10- silently wins otherwise).
 #    It refuses until lchat-operators has members, and every later full
 #    bootstrap converges the same drop-in — a box that missed the step picks
 #    it up on the next provision pass, root shell not required.

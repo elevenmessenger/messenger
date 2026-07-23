@@ -677,10 +677,14 @@ else binds a unix socket and needs no capabilities (`CapabilityBoundingSet=`).
   `/usr/local/sbin/lchat-env-install` (mode `0755`), add the WireGuard peers —
   and then disable root logins: `lchat bootstrap --ssh-noroot` writes the
   drop-in `/etc/ssh/sshd_config.d/10-lchat-noroot.conf` (`PermitRootLogin
-  no`), validates with `sshd -t`, and reloads sshd. The `10-` prefix matters:
-  sshd_config is first-match-wins, so the drop-in must sort *before* the
-  box's `50-hardening.conf` (which sets `prohibit-password`) to take effect —
-  confirm with `sshd -T | grep permitrootlogin` before trusting the flip.
+  no`), validates with `sshd -t`, reloads sshd, and then **confirms the
+  effective config** (`sshd -T`) actually reports `no` — failing loudly when
+  it doesn't. That last check exists because sshd_config is first-match-wins
+  and a box hardened before this verb existed can carry a drop-in that sorts
+  *before* `10-` (kepler's `00-hardening.conf`, found 2026-07-23, silently
+  kept `prohibit-password`); the fix is renaming the offender to sort after
+  `10-` (keeping its other directives, e.g. `PasswordAuthentication no`,
+  effective) and re-running the verb.
   The verb refuses until the `lchat-operators` group has members (a fresh box
   can't shut root out before anyone else can get in), and every full
   `bootstrap` run converges the same drop-in once operators exist — so a box

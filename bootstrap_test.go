@@ -427,12 +427,14 @@ func TestNoRootDropIn(t *testing.T) {
 }
 
 // TestApplyNoRootSSH covers the converge flow with the exec seams stubbed:
-// fresh write reloads sshd, an already-correct file is a silent no-op, and a
+// fresh write reloads sshd, an already-correct file is a silent no-op, a
 // failed validation restores exactly the prior state (file absent or prior
-// content) so sshd's next real restart can never hit config it would refuse.
+// content) so sshd's next real restart can never hit config it would refuse,
+// and a drop-in that fails the EFFECTIVE-config check errors on both the
+// fresh and idempotent paths (the kepler 00-hardening.conf shape).
 func TestApplyNoRootSSH(t *testing.T) {
-	oldCheck, oldSysctl := sshdCheck, systemctl
-	defer func() { sshdCheck, systemctl = oldCheck, oldSysctl }()
+	oldCheck, oldSysctl, oldEff := sshdCheck, systemctl, sshdRootLogin
+	defer func() { sshdCheck, systemctl, sshdRootLogin = oldCheck, oldSysctl, oldEff }()
 
 	var reloads []string
 	systemctl = func(args ...string) error {
@@ -440,6 +442,7 @@ func TestApplyNoRootSSH(t *testing.T) {
 		return nil
 	}
 	sshdCheck = func() error { return nil }
+	sshdRootLogin = func() (string, error) { return "no", nil }
 
 	p := filepath.Join(t.TempDir(), "10-lchat-noroot.conf")
 	changed, err := applyNoRootSSH(p)
@@ -482,5 +485,24 @@ func TestApplyNoRootSSH(t *testing.T) {
 	}
 	if _, statErr := os.Stat(p2); !os.IsNotExist(statErr) {
 		t.Errorf("failed validation left the drop-in behind (stat err %v)", statErr)
+	}
+
+	// An earlier-sorting file overriding the drop-in (effective config stays
+	// prohibit-password): the fresh write must error — success here is the
+	// kepler bug — and the drop-in stays in place (inert, not harmful) for the
+	// re-run after the operator fixes the ordering.
+	sshdCheck = func() error { return nil }
+	sshdRootLogin = func() (string, error) { return "prohibit-password", nil }
+	p3 := filepath.Join(t.TempDir(), "10-lchat-noroot.conf")
+	if _, err = applyNoRootSSH(p3); err == nil || !strings.Contains(err.Error(), "first-match-wins") {
+		t.Fatalf("ineffective drop-in: err = %v, want first-match-wins explanation", err)
+	}
+	if b, _ := os.ReadFile(p3); string(b) != noRootConf {
+		t.Errorf("ineffective drop-in should stay in place, got %q", b)
+	}
+	// Same on the idempotent path: an already-correct file that isn't winning
+	// must not report success.
+	if _, err = applyNoRootSSH(p3); err == nil {
+		t.Fatal("idempotent apply over an ineffective drop-in should error")
 	}
 }
