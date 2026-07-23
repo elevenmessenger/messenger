@@ -547,6 +547,10 @@ export function appCatalogReport() {
     listed: !!app.listed,
     quiet: !!app.quiet,
     member: !!app.memberApp,
+    // The connected-service gate ("" = ungated): DNSimple's app only
+    // "installs" once you've linked DNSimple — the pickers hide gated apps
+    // until /api/connected lists the service (newchat.js matchingApps).
+    requiresService: app.requiresService || "",
     // The presentation contract, pre-answered (same rules as appWantsChatView
     // / appChatOnly / appDefaultView) so native never re-derives it: companion
     // = has a Chat view; chatOnly = ONLY a Chat view; otherwise no companion

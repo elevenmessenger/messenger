@@ -25,6 +25,11 @@ import Foundation
 @MainActor
 public final class AppRegistry: ObservableObject {
     @Published public private(set) var manifests: [String: AppManifest] = [:]
+    /// The space's connected third-party services (GET /api/connected) — the
+    /// pickers hide service-gated apps (manifest.requiresService) until their
+    /// service is in this set, mirroring the web (newchat.js: "until it
+    /// arrives, gated apps stay hidden — no flash of a not-yet-usable app").
+    @Published public private(set) var connectedServices: Set<String> = []
 
     public let origin: String
     private var reported = false // a live report landed this launch
@@ -82,6 +87,12 @@ public final class AppRegistry: ObservableObject {
     /// avoid re-pulling from every webview that becomes ready.
     public var hasLiveReport: Bool { reported }
 
+    /// Fold the connected-services set (ThreadStore fetches it) — gated apps
+    /// appear/disappear from the pickers with it.
+    public func updateConnected(_ services: Set<String>) {
+        if services != connectedServices { connectedServices = services }
+    }
+
     // ---- reads ------------------------------------------------------------
 
     public func manifest(_ id: String?) -> AppManifest? {
@@ -136,8 +147,15 @@ public final class AppRegistry: ObservableObject {
     }
 
     private func listedApps(place: String) -> [AppManifest] {
-        manifests.values.filter { $0.places.contains(place) && $0.listed }
+        manifests.values.filter { $0.places.contains(place) && $0.listed && serviceAvailable($0) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    // The web's matchingApps gate: an app naming a required service shows
+    // only once that service is connected. Missing/empty = ungated.
+    private func serviceAvailable(_ m: AppManifest) -> Bool {
+        guard let svc = m.requiresService, !svc.isEmpty else { return true }
+        return connectedServices.contains(svc)
     }
 
     /// The read-time install filter (the web's groupAppsFor/spaceAppsFor

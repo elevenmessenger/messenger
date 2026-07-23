@@ -33,6 +33,7 @@ public final class ThreadStore: ObservableObject {
     /// This space's app registry (docs/native-apps.md Layer 1) — the one
     /// source for app titles, glyphs, places, presentation, and pickers.
     public var registry: AppRegistry { AppRegistry.shared(origin: instance.origin) }
+    private var connectedFetchedAt = Date.distantPast
     // Sealed-branding latch: the decrypted name, resolved at most once per
     // store lifetime (see refresh — the resolver is a 600k-iteration PBKDF2).
     private var sealedInstanceName: String?
@@ -323,6 +324,16 @@ public final class ThreadStore: ObservableObject {
         // space thread's live frames carry changes from then on).
         let ik = instanceKeyB64
         Task { await spaceApps.loadIfNeeded(instanceKeyB64: ik) }
+        // Connected services (the pickers' service-app gate) — refresh fires
+        // on every socket frame, so throttle the fetch to once a minute.
+        if Date().timeIntervalSince(connectedFetchedAt) > 60 {
+            connectedFetchedAt = Date()
+            Task { [weak self] in
+                guard let self, let api = self.api,
+                      let services = await api.connectedServices() else { return }
+                self.registry.updateConnected(services)
+            }
+        }
     }
 
     /// A space_thread prod (the content-free "it was just created" frame) or
