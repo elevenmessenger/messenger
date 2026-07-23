@@ -1652,6 +1652,19 @@ function installNativeBridge() {
     // choice, an unknown type, or a member app (its hook runs only in the
     // sandbox, never here). `title` rides along so native names the bubble
     // without re-deriving it.
+    // The app-host protocol, voice surfaces: the sidebar line for one app
+    // event — the app's own preview hook (opts.you = the actor is the
+    // reader), defaulting to the actor-prefixed chat projection (appPreview's
+    // chain). null = leave the row's line alone.
+    previewEvent(event, you) {
+      try {
+        if (!event || typeof event.type !== "string") return null;
+        const text = appPreview(event, { you: !!you });
+        return text ? { text } : null;
+      } catch {
+        return null;
+      }
+    },
     projectEvent(event, group) {
       try {
         if (!event || typeof event.type !== "string") return null;
@@ -2305,7 +2318,7 @@ async function applyThreads(r) {
         // instead (same as the live path below), leaving the row's stale
         // preview in place when the app declares none (silent, not blank).
         if (isAppType(payload.type)) {
-          const pv = appPreview(payload);
+          const pv = appPreview(payload, { you: payload.uid && payload.uid === myUserId });
           if (pv) threadPreview[t.id] = pv;
         } else if (payload.type !== "reaction") {
           // A trailing reaction event stays silent (like the live path) —
@@ -7616,7 +7629,7 @@ function connectWS() {
         foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
         const owner = appForType(payload.type);
         if (owner && owner.name !== "installs") {
-          const pv = appPreview(payload);
+          const pv = appPreview(payload, { you: payload.uid && payload.uid === myUserId });
           if (pv) spaceAppPreview[owner.name] = pv;
           const seeing = activeId === spaceThreadId && spaceAppOpen === owner.name;
           if (!seeing && appUnread(payload) && !ownMessage(payload, myUserId, session.name)) spaceAppUnread[owner.name] = true;
@@ -7638,7 +7651,7 @@ function connectWS() {
         }
       }
       notifyLive(tid, payload);
-      const pv = appPreview(payload);
+      const pv = appPreview(payload, { you: payload.uid && payload.uid === myUserId });
       if (pv) threadPreview[tid] = pv;
       if (tid !== activeId && appUnread(payload) && !ownMessage(payload, myUserId, session.name)) {
         unread[tid] = true;

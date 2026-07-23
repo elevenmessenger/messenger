@@ -1074,7 +1074,8 @@ public final class ChatFeedModel: ObservableObject {
                     reacts.append(p)
                     continue
                 }
-                guard let p = Self.renderable(row.blob, key: key, group: wantGroupApps)
+                guard let p = Self.renderable(row.blob, key: key, group: wantGroupApps,
+                                              myUserId: myUserId)
                 else {
                     // An app event with no built-in projection: stash it for
                     // the app-host query (docs/native-apps.md phase 5) — the
@@ -1175,6 +1176,7 @@ public final class ChatFeedModel: ObservableObject {
             guard let id = frame.id, let blob = frame.blob, let key else { return }
             let at = frame.created_at ?? 0
             let wantGroupApps = threadKind == "group"
+            let myUserId = self.myUserId // captured — the decrypt closure runs off-main
             // A stored frame is either an encrypted reaction event or a
             // chat/app message (with an optional group-apps projection) —
             // decrypt off-main either way, then fold the right shape on main.
@@ -1183,7 +1185,8 @@ public final class ChatFeedModel: ObservableObject {
                    p.isReactionEvent {
                     return .reaction(p)
                 }
-                let payload = Self.renderable(blob, key: key, group: wantGroupApps)
+                let payload = Self.renderable(blob, key: key, group: wantGroupApps,
+                                              myUserId: myUserId)
                 return .message(payload,
                                 wantGroupApps ? Self.groupAppsEvent(blob, key: key) : nil,
                                 payload == nil ? AppChatProjection.unprojected(blob, key: key) : nil)
@@ -1476,10 +1479,15 @@ public final class ChatFeedModel: ObservableObject {
                 // line keeps the actor's attribution; a bot bubble wears the
                 // app's title. Folding via foldDecrypted also mirrors it into
                 // the store, so a reopen renders it without re-querying.
+                var text = line.text
+                if group, line.action {
+                    let you = item.ev.uid == self.myUserId && !self.myUserId.isEmpty
+                    text = "\(you ? "You" : (item.ev.name.isEmpty ? "Someone" : item.ev.name)) \(text)"
+                }
                 let p = MessagePayload(type: "chat",
                                        uid: line.action ? item.ev.uid : nil,
                                        name: line.action ? item.ev.name : line.title,
-                                       text: line.text,
+                                       text: text,
                                        ts: item.ev.ts.map { Int64($0) },
                                        action: line.action,
                                        attachments: nil,
@@ -1494,15 +1502,25 @@ public final class ChatFeedModel: ObservableObject {
     // this is that projection natively: decode the richer event and synthesize
     // a renderable payload (bot bubble or action line).
     nonisolated public static func renderable(_ blob: String, key: GroupKey,
-                                              group: Bool = false) -> MessagePayload? {
+                                              group: Bool = false,
+                                              myUserId: String = "") -> MessagePayload? {
         guard let p = try? key.decryptJSON(MessagePayload.self, blob: blob) else { return nil }
         if p.isRenderableChat { return p }
         guard let ev = try? key.decryptJSON(AppChatProjection.AppEvent.self, blob: blob),
               let proj = AppChatProjection.project(ev, group: group) else { return nil }
+        // A GROUP action line wears its actor in the text itself ("You added
+        // “buy milk” to the to-dos") — the web's foldGroupAppEventBubble
+        // prefix, mirrored, so the centred native action row (which renders
+        // text alone) says who acted. Personal threads keep the terse line.
+        var text = proj.text
+        if group, proj.action {
+            let you = !myUserId.isEmpty && p.uid == myUserId
+            text = "\(you ? "You" : (p.name ?? "Someone")) \(text)"
+        }
         return MessagePayload(type: "chat",
                               uid: proj.action ? p.uid : nil,
                               name: proj.action ? p.name : AppChatProjection.title(proj.appID),
-                              text: proj.text,
+                              text: text,
                               ts: p.ts,
                               action: proj.action,
                               attachments: nil,

@@ -1751,11 +1751,17 @@ struct NativeChatView: View {
             // customise further via their events' notice field, which the
             // projections already read (remind.fire).
             var body = p
+            var actorBaked = false
             if !p.isRenderableChat {
                 guard let proj = ChatFeedModel.renderable(blob, key: key,
-                                                          group: thread.kind == "group")
+                                                          group: thread.kind == "group",
+                                                          myUserId: myUserId)
                 else { return }
                 body = proj
+                // Group action lines carry their actor in the text now
+                // ("James added …") — prefixing the sender again would
+                // stutter ("James James added …").
+                actorBaked = thread.kind == "group" && proj.action == true
             }
             // The banner text mirrors the iOS extension exactly — and it must
             // never be empty: macOS re-lays-out a communication banner with no
@@ -1769,7 +1775,7 @@ struct NativeChatView: View {
             // An action line reads as one sentence ("Bob added “buy milk”");
             // in a DM the title already names the sender; groups prefix them.
             if body.action == true {
-                content.body = "\(sender) \(text)"
+                content.body = actorBaked ? text : "\(sender) \(text)"
             } else {
                 content.body = thread.kind == "group" ? "\(sender): \(text)" : text
             }

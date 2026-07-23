@@ -373,6 +373,26 @@ allVectors.chat.forEach((vector) => {
   }
 });
 
+// The GROUP chat projections are cross-platform spec (AppChatProjection
+// mirrors the wording natively): run the REAL app's chatMessage against any
+// vector that declares one — the fold tests above use local handlers, but
+// wording must come from the shipping module.
+const { app: realTodoApp } = await import("../web/static/apps/todo.js");
+allVectors.todo.forEach((vector) => {
+  if (!("expected_group_chat_projection" in vector)) return;
+  test(`todo group projection: ${vector.name}`, () => {
+    const line = realTodoApp.chatMessage(vector.event, { group: true });
+    const expected = vector.expected_group_chat_projection;
+    if (expected === null) {
+      assert.strictEqual(line, null);
+      return;
+    }
+    const got = typeof line === "string" ? { text: line, action: false }
+      : { text: line.text, action: !!line.action };
+    assert.deepStrictEqual(got, expected);
+  });
+});
+
 // Test todo vectors
 allVectors.todo.forEach((vector) => {
   if (vector.name === "todo_add") {

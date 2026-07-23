@@ -174,6 +174,31 @@ public final class CommandHost: NSObject, WKScriptMessageHandler {
         }
     }
 
+    /// The sidebar line for one decrypted app event (docs/native-apps.md
+    /// voice surfaces) — the app's own preview hook via
+    /// window.lchatNative.previewEvent, defaulting in the engine to the
+    /// actor-prefixed chat projection. nil = leave the fast-path line.
+    public func previewEvent(_ eventJSON: String, you: Bool) async -> String? {
+        for _ in 0..<20 where !ready {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+        guard ready,
+              let data = try? JSONSerialization.data(withJSONObject: [eventJSON]),
+              let arg = String(data: data, encoding: .utf8) else { return nil }
+        let js = """
+        (function(a){ var n = window.lchatNative;
+          if (!n || !n.previewEvent) return null;
+          try { var r = n.previewEvent(JSON.parse(a[0]), \(you ? "true" : "false"));
+                return r && r.text ? r.text : null; }
+          catch (e) { return null; } })(\(arg))
+        """
+        return await withCheckedContinuation { cont in
+            web.evaluateJavaScript(js) { result, _ in
+                cont.resume(returning: (result as? String).flatMap { $0.isEmpty ? nil : $0 })
+            }
+        }
+    }
+
     public func dismissPanel() {
         web.evaluateJavaScript(
             "window.lchatNative && window.lchatNative.dismissPanel && window.lchatNative.dismissPanel()",

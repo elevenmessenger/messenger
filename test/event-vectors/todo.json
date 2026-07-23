@@ -25,7 +25,11 @@
         ]
       },
       "expected_chat_projection": {
-        "text": "added \"buy milk\"",
+        "text": "added “buy milk”",
+        "action": true
+      },
+      "expected_group_chat_projection": {
+        "text": "added “buy milk” to the to-dos",
         "action": true
       }
     },
