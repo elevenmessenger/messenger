@@ -10,13 +10,15 @@ import { scrollToMessage } from "/static/apps/chat.js";
 import { session, threads, threadKeys, myUserId, threadName } from "/static/shellstate.js";
 import { relTime } from "/static/format.js";
 
-// The three shell behaviours search rides: navigation into a result's thread,
-// the chat-thread predicate, and scroll-back paging for the deep walk.
+// The shell behaviours search rides: navigation into a result's thread, the
+// chat-thread predicate, scroll-back paging for the deep walk, and the chat
+// list's avatar painter (so Conversations rows wear the same faces).
 let openThreadFn = () => {};
 let chatAppFor = () => null;
 let chatAppLoadOlder = async () => {};
+let threadAvatarFn = () => document.createElement("span");
 export function wireSearch(deps) {
-  ({ openThread: openThreadFn, chatAppFor, chatAppLoadOlder } = deps);
+  ({ openThread: openThreadFn, chatAppFor, chatAppLoadOlder, threadAvatar: threadAvatarFn } = deps);
 }
 
 // ---- message search (#586) -------------------------------------------------
@@ -103,11 +105,17 @@ document.addEventListener("click", (e) => {
   clearSearch(false);
 });
 
+// Every navigable row in the dropdown — Conversations and Messages alike —
+// in visual order (section headers are presentational, never cursor stops).
+function optionRows(s) {
+  return [...s.list.querySelectorAll('[role="option"]')];
+}
+
 // The keyboard cursor: focus never leaves the search box — the highlighted
 // row (top hit by default, so plain Enter opens it with no arrowing) is a
 // virtual cursor the box's aria-activedescendant tracks, combobox-style.
 function setCursor(s, row) {
-  for (const r of s.list.children) {
+  for (const r of optionRows(s)) {
     r.classList.toggle("active", r === row);
     r.setAttribute("aria-selected", String(r === row));
   }
@@ -136,7 +144,7 @@ document.addEventListener("keydown", (e) => {
   }
   const s = resultsScaffold();
   if (!s) return;
-  const rows = [...s.list.children];
+  const rows = optionRows(s);
   const cur = rows.findIndex((r) => r.classList.contains("active"));
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
@@ -154,6 +162,9 @@ document.addEventListener("keydown", (e) => {
 
 async function runMessageSearch(query) {
   const mySeq = ++searchSeq;
+  // Conversations (and any already-indexed hits) paint before the first
+  // decrypt — a name search answers instantly, whatever the index is up to.
+  renderSearchResults(query);
   // Stream: render after each thread's ensure, so a big space's first search
   // shows hits as they decrypt instead of a long blank box.
   for (const t of searchableThreads()) {
@@ -178,7 +189,7 @@ function resultsScaffold() {
     const list = document.createElement("div");
     list.id = "msg-results-list"; // the search box's aria-controls target
     list.setAttribute("role", "listbox");
-    list.setAttribute("aria-label", "Message search results");
+    list.setAttribute("aria-label", "Search results");
     const footer = document.createElement("div");
     box.append(status, list, footer);
   }
@@ -186,18 +197,72 @@ function resultsScaffold() {
   return { box, status, list, footer };
 }
 
+// Conversations whose name matches the query — the same predicate the chat
+// list filters by, so the dropdown finds exactly what the (covered) list
+// would show, closed chats included. Most recent first, capped so message
+// hits keep the room.
+function conversationHits(query) {
+  const q = query.toLowerCase();
+  return threads
+    .filter((t) => (threadName[t.id] || "").toLowerCase().includes(q))
+    .sort((a, b) => (b.last_at || b.created_at || 0) - (a.last_at || a.created_at || 0))
+    .slice(0, 8);
+}
+
+// A muted section header inside the listbox — visual structure only, so the
+// keyboard cursor and aria-activedescendant skip straight over it.
+function sectionHeader(text) {
+  const h = document.createElement("div");
+  h.className = "msg-results-count";
+  h.setAttribute("role", "presentation");
+  h.textContent = text;
+  return h;
+}
+
 function renderSearchResults(query) {
   const s = resultsScaffold();
   if (!s) return;
+  const convs = conversationHits(query);
   const hits = searchIdx.query(query);
   s.box.classList.remove("hidden");
-  let statusText = hits.length
+  // One live region, one voice: the summary covers both sections (and the
+  // deep walk's narration below).
+  const msgPart = hits.length
     ? `${hits.length}${hits.length === 50 ? "+" : ""} message${hits.length === 1 ? "" : "s"}`
     : "No messages found";
-  // The deep walk's narration shares the single live region — one voice.
+  let statusText = convs.length
+    ? `${convs.length} conversation${convs.length === 1 ? "" : "s"} · ${msgPart}`
+    : hits.length
+      ? msgPart
+      : "No matches found";
   if (searchBackfill) statusText += ` · ${searchBackfill.progress}`;
   if (s.status.textContent !== statusText) s.status.textContent = statusText;
   s.list.textContent = "";
+  // ---- Conversations: matching chats, straight to the thread ---------------
+  // The consolidated dropdown covers the chat list it floats over — so the
+  // chats a name-search finds must be clickable HERE, not under it.
+  if (convs.length) {
+    s.list.appendChild(sectionHeader("Conversations"));
+    for (const t of convs) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "msg-result conv-result";
+      row.appendChild(threadAvatarFn(t));
+      const name = document.createElement("span");
+      name.className = "conv-result-name";
+      name.textContent = threadName[t.id] || "Chat";
+      row.appendChild(name);
+      row.dataset.key = `t:${t.id}`;
+      row.id = `conv-hit-${t.id}`; // aria-activedescendant target
+      row.setAttribute("role", "option");
+      row.onclick = () => {
+        clearSearch(false);
+        openThreadFn(t.id);
+      };
+      s.list.appendChild(row);
+    }
+    if (hits.length) s.list.appendChild(sectionHeader("Messages"));
+  }
   for (const h of hits) {
     const row = document.createElement("button");
     row.type = "button";
@@ -229,8 +294,9 @@ function renderSearchResults(query) {
   }
   // The cursor lands on the top hit unless the member had arrowed to a hit
   // that's still in the (streamed re-)rendered list.
-  const kept = [...s.list.children].find((r) => r.dataset.key === searchCursorKey);
-  setCursor(s, kept || s.list.firstChild);
+  const rows = optionRows(s);
+  const kept = rows.find((r) => r.dataset.key === searchCursorKey);
+  setCursor(s, kept || rows[0] || null);
   const filter = document.getElementById("chat-filter");
   if (filter) filter.setAttribute("aria-expanded", "true");
   renderSearchFooter(query);
