@@ -1590,6 +1590,19 @@ struct NativeChatView: View {
                 store.applyDMClosed(threadID: tid, closed: frame.type == "dm_closed")
                 return
             }
+            // The space thread was just created somewhere (content-free prod,
+            // spacethread.go) — fetch it and fold its installs.
+            if frame.type == "space_thread" {
+                Task { await store.reloadSpaceApps() }
+                return
+            }
+            // The space thread's own frames: fold installs in place — the
+            // thread never appears in /api/threads, so a refresh would learn
+            // nothing about it.
+            if let tid = frame.thread_id, tid == store.spaceApps.threadID {
+                store.spaceApps.handleLive(frame)
+                return
+            }
             // Any stored-message mutation anywhere in the instance refreshes
             // the sidebar (previews, ordering, unread) — debounced so a burst
             // is one refresh. role_changed rides the same path: an admin

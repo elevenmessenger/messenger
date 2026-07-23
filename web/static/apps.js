@@ -529,6 +529,41 @@ export function appIsQuiet(name) {
   return !!(app && app.quiet);
 }
 
+// appCatalogReport serializes the registered-app catalogue for the NATIVE
+// shell — the app-host protocol (docs/native-apps.md). The native apps can't
+// execute app JS, so this page (which just did, across all three tiers:
+// built-in, admin custom, member) reports every app's manifest facts as plain
+// JSON: identity, places, presentation, and commands. That one report is what
+// lets native drive its registry, pickers, surface routing, and composer
+// typeahead for ANY app with zero per-app native code. Plain data only — a
+// WKWebView evaluateJavaScript call returns it directly.
+export function appCatalogReport() {
+  return apps.map((app) => ({
+    name: app.name,
+    title: app.title || app.name,
+    glyph: app.glyph || "▦",
+    places: [...app.places],
+    listed: !!app.listed,
+    quiet: !!app.quiet,
+    member: !!app.memberApp,
+    // The presentation contract, pre-answered (same rules as appWantsChatView
+    // / appChatOnly / appDefaultView) so native never re-derives it: companion
+    // = has a Chat view; chatOnly = ONLY a Chat view; otherwise no companion
+    // means the app's render takes over the whole surface.
+    companion: typeof app.chatMessage === "function",
+    chatOnly: !!(typeof app.chatMessage === "function" && app.chatOnly),
+    chatReadOnly: !!app.chatReadOnly,
+    defaultView: app.defaultView === "chat" || app.defaultView === "interface" ? app.defaultView : "split",
+    defaultCommand: app.defaultCommand && app.commands[app.defaultCommand] ? app.defaultCommand : "",
+    commands: Object.entries(app.commands).map(([name, c]) => ({
+      name,
+      desc: c.desc || "",
+      args: c.args || "",
+      local: !!c.local,
+    })),
+  }));
+}
+
 // appWantsChatView decides how a personal app-thread presents. An app that
 // implements chatMessage(event) — the hook projecting its events into chat
 // bubbles / action lines — opts into the COMPANION view: a Chat conversation of

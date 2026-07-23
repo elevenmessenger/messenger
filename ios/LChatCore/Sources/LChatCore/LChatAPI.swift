@@ -157,6 +157,18 @@ public struct LChatAPI {
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
+    /// The instance's hidden space thread backing space-wide app installs
+    /// (spacethread.go): (id, its open_key — the thread key wrapped under the
+    /// INSTANCE key) once created, or (nil, "") when no space thread exists
+    /// yet ({} on the wire). nil on a network error, so callers keep held
+    /// state instead of reading a blip as "no installs".
+    public func spaceThread() async -> (id: String?, openKey: String)? {
+        struct Resp: Codable { let id: String?; let open_key: String? }
+        guard let r = try? await getJSON("/api/space-thread", Resp.self) else { return nil }
+        guard let id = r.id, !id.isEmpty else { return (nil, "") }
+        return (id, r.open_key ?? "")
+    }
+
     /// Messages in a thread after a cursor id — used to count unread (the feed
     /// itself is rendered by the webview).
     public func messages(thread: String, after: Int64) async -> [ServerMessage] {
