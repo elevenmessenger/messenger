@@ -38,6 +38,11 @@ public struct AppManifest: Codable, Equatable, Sendable, Identifiable {
     /// A member-built app (user content, sandbox-executed) — vs built-in or
     /// admin-installed custom.
     public var member: Bool
+    /// Native chrome (docs/icons.md), declared in the app's own JS beside its
+    /// web logo: the SF Symbols name this app's avatar renders ("" = none)…
+    public var symbol: String?
+    /// …or the vendored template asset (Marks/<name>.png) for brand apps.
+    public var mark: String?
     /// The event that makes the app's content visible after an add (board's
     /// "board.open") — "" / missing = none. The add flows fire it right after
     /// groupapps.add lands, like the web's installGroupApp; without it the

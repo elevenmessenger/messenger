@@ -125,6 +125,10 @@ public final class ThreadStore: ObservableObject {
     /// the loading scene is a truly-first-visit state.
     public func hydrate() async {
         guard threads.isEmpty else { return }
+        // Touch the registry before the first rows publish: its init pushes
+        // the seed's decoration (app symbols/marks) into AppIdentity, so the
+        // first frame's rows wear their chrome instead of flashing emoji.
+        _ = registry
         let origin = instance.origin
         let span = Perf.begin("threads.hydrate", slowMs: 500)
         defer { span.end() }

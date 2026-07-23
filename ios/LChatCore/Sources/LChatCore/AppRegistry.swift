@@ -49,6 +49,7 @@ public final class AppRegistry: ObservableObject {
         for m in Self.seed { merged[m.name] = m }
         for m in AppCatalog.load(origin: origin) ?? [] { merged[m.name] = m }
         manifests = merged
+        Self.pushDecoration(merged)
     }
 
     /// The bundled seed, decoded once for every registry (it's per-build,
@@ -80,6 +81,7 @@ public final class AppRegistry: ObservableObject {
         for m in apps { merged[m.name] = m }
         reported = true
         if merged != manifests { manifests = merged }
+        Self.pushDecoration(merged)
         let list = apps
         let origin = origin
         Task.detached(priority: .utility) {
@@ -90,6 +92,19 @@ public final class AppRegistry: ObservableObject {
     /// Whether a live report has landed this launch — the bridges use it to
     /// avoid re-pulling from every webview that becomes ready.
     public var hasLiveReport: Bool { reported }
+
+    // The apps' own declared native chrome (manifest symbol/mark — each app's
+    // JS spec, docs/icons.md) feeds AppIdentity, the pure renderer: nothing
+    // hand-kept natively can drift from what the apps say about themselves.
+    private static func pushDecoration(_ manifests: [String: AppManifest]) {
+        var symbols: [String: String] = [:]
+        var marks: [String: String] = [:]
+        for (name, m) in manifests {
+            if let sym = m.symbol, !sym.isEmpty { symbols[name] = sym }
+            if let mark = m.mark, !mark.isEmpty { marks[name] = mark }
+        }
+        AppIdentity.updateDecoration(symbols: symbols, marks: marks)
+    }
 
     /// The app set changed (an apps_changed frame reached a native socket):
     /// drop the once-per-launch pull latch so the next ready page — or the

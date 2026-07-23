@@ -50,6 +50,7 @@ export const app = defineApp({
   name: "dnsimple",
   title: "DNSimple",
   glyph: "🌐",
+  mark: "dnsimple", // native chrome: the vendored template asset iOS/Mac render (docs/icons.md)
   logo: LOGO_DNSIMPLE,
   places: ["you"],
   // Only listed in New chat once DNSimple is linked (shell.js gates on this).

@@ -84,6 +84,7 @@ export const app = defineApp({
   name: "github",
   title: "GitHub",
   glyph: "🐙",
+  mark: "github", // native chrome: the vendored template asset iOS/Mac render (docs/icons.md)
   logo: LOGO_GITHUB,
   places: ["you"],
   // Only listed in New chat once GitHub is linked (shell.js gates on this).

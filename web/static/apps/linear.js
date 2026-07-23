@@ -76,6 +76,7 @@ export const app = defineApp({
   name: "linear",
   title: "Linear",
   glyph: "📐",
+  mark: "linear", // native chrome: the vendored template asset iOS/Mac render (docs/icons.md)
   places: ["you"],
   // Only listed in New chat once Linear is linked (shell.js gates on this).
   requiresService: "linear",
