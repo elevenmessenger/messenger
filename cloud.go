@@ -407,6 +407,30 @@ func (s *cloudServer) deleteSpaceHandler(w http.ResponseWriter, r *http.Request)
 		writeControlErr(w, http.StatusNotFound, "not_found", "no such space for this account")
 		return
 	}
+	// A paid space's subscription dies with it — otherwise Stripe keeps
+	// charging for a space that no longer exists, and destroying the ledger row
+	// severs the payer's only route to the Billing Portal (Manage is per-space).
+	// Cancel-first, and refuse the destroy if the cancel fails, so a retry can
+	// still reach the subscription. Entitlement gates the attempt: a lapsed
+	// space keeps its old subscription id, and re-cancelling a canceled
+	// subscription is a Stripe error, not a no-op.
+	if ent, subID, err := s.db.spaceSubscription(id); err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "delete_failed", "db error")
+		return
+	} else if ent == entPaid && subID != "" {
+		if s.billing == nil {
+			writeControlErr(w, http.StatusConflict, "billing_unavailable",
+				"this space has an active subscription but billing is not configured — cancel it in Stripe first")
+			return
+		}
+		if err := s.billing.cancelSubscription(subID); err != nil {
+			log.Printf("cloud: cancel subscription %s for %s (id %d): %v", subID, host, id, err)
+			writeControlErr(w, http.StatusBadGateway, "cancel_failed",
+				"couldn't cancel this space's subscription — nothing was deleted; please try again")
+			return
+		}
+		log.Printf("cloud: canceled subscription %s for %s (id %d) ahead of destroy", subID, host, id)
+	}
 	status, body, err := s.controlDelete(host, false)
 	if err != nil {
 		log.Printf("cloud: control delete for %s: %v", host, err)
