@@ -398,6 +398,42 @@ func (b *stripeBilling) createPortalSession(customer, band, returnURL string) (s
 	return body.URL, nil
 }
 
+// cancelSubscription ends a subscription NOW (not at period end): it runs only
+// when the space it pays for is being destroyed, and billing to the period edge
+// for a space that no longer exists would be worse than the early cut-off. A
+// subscription Stripe no longer knows (resource_missing) or has already
+// canceled counts as success — the goal is "not billing", not "we did the
+// canceling".
+func (b *stripeBilling) cancelSubscription(subscriptionID string) error {
+	req, err := http.NewRequest("DELETE", b.apiBase+"/v1/subscriptions/"+url.PathEscape(subscriptionID), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+b.key)
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Status string `json:"status"`
+		Error  struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
+		return fmt.Errorf("stripe: HTTP %d (unparseable body)", resp.StatusCode)
+	}
+	if resp.StatusCode == http.StatusOK && body.Status == "canceled" {
+		return nil
+	}
+	if body.Error.Code == "resource_missing" {
+		return nil
+	}
+	return fmt.Errorf("stripe: HTTP %d: %s", resp.StatusCode, body.Error.Message)
+}
+
 // validRedirectURL admits the http(s) URLs a checkout may bounce back to. The
 // caller is a trusted home server, so this is belt-and-suspenders, not policy.
 func validRedirectURL(raw string) bool {
