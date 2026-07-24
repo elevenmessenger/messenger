@@ -963,6 +963,20 @@ func (db *cloudDB) spaceCustomer(id int64) (customer, band string, err error) {
 	return *c, band, nil
 }
 
+// spaceSubscription reads a space's entitlement plus its opaque Stripe
+// subscription id ("" = never subscribed) — what destroy consults to decide
+// whether a live subscription must be cancelled first.
+func (db *cloudDB) spaceSubscription(id int64) (entitlement, subscriptionID string, err error) {
+	var sub *string
+	if err := db.sql.QueryRow(`SELECT entitlement, stripe_subscription_id FROM spaces WHERE id = ?`, id).Scan(&entitlement, &sub); err != nil {
+		return "", "", err
+	}
+	if sub == nil {
+		return entitlement, "", nil
+	}
+	return entitlement, *sub, nil
+}
+
 // setQuotaBytes records what the cloud last pushed into an instance's env.
 func (db *cloudDB) setQuotaBytes(id, quota int64) error {
 	_, err := db.sql.Exec(`UPDATE spaces SET quota_bytes = ? WHERE id = ?`, quota, id)

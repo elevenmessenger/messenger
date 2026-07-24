@@ -393,8 +393,15 @@ func (s *Server) deleteSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	case http.StatusOK, http.StatusNotFound:
 		writeJSON(w, status, body)
 	default:
+		// Keep the provisioner's member-facing message when it has one — e.g.
+		// "couldn't cancel this space's subscription — nothing was deleted" is
+		// actionable in a way a flat "deletion failed" isn't.
+		msg, _ := body["message"].(string)
+		if msg == "" {
+			msg = "space deletion failed"
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": "delete_failed", "message": "space deletion failed",
+			"error": "delete_failed", "message": msg,
 		})
 	}
 }
