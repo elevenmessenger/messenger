@@ -256,6 +256,7 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	// pow_required below.
 	var req struct {
 		Region    string `json:"region"`
+		Name      string `json:"name"`
 		Challenge string `json:"challenge"`
 		Nonce     string `json:"nonce"`
 	}
@@ -280,7 +281,17 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	// Owner override: an explicit region places the space there; empty
 	// auto-assigns to the default region. An unknown code quietly falls back to
 	// the default (cloudForRegion) rather than failing the create.
-	status, body, err := s.cloudForRegion(req.Region).createSpace(uid)
+	// The name rides through to the provisioner (→ the instance's seeded
+	// display name). Plaintext branding by design; capped here so a huge body
+	// never travels further.
+	name := strings.TrimSpace(req.Name)
+	if len(name) > 60 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "bad_request", "message": "The space name can be at most 60 characters.",
+		})
+		return
+	}
+	status, body, err := s.cloudForRegion(req.Region).createSpace(uid, name)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": "create_failed", "message": "could not reach the space provisioner",
@@ -486,8 +497,12 @@ func (s *Server) portalSpaceHandler(w http.ResponseWriter, r *http.Request) {
 
 // createSpace forwards one provisioning request; the user id is the quota key
 // (opaque to the provisioner — random, no email or name anywhere).
-func (c *cloudProvisioner) createSpace(requester string) (int, map[string]any, error) {
-	payload, _ := json.Marshal(map[string]string{"requester": requester})
+func (c *cloudProvisioner) createSpace(requester, name string) (int, map[string]any, error) {
+	body := map[string]string{"requester": requester}
+	if name != "" {
+		body["name"] = name
+	}
+	payload, _ := json.Marshal(body)
 	return c.do("POST", "/api/instances", payload)
 }
 

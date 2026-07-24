@@ -419,3 +419,38 @@ func TestListSpacesProxiesLedger(t *testing.T) {
 		t.Errorf("cloud saw ?%s, want requester=%s", captured.URL.RawQuery, uid)
 	}
 }
+
+// The optional space name rides the create body through to the provisioner;
+// an oversized one is refused before any dial.
+func TestCreateSpaceForwardsName(t *testing.T) {
+	ts, s := newTestServer(t)
+	_, token := seedMember(t, s)
+	cloud, _, capturedBody := fakeCloud(t, http.StatusCreated, map[string]any{
+		"host": "h.example.com", "url": "https://h.example.com",
+	})
+	s.cloud = newCloudProvisioner(cloud.URL, "caller-token")
+
+	post := func(body string) *http.Response {
+		req, _ := http.NewRequest("POST", ts.URL+"/api/spaces", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	if r := post(`{"name":"  Book Club  "}`); r.StatusCode != http.StatusCreated {
+		t.Fatalf("create with name: %d, want 201", r.StatusCode)
+	}
+	var sent map[string]string
+	json.Unmarshal(*capturedBody, &sent)
+	if sent["name"] != "Book Club" {
+		t.Errorf("provisioner saw name %q, want %q", sent["name"], "Book Club")
+	}
+
+	if r := post(`{"name":"` + strings.Repeat("x", 61) + `"}`); r.StatusCode != http.StatusBadRequest {
+		t.Errorf("61-char name: %d, want 400", r.StatusCode)
+	}
+}

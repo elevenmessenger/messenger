@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/benbjohnson/litestream"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The control subcommands automate what an operator would otherwise do by hand to
@@ -122,8 +124,13 @@ type addInstanceOpts struct {
 	// the space menu's Upgrade. Empty for operator-created instances, which have
 	// no billing surface and show nothing.
 	Entitlement string
-	HomeRegion  string // geo seam (#550 Part 7): "" = the single implicit region
-	Provider    string // co-op seam (#550 Part 10): "" = the single implicit provider
+	// GroupName seeds the space's display name (LCHAT_GROUP_NAME → the instance
+	// names itself at first boot; main.go applySeededName). The create flow asks
+	// for the name up front, so a provisioned space greets its admin by name
+	// instead of as "lchat". Seed-only: an already-named space ignores it.
+	GroupName  string
+	HomeRegion string // geo seam (#550 Part 7): "" = the single implicit region
+	Provider   string // co-op seam (#550 Part 10): "" = the single implicit provider
 	// Hibernate registers the instance as activator-managed (#550 Part 4 v2):
 	// no systemd unit is created — the router wakes it on first request. Needs
 	// the router running with LCHAT_HIBERNATE_BUCKET, or the host never answers.
@@ -137,6 +144,28 @@ type addInstanceOpts struct {
 	Replication string
 	UnitTmpl    string // default "lchat@"
 	RouterUnit  string // default "lchat-router"
+}
+
+// sanitizeGroupName makes an untrusted display name safe to carry in the
+// KEY=value env file writeEnvFile emits: control characters (newlines would
+// inject env lines) are dropped, whitespace trimmed, and length capped at 60
+// bytes on a rune boundary — the same cap the instance's own rename enforces.
+func sanitizeGroupName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if len(name) > 60 {
+		cut := 60
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = strings.TrimSpace(name[:cut])
+	}
+	return name
 }
 
 // addInstanceResult is what a successful creation yields. SetupLink may be empty
@@ -158,6 +187,7 @@ type addInstanceResult struct {
 // blip). Today the two always run back to back and the caller's capacity cap
 // (controld.atCapacity) guards the pair, exactly as it did before the split.
 func addInstance(reg *Registry, opts addInstanceOpts) (*addInstanceResult, error) {
+	opts.GroupName = sanitizeGroupName(opts.GroupName)
 	route, token, err := registerInstance(reg, opts)
 	if err != nil {
 		return nil, err
@@ -242,6 +272,7 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 		"LCHAT_PUSH_RELAY_URL":   opts.PushRelayURL,
 		"LCHAT_PUSH_RELAY_TOKEN": opts.PushRelayToken,
 		"LCHAT_ENTITLEMENT":      opts.Entitlement,
+		"LCHAT_GROUP_NAME":       opts.GroupName,
 	} {
 		if v != "" {
 			env[k] = v
@@ -360,6 +391,7 @@ func runAddInstance(args []string) {
 	adminToken := fs.String("admin-token", "", "import: use this admin token instead of minting a new one (preserves saved admin links when migrating an instance whose DB is already in place)")
 	appStoreURL := fs.String("app-store-url", "", "per-instance LCHAT_APP_STORE_URL")
 	homeOrigin := fs.String("home-origin", "", "per-instance LCHAT_HOME_ORIGIN")
+	groupName := fs.String("group-name", "", "seed the space's display name (LCHAT_GROUP_NAME; the instance names itself at first boot — an already-named space ignores it)")
 	pushRelayURL := fs.String("push-relay-url", "", "per-instance LCHAT_PUSH_RELAY_URL")
 	pushRelayToken := fs.String("push-relay-token", "", "per-instance LCHAT_PUSH_RELAY_TOKEN")
 	homeRegion := fs.String("home-region", "", "placement region recorded as the instance's home_region (multi-edge, docs/multi-edge.md) — the mesh owns the space on a box whose LCHAT_MESH_REGION matches; empty = region-agnostic (today's behaviour)")
@@ -377,6 +409,7 @@ func runAddInstance(args []string) {
 		AdminToken:     *adminToken,
 		AppStoreURL:    *appStoreURL,
 		HomeOrigin:     *homeOrigin,
+		GroupName:      *groupName,
 		PushRelayURL:   *pushRelayURL,
 		PushRelayToken: *pushRelayToken,
 		HomeRegion:     strings.TrimSpace(*homeRegion),

@@ -1099,3 +1099,70 @@ func TestArchiveInstanceDBMovesDBKeepsEnv(t *testing.T) {
 		t.Errorf("archived DB should be recoverable in /data/trash, found %d", len(trashes))
 	}
 }
+
+func TestSanitizeGroupName(t *testing.T) {
+	long := strings.Repeat("é", 40) // 80 bytes — the cap must cut on a rune boundary
+	cases := []struct{ in, want string }{
+		{"  The Campbells  ", "The Campbells"},
+		{"Line\nBREAK=1\ninjection", "LineBREAK=1injection"}, // env-line injection defused
+		{"tabs\tand\rreturns", "tabsandreturns"},
+		{long, strings.Repeat("é", 30)},
+		{"\n\t ", ""},
+	}
+	for _, c := range cases {
+		if got := sanitizeGroupName(c.in); got != c.want {
+			t.Errorf("sanitizeGroupName(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// A seeded display name lands in the instance env (LCHAT_GROUP_NAME) already
+// sanitized — the instance names itself from it at first boot.
+func TestAddInstanceSeedsGroupName(t *testing.T) {
+	reg := controlTestEnv(t)
+	host := "named.example.com"
+	if _, err := addInstance(reg, addInstanceOpts{Host: host, GroupName: " The Campbells\n "}); err != nil {
+		t.Fatalf("addInstance: %v", err)
+	}
+	env, err := readEnvFile(filepath.Join(instanceDataDir, host+".env"))
+	if err != nil {
+		t.Fatalf("read env: %v", err)
+	}
+	if env["LCHAT_GROUP_NAME"] != "The Campbells" {
+		t.Errorf("LCHAT_GROUP_NAME = %q, want %q", env["LCHAT_GROUP_NAME"], "The Campbells")
+	}
+
+	// No name → no env line at all (the instance keeps its default behaviour).
+	host2 := "unnamed.example.com"
+	if _, err := addInstance(reg, addInstanceOpts{Host: host2}); err != nil {
+		t.Fatalf("addInstance: %v", err)
+	}
+	env2, err := readEnvFile(filepath.Join(instanceDataDir, host2+".env"))
+	if err != nil {
+		t.Fatalf("read env: %v", err)
+	}
+	if _, present := env2["LCHAT_GROUP_NAME"]; present {
+		t.Error("empty group name still wrote LCHAT_GROUP_NAME")
+	}
+}
+
+// applySeededName consumes LCHAT_GROUP_NAME exactly once: it names a fresh
+// space and never overrides a name an admin has since chosen.
+func TestApplySeededName(t *testing.T) {
+	db := newTestDB(t)
+	t.Setenv("LCHAT_GROUP_NAME", "Book Club")
+	if err := applySeededName(db); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.getGroupName(); got != "Book Club" {
+		t.Errorf("seeded name = %q, want Book Club", got)
+	}
+	// A later boot with a different env value must not clobber the set name.
+	t.Setenv("LCHAT_GROUP_NAME", "Usurper")
+	if err := applySeededName(db); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.getGroupName(); got != "Book Club" {
+		t.Errorf("after re-seed, name = %q, want Book Club (seed-only)", got)
+	}
+}
