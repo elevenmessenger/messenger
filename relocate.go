@@ -68,6 +68,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"path/filepath"
 )
 
 // storeLocation names one region's object store for a space's replica prefix.
@@ -256,11 +257,15 @@ func relocate(reg *Registry, mesh *meshSvc, hc *hibernateConfig, opts relocateOp
 	// target, the DESTINATION holds the authoritative copy. Re-copying source→dest
 	// would clobber newer destination writes, so DON'T. Just heal any peer that
 	// missed the earlier flip by re-fanning-out the route, and return.
+	// The instance env rides every fan-out (meshRoutePayload doc) so the new
+	// owner wakes this space with its real admin token, not a token-less boot.
+	instEnv, _ := readEnvFile(filepath.Join(instanceDataDir, host+".env"))
+
 	if rt.HomeRegion == region {
 		res.AlreadyHome = true
 		here := storeLocation{Bucket: hc.Bucket, Prefix: hc.hibernatePrefix(host)}
 		res.Plan = relocationStorePlan(here, here) // same store → Skip
-		fanOutMeshRoute(hc, *rt)                   // best-effort heal; a no-op when the mesh is off
+		fanOutMeshRoute(hc, *rt, instEnv)          // best-effort heal; a no-op when the mesh is off
 		return res, nil
 	}
 
@@ -297,7 +302,7 @@ func relocate(reg *Registry, mesh *meshSvc, hc *hibernateConfig, opts relocateOp
 	}
 	updated := *rt
 	updated.HomeRegion = region
-	fanOutMeshRoute(hc, updated)
+	fanOutMeshRoute(hc, updated, instEnv)
 
 	// Step 3 — optional A-record move.
 	if opts.MoveDNS {

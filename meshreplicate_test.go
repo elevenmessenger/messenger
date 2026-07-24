@@ -142,14 +142,71 @@ func TestMeshReplicateRouteOverHTTP(t *testing.T) {
 	defer srv.Close()
 
 	route := testRoute("space3.11ch.at")
-	if err := meshReplicateRoute(context.Background(), srv.URL, "shared-secret", route); err != nil {
+	if err := meshReplicateRoute(context.Background(), srv.URL, "shared-secret", routeToPayload(route)); err != nil {
 		t.Fatalf("meshReplicateRoute: %v", err)
 	}
 	if !rt.allowed(route.Host) {
 		t.Fatal("route was not replicated")
 	}
 
-	if err := meshReplicateRoute(context.Background(), srv.URL, "wrong-secret", route); err == nil {
+	if err := meshReplicateRoute(context.Background(), srv.URL, "wrong-secret", routeToPayload(route)); err == nil {
 		t.Fatal("wrong token should be rejected")
+	}
+}
+
+// The instance env rides replication: the receiving box writes /data/<host>.env
+// from the payload, so its first wake of the host boots with the SAME admin
+// token the creating box minted — without it, the creator's setup link could
+// never authenticate against a peer-woken instance. A payload without a token
+// (an older peer) must never clobber an env that already exists.
+func TestMeshReplicationCarriesInstanceEnv(t *testing.T) {
+	dir := t.TempDir()
+	oldData := instanceDataDir
+	instanceDataDir = dir
+	defer func() { instanceDataDir = oldData }()
+
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatalf("open registry: %v", err)
+	}
+	rt, err := newRouter(reg, nil)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("POST /api/mesh/route", meshRouteHandler(reg, rt, "shared-secret"))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	route := testRoute("space4.11ch.at")
+	route.PushRelayURL = "https://push.example.com"
+	env := map[string]string{
+		"LCHAT_ADMIN_TOKEN": "tok-abc",
+		"LCHAT_ENTITLEMENT": "paid",
+		"LCHAT_GROUP_NAME":  "The Campbells",
+	}
+	if err := meshReplicateRoute(context.Background(), srv.URL, "shared-secret", payloadFromRouteEnv(route, env)); err != nil {
+		t.Fatalf("meshReplicateRoute: %v", err)
+	}
+	got, err := readEnvFile(filepath.Join(dir, route.Host+".env"))
+	if err != nil {
+		t.Fatalf("receiver wrote no env file: %v", err)
+	}
+	if got["LCHAT_ADMIN_TOKEN"] != "tok-abc" || got["LCHAT_ENTITLEMENT"] != "paid" || got["LCHAT_GROUP_NAME"] != "The Campbells" {
+		t.Errorf("replicated env = %v", got)
+	}
+	// Route fields that are ALSO env values must land through the shared
+	// builder, exactly as materializeInstance writes them locally.
+	if got["LCHAT_PUSH_RELAY_URL"] != "https://push.example.com" {
+		t.Errorf("push relay url = %q, want the route's", got["LCHAT_PUSH_RELAY_URL"])
+	}
+
+	// A token-less payload (older peer, or a host with no env at the source)
+	// upserts the route but leaves the existing env alone.
+	if err := meshReplicateRoute(context.Background(), srv.URL, "shared-secret", routeToPayload(route)); err != nil {
+		t.Fatalf("re-replicate: %v", err)
+	}
+	if got, _ := readEnvFile(filepath.Join(dir, route.Host+".env")); got["LCHAT_ADMIN_TOKEN"] != "tok-abc" {
+		t.Errorf("token-less payload clobbered the env: %v", got)
 	}
 }

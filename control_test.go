@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"flag"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -1164,5 +1165,56 @@ func TestApplySeededName(t *testing.T) {
 	}
 	if got := db.getGroupName(); got != "Book Club" {
 		t.Errorf("after re-seed, name = %q, want Book Club (seed-only)", got)
+	}
+}
+
+// The readiness probe's status vocabulary: an instance's own answers (2xx-4xx
+// bar 404) mean ready; 404 is the router's "unknown host" (a route still
+// replicating to its owner box) and must keep the probe waiting, like any 5xx.
+func TestPublicReadyStatus(t *testing.T) {
+	for code, want := range map[int]bool{200: true, 302: true, 401: true, 404: false, 500: false, 502: false} {
+		if got := publicReadyStatus(code); got != want {
+			t.Errorf("publicReadyStatus(%d) = %v, want %v", code, got, want)
+		}
+	}
+}
+
+// A hibernating instance the mesh placed on a peer box never listens on the
+// local socket — the setup link then mints through the public path (the same
+// router hop members use, which follows the mesh to wherever the instance
+// woke). Both paths failing surfaces both errors and no link.
+func TestAddInstanceSetupLinkPublicFallback(t *testing.T) {
+	reg := controlTestEnv(t)
+	systemctl = func(args ...string) error { return nil }
+	oldMint := mintPublicSetupInvite
+	defer func() { mintPublicSetupInvite = oldMint }()
+	confirmPublicReady = func(string, string) { /* woke on the peer — nothing local */ }
+	var mintedHost, mintedToken string
+	mintPublicSetupInvite = func(host, token string) (string, error) {
+		mintedHost, mintedToken = host, token
+		return "https://" + host + "/join/setup#PUB", nil
+	}
+
+	res, err := addInstance(reg, addInstanceOpts{Host: "peerowned.example.com", Hibernate: true})
+	if err != nil {
+		t.Fatalf("addInstance: %v", err)
+	}
+	if res.SetupErr != nil || res.SetupLink != "https://peerowned.example.com/join/setup#PUB" {
+		t.Fatalf("setup link = %q (err %v), want the public-path mint", res.SetupLink, res.SetupErr)
+	}
+	if mintedHost != "peerowned.example.com" || mintedToken != res.AdminToken {
+		t.Errorf("public mint saw host %q, token match %v", mintedHost, mintedToken == res.AdminToken)
+	}
+
+	mintPublicSetupInvite = func(string, string) (string, error) { return "", fmt.Errorf("no route") }
+	res2, err := addInstance(reg, addInstanceOpts{Host: "dark.example.com", Hibernate: true})
+	if err != nil {
+		t.Fatalf("addInstance: %v", err)
+	}
+	if res2.SetupLink != "" || res2.SetupErr == nil {
+		t.Fatalf("double failure: link %q, err %v — want no link + a surfaced error", res2.SetupLink, res2.SetupErr)
+	}
+	if !strings.Contains(res2.SetupErr.Error(), "public") {
+		t.Errorf("error should name both paths: %v", res2.SetupErr)
 	}
 }

@@ -48,7 +48,14 @@ import (
 )
 
 // meshRoutePayload is the wire shape for one replicated route — deliberately
-// narrower than Route (see file doc comment).
+// narrower than Route (see file doc comment). The Env* fields carry the
+// per-instance EnvironmentFile values that are NOT route fields (admin token,
+// entitlement, seeded name): a hibernating route's first wake on the receiving
+// box reads /data/<host>.env exactly as a local wake would (activator.go
+// s3Backend.start), so without them a peer-woken instance would boot with no
+// admin token and the creating box's setup link could never authenticate.
+// They ride the same verified-TLS, mesh-token-authenticated hop the
+// PushRelayToken already does.
 type meshRoutePayload struct {
 	Host           string
 	Kind           string
@@ -61,6 +68,9 @@ type meshRoutePayload struct {
 	HomeRegion     string
 	Provider       string
 	Version        string
+	EnvAdminToken  string
+	EnvEntitlement string
+	EnvGroupName   string
 }
 
 func routeToPayload(r Route) meshRoutePayload {
@@ -70,6 +80,18 @@ func routeToPayload(r Route) meshRoutePayload {
 		PushRelayURL: r.PushRelayURL, PushRelayToken: r.PushRelayToken,
 		HomeRegion: r.HomeRegion, Provider: r.Provider, Version: r.Version,
 	}
+}
+
+// payloadFromRouteEnv is routeToPayload plus the instance env values the
+// receiving box must reproduce (see the meshRoutePayload doc). env is the
+// same map materializeInstance writes to /data/<host>.env (or a readEnvFile
+// of it, for the seed).
+func payloadFromRouteEnv(r Route, env map[string]string) meshRoutePayload {
+	p := routeToPayload(r)
+	p.EnvAdminToken = env["LCHAT_ADMIN_TOKEN"]
+	p.EnvEntitlement = env["LCHAT_ENTITLEMENT"]
+	p.EnvGroupName = env["LCHAT_GROUP_NAME"]
+	return p
 }
 
 // toLocalRoute rebuilds a full Route from a peer's payload, deriving the
@@ -113,16 +135,16 @@ func (p meshRoutePayload) toLocalRoute() (Route, error) {
 // subdomain still completes TLS" property wildcard.go relies on). Callers
 // only ever pass an in-scope route (fanOutMeshRoute/runMeshSeed both check
 // first), so this is never asked to authenticate as an out-of-scope host.
-func meshReplicateRoute(ctx context.Context, peer, token string, route Route) error {
+func meshReplicateRoute(ctx context.Context, peer, token string, payload meshRoutePayload) error {
 	peerURL, err := url.Parse(peer)
 	if err != nil || peerURL.Host == "" {
 		return fmt.Errorf("bad peer URL %q: %w", peer, err)
 	}
-	body, err := json.Marshal(routeToPayload(route))
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	reqURL := url.URL{Scheme: peerURL.Scheme, Host: route.Host, Path: "/api/mesh/route"}
+	reqURL := url.URL{Scheme: peerURL.Scheme, Host: payload.Host, Path: "/api/mesh/route"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL.String(), bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -142,7 +164,7 @@ func meshReplicateRoute(ctx context.Context, peer, token string, route Route) er
 			if err != nil {
 				return nil, err
 			}
-			tlsConn := tls.Client(conn, &tls.Config{ServerName: route.Host})
+			tlsConn := tls.Client(conn, &tls.Config{ServerName: payload.Host})
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				conn.Close()
 				return nil, err
@@ -170,21 +192,24 @@ func meshReplicateRoute(ctx context.Context, peer, token string, route Route) er
 // identical to today — whenever the mesh is off or the host is out of
 // LCHAT_MESH_DOMAINS scope, so self-hosters and non-mesh boxes are untouched.
 // Called right after registerInstance's local reg.upsert.
-func fanOutMeshRoute(hc *hibernateConfig, route Route) {
+func fanOutMeshRoute(hc *hibernateConfig, route Route, env map[string]string) {
 	mesh, err := meshFromEnv(hc)
 	if err != nil || mesh == nil || !mesh.inScope(route.Host) {
 		return
 	}
+	payload := payloadFromRouteEnv(route, env)
 	mesh.beat() // one synchronous PUT+LIST for a fresh membership view
 	for _, peer := range mesh.liveBoxes() {
 		if peer == mesh.self {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := meshReplicateRoute(ctx, peer, mesh.token, route)
+		err := meshReplicateRoute(ctx, peer, mesh.token, payload)
 		cancel()
 		if err != nil {
 			log.Printf("mesh: replicate %s to %s failed: %v — it can't serve this host until a later replication succeeds", route.Host, peer, err)
+		} else {
+			log.Printf("mesh: replicated %s to %s", route.Host, peer)
 		}
 	}
 }
@@ -217,6 +242,19 @@ func meshRouteHandler(reg *Registry, rt *router, token string) http.HandlerFunc 
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
+		// The instance env travels with the route (meshRoutePayload doc): a
+		// peer-woken instance must boot with the SAME admin token its creator
+		// minted, or the setup link dies and the admin console is orphaned.
+		// The sender is canonical, so a re-replication may overwrite — but a
+		// payload WITHOUT a token (an older peer) never clobbers a file that
+		// exists.
+		if payload.EnvAdminToken != "" {
+			env := instanceEnvMap(payload.EnvAdminToken, payload.AppStoreURL, payload.HomeOrigin,
+				payload.PushRelayURL, payload.PushRelayToken, payload.EnvEntitlement, payload.EnvGroupName)
+			if err := writeEnvFile(filepath.Join(instanceDataDir, route.Host+".env"), env); err != nil {
+				log.Printf("mesh: route replication env write %s failed: %v — its first wake here will boot token-less", route.Host, err)
+			}
+		}
 		if err := rt.reload(); err != nil {
 			log.Printf("mesh: route replication reload after %s failed: %v", route.Host, err)
 		}
@@ -235,10 +273,22 @@ func meshRouteHandler(reg *Registry, rt *router, token string) http.HandlerFunc 
 func runMeshSeed(args []string) {
 	fs := flag.NewFlagSet("mesh-seed", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
-	_ = fs.Parse(args)
+	envFile := fs.String("env-file", "", "load LCHAT_MESH_* (and anything else) from this KEY=value file first — lets a sudo'd operator run borrow the router's env (e.g. /data/router.env) without a root shell")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	if *envFile != "" {
+		kv, err := readEnvFile(*envFile)
+		if err != nil {
+			die("mesh-seed: read --env-file: %v", err)
+		}
+		for k, v := range kv {
+			if os.Getenv(k) == "" { // real env always wins over the file
+				os.Setenv(k, v)
+			}
+		}
+	}
 	peer := fs.Arg(0)
 	if peer == "" {
-		die("mesh-seed: usage: lchat mesh-seed <peer-base-url>")
+		die("mesh-seed: usage: lchat mesh-seed [--env-file /data/router.env] <peer-base-url>")
 	}
 	domains := splitDomains(os.Getenv("LCHAT_MESH_DOMAINS"))
 	if len(domains) == 0 {
@@ -262,8 +312,15 @@ func runMeshSeed(args []string) {
 		if !route.Hibernate || !hostInDomains(route.Host, domains) {
 			continue
 		}
+		// The instance env rides along (meshRoutePayload doc) — without it the
+		// peer wakes this host token-less. Missing file (never materialized
+		// here either) just seeds the bare route, exactly as before.
+		env, envErr := readEnvFile(filepath.Join(instanceDataDir, route.Host+".env"))
+		if envErr != nil && !os.IsNotExist(envErr) {
+			fmt.Printf("  %s: env unreadable (%v) — seeding the bare route\n", route.Host, envErr)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := meshReplicateRoute(ctx, peer, token, route)
+		err := meshReplicateRoute(ctx, peer, token, payloadFromRouteEnv(route, env))
 		cancel()
 		if err != nil {
 			fmt.Printf("  %s: FAILED (%v)\n", route.Host, err)
