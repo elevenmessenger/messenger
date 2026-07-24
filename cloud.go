@@ -27,6 +27,7 @@ import (
 	sqids "github.com/sqids/sqids-go"
 
 	"lchat/internal/idalloc"
+	"sync"
 )
 
 // spaceUnavailableMsg is the member-facing "we're full" message, relayed
@@ -124,6 +125,18 @@ type cloudServer struct {
 	aiRates        map[string]aiRates
 	aiAllowanceEUR float64 // LCHAT_CLOUD_AI_ALLOWANCE_EUR
 	aiPoolEUR      float64 // LCHAT_CLOUD_AI_POOL_EUR
+	// claimLinks parks a pay-first create's one-time setup link between the
+	// provision and the redirect landing (billing.go claimCreateHandler) so a
+	// claim retry after a dropped response can still hand it over. Memory only,
+	// short-lived, single process — the link is never persisted anywhere.
+	claimLinksMu sync.Mutex
+	claimLinks   map[string]claimLink
+}
+
+// claimLink is one parked setup link (claimLinks); At bounds its life.
+type claimLink struct {
+	Link string
+	At   time.Time
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -135,6 +148,10 @@ func (s *cloudServer) handler() http.Handler {
 	// Billing (optional — 501 unless Stripe is configured; see billing.go). The
 	// webhook is signature-gated rather than token-gated: Stripe calls it.
 	mux.HandleFunc("POST /api/instances/{host}/checkout", s.callerAuth(s.checkoutHandler))
+	// Pay-before-create (billing.go): mint a checkout for a space that doesn't
+	// exist yet, then provision it once the payment confirms.
+	mux.HandleFunc("POST /api/instances/checkout-create", s.callerAuth(s.checkoutCreateHandler))
+	mux.HandleFunc("POST /api/instances/claim-create", s.callerAuth(s.claimCreateHandler))
 	// Claiming a demo (demo.go) — additive, so caller-token gated like creation.
 	mux.HandleFunc("POST /api/instances/{host}/claim", s.callerAuth(s.claimDemoHandler))
 	// The countdown banner's live "still a demo?" check (demo.go) — read-only,

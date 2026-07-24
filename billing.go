@@ -295,7 +295,7 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusConflict, "already_upgraded", "this space is already upgraded")
 		return
 	}
-	checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, req.SuccessURL, req.CancelURL)
+	_, checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, req.SuccessURL, req.CancelURL, false)
 	if err != nil {
 		log.Printf("cloud: checkout for %s (id %d, tier %s, band %s): %v", host, id, tier.Key, band, err)
 		writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
@@ -303,6 +303,240 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": checkoutURL})
 }
+
+// ---- pay-before-create -----------------------------------------------------------
+//
+// The create flow's paid branch: nothing is provisioned until the money is
+// real. checkout-create reserves a pending allocation (entitlement 'pending' —
+// no quota, no sweeps, prunable) and mints a Checkout Session pointing at it;
+// claim-create verifies the session with Stripe and only then runs the normal
+// provisioning tail. The webhook needs no new arm: checkout.session.completed
+// marks the pending row paid by client_reference_id exactly as it does an
+// upgrade, and the push helpers already skip host-less rows. A paid row is
+// never rolled back on a provisioning failure — the claim just retries.
+
+// storeClaimLink parks a freshly-minted setup link under its session id;
+// takeClaimLink retrieves it without consuming (a flaky network may retry the
+// same claim more than once). Entries expire after an hour — past that the
+// admin link recovery path is the operator's, as with any lost setup link.
+func (s *cloudServer) storeClaimLink(session, link string) {
+	s.claimLinksMu.Lock()
+	defer s.claimLinksMu.Unlock()
+	if s.claimLinks == nil {
+		s.claimLinks = map[string]claimLink{}
+	}
+	for k, v := range s.claimLinks {
+		if time.Since(v.At) > time.Hour {
+			delete(s.claimLinks, k)
+		}
+	}
+	s.claimLinks[session] = claimLink{Link: link, At: time.Now()}
+}
+
+func (s *cloudServer) takeClaimLink(session string) string {
+	s.claimLinksMu.Lock()
+	defer s.claimLinksMu.Unlock()
+	v, ok := s.claimLinks[session]
+	if !ok || time.Since(v.At) > time.Hour {
+		return ""
+	}
+	return v.Link
+}
+
+// checkoutCreateHandler: POST /api/instances/checkout-create — start a paid
+// space's life as a Checkout Session bound to a pending allocation. Same
+// validation surface as the upgrade checkout plus the create-time extras
+// (name); the fleet create budget counts these, or session spam would
+// sidestep the breaker.
+func (s *cloudServer) checkoutCreateHandler(w http.ResponseWriter, r *http.Request) {
+	callerID := r.Context().Value(callerKey{}).(string)
+	if s.billing == nil {
+		writeControlErr(w, http.StatusNotImplemented, "billing_unavailable", "this provisioner does not offer paid spaces")
+		return
+	}
+	var req struct {
+		Requester  string `json:"requester"`
+		Tier       string `json:"tier"`
+		Band       string `json:"band"`
+		Name       string `json:"name"`
+		SuccessURL string `json:"success_url"`
+		CancelURL  string `json:"cancel_url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	req.Requester = strings.TrimSpace(req.Requester)
+	if req.Requester == "" || len(req.Requester) > 128 || !validRedirectURL(req.SuccessURL) || !validRedirectURL(req.CancelURL) {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester, success_url and cancel_url required")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if len(req.Name) > 60 {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "name must be at most 60 characters")
+		return
+	}
+	tier, ok := s.billing.tier(req.Tier)
+	if !ok {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown tier")
+		return
+	}
+	band := strings.ToLower(strings.TrimSpace(req.Band))
+	if band == "" {
+		band = bandBase
+	}
+	price, _, ok := bandPrice(tier, band)
+	if !ok {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown band for this tier")
+		return
+	}
+	// The same trailing-24h breaker as the free path — a pending allocation IS
+	// a create for budget purposes.
+	if s.createBudget > 0 {
+		if n, err := s.db.createsSince(time.Now().Add(-24 * time.Hour).Unix()); err == nil && n >= s.createBudget {
+			log.Printf("cloud: creation budget exhausted (%d/%d in 24h) — refusing paid create", n, s.createBudget)
+			writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
+			return
+		}
+	}
+	// Housekeeping on the way in: allocations whose checkout expired long ago
+	// (sessions die at 24h; 48h leaves margin) go quietly.
+	if n, err := s.db.prunePendingCreates(time.Now().Add(-48 * time.Hour).Unix()); err == nil && n > 0 {
+		log.Printf("cloud: pruned %d expired pending create(s)", n)
+	}
+	id, err := s.db.allocatePendingPaidSpace(callerID, req.Requester, req.Name)
+	if err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "checkout_failed", "db error")
+		return
+	}
+	session, checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, req.SuccessURL, req.CancelURL, true)
+	if err != nil {
+		s.db.deleteSpaceByID(id) // nothing bought yet — roll the allocation back
+		log.Printf("cloud: checkout-create (id %d, tier %s, band %s): %v", id, tier.Key, band, err)
+		writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
+		return
+	}
+	if err := s.db.setCheckoutSession(id, session); err != nil {
+		log.Printf("cloud: record session for id %d: %v", id, err) // audit trail only — the claim re-derives everything from Stripe
+	}
+	log.Printf("cloud: checkout-create session for id %d (tier %s, band %s, caller %.8s…)", id, tier.Key, band, callerID)
+	writeJSON(w, http.StatusOK, map[string]any{"url": checkoutURL})
+}
+
+// claimCreateHandler: POST /api/instances/claim-create — turn a completed
+// pay-first checkout into a live space. Everything trusted comes from Stripe
+// (the caller only names a session); ownership is the pending row's
+// (caller, requester) pair. Idempotent: a provisioned row answers 200 with its
+// host (and the parked setup link when the first response was lost); a
+// provisioning failure keeps the paid row so a retry finishes the job — money
+// is never rolled back.
+func (s *cloudServer) claimCreateHandler(w http.ResponseWriter, r *http.Request) {
+	callerID := r.Context().Value(callerKey{}).(string)
+	if s.billing == nil {
+		writeControlErr(w, http.StatusNotImplemented, "billing_unavailable", "this provisioner does not offer paid spaces")
+		return
+	}
+	var req struct {
+		Requester string `json:"requester"`
+		SessionID string `json:"session_id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	req.Requester = strings.TrimSpace(req.Requester)
+	req.SessionID = strings.TrimSpace(req.SessionID)
+	if req.Requester == "" || req.SessionID == "" {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester and session_id required")
+		return
+	}
+	sess, err := s.billing.retrieveCheckoutSession(req.SessionID)
+	if err != nil {
+		log.Printf("cloud: claim-create retrieve %s: %v", req.SessionID, err)
+		writeControlErr(w, http.StatusBadGateway, "claim_failed", "couldn't confirm the payment — please try again")
+		return
+	}
+	// Only a session WE minted for a pending create may provision: the marker
+	// keeps an upgrade session (same shape, real payment) from ever creating a
+	// second space.
+	id, perr := strconv.ParseInt(sess.ClientReferenceID, 10, 64)
+	if perr != nil || sess.Metadata["pending_create"] != "1" {
+		writeControlErr(w, http.StatusNotFound, "not_found", "no pending space for this checkout")
+		return
+	}
+	row, ok, err := s.db.pendingSpaceByID(id)
+	if err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+		return
+	}
+	if !ok || row.CallerID != callerID || row.Requester != req.Requester {
+		writeControlErr(w, http.StatusNotFound, "not_found", "no pending space for this checkout")
+		return
+	}
+	if row.Host != "" {
+		// Already provisioned (an earlier claim finished) — answer with what
+		// exists. The parked setup link rides along when we still hold it.
+		out := map[string]any{"host": row.Host, "url": "https://" + row.Host}
+		if link := s.takeClaimLink(req.SessionID); link != "" {
+			out["setup_link"] = link
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	if sess.PaymentStatus != "paid" {
+		writeControlErr(w, http.StatusPaymentRequired, "not_paid", "the checkout hasn't completed — finish paying first")
+		return
+	}
+	// Record what the checkout bought. The webhook usually got here first
+	// (markSpacePaid is idempotent either way); doing it ourselves means the
+	// claim never waits on webhook delivery.
+	if err := s.db.markSpacePaid(id, sess.Customer, sess.Subscription, sess.Metadata["tier"], sess.Metadata["band"]); err != nil && err != sql.ErrNoRows {
+		writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+		return
+	}
+	// The normal provisioning tail — but no rollback on failure: the payment
+	// is real, so the row (entitlement paid, host NULL) survives every error
+	// below and the next claim retries the whole tail.
+	hostID, err := s.spaceHostID(r.Context(), id)
+	if err != nil {
+		log.Printf("cloud: claim-create id ledger for %d: %v", id, err)
+		writeControlErr(w, http.StatusServiceUnavailable, "claim_failed", claimRetryMsg)
+		return
+	}
+	slug, err := spaceSlug(hostID)
+	if err != nil {
+		log.Printf("cloud: claim-create slug for %d: %v", id, err)
+		writeControlErr(w, http.StatusInternalServerError, "claim_failed", claimRetryMsg)
+		return
+	}
+	host := slug + "." + s.baseDomain
+	status, body, err := s.controlCreate(host, entPaid, row.PendingName)
+	if err != nil || status != http.StatusCreated {
+		log.Printf("cloud: claim-create control for %s (id %d): status %d, %v", host, id, status, err)
+		writeControlErr(w, http.StatusBadGateway, "claim_failed", claimRetryMsg)
+		return
+	}
+	if err := s.db.finalizeSpace(id, host); err != nil {
+		log.Printf("cloud: claim-create finalize %s (id %d): %v", host, id, err)
+	}
+	log.Printf("cloud: claim-create provisioned %s (id %d, caller %.8s…)", host, id, callerID)
+	s.pushQuota(id, host, entPaid, sess.Metadata["tier"])
+	if s.usageURL != "" {
+		s.pushMeterToken(id, host)
+	}
+	if link, _ := body["setup_link"].(string); link != "" {
+		s.storeClaimLink(req.SessionID, link)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"host":       host,
+		"url":        body["url"],
+		"setup_link": body["setup_link"],
+	})
+}
+
+// claimRetryMsg is the one voice for every retriable claim failure: the money
+// is safe, the space is coming, nothing needs undoing.
+const claimRetryMsg = "your payment is confirmed but the space couldn't be set up just now — try again in a moment"
 
 // portalHandler: POST /api/instances/{host}/portal — mint a Stripe Billing
 // Portal session for one UPGRADED space, so its payer can cancel, change
@@ -409,8 +643,11 @@ func validRedirectURL(raw string) bool {
 // ledger id rides in client_reference_id (routes checkout.session.completed)
 // and in the subscription's metadata (routes every later subscription event);
 // the tier + band keys ride in the session metadata so completion records what
-// was bought. price is the band-resolved Stripe price id.
-func (b *stripeBilling) createCheckoutSession(spaceID int64, tier billingTier, band, price, successURL, cancelURL string) (string, error) {
+// was bought. price is the band-resolved Stripe price id. pendingCreate marks
+// a pay-first session (the row is an allocation, not a space yet) — the claim
+// path demands the marker so an upgrade session can never provision anything.
+// Returns the session's id and hosted-page URL.
+func (b *stripeBilling) createCheckoutSession(spaceID int64, tier billingTier, band, price, successURL, cancelURL string, pendingCreate bool) (sessionID, sessionURL string, err error) {
 	id := strconv.FormatInt(spaceID, 10)
 	form := url.Values{}
 	form.Set("mode", "subscription")
@@ -419,6 +656,9 @@ func (b *stripeBilling) createCheckoutSession(spaceID int64, tier billingTier, b
 	form.Set("client_reference_id", id)
 	form.Set("metadata[tier]", tier.Key)
 	form.Set("metadata[band]", band)
+	if pendingCreate {
+		form.Set("metadata[pending_create]", "1")
+	}
 	form.Set("subscription_data[metadata][space_id]", id)
 	form.Set("subscription_data[metadata][tier]", tier.Key)
 	form.Set("subscription_data[metadata][band]", band)
@@ -441,31 +681,74 @@ func (b *stripeBilling) createCheckoutSession(spaceID int64, tier billingTier, b
 
 	req, err := http.NewRequest("POST", b.apiBase+"/v1/checkout/sessions", strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+b.key)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := b.client.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	var body struct {
+		ID    string `json:"id"`
 		URL   string `json:"url"`
 		Error struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
-		return "", fmt.Errorf("stripe: HTTP %d (unparseable body)", resp.StatusCode)
+		return "", "", fmt.Errorf("stripe: HTTP %d (unparseable body)", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("stripe: HTTP %d: %s", resp.StatusCode, body.Error.Message)
+		return "", "", fmt.Errorf("stripe: HTTP %d: %s", resp.StatusCode, body.Error.Message)
 	}
 	if body.URL == "" {
-		return "", fmt.Errorf("stripe: session created but no url in response")
+		return "", "", fmt.Errorf("stripe: session created but no url in response")
 	}
-	return body.URL, nil
+	return body.ID, body.URL, nil
+}
+
+// stripeCheckoutSession is the slice of a retrieved Checkout Session the claim
+// path needs: is it paid, which allocation is it for, and what did it buy.
+type stripeCheckoutSession struct {
+	ID                string            `json:"id"`
+	Mode              string            `json:"mode"`
+	PaymentStatus     string            `json:"payment_status"`
+	ClientReferenceID string            `json:"client_reference_id"`
+	Customer          string            `json:"customer"`
+	Subscription      string            `json:"subscription"`
+	Metadata          map[string]string `json:"metadata"`
+}
+
+// retrieveCheckoutSession reads one session back from Stripe — the claim's
+// authority. The caller only ever supplies the session ID; everything trusted
+// (payment state, which row, what was bought) comes signed by this fetch.
+func (b *stripeBilling) retrieveCheckoutSession(sessionID string) (stripeCheckoutSession, error) {
+	var sess stripeCheckoutSession
+	req, err := http.NewRequest("GET", b.apiBase+"/v1/checkout/sessions/"+url.PathEscape(sessionID), nil)
+	if err != nil {
+		return sess, err
+	}
+	req.Header.Set("Authorization", "Bearer "+b.key)
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return sess, err
+	}
+	defer resp.Body.Close()
+	var body struct {
+		stripeCheckoutSession
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
+		return sess, fmt.Errorf("stripe: HTTP %d (unparseable body)", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK || body.ID == "" {
+		return sess, fmt.Errorf("stripe: HTTP %d: %s", resp.StatusCode, body.Error.Message)
+	}
+	return body.stripeCheckoutSession, nil
 }
 
 // ---- webhook -------------------------------------------------------------------

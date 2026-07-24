@@ -327,6 +327,18 @@ ALTER TABLE spaces ADD COLUMN paid_until INTEGER NOT NULL DEFAULT 0;`); err != n
 			return err
 		}
 	}
+	// Pay-before-create (the tier picker in the create flow): the Checkout
+	// Session bound to a pending allocation, and the name chosen at create —
+	// held here (never in Stripe metadata) until the claim provisions it.
+	if has, err := db.spacesHasColumn("checkout_session_id"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`
+ALTER TABLE spaces ADD COLUMN checkout_session_id TEXT;
+ALTER TABLE spaces ADD COLUMN pending_name TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -501,6 +513,79 @@ func (db *cloudDB) allocateDemoSpace(callerID, requester string) (int64, error) 
 		return 0, err
 	}
 	return id, tx.Commit()
+}
+
+// allocatePendingPaidSpace reserves a pay-first row (the tier picker's paid
+// branch): entitlement 'pending' keeps it outside the free quota and every
+// sweep, and the chosen display name waits here for the claim. It still feeds
+// creates_log — minting checkouts is a create for the budget breaker's
+// purposes, or session spam would sidestep it.
+func (db *cloudDB) allocatePendingPaidSpace(callerID, requester, name string) (int64, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	res, err := tx.Exec(
+		`INSERT INTO spaces(host, caller_id, requester, created_at, entitlement, pending_name) VALUES(NULL, ?, ?, ?, ?, ?)`,
+		callerID, requester, now, entPending, name,
+	)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`INSERT INTO creates_log(created_at) VALUES(?)`, now); err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// setCheckoutSession binds the Stripe Checkout Session to its pending row —
+// audit and debugging; the claim's authority is the session Stripe returns.
+func (db *cloudDB) setCheckoutSession(id int64, session string) error {
+	_, err := db.sql.Exec(`UPDATE spaces SET checkout_session_id = ? WHERE id = ?`, session, id)
+	return err
+}
+
+// pendingSpace reads the claim path's view of one allocation: who it belongs
+// to, whether it's provisioned yet, and the name chosen at create.
+type pendingSpace struct {
+	ID          int64
+	CallerID    string
+	Requester   string
+	Host        string // "" until provisioned
+	Entitlement string
+	PendingName string
+}
+
+func (db *cloudDB) pendingSpaceByID(id int64) (pendingSpace, bool, error) {
+	p := pendingSpace{ID: id}
+	err := db.sql.QueryRow(
+		`SELECT caller_id, requester, COALESCE(host, ''), entitlement, pending_name FROM spaces WHERE id = ?`, id,
+	).Scan(&p.CallerID, &p.Requester, &p.Host, &p.Entitlement, &p.PendingName)
+	if err == sql.ErrNoRows {
+		return pendingSpace{}, false, nil
+	}
+	if err != nil {
+		return pendingSpace{}, false, err
+	}
+	return p, true, nil
+}
+
+// prunePendingCreates drops pending allocations whose checkout can no longer
+// complete (Stripe sessions expire after 24h; the cutoff arrives well past
+// that). A PAID row is never pending, so money is never pruned.
+func (db *cloudDB) prunePendingCreates(cutoff int64) (int64, error) {
+	res, err := db.sql.Exec(
+		`DELETE FROM spaces WHERE entitlement = ? AND host IS NULL AND created_at <= ?`, entPending, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // countDemos counts every live demo row, pending creates included — the
@@ -683,6 +768,11 @@ const (
 	entFree = "free"
 	entPaid = "paid"
 	entDemo = "demo" // 24h try-it spaces (docs/demo-spaces.md, demo.go)
+	// entPending marks a pay-first allocation awaiting its checkout: not a
+	// space yet (host NULL, never listed, never quota-counted, invisible to
+	// the reaper's free-only sweep) — it either becomes paid at claim time or
+	// is pruned once its checkout can no longer complete.
+	entPending = "pending"
 )
 
 // spaceEntitlement reads one space's entitlement flag.
