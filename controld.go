@@ -98,6 +98,9 @@ type controlCreateReq struct {
 	PushRelayURL   string `json:"push_relay_url,omitempty"`
 	PushRelayToken string `json:"push_relay_token,omitempty"`
 	Entitlement    string `json:"entitlement,omitempty"`
+	// Name seeds the space's display name (→ LCHAT_GROUP_NAME; the create flow
+	// asks for it up front). Sanitized + capped by addInstance; optional.
+	Name string `json:"name,omitempty"`
 	// Replication classes the space at birth (registry.go's durability ladder)
 	// so a free space never spends a single awake window on the streaming rung.
 	Replication string `json:"replication,omitempty"`
@@ -584,6 +587,7 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		PushRelayURL:   req.PushRelayURL,
 		PushRelayToken: req.PushRelayToken,
 		Entitlement:    req.Entitlement,
+		GroupName:      req.Name,
 		Replication:    strings.ToLower(strings.TrimSpace(req.Replication)),
 		// Placement region (multi-edge Phase 1): recorded on the registry row,
 		// where the mesh reads it to place the space (control.go registerInstance

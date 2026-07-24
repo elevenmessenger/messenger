@@ -312,6 +312,9 @@ func main() {
 		}
 		printAdminLink(*addr, tok)
 	}
+	if err := applySeededName(db); err != nil {
+		log.Fatalf("seeded name: %v", err)
+	}
 	if err := applySkipSetup(db); err != nil {
 		log.Fatalf("skip-setup defaults: %v", err)
 	}
@@ -4379,6 +4382,31 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "admin_name": adminName, "admin_email": adminEmail})
 }
 
+// applySeededName seeds the space's name from LCHAT_GROUP_NAME — the create
+// flow asks for the name up front now, and the provisioner delivers it via the
+// instance env (control.go writes it at add-instance). Seed-only, never an
+// override: a name the admin has since changed (or sealed) always wins, so
+// restarts can't clobber it. The setup conversation composes with this — it
+// offers "Keep "{name}"" when a name is already set rather than asking cold.
+func applySeededName(db *DB) error {
+	name := strings.TrimSpace(os.Getenv("LCHAT_GROUP_NAME"))
+	if name == "" || db.groupNameSet() {
+		return nil
+	}
+	// The create path caps at 60 too; belt-and-suspenders, at a rune boundary.
+	if len(name) > 60 {
+		cut := 60
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = strings.TrimSpace(name[:cut])
+	}
+	if name == "" {
+		return nil
+	}
+	return db.setGroupName(name)
+}
+
 // applySkipSetup is a TEST/DEV convenience (LCHAT_SKIP_SETUP=1): mark the
 // first-run setup conversation complete and seed workable defaults, so a
 // scratch instance is usable the moment its setup link is claimed — the
@@ -4393,12 +4421,10 @@ func applySkipSetup(db *DB) error {
 	if err := db.setSetupComplete(true); err != nil {
 		return err
 	}
+	// applySeededName already consumed LCHAT_GROUP_NAME; this only backfills the
+	// dev default when nothing named the space at all.
 	if !db.groupNameSet() {
-		name := strings.TrimSpace(os.Getenv("LCHAT_GROUP_NAME"))
-		if name == "" {
-			name = "Test Space"
-		}
-		if err := db.setGroupName(name); err != nil {
+		if err := db.setGroupName("Test Space"); err != nil {
 			return err
 		}
 	}

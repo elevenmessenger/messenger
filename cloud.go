@@ -96,12 +96,12 @@ type cloudServer struct {
 	// production's single provisioner, every self-hoster, any box without the flag
 	// — keeps today's cloud.db-PK hostname, byte for byte. Only the address's id
 	// source moves; the PK stays the ledger key.
-	ids         *idalloc.Allocator
-	quota       int              // max spaces per (caller, requester)
-	reapAfter   time.Duration    // reclaim never-claimed spaces older than this (0 = reaper off)
-	reapDryRun  bool             // log what the reaper would reclaim, delete nothing
-	reapMax     int              // max reclaims per sweep (blast-radius cap; 0 = unlimited)
-	billing     *stripeBilling   // optional space upgrades (billing.go); nil = not offered
+	ids        *idalloc.Allocator
+	quota      int            // max spaces per (caller, requester)
+	reapAfter  time.Duration  // reclaim never-claimed spaces older than this (0 = reaper off)
+	reapDryRun bool           // log what the reaper would reclaim, delete nothing
+	reapMax    int            // max reclaims per sweep (blast-radius cap; 0 = unlimited)
+	billing    *stripeBilling // optional space upgrades (billing.go); nil = not offered
 	// enterprise is the Enterprise Edition page's public checkout
 	// (enterprise.go) — its own Stripe key, deliberately separate from
 	// billing's so it can run against the sandbox; nil = off.
@@ -220,6 +220,9 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Requester string `json:"requester"`
 		Kind      string `json:"kind"` // "" = a free space (the default); "demo" = a 24h demo (demo.go)
+		// Name optionally seeds the space's display name (plaintext branding by
+		// design — never member content). Sanitized again at the control seam.
+		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -232,6 +235,11 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	}
 	if req.Kind != "" && req.Kind != entDemo {
 		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown kind (want empty or \"demo\")")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if len(req.Name) > 60 {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "name must be at most 60 characters")
 		return
 	}
 
@@ -312,7 +320,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	}
 	host := slug + "." + s.baseDomain
 
-	status, body, err := s.controlCreate(host, entFree)
+	status, body, err := s.controlCreate(host, entFree, req.Name)
 	if err != nil {
 		s.db.deleteSpaceByID(id)
 		log.Printf("cloud: control call for %s: %v", host, err)
@@ -358,8 +366,8 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 // of the durability ladder (billing flips re-push via pushReplicationByID);
 // a demo's class is always empty — controld keeps demos off the activator
 // entirely, so they never replicate (docs/demo-spaces.md: no backups).
-func (s *cloudServer) controlCreate(host, entitlement string) (int, map[string]any, error) {
-	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entitlement,
+func (s *cloudServer) controlCreate(host, entitlement, name string) (int, map[string]any, error) {
+	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entitlement, Name: name,
 		Replication: s.replicationFor(entitlement, ""),
 		// Stamp this box's region as the new space's home_region (multi-edge
 		// Phase 1) — the same on every create, regular or demo, since both reach

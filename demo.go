@@ -75,7 +75,7 @@ func (s *cloudServer) createDemoSpace(ctx context.Context, w http.ResponseWriter
 	}
 	host := slug + "." + s.baseDomain
 
-	status, body, err := s.controlCreate(host, entDemo)
+	status, body, err := s.controlCreate(host, entDemo, "")
 	if err != nil {
 		s.db.deleteSpaceByID(id)
 		log.Printf("cloud: control call for demo %s: %v", host, err)
