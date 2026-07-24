@@ -454,3 +454,56 @@ func TestCreateSpaceForwardsName(t *testing.T) {
 		t.Errorf("61-char name: %d, want 400", r.StatusCode)
 	}
 }
+
+// The pay-first pair forwards with the session-id template in the redirect and
+// relays the provisioner's answers (including the claim's retriable message).
+func TestCheckoutCreateAndClaimForward(t *testing.T) {
+	ts, s := newTestServer(t)
+	uid, token := seedMember(t, s)
+	cloud, captured, capturedBody := fakeCloud(t, http.StatusOK, map[string]any{
+		"url": "https://checkout.stripe.com/c/pay/cs_1",
+	})
+	s.cloud = newCloudProvisioner(cloud.URL, "caller-token")
+
+	post := func(path, body string) *http.Response {
+		req, _ := http.NewRequest("POST", ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	if r := post("/api/spaces/checkout-create", `{"tier":"family","band":"base","name":"Book Club"}`); r.StatusCode != http.StatusOK {
+		t.Fatalf("checkout-create: %d, want 200", r.StatusCode)
+	}
+	if captured.URL.Path != "/api/instances/checkout-create" {
+		t.Errorf("forwarded to %s", captured.URL.Path)
+	}
+	var sent map[string]string
+	json.Unmarshal(*capturedBody, &sent)
+	if sent["requester"] != uid || sent["tier"] != "family" || sent["name"] != "Book Club" {
+		t.Errorf("forwarded body = %v", sent)
+	}
+	if !strings.Contains(sent["success_url"], "?paidcreate={CHECKOUT_SESSION_ID}") {
+		t.Errorf("success_url = %q, want the session-id template", sent["success_url"])
+	}
+
+	// Missing tier → 400 before any dial; claim without a session likewise.
+	if r := post("/api/spaces/checkout-create", `{"name":"X"}`); r.StatusCode != http.StatusBadRequest {
+		t.Errorf("no tier: %d, want 400", r.StatusCode)
+	}
+	if r := post("/api/spaces/claim-create", `{}`); r.StatusCode != http.StatusBadRequest {
+		t.Errorf("no session: %d, want 400", r.StatusCode)
+	}
+
+	if r := post("/api/spaces/claim-create", `{"session_id":"cs_1"}`); r.StatusCode != http.StatusOK {
+		t.Fatalf("claim relay: %d, want 200", r.StatusCode)
+	}
+	json.Unmarshal(*capturedBody, &sent)
+	if sent["requester"] != uid || sent["session_id"] != "cs_1" {
+		t.Errorf("claim body = %v", sent)
+	}
+}
