@@ -615,6 +615,11 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("controld: created %s", res.Host)
+	if res.SetupErr != nil {
+		// The admin link still bootstraps, but a create whose setup link died
+		// is a degraded first-run — it must be visible in the journal.
+		log.Printf("controld: %s: setup link mint FAILED: %v", res.Host, res.SetupErr)
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"host":       res.Host,
 		"url":        "https://" + res.Host,
@@ -703,6 +708,19 @@ func runControld(args []string) {
 	}
 	log.Printf("controld: serving on %s (registry %s, max %d instances, %d GB disk floor%s)",
 		*socketPath, *registryPath, *maxInstances, *minFreeGB, mode)
+	// Say the mesh posture out loud: on a mesh box this daemon MUST see the
+	// router's mesh env (the unit reads /data/router.env), or every create's
+	// route replication silently no-ops and peer-owned hosts are born dark —
+	// the failure that hid for weeks precisely because nothing logged it.
+	if hc, hcErr := hibernateConfigFromEnv(); hcErr != nil {
+		log.Printf("controld: mesh route replication OFF (%v)", hcErr)
+	} else if mesh, meshErr := meshFromEnv(hc); meshErr != nil {
+		log.Printf("controld: mesh route replication OFF (%v)", meshErr)
+	} else if mesh == nil {
+		log.Printf("controld: mesh route replication off (no LCHAT_MESH_SELF — fine off-mesh; on a mesh box check the unit reads /data/router.env)")
+	} else {
+		log.Printf("controld: mesh route replication on (self %s, domains %v)", mesh.self, mesh.domains)
+	}
 	srv := &http.Server{Handler: c.handler(), ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		log.Fatal(err)
