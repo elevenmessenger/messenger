@@ -3026,6 +3026,17 @@ function renderUpgrade(s) {
   const rates = fxSnapshot && fxSnapshot.rates;
   const box = $("upgrade-tiers");
   box.textContent = "";
+  // The listing said this space isn't paid, but its region advertised no
+  // tiers to sell (billing not configured there, or momentarily unreachable)
+  // — say so plainly rather than leaving a silent gap where the plan
+  // buttons belong (openUpgrade only gets here once ownership + free-tier
+  // are already confirmed, so the sheet itself is warranted).
+  if (!billingTiers.length) {
+    upgradeStatus("Upgrading isn't available for this space right now.", "error");
+    $("upgrade-fx").classList.add("hidden");
+    $("upgrade-cap").textContent = "";
+    return;
+  }
   let anyApprox = false;
   for (const t of billingTiers) {
     const view = tierForBand(t, selectedBand);
