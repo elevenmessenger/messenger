@@ -1,0 +1,10 @@
+{
+  "date": "2026-07-23",
+  "operator": "Paul Campbell",
+  "window": "11:00–16:00 UTC (approx)",
+  "why": "Wired the onboarding-iteration rig's paid flows on the dev mesh: re-stood the sandbox connect broker on the rebuilt Dublin box, armed the Helsinki dev cloud's sandbox billing (price book + webhooks, created box-side), armed the subscription-flow canary, and restored the Sign-in-with-Apple env the Dublin rebuild had lost. Also refreshed the dev security group's operator SSH allowlist (machine alternates between two networks).",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1307",
+    "https://github.com/elevenmessenger/messenger/pull/1308"
+  ]
+}
