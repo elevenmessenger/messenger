@@ -642,8 +642,12 @@ func TestCheckoutCreateMintsPendingSession(t *testing.T) {
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("checkout-create: %d, want 200", r.StatusCode)
 	}
-	if u, _ := decodeBody(t, r)["url"].(string); !strings.Contains(u, "checkout.stripe.com") {
+	rb := decodeBody(t, r)
+	if u, _ := rb["url"].(string); !strings.Contains(u, "checkout.stripe.com") {
 		t.Errorf("url = %q", u)
+	}
+	if sid, _ := rb["session_id"].(string); sid != "cs_pf_1" {
+		t.Errorf("session_id = %q, want cs_pf_1 (the client's closed-tab marker needs it)", sid)
 	}
 	f := *form
 	if f.Get("metadata[pending_create]") != "1" || f.Get("client_reference_id") != "1" || f.Get("line_items[0][price]") != "price_family_m" {

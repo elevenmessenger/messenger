@@ -420,7 +420,9 @@ func (s *cloudServer) checkoutCreateHandler(w http.ResponseWriter, r *http.Reque
 		log.Printf("cloud: record session for id %d: %v", id, err) // audit trail only — the claim re-derives everything from Stripe
 	}
 	log.Printf("cloud: checkout-create session for id %d (tier %s, band %s, caller %.8s…)", id, tier.Key, band, callerID)
-	writeJSON(w, http.StatusOK, map[string]any{"url": checkoutURL})
+	// The session id rides back so the client can park a marker BEFORE the
+	// redirect — a tab that dies on Stripe's page still finishes next visit.
+	writeJSON(w, http.StatusOK, map[string]any{"url": checkoutURL, "session_id": session})
 }
 
 // claimCreateHandler: POST /api/instances/claim-create — turn a completed
