@@ -3699,6 +3699,10 @@ let sternDestroyable = false;
 // to the only action. Server truth (the meter sweep records claimed-ness), so
 // it works exactly where checkSoleAdmin can't: entries with no credentials.
 let sternShell = false;
+// sternPaid: the ledger says this space has a live subscription — destroying
+// it also cancels that subscription (the provisioner enforces it), and the
+// ceremony copy must say so.
+let sternPaid = false;
 
 // openArchive shows the archive screen (the archived-spaces list).
 function openArchive() {
@@ -3801,6 +3805,7 @@ async function openArchiveDelete(s) {
   sternSoleAdmin = false;
   sternDestroyable = false;
   sternShell = false;
+  sternPaid = false;
   const host = hostOf(s.url);
   $("stern-name").textContent = labelOf(s);
   $("stern-host").textContent = host;
@@ -3839,6 +3844,7 @@ function checkOwnership(s, host) {
       const row = (r.spaces || []).find((sp) => sp.host === host);
       if (row && archiving === s) {
         sternDestroyable = true;
+        sternPaid = row.entitlement === "paid";
         // An owned space the ledger has SEEN (a sweep ran) but that was never
         // set up and never joined is an unusable shell — and when the entry
         // carries no credentials (never enrolled), no live check could ever
@@ -3893,14 +3899,18 @@ function updateSternHold() {
   const destroy = $("destroy-forever");
   destroy.className = destroyOnly ? "btn-danger" : "linkish danger-link";
   destroy.textContent = destroyOnly ? "Destroy the space for everyone" : "Destroy the space for everyone…";
+  $("destroy-paid").classList.toggle("hidden", !sternPaid);
   const note = $("sole-admin-note");
+  // The subscription line rides every destroy framing for a paid space — the
+  // one thing a payer needs to hear before the button.
+  const paidLine = sternPaid ? ["Its subscription is cancelled with it — no further charges. "] : [];
   if (!sternSoleAdmin && !sternShell) { note.classList.add("hidden"); return; }
   if (sternShell) {
     const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
       host, " was never set up — it has no members and no way in, but it still ",
-      "counts toward your space limit. Destroying it frees that slot. ", noUndo,
+      "counts toward your space limit. Destroying it frees that slot. ", ...paidLine, noUndo,
     );
   } else if (destroyOnly) {
     const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
@@ -3909,7 +3919,8 @@ function updateSternHold() {
       "This is the only admin key for ", host, " — deleting just your access would ",
       "leave the space running with no admin, forever, and still counting toward ",
       "your space limit. You created it, so you can destroy the space for everyone ",
-      "instead, which frees that slot: every message, photo, and member in it. ", noUndo,
+      "instead, which frees that slot: every message, photo, and member in it. ",
+      ...paidLine, noUndo,
     );
   } else {
     note.textContent =

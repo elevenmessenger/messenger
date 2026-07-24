@@ -847,3 +847,167 @@ func TestPrunePendingCreates(t *testing.T) {
 		t.Error("fresh pending row was pruned")
 	}
 }
+
+// ---- destroy cancels the subscription ------------------------------------------
+
+// destroyRig builds a cloud whose control answers create + delete and whose
+// Stripe stub records subscription cancels, answering each with the given
+// status/body. Returns the cancelled ids and a count of control-side deletes,
+// so tests can assert both "Stripe was told" and "nothing was deprovisioned".
+func destroyRig(t *testing.T, cancelStatus int, cancelBody map[string]any) (srv *httptest.Server, s *cloudServer, canceled *[]string, ctlDeletes *int) {
+	t.Helper()
+	canceled = &[]string{}
+	ctlDeletes = new(int)
+	stripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/v1/subscriptions/") {
+			*canceled = append(*canceled, strings.TrimPrefix(r.URL.Path, "/v1/subscriptions/"))
+			writeJSON(w, cancelStatus, cancelBody)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(stripe.Close)
+	ctl := fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			*ctlDeletes++
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+		var req controlCreateReq
+		json.NewDecoder(r.Body).Decode(&req)
+		writeJSON(w, http.StatusCreated, map[string]any{"host": req.Host, "url": "https://" + req.Host})
+	})
+	srv, s = newTestCloud(t, ctl)
+	s.billing = &stripeBilling{
+		apiBase: stripe.URL, key: "sk_test", webhookSecret: "whsec_test",
+		tiers:  []billingTier{{Key: "friends", Name: "Friends", Label: "$4/month", Price: "price_friends_m"}},
+		client: http.DefaultClient,
+	}
+	return srv, s, canceled, ctlDeletes
+}
+
+// deleteSpaceReq issues the owner-facing DELETE /api/instances/{host}.
+func deleteSpaceReq(t *testing.T, srv *httptest.Server, token, host, requester string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest("DELETE", srv.URL+"/api/instances/"+host+"?requester="+requester, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+// paidSpace creates a space as (tok, requester) and marks it paid with sub_x.
+func paidSpace(t *testing.T, srv *httptest.Server, s *cloudServer, tok string) (host string, id int64) {
+	t.Helper()
+	host, _ = decodeBody(t, createSpace(t, srv, tok, "user-1"))["host"].(string)
+	label, _, _ := strings.Cut(host, ".")
+	id, _ = spaceID(label)
+	if err := s.db.markSpacePaid(id, "cus_x", "sub_x", "friends", ""); err != nil {
+		t.Fatal(err)
+	}
+	return host, id
+}
+
+func TestDestroyCancelsSubscription(t *testing.T) {
+	srv, s, canceled, ctlDeletes := destroyRig(t, http.StatusOK, map[string]any{"id": "sub_x", "status": "canceled"})
+	tok := mintCaller(t, srv, "home")
+	host, _ := paidSpace(t, srv, s, tok)
+
+	if r := deleteSpaceReq(t, srv, tok, host, "user-1"); r.StatusCode != http.StatusOK {
+		t.Fatalf("destroy: %d, want 200", r.StatusCode)
+	}
+	if len(*canceled) != 1 || (*canceled)[0] != "sub_x" {
+		t.Errorf("canceled = %v, want [sub_x]", *canceled)
+	}
+	if *ctlDeletes != 1 {
+		t.Errorf("control deletes = %d, want 1", *ctlDeletes)
+	}
+	if spaces, err := s.db.listSpaces(mustCallerID(t, s, "home"), "user-1"); err != nil || len(spaces) != 0 {
+		t.Errorf("spaces after destroy = %v (%v), want none", spaces, err)
+	}
+}
+
+func TestDestroyBlockedWhenCancelFails(t *testing.T) {
+	srv, s, canceled, ctlDeletes := destroyRig(t, http.StatusInternalServerError,
+		map[string]any{"error": map[string]any{"code": "api_error", "message": "boom"}})
+	tok := mintCaller(t, srv, "home")
+	host, _ := paidSpace(t, srv, s, tok)
+
+	// The cancel failed → the whole destroy refuses: no deprovision, ledger row
+	// kept, so a retry still knows the subscription.
+	if r := deleteSpaceReq(t, srv, tok, host, "user-1"); r.StatusCode != http.StatusBadGateway {
+		t.Fatalf("destroy with failing cancel: %d, want 502", r.StatusCode)
+	}
+	if len(*canceled) != 1 {
+		t.Errorf("cancel attempts = %d, want 1", len(*canceled))
+	}
+	if *ctlDeletes != 0 {
+		t.Errorf("control deletes = %d, want 0 (nothing deprovisioned)", *ctlDeletes)
+	}
+	if spaces, err := s.db.listSpaces(mustCallerID(t, s, "home"), "user-1"); err != nil || len(spaces) != 1 {
+		t.Errorf("spaces after refused destroy = %v (%v), want the row kept", spaces, err)
+	}
+}
+
+func TestDestroyToleratesGoneSubscription(t *testing.T) {
+	// Stripe no longer knows the subscription (resource_missing) — the goal is
+	// "not billing", so the destroy proceeds.
+	srv, s, canceled, _ := destroyRig(t, http.StatusNotFound,
+		map[string]any{"error": map[string]any{"code": "resource_missing", "message": "No such subscription"}})
+	tok := mintCaller(t, srv, "home")
+	host, _ := paidSpace(t, srv, s, tok)
+
+	if r := deleteSpaceReq(t, srv, tok, host, "user-1"); r.StatusCode != http.StatusOK {
+		t.Fatalf("destroy: %d, want 200", r.StatusCode)
+	}
+	if len(*canceled) != 1 {
+		t.Errorf("cancel attempts = %d, want 1", len(*canceled))
+	}
+}
+
+func TestDestroySkipsStripeWhenNotPaid(t *testing.T) {
+	srv, s, canceled, _ := destroyRig(t, http.StatusOK, map[string]any{"status": "canceled"})
+	tok := mintCaller(t, srv, "home")
+
+	// A free space: no subscription, no Stripe call.
+	host, _ := decodeBody(t, createSpace(t, srv, tok, "user-1"))["host"].(string)
+	if r := deleteSpaceReq(t, srv, tok, host, "user-1"); r.StatusCode != http.StatusOK {
+		t.Fatalf("destroy free: %d, want 200", r.StatusCode)
+	}
+	if len(*canceled) != 0 {
+		t.Errorf("canceled = %v, want none for a free space", *canceled)
+	}
+
+	// A lapsed space keeps its old subscription id but is entitlement-free —
+	// re-cancelling a canceled subscription is a Stripe error, so the gate is
+	// the entitlement, not the id.
+	host2, id2 := paidSpace(t, srv, s, tok)
+	if err := s.db.setEntitlementTier(id2, entFree, "", "", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if r := deleteSpaceReq(t, srv, tok, host2, "user-1"); r.StatusCode != http.StatusOK {
+		t.Fatalf("destroy lapsed: %d, want 200", r.StatusCode)
+	}
+	if len(*canceled) != 0 {
+		t.Errorf("canceled = %v, want none for a lapsed space", *canceled)
+	}
+}
+
+func TestDestroyPaidRefusesWithoutBilling(t *testing.T) {
+	srv, s, _, ctlDeletes := destroyRig(t, http.StatusOK, map[string]any{"status": "canceled"})
+	tok := mintCaller(t, srv, "home")
+	host, _ := paidSpace(t, srv, s, tok)
+
+	// Billing unconfigured but the space has a live subscription: refusing is
+	// the only move that doesn't leak a charge nobody can reach.
+	s.billing = nil
+	if r := deleteSpaceReq(t, srv, tok, host, "user-1"); r.StatusCode != http.StatusConflict {
+		t.Fatalf("destroy without billing: %d, want 409", r.StatusCode)
+	}
+	if *ctlDeletes != 0 {
+		t.Errorf("control deletes = %d, want 0", *ctlDeletes)
+	}
+}

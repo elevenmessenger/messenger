@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-24",
+  "operator": "Paul Campbell",
+  "window": "≈20:50–21:00 UTC",
+  "why": "Expedited stable 0c3ac67b onto elevenbox (update run --ignore-bake, after the operator-run stable promote): control+cloud, home, push, connect swapped healthy; stable instances repointed; router deliberately left on the prior build. Enables the home Upgrade fix + checkout promotion codes.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1321", "https://github.com/elevenmessenger/messenger/pull/1322"]
+}
