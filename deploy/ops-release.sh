@@ -26,7 +26,7 @@ root="$(CDPATH= cd -- "$here/.." && pwd)"
 BOXES="${LCHAT_BOXES:-elevenbox kepler}"
 
 usage() {
-  echo "usage: ops publish [notes...] | ops promote <ver> edge|beta|stable | ops ship [box...]" >&2
+  echo "usage: ops publish [notes...] | ops promote <ver> edge|beta|stable | ops ship [--expedite] [box...]" >&2
   exit 2
 }
 
@@ -79,6 +79,10 @@ ship)
   # Ship converges the WHOLE fleet: one release-server.sh ship pass per box
   # (each box runs its own updater). Naming boxes limits the sweep; the
   # default is every fleet box, so nobody has to remember there are two.
+  # `ship --expedite [box...]` overrides the supply-chain bake window — the
+  # encoded form of the update-run --ignore-bake incident precedent.
+  EXPEDITE=""
+  if [ "${1:-}" = "--expedite" ]; then EXPEDITE="--expedite"; shift; fi
   [ $# -gt 0 ] && BOXES="$*"
   failed=""
   for box in $BOXES; do
@@ -86,7 +90,7 @@ ship)
     # One box lagging (GitHub's CDN serves fresh manifests stale for a few
     # minutes) must not stop the others from converging — finish the sweep,
     # then report.
-    LCHAT_BOX="$box" "$here/release-server.sh" ship || failed="$failed $box"
+    LCHAT_BOX="$box" "$here/release-server.sh" ship $EXPEDITE || failed="$failed $box"
   done
   echo
   echo "note: this opened operator SSH sessions — the public access ledger wants a"
