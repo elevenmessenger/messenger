@@ -1,0 +1,58 @@
+# 🤖 The one way scripts talk to the Bitwarden CLI. Sourced (not run) by
+# release-server.sh, doctor.sh, ops-dev.sh — POSIX sh.
+#
+# Two rules, learned the hard way:
+#
+#   1. **bw never prompts — we do.** bw's inquirer prompt writes to stdout, so
+#      inside `$(...)` it sits invisible and the script "hangs" until a stray
+#      Enter redraws it (the doctor lesson, then the release-server lesson).
+#      Instead, OUR `read -rs` prompts on /dev/tty with the label on stderr —
+#      always visible, capture-proof — and the password reaches bw through
+#      --passwordenv: never argv (ps would show it), never disk, unset the
+#      moment the unlock returns. bw is a non-interactive backend, full stop.
+#      (The one exception is `bw login` — 2FA is genuinely interactive and
+#      rare; scripts detect "unauthenticated" and hand the human that ONE
+#      command to run themselves.)
+#
+#   2. **Every bw call gets a watchdog.** bw's API calls carry no timeout and
+#      can stall for good on a bad connection or stale session (a promote sat
+#      14 silent minutes in `bw get` 2026-07-21; another hung indefinitely in
+#      `bw unlock` 2026-07-24). perl's alarm is the never-a-hang promise —
+#      the timer survives exec, and macOS ships perl.
+
+# bw_run <seconds> <bw-args...> — run one bw command under a watchdog.
+# Exit status is bw's, or SIGALRM's (142) on a stall.
+bw_run() {
+  _bw_t="$1"; shift
+  perl -e "alarm $_bw_t; exec @ARGV" bw "$@"
+}
+
+# bw_unlock_session — unlock the vault with OUR prompt and print the session
+# token on stdout (nothing else touches stdout). Callers:
+#
+#   BW_SESSION="$(bw_unlock_session)" && export BW_SESSION || <degrade>
+#
+# Fails (rather than blocking) without a tty: headless contexts export
+# BW_SESSION themselves or use the explicit env-key overrides.
+bw_unlock_session() {
+  if [ ! -e /dev/tty ]; then
+    echo "bw: no tty to prompt on — export BW_SESSION (bw unlock --raw) first" >&2
+    return 1
+  fi
+  printf "Bitwarden master password (typing is hidden): " >&2
+  IFS= read -rs LCHAT_BW_PASSWORD </dev/tty || {
+    echo >&2
+    unset LCHAT_BW_PASSWORD
+    return 1
+  }
+  echo >&2
+  # 90s: the KDF is seconds, but bw's first server round-trip gets headroom.
+  _bw_sess="$(LCHAT_BW_PASSWORD="$LCHAT_BW_PASSWORD" perl -e 'alarm 90; exec @ARGV' \
+    bw unlock --raw --passwordenv LCHAT_BW_PASSWORD)" || _bw_sess=""
+  unset LCHAT_BW_PASSWORD
+  if [ -z "$_bw_sess" ]; then
+    echo "bw: unlock failed or stalled — run 'bw sync' and retry, or export BW_SESSION yourself" >&2
+    return 1
+  fi
+  printf '%s\n' "$_bw_sess"
+}

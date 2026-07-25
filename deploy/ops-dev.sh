@@ -58,6 +58,8 @@ root="$(CDPATH= cd -- "$here/.." && pwd)"
 # not a search (deploy/vault-items.sh).
 # shellcheck source=deploy/vault-items.sh
 . "$here/vault-items.sh"
+# shellcheck source=deploy/bw-lib.sh
+. "$here/bw-lib.sh"
 
 # The boxes, as committed in docs/multi-edge-dev-cutover.md. The Dublin key is
 # the SHARED box key (comment `eleven-dev-box` — box-named, not personal),
@@ -159,12 +161,12 @@ find_item() {
   if [ -n "$pinned" ]; then printf '%s\n' "$pinned"; return 0; fi
   synced=no
   while :; do
-    names="$(bw list items --search "$search" 2>/dev/null | jq -r '.[].name' || true)"
+    names="$(bw_run 30 list items --search "$search" 2>/dev/null | jq -r '.[].name' || true)"
     n="$(printf '%s\n' "$names" | grep -c . || true)"
     if [ "$n" = 1 ]; then printf '%s\n' "$names"; return 0; fi
     if [ "$synced" = no ]; then
       echo "ops dev: $n items match '$search' — syncing bw's local cache and retrying" >&2
-      bw sync >/dev/null 2>&1 || true
+      bw_run 60 sync >/dev/null 2>&1 || true
       synced=yes
       continue
     fi
@@ -187,22 +189,20 @@ load_dev_creds() {
     echo "ops dev: bw is not installed, and the credentials aren't in the environment" >&2
     return 1; }
   command -v jq >/dev/null 2>&1 || { echo "ops dev: jq is required" >&2; return 1; }
-  st="$(bw status 2>/dev/null | jq -r '.status' 2>/dev/null || true)"
+  st="$(bw_run 20 status 2>/dev/null | jq -r '.status' 2>/dev/null || true)"
   case "$st" in
     unlocked) ;;
     locked)
       if [ -t 0 ]; then
         echo "ops dev: unlocking bitwarden to read the dev agent creds" >&2
-        # Do NOT redirect stderr: `bw unlock` writes its master-password prompt
-        # to stderr and the session token to stdout — swallowing stderr hides
-        # the prompt and the script looks hung (the doctor lesson). Only
-        # stdout is captured, and the token is never displayed.
-        BW_SESSION="$(bw unlock --raw)" || true
+        # Our prompt, never bw's; watchdogged (bw-lib.sh) — bw's own prompt
+        # inside $(...) is invisible and reads as a hang.
+        BW_SESSION="$(bw_unlock_session)" || true
         [ -n "${BW_SESSION:-}" ] || { echo "ops dev: unlock failed" >&2; return 1; }
         export BW_SESSION
       else
         echo "ops dev: bitwarden is locked and there is no tty to prompt on" >&2
-        echo '  export BW_SESSION=$(bw unlock --raw)   # then re-run' >&2
+        echo "  bw unlock   # then paste the 'export BW_SESSION=...' line it prints, and re-run" >&2
         return 1
       fi ;;
     *)
@@ -220,7 +220,7 @@ load_dev_creds() {
 
   # The item is the sealed env file: KEY=VALUE lines in its secure note (or
   # custom fields). Pull only the allowlisted names; never echo a value.
-  lines="$(bw get item "$item" 2>/dev/null | jq -r --arg re "^($DEV_CRED_VARS)=" '
+  lines="$(bw_run 30 get item "$item" 2>/dev/null | jq -r --arg re "^($DEV_CRED_VARS)=" '
       ((.notes // "" | split("\n")) + [.fields[]? | "\(.name)=\(.value)"])[]
       | select(test($re))' || true)"
   if [ -n "$lines" ]; then
@@ -248,11 +248,11 @@ EOF
   # only the token is a secret.
   if [ -z "${DNSIMPLE_TOKEN:-}" ]; then
     ditem="${LCHAT_DNSIMPLE_ITEM:-$BW_ITEM_DNSIMPLE}"
-    json="$(bw get item "$ditem" 2>/dev/null || true)"
+    json="$(bw_run 30 get item "$ditem" 2>/dev/null || true)"
     if [ -z "$json" ]; then
       echo "ops dev: item '$ditem' not in bw's local cache — syncing and retrying" >&2
-      bw sync >/dev/null 2>&1 || true
-      json="$(bw get item "$ditem" 2>/dev/null || true)"
+      bw_run 60 sync >/dev/null 2>&1 || true
+      json="$(bw_run 30 get item "$ditem" 2>/dev/null || true)"
     fi
     if [ -z "$json" ]; then
       echo "ops dev: no bitwarden item named exactly '$ditem'" >&2

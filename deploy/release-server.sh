@@ -55,6 +55,8 @@ set -eu
 # The Bitwarden item names this script reads — the vault contract.
 # shellcheck source=deploy/vault-items.sh
 . "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/vault-items.sh"
+# shellcheck source=deploy/bw-lib.sh
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/bw-lib.sh"
 
 REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
 # Per-commit server-<sha> build artifacts live in their own public repo so the
@@ -97,7 +99,7 @@ case "${1:-}" in publish|promote)
     # never-a-hang promise, enforced. The seed stays in the pipe, never on
     # disk. bw_stalled distinguishes a killed 30s read from a fast empty one
     # (vault locked), which still falls through to the unlock prompt below.
-    bw_key() { perl -e 'alarm 30; exec @ARGV' bw get item "$BW_ITEM_SIGNING_KEY" 2>/dev/null \
+    bw_key() { bw_run 30 get item "$BW_ITEM_SIGNING_KEY" 2>/dev/null \
       | jq -r '.fields[]? | select((.value|length)>40).value' | head -1; }
     bw_stalled() {   # $1 = start epoch; empty result + ≥30s elapsed = the watchdog fired
       [ $(( $(date +%s) - $1 )) -ge 30 ] || return 1
@@ -112,25 +114,10 @@ case "${1:-}" in publish|promote)
       # session): unlock — prompts for the master password on the tty — then
       # read again.
       echo "release-server: unlocking Bitwarden to read the signing key…" >&2
-      # We prompt, not bw: inside $(…) bw's inquirer prompt goes to the
-      # captured stdout, so it sits invisible until a stray Enter forces a
-      # redraw (the "I had to press Enter" papercut — the earlier /dev/tty
-      # stdin pin didn't fix it because the prompt is an OUTPUT problem).
-      # A shell read on stderr is always visible; --passwordenv skips
-      # inquirer entirely and the password never touches disk or argv.
-      printf "release-server: Bitwarden master password (typing is hidden): " >&2
-      IFS= read -rs LCHAT_BW_PASSWORD </dev/tty || {   # set -e: die with a hint, not silently
-        echo >&2; echo "release-server: no tty to prompt on — run 'bw unlock' first or set LCHAT_RELEASE_KEY" >&2; exit 1; }
-      echo >&2
-      # The unlock gets the same never-a-hang watchdog as the reads — bw can
-      # stall indefinitely here too (observed 2026-07-24: a promote hung in
-      # `bw unlock` after publish's unlock had just worked). 90s: the KDF is
-      # seconds, but a slow first server round-trip deserves headroom.
-      BW_SESSION="$(LCHAT_BW_PASSWORD="$LCHAT_BW_PASSWORD" perl -e 'alarm 90; exec @ARGV' bw unlock --raw --passwordenv LCHAT_BW_PASSWORD)" \
-        && [ -n "$BW_SESSION" ] && export BW_SESSION || {
-        unset LCHAT_BW_PASSWORD
-        echo "release-server: Bitwarden unlock failed or stalled — run 'bw sync', then 'bw unlock' and export the BW_SESSION line it prints (or set LCHAT_RELEASE_KEY), and retry" >&2; exit 1; }
-      unset LCHAT_BW_PASSWORD
+      # Our prompt, never bw's; watchdogged — the whole policy lives in
+      # bw-lib.sh (set -e: die with a hint, not silently).
+      BW_SESSION="$(bw_unlock_session)" && export BW_SESSION || {
+        echo "release-server: set LCHAT_RELEASE_KEY (or export BW_SESSION) and retry" >&2; exit 1; }
       _t0="$(date +%s)"
       LCHAT_RELEASE_KEY="$(bw_key)"
       [ -n "$LCHAT_RELEASE_KEY" ] || { bw_stalled "$_t0" && exit 1 || true; }
