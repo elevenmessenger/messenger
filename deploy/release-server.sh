@@ -427,13 +427,19 @@ promote)
   ;;
 
 ship)
+  # --expedite: pass --ignore-bake through to the box updater — the deliberate
+  # operator override of the supply-chain bake window (docs/server-releases.md),
+  # for shipping an incident fix the moment it's promoted. The hold is the
+  # default for a reason; expediting is a stated decision, never routine.
+  EXPEDITE=""
+  if [ "${1:-}" = "--expedite" ]; then EXPEDITE="--ignore-bake"; shift; fi
   VER="${1:-$(git rev-parse --short HEAD)}"
   BOX="${LCHAT_BOX:-}"
   [ -n "$BOX" ] || { echo "release-server: set LCHAT_BOX (e.g. <box-ip>; user comes from ssh config) to ship" >&2; exit 1; }
-  echo "ship: updating instances on $BOX until current (feed target: $VER)"
+  echo "ship: updating instances on $BOX until current (feed target: $VER${EXPEDITE:+, expedited past the bake window})"
   DEADLINE=$(( $(date +%s) + 600 ))
   while :; do
-    ssh "$BOX" sudo -n /opt/lchat/lchat update run || true
+    ssh "$BOX" sudo -n /opt/lchat/lchat update run $EXPEDITE || true
     STATUS="$(ssh "$BOX" sudo -n /opt/lchat/lchat update status || true)"
     # Done when no un-pinned instance with a known channel head is behind, and
     # at least one row proves a feed landed at all. Pinned rows are someone's
