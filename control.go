@@ -552,6 +552,13 @@ func deleteInstance(reg *Registry, host string, discard bool) error {
 	if err := systemctl("reload", "lchat-router"); err != nil {
 		return fmt.Errorf("reload router: %v", err)
 	}
+	// The row is authoritatively gone here — tell the mesh peers so a
+	// destroyed space can't live on (or wake!) from a replicated copy
+	// (#1346). Best-effort like creation fan-out; a missed peer reconciles at
+	// the next mesh-seed --prune. No-op off-mesh.
+	if hc, hcErr := hibernateConfigFromEnv(); hcErr == nil {
+		fanOutMeshRouteDelete(hc, host)
+	}
 	if rt.Hibernate {
 		// The retire is asynchronous inside the router process; wait (bounded)
 		// for the child to release the socket so the archive renames below
@@ -638,6 +645,12 @@ func runRemove(args []string) {
 	}
 	if err := systemctl("reload", *routerUnit); err != nil {
 		die("remove: reload %s: %v", *routerUnit, err)
+	}
+	// Tombstone the mesh peers too (#1346) — same reasoning as deleteInstance.
+	if rt.Kind == "instance" {
+		if hc, hcErr := hibernateConfigFromEnv(); hcErr == nil {
+			fanOutMeshRouteDelete(hc, host)
+		}
 	}
 	if *stop && rt.Kind == "instance" {
 		_ = systemctl("disable", "--now", *botUnit+host)       // best-effort: a sidecar may not exist

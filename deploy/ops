@@ -29,7 +29,7 @@ ops — the operator command surface
   ./deploy/ops dev     <plan|apply|deploy|rebuild>
                                         the two-node dev mesh (tofu / scp+stage+swap)
   ./deploy/ops ledger  "why..."         draft the public SSH-access why-entry
-  ./deploy/ops mesh    seed <peer> [box]
+  ./deploy/ops mesh    seed [--prune] <peer> [box]
                                         replicate routes (+env) to a mesh peer
 
 Start with `ops doctor` — it checks every credential and access path the other
