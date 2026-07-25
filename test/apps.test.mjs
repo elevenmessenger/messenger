@@ -2789,16 +2789,12 @@ await test("vault.revoke drops a wrap but never the last one", () => {
   assert.equal(s.log.at(-1).action, "revoke");
 });
 
-await test("vault: a recovery wrap (#995) is accepted and is NEVER revokable", () => {
+await test("vault: a legacy recovery wrap (#995, removed) never folds in", () => {
   let s = vreduce(undefined, LOCK());
-  // enroll a passphrase-derived recovery wrap alongside the passkey wrap
+  // The passphrase-derived break-glass was removed 2026-07-25 — recovery is a
+  // passkey, never a passphrase. wrapShape rejects the kind like any unknown one.
   s = vreduce(s, { type: "vault.enroll", aid: "a2", wrap: { id: "rec", kind: "recovery", label: "Recovery key (1Password)", wrapped: "recov-blob" } });
-  assert.deepEqual(s.keyring.wraps.map((w) => w.kind), ["passkey", "recovery"]);
-  // even with 2 wraps present, the recovery one can't be revoked (would strip the escrow)
-  assert.equal(vreduce(s, { type: "vault.revoke", aid: "a3", wrapId: "rec" }), s, "recovery wrap is un-revokable");
-  // …and it stays un-revokable even as the LAST wrap
-  let only = vreduce(undefined, LOCK({ wrap: { id: "rec", kind: "recovery", label: "R", wrapped: "b" } }));
-  assert.equal(vreduce(only, { type: "vault.revoke", aid: "a4", wrapId: "rec" }), only);
+  assert.deepEqual(s.keyring.wraps.map((w) => w.kind), ["passkey"], "recovery kind never folds in");
   // a bogus kind is still rejected by wrapShape
   const bad = vreduce(vreduce(undefined, LOCK()), { type: "vault.enroll", aid: "a5", wrap: { id: "x", kind: "usb-fob", wrapped: "b" } });
   assert.equal(bad.keyring.wraps.length, 1, "unknown wrap kind never folds in");

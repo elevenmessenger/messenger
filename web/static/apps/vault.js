@@ -111,8 +111,6 @@ function findByName(items, name) {
 // Wrap kinds (docs/locked-vaults.md):
 //   passkey / keychain — a member's DURABLE biometric wrap (WebAuthn PRF KEK /
 //     CLI Touch ID keychain KEK). "Requires a passkey to open."
-//   recovery (#995)    — the passphrase-derived break-glass, escrowed in
-//     1Password; un-revokable.
 //   member             — a HANDOFF: the vault key sealed to a member's roster
 //     public key, so that member can SELF-ENROL a passkey without anyone
 //     approving. Soft (their session key opens it); dropped the moment they
@@ -121,7 +119,7 @@ function findByName(items, name) {
 // member's handoff when they enrol, and the UI can tell whose key is whose.
 export function wrapShape(w) {
   if (!w || typeof w.id !== "string" || !w.id) return null;
-  if (w.kind !== "passkey" && w.kind !== "keychain" && w.kind !== "recovery" && w.kind !== "member") return null;
+  if (w.kind !== "passkey" && w.kind !== "keychain" && w.kind !== "member") return null;
   if (typeof w.wrapped !== "string" || !w.wrapped) return null;
   const out = {
     id: w.id,
@@ -279,12 +277,11 @@ export const app = defineApp({
     // vault.revoke drops a wrap — housekeeping, NOT crypto revocation (an
     // ex-holder saw the values; rotating the real secrets is the honest move,
     // docs/locked-vaults.md "What this does not do"). The LAST wrap can never be
-    // dropped, and a recovery wrap (#995) is un-revokable — the escrowed
-    // break-glass a hostile session must not be able to strip.
+    // dropped — it would strand the vault keyless.
     "vault.revoke": (s, e) => {
       if (!s.keyring || !e.aid || typeof e.wrapId !== "string" || !e.wrapId) return s;
       const gone = (s.keyring.wraps || []).find((w) => w.id === e.wrapId);
-      if (!gone || gone.kind === "recovery" || s.keyring.wraps.length <= 1) return s;
+      if (!gone || s.keyring.wraps.length <= 1) return s;
       return {
         ...s,
         log: logEntry(s.log, e, "revoke", gone.label),
@@ -1105,22 +1102,19 @@ function buildAccess(keyring, ctx, say) {
     const li = document.createElement("li");
     const who = document.createElement("span");
     who.className = "vault-access-who";
-    who.textContent = w.kind === "recovery" ? w.label || "Recovery key" : w.label || "someone";
+    who.textContent = w.label || "someone";
     // A `member` wrap is a handoff not yet turned into a passkey — an invite in
     // flight, not a key that can open the vault.
     const kindLabel =
-      w.kind === "recovery"
-        ? " · recovery key (1Password)"
-        : w.kind === "keychain"
-          ? " · CLI key"
-          : w.kind === "member"
-            ? " · invited — waiting to set up a passkey"
-            : " · passkey";
+      w.kind === "keychain"
+        ? " · CLI key"
+        : w.kind === "member"
+          ? " · invited — waiting to set up a passkey"
+          : " · passkey";
     li.append(who, document.createTextNode(kindLabel));
-    // Revoke drops a wrap (housekeeping, not crypto revocation). Never the last,
-    // never a recovery wrap (un-revokable in the reducer, #995) — so we never
-    // offer a Revoke that would silently no-op.
-    if (wraps.length > 1 && w.kind !== "recovery") {
+    // Revoke drops a wrap (housekeeping, not crypto revocation). Never the last
+    // — so we never offer a Revoke that would silently no-op.
+    if (wraps.length > 1) {
       const revoke = document.createElement("button");
       revoke.type = "button";
       revoke.className = "vault-btn vault-btn--danger";
@@ -1171,8 +1165,8 @@ function buildAccess(keyring, ctx, say) {
   }
 
   // Give access to each thread member who has no key — only offered to someone
-  // who can actually unlock (doGive needs the vault key). Recovery/CLI-only
-  // holders can still give from their own end.
+  // who can actually unlock (doGive needs the vault key). CLI-only holders can
+  // still give from their own end.
   if (iAmEnrolled) {
     for (const m of missing) {
       const give = document.createElement("button");

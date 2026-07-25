@@ -70,54 +70,6 @@ export async function unwrapVaultPriv(wrappedB64, kek) {
   return bytesToB64url(await decryptBytes(kek, b64urlToBytes(wrappedB64)));
 }
 
-// ---- recovery wrap (docs/operator-vault-migration.md R1, #995) ---------------
-//
-// A `kind: "recovery"` keyring wrap holds the vault private key under a KEK
-// derived from a high-entropy PASSPHRASE (PBKDF2-SHA256), not a biometric — so
-// it opens on ANY machine (a fresh Mac, a Linux box, `CGO_ENABLED=0`), with no
-// keychain and no authenticator. The passphrase is escrowed in 1Password; this
-// is the vault's sops-parity break-glass, and the reducer keeps a recovery wrap
-// un-revokable so a hostile session can't strip the escrow.
-//
-// The wrap is self-describing: b64url( salt(16) || iv(12) || ciphertext ). The
-// salt is public (it only individualises the KDF); the iters are the fixed
-// constant below. The Go side (eleven/recovery.go) reproduces this byte-for-byte
-// so a wrap minted on either end opens on the other — pinned by a cross-impl
-// vector (test/recovery-vector.json).
-export const VAULT_RECOVERY_ITERS = 600_000;
-const RECOVERY_SALT_LEN = 16;
-
-// deriveRecoveryKEK stretches a passphrase (+ salt bytes) into the AES-GCM KEK.
-export async function deriveRecoveryKEK(passphrase, saltBytes) {
-  const ikm = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
-    { name: "PBKDF2", hash: "SHA-256", salt: saltBytes, iterations: VAULT_RECOVERY_ITERS },
-    ikm, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
-  );
-}
-
-// wrapVaultPrivRecovery mints a fresh salt, derives the KEK, and wraps the vault
-// private key. Returns b64url( salt || iv || ct ).
-export async function wrapVaultPrivRecovery(privB64, passphrase) {
-  const salt = crypto.getRandomValues(new Uint8Array(RECOVERY_SALT_LEN));
-  const kek = await deriveRecoveryKEK(passphrase, salt);
-  const body = await encryptBytes(kek, b64urlToBytes(privB64)); // iv || ct
-  const out = new Uint8Array(salt.length + body.length);
-  out.set(salt, 0);
-  out.set(body, salt.length);
-  return bytesToB64url(out);
-}
-
-// unwrapVaultPrivRecovery peels the salt, re-derives the KEK, and unwraps. Throws
-// on a wrong passphrase (AES-GCM auth failure) — never a wrong-but-accepted key.
-export async function unwrapVaultPrivRecovery(wrappedB64, passphrase) {
-  const buf = b64urlToBytes(wrappedB64);
-  const salt = buf.slice(0, RECOVERY_SALT_LEN);
-  const body = buf.slice(RECOVERY_SALT_LEN); // iv || ct
-  const kek = await deriveRecoveryKEK(passphrase, salt);
-  return bytesToB64url(await decryptBytes(kek, body));
-}
-
 // ---- sealing values ----------------------------------------------------------
 
 // sealValue ECIES-seals one secret value to the vault public key. The value
