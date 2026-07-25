@@ -135,7 +135,16 @@ func runSetupInvite(args []string) {
 	socket := filepath.Join(instanceSocketDir, host+".sock")
 	link, err := mintSetupInvite(socketClient(socket), "http://lchat", "https://"+host, tok)
 	if err != nil {
-		die("setup-invite: %v", err)
+		// A hibernating instance may live (or be asleep) on a mesh peer — the
+		// local socket then has nobody behind it, ever. Same fallback the
+		// create path uses (control.go): mint through the public router hop,
+		// which wakes the instance on whichever box owns it; the replicated
+		// env means it holds this same admin token.
+		pubLink, perr := mintPublicSetupInvite(host, tok)
+		if perr != nil {
+			die("setup-invite: socket: %v; public: %v", err, perr)
+		}
+		link = pubLink
 	}
 	fmt.Println(link)
 }
