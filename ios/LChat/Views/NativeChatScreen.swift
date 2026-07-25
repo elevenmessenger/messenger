@@ -32,6 +32,10 @@ struct NativeChatScreen: View {
     // chatReadOnly — Admin's update stream): no composer at all, the web's
     // .chatapp-root.readonly rule.
     let readOnlyChat: Bool
+    // Non-nil = this is an app thread's Chat view with an Interface to switch
+    // to: the ⋮ menu leads with the Chat ↔ Interface picker rows (the parent
+    // AppThreadScreen/SchemaAppScreen owns the mode).
+    let appView: Binding<String>?
     @ObservedObject private var model: ChatFeedModel
     // The navigation path this screen sits on — for surfaces that hop
     // threads (a profile card's "Message them", like ElevenChatScreen's
@@ -40,12 +44,13 @@ struct NativeChatScreen: View {
 
     init(instance: SavedInstance, thread: ChatThread, store: ThreadStore,
          path: Binding<[Route]>,
-         readOnlyChat: Bool = false) {
+         readOnlyChat: Bool = false, appView: Binding<String>? = nil) {
         self.instance = instance
         self.thread = thread
         self.store = store
         self._path = path
         self.readOnlyChat = readOnlyChat
+        self.appView = appView
         self.model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
                                                        myUserId: store.myUserId)
         // Opened from a notification tap: capture the read watermark NOW —
@@ -432,9 +437,14 @@ struct NativeChatScreen: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
-                        // The view picker — the same header toggle app chats
-                        // have (AppThreadScreen's Chat|Interface), grown to list
-                        // every app this group has added.
+                        // An app thread's Chat ↔ Interface switch — dropdown
+                        // picker rows, never bar tabs (the parent screen owns
+                        // the mode; picking Interface swaps this screen out).
+                        if let appView {
+                            AppViewPicker(store: store, thread: thread, view: appView)
+                        }
+                        // The group view picker — the same shape, grown to
+                        // list every app this group has added.
                         if !groupApps.isEmpty {
                             Picker("View", selection: groupViewSelection) {
                                 Label("Chat", systemImage: "bubble.left").tag("")
