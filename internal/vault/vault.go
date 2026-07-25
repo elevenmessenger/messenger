@@ -42,15 +42,16 @@ type LogEntry struct {
 // Wrap is one keyring entry (docs/locked-vaults.md). Kinds:
 //   passkey / keychain — a member's DURABLE biometric wrap: the vault private
 //     key sealed under a PRF-derived (browser) or Touch ID keychain (CLI) KEK.
-//   recovery           — the passphrase-derived, un-revokable break-glass (#995).
 //   member             — a HANDOFF: the vault key sealed to a member's ROSTER
 //     public key, opened with their session key alone; dropped once they
 //     self-enrol a durable wrap. UID says whose it is.
+// (A passphrase-derived "recovery" kind existed briefly, #995; removed
+// 2026-07-25 — recovery is a passkey, never a passphrase.)
 type Wrap struct {
 	ID      string `json:"id"`
 	Kind    string `json:"kind"`
 	Label   string `json:"label"`
-	UID     string `json:"uid"` // the member this wrap belongs to ("" for a recovery wrap)
+	UID     string `json:"uid"` // the member this wrap belongs to
 	CredID  string `json:"credId"`
 	Wrapped string `json:"wrapped"`
 }
@@ -222,17 +223,14 @@ func Fold(s State, e Event) State {
 			return s
 		}
 		gone := ""
-		goneKind := ""
 		found := false
 		for _, w := range s.Keyring.Wraps {
 			if w.ID == wrapID {
-				gone, goneKind, found = w.Label, w.Kind, true
+				gone, found = w.Label, true
 			}
 		}
-		// The LAST wrap is unrevokable (it would strand the vault keyless), and a
-		// "recovery" wrap (#995) can NEVER be revoked — it's the escrowed
-		// break-glass, so a hostile session can't strip it and lock out DR.
-		if !found || goneKind == "recovery" || len(s.Keyring.Wraps) <= 1 {
+		// The LAST wrap is unrevokable — it would strand the vault keyless.
+		if !found || len(s.Keyring.Wraps) <= 1 {
 			return s
 		}
 		kr := *s.Keyring
@@ -268,9 +266,8 @@ func wrapShape(v any) *Wrap {
 		return nil
 	}
 	w := Wrap{ID: str(m, "id"), Kind: str(m, "kind"), Label: str(m, "label"), UID: str(m, "uid"), Wrapped: str(m, "wrapped")}
-	// "recovery" (#995) = a passphrase-derived, un-revokable break-glass wrap;
 	// "member" = a soft handoff of the vault key to a member's roster key.
-	if w.ID == "" || w.Wrapped == "" || (w.Kind != "passkey" && w.Kind != "keychain" && w.Kind != "recovery" && w.Kind != "member") {
+	if w.ID == "" || w.Wrapped == "" || (w.Kind != "passkey" && w.Kind != "keychain" && w.Kind != "member") {
 		return nil
 	}
 	w.CredID = str(m, "credId")
