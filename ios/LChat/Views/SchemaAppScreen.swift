@@ -19,21 +19,25 @@ struct SchemaAppScreen: View {
     // The Interface IS the app (the web's takeover default); Chat is the
     // companion conversation, one tap away.
     @State private var mode: AppView = .interface
+    // Passed through to the companion chat: its profile cards hop threads.
+    @Binding private var path: [Route]
 
-    init?(instance: SavedInstance, thread: ChatThread, store: ThreadStore) {
+    init?(instance: SavedInstance, thread: ChatThread, store: ThreadStore,
+          path: Binding<[Route]>) {
         guard let schemaStore = SchemaAppStoreCache.shared.store(for: instance, thread: thread,
                                                                  myUserId: store.myUserId) else { return nil }
         self.instance = instance
         self.thread = thread
         self.store = store
         self.schemaStore = schemaStore
+        self._path = path
     }
 
     var body: some View {
         Group {
             switch mode {
             case .chat:
-                NativeChatScreen(instance: instance, thread: thread, store: store)
+                NativeChatScreen(instance: instance, thread: thread, store: store, path: $path)
             case .interface:
                 SchemaAppView(store: schemaStore)
                     .navigationTitle(thread.title)

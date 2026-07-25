@@ -8,6 +8,9 @@ import SwiftUI
 struct MembersSheet: View {
     let store: ThreadStore
     let thread: ChatThread
+    // A profile card's "Message them" — the presenter navigates; this sheet
+    // just gets out of the way first.
+    var onOpenThread: ((String) -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     @State private var selected: Set<String> = []
@@ -88,7 +91,10 @@ struct MembersSheet: View {
         .frame(width: 300)
         .tint(accent)
         .sheet(item: $profile) { target in
-            MemberProfileSheet(store: store, uid: target.id) { e in
+            MemberProfileSheet(store: store, uid: target.id,
+                               onOpenThread: onOpenThread.map { open in
+                                   { id in profile = nil; dismiss(); open(id) }
+                               }) { e in
                 NativeChatView.ThreadAvatar(title: store.displayName(for: e),
                                             source: store.avatarSource(for: e), size: 72)
             }

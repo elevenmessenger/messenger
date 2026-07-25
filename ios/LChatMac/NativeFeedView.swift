@@ -125,7 +125,8 @@ struct NativeFeedView: View {
          onReopenDM: (() async -> LChatAPI.ReopenDM)? = nil,
          onMutePerson: ((String, Bool) -> Void)? = nil,
          onReport: ((ChatFeedModel.Message) -> Void)? = nil,
-         onSettled: (() -> Void)? = nil) {
+         onSettled: (() -> Void)? = nil,
+         onMemberProfile: ((String) -> Void)? = nil) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
         _model = StateObject(wrappedValue: model)
@@ -164,6 +165,7 @@ struct NativeFeedView: View {
         self.onMutePerson = onMutePerson
         self.onReport = onReport
         self.onSettled = onSettled
+        self.onMemberProfile = onMemberProfile
     }
 
     private let defaultCommand: AppDefaultCommand.Spec?
@@ -191,6 +193,8 @@ struct NativeFeedView: View {
     // true) — the chat switcher uses it to drop the outgoing feed it holds
     // over the settle beat.
     private let onSettled: (() -> Void)?
+    // A tapped @mention chip — the container opens the member's profile card.
+    private let onMemberProfile: ((String) -> Void)?
 
     // The companion app's start-of-history intro (chatIntro on the web),
     // shown above the earliest message once all history is loaded.
@@ -718,6 +722,17 @@ struct NativeFeedView: View {
         // Instead RootView owns the ONE drop surface for the whole window
         // and PaneDropRouter (top of file) hands each drop to whichever
         // registered feed belongs to the pane selected at drag time.
+        // @mentions: the roster index bubbles style "@Name" runs against
+        // (feed rows and the reply-thread view alike), and the chip-tap
+        // interception — a MentionLink URL opens the member's profile card;
+        // every real link keeps the system route.
+        .environment(\.mentionIndex, model.mentionIndex)
+        .environment(\.openURL, OpenURLAction { url in
+            guard let uid = MentionLink.uid(from: url), let onMemberProfile
+            else { return .systemAction }
+            onMemberProfile(uid)
+            return .handled
+        })
     }
 
     private func updateJumpButtonVisible(gap: CGFloat) {

@@ -599,13 +599,13 @@ struct ThreadDestination: View {
         // fallback, seeded with the app's own default view — a takeover app
         // (Admin) opens on its interface, never an empty chat.
         if !t.isApp {
-            NativeChatScreen(instance: store.instance, thread: t, store: store)
+            NativeChatScreen(instance: store.instance, thread: t, store: store, path: $path)
         } else {
             switch store.registry.presentation(t.appId ?? "") {
             case .flow:
                 ElevenChatScreen(instance: store.instance, thread: t, store: store, path: $path)
             case .schema where !t.threadKeyB64.isEmpty:
-                if let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store) {
+                if let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store, path: $path) {
                     screen
                 } else {
                     ChatView(instance: store.instance, thread: t, store: store,

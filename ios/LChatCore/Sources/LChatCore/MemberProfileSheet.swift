@@ -8,6 +8,10 @@ import SwiftUI
 public struct MemberProfileSheet<AvatarView: View>: View {
     @ObservedObject var store: ThreadStore
     let uid: String
+    // Message them (the web card's action): the presenter supplies the
+    // navigation to a thread id — nil when the card was reached from THEIR
+    // DM (where the button is noise) or from a surface that can't hop.
+    private let onOpenThread: ((String) -> Void)?
     // The avatar slot: each app supplies its own avatar view (they live at the
     // app layer, not in LChatCore).
     private let avatar: (RosterEntry) -> AvatarView
@@ -17,6 +21,8 @@ public struct MemberProfileSheet<AvatarView: View>: View {
     @State private var draft = ""
     @State private var syncing = false
     @State private var showReport = false
+    @State private var msgBusy = false
+    @State private var msgNote: String?
     @State private var blockBusy = false
     @State private var blockFailed = false
     @State private var removeBusy = false
@@ -26,9 +32,11 @@ public struct MemberProfileSheet<AvatarView: View>: View {
     @FocusState private var draftFocused: Bool
 
     public init(store: ThreadStore, uid: String,
+                onOpenThread: ((String) -> Void)? = nil,
                 @ViewBuilder avatar: @escaping (RosterEntry) -> AvatarView) {
         self.store = store
         self.uid = uid
+        self.onOpenThread = onOpenThread
         self.avatar = avatar
     }
 
@@ -53,6 +61,39 @@ public struct MemberProfileSheet<AvatarView: View>: View {
                     editor
                 } else {
                     nickArea
+                }
+            }
+
+            // Message them — the web card's action when it was reached from
+            // somewhere other than their DM (the member sheet, a tapped
+            // @mention); on someone you've blocked it's a contradiction
+            // (Unblock is below). Anyone else, bots included. Their DM door
+            // may be closed (#578) — say so in place, never a silent failure.
+            if let onOpenThread, uid != store.myUserId, !store.blockedPeople.contains(uid) {
+                if let note = msgNote {
+                    // Inline, occupying layout space — never a floating toast.
+                    Text(note)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                } else {
+                    Button("Message \(shownName.isEmpty ? "them" : shownName)") {
+                        msgBusy = true
+                        Task {
+                            if let id = await store.openOrCreateDM(uid: uid) {
+                                dismiss()
+                                onOpenThread(id)
+                            } else {
+                                // The store's own copy — "They're not
+                                // accepting messages" on a closed DM door.
+                                msgBusy = false
+                                msgNote = store.loadError ?? "Couldn't start the chat. Try again."
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(msgBusy)
+                    .padding(.top, 4)
                 }
             }
 

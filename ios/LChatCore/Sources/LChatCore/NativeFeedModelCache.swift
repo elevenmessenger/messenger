@@ -126,6 +126,20 @@ public final class NativeFeedModelCache {
         onNamesUpdate?(instanceID, labels)
     }
 
+    // The @mention index per instance — the senderNames treatment: seeded
+    // into models handed out later, pushed into live/parked ones now, so a
+    // rename (or a late label decrypt) restyles chips in every open feed.
+    private var mentionIndexes: [String: MentionIndex] = [:]
+
+    /// A fresh roster fold's mention index — from ThreadStore, beside its
+    /// updateSenderNames call.
+    public func updateMentionIndex(instance instanceID: String, index: MentionIndex) {
+        mentionIndexes[instanceID] = index
+        for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
+            if entry.model.mentionIndex != index { entry.model.mentionIndex = index }
+        }
+    }
+
     // The muted-people set per instance (#578) — the senderNames treatment:
     // seeded into models handed out later, pushed into live/parked ones now,
     // so a mute folds the person's bubbles in every open feed at once.
@@ -170,6 +184,7 @@ public final class NativeFeedModelCache {
         let model = ChatFeedModel(instance: instance, thread: thread, myUserId: myUserId)
         model.senderNames = senderNames[instance.id] ?? [:]
         model.mutedPeople = mutedPeople[instance.id] ?? []
+        model.mentionIndex = mentionIndexes[instance.id]
         model.integrity = integrityMonitor(for: instance) // tamper-evidence gossip
         model.start()
         entries[key] = Entry(model: model, seedKey: thread.threadKeyB64)

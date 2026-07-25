@@ -219,7 +219,11 @@ struct NativeChatView: View {
         }
         .onReceive(store.$threads) { _ in publishPaletteChats() }
         .sheet(item: $membersSheetThread) { t in
-            MembersSheet(store: store, thread: t)
+            MembersSheet(store: store, thread: t,
+                         onOpenThread: { id in
+                             membersSheetThread = nil
+                             selectedID = id
+                         })
         }
         // End conversation (#578): the destructive confirm behind the menu
         // item — ending is mutual, so it never fires on a bare click.
@@ -243,7 +247,14 @@ struct NativeChatView: View {
             Text("It closes for both of you, and no new messages can be sent unless someone reopens it.")
         }
         .sheet(item: $headerProfile) { target in
-            MemberProfileSheet(store: store, uid: target.id) { e in
+            // Message them selects (or creates) their DM — hidden when the
+            // selected chat already IS their DM (the web card's gate).
+            let theirDM = store.threads.first { $0.kind == "dm" && $0.members.contains(target.id) }
+            MemberProfileSheet(store: store, uid: target.id,
+                               onOpenThread: (theirDM != nil && theirDM?.id == selectedID) ? nil : { id in
+                                   headerProfile = nil
+                                   selectedID = id
+                               }) { e in
                 ThreadAvatar(title: store.displayName(for: e),
                              source: store.avatarSource(for: e), size: 72)
             }
@@ -667,7 +678,10 @@ struct NativeChatView: View {
                               // The switch cover's drop signal: this feed is
                               // now visibly landed, so the outgoing chat held
                               // over its settle beat can go.
-                              onSettled: { feedDidSettle(thread.id) })
+                              onSettled: { feedDidSettle(thread.id) },
+                              // A tapped @mention opens the same profile card
+                              // the DM header does (#577/#578).
+                              onMemberProfile: { headerProfile = HeaderProfileTarget(id: $0) })
             .id(thread.id + "|" + thread.threadKeyB64 + "|"
                 + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
             // The Text Size pref (View menu ⌘+/⌘−, Settings slider) drives the

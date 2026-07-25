@@ -28,11 +28,17 @@ struct NativeChatScreen: View {
     // methods; the feed itself renders from its own ChatFeedModel.
     let store: ThreadStore
     @ObservedObject private var model: ChatFeedModel
+    // The navigation path this screen sits on — for surfaces that hop
+    // threads (a profile card's "Message them", like ElevenChatScreen's
+    // "Say hi" chip).
+    @Binding private var path: [Route]
 
-    init(instance: SavedInstance, thread: ChatThread, store: ThreadStore) {
+    init(instance: SavedInstance, thread: ChatThread, store: ThreadStore,
+         path: Binding<[Route]>) {
         self.instance = instance
         self.thread = thread
         self.store = store
+        self._path = path
         self.model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
                                                        myUserId: store.myUserId)
         // Opened from a notification tap: capture the read watermark NOW —
@@ -373,7 +379,13 @@ struct NativeChatScreen: View {
                 })
             }
             .sheet(item: $headerProfile) { target in
-                MemberProfileSheet(store: store, uid: target.id) { e in
+                // Message them hops to (or creates) their DM — hidden when
+                // this chat already IS their DM (the web card's gate).
+                MemberProfileSheet(store: store, uid: target.id,
+                                   onOpenThread: dmPartner == target.id ? nil : { id in
+                                       headerProfile = nil
+                                       path.append(.thread(id))
+                                   }) { e in
                     Avatar(name: store.displayName(for: e), size: 72,
                            source: store.avatarSource(for: e))
                 }
@@ -500,7 +512,13 @@ struct NativeChatScreen: View {
             } message: {
                 Text("It closes for both of you, and no new messages can be sent unless someone reopens it.")
             }
-            .sheet(isPresented: $showMembers) { MembersSheet(store: store, thread: thread) }
+            .sheet(isPresented: $showMembers) {
+                MembersSheet(store: store, thread: thread,
+                             onOpenThread: { id in
+                                 showMembers = false
+                                 path.append(.thread(id))
+                             })
+            }
             .sheet(isPresented: $showRename) { RenameGroupSheet(store: store, thread: thread) }
             .sheet(isPresented: $showGroupApps) { GroupAppsSheet(model: model) }
             .onAppear {
@@ -734,7 +752,11 @@ struct NativeChatScreen: View {
                   onVideoTap: { att, frame in playVideo(att, from: frame) },
                   unfurl: { await model.unfurl($0) },
                   peekUnfurl: { model.cachedUnfurl($0) },
-                  startReply: { startReply($0) })
+                  startReply: { startReply($0) },
+                  mentionIndex: { model.mentionIndex },
+                  // A tapped @mention opens the same profile card the DM
+                  // header does — Message them, rename, mute, block (#577/8).
+                  onMentionTap: { headerProfile = HeaderProfileTarget(id: $0) })
     }
 
     // ---- reply-thread view (chat.js openThread/closeThread/stageThreadReply) --
@@ -784,6 +806,12 @@ struct NativeChatScreen: View {
                           actions: messageActions(m),
                           unfurl: { await model.unfurl($0) })
                 .environment(\.chatFontSize, chatFontSize)
+                .environment(\.mentionIndex, model.mentionIndex)
+                .environment(\.openURL, OpenURLAction { url in
+                    guard let uid = MentionLink.uid(from: url) else { return .systemAction }
+                    headerProfile = HeaderProfileTarget(id: uid)
+                    return .handled
+                })
         }
     }
 

@@ -47,6 +47,20 @@ public extension EnvironmentValues {
     }
 }
 
+// The roster's @mention index (Mentions.swift) — injected by the feed
+// containers; nil (surfaces with no roster: Eleven conversations, previews)
+// renders text exactly as before. With it, plain runs grow bold mention
+// chips, tappable via MentionLink + the container's OpenURLAction.
+private struct MentionIndexKey: EnvironmentKey {
+    static let defaultValue: MentionIndex? = nil
+}
+public extension EnvironmentValues {
+    var mentionIndex: MentionIndex? {
+        get { self[MentionIndexKey.self] }
+        set { self[MentionIndexKey.self] = newValue }
+    }
+}
+
 // The action catalog a bubble offers — one definition feeding both the hover
 // strip and the right-click menu (the design doc's "consistent actions").
 public struct MessageActions {
@@ -149,6 +163,7 @@ public struct MessageBubble: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.chatFontSize) private var fontSize
     @Environment(\.inReplyThread) private var inReplyThread
+    @Environment(\.mentionIndex) private var mentionIndex
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
                 senderName: String? = nil,
@@ -519,7 +534,8 @@ public struct MessageBubble: View {
             // structure is identical in both feeds (vector-pinned).
             MDBlockListView(
                 blocks: Self.cachedTree(message.text),
-                ctx: MDContext(fontSize: fontSize, ink: ink, mine: message.mine))
+                ctx: MDContext(fontSize: fontSize, ink: ink, mine: message.mine,
+                               mentions: mentionIndex))
             #if canImport(AppKit) && !targetEnvironment(macCatalyst)
             // Selectable AND right-clickable: the MessageRightClick catcher
             // above only claims right/ctrl-clicks, so left-drag selection
@@ -546,6 +562,7 @@ public struct MessageBubble: View {
         let fontSize: CGFloat
         let ink: Color
         let mine: Bool
+        let mentions: MentionIndex?
     }
 
     // Blocks stack exactly as web's .bubble children do (6pt gaps). The two
@@ -571,7 +588,10 @@ public struct MessageBubble: View {
                 // A single unstyled run — most messages — skips the
                 // AttributedString build/replay entirely: plain Text lays
                 // out measurably cheaper, and this runs per cell recycle.
-                if children.count == 1, case .text(let s) = children[0] {
+                // A possible @mention (any "@" while a roster is injected)
+                // must take the rich path to grow its chip.
+                if children.count == 1, case .text(let s) = children[0],
+                   !(ctx.mentions?.mayMention(s) ?? false) {
                     Text(s)
                         .font(.system(size: ctx.fontSize))
                         .lineSpacing(2)
@@ -663,6 +683,10 @@ public struct MessageBubble: View {
     private struct InlineKey: Hashable {
         let size: CGFloat
         let mine: Bool
+        // Mention chips bake the viewer's roster into the runs, so the
+        // index's rev keys the memo — a rename or late label decrypt must
+        // rebuild, not replay (the web's repaintMentionsOf, done here).
+        let mentionRev: Int
         let children: [MDInline]
     }
     // Two-generation memos (Memo.swift) — the old `removeAll()`-at-600 caps
@@ -687,7 +711,8 @@ public struct MessageBubble: View {
     @MainActor static func inlineText(_ children: [MDInline], ctx: MDContext) -> AttributedString {
         // The built runs bake in \.chatFontSize, so it's part of the key — a
         // ⌘+ / Text Size change must rebuild, not replay the old size.
-        let key = InlineKey(size: ctx.fontSize, mine: ctx.mine, children: children)
+        let key = InlineKey(size: ctx.fontSize, mine: ctx.mine,
+                            mentionRev: ctx.mentions?.rev ?? 0, children: children)
         return richMemo.get(key) { buildInline(children, ctx: ctx) }
     }
 
@@ -707,11 +732,37 @@ public struct MessageBubble: View {
             if strike { a.strikethroughStyle = .single }
             return a
         }
+        // An @mention chip: the web's .mention — semibold, bubble ink, no
+        // underline. Tappable ones carry the MentionLink URL for the feed's
+        // OpenURLAction; a self-mention stays plain bold (web mentionable()).
+        func mentionRun(_ e: MentionIndex.Entry) -> AttributedString {
+            var a = AttributedString("@" + e.display)
+            var f: Font = .system(size: ctx.fontSize, weight: bold ? .bold : .semibold)
+            if italic { f = f.italic() }
+            a.font = f
+            if strike { a.strikethroughStyle = .single }
+            if e.tappable, let url = MentionLink.url(uid: e.uid) {
+                a.link = url
+                a.foregroundColor = ctx.ink // never the tint blue links get
+            }
+            return a
+        }
         var out = AttributedString()
         for node in children {
             switch node {
             case .text(let s):
-                out += styled(s)
+                // Mentions are scanned only in plain runs — never inside
+                // code or link labels — matching the web's plain hook.
+                if let idx = ctx.mentions, idx.mayMention(s) {
+                    for seg in idx.split(s) {
+                        switch seg {
+                        case .text(let t): out += styled(t)
+                        case .mention(let e): out += mentionRun(e)
+                        }
+                    }
+                } else {
+                    out += styled(s)
+                }
             case .br:
                 out += AttributedString("\n")
             case .code(let s):
@@ -723,7 +774,12 @@ public struct MessageBubble: View {
                 if strike { a.strikethroughStyle = .single }
                 out += a
             case .link(let href, let linkChildren):
-                var a = buildInline(linkChildren, ctx: ctx, bold: bold, italic: italic, strike: strike)
+                // No mention scan inside a link's label (web parity: the
+                // plain hook never runs inside <a>) — and a chip's own link
+                // must never fight the label's real href.
+                let linkCtx = MDContext(fontSize: ctx.fontSize, ink: ctx.ink,
+                                        mine: ctx.mine, mentions: nil)
+                var a = buildInline(linkChildren, ctx: linkCtx, bold: bold, italic: italic, strike: strike)
                 if let url = URL(string: href) { a.link = url }
                 a.underlineStyle = .single
                 a.foregroundColor = ctx.ink
