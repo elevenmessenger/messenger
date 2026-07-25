@@ -43,6 +43,8 @@ root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 # The Bitwarden item names checked below — the vault contract.
 # shellcheck source=deploy/vault-items.sh
 . "$root/deploy/vault-items.sh"
+# shellcheck source=deploy/bw-lib.sh
+. "$root/deploy/bw-lib.sh"
 # Only used to point at gen-fleet-conf.sh when a tunnel is down.
 VAULT="${LCHAT_VAULT_DIR:-$HOME/elevenmessenger/secrets-vault}"
 # Box aliases from ~/.ssh/config; `ssh -G` resolves user+hostname, so the ssh
@@ -91,7 +93,7 @@ check_tools() {
 # Confirm the item is reachable WITHOUT printing it: we only look at whether
 # the fetch succeeded, never at the value.
 check_signing_item() {
-  if bw get item "$BW_ITEM_SIGNING_KEY" \
+  if bw_run 30 get item "$BW_ITEM_SIGNING_KEY" \
        >/dev/null 2>&1; then
     ok "signing key item is present"
   else
@@ -107,7 +109,7 @@ check_release() {
     bad "bw not installed — cannot reach the signing key"
     fix "brew install bitwarden-cli"
   else
-    st="$(bw status 2>/dev/null | tr ',' '\n' | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p')"
+    st="$(bw_run 20 status 2>/dev/null | tr ',' '\n' | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p')"
     case "$st" in
       unlocked)
         ok "bitwarden unlocked"
@@ -121,11 +123,9 @@ check_release() {
         # hanging; --no-unlock forces that path deliberately.
         if [ "$unlock" = yes ] && [ -t 0 ]; then
           printf '        unlocking bitwarden to verify the signing key\n'
-          # Do NOT redirect stderr here: `bw unlock` writes its master-password
-          # prompt to stderr and the session token to stdout. Swallowing stderr
-          # hides the prompt, and the script looks hung while it silently waits
-          # for input. Only stdout is captured.
-          BW_SESSION="$(bw unlock --raw)"
+          # Our prompt, never bw's; watchdogged (bw-lib.sh) — bw's own
+          # prompt inside $(...) is invisible and reads as a hang.
+          BW_SESSION="$(bw_unlock_session)" || BW_SESSION=""
           export BW_SESSION
           if [ -n "${BW_SESSION:-}" ]; then
             ok "bitwarden unlocked (this run only)"
@@ -136,7 +136,7 @@ check_release() {
           fi
         else
           warn "bitwarden is locked — signing key not verified"
-          fix 'export BW_SESSION=$(bw unlock --raw)   # then re-run'
+          fix "bw unlock   # then paste the 'export BW_SESSION=...' line it prints, and re-run"
         fi ;;
       *)
         bad "bitwarden not logged in"
