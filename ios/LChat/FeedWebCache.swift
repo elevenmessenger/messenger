@@ -2,25 +2,21 @@ import LChatCore
 import WebKit
 import UIKit
 
-// Keeps each thread's feed webview (plus its WebBridge) alive after you leave the
-// chat, and pre-warms the top chats after a thread-list load — so tapping into a
-// chat attaches an already-rendered feed instead of booting the page from scratch
-// behind its loading spinner. The native mirror of chat.js's per-thread feed cache
-// + prebuild on web/desktop.
+// Keeps each app-interface webview (plus its WebBridge) alive after you leave
+// the thread, so re-opening attaches an already-rendered page instead of
+// booting it from scratch behind its loading spinner. Chat never renders in
+// these pages — every surface here is an app's own interface (AppInterfacePane,
+// GroupAppPane, SpaceAppScreen); the chat feed is native everywhere.
 //
 // The E2E posture is unchanged: every webview is still seeded with exactly ONE
 // thread's unwrapped key (never the user private key), so a page can't reach
 // another thread's content — we just keep more of those single-thread pages
-// around. Parked pages keep their WebSocket, and chat.js reconnects + catches up
-// on its own after a drop, so a re-attached feed is already current.
+// around. Parked pages keep their WebSocket, and the page reconnects + catches
+// up on its own after a drop, so a re-attached surface is already current.
 @MainActor
 final class FeedWebCache {
     static let shared = FeedWebCache()
 
-    // How many of the newest chats to warm after a thread-list load. Webviews are
-    // heavier than the web's cached DOM fragments (a content process + an open
-    // socket each), so this and the cap sit well under chat.js's PREBUILD_MAX.
-    static let prewarmCount = 5
     private let maxEntries = 8
 
     private final class Entry {
@@ -80,27 +76,17 @@ final class FeedWebCache {
         return e.web
     }
 
-    // The bridge that owns this thread's webview. ChatView observes this instead of
-    // creating its own, so composer state (staged reply/photo) survives with the page.
+    // The bridge that owns this thread's webview. Panes observe this instead of
+    // creating their own, so ready state survives with the page.
     func bridge(for instance: SavedInstance, thread: ChatThread, myUserId: String,
-                instanceKeyB64: String?, app: String? = nil,
-                defaultView: String = "chat") -> WebBridge {
+                instanceKeyB64: String?, app: String? = nil) -> WebBridge {
         entry(for: instance, thread: thread, myUserId: myUserId,
-              instanceKeyB64: instanceKeyB64, app: app, defaultView: defaultView).bridge
-    }
-
-    // Pre-warm feeds for the given threads (the top of the sidebar): create their
-    // webviews off-screen and start the page load, so the first tap attaches a
-    // feed that's already rendered. Existing entries are left as they are.
-    func warm(instance: SavedInstance, threads: [ChatThread], myUserId: String, instanceKeyB64: String?) {
-        for t in threads where !t.threadKeyB64.isEmpty {
-            _ = entry(for: instance, thread: t, myUserId: myUserId, instanceKeyB64: instanceKeyB64)
-        }
+              instanceKeyB64: instanceKeyB64, app: app).bridge
     }
 
     private func entry(for instance: SavedInstance, thread: ChatThread, myUserId: String,
                        instanceKeyB64: String?, app: String? = nil,
-                       defaultView: String = "chat", space: Bool = false) -> Entry {
+                       space: Bool = false) -> Entry {
         // One shared pane per group for ALL its apps (switching apps is a JS
         // call into the same page — WebBridge.setGroupApp — not a reload), so
         // the key marks the surface, not the app — EXCEPT space surfaces:
@@ -113,17 +99,15 @@ final class FeedWebCache {
         if let e = entries[key], e.seedKey == thread.threadKeyB64 { return e }
         if let e = entries.removeValue(forKey: key) { release(e) }
         let e = makeEntry(instance: instance, thread: thread, myUserId: myUserId,
-                          instanceKeyB64: instanceKeyB64, app: app, defaultView: defaultView,
-                          space: space)
+                          instanceKeyB64: instanceKeyB64, app: app, space: space)
         entries[key] = e
         evictIfNeeded()
         return e
     }
 
-    // The webview construction that used to live in ChatFeedWebView.makeUIView.
     private func makeEntry(instance: SavedInstance, thread: ChatThread, myUserId: String,
                            instanceKeyB64: String?, app: String? = nil,
-                           defaultView: String = "chat", space: Bool = false) -> Entry {
+                           space: Bool = false) -> Entry {
         let bridge = WebBridge()
         bridge.origin = instance.origin // the app-catalogue pull's registry key
         let cfg = WKWebViewConfiguration()
@@ -131,22 +115,23 @@ final class FeedWebCache {
         cfg.allowsInlineMediaPlayback = true
         if let script = Self.bootScript(instance: instance, thread: thread, myUserId: myUserId,
                                         instanceKeyB64: instanceKeyB64, app: app,
-                                        defaultView: defaultView, space: space) {
+                                        space: space) {
             cfg.userContentController.addUserScript(script)
         }
         cfg.userContentController.add(bridge, name: "lchat")
         let web = WKWebView(frame: .zero, configuration: cfg)
         bridge.webView = web
         web.navigationDelegate = bridge
-        web.uiDelegate = bridge // opens target="_blank" message links in the system browser
-        // The shell owns the insets (they ride in as CSS vars) — don't let WebKit
-        // add its own on top when the webview runs full-bleed.
+        web.uiDelegate = bridge // opens target="_blank" links in the system browser
+        // The pane sits inside the safe area already — don't let WebKit add its
+        // own insets on top.
         web.scrollView.contentInsetAdjustmentBehavior = .never
-        // A downward drag that meets the keyboard should carry it away with the
-        // finger (the Messages feel). The feed scrolls in a nested WebKit overflow
-        // scroll view — the page body is pinned at 100% so this outer scrollView
-        // never scrolls — so the bridge re-applies .interactive to that inner
-        // scroller on load / attach / keyboard-show (see WebBridge below).
+        // A downward drag that meets the keyboard (an app interface's own
+        // inputs) should carry it away with the finger. The page scrolls in a
+        // nested WebKit overflow scroll view — the page body is pinned at 100%
+        // so this outer scrollView never scrolls — so the bridge re-applies
+        // .interactive to that inner scroller on load / keyboard-show
+        // (see WebBridge).
         web.scrollView.keyboardDismissMode = .interactive
         bridge.enableInteractiveKeyboardDismiss()
         #if DEBUG
@@ -156,24 +141,21 @@ final class FeedWebCache {
         return Entry(web: web, bridge: bridge, seedKey: thread.threadKeyB64)
     }
 
-    // Runs before any page script: hand chat.js the embed seed for this thread. Only
-    // the thread key crosses over — never the user private key.
-    // (AppViewMemory lives below so the seed and ChatView's toggle share one truth.)
+    // Runs before any page script: hand the page the embed seed for this thread.
+    // Only the thread key crosses over — never the user private key.
     private static func bootScript(instance: SavedInstance, thread: ChatThread, myUserId: String,
                                    instanceKeyB64: String?, app: String? = nil,
-                                   defaultView: String = "chat", space: Bool = false) -> WKUserScript? {
+                                   space: Bool = false) -> WKUserScript? {
         var seed: [String: Any] = [
             "token": instance.deviceToken,
             "name": instance.screenName,
             "myUserId": myUserId,
             "threadId": thread.id,
             "threadKey": thread.threadKeyB64,
-            // App-threads open on the remembered view, falling back to the
-            // app's own default (registry presentation — a takeover app is
-            // its interface). The native header's toggle (ChatView) drives
-            // any switch and shares this memory, so the button state and the
-            // page always start in agreement, parked OR freshly booted.
-            "view": AppViewMemory.views[thread.id] ?? defaultView,
+            // Every page here is an app's own face — the chat view is native,
+            // so the seed pins the interface (AppInterfacePane re-asserts it
+            // on attach for parked pages).
+            "view": "interface",
         ]
         if let app {
             // A group's shared app pane: this page is purely that app's
@@ -223,17 +205,10 @@ final class FeedWebCache {
     }
 }
 
-// The per-thread companion-app view choice ("chat" | "interface") for this
-// session — ONE truth shared by the boot seed above (a fresh page opens on it)
-// and ChatView's header toggle (its button state + live switches). Session
-// memory only, like the web's appThreadView; deliberately not persisted.
-enum AppViewMemory {
-    static var views: [String: String] = [:]
-}
-
 // A GROUP chat's chosen view for this session: nil/absent = the conversation,
 // an app id = that added app's interface. The native mirror of the web's
-// groupAppView; session memory only, like AppViewMemory.
+// groupAppView; session memory only, like the web's appThreadView, and
+// deliberately not persisted.
 enum GroupAppMemory {
     static var selection: [String: String] = [:] // thread id -> app id
 }

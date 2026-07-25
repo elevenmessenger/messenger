@@ -1,5 +1,13 @@
 # 🤖 Native chat feed (Mac first)
 
+> **Update 2026-07-25 — the takeover is COMPLETE on iOS too.** NativeChatScreen
+> is the only chat surface (plain chats and app-thread Chat views alike);
+> `ChatView` — the per-thread webview feed this document plans around — is
+> **deleted**. Webviews on both native apps now carry only an app's own
+> interface (iOS `AppThreadScreen`/`AppInterfacePane`, Mac `appInterfacePane`);
+> chat never renders in a webview, by policy. The status note below is the
+> historical hand-off brief from the Mac takeover era — read it as history.
+
 > Status: **THE TAKEOVER SHIPPED (2026-07-07)** — native chat is the Mac's
 > main surface: NativeChatView = native thread list (sidebar header with
 > search/new-chat/⋮, pin/close context menus, live via an instance-wide

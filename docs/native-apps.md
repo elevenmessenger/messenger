@@ -134,6 +134,10 @@ Three parallel app subsystems grew independently in `ios/`:
    iOS: `ChatView`+`WebBridge`+`FeedWebCache`; Mac: `AppThreadWebView`+
    `MacWebBridge`+`AppWebViewCache`, plus a Mac-only per-thread **command
    host** (`CommandPanelWebView`, `mode:"command"`) used for `/emoji`/`/gif`.
+   *(Since resolved on iOS: `ChatView` — the embed that could carry a
+   thread's CHAT — is deleted. `AppThreadScreen` renders app-thread chat
+   native and pins every surviving embed to `view:"interface"`; a webview
+   now only ever carries an app's own interface, on both platforms.)*
 3. **Flow apps** — `FlowEngine` for `setup`/`welcome`.
 
 Overlaid: a native `groupapps` fold (`GroupApps.swift`) and **~10 hand-kept
@@ -242,10 +246,13 @@ apps' commands route correctly inside the host too (phase 4).
 - **Surface routing**: iOS `ThreadListView.chatSurface` and Mac
   `NativeChatView.feed` stop switching on hard-coded names. One shared
   decision: `registry.presentation(appId)` → *native-schema* (schema exists) /
-  *flow* (`setup`/`welcome`) / *companion webview* (Chat|Split|Interface on
-  Mac, Chat|Interface on iOS, honouring `defaultView`, `chatOnly`,
-  `chatReadOnly`) / *takeover webview* (seed `view:"interface"` — fixes
-  Admin-on-iOS) — with *webview* as the universal fallback.
+  *flow* (`setup`/`welcome`) / *companion* (Chat|Split|Interface on Mac,
+  Chat|Interface on iOS — the Chat pane is the NATIVE feed on both, honouring
+  `defaultView`, `chatOnly`, `chatReadOnly`) / *takeover* (the app's
+  interface, full pane) — with the interface-only webview as the universal
+  fallback. Chat itself never renders in a webview: a webview may only carry
+  an app's own interface (iOS `AppThreadScreen`/`AppInterfacePane`, Mac
+  `companionSplit`/`appInterfacePane`).
 - **Pickers**: New-chat ▸ Apps (personal = `places` ∋ "you"), group ⋮ ▸ Apps
   (chat-capable, so the board appears), and the space band (space installs,
   from `SpaceAppsStore`) all render from the registry — custom and member

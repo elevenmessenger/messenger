@@ -3,8 +3,8 @@ import SwiftUI
 import WebKit
 
 // 🤖 A GROUP chat's shared app surface: the selected added app's interface,
-// rendered by the same embed page ChatView uses — seeded with this thread's
-// key plus the app to show (FeedWebCache, app != nil). ONE cached page serves
+// rendered by the shared embed page (FeedWebCache) — seeded with this thread's
+// key plus the app to show (app != nil). ONE cached page serves
 // all the group's apps; switching apps is a JS call into it
 // (WebBridge.setGroupApp), never a reload. NativeChatScreen swaps this in for
 // the native feed when the header's view picker chooses an app.

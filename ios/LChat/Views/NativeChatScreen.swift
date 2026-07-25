@@ -7,8 +7,9 @@ import UniformTypeIdentifiers
 // The iOS native feed (docs/native-chat.md, iOS adoption): the same shared
 // pieces the Mac takeover renders — ChatFeedModel (parked via
 // NativeFeedModelCache), MessageBubble and friends — in a phone-shaped
-// container. The default surface for plain chats (ThreadDestination); app
-// threads keep ChatView's webview feed.
+// container. THE chat surface, full stop: plain chats mount it directly
+// (ThreadDestination) and app-thread Chat views mount it through
+// SchemaAppScreen/AppThreadScreen — chat never renders in a webview.
 //
 // Phone-appropriate divergences from the Mac container: actions ride the
 // long-press context menu MessageBubble already provides on iOS (no hover, no
@@ -27,6 +28,10 @@ struct NativeChatScreen: View {
     // reads (roster for the typeahead, thread state for the ⋮ menu) and calls
     // methods; the feed itself renders from its own ChatFeedModel.
     let store: ThreadStore
+    // The app posts into this chat, the member doesn't (the manifest's
+    // chatReadOnly — Admin's update stream): no composer at all, the web's
+    // .chatapp-root.readonly rule.
+    let readOnlyChat: Bool
     @ObservedObject private var model: ChatFeedModel
     // The navigation path this screen sits on — for surfaces that hop
     // threads (a profile card's "Message them", like ElevenChatScreen's
@@ -34,11 +39,13 @@ struct NativeChatScreen: View {
     @Binding private var path: [Route]
 
     init(instance: SavedInstance, thread: ChatThread, store: ThreadStore,
-         path: Binding<[Route]>) {
+         path: Binding<[Route]>,
+         readOnlyChat: Bool = false) {
         self.instance = instance
         self.thread = thread
         self.store = store
         self._path = path
+        self.readOnlyChat = readOnlyChat
         self.model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
                                                        myUserId: store.myUserId)
         // Opened from a notification tap: capture the read watermark NOW —
@@ -249,7 +256,7 @@ struct NativeChatScreen: View {
         return thread.members.first { $0 != store.myUserId }
     }
 
-    // The Messages-style header ChatView established: big avatar level with the
+    // The Messages-style header: big avatar level with the
     // bar buttons, the name in a glass pill tucked under it.
     private var chatHeader: some View {
         VStack(spacing: -5) {
@@ -400,8 +407,9 @@ struct NativeChatScreen: View {
             }
             .safeAreaInset(edge: .bottom) {
                 // An app surface owns the whole pane, inputs included — the
-                // chat composer steps aside (ChatView's interface-view rule).
-                if activeGroupAppID == nil {
+                // chat composer steps aside; a read-only app chat never has
+                // one.
+                if activeGroupAppID == nil, !readOnlyChat {
                     // An ended DM (#578): the server refuses new messages, so
                     // the composer gives way to the closed banner — the one
                     // honest action left is Reopen.
@@ -425,7 +433,7 @@ struct NativeChatScreen: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         // The view picker — the same header toggle app chats
-                        // have (ChatView's App view/Chat view), grown to list
+                        // have (AppThreadScreen's Chat|Interface), grown to list
                         // every app this group has added.
                         if !groupApps.isEmpty {
                             Picker("View", selection: groupViewSelection) {
@@ -1030,7 +1038,7 @@ struct NativeChatScreen: View {
         .padding(.top, 4)
     }
 
-    // ChatView's proven floating-glass composer, verbatim: the field self-sizes
+    // The floating-glass composer: the field self-sizes
     // (GrowingTextView), and it shares one glass capsule with the send button.
     private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -1386,7 +1394,7 @@ struct NativeChatScreen: View {
         .padding(.horizontal, 10)
     }
 
-    // ---- typeahead (same native brain as ChatView / the Mac) ---------------
+    // ---- typeahead (same native brain as the Mac) --------------------------
 
     private func refreshTypeahead() {
         let utf16 = min(max(caret, 0), draft.utf16.count)

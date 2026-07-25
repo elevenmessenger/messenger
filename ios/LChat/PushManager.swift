@@ -140,8 +140,8 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
 
     // MARK: Presentation + taps
 
-    // Which chat is on-screen right now (set by the pushed ChatView) — a banner
-    // for the conversation you're reading is just noise.
+    // Which chat is on-screen right now (set by the pushed ThreadDestination) —
+    // a banner for the conversation you're reading is just noise.
     static var activeThreadID: String?
 
     /// Sweep a read chat's banners out of Notification Center — iOS never does

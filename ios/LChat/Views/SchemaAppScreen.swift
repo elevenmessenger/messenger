@@ -5,7 +5,8 @@ import LChatCore
 // the Interface view is SchemaAppView — native components assembled from the
 // app's schema — with the companion Chat view (the same DM-with-the-app the
 // web offers) one segment away, rendered by the native feed. The webview is
-// out of the loop entirely for these apps; others keep ChatView.
+// out of the loop entirely for these apps; apps without a schema get the
+// same split from AppThreadScreen, with a webview only as the Interface.
 struct SchemaAppScreen: View {
     let instance: SavedInstance
     let thread: ChatThread
