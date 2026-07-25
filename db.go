@@ -18,8 +18,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// defaultGroupName is used until an admin sets one.
-const defaultGroupName = "lchat"
+// defaultGroupName is used until an admin sets one. "lchat" is the
+// implementation name, never a public one — an unnamed space presents as the
+// product, Eleven (PWA install name, page title, native add-chat screens).
+const defaultGroupName = "Eleven"
 
 // getGroupName returns the chat's display name (used as the PWA/app name, page
 // title, and chat header), falling back to a default until an admin sets one.
