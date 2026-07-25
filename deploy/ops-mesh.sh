@@ -26,21 +26,28 @@ sub="${1:-}"
 
 case "$sub" in
   seed)
+    # `seed --prune` also tombstones peer rows the source no longer has —
+    # the reconciliation for deletions a best-effort fan-out missed (#1346).
+    PRUNE=""
+    if [ "${1:-}" = "--prune" ]; then PRUNE="--prune"; shift; fi
     peer="${1:-}"
     box="${2:-${LCHAT_MESH_SOURCE_BOX:-elevenbox}}"
     if [ -z "$peer" ]; then
-      echo "usage: ops mesh seed <peer-base-url> [box]   (e.g. ops mesh seed https://77.68.125.53)" >&2
+      echo "usage: ops mesh seed [--prune] <peer-base-url> [box]   (e.g. ops mesh seed https://77.68.125.53)" >&2
       exit 2
     fi
-    echo "== seeding mesh routes (+env) from $box to $peer"
-    ssh "$box" "sudo -n /opt/lchat/lchat mesh-seed --env-file /data/router.env '$peer'"
+    echo "== seeding mesh routes (+env) from $box to $peer${PRUNE:+, pruning stale peer rows}"
+    ssh "$box" "sudo -n /opt/lchat/lchat mesh-seed --env-file /data/router.env $PRUNE '$peer'"
     ;;
   ""|-h|--help|help|*)
     cat <<'EOF' >&2
 ops mesh — mesh-membership maintenance
 
-  ./deploy/ops mesh seed <peer-base-url> [box]   replicate all in-scope hibernating
-                                                 routes (+ instance env) to a peer
+  ./deploy/ops mesh seed [--prune] <peer-base-url> [box]
+                                                 replicate all in-scope hibernating
+                                                 routes (+ instance env) to a peer;
+                                                 --prune also tombstones peer rows
+                                                 the source no longer has
                                                  (box defaults to elevenbox)
 EOF
     [ "$sub" = "" ] || [ "$sub" = "-h" ] || [ "$sub" = "--help" ] || [ "$sub" = "help" ] || exit 2

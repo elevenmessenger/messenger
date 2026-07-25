@@ -20,13 +20,19 @@ package main
 // registerInstance does for a route created locally, and never
 // Status/NextDue/CreatedAt, which are receiver-local lifecycle state.
 //
-// Honest gap: route MUTATIONS after creation (rename, remove, a hibernate
-// flip) are not replicated — only the initial registerInstance fan-out and
-// the one-time seed. A box whose peer never saw a later change either serves
-// stale config (rare per-instance fields) or, for a removed host, still has a
-// row an out-of-scope hash never assigns it anyway (mesh.go's inScope). Worth
-// closing before mesh placement is load-bearing for more than the initial
-// auto-provisioned space pool.
+// Deletions replicate too (#1346): both delete paths (controld's
+// deleteInstance and `lchat remove`) fan a tombstone
+// (fanOutMeshRouteDelete → DELETE /api/mesh/route/{host}), and
+// `mesh-seed --prune` reconciles whatever a best-effort fan-out missed —
+// without this, a destroyed space lived on (and WOKE, from a stale replica)
+// on any peer that held its row, violating the destroy promise. Live case:
+// six zombies swept off kepler 2026-07-25.
+//
+// Honest gap, narrowed: a HIBERNATE FLIP still doesn't replicate — and must
+// not naively: a peer holding Hibernate=false would proxy to a local socket
+// that doesn't exist instead of forwarding. A flipped-to-systemd host needs
+// a "lives elsewhere" route shape peers don't have yet. Renames don't exist
+// (host is the key).
 
 import (
 	"bytes"
@@ -136,45 +142,11 @@ func (p meshRoutePayload) toLocalRoute() (Route, error) {
 // only ever pass an in-scope route (fanOutMeshRoute/runMeshSeed both check
 // first), so this is never asked to authenticate as an out-of-scope host.
 func meshReplicateRoute(ctx context.Context, peer, token string, payload meshRoutePayload) error {
-	peerURL, err := url.Parse(peer)
-	if err != nil || peerURL.Host == "" {
-		return fmt.Errorf("bad peer URL %q: %w", peer, err)
-	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	reqURL := url.URL{Scheme: peerURL.Scheme, Host: payload.Host, Path: "/api/mesh/route"}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL.String(), bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	dialAddr := peerDialAddr(peerURL)
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, dialAddr)
-		},
-	}
-	if peerURL.Scheme == "https" {
-		transport.DialTLSContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, dialAddr)
-			if err != nil {
-				return nil, err
-			}
-			tlsConn := tls.Client(conn, &tls.Config{ServerName: payload.Host})
-			if err := tlsConn.HandshakeContext(ctx); err != nil {
-				conn.Close()
-				return nil, err
-			}
-			return tlsConn, nil
-		}
-	}
-	client := &http.Client{Transport: transport}
-
-	resp, err := client.Do(req)
+	resp, err := meshPeerRequest(ctx, peer, token, http.MethodPost, "/api/mesh/route", payload.Host, body)
 	if err != nil {
 		return err
 	}
@@ -210,6 +182,110 @@ func fanOutMeshRoute(hc *hibernateConfig, route Route, env map[string]string) {
 			log.Printf("mesh: replicate %s to %s failed: %v — it can't serve this host until a later replication succeeds", route.Host, peer, err)
 		} else {
 			log.Printf("mesh: replicated %s to %s", route.Host, peer)
+		}
+	}
+}
+
+// meshPeerRequest performs one authenticated request against a mesh peer's
+// raw address, TLS'd (and Host'd) as sniHost — the wildcard-covered instance
+// hostname trick meshReplicateRoute documents above. Shared by the route
+// upsert, the tombstone, and the reconciliation listing.
+func meshPeerRequest(ctx context.Context, peer, token, method, path, sniHost string, body []byte) (*http.Response, error) {
+	peerURL, err := url.Parse(peer)
+	if err != nil || peerURL.Host == "" {
+		return nil, fmt.Errorf("bad peer URL %q: %w", peer, err)
+	}
+	reqURL := url.URL{Scheme: peerURL.Scheme, Host: sniHost, Path: path}
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, reqURL.String(), rd)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	dialAddr := peerDialAddr(peerURL)
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, dialAddr)
+		},
+	}
+	if peerURL.Scheme == "https" {
+		transport.DialTLSContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, dialAddr)
+			if err != nil {
+				return nil, err
+			}
+			tlsConn := tls.Client(conn, &tls.Config{ServerName: sniHost})
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				conn.Close()
+				return nil, err
+			}
+			return tlsConn, nil
+		}
+	}
+	return (&http.Client{Transport: transport}).Do(req)
+}
+
+// meshDeleteRoute sends host's tombstone to one peer — the deletion half of
+// replication (#1346). Idempotent on the receiving side, so re-sends and
+// reconciliation sweeps are always safe.
+func meshDeleteRoute(ctx context.Context, peer, token, host string) error {
+	resp, err := meshPeerRequest(ctx, peer, token, http.MethodDelete, "/api/mesh/route/"+host, host, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("peer %s: %s", peer, resp.Status)
+	}
+	return nil
+}
+
+// meshListRoutes reads a peer's in-scope hibernating route hosts — what
+// mesh-seed --prune diffs against the source registry. The SNI rides any
+// wildcard-covered host the caller knows (its own first route works); the
+// peer answers from its registry either way.
+func meshListRoutes(ctx context.Context, peer, token, sniHost string) ([]string, error) {
+	resp, err := meshPeerRequest(ctx, peer, token, http.MethodGet, "/api/mesh/routes", sniHost, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("peer %s: %s", peer, resp.Status)
+	}
+	var hosts []string
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&hosts); err != nil {
+		return nil, err
+	}
+	return hosts, nil
+}
+
+// fanOutMeshRouteDelete replicates a deletion to every live mesh peer — the
+// tombstone counterpart of fanOutMeshRoute, called from both delete paths
+// (controld's deleteInstance and `lchat remove`) after the local row is gone.
+// Best-effort exactly like creation fan-out: a peer that's down keeps its
+// stale row until a `mesh-seed --prune` reconciles it.
+func fanOutMeshRouteDelete(hc *hibernateConfig, host string) {
+	mesh, err := meshFromEnv(hc)
+	if err != nil || mesh == nil || !mesh.inScope(host) {
+		return
+	}
+	mesh.beat()
+	for _, peer := range mesh.liveBoxes() {
+		if peer == mesh.self {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := meshDeleteRoute(ctx, peer, mesh.token, host)
+		cancel()
+		if err != nil {
+			log.Printf("mesh: delete %s on %s failed: %v — its stale row stays until a mesh-seed --prune", host, peer, err)
+		} else {
+			log.Printf("mesh: deleted %s on %s", host, peer)
 		}
 	}
 }
@@ -262,6 +338,100 @@ func meshRouteHandler(reg *Registry, rt *router, token string) http.HandlerFunc 
 	}
 }
 
+// meshAuthed wraps a mesh endpoint behind the shared bearer token — the same
+// constant-time gate meshRouteHandler carries inline.
+func meshAuthed(token string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		const prefix = "Bearer "
+		auth := r.Header.Get("Authorization")
+		if !strings.HasPrefix(auth, prefix) ||
+			subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(auth, prefix)), []byte(token)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// meshRouteDeleteHandler: DELETE /api/mesh/route/{host} — a peer says this
+// space was destroyed. Idempotent (an absent row still answers 204, so
+// re-sends and prune sweeps never error). Deletes the row, the instance's
+// webhook-ingest row (in.<host> dies with the space, mirroring lchat remove),
+// and the REPLICATED env file — it holds a destroyed space's admin token and
+// arrived via replication, so it's ours to take back; the db/blob files are
+// member-data-shaped and stay, exactly like every other delete path (the
+// data-safety rule). The reload's retire pass stops any live activator child.
+func meshRouteDeleteHandler(reg *Registry, rt *router, token string) http.HandlerFunc {
+	return meshAuthed(token, func(w http.ResponseWriter, r *http.Request) {
+		host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+		if !validHost(host) {
+			http.Error(w, "bad host", http.StatusBadRequest)
+			return
+		}
+		if err := reg.delete(host); err != nil {
+			log.Printf("mesh: tombstone delete %s failed: %v", host, err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if err := reg.delete("in." + host); err != nil {
+			log.Printf("mesh: tombstone delete in.%s failed: %v", host, err)
+		}
+		if err := os.Remove(filepath.Join(instanceDataDir, host+".env")); err != nil && !os.IsNotExist(err) {
+			log.Printf("mesh: tombstone env removal for %s failed: %v", host, err)
+		}
+		if err := rt.reload(); err != nil {
+			log.Printf("mesh: reload after tombstone %s failed: %v", host, err)
+		}
+		log.Printf("mesh: tombstoned %s (peer says it was destroyed)", host)
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+// meshRouteListHandler: GET /api/mesh/routes — this box's in-scope hibernating
+// instance hosts, the set a peer's mesh-seed --prune may reconcile. Routing
+// metadata only (hostnames), gated by the same shared token as everything
+// else on this surface.
+func meshRouteListHandler(reg *Registry, rt *router, token string, domains []string) http.HandlerFunc {
+	return meshAuthed(token, func(w http.ResponseWriter, r *http.Request) {
+		routes, err := reg.list()
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		hosts := []string{}
+		for _, t := range routes {
+			if t.Kind == "instance" && t.Hibernate && hostInDomains(t.Host, domains) {
+				hosts = append(hosts, t.Host)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(hosts)
+	})
+}
+
+// pruneCandidates picks the peer hosts a reconciling seed may tombstone:
+// in-scope peer rows whose host the SOURCE registry doesn't know at all (any
+// kind, any flag — existing anywhere on the source means alive). The zero
+// guard is load-bearing: a source that sees none of its own in-scope routes
+// (wrong registry path, empty box) must never be allowed to conclude the
+// peer's whole set is dead.
+func pruneCandidates(sourceHosts, peerHosts, domains []string, sourceInScope int) []string {
+	if sourceInScope == 0 {
+		return nil
+	}
+	known := make(map[string]bool, len(sourceHosts))
+	for _, h := range sourceHosts {
+		known[h] = true
+	}
+	var out []string
+	for _, h := range peerHosts {
+		if !known[h] && hostInDomains(h, domains) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // runMeshSeed is `lchat mesh-seed <peer-base-url>`: bulk-replicates every
 // existing in-scope, hibernating route to one peer — the one-time catch-up a
 // freshly joined box needs (it starts with an empty registry) before HRW can
@@ -274,6 +444,7 @@ func runMeshSeed(args []string) {
 	fs := flag.NewFlagSet("mesh-seed", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	envFile := fs.String("env-file", "", "load LCHAT_MESH_* (and anything else) from this KEY=value file first — lets a sudo'd operator run borrow the router's env (e.g. /data/router.env) without a root shell")
+	prune := fs.Bool("prune", false, "after seeding, tombstone the peer's in-scope hibernating rows this registry doesn't know — reconciles deletions a best-effort fan-out missed (#1346); refuses on an empty source view")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 	if *envFile != "" {
 		kv, err := readEnvFile(*envFile)
@@ -330,4 +501,45 @@ func runMeshSeed(args []string) {
 		seeded++
 	}
 	fmt.Printf("seeded %d/%d in-scope hibernating route(s) to %s\n", seeded, len(routes), peer)
+
+	if *prune {
+		// Reconcile: anything the peer serves in-scope that this registry has
+		// no row for AT ALL (any kind, any flag) was deleted here — tombstone
+		// it there. The zero guard in pruneCandidates keeps an empty or
+		// misread source from ever mass-deleting a peer.
+		var all []string
+		inScope := 0
+		var sni string
+		for _, route := range routes {
+			all = append(all, route.Host)
+			if route.Hibernate && hostInDomains(route.Host, domains) {
+				inScope++
+				if sni == "" {
+					sni = route.Host
+				}
+			}
+		}
+		if sni == "" {
+			die("mesh-seed: --prune refused — this registry has no in-scope hibernating routes to speak for")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		peerHosts, err := meshListRoutes(ctx, peer, token, sni)
+		cancel()
+		if err != nil {
+			die("mesh-seed: --prune: list peer routes: %v", err)
+		}
+		pruned := 0
+		for _, h := range pruneCandidates(all, peerHosts, domains, inScope) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := meshDeleteRoute(ctx, peer, token, h)
+			cancel()
+			if err != nil {
+				fmt.Printf("  %s: prune FAILED (%v)\n", h, err)
+				continue
+			}
+			fmt.Printf("  %s: pruned (deleted here, tombstoned there)\n", h)
+			pruned++
+		}
+		fmt.Printf("pruned %d stale route(s) on %s\n", pruned, peer)
+	}
 }
