@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-25",
+  "operator": "Paul Campbell",
+  "window": "13:31– UTC (ongoing — fill in the end before the PR)",
+  "why": "canary create/deploy/destroy for test-admin-mobile.fi.dev.11ch.at — verifying the Admin panel's phone-layout fixes (PR #1350)",
+  "refs": []
+}
