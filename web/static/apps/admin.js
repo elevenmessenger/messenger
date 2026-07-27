@@ -574,7 +574,7 @@ export const app = defineApp({
       row.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)";
       const txt = document.createElement("span");
       txt.textContent = billingReady
-        ? `Paid access levels are on — members pay your Stripe account${st.account_id ? ` (${st.account_id})` : ""}; we take 10%.`
+        ? `Paid access levels are on — members pay your Stripe account${st.account_id ? ` (${st.account_id})` : ""}; we take 5.5%.`
         : "Charge for access levels: connect your Stripe account to start.";
       row.appendChild(txt);
       // Linking goes through Stripe's own consent page (OAuth) — never a
@@ -711,7 +711,7 @@ export const app = defineApp({
       // Price: make a level sellable so members can subscribe. Only shown once
       // payments are set up for the space (billingReady); otherwise a level is
       // admin/invite-assigned only. Members pay the admin's Stripe account; the
-      // platform takes a 10% fee.
+      // platform takes a 5.5% fee.
       if (billingReady) {
         const priceRow = document.createElement("div");
         priceRow.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap";

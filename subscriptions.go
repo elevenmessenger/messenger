@@ -8,7 +8,7 @@ package main
 // metadata (uid ↔ tier ↔ paid-until); the E2EE message content stays opaque.
 //
 // Money flows via Stripe CONNECT to the SPACE ADMIN's connected account (the
-// admin is merchant of record); the platform takes a 10% application fee. The
+// admin is merchant of record); the platform takes a 5.5% application fee. The
 // payment backend is a seam (PayProvider); stripeConnect is one implementation.
 // NB: docs/managed-payments.md (2026-07-22) redesigns this surface — managed
 // payouts become the default provider and this BYO path becomes a
@@ -42,16 +42,21 @@ const defaultBillingGrace = 30 * 24 * time.Hour
 
 var billingGrace = defaultBillingGrace
 
-// The platform commission on member subscriptions (market rate; Substack 10%,
-// Patreon 8–12%). Charged as a Stripe application fee on the admin's account.
-const applicationFeePercent = "10"
+// The platform commission on member subscriptions on the bring-your-own-Stripe
+// rail — the suggested rate (5.5%), charged on top of the admin's own Stripe
+// fees. Pay-what-you-want configuration replaces this constant later
+// (docs/managed-payments.md phase 3); until then everyone pays the suggestion.
+const applicationFeePercent = "5.5"
+
+// feePermille mirrors applicationFeePercent for integer money math — keep the
+// two in step (pinned by TestOnceFeeMatchesPercent).
+const feePermille = 55
 
 // onceFeeMinor is the platform fee on a lifetime purchase, in minor units —
 // payment mode has no application_fee_percent, so the same rate is applied as
-// a fixed amount at mint time.
+// a fixed amount at mint time. Integer floor: rounding favours the admin.
 func onceFeeMinor(amountMinor int) int {
-	pct, _ := strconv.Atoi(applicationFeePercent)
-	return amountMinor * pct / 100
+	return amountMinor * feePermille / 1000
 }
 
 // SubEvent is a payment provider's subscription state, normalized. A provider's
@@ -340,7 +345,7 @@ func (s *Server) startBillingSweep() {
 // ---- Stripe Connect provider -------------------------------------------------
 
 // stripeConnect charges on the space admin's connected account (Stripe-Account
-// header), with a 10% application fee to the platform. Hand-rolled like
+// header), with the platform's application fee on top. Hand-rolled like
 // billing.go — the surface is a few form-encoded POSTs plus the shared
 // verifyStripeSignature. The connected account id lives in the space's config
 // (set at onboarding); with none set, nothing sells.
@@ -413,7 +418,7 @@ func (p *stripeConnect) Checkout(ctx context.Context, r CheckoutReq) (string, er
 		form.Set("payment_intent_data[metadata][tier_ref]", r.TierID)
 	} else {
 		form.Set("mode", "subscription")
-		// The 10% platform fee, and the metadata that routes every later
+		// The platform fee, and the metadata that routes every later
 		// webhook back to (this member, this level).
 		form.Set("subscription_data[application_fee_percent]", applicationFeePercent)
 		form.Set("subscription_data[metadata][user_ref]", r.UserRef)

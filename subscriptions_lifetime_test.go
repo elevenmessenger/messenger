@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,7 +126,7 @@ func connectTestProvider(t *testing.T, srv *Server) (*stripeConnect, *map[string
 func TestLifetimeCheckoutForms(t *testing.T) {
 	_, srv := newTestServer(t)
 
-	// BYO: mode=payment, the fee as a fixed amount (10% of the price), the
+	// BYO: mode=payment, the fee as a fixed amount (5.5% of the price), the
 	// routing metadata mirrored onto the payment intent for refund routing,
 	// and nothing subscription-shaped.
 	pc, capturedC := connectTestProvider(t, srv)
@@ -140,8 +141,8 @@ func TestLifetimeCheckoutForms(t *testing.T) {
 	if got := fc["mode"]; len(got) != 1 || got[0] != "payment" {
 		t.Errorf("BYO mode = %v", got)
 	}
-	if got := fc["payment_intent_data[application_fee_amount]"]; len(got) != 1 || got[0] != "1100" {
-		t.Errorf("BYO fee = %v, want 1100 (10%% of 11000)", got)
+	if got := fc["payment_intent_data[application_fee_amount]"]; len(got) != 1 || got[0] != "605" {
+		t.Errorf("BYO fee = %v, want 605 (5.5%% of 11000)", got)
 	}
 	if got := fc["payment_intent_data[metadata][tier_ref]"]; len(got) != 1 || got[0] != "t1" {
 		t.Errorf("BYO intent metadata = %v", fc)
@@ -322,5 +323,22 @@ func TestLifetimePriceFloorAndMemberGuards(t *testing.T) {
 		if code := post(fmt.Sprintf("/api/tiers/%s/%s", tid, path), map[string]any{"token": tok}); code != http.StatusBadRequest {
 			t.Errorf("%s on a lifetime purchase = %d, want 400", path, code)
 		}
+	}
+}
+
+// TestOnceFeeMatchesPercent pins feePermille to applicationFeePercent — the
+// string feeds Stripe's subscription form, the integer feeds payment-mode
+// money math, and they must describe the same rate.
+func TestOnceFeeMatchesPercent(t *testing.T) {
+	pct, err := strconv.ParseFloat(applicationFeePercent, 64)
+	if err != nil {
+		t.Fatalf("applicationFeePercent %q: %v", applicationFeePercent, err)
+	}
+	if got := float64(feePermille) / 10; got != pct {
+		t.Errorf("feePermille %d = %.2f%%, applicationFeePercent = %s", feePermille, got, applicationFeePercent)
+	}
+	// Floor rounding favours the admin: 5.5% of 999 is 54.945 → 54.
+	if got := onceFeeMinor(999); got != 54 {
+		t.Errorf("onceFeeMinor(999) = %d, want 54", got)
 	}
 }
