@@ -25,10 +25,13 @@ Multipliers on the existing EUR base prices, charm-rounded:
 
 | Tier | Supporter ×1.4 | Base ×1.0 | Reduced ×0.5 | Solidarity ×0.25 |
 |---|---|---|---|---|
-| Family (annual) | €7/y | €5/y | €2.50/y | €1.25/y |
-| C&F monthly | €5.50/m | €4/m | €2/m | — |
-| C&F annual | €56/y | €40/y | €20/y | €10/y |
+| Family (annual) | €7.70/y | €5.50/y | €2.75/y | €1.40/y |
+| Community (annual, per member) | €0.15/member/y | €0.11/member/y | €0.055/member/y | €0.0275/member/y |
 | Business (annual, per seat) | €15/person/y | €11/person/y | €5.50/person/y | — |
+
+Community's €11 minimum needs no row (and no Stripe Price) of its own: the
+billed quantity floors at 100 members, so each band's minimum is just 100 ×
+its member rate — supporter €15, base €11, reduced €5.50, solidarity €2.75.
 
 - **Family and C&F prices are VAT-inclusive; Business prices are
   VAT-exclusive** (decided 2026-07-14) — the standard B2C/B2B split: a
@@ -42,6 +45,11 @@ Multipliers on the existing EUR base prices, charm-rounded:
   Solidarity is dropped for Business — a solidarity price aimed at
   hardship-priced *businesses* never quite parsed, and Reduced at
   €5.50/person covers nonprofits/education cleanly.
+- **C&F went per-member 2026-07-27** (€0.11/member/year, €11 minimum with the
+  first 100 members included — the elevens ladder): monthly billing is gone
+  ladder-wide (the fixed fee would eat it), and the per-member bands ride
+  Stripe's `unit_amount_decimal` — fractional cents are exactly what a
+  €0.055/member Reduced rate needs.
 - **All bands are always visible and any is selectable** — adjacent-only
   stepping was considered and rejected; friction is the enemy of the story.
 - No band is structurally loss-making while hibernation holds (even
@@ -222,8 +230,8 @@ Phase 2 ships.
 
 ## Stripe implementation
 
-**19 Prices** (nominally 5 today × 4 bands, minus C&F monthly's solidarity —
-annual-only by the fee-floor rule above), minted by the committed tool
+**11 Prices** (nominally 3 tiers × 4 bands, minus Business's solidarity —
+the elevens ladder, annual-only throughout), minted by the committed tool
 `tools/stripe-band-prices.mjs` — its `BAND_TABLE` is this doc's matrix as
 code, reviewed like any diff. The operator runs it from their own terminal
 (sandbox key first, then live; the key never transits a session):
@@ -233,22 +241,27 @@ STRIPE_SECRET_KEY=sk_… node tools/stripe-band-prices.mjs --book current.json  
 STRIPE_SECRET_KEY=sk_… node tools/stripe-band-prices.mjs --book current.json --apply
 ```
 
-It verifies each base Price against the table (aborts on mismatch — wrong
-account mints nothing), backfills `tax_behavior` where still unspecified,
-creates the missing band Prices idempotently (lookup keys
-`eleven-<tier>-<band>`; re-runs create nothing), and prints the complete new
-price book — sealed into `/data/cloud.env` via the vault flow. The book grows
-one backward-compatible dimension (a tier with no `bands` behaves exactly as
-today):
+It reuses each tier's existing Stripe product where the current book has one
+(subscriber history stays put), creates every missing ladder Price — base and
+bands — idempotently (lookup keys `eleven11-<tier>-<band>`; re-runs create
+nothing; the old `eleven-*` prices stay untouched for lapsing subscribers),
+and prints the complete new price book — sealed into `/data/cloud.env` via
+the operator env flow. Per-unit tiers ride `unit_amount_decimal`, and the
+book carries the flags the cloud already understands (`per_seat`,
+`min_seats`, `business`):
 
 ```json
 [{"key":"family","name":"Family",
-  "label":"€5/year","price":"price_baseFam",
-  "net_eur_year":4.68,
+  "label":"€5.50/year","price":"price_baseFam",
+  "eur":5.5,"net_eur_year":5.168,
   "bands":{
-    "supporter":{"label":"€7/year","price":"price_supFam","net_eur_year":6.55},
-    "reduced":{"label":"€2.50/year","price":"price_redFam","net_eur_year":2.31},
-    "solidarity":{"label":"€1.25/year","price":"price_solFam","net_eur_year":0.98}}}]
+    "supporter":{"label":"€7.70/year","price":"price_supFam","eur":7.7,"net_eur_year":7.335},
+    "reduced":{"label":"€2.75/year","price":"price_redFam","eur":2.75,"net_eur_year":2.459},
+    "solidarity":{"label":"€1.40/year","price":"price_solFam","eur":1.4,"net_eur_year":1.129}}},
+ {"key":"community","name":"Community & Friends",
+  "label":"€0.11/member/year","price":"price_baseCom",
+  "eur":0.11,"net_eur_year":0.108,"per_seat":true,"min_seats":100,
+  "bands":{"…":"…"}}]
 ```
 
 (`net_eur_year` is the free pool's revenue input — see `docs/free-pool.md`.)

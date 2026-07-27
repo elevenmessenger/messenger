@@ -24,6 +24,8 @@ func perSeatTiers() []billingTier {
 		{Key: "friends", Name: "Friends", Label: "€4/month", Price: "price_friends_m", NetEURYear: 44},
 		{Key: "business", Name: "Business", Label: "€11 per person per year", Price: "price_business_seat_y",
 			NetEURYear: 10.8, EUR: 11, Business: true, PerSeat: true},
+		{Key: "community", Name: "Community & Friends", Label: "€0.11 per member per year", Price: "price_community_member_y",
+			NetEURYear: 0.108, EUR: 0.11, PerSeat: true, MinSeats: 100},
 	}
 }
 
@@ -369,5 +371,76 @@ INSERT INTO users(id, created_at) VALUES('admin',1),('pal',1);`); err != nil {
 	legacy.Close()
 	if m, p, _, _, err := instanceStatus("legacy.11ch.at"); err != nil || m != 2 || p != 2 {
 		t.Errorf("legacy instanceStatus = (members %d, people %d, %v); want (2, 2, nil)", m, p, err)
+	}
+}
+
+func TestCheckoutMinSeatsFloor(t *testing.T) {
+	stripe, captured := fakeStripe(t)
+	srv, s := newTestCloud(t, statsControl(t, 10, 7, false))
+	s.billing = &stripeBilling{
+		apiBase: stripe.URL, key: "sk_test", webhookSecret: "whsec_test",
+		tiers: perSeatTiers(), client: http.DefaultClient,
+	}
+	tok := mintCaller(t, srv, "home")
+	host, _ := decodeBody(t, createSpace(t, srv, tok, "user-1"))["host"].(string)
+
+	// 7 people on a min-100 tier bill the floor — €0.11 × 100 IS the €11
+	// minimum with the first 100 members included, no separate Price.
+	resp := postCheckout(t, srv, tok, host, "user-1", "community")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if q := (*captured).Get("line_items[0][quantity]"); q != "100" {
+		t.Errorf("quantity = %q, want the 100-seat floor over 7 people", q)
+	}
+}
+
+func TestCheckoutMinSeatsAboveFloor(t *testing.T) {
+	stripe, captured := fakeStripe(t)
+	srv, s := newTestCloud(t, statsControl(t, 150, 140, false))
+	s.billing = &stripeBilling{
+		apiBase: stripe.URL, key: "sk_test", webhookSecret: "whsec_test",
+		tiers: perSeatTiers(), client: http.DefaultClient,
+	}
+	tok := mintCaller(t, srv, "home")
+	host, _ := decodeBody(t, createSpace(t, srv, tok, "user-1"))["host"].(string)
+
+	resp := postCheckout(t, srv, tok, host, "user-1", "community")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if q := (*captured).Get("line_items[0][quantity]"); q != "140" {
+		t.Errorf("quantity = %q, want 140 (the live count once past the floor)", q)
+	}
+}
+
+func TestSeatTrueUpFloorsAtMinSeats(t *testing.T) {
+	db := openTestCloudDB(t)
+	id := insertSpaceRow(t, db, "club.11ch.at", 1000)
+	renewAt := time.Now().Add(3 * 24 * time.Hour).Unix()
+	if _, err := db.sql.Exec(
+		`UPDATE spaces SET entitlement='paid', tier='community', seats=5, paid_until=?, stripe_subscription_id='sub_1' WHERE id=?`,
+		renewAt, id); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := url.Values{}
+	stripe := seatStripe(t, 5, &updated)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /instances/{host}/stats", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"members": 10, "people": 7, "setup_complete": true, "storage_bytes": 1})
+	})
+	mux.HandleFunc("POST /instances/{host}/quota", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	s := &cloudServer{
+		db: db, control: controlClient(fakeControl(t, mux.ServeHTTP)), controlToken: "t",
+		billing: &stripeBilling{apiBase: stripe.URL, key: "sk_test", tiers: perSeatTiers(), client: http.DefaultClient},
+	}
+
+	s.meterOnce()
+	// Renewal never trues up below the floor: 7 people still renew at 100.
+	if updated.Get("items[0][quantity]") != "100" {
+		t.Errorf("update form = %v, want quantity trued up to the 100-seat floor", updated)
 	}
 }

@@ -368,7 +368,7 @@ func (s *cloudServer) reconcileSeats(sp meterRow, people int, now int64) {
 	if sp.PaidUntil <= now || sp.PaidUntil-now > int64(seatTrueUpWindow/time.Second) {
 		return
 	}
-	want := max(people, 1)
+	want := max(people, t.MinSeats, 1)
 	if want == sp.Seats {
 		return
 	}

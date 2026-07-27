@@ -1,16 +1,17 @@
 {
- "as_of": "2026-07-22",
+ "as_of": "2026-07-27",
  "currency": "eur",
  "free_spaces_per_account": 3,
  "price_book": [
   {
    "tier": "Family",
-   "yearly_cents": 500
+   "yearly_cents": 550
   },
   {
    "tier": "Community & Friends",
-   "monthly_cents": 400,
-   "yearly_cents": 4000
+   "yearly_cents": 11,
+   "per_member": true,
+   "min_members": 100
   },
   {
    "tier": "Business",
@@ -29,7 +30,7 @@
   },
   {
    "tier": "Community & Friends",
-   "gb": 20
+   "gb": 11
   },
   {
    "tier": "Business",
@@ -68,35 +69,35 @@
   {
    "plan": "Family",
    "billing": "yearly",
-   "gross_year_cents": 500,
-   "net_year_cents": 468,
+   "gross_year_cents": 550,
+   "net_year_cents": 517,
    "profile": "10 members, 5 GB, mostly asleep",
    "cost_year_cents": 100,
-   "profit_year_cents": 370,
-   "margin_pct": 74,
-   "break_even_gb": 28
+   "profit_year_cents": 417,
+   "margin_pct": 76,
+   "break_even_gb": 31
   },
   {
    "plan": "Community & Friends",
    "billing": "yearly",
-   "gross_year_cents": 4000,
-   "net_year_cents": 3915,
-   "profile": "40 members, 20 GB, awake ~20%",
+   "gross_year_cents": 1100,
+   "net_year_cents": 1059,
+   "profile": "40 members (inside the included 100), 11 GB, awake ~20%",
    "cost_year_cents": 550,
-   "profit_year_cents": 3370,
-   "margin_pct": 84,
-   "break_even_gb": 230
+   "profit_year_cents": 509,
+   "margin_pct": 46,
+   "break_even_gb": 40
   },
   {
    "plan": "Community & Friends",
-   "billing": "monthly",
-   "gross_year_cents": 4800,
-   "net_year_cents": 4428,
-   "profile": "40 members, 20 GB, awake ~20%",
-   "cost_year_cents": 550,
-   "profit_year_cents": 3880,
-   "margin_pct": 81,
-   "break_even_gb": 265
+   "billing": "yearly",
+   "gross_year_cents": 5500,
+   "net_year_cents": 5393,
+   "profile": "500 members, 11 GB, awake ~50%",
+   "cost_year_cents": 1200,
+   "profit_year_cents": 4193,
+   "margin_pct": 76,
+   "break_even_gb": 320
   },
   {
    "plan": "Business",
