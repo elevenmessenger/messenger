@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- CAPTURE-KIT DEMO entitlements. Deliberately MINIMAL so this build has
+	     its own EMPTY keychain and shows ONLY the seeded demo space — it can
+	     never read Paul's real signed-in spaces. Compared to LChatMac.entitlements
+	     these are dropped ON PURPOSE:
+	       - keychain-access-groups  (…messenger.shared) — the reason a normal
+	         build reads the real account; removing it isolates this build's keychain.
+	       - com.apple.security.application-groups (group.com.elevenmessenger.messenger)
+	         — the shared avatar cache + MessageStore index container; not needed
+	         for a throwaway screenshot build.
+	       - com.apple.developer.usernotifications.communication — no push here.
+	       - the Sparkle -spks/-spki mach-lookup exceptions — no auto-update here.
+	     What remains is the minimum that signs cleanly under automatic signing
+	     (team J5NDF5PCD8) for a sandboxed Mac app that loads a web instance and
+	     lets you pick/save files. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+</dict>
+</plist>
