@@ -745,6 +745,35 @@ Encryption is automatic: `emit` encrypts the event to the thread key and sends i
 as a normal message. You never touch keys, and never send plaintext to the
 server.
 
+### Optimistic sends (`optimistic: true`)
+
+By default an emitted event only appears once the server broadcasts it back — a
+round-trip's wait, and for a drawing a visible *flash* (the line vanishes on
+pen-up, then reappears). Set **`optimistic: true`** on your app and the framework
+folds each emitted event into your state **immediately**, locally, then lets the
+authoritative echo quietly replace it:
+
+```js
+export const app = defineApp({
+  name: "board",
+  optimistic: true,   // a stroke shows the instant you lift the pen
+  // …
+});
+```
+
+How it stays correct: the transport tucks a client id (`_cid`) inside every
+event; the server relays the same ciphertext back, so the echo carries it
+verbatim. The optimistic copy folds with **no server message id**, and the echo
+re-folds the *same event* with the real id. That means your reducer runs on the
+event **twice** — so `optimistic: true` is only safe when your reducer is
+**idempotent by the event's own `id`** (mint it with `ctx.id()`, land it with a
+collection helper like `addItem`). This is the same property every reducer
+already needs — the message window re-folds on each thread re-open — so most apps
+qualify already; opt in explicitly rather than assume it. An app whose reducer
+*counts* or otherwise applies an event more than once per id must **not** set the
+flag. (Chat messages get this treatment built in — an outgoing bubble shows at
+once and wears a subtle "Sending…" state if it's still unconfirmed after 5s.)
+
 ## `ctx` — what a handler and a render get
 
 | member                       | in            | what it does |

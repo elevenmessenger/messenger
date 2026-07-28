@@ -1086,6 +1086,24 @@ export function foldEvent(threadId, event, meta) {
   return foldInto(threadId, app, event, meta);
 }
 
+// optimisticFold shows a just-emitted event immediately — a LOCAL echo folded
+// before the server round-trips it back — so a send lands in the UI with no
+// network wait (and, for a drawing, no flash of the line vanishing until the
+// echo). It carries no server message id (meta.id): the fold-level de-dupe is
+// skipped, and the AUTHORITATIVE echo (which does carry one) re-folds the same
+// event to become the real record. That's only safe when the reducer is
+// idempotent by the event's OWN id — the same property every reducer already
+// needs, since the message window re-folds on every thread re-open — so an app
+// opts in explicitly with `optimistic: true` rather than us assuming it. `_cid`
+// (a client id shell.js tucks into the payload) rides back in the echo verbatim,
+// so a surface can pair the pending copy with its confirmation. Chat is host-fed
+// (chat.msg) and handled by shell.js directly.
+export function optimisticFold(threadId, event, cid) {
+  const app = typeOwner.get(event.type);
+  if (!app || !app.reduce || !app.optimistic) return null;
+  return foldInto(threadId, app, event, { cid, ts: event.ts, pending: true });
+}
+
 // foldHostEvent folds a HOST-SYNTHESIZED event into a named app, reaching its
 // hostEvents handlers — the doorway shell.js uses to feed chat messages and
 // server-enforced mutations (reactions, edits, deletes) into the chat app.

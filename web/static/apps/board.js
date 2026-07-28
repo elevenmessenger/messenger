@@ -67,6 +67,13 @@ export const app = defineApp({
   // to fire this the moment the app is added, so the canvas shows up right
   // away rather than sitting invisible until someone remembers to run /board.
   openEvent: "board.open",
+  // Optimistic local echo (docs: apps/README.md § Optimistic sends): a finished
+  // stroke folds into state the instant you lift the pen, so the line stays put
+  // instead of vanishing on pen-up and flashing back when the server echoes it.
+  // Safe because every board reducer is idempotent by the event's own id (strokes
+  // via addItem; open/close/clear are self-checked), so the authoritative echo
+  // re-folds onto the same entity rather than duplicating it.
+  optimistic: true,
   initialState: () => ({ open: false, strokes: [] }),
   events: {
     [N.ev("open")]: (s) => (s.open ? s : { ...s, open: true }),

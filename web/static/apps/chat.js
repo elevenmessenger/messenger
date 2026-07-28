@@ -388,6 +388,15 @@ export function threadItems(msgs, rootSid) {
   return out.sort((a, b) => a.sid - b.sid);
 }
 
+// Message order: confirmed messages by server id (the stable identity), with any
+// still-pending optimistic copies (sid 0) after all of them, ordered by send time
+// — so a just-sent bubble sits at the bottom until its echo slots it into place.
+function bySidPendingLast(a, b) {
+  if (a.sid && b.sid) return a.sid - b.sid;
+  if (!a.sid && !b.sid) return a.ts - b.ts;
+  return a.sid ? -1 : 1;
+}
+
 export function viewItems(msgs) {
   // Reply threads group on the resolved ROOT message: every reply tallies on
   // its thread's top message (legacy chains resolve transitively), and each
@@ -424,7 +433,10 @@ export function viewItems(msgs) {
       replyCount,
       replyRoot: roots.get(m.sid) || 0,
       vrev: `${m.rev}|${timeSep ? (timeSep.withDay ? "D" : "t") : ""}|${cont ? 1 : 0}`,
-      srev: `${reactSig}|${replyCount}`,
+      // Delivery state rides the SOFT rev: the pending→slow→confirmed transitions
+      // patch the bubble in place (data-id, the "sending…" chip, action affordances)
+      // without rebuilding it — so an optimistic photo never flashes on confirm.
+      srev: `${reactSig}|${replyCount}|${m.pending ? (m.slow ? "slow" : "send") : "ok"}|${m.sid ? 1 : 0}`,
     });
     prev = m;
   }
@@ -462,8 +474,27 @@ export const app = defineApp({
       const text = typeof e.text === "string" ? e.text : "";
       const atts = Array.isArray(e.attachments) ? e.attachments.filter((a) => a && a.id) : [];
       const sid = (meta && meta.id) || 0;
-      if ((!text.trim() && !atts.length) || !sid) return s;
-      if (s.msgs.some((m) => m.sid === sid)) return s; // re-fold — already present
+      const cid = typeof e._cid === "string" ? e._cid : "";
+      const pending = !!(meta && meta.pending);
+      // A server message needs its id; an optimistic local echo has none yet
+      // (it's pending, keyed only by cid until its own broadcast confirms it).
+      if ((!text.trim() && !atts.length) || (!sid && !pending)) return s;
+      if (sid && s.msgs.some((m) => m.sid === sid)) return s; // re-fold — already present
+      // Our own echo confirming an optimistic copy: upgrade that pending record
+      // IN PLACE — adopt the server id, drop the pending flags — keeping its
+      // stable keyedList id (its bubble is patched, never rebuilt, so a photo or
+      // playing embed never flashes). A second optimistic fold of the same cid
+      // (no sid yet) is a no-op.
+      if (cid) {
+        const idx = s.msgs.findIndex((m) => m.cid === cid);
+        if (idx >= 0) {
+          if (!sid) return s;
+          const msgs = s.msgs.slice();
+          msgs[idx] = { ...msgs[idx], sid, ts: e.ts || msgs[idx].ts, pending: false, slow: false };
+          msgs.sort(bySidPendingLast);
+          return { msgs };
+        }
+      }
       const raw = { name: e.name || "", text, ts: e.ts || ((meta && meta.ts) || 0) };
       if (e.uid) raw.uid = e.uid;
       if (atts.length) raw.attachments = atts.map((a) => ({ ...a }));
@@ -476,8 +507,13 @@ export const app = defineApp({
       const msgs = [
         ...s.msgs,
         {
-          id: "m" + sid,
+          // A pending optimistic copy keys on its cid for life (stable across the
+          // upgrade to a real sid), so its bubble is never destroyed/recreated.
+          id: sid ? "m" + sid : "c" + cid,
           sid,
+          cid,
+          pending, // shown, but not yet acknowledged by the server
+          slow: false, // flipped true by chat.pending after 5s unconfirmed
           text,
           name: raw.name,
           uid: e.uid || "",
@@ -497,7 +533,18 @@ export const app = defineApp({
           rev: 0,
         },
       ];
-      msgs.sort((a, b) => a.sid - b.sid);
+      msgs.sort(bySidPendingLast);
+      return { msgs };
+    },
+    // A still-unconfirmed optimistic send, 5s on: mark it slow so the bubble
+    // surfaces a subtle "sending…" state (host-fed by shell.js's markSlow timer).
+    [N.ev("pending")]: (s, e) => {
+      const cid = typeof e._cid === "string" ? e._cid : "";
+      if (!cid) return s;
+      const idx = s.msgs.findIndex((m) => m.cid === cid && m.pending);
+      if (idx < 0) return s;
+      const msgs = s.msgs.slice();
+      msgs[idx] = { ...msgs[idx], slow: true };
       return { msgs };
     },
     [N.ev("reaction")]: (s, e, meta, ctx) => {
@@ -1016,7 +1063,7 @@ function renderItem(m, ctx) {
   const wrap = document.createElement("div");
   wrap.className = "msg " + (mine ? "me" : "them") + (m.cont ? " cont" : "");
   if (Date.now() - m.ts < 3000) wrap.classList.add("appear"); // live arrivals ease in, history doesn't
-  wrap.dataset.id = m.sid; // lets a reply quote scroll back to this message
+  wrap.dataset.id = m.sid || ""; // its server id (empty while pending) — lets a reply quote scroll back here
   wrap.dataset.t = m.ts;
   wrap.dataset.sender = m.name;
   // Tag with the resolved thread root (not the quoted id) so the "N Replies"
@@ -1155,45 +1202,6 @@ function renderItem(m, ctx) {
     if (chips) content.appendChild(chips);
   }
 
-  if (!coarse) {
-    // Desktop: the hover strip beside the bubble — action icons + exact time,
-    // revealed on hover (see .msg-actions in style.css).
-    const actions = document.createElement("div");
-    actions.className = "msg-actions";
-    actions.appendChild(hoverBtn("react-hover", "React", icon("react"), (e) => openMessagePicker(m, ctx, e.currentTarget)));
-    actions.appendChild(
-      hoverBtn("reply-hover", "Reply", icon("reply"), () => {
-        const ctl = composers.get(ctx.threadId);
-        if (ctl) ctl.startReply(m);
-      }),
-    );
-    const remaining = m.ts + EDIT_WINDOW_MS - Date.now();
-    if (mine && m.text.trim() && remaining > 0) {
-      const editBtn = hoverBtn("edit-hover", "Edit", icon("edit"), () => {
-        const ctl = composers.get(ctx.threadId);
-        if (ctl) ctl.startEdit(m);
-      });
-      actions.appendChild(editBtn);
-      setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
-    }
-    // The exact-time hover affordance doubles as a "Copy link" trigger (issue
-    // #893) — the Slack/Discord convention. A <button> (not a bare span) so it's
-    // keyboard-reachable and gets a real accessible name, not just visible text
-    // that reads as a plain timestamp.
-    const timeBtn = document.createElement("button");
-    timeBtn.type = "button";
-    timeBtn.className = "msg-time";
-    timeBtn.textContent = formatTime(m.ts);
-    timeBtn.title = "Copy link to this message";
-    timeBtn.setAttribute("aria-label", `Copy link to this message, sent ${formatTime(m.ts)}`);
-    timeBtn.onclick = (e) => {
-      e.stopPropagation();
-      copyMessageLink(ctx, m);
-    };
-    actions.appendChild(timeBtn);
-    content.appendChild(actions);
-  }
-
   wrap.appendChild(content);
 
   // Reactions below the bubble (buildReactionsRow seeds the load-time "mine"
@@ -1211,18 +1219,85 @@ function renderItem(m, ctx) {
     wrap.appendChild(e);
   }
 
-  // Gestures, per platform like the original feed: touch gets swipe-right to
-  // reply plus long-press / double-tap for the picker; desktop gets
-  // press-and-hold (the hover strip covers the rest).
-  if (coarse) {
-    attachSwipeReply(wrap, m, ctx);
-    attachTouchPicker(wrap, m, ctx);
+  // A still-pending optimistic send withholds its interactive actions — you can't
+  // react to, reply to, link, or edit a message that hasn't been sent yet — and
+  // wears a subtle status the CSS only reveals once it's `.slow` (5s unconfirmed).
+  // On confirmation patchBubble promotes it: attaches these actions with the real
+  // server id, no rebuild. A confirmed message gets them straight away.
+  if (m.pending) {
+    wrap.dataset.pending = "1";
+    wrap.classList.add("pending");
+    if (m.slow) wrap.classList.add("slow");
+    wrap.appendChild(buildSendStatus());
   } else {
-    attachPressHold(wrap, m, ctx);
+    attachActions(wrap, content, m, ctx);
   }
 
   item.appendChild(wrap);
   return item;
+}
+
+// The interactive message actions — desktop's hover strip (react / reply / edit /
+// copy-link) plus its press-and-hold, or touch's swipe-reply + long-press picker.
+// Split out of renderItem so patchBubble can attach them to a bubble that first
+// rendered while pending (actions withheld) the moment its echo confirms it — with
+// the now-real server id, and without rebuilding the bubble (no photo flash).
+function attachActions(wrap, content, m, ctx) {
+  if (coarse) {
+    attachSwipeReply(wrap, m, ctx);
+    attachTouchPicker(wrap, m, ctx);
+    return;
+  }
+  // Desktop: the hover strip beside the bubble — action icons + exact time,
+  // revealed on hover (see .msg-actions in style.css).
+  const mine = ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName);
+  const actions = document.createElement("div");
+  actions.className = "msg-actions";
+  actions.appendChild(hoverBtn("react-hover", "React", icon("react"), (e) => openMessagePicker(m, ctx, e.currentTarget)));
+  actions.appendChild(
+    hoverBtn("reply-hover", "Reply", icon("reply"), () => {
+      const ctl = composers.get(ctx.threadId);
+      if (ctl) ctl.startReply(m);
+    }),
+  );
+  const remaining = m.ts + EDIT_WINDOW_MS - Date.now();
+  if (mine && m.text.trim() && remaining > 0) {
+    const editBtn = hoverBtn("edit-hover", "Edit", icon("edit"), () => {
+      const ctl = composers.get(ctx.threadId);
+      if (ctl) ctl.startEdit(m);
+    });
+    actions.appendChild(editBtn);
+    setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
+  }
+  // The exact-time hover affordance doubles as a "Copy link" trigger (issue
+  // #893) — the Slack/Discord convention. A <button> (not a bare span) so it's
+  // keyboard-reachable and gets a real accessible name, not just visible text
+  // that reads as a plain timestamp.
+  const timeBtn = document.createElement("button");
+  timeBtn.type = "button";
+  timeBtn.className = "msg-time";
+  timeBtn.textContent = formatTime(m.ts);
+  timeBtn.title = "Copy link to this message";
+  timeBtn.setAttribute("aria-label", `Copy link to this message, sent ${formatTime(m.ts)}`);
+  timeBtn.onclick = (e) => {
+    e.stopPropagation();
+    copyMessageLink(ctx, m);
+  };
+  actions.appendChild(timeBtn);
+  content.appendChild(actions);
+  attachPressHold(wrap, m, ctx);
+}
+
+// The pending-send status footer: a spinner + "Sending…", kept out of the tab
+// order and hidden by CSS until the bubble goes `.slow`. `role="status"` +
+// aria-live so a screen reader announces the delay when it finally surfaces
+// rather than the instant every message is sent.
+function buildSendStatus() {
+  const s = document.createElement("div");
+  s.className = "send-status";
+  s.setAttribute("role", "status");
+  s.textContent = "Sending…";
+  return s;
 }
 
 // The reactions row below a bubble (or null when there are none). Seeds the
@@ -1282,6 +1357,22 @@ function patchBubble(node, m, ctx) {
   const wrap = node.querySelector(":scope > .msg");
   if (!wrap) return;
   const content = wrap.querySelector(":scope > .content");
+  // Delivery state (soft rev). A bubble that rendered while pending either goes
+  // `.slow` (5s unconfirmed) or gets PROMOTED here the moment its echo lands: drop
+  // the pending chrome, adopt the real server id, and attach the interactive
+  // actions it was withheld — all outside .content, so the bubble is never rebuilt.
+  if (wrap.dataset.pending === "1") {
+    if (m.pending) {
+      wrap.classList.toggle("slow", !!m.slow);
+    } else {
+      wrap.dataset.pending = "0";
+      wrap.classList.remove("pending", "slow");
+      wrap.dataset.id = m.sid || "";
+      const status = wrap.querySelector(":scope > .send-status");
+      if (status) status.remove();
+      attachActions(wrap, content, m, ctx);
+    }
+  }
   // Reactions: rebuild the row and reinsert it right after .content, so it stays
   // above the reply/edited tags regardless of which of them are present.
   const oldRow = wrap.querySelector(":scope > .reactions");
