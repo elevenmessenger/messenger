@@ -1605,6 +1605,33 @@ select:disabled { opacity: 0.5; cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   .composer-label { transition: none; }
 }
+/* The labelled ask's dismiss X (#1375): sits in the send button's slot while
+   that's free — same geometry, quiet ink instead of accent fill. Focusable,
+   ≥24px target (34px box, and the same rightward tap-target extension as
+   Send would be overkill: the X is a secondary action). */
+.composer-label-x {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: none;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+}
+.composer-label-x:hover,
+.composer-label-x:focus-visible {
+  opacity: 1;
+  background: var(--input-bg);
+}
+.composer-label-x[hidden] { display: none; }
 .composer .composer-input {
   flex: 1;
   resize: none;

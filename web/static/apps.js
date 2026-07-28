@@ -1321,8 +1321,18 @@ const answerWaiters = new Map(); // threadId → fn(text, respond)
 export function awaitAnswer(threadId, fn) {
   answerWaiters.set(threadId, fn);
 }
+// The label ("Your name:") is presentation for the waiter, but they live in
+// different modules — chat.js registers this hook so EVERY cancelled ask
+// clears its labelled composer too (#1375): the dismiss X, a chip's
+// cancelInput, the folded re-derive. Before the hook, a cancelInput chip
+// stranded the pill until the next send.
+let answerCancelledHook = null;
+export function setAnswerCancelledHook(fn) {
+  answerCancelledHook = fn;
+}
 export function cancelAnswer(threadId) {
   answerWaiters.delete(threadId);
+  if (answerCancelledHook) answerCancelledHook(threadId);
 }
 // Whether a script sits parked on a question here — the setup flow's folded
 // hook uses it to tell "parked, needs a re-derive" from "mid-run or ended".
