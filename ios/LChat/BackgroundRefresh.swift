@@ -41,11 +41,18 @@ enum BackgroundRefresh {
         let done = OneShot()
         let work = Task {
             await BackgroundSync.run(instances: InstancesStore.load())
+            // Release the shared store's connection BEFORE declaring done —
+            // the process suspends any moment after, and a held app-group
+            // file lock at suspension is the 0xdead10cc kill.
+            await MessageStore.shared.suspend()
             if done.claim() { task.setTaskCompleted(success: true) }
         }
         task.expirationHandler = {
             work.cancel()
-            if done.claim() { task.setTaskCompleted(success: false) }
+            Task {
+                await MessageStore.shared.suspend()
+                if done.claim() { task.setTaskCompleted(success: false) }
+            }
         }
     }
 

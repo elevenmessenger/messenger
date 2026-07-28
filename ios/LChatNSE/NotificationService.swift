@@ -151,6 +151,12 @@ final class NotificationService: UNNotificationServiceExtension {
             await MessageStore.shared.upsert(
                 instance: entry.origin, thread: thread,
                 [.init(id: id, at: at, edited: false, reactions: [], payload: stored)])
+            // Drop the connection before shipping: this process suspends the
+            // moment the banner is handed over, and an app-group sqlite lock
+            // held across suspension is the 0xdead10cc kill — for the NSE
+            // itself, and (via the 3s busy_timeout the app then waits out)
+            // for the suspending app blocked behind it.
+            await MessageStore.shared.suspend()
             ship(final)
         }
     }
