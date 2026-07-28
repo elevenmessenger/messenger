@@ -696,6 +696,13 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev test web               # Run web tests only
 ./tools/dev test go [args]         # Run Go tests only (args go to `go test`,
                                    #  e.g. -run TestFoo ./internal/bot)
+./tools/dev shots <verb>           # Marketing-screenshot kit (docs/marketing-screenshots.md):
+                                   #  up        build the isolated demo Mac app (if needed) +
+                                   #            run a throwaway local server seeded with the
+                                   #            fictional "The Commons" space (foreground)
+                                   #  tunnel    give it a public https try-*.11relay.com address
+                                   #  mac       launch the isolated "Eleven Demo" Mac app
+                                   #  web-check <png>  headless 2x screenshot of the seeded space
 ```
 
 All build and test commands are thin wrappers around the underlying toolchain (xcodebuild, go, npm). The `dev` subcommands orchestrate the dev server (`tools/lchat-dev-up.mjs`) and app seeding scripts. The `run` commands automatically build if needed, so you can skip the explicit build step. **Reuse and extend this as the single entry point for all dev workflows** — don't hand-roll xcodebuild invocations or embed them in Claude prompts. When adding new dev commands, document them here and in the script's usage header.
@@ -718,6 +725,25 @@ web canaries pick subdomains. Debug builds can aim at the dev home server:
 Never install an alt (or any Debug build) to
 /Applications — that's how a stale dev build ends up masquerading as the
 released app.
+
+🤖 **Marketing screenshots (`./tools/dev shots <verb>`)** stand up a
+**fictional** demo space ("The Commons") for capturing the native Mac +
+iPhone shots in the website hero collage — the committed form of a
+capture recipe that used to live only in agent memory. Implementation in
+`tools/marketing-shots/`; full process + the WHY in
+`docs/marketing-screenshots.md`. `shots up` builds the isolated demo Mac app
+(if needed) and runs a throwaway local server seeded through the real E2EE
+protocol; `shots tunnel` fronts it at a public `try-*.11relay.com` origin for
+the native apps; `shots mac` launches it; `shots web-check <png>` grabs a
+headless 2× screenshot to eyeball the look. **Isolation is the point:** unlike
+a normal build or a dev alt (both share the `…messenger.shared`
+keychain-access-group, so they read the *real* signed-in spaces — an alt has
+grabbed Paul's private space before), the demo Mac build is signed with the
+minimal `LChatMac-Demo.entitlements` (no shared keychain → its own empty
+keychain), a distinct `…mac.capdemo` bundle id, applied purely as
+**command-line build-setting overrides** so `project.yml` is never touched and
+a plain `./tools/dev build mac` stays the real app. Interactive Mac/iPhone
+captures stay **manual** (the tool stands up the demo + points you at the doc).
 
 Typical workflow:
 

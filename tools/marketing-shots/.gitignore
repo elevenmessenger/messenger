@@ -1,0 +1,10 @@
+# 🤖 throwaway demo runtime artifacts — never commit
+.demo.db
+.demo.db-wal
+.demo.db-shm
+.demo-state.json
+.demo-blobs/
+web-check.png
+*.png
+lchat-try.db*
+.demo.vapid

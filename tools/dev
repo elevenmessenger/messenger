@@ -18,6 +18,11 @@
 //   ./tools/dev test web           Run web tests only
 //   ./tools/dev test go [args]     Run Go tests only (args forwarded to go test,
 //                                  e.g. -run TestFoo ./internal/bot)
+//   ./tools/dev shots <verb>       Marketing-screenshot kit (docs/marketing-screenshots.md):
+//                                  up | tunnel | mac | web-check <png>. Stands up an
+//                                  isolated, fictional demo space ("The Commons") for
+//                                  native Mac + iPhone captures. Interactive captures
+//                                  stay manual — see the doc.
 //
 // All commands assume you're at the repo root. Use ./tools/dev to invoke from anywhere.
 
@@ -386,6 +391,11 @@ const commands = {
     run("go", ["test", ...cmdArgs, ...(named ? [] : ["./..."])], { cwd: REPO_ROOT });
     console.log("✓ Go tests passed");
   },
+
+  // Marketing-screenshot kit — a family of verbs under one command; the
+  // sub-verb (up/tunnel/mac/web-check) is cmdArgs[0]. shotsCmd is a hoisted
+  // function declaration below.
+  shots: () => shotsCmd(cmdArgs),
 };
 
 // Side-by-side dev alt of the Mac app (CLAUDE.md § Dev CLI): the same
@@ -459,6 +469,125 @@ async function altMac(args) {
   run("open", [appPath]);
 }
 
+// ── Marketing-screenshot kit (docs/marketing-screenshots.md) ─────────────────
+// Stands up a fictional demo space ("The Commons") for capturing native Mac +
+// iPhone shots for the website hero collage. The implementation scripts live in
+// tools/marketing-shots/ (mirroring how `up` wraps tools/lchat-dev-up.mjs); this
+// dispatcher wraps them and owns the ISOLATED Mac build.
+const SHOTS_DIR = path.join(REPO_ROOT, "tools", "marketing-shots");
+const DEMO_ENTITLEMENTS = path.join(IOS_DIR, "LChatMac", "LChatMac-Demo.entitlements");
+const DEMO_BUNDLE_ID = "com.elevenmessenger.messenger.mac.capdemo";
+const DEMO_DISPLAY_NAME = "Eleven Demo";
+const DEMO_DERIVED = path.join(IOS_DIR, "build-demo");
+const DEMO_APP = path.join(DEMO_DERIVED, "Build", "Products", "Debug", `${DEMO_DISPLAY_NAME}.app`);
+
+// Build the ISOLATED demo Mac app. The isolation + demo identity ride entirely
+// on COMMAND-LINE build settings so project.yml is NEVER touched — a normal
+// `./tools/dev build mac` keeps the real LChatMac.entitlements (shared keychain
+// group → reads the real signed-in spaces) and the real bundle id. Command-line
+// settings outrank the target/config values in the .pbxproj, so here they swap
+// in the minimal LChatMac-Demo.entitlements (own EMPTY keychain — can never read
+// Paul's real spaces) and a distinct .capdemo bundle id (own sandbox container +
+// Launch Services identity, runs beside the real app). The real purple AppIcon
+// is kept on purpose so captures show the real brand mark. Returns true on
+// success. Verify isolation any time:
+//   codesign -d --entitlements :- "<…>/Eleven Demo.app" | grep -i keychain  # → no output
+function buildDemoMac() {
+  if (needsXcodegen()) {
+    console.log("Generating Xcode project...");
+    run("xcodegen", ["generate"], { cwd: IOS_DIR });
+  }
+  console.log(`Building ${DEMO_DISPLAY_NAME} (isolated demo identity, ${DEMO_BUNDLE_ID})...`);
+  const result = spawnSync("xcodebuild", [
+    "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
+    "-scheme", "LChatMac",
+    "-configuration", "Debug",
+    "-destination", "generic/platform=macOS",
+    "-derivedDataPath", DEMO_DERIVED,
+    "-allowProvisioningUpdates",
+    "CODE_SIGN_STYLE=Automatic",
+    "DEVELOPMENT_TEAM=J5NDF5PCD8",
+    // Command-line overrides (highest precedence): swap in the isolated identity
+    // without editing project.yml. Absolute entitlements path so xcodebuild
+    // resolves it regardless of cwd.
+    `CODE_SIGN_ENTITLEMENTS=${DEMO_ENTITLEMENTS}`,
+    `PRODUCT_BUNDLE_IDENTIFIER=${DEMO_BUNDLE_ID}`,
+    `LCHAT_MAC_DISPLAY_NAME=${DEMO_DISPLAY_NAME}`,
+    "LCHAT_MAC_SPARKLE_AUTOCHECK=NO",
+    "build",
+  ], { cwd: IOS_DIR, encoding: "utf8", env: goEnv(), maxBuffer: 64 * 1024 * 1024 });
+  if (result.status !== 0) {
+    console.error("Demo Mac build failed!");
+    if (result.error) console.error(String(result.error));
+    const errs = (result.stdout || "").split("\n").filter((l) => l.includes("error:"));
+    console.error(errs.slice(-20).join("\n") || result.stderr || "");
+    return false;
+  }
+  console.log(`✓ ${DEMO_DISPLAY_NAME}.app built (${DEMO_APP})`);
+  return true;
+}
+
+// Build the demo Mac app when it's missing or stale. `soft`: on failure warn +
+// return false instead of exiting (so `shots up` still stands up the web demo).
+function ensureDemoMacApp({ soft = false } = {}) {
+  const need = needsXcodegen() || !existsSync(DEMO_APP) || needsBuild(DEMO_APP);
+  if (!need) {
+    console.log(`${DEMO_DISPLAY_NAME}.app is up-to-date`);
+    return true;
+  }
+  const ok = buildDemoMac();
+  if (!ok) {
+    if (!soft) process.exit(1);
+    console.warn(`⚠ ${DEMO_DISPLAY_NAME}.app didn't build — the web demo will still come up.`);
+    console.warn(`  Retry the native build later with: ./tools/dev shots mac`);
+  }
+  return ok;
+}
+
+function shotsUsage() {
+  console.log("shots — marketing-screenshot kit (docs/marketing-screenshots.md)\n");
+  console.log("Usage:");
+  console.log("  ./tools/dev shots up               Build the demo Mac app (if needed) + run a");
+  console.log("                                     throwaway local server seeded with \"The Commons\"");
+  console.log("                                     (foreground; Ctrl-C stops it)");
+  console.log("  ./tools/dev shots tunnel           Give it a public https try-*.11relay.com address");
+  console.log("                                     + single-use Mac & iPhone sign-in links");
+  console.log("  ./tools/dev shots mac              Launch the isolated \"Eleven Demo\" Mac app");
+  console.log("  ./tools/dev shots web-check <png>  Headless 2x screenshot of the seeded space");
+  console.log("\nInteractive Mac/iPhone captures are MANUAL — see docs/marketing-screenshots.md.");
+}
+
+async function shotsCmd(args) {
+  const verb = args[0] || "help";
+  const rest = args.slice(1);
+  switch (verb) {
+    case "up":
+      // Ensure the native app is ready (soft: a provisioning hiccup shouldn't
+      // block the web demo), then hand off to the foreground server+seed script.
+      ensureDemoMacApp({ soft: true });
+      await runAsync("bash", [path.join(SHOTS_DIR, "serve.sh"), ...rest]);
+      break;
+    case "tunnel":
+      await runAsync("bash", [path.join(SHOTS_DIR, "tunnel.sh"), ...rest]);
+      break;
+    case "mac":
+      ensureDemoMacApp({ soft: false });
+      console.log(`Launching ${DEMO_APP}`);
+      run("open", [DEMO_APP]);
+      break;
+    case "web-check":
+      await runAsync("node", [path.join(SHOTS_DIR, "web-check.mjs"), ...rest]);
+      break;
+    case "help":
+      shotsUsage();
+      break;
+    default:
+      console.error(`Unknown shots verb: ${verb}`);
+      shotsUsage();
+      process.exit(1);
+  }
+}
+
 // Command names are one or two bare words ("up", "build mac"); everything
 // after them belongs to the command. Match on the words alone — joining the
 // whole argv made any flag part of the lookup key, so `up --clean` fell
@@ -496,6 +625,8 @@ if (!cmd || wantsHelp) {
   console.log("  ./tools/dev test web           Run web tests only");
   console.log("  ./tools/dev test go [args]     Run Go tests only (args go to go test,");
   console.log("                                 e.g. -run TestFoo ./internal/bot)");
+  console.log("  ./tools/dev shots <verb>       Marketing-screenshot kit: up | tunnel | mac |");
+  console.log("                                 web-check <png> (docs/marketing-screenshots.md)");
   console.log("");
   process.exit(wantsHelp ? 0 : 1);
 }
