@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-07-28T06:18:25.717Z",
+  "updated_at": "2026-07-28T12:50:09.619Z",
   "methodology": "https://github.com/elevenmessenger/messenger/blob/main/docs/comparison-carbon.md",
   "built": {
     "unit": "kg CO2e",
@@ -205,10 +205,24 @@
         "kg_central": 0.4,
         "kg_high": 2.2,
         "note": "local Claude Code transcripts, one dev machine"
+      },
+      {
+        "period_start": "2026-07-28T12:49:42.898Z",
+        "period_end": "2026-07-28T12:50:09.619Z",
+        "source": "donald-whistling",
+        "basis": "measured",
+        "sessions": 1,
+        "output_tokens": 2136,
+        "fresh_input_tokens": 61142,
+        "cache_read_tokens": 109474,
+        "kg_low": 0,
+        "kg_central": 0,
+        "kg_high": 0,
+        "note": "local Claude Code transcripts, one dev machine"
       }
     ],
     "totals": {
-      "output_tokens": 104211355,
+      "output_tokens": 104213491,
       "kg_low": 10.3,
       "kg_central": 57.2,
       "kg_high": 312.5
