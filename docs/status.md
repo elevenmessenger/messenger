@@ -166,7 +166,9 @@ aggregation boundary lives in the generator and holds by construction:
   Publishing a machine's registry is **that contributor's choice** — the tool
   only reads the machine it runs on, and nothing here auto-collects anyone's
   transcripts. Each contributor also keeps a **small personal redaction
-  budget** (`--personal <file>`: literal strings or `/regex/`, one per line):
+  budget** (`--personal <file>`: literal strings or `/regex/`, one per line —
+  a `/regex/` line also matches itself literally, so a path-shaped literal is
+  never silently reinterpreted as a pattern):
   things removed for personal reasons, no justification owed. They publish as
   `⟦redacted: personal⟧` and are **counted per session like every other
   category** — the public count is the budget's honesty mechanism; a row with
