@@ -124,11 +124,28 @@ func (noPay) SubState(context.Context, string) (SubEvent, bool, error) {
 
 // newPayProvider wires the payment backend from env. Tri-state, like
 // newStripeBilling: all-empty → dormant (noPay); a partial config → dormant
-// with a warning (a half-config must never half-work); fully set → Stripe
-// Connect. The connected account itself is per-space (config table), set when
-// the admin links their Stripe account — so even with platform creds present,
-// a space with no connected account still can't sell.
+// with a warning (a half-config must never half-work); fully set → the
+// provider. Managed payments (docs/managed-payments.md) take precedence when
+// their creds are present — managed is the default provider wherever it's
+// deployed, and BYO Connect is the fallback. The per-space account (Express
+// or connected, config table) still gates actual selling — so even with
+// platform creds present, an unlinked space can't sell.
 func newPayProvider(db *DB) PayProvider {
+	mkey := strings.TrimSpace(os.Getenv("LCHAT_STRIPE_MANAGED_KEY"))
+	mwh := strings.TrimSpace(os.Getenv("LCHAT_STRIPE_MANAGED_WEBHOOK_SECRET"))
+	if mkey != "" || mwh != "" {
+		if mkey == "" || mwh == "" {
+			fmt.Fprintln(os.Stderr, "subscriptions: partial managed-payments config — set both LCHAT_STRIPE_MANAGED_KEY and LCHAT_STRIPE_MANAGED_WEBHOOK_SECRET (paid access levels stay off)")
+			return noPay{}
+		}
+		return &stripePlatform{
+			db:            db,
+			key:           mkey,
+			webhookSecret: mwh,
+			apiBase:       strings.TrimRight(envOr("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"), "/"),
+			client:        &http.Client{Timeout: 20 * time.Second},
+		}
+	}
 	key := strings.TrimSpace(os.Getenv("LCHAT_STRIPE_CONNECT_KEY"))
 	wh := strings.TrimSpace(os.Getenv("LCHAT_STRIPE_CONNECT_WEBHOOK_SECRET"))
 	if key == "" && wh == "" {
