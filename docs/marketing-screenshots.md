@@ -100,9 +100,11 @@ codesign -d --entitlements :- \
    from link…** and paste the **Mac** link `shots tunnel` printed (signs you in
    as Cass). If a "Keep your access safe / Sign in" card appears, dismiss it with
    "Remind me later".
-3. Match the web frame's look: **Settings ▸ Appearance → Lit Room + Light** (see
-   *Theme pairing* below). Open **The commons 🌱** to mirror the web frame, or
-   **Standup** for variety (it has an own-bubble + a reaction).
+3. **Leave the Mac on its default Classic light theme** (light background, blue
+   accent bubbles) — that is what `hero-mac.png` uses and what the collage wants
+   for the natives; do **not** switch it to Lit Room (see *Theme pairing*). Open
+   **The commons 🌱** to mirror the web frame, or **Standup** for variety (it has
+   an own-bubble + a reaction).
 4. **Capture full-screen, then crop with PIL** — the robust path. Interactive
    `screencapture -w` (click a window) and System Events window-bounds both rely
    on Accessibility / Quartz (pyobjc), which isn't granted on the build Mac and
@@ -174,10 +176,10 @@ repo from a messenger-repo change.
 ## Theme pairing
 
 The collage deliberately pairs a **warm** web frame (Lit Room cream) with
-**lighter** natives (Classic light / blue). Match that: set the web check and
-the Mac app to **Lit Room + Light**; keep the iPhone on the standard light
-(Classic/blue) appearance so the three frames read as a set, not three of the
-same wash.
+**lighter** natives (Classic light / blue). So only the **web** frame is Lit
+Room; **both natives stay on the default Classic light** (blue accent) — the
+Mac app's out-of-the-box theme, matching `hero-mac.png` and the iPhone. Don't
+switch the Mac to Lit Room, or all three frames read as the same cream wash.
 
 ## Where the outputs go
 
