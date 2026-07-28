@@ -595,9 +595,10 @@ struct ThreadDestination: View {
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
         // One registry decision (docs/native-apps.md Layer 3) instead of
         // hard-coded app-id checks: the flow interpreter and the schema
-        // engine are native enhancements; the webview is the universal
-        // fallback, seeded with the app's own default view — a takeover app
-        // (Admin) opens on its interface, never an empty chat.
+        // engine are native enhancements, and everything else is
+        // AppThreadScreen — native chat, with the app's own interface (the
+        // only part a webview may carry) a toggle away. Chat never renders
+        // in a webview.
         if !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store, path: $path)
         } else {
@@ -608,12 +609,10 @@ struct ThreadDestination: View {
                 if let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store, path: $path) {
                     screen
                 } else {
-                    ChatView(instance: store.instance, thread: t, store: store,
-                             myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                    AppThreadScreen(instance: store.instance, thread: t, store: store, path: $path)
                 }
             default:
-                ChatView(instance: store.instance, thread: t, store: store,
-                         myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                AppThreadScreen(instance: store.instance, thread: t, store: store, path: $path)
             }
         }
     }
