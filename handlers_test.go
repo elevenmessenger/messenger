@@ -1262,11 +1262,15 @@ func TestAppleAppSiteAssociation(t *testing.T) {
 	if err := json.Unmarshal(b, &doc); err != nil {
 		t.Fatalf("aasa not valid JSON: %v\n%s", err, b)
 	}
-	if len(doc.Applinks.Details) != 1 || len(doc.Applinks.Details[0].AppIDs) != 1 {
+	if len(doc.Applinks.Details) != 1 || len(doc.Applinks.Details[0].AppIDs) != 2 {
 		t.Fatalf("aasa shape wrong: %s", b)
 	}
+	// iOS first, then the Mac app (universal links' server half — #1376).
 	if got := doc.Applinks.Details[0].AppIDs[0]; got != appleAppID {
 		t.Fatalf("aasa appID = %q, want %q", got, appleAppID)
+	}
+	if got := doc.Applinks.Details[0].AppIDs[1]; got != appleMacAppID {
+		t.Fatalf("aasa mac appID = %q, want %q", got, appleMacAppID)
 	}
 	if got := doc.Applinks.Details[0].Components[0]["/"]; got != "/join/*" {
 		t.Fatalf("aasa join pattern = %q", got)
