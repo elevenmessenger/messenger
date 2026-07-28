@@ -29,17 +29,52 @@ Living doc: the *formulas* are the contract; the *numbers* are a snapshot
   marginal cost that can dwarf a subscription; bot/AI usage is always opt-in,
   and when opted into it's a metered add-on (design in #562).
 
-## The price book (as of 2026-07-11)
+## The price book (as of 2026-07-22)
 
 | Tier | Price | Billing |
 |---|---|---|
 | Family | €5/year | annual only |
 | Community & Friends | €4/month or €40/year | toggle |
-| Business | €99/month or €999/year | toggle |
+| Business | €11 per person per year | annual only, per seat |
 
 What paying buys today: the space stops counting toward the account's
 three-space creation limit, it is never reclaimed as unused, and it carries a
 larger storage allowance (below).
+
+## Per-seat Business (decided 2026-07-22)
+
+Business flipped from flat (€99/month / €999/year) to **€11 per person per
+year** — the price scales with the team instead of gating at a size the
+space has to grow into. The crossover with the old flat price was ~91 people,
+so a small business pays a fraction of what it used to and a big one
+continuously *becomes* the old plan. Mechanics, all held by the provisioner
+(`per_seat` in the price book; billing.go, meter.go):
+
+- **Seats are counted server-side, never self-declared.** A seat is a
+  non-agent member (`people` in controld's stats) — bots are free. Checkout
+  charges the live count as the Stripe line-item quantity; the ledger mirrors
+  whatever the subscription actually bills (`spaces.seats`, from Stripe's own
+  item via webhook).
+- **Dropoffs and growth settle at renewal, never mid-cycle.** In the week
+  before each annual renewal the meter sweep re-counts and sets the
+  subscription quantity with `proration_behavior=none`: shrinkage renews
+  cheaper, growth renews dearer, and nobody sees a mid-year €33 refund or
+  surprise top-up. That one Stripe knob is the entire dropoff policy.
+- **Annual only.** €11/12 ≈ €0.92/person/month; Stripe's fixed €0.25 per
+  charge makes tiny monthly invoices ~7%-fee territory and 12× the dunning
+  surface. Same reasoning as Family's annual-only, now applied where the
+  per-charge ticket is small.
+- **The allowance is per seat and pooled**: 11 GB × seats, one shared pot,
+  so a heavy channel never hits an individual wall. Derivation per seat:
+  net ≈ €10.82, the 80/20 reserve takes €8.80, leaving ~€2.00 ÷
+  €0.168/GB-year ≈ 12 GB — published as 11 (the elevens are load-bearing).
+  At ~91 seats the pool crosses 1 TB exactly where revenue crosses the old
+  €999 — the tables stay coherent.
+- **Small teams run thinner, and that's accepted.** Under ~10 seats the
+  fixed per-space costs (resident slot, the `stream` replication rung) eat
+  past the 20% line — a 3-person space runs maybe 50–60% margin, not 80%+.
+  Storage is still capped per seat, so no team size is structurally
+  loss-making; tiny businesses grow.
 
 ## Storage allowances (as of 2026-07-14 — margin-derived)
 
@@ -55,8 +90,7 @@ keeping ≥80% of gross as profit —
 allowance_GB = (net − 0.80 × gross − compute_cost) ÷ (storage_rate × 12)
 ```
 
-— computed at the tighter (monthly) billing case (Business: 1,068 GB annual
-/ 1,259 GB monthly, published as 1 TB). Two honest exceptions: the Free tier
+— computed at the tighter billing case. Two honest exceptions: the Free tier
 has no revenue (its 1 GB is pure cost containment), and Family at €5/year
 buys only ~3 GB at strict 80/20 — we hold it at 5 GB and accept a ~74%
 worst-case floor rather than shrink the family tier.
@@ -66,10 +100,11 @@ worst-case floor rather than shrink the family tier.
 | Free | 1 GB |
 | Family | 5 GB |
 | Community & Friends | 20 GB |
-| Business | 1 TB |
+| Business | 11 GB per person (pooled) |
 
-The allowances ARE the enforced caps (`LCHAT_CLOUD_STORAGE_CAPS`) — the
-published table and the config must always match. Business's 1 TB
+The allowances ARE the enforced caps (`LCHAT_CLOUD_STORAGE_CAPS` — per-seat
+entries use the `/seat` suffix, e.g. `business=11GB/seat`) — the published
+table and the config must always match. A large team's pooled allowance
 deliberately exceeds the shared machine's ~38 GB disk: the promise is
 honored **on demand** — a Business space genuinely growing toward its
 allowance gets a Hetzner volume attached (minutes, up to 10 TB per volume)
@@ -134,7 +169,9 @@ floor is the real day-to-day cadence on the daily rung.
 **One Business plan, not a "Business Plus" (decided 2026-07-14).** The full
 resilience stack — streaming replication, the retention ladder behind
 point-in-time restore, room to tighten the crash-failover window — costs
-€2–20/year on realistic Business spaces against €999–1,188/year of revenue.
+€2–20/year on realistic Business spaces against revenue that scales with the
+team (per-seat since 2026-07-22: €330/year at 30 people; the decision was
+taken against the flat €999–1,188/year and holds at per-seat scale).
 A resilience delta that small can't carry a second paid tier: splitting it
 would add a Stripe price pair, picker copy, and a matrix cell to explain,
 to sell something we can afford to include. So Business simply *includes*
@@ -162,17 +199,18 @@ break_even_GB = net ÷ (storage_rate × 12)         # where a space stops coveri
 Message *text* is never material: a decade of busy family chat is ~50 MB
 (~€0.01/year). The only way a space outspends its price is stored media.
 
-## Estimates per tier (snapshot, 2026-07-14)
+## Estimates per tier (snapshot, 2026-07-22)
 
-Usage profiles are typical-case estimates, not caps:
+Usage profiles are typical-case estimates, not caps. Business is per-seat, so
+it gets two team sizes — the structure holds at both:
 
 | Tier | Gross/yr | Net/yr | Profile (est.) | Cost/yr (est.) | Profit/yr (est.) | Margin | Break-even storage |
 |---|---|---|---|---|---|---|---|
 | Family €5/y | €5.00 | €4.68 | 10 members, 5 GB, mostly asleep | ~€1.00 | ~€3.70 | ~74% | ~28 GB |
 | C&F €40/y | €40.00 | €39.15 | 40 members, 20 GB, awake ~20% | ~€5.50 | ~€33.70 | ~84% | ~230 GB |
 | C&F €4/m | €48.00 | €44.28 | same | ~€5.50 | ~€38.80 | ~81% | ~265 GB |
-| Business €999/y | €999.00 | €983.77 | 150 members, 100 GB, awake ~50% | ~€22.00 | ~€962 | ~96% | ~5.9 TB |
-| Business €99/m | €1,188.00 | €1,167.18 | same | ~€22.00 | ~€1,145 | ~96% | ~7 TB |
+| Business €11/p/y | €330.00 | €324.80 | 30 people, 60 GB pooled, awake ~50% | ~€20.00 | ~€305 | ~92% | ~1.9 TB |
+| Business €11/p/y | €1,650.00 | €1,625.00 | 150 people, 300 GB pooled, awake ~50% | ~€75.00 | ~€1,550 | ~94% | ~9.7 TB |
 
 Readings:
 
@@ -190,10 +228,11 @@ Readings:
   Family spaces, or a dozen C&F annuals, or one Business space cover it
   outright. Beyond that, margin is contribution toward resilience and the
   co-operative endgame (#550 Part 10).
-- **Business margin is deliberately not an infra story.** At ~96% margin the
-  price is buying priority support, SLAs, and features to come — not bytes.
-  If that feels wrong when the books go public, that's the conversation the
-  books exist to force.
+- **Business margin is deliberately not an infra story.** At ~92–94% margin
+  on realistic teams the price is buying priority support, SLAs, and features
+  to come — not bytes. (Small teams run thinner — see § Per-seat.) If that
+  feels wrong when the books go public, that's the conversation the books
+  exist to force.
 
 ## What could invert these numbers
 

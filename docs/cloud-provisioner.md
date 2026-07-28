@@ -435,8 +435,9 @@ it. Unset = no enforcement, and operator-run instances (not in this ledger)
 are never touched. Caps follow the 80/20 margin
 rule in `tier-economics.md` (an allowance is what 20% of a tier's net buys
 in storage, forever) and always match the published allowance table.
-Business's 1 TB exceeds the box's disk — honored on demand (attach a Hetzner
-volume) until attachments move off-box (#550).
+Business is per-seat (`business=11GB/seat` — cap = 11 GB × the space's live
+head count, pooled); a big team's pool exceeds the box's disk — honored on
+demand (attach a Hetzner volume) until attachments move off-box (#550).
 
 ## The usage pipe (#857, #668 slices 2–3) — AI usage into the ledger
 

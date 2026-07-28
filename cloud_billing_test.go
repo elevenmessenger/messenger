@@ -985,7 +985,7 @@ func TestDestroySkipsStripeWhenNotPaid(t *testing.T) {
 	// re-cancelling a canceled subscription is a Stripe error, so the gate is
 	// the entitlement, not the id.
 	host2, id2 := paidSpace(t, srv, s, tok)
-	if err := s.db.setEntitlementTier(id2, entFree, "", "", 0, false); err != nil {
+	if err := s.db.setEntitlementTier(id2, entFree, "", "", 0, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	if r := deleteSpaceReq(t, srv, tok, host2, "user-1"); r.StatusCode != http.StatusOK {

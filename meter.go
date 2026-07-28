@@ -111,9 +111,12 @@ func (s *cloudServer) meterOnce() (metered int) {
 			continue
 		}
 		metered++
-		if want := s.capFor(sp.Entitlement, sp.Tier); want > 0 && want != sp.QuotaBytes {
-			s.pushQuota(sp.ID, sp.Host, sp.Entitlement, sp.Tier)
+		if want := s.capFor(sp.Entitlement, sp.Tier, st.People); want > 0 && want != sp.QuotaBytes {
+			s.pushQuota(sp.ID, sp.Host, sp.Entitlement, sp.Tier, st.People)
 		}
+		// The per-seat renewal true-up rides the same sweep: in the runway
+		// before a per-seat renewal, re-count and set next year's quantity.
+		s.reconcileSeats(sp, st.People, now)
 		// The usage pipe (#857): any space without a meter token gets one —
 		// how the fleet converges without a per-space backfill step.
 		if s.usageURL != "" && sp.MeterTokenHash == "" {
@@ -165,33 +168,44 @@ func parseByteSize(v string) (int64, error) {
 }
 
 // parseStorageCaps reads LCHAT_CLOUD_STORAGE_CAPS: "free=10GB,family=25GB,…" —
-// keys are tier keys from the price book, plus "free" for unpaid spaces.
-func parseStorageCaps(v string) (map[string]int64, error) {
+// keys are tier keys from the price book, plus "free" for unpaid spaces. A
+// "/seat" suffix on the size ("business=11GB/seat") makes the entry per-seat:
+// the pushed cap is that size × the space's live head count (pooled — one
+// shared pot, no per-member walls; docs/tier-economics.md § Per-seat).
+func parseStorageCaps(v string) (caps, seatCaps map[string]int64, err error) {
 	if strings.TrimSpace(v) == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	caps := map[string]int64{}
+	caps, seatCaps = map[string]int64{}, map[string]int64{}
 	for _, pair := range strings.Split(v, ",") {
 		k, val, ok := strings.Cut(strings.TrimSpace(pair), "=")
 		if !ok || strings.TrimSpace(k) == "" {
-			return nil, fmt.Errorf("bad entry %q (want key=size)", pair)
+			return nil, nil, fmt.Errorf("bad entry %q (want key=size)", pair)
+		}
+		into := caps
+		if rest, perSeat := strings.CutSuffix(strings.TrimSpace(val), "/seat"); perSeat {
+			val, into = rest, seatCaps
 		}
 		n, err := parseByteSize(val)
 		if err != nil {
-			return nil, fmt.Errorf("cap %q: %v", k, err)
+			return nil, nil, fmt.Errorf("cap %q: %v", k, err)
 		}
-		caps[strings.TrimSpace(k)] = n
+		into[strings.TrimSpace(k)] = n
 	}
-	return caps, nil
+	return caps, seatCaps, nil
 }
 
-// capFor maps a space's billing state to its storage cap. 0 = no cap to push
+// capFor maps a space's billing state to its storage cap. people is the live
+// non-agent member count, which only per-seat entries use. 0 = no cap to push
 // (caps unconfigured, or a paid tier with no entry — never guess a limit).
-func (s *cloudServer) capFor(entitlement, tier string) int64 {
-	if len(s.storageCaps) == 0 {
+func (s *cloudServer) capFor(entitlement, tier string, people int) int64 {
+	if len(s.storageCaps) == 0 && len(s.seatCaps) == 0 {
 		return 0
 	}
 	if entitlement == entPaid {
+		if per, ok := s.seatCaps[tier]; ok {
+			return per * int64(max(people, 1))
+		}
 		return s.storageCaps[tier]
 	}
 	// Demos get their own (tiny) cap when configured, else the free one —
@@ -227,8 +241,8 @@ func (s *cloudServer) controlSetQuota(host string, quota int64, entitlement stri
 // pushQuota applies a space's tier cap to its instance, recording what was
 // pushed. Best-effort by design: a failed push logs and stands down — the
 // meter sweep reconciles it on the next pass.
-func (s *cloudServer) pushQuota(id int64, host, entitlement, tier string) {
-	cap := s.capFor(entitlement, tier)
+func (s *cloudServer) pushQuota(id int64, host, entitlement, tier string, people int) {
+	cap := s.capFor(entitlement, tier, people)
 	if cap <= 0 {
 		return
 	}
@@ -311,12 +325,59 @@ func setInstanceMeter(envPath, url, token string) error {
 // pushQuotaByID looks a space's billing state up and applies its cap —
 // the webhook-side entry point (events carry ids, not rows).
 func (s *cloudServer) pushQuotaByID(id int64) {
-	if len(s.storageCaps) == 0 {
+	if len(s.storageCaps) == 0 && len(s.seatCaps) == 0 {
 		return
 	}
 	m, err := s.db.spaceBillingByID(id)
 	if err != nil || m.Host == "" {
 		return // pending create or gone — the sweep reconciles survivors
 	}
-	s.pushQuota(id, m.Host, m.Entitlement, m.Tier)
+	// Per-seat caps want the live head count; the last metered member count
+	// (agents included — slightly generous, never tight) covers a stats
+	// outage, and the sweep reconciles either way.
+	people := m.Members
+	if _, perSeat := s.seatCaps[m.Tier]; perSeat && m.Entitlement == entPaid {
+		if st, err := s.controlStats(m.Host); err == nil {
+			people = st.People
+		}
+	}
+	s.pushQuota(id, m.Host, m.Entitlement, m.Tier, people)
+}
+
+// seatTrueUpWindow is how far before a per-seat renewal the sweep starts
+// reconciling the subscription's quantity with the live head count. A week of
+// hourly passes absorbs a missed webhook or a Stripe blip comfortably.
+const seatTrueUpWindow = 7 * 24 * time.Hour
+
+// reconcileSeats is the renewal true-up (docs/tier-economics.md § Per-seat):
+// inside the window before a per-seat space renews, set the subscription's
+// quantity to the live non-agent head count so the next invoice bills the
+// real team size. proration_behavior=none inside trueUpSeats means nothing is
+// charged or credited mid-cycle — this is the entire dropoff/growth policy.
+// The ledger's seats update when Stripe's subscription.updated webhook lands;
+// until then a repeat pass just re-reads the (now matching) quantity and
+// no-ops.
+func (s *cloudServer) reconcileSeats(sp meterRow, people int, now int64) {
+	if s.billing == nil || sp.Entitlement != entPaid || sp.SubscriptionID == "" {
+		return
+	}
+	t, ok := s.billing.tier(sp.Tier)
+	if !ok || !t.PerSeat {
+		return
+	}
+	if sp.PaidUntil <= now || sp.PaidUntil-now > int64(seatTrueUpWindow/time.Second) {
+		return
+	}
+	want := max(people, 1)
+	if want == sp.Seats {
+		return
+	}
+	changed, err := s.billing.trueUpSeats(sp.SubscriptionID, want)
+	if err != nil {
+		log.Printf("cloud: seat true-up %s: %v (sweep will retry)", sp.Host, err)
+		return
+	}
+	if changed {
+		log.Printf("cloud: seats %s → %d at renewal (was %d)", sp.Host, want, sp.Seats)
+	}
 }

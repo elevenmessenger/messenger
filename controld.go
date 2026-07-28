@@ -418,7 +418,7 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
 		return
 	}
-	members, setupComplete, hasContent, err := instanceStatus(host)
+	members, people, setupComplete, hasContent, err := instanceStatus(host)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// A hibernating space that has never woken has no local DB at all —
@@ -433,7 +433,7 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 			// skips those, as before.)
 			if c.reg != nil {
 				if rt, rerr := c.reg.get(host); rerr == nil && rt != nil && rt.Kind == "instance" && rt.Hibernate {
-					writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": 0, "setup_complete": false, "has_content": false, "storage_bytes": 0})
+					writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": 0, "people": 0, "setup_complete": false, "has_content": false, "storage_bytes": 0})
 					return
 				}
 			}
@@ -445,7 +445,7 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"host": host, "members": members, "setup_complete": setupComplete, "has_content": hasContent,
+		"host": host, "members": members, "people": people, "setup_complete": setupComplete, "has_content": hasContent,
 		// The storage meter's read (meter.go) — pure filesystem metadata,
 		// measured alongside the DB stats so one endpoint serves both sweeps.
 		"storage_bytes": instanceStorageBytes(host),

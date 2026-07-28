@@ -28,8 +28,7 @@ Multipliers on the existing EUR base prices, charm-rounded:
 | Family (annual) | €7/y | €5/y | €2.50/y | €1.25/y |
 | C&F monthly | €5.50/m | €4/m | €2/m | — |
 | C&F annual | €56/y | €40/y | €20/y | €10/y |
-| Business monthly | €139/m | €99/m | €49/m | €25/m |
-| Business annual | €1,399/y | €999/y | €499/y | €249/y |
+| Business (annual, per seat) | €15/person/y | €11/person/y | €5.50/person/y | — |
 
 - **Family and C&F prices are VAT-inclusive; Business prices are
   VAT-exclusive** (decided 2026-07-14) — the standard B2C/B2B split: a
@@ -38,6 +37,11 @@ Multipliers on the existing EUR base prices, charm-rounded:
 - **Solidarity is annual-only**: Stripe's fixed ~€0.25/charge makes €1/m
   fee-hostile (~26% of gross), and annual matches how those buyers think
   about €10.
+- **Business went per-seat 2026-07-22** (€11/person/year, annual only —
+  `tier-economics.md § Per-seat`): the band multipliers apply per seat, and
+  Solidarity is dropped for Business — a solidarity price aimed at
+  hardship-priced *businesses* never quite parsed, and Reduced at
+  €5.50/person covers nonprofits/education cleanly.
 - **All bands are always visible and any is selectable** — adjacent-only
   stepping was considered and rejected; friction is the enemy of the story.
 - No band is structurally loss-making while hibernation holds (even
@@ -284,7 +288,8 @@ Business prices are VAT-exclusive** — the standard B2C/B2B convention.
 - **Bookkeeping:** consumer-tier `net_eur_year` figures become net-of-VAT
   approximations across buyer countries (the free pool tolerates that
   comfortably); Business `net_eur_year` is *more* stable than today —
-  €999 is €999 regardless of buyer country.
+  €11/seat is €11/seat regardless of buyer country (per-seat since
+  2026-07-22, so the pool input scales it by the billed seats).
 - **Caveat:** ex-VAT display is standard for business-directed offers
   (Slack/Notion-style), but EU price-indication rules technically demand
   consumer-facing totals be inclusive — so the Business tier should present

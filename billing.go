@@ -64,6 +64,12 @@ type billingTier struct {
 	// (created with tax_behavior=exclusive) and its checkout collects a VAT ID
 	// so EU businesses get the reverse charge (docs/pricing-bands.md § VAT).
 	Business bool `json:"business,omitempty"`
+	// PerSeat marks a per-seat tier (docs/tier-economics.md § Per-seat): its
+	// price (and each band's) is per person per year, the checkout charges
+	// quantity = the space's live non-agent member count, and the renewal
+	// true-up (meter.go) re-counts before each renewal so the next invoice
+	// bills the real team size. NetEURYear/EUR are likewise per seat.
+	PerSeat bool `json:"per_seat,omitempty"`
 	// Bands are the honor prices for this tier (docs/pricing-bands.md): the
 	// same product at supporter/reduced/solidarity multipliers, each its own
 	// Stripe Price. The tier's own label/price IS the base band. Optional and
@@ -162,6 +168,9 @@ func (b *stripeBilling) publicTiers() []map[string]any {
 		}
 		if t.Business {
 			entry["business"] = true
+		}
+		if t.PerSeat {
+			entry["per_seat"] = true
 		}
 		if len(t.Bands) > 0 {
 			bands := map[string]any{}
@@ -295,7 +304,21 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusConflict, "already_upgraded", "this space is already upgraded")
 		return
 	}
-	_, checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, req.SuccessURL, req.CancelURL, false)
+	// Per-seat tiers charge quantity = the space's live head count, counted
+	// server-side (non-agent members — bots are free), never self-declared.
+	// Fail closed when the count is unavailable: quietly charging one seat
+	// would betray the sticker.
+	seats := 1
+	if tier.PerSeat {
+		st, err := s.controlStats(host)
+		if err != nil {
+			log.Printf("cloud: checkout for %s (tier %s): seat count unavailable: %v", host, tier.Key, err)
+			writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't count the space's members — please try again")
+			return
+		}
+		seats = max(1, st.People)
+	}
+	_, checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, seats, req.SuccessURL, req.CancelURL, false)
 	if err != nil {
 		log.Printf("cloud: checkout for %s (id %d, tier %s, band %s): %v", host, id, tier.Key, band, err)
 		writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
@@ -409,7 +432,9 @@ func (s *cloudServer) checkoutCreateHandler(w http.ResponseWriter, r *http.Reque
 		writeControlErr(w, http.StatusInternalServerError, "checkout_failed", "db error")
 		return
 	}
-	session, checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, req.SuccessURL, req.CancelURL, true)
+	// A pay-first space has exactly its creator until people join, so per-seat
+	// tiers open at one seat; growth settles at the renewal true-up.
+	session, checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, 1, req.SuccessURL, req.CancelURL, true)
 	if err != nil {
 		s.db.deleteSpaceByID(id) // nothing bought yet — roll the allocation back
 		log.Printf("cloud: checkout-create (id %d, tier %s, band %s): %v", id, tier.Key, band, err)
@@ -522,7 +547,9 @@ func (s *cloudServer) claimCreateHandler(w http.ResponseWriter, r *http.Request)
 		log.Printf("cloud: claim-create finalize %s (id %d): %v", host, id, err)
 	}
 	log.Printf("cloud: claim-create provisioned %s (id %d, caller %.8s…)", host, id, callerID)
-	s.pushQuota(id, host, entPaid, sess.Metadata["tier"])
+	// One person so far (the creator) — the meter sweep grows a per-seat quota
+	// as members join.
+	s.pushQuota(id, host, entPaid, sess.Metadata["tier"], 1)
 	if s.usageURL != "" {
 		s.pushMeterToken(id, host)
 	}
@@ -681,16 +708,17 @@ func validRedirectURL(raw string) bool {
 // ledger id rides in client_reference_id (routes checkout.session.completed)
 // and in the subscription's metadata (routes every later subscription event);
 // the tier + band keys ride in the session metadata so completion records what
-// was bought. price is the band-resolved Stripe price id. pendingCreate marks
-// a pay-first session (the row is an allocation, not a space yet) — the claim
+// was bought. price is the band-resolved Stripe price id; seats is 1 on flat
+// tiers and the live head count on per-seat ones. pendingCreate marks a
+// pay-first session (the row is an allocation, not a space yet) — the claim
 // path demands the marker so an upgrade session can never provision anything.
 // Returns the session's id and hosted-page URL.
-func (b *stripeBilling) createCheckoutSession(spaceID int64, tier billingTier, band, price, successURL, cancelURL string, pendingCreate bool) (sessionID, sessionURL string, err error) {
+func (b *stripeBilling) createCheckoutSession(spaceID int64, tier billingTier, band, price string, seats int, successURL, cancelURL string, pendingCreate bool) (sessionID, sessionURL string, err error) {
 	id := strconv.FormatInt(spaceID, 10)
 	form := url.Values{}
 	form.Set("mode", "subscription")
 	form.Set("line_items[0][price]", price)
-	form.Set("line_items[0][quantity]", "1")
+	form.Set("line_items[0][quantity]", strconv.Itoa(seats))
 	form.Set("client_reference_id", id)
 	form.Set("metadata[tier]", tier.Key)
 	form.Set("metadata[band]", band)
@@ -787,6 +815,71 @@ func (b *stripeBilling) retrieveCheckoutSession(sessionID string) (stripeCheckou
 		return sess, fmt.Errorf("stripe: HTTP %d: %s", resp.StatusCode, body.Error.Message)
 	}
 	return body.stripeCheckoutSession, nil
+}
+
+// trueUpSeats sets a subscription's quantity to seats with
+// proration_behavior=none: no mid-cycle charge or credit, the NEXT invoice
+// bills the new count — the whole dropoff/growth policy in one Stripe knob
+// (docs/tier-economics.md § Per-seat). Reads the subscription first for its
+// item id and current quantity; a matching quantity is a no-op (changed
+// false), so the sweep can call this repeatedly without touching Stripe state.
+func (b *stripeBilling) trueUpSeats(subscriptionID string, seats int) (changed bool, err error) {
+	req, err := http.NewRequest("GET", b.apiBase+"/v1/subscriptions/"+subscriptionID, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+b.key)
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	var sub struct {
+		Items struct {
+			Data []struct {
+				ID       string `json:"id"`
+				Quantity int64  `json:"quantity"`
+			} `json:"data"`
+		} `json:"items"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&sub); err != nil {
+		return false, fmt.Errorf("stripe: HTTP %d (unparseable body)", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK || len(sub.Items.Data) == 0 {
+		return false, fmt.Errorf("stripe: HTTP %d: %s", resp.StatusCode, sub.Error.Message)
+	}
+	item := sub.Items.Data[0]
+	if item.Quantity == int64(seats) {
+		return false, nil
+	}
+	form := url.Values{}
+	form.Set("items[0][id]", item.ID)
+	form.Set("items[0][quantity]", strconv.Itoa(seats))
+	form.Set("proration_behavior", "none")
+	upd, err := http.NewRequest("POST", b.apiBase+"/v1/subscriptions/"+subscriptionID, strings.NewReader(form.Encode()))
+	if err != nil {
+		return false, err
+	}
+	upd.Header.Set("Authorization", "Bearer "+b.key)
+	upd.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp2, err := b.client.Do(upd)
+	if err != nil {
+		return false, err
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		var body struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp2.Body, 1<<20)).Decode(&body)
+		return false, fmt.Errorf("stripe: HTTP %d: %s", resp2.StatusCode, body.Error.Message)
+	}
+	return true, nil
 }
 
 // ---- webhook -------------------------------------------------------------------
@@ -894,6 +987,7 @@ func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage
 		Items            struct {
 			Data []struct {
 				CurrentPeriodEnd int64 `json:"current_period_end"`
+				Quantity         int64 `json:"quantity"`
 				Price            struct {
 					ID string `json:"id"`
 				} `json:"price"`
@@ -930,18 +1024,25 @@ func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage
 	// metadata, so the price is the truth and metadata only ever seeded the
 	// first value.
 	tier, band := "", ""
+	seats := 0
 	for _, item := range obj.Items.Data {
 		if item.CurrentPeriodEnd > paidUntil {
 			paidUntil = item.CurrentPeriodEnd
 		}
 		if t, b, ok := s.billing.tierBandByPrice(item.Price.ID); ok {
 			tier, band = t.Key, b
+			// The billed head count, from Stripe's own item — the ledger's
+			// seats always mirror what the subscription actually charges
+			// (0 on flat tiers; the true-up compares against this).
+			if t.PerSeat {
+				seats = int(item.Quantity)
+			}
 		}
 	}
 
-	switch err := s.db.setEntitlementTier(id, ent, tier, band, paidUntil, obj.CancelAtPeriodEnd); err {
+	switch err := s.db.setEntitlementTier(id, ent, tier, band, seats, paidUntil, obj.CancelAtPeriodEnd); err {
 	case nil:
-		log.Printf("cloud: space id %d entitlement → %s (tier %s, band %s, subscription %s, cancelling=%v)", id, ent, tier, band, obj.Status, obj.CancelAtPeriodEnd)
+		log.Printf("cloud: space id %d entitlement → %s (tier %s, band %s, seats %d, subscription %s, cancelling=%v)", id, ent, tier, band, seats, obj.Status, obj.CancelAtPeriodEnd)
 		s.pushQuotaByID(id)       // entitlement/tier moved — re-apply the matching cap
 		s.pushReplicationByID(id) // and the matching durability rung (lapse = back to free's)
 		return nil

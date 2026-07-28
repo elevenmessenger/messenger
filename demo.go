@@ -88,7 +88,7 @@ func (s *cloudServer) createDemoSpace(ctx context.Context, w http.ResponseWriter
 			log.Printf("cloud: ledger finalize for demo %s (id %d) failed: %v", host, id, err)
 		}
 		log.Printf("cloud: created demo %s (id %d, caller %.8s…, dies in %s)", host, id, callerID, s.demoTTL)
-		s.pushQuota(id, host, entDemo, "") // the tiny demo cap (no-op unless configured)
+		s.pushQuota(id, host, entDemo, "", 0) // the tiny demo cap (no-op unless configured)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"host":       host,
 			"url":        body["url"],
@@ -247,7 +247,7 @@ func (s *cloudServer) claimDemoHandler(w http.ResponseWriter, r *http.Request) {
 	// cap, and record the free replication class for when the space is later
 	// flipped onto the activator (hibernation/backups are an operator or
 	// follow-up concern — the claim itself never restarts anything).
-	s.pushQuota(id, host, entFree, "")
+	s.pushQuota(id, host, entFree, "", 0)
 	s.pushReplication(host, entFree, "")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"host": host, "url": "https://" + host, "entitlement": entFree,

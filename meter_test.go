@@ -106,14 +106,14 @@ func TestParseByteSizeAndCaps(t *testing.T) {
 		}
 	}
 
-	caps, err := parseStorageCaps("free=10GB, family=25GB,business=2TB")
+	caps, _, err := parseStorageCaps("free=10GB, family=25GB,business=2TB")
 	if err != nil || caps["free"] != 10e9 || caps["family"] != 25e9 || caps["business"] != 2e12 {
 		t.Fatalf("caps = %v, %v", caps, err)
 	}
-	if c, err := parseStorageCaps(""); c != nil || err != nil {
+	if c, sc, err := parseStorageCaps(""); c != nil || sc != nil || err != nil {
 		t.Errorf("empty caps = %v, %v; want nil, nil (enforcement off)", c, err)
 	}
-	if _, err := parseStorageCaps("free=banana"); err == nil {
+	if _, _, err := parseStorageCaps("free=banana"); err == nil {
 		t.Error("garbage cap accepted")
 	}
 }

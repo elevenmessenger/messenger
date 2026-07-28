@@ -319,16 +319,16 @@ func TestInstanceStatusAndStatsHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if m, sc, hc, err := instanceStatus("used.11ch.at"); err != nil || m != 1 || !sc || hc {
+	if m, _, sc, hc, err := instanceStatus("used.11ch.at"); err != nil || m != 1 || !sc || hc {
 		t.Errorf("instanceStatus(used) = (%d, %v, %v, %v); want (1, true, false, nil)", m, sc, hc, err)
 	}
-	if m, sc, hc, err := instanceStatus("fresh.11ch.at"); err != nil || m != 1 || sc || hc {
+	if m, _, sc, hc, err := instanceStatus("fresh.11ch.at"); err != nil || m != 1 || sc || hc {
 		t.Errorf("instanceStatus(fresh) = (%d, %v, %v, %v); want (1, false, false, nil)", m, sc, hc, err)
 	}
-	if m, sc, hc, err := instanceStatus("hascontent.11ch.at"); err != nil || m != 1 || sc || !hc {
+	if m, _, sc, hc, err := instanceStatus("hascontent.11ch.at"); err != nil || m != 1 || sc || !hc {
 		t.Errorf("instanceStatus(hascontent) = (%d, %v, %v, %v); want (1, false, true, nil)", m, sc, hc, err)
 	}
-	if _, _, _, err := instanceStatus("missing.11ch.at"); !os.IsNotExist(err) {
+	if _, _, _, _, err := instanceStatus("missing.11ch.at"); !os.IsNotExist(err) {
 		t.Errorf("missing instance should be not-exist, got %v", err)
 	}
 
