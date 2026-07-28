@@ -106,7 +106,10 @@ type cloudServer struct {
 	// enterprise is the Enterprise Edition page's public checkout
 	// (enterprise.go) — its own Stripe key, deliberately separate from
 	// billing's so it can run against the sandbox; nil = off.
-	enterprise  *enterpriseCheckout
+	enterprise *enterpriseCheckout
+	// donate is the /donate page's public checkout (donate.go) — same shape,
+	// its own key, off until LCHAT_STRIPE_DONATE_KEY is set.
+	donate      *donateCheckout
 	storageCaps map[string]int64 // tier key (+ "free") → storage cap pushed to instances; empty = no enforcement
 	// seatCaps holds the per-seat entries of LCHAT_CLOUD_STORAGE_CAPS
 	// ("business=11GB/seat"): cap = value × the space's live head count,
@@ -168,6 +171,9 @@ func (s *cloudServer) handler() http.Handler {
 	// the caller, so there is no token to gate with; amounts are compiled in.
 	mux.HandleFunc("POST /api/enterprise/checkout", s.enterpriseCheckoutHandler)
 	mux.HandleFunc("OPTIONS /api/enterprise/checkout", s.enterprisePreflightHandler)
+	// The /donate page's checkout (donate.go): same public posture.
+	mux.HandleFunc("POST /api/donate/checkout", s.donateCheckoutHandler)
+	mux.HandleFunc("OPTIONS /api/donate/checkout", s.donatePreflightHandler)
 	// Usage ingest (#857): meter-token-gated, not caller-gated — an instance
 	// can only ever report as itself.
 	mux.HandleFunc("POST /api/usage", s.usageHandler)
@@ -704,6 +710,12 @@ func runCloud(args []string) {
 		envOr("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"),
 		envOr("LCHAT_ENTERPRISE_ORIGIN", "https://elevenmessenger.com"),
 	)
+	// The /donate page's checkout: off until its own key is set (donate.go).
+	donate := newDonateCheckout(
+		os.Getenv("LCHAT_STRIPE_DONATE_KEY"),
+		envOr("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"),
+		envOr("LCHAT_DONATE_ORIGIN", "https://elevenmessenger.com"),
+	)
 	poolCosts, err := parsePoolCosts(os.Getenv("LCHAT_POOL_COSTS"))
 	if err != nil {
 		die("cloud: LCHAT_POOL_COSTS: %v", err)
@@ -723,6 +735,7 @@ func runCloud(args []string) {
 		reapMax:            *reapMax,
 		billing:            billing,
 		enterprise:         enterprise,
+		donate:             donate,
 		storageCaps:        storageCaps,
 		seatCaps:           seatCaps,
 		replicationClasses: replicationClasses,
