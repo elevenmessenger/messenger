@@ -14,10 +14,11 @@
 // below — the user sees what's being added before anything is written.
 
 import {
-  b64urlToBytes, kekFromPRF, generateDEK, wrapDEK, unwrapDEK,
+  b64urlToBytes, kekFromPRF, generateDEK, importDEK, wrapDEK, unwrapDEK,
   sealBlob, unpackBlob, openBlob,
 } from "/static/crypto.js";
 import { beginRegister, beginLogin, runRegister, runLogin, fetchBlob, putBlob } from "/static/backup-core.js";
+import { reuseCandidate } from "/static/sessionreuse.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { clearTombstone } from "/static/serverlist.js";
 
@@ -122,6 +123,15 @@ function prefetch() {
 // up-front "I'm new" button (createAndAdd) runs the register path directly.
 async function saveSecurely() {
   disable();
+  // The live-session fast path (#1378): the create→setup→enrol journey is
+  // same-tab by design, so the tab that just created this space usually still
+  // holds a live session — the link token plus the tab-scoped DEK
+  // (home.js § session state). Both were minted by a full ceremony in this
+  // very tab, and both are validated against the server below, so reusing
+  // them grants nothing a fresh assertion wouldn't — it just spares the user
+  // a Face ID for an account this tab is already signed into, and closes the
+  // second-account trapdoor a dismissed assertion opened (offerCreate).
+  if (await trySessionReuse()) return;
   setStatus("Looking for your sign-in…", "busy");
   let login;
   try {
@@ -134,6 +144,30 @@ async function saveSecurely() {
     throw e;
   }
   await addWithLogin(login);
+}
+
+// trySessionReuse: false = no usable live session, run the ceremony. True =
+// the save was handled end-to-end (or genuinely failed — those errors
+// propagate to onError like the ceremony path's). Every soft failure —
+// missing halves, a dead token, a stale DEK that can't open the blob — falls
+// back to the ceremony rather than guessing.
+async function trySessionReuse() {
+  let cand = null;
+  try { cand = reuseCandidate(sessionStorage); } catch { return false; }
+  if (!cand) return false;
+  let got, dek, opened;
+  try {
+    setStatus("Checking your sign-in…", "busy");
+    got = await fetchBlob(cand.token); // throws on a dead token (401)
+    if (!got) return false; // signed in but no backup yet — the ceremony path knows that case
+    dek = await importDEK(cand.dek);
+    opened = await openBlob(got.bytes, dek);
+  } catch {
+    setStatus("", "");
+    return false;
+  }
+  await applyEntry({ token: cand.token, dek, got, opened });
+  return true;
 }
 
 // createBlobFor writes a fresh backup whose only server is this entry, keyed to
@@ -194,7 +228,14 @@ async function addWithLogin({ token, credId, prf }) {
     return;
   }
   const dek = await unwrapDEK(wrapped, kek);
+  await applyEntry({ token, dek, got, opened: await openBlob(got.bytes, dek) });
+}
 
+// applyEntry merges the payload entry into an unlocked blob and saves it —
+// the shared tail of the ceremony path (addWithLogin) and the live-session
+// fast path (trySessionReuse). Ends in succeed(), a terminal keep-what-I-have
+// message, or a thrown error for onError.
+async function applyEntry({ token, dek, got, opened }) {
   // If an entry with DIFFERENT credentials already exists for this host, adding
   // would overwrite the credentials the user already trusts. Anyone can open
   // this page with an arbitrary fragment, so a page that knows the host could
@@ -204,7 +245,7 @@ async function addWithLogin({ token, credId, prf }) {
   // and an existing entry with NO credentials — the address-only stub the
   // create-a-space flow saves. There's nothing to clobber; enrolment upgrades
   // the stub with this space's key (and its real name).
-  let cur = got, opened = await openBlob(got.bytes, dek);
+  let cur = got;
   const existing = (opened.obj.servers || []).find((s) => s.url === payload.entry.url);
   if (existing && existing.credentials && credFingerprint(existing) !== credFingerprint(payload.entry)) {
     const ok = await confirmReplace(existing);
