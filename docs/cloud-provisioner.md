@@ -540,6 +540,15 @@ deletion drops the space back to `free`). The row's numeric ledger id rides in
 the session's `client_reference_id` and the subscription's metadata, the tier
 key in both metadata blobs — that's how events route back to a space.
 
+Creating a space itself is **never pay-gated** (#1374): the create step is
+just the name, and "who is this space for?" is asked by Eleven inside the
+space, priced from the cloud's `GET /api/pricebook` (caller-token'd; home
+republishes it unauthenticated and CORS-open at its own `/api/pricebook`,
+cached, for space origins to read). The create screen's tier cards appear
+only when a create bounces off the free quota or the pool gate — the two
+errors paying genuinely fixes; picking one there runs the pay-first
+checkout-create path below.
+
 **What paying does today:**
 
 - a paid space **doesn't count toward the creation quota** (`allocateSpace`

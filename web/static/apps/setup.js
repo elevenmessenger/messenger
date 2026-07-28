@@ -126,6 +126,37 @@ export async function waitForRecordEchoes(threadId, app, own) {
   for (let i = 0; i < 20 && ![...own].every(settled); i++) await new Promise((r) => setTimeout(r, 100));
 }
 
+// ---- the plan step's price data (#1374) -------------------------------------
+
+// The price book, fetched from home's public /api/pricebook before the flow
+// runs (startSetup awaits it, so bridge.plan* are plain sync getters like
+// every other bridge field). null = the plan step doesn't happen: a native
+// wrapper (no external purchases — App Store rules), a self-hosted or
+// already-paid space, billing off, or an unreachable book. Keyed by AUDIENCE;
+// the book's tier keys are the ledger's routing keys, mapped here.
+let planBook = null; // { team|community|family: { key, name, price } }
+
+async function fetchPlanBook() {
+  planBook = null;
+  if (window.__entitlement !== "free" || !window.__homeOrigin) return;
+  if (document.documentElement.classList.contains("native")) return;
+  try {
+    // Capped so a slow book never delays Eleven's hello — no book, no step.
+    const r = await fetch(window.__homeOrigin + "/api/pricebook", { signal: AbortSignal.timeout(4000) });
+    if (!r.ok) return;
+    const body = await r.json();
+    const audience = { business: "team", community: "community", family: "family" };
+    const book = {};
+    for (const t of body.tiers || []) {
+      const kind = audience[t.key];
+      if (kind && t.name && t.label) book[kind] = { key: t.key, name: t.name, price: t.label };
+    }
+    if (Object.keys(book).length) planBook = book;
+  } catch {
+    // Unreachable book — the conversation simply skips the plan step.
+  }
+}
+
 // The bridge-verb table: the CLOSED set of side effects the setup flow may
 // name (docs/conversation-scripts.md § interpreter contract). A flow is data —
 // it can never do anything this table doesn't offer.
@@ -155,6 +186,20 @@ function verb(name, args, env) {
       return bridge.deferBackupReminders && bridge.deferBackupReminders();
     case "openAdmin":
       return openAppThread("admin");
+    case "openPlanCheckout": {
+      // The finish line's payment chip (#1374): an upgrade of the already-
+      // created (free) space on the home page — this server has no billing
+      // surface. The recorded plan step holds the audience; the fetched book
+      // maps it back to the tier key. Same-tab: setup is complete, and home
+      // returns you to your list once the payment settles.
+      const st = appStateFor(env.threadId, "setup");
+      const kind = st && st.steps && st.steps.plan && st.steps.plan.value;
+      const tier = planBook && kind && planBook[kind];
+      if (!tier || !window.__homeOrigin) return;
+      location.href =
+        window.__homeOrigin + "/#upgrade=" + encodeURIComponent(location.host) + "&tier=" + encodeURIComponent(tier.key);
+      return;
+    }
     case "openQuickForm":
       // The name step's fast path — the host owns the form sheet (web:
       // openSetupQuickForm in shell.js; native: the quick-form sheet).
@@ -189,6 +234,17 @@ export function startSetup(env) {
     // Whether signing in is possible at all — self-hosted spaces have no home
     // server, and the flow skips the un-actionable pitch (#1377).
     canEnrol: () => !!window.__homeOrigin,
+    // The plan step's price book (#1374) — absent means the step is skipped.
+    planPrices: () => !!planBook,
+    planTeam: () => !!(planBook && planBook.team),
+    planCommunity: () => !!(planBook && planBook.community),
+    planFamily: () => !!(planBook && planBook.family),
+    planNameTeam: () => (planBook && planBook.team && planBook.team.name) || "",
+    planPriceTeam: () => (planBook && planBook.team && planBook.team.price) || "",
+    planNameCommunity: () => (planBook && planBook.community && planBook.community.name) || "",
+    planPriceCommunity: () => (planBook && planBook.community && planBook.community.price) || "",
+    planNameFamily: () => (planBook && planBook.family && planBook.family.name) || "",
+    planPriceFamily: () => (planBook && planBook.family && planBook.family.price) || "",
   };
   env.onEnd = () => {
     running.delete(env.threadId);
@@ -218,12 +274,16 @@ export function startSetup(env) {
     imgSource: (token) => (token === "$serverAvatar" ? "/api/server-avatar?t=" + Date.now() : token),
     delay: delayFor(env.threadId),
   };
-  spaceInfo()
-    .then((info) => {
-      env.space = info || {};
-    })
-    .catch(() => {
-      env.space = {};
-    })
-    .finally(() => runFlow(SETUP_FLOW, env, io));
+  // The plan step's price book rides alongside the space info — both settle
+  // before the flow starts, so every bridge getter stays synchronous.
+  Promise.all([
+    spaceInfo()
+      .then((info) => {
+        env.space = info || {};
+      })
+      .catch(() => {
+        env.space = {};
+      }),
+    fetchPlanBook(),
+  ]).finally(() => runFlow(SETUP_FLOW, env, io));
 }

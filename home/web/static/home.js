@@ -149,9 +149,12 @@ let paidCreateRegion = new URLSearchParams(location.search).get("pcregion") || "
 if (paidCreateSession) history.replaceState(null, "", location.pathname + location.hash);
 // A space's own menu deep-links here as #upgrade=<host>; consumed once the
 // provisioner ledger is in hand (before sign-in it just waits in the fragment).
-// An optional &band=<band> rides along (the space menu doesn't send one, but
-// shared links may).
-let upgradeLinkHost = ((location.hash.match(/^#upgrade=([A-Za-z0-9.-]+)(?:&band=[a-z]+)?$/) || [])[1] || "").toLowerCase();
+// Optional &band=<band> and &tier=<key> ride along (the space menu doesn't
+// send them, but shared links and the setup conversation's plan chip do).
+let upgradeLinkHost = ((location.hash.match(/^#upgrade=([A-Za-z0-9.-]+)((?:&(?:band=[a-z]+|tier=[a-z0-9_-]+))*)$/) || [])[1] || "").toLowerCase();
+// The conversation's chosen tier (#1374): highlights that card in the picker —
+// a nudge, never a commitment; every card stays one tap from checkout.
+let tierLink = ((location.hash.match(/[#&]tier=([a-z0-9_-]+)/) || [])[1] || "").toLowerCase();
 // A shared link pre-selects an honor band (docs/pricing-bands.md § The
 // picker — "click a link, get the lower price, instantly"): #band=reduced,
 // ?band=reduced, or riding an #upgrade fragment. The server honours whatever
@@ -2599,7 +2602,7 @@ function consumeUpgradeLink() {
     try { return new URL(sv.url).host.toLowerCase() === target; } catch { return false; }
   });
   const ledger = provisioned && provisioned[target];
-  if (s && ledger && ledger.entitlement !== "paid") openUpgrade(s);
+  if (s && ledger && ledger.entitlement !== "paid") openUpgrade(s, true);
 }
 
 // ---- archive: undo banner + entry point --------------------------------------
@@ -2996,7 +2999,9 @@ let fxSnapshot = null; // {date, rates} once /api/fx answers; null before
 
 // openUpgrade shows the plan picker for one space. The payment itself is
 // Stripe's hosted page; this screen only chooses the plan and hands off.
-function openUpgrade(s) {
+// fromLink keeps the deep link's &tier= highlight; a manual open drops it.
+function openUpgrade(s, fromLink) {
+  if (!fromLink) tierLink = "";
   hideVault();
   $("upgrade").classList.remove("hidden");
   $("upgrade-host").textContent = hostOf(s.url);
@@ -3094,6 +3099,12 @@ function renderUpgrade(s) {
       std.className = "tier-band-std";
       std.textContent = "standard price";
       btn.append(std);
+    }
+    // The deep link's chosen tier (the setup conversation's plan chip):
+    // highlighted, not auto-bought — checkout stays the user's tap.
+    if (tierLink && tierLink === t.key) {
+      btn.classList.add("selected");
+      btn.setAttribute("aria-pressed", "true");
     }
     btn.addEventListener("click", () => startUpgrade(hostOf(s.url), t.key, view.band, box));
     box.append(btn);
@@ -3286,7 +3297,11 @@ async function requestSpace() {
   const reply = await res.json().catch(() => ({}));
   if (!res.ok) {
     // Structured errors carry a member-facing message (quota, at-capacity).
-    throw new Error(reply.message || reply.error || `Couldn't create a space (HTTP ${res.status}).`);
+    // The code rides along so the fader's error path can tell "paying would
+    // fix this" (quota, pool pressure) from a plain failure (#1374).
+    const err = new Error(reply.message || reply.error || `Couldn't create a space (HTTP ${res.status}).`);
+    err.code = reply.error || "";
+    throw err;
   }
   const url = reply.url;
   const host = new URL(url).host;
@@ -3542,6 +3557,20 @@ function ensureFader() {
     },
     onReady: (r) => showNewSpaceResult(r.host, r.setupLink),
     onError: (err) => {
+      // The two errors paying genuinely fixes — the free quota and the free
+      // pool's budget gate — reopen the plan screen with the paid tiers
+      // showing (#1374). Everything else stays a plain inline error.
+      const code = (err && err.code) || "";
+      if ((code === "quota_exceeded" || code === "free_pool_full") && billingTiers.length) {
+        fader?.stop();
+        $("create").classList.add("hidden");
+        planPaidRequired = true;
+        planTier = billingTiers[0].key;
+        renderPlanTiers();
+        $("create-plan").classList.remove("hidden");
+        planStatus((err && err.message) || "", "error");
+        return;
+      }
       $("create-back").classList.remove("hidden");
       spaceStatus((err && err.message) || String(err), "error");
     },
@@ -3553,18 +3582,25 @@ function ensureFader() {
 // free create or the Stripe handoff. tier "" = free.
 let planChoice = null;
 let planTier = "free";
+// planPaidRequired: the create bounced off a gate paying genuinely fixes
+// (the free quota, or the pool under budget pressure) — the plan screen
+// re-opens showing the paid tiers. The HAPPY path never shows them: every
+// space is born free, the slider creates it immediately, and "who is this
+// space for?" is Eleven's question inside the space (#1374).
+let planPaidRequired = false;
 
-// openCreate opens step 1: name the space, pick who pays. The slider (step 2)
-// stays the actual commit either way.
+// openCreate opens step 1: name the space. The slider (step 2) stays the
+// actual commit.
 function openCreate() {
   clearUndo();
   planChoice = null;
   planTier = "free";
+  planPaidRequired = false;
   $("plan-name").value = "";
   $("plan-continue").disabled = true;
   planStatus("");
-  // The picker needs the price book; kick the lazy ledger read if it hasn't
-  // happened yet (renderPlanTiers fills in when it answers).
+  // The ledger read still warms the price book — the paid-required error
+  // path needs it in hand (renderPlanTiers fills in when it answers).
   if (spacesEnabled && provisioned === null && state.token) refreshProvisioned();
   renderPlanTiers();
   hideVault();
@@ -3584,14 +3620,17 @@ function planStatus(msg, kind) {
 }
 
 // renderPlanTiers paints the who-pays picker from the provisioner's price
-// book: Free first (subsidised — the honest framing), then each tier at its
-// base price with the ≈ local figure the upgrade picker also shows. Billing
-// off (self-hosters, or the book briefly unreachable) → no picker at all;
-// the step is just the name.
+// book — but ONLY in paid-required mode (#1374): the happy path is just the
+// name, and the plan question lives in Eleven's setup conversation. Here the
+// create bounced off the quota or the pool gate, so the paid tiers (no Free
+// card — free is exactly what bounced) are the way through, at base price
+// with the ≈ local figure the upgrade picker also shows.
 function renderPlanTiers() {
   const wrap = $("plan-tiers-wrap");
-  wrap.classList.toggle("hidden", !billingTiers.length);
-  if (!billingTiers.length) return;
+  const showing = planPaidRequired && billingTiers.length;
+  wrap.classList.toggle("hidden", !showing);
+  if (!showing) return;
+  $("plan-tiers-lead").textContent = "Pick a plan to create it now:";
   // The ≈ rates ride the same one-fetch-per-page-life snapshot as the
   // upgrade picker; render now, again when they land.
   if (!fxSnapshot) {
@@ -3637,7 +3676,6 @@ function renderPlanTiers() {
     });
     box.append(btn);
   };
-  card("free", "Free", "€0", "Kept free by the members who pay for theirs.");
   for (const t of billingTiers) {
     const view = tierForBand(t, "base");
     const approx = currency === "EUR" ? "" : approxLocal(view.eur, currency, rates, navigator.language);

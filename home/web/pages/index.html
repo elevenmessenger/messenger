@@ -1071,20 +1071,20 @@
     <p class="status" id="combine-status"></p>
   </div>
 
-  <!-- Plan a space (create, step 1 of 2): name it and pick who pays. The
-       slider screen (step 2) then creates a free space immediately, or hands
-       off to Stripe's checkout and the space is created once the payment
-       confirms (the claim on return). Tier cards render from the provisioner's
-       price book; with billing off the picker vanishes and this is just the
-       name step. -->
+  <!-- Name a space (create, step 1 of 2). The slider screen (step 2) then
+       creates the space immediately — always free, never pay-gated: the plan
+       question is Eleven's, inside the space (#1374). The tier cards below
+       appear only when a create bounces off a gate paying genuinely fixes
+       (the free quota, or the pool under budget pressure); picking one hands
+       off to Stripe and the space is created the moment it's paid. -->
   <div id="create-plan" class="hidden screen">
     <button id="plan-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <h2 class="create-title">Create a space</h2>
     <label class="create-sub" for="plan-name">What's your space called?</label>
     <input id="plan-name" type="text" maxlength="60" autocomplete="off" placeholder="e.g. The Campbells">
     <div id="plan-tiers-wrap" class="hidden">
-      <p class="create-sub" id="plan-tiers-lead">And how is it paid for?</p>
-      <div id="plan-tiers" role="group" aria-label="How your space is paid for"></div>
+      <p class="create-sub" id="plan-tiers-lead">Pick a plan to create it now:</p>
+      <div id="plan-tiers" role="group" aria-label="Pick a plan"></div>
       <p class="fx-note hidden" id="plan-fx"></p>
     </div>
     <div class="actions">
