@@ -70,6 +70,11 @@ type billingTier struct {
 	// true-up (meter.go) re-counts before each renewal so the next invoice
 	// bills the real team size. NetEURYear/EUR are likewise per seat.
 	PerSeat bool `json:"per_seat,omitempty"`
+	// MinSeats floors a per-seat tier's billed quantity — the included-members
+	// identity (docs/tier-economics.md): Community's €0.11/member with
+	// MinSeats 100 IS the €11 minimum covering the first 100 members, so the
+	// floor needs no separate Stripe Price and bands scale it for free.
+	MinSeats int `json:"min_seats,omitempty"`
 	// Bands are the honor prices for this tier (docs/pricing-bands.md): the
 	// same product at supporter/reduced/solidarity multipliers, each its own
 	// Stripe Price. The tier's own label/price IS the base band. Optional and
@@ -171,6 +176,9 @@ func (b *stripeBilling) publicTiers() []map[string]any {
 		}
 		if t.PerSeat {
 			entry["per_seat"] = true
+		}
+		if t.MinSeats > 0 {
+			entry["min_seats"] = t.MinSeats
 		}
 		if len(t.Bands) > 0 {
 			bands := map[string]any{}
@@ -316,7 +324,7 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 			writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't count the space's members — please try again")
 			return
 		}
-		seats = max(1, st.People)
+		seats = max(st.People, tier.MinSeats, 1)
 	}
 	_, checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, seats, req.SuccessURL, req.CancelURL, false)
 	if err != nil {
@@ -433,8 +441,10 @@ func (s *cloudServer) checkoutCreateHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	// A pay-first space has exactly its creator until people join, so per-seat
-	// tiers open at one seat; growth settles at the renewal true-up.
-	session, checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, 1, req.SuccessURL, req.CancelURL, true)
+	// tiers open at one seat (or the tier's included-members floor — a paid
+	// community create charges its €11 minimum up front); growth settles at
+	// the renewal true-up.
+	session, checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, max(tier.MinSeats, 1), req.SuccessURL, req.CancelURL, true)
 	if err != nil {
 		s.db.deleteSpaceByID(id) // nothing bought yet — roll the allocation back
 		log.Printf("cloud: checkout-create (id %d, tier %s, band %s): %v", id, tier.Key, band, err)

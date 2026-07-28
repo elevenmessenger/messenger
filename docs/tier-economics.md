@@ -33,8 +33,8 @@ Living doc: the *formulas* are the contract; the *numbers* are a snapshot
 
 | Tier | Price | Billing |
 |---|---|---|
-| Family | €5/year | annual only |
-| Community & Friends | €4/month or €40/year | toggle |
+| Family | €5.50/year | annual only |
+| Community & Friends | €0.11 per member per year, €11 minimum (first 100 members included) | annual only, per member |
 | Business | €11 per person per year | annual only, per seat |
 
 What paying buys today: the space stops counting toward the account's
@@ -91,7 +91,7 @@ allowance_GB = (net − 0.80 × gross − compute_cost) ÷ (storage_rate × 12)
 ```
 
 — computed at the tighter billing case. Two honest exceptions: the Free tier
-has no revenue (its 1 GB is pure cost containment), and Family at €5/year
+has no revenue (its 1 GB is pure cost containment), and Family at €5.50/year
 buys only ~3 GB at strict 80/20 — we hold it at 5 GB and accept a ~74%
 worst-case floor rather than shrink the family tier.
 
@@ -199,34 +199,35 @@ break_even_GB = net ÷ (storage_rate × 12)         # where a space stops coveri
 Message *text* is never material: a decade of busy family chat is ~50 MB
 (~€0.01/year). The only way a space outspends its price is stored media.
 
-## Estimates per tier (snapshot, 2026-07-22)
+## Estimates per tier (snapshot, 2026-07-27)
 
 Usage profiles are typical-case estimates, not caps. Business is per-seat, so
 it gets two team sizes — the structure holds at both:
 
 | Tier | Gross/yr | Net/yr | Profile (est.) | Cost/yr (est.) | Profit/yr (est.) | Margin | Break-even storage |
 |---|---|---|---|---|---|---|---|
-| Family €5/y | €5.00 | €4.68 | 10 members, 5 GB, mostly asleep | ~€1.00 | ~€3.70 | ~74% | ~28 GB |
-| C&F €40/y | €40.00 | €39.15 | 40 members, 20 GB, awake ~20% | ~€5.50 | ~€33.70 | ~84% | ~230 GB |
-| C&F €4/m | €48.00 | €44.28 | same | ~€5.50 | ~€38.80 | ~81% | ~265 GB |
+| Family €5.50/y | €5.50 | €5.17 | 10 members, 5 GB, mostly asleep | ~€1.00 | ~€4.15 | ~76% | ~31 GB |
+| Community €11 min | €11.00 | €10.59 | 40 members (first 100 included), 11 GB, awake ~20% | ~€5.50 | ~€5.10 | ~46% | ~40 GB |
+| Community €0.11/member | €55.00 | €53.93 | 500 members, 11 GB, awake ~50% | ~€12.00 | ~€42 | ~76% | ~320 GB |
 | Business €11/p/y | €330.00 | €324.80 | 30 people, 60 GB pooled, awake ~50% | ~€20.00 | ~€305 | ~92% | ~1.9 TB |
 | Business €11/p/y | €1,650.00 | €1,625.00 | 150 people, 300 GB pooled, awake ~50% | ~€75.00 | ~€1,550 | ~94% | ~9.7 TB |
 
 Readings:
 
 - **Break-even storage is the number that matters.** A Family space must hold
-  ~28 GB of media *forever* before €5/year stops covering it. That makes
-  #561's storage quotas easy to set generously: ~20 GB Family, ~100–200 GB
-  C&F, ~1–2 TB Business keeps every tier structurally unable to lose money
-  while feeling unlimited in practice.
-- **Stripe's fixed fee punishes small monthly charges.** Family pays 6.5% of
-  gross in fees on its single annual charge; a hypothetical €0.42/month
-  Family would pay ~11×. C&F monthly hands Stripe €3.72/year vs €0.85 on
-  annual. The picker defaults to Annual for this reason (and because a space
-  is a years-scale commitment).
-- **The fixed floor is small.** The whole plane costs ~€420/year; roughly 85
-  Family spaces, or a dozen C&F annuals, or one Business space cover it
-  outright. Beyond that, margin is contribution toward resilience and the
+  ~31 GB of media *forever* before €5.50/year stops covering it. That makes
+  #561's storage quotas easy to set generously: the shipped allowances
+  (5 GB Family, 11 GB Community, 11 GB per seat Business) sit far below
+  every tier's break-even, so no tier can structurally lose money while
+  still feeling roomy in practice.
+- **Stripe's fixed fee punishes small monthly charges.** Family pays ~6% of
+  gross in fees on its single annual charge; a hypothetical €0.46/month
+  Family would pay ~11×. This is why the whole ladder is annual only — at
+  €0.11 a member, a monthly charge would be mostly Stripe fee (and a space
+  is a years-scale commitment anyway).
+- **The fixed floor is small.** The whole plane costs ~€420/year; roughly 80
+  Family spaces, or ~40 Community minimums, or one 40-person Business space
+  cover it outright. Beyond that, margin is contribution toward resilience and the
   co-operative endgame (#550 Part 10).
 - **Business margin is deliberately not an infra story.** At ~92–94% margin
   on realistic teams the price is buying priority support, SLAs, and features
