@@ -496,7 +496,8 @@ struct StockChatFeed: UIViewControllerRepresentable {
             model.$senderNames.removeDuplicates().map { _ in () }
                 .merge(with: model.$mutedPeople.removeDuplicates().map { _ in () })
                 .merge(with: model.$revealedMuted.removeDuplicates().map { _ in () })
-                .dropFirst(3)
+                .merge(with: model.$mentionIndex.removeDuplicates().map { _ in () })
+                .dropFirst(4)
                 .sink { [weak self] in self?.reconfigureAll() }
                 .store(in: &cancellables)
             // An empty chat has no first layout to anchor — end the mount
@@ -1004,6 +1005,9 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 unfurl: hooks.unfurl,
                 peekUnfurl: hooks.peekUnfurl)
                 .environment(\.chatFontSize, hooks.chatFontSize)
+                // Mention chips show the viewer's name for the person — the
+                // measured height must see the same text the row renders.
+                .environment(\.mentionIndex, hooks.mentionIndex())
             let hc = UIHostingController(rootView: bubble)
             hc.safeAreaRegions = []
             let size = hc.sizeThatFits(in: CGSize(

@@ -73,6 +73,10 @@ struct FeedHooks {
     // already-resolved card (.some(nil) = known-empty; nil = not fetched).
     var peekUnfurl: (URL) -> LinkPreview?? = { _ in nil }
     var startReply: (ChatFeedModel.Message) -> Void
+    // @mentions: the index bubbles style "@Name" runs against (resolved at
+    // configure time, like senderName), and the tap → profile-card hook.
+    var mentionIndex: () -> MentionIndex? = { nil }
+    var onMentionTap: (String) -> Void = { _ in }
 }
 
 // What a feed container owes the screen: the two scroll verbs.
@@ -293,7 +297,8 @@ struct FlippedChatFeed: UIViewRepresentable {
             model.$senderNames.removeDuplicates().map { _ in () }
                 .merge(with: model.$mutedPeople.removeDuplicates().map { _ in () })
                 .merge(with: model.$revealedMuted.removeDuplicates().map { _ in () })
-                .dropFirst(3)
+                .merge(with: model.$mentionIndex.removeDuplicates().map { _ in () })
+                .dropFirst(4)
                 .sink { [weak self] in self?.reconfigureAll() }
                 .store(in: &cancellables)
             // An empty chat has no first layout to anchor — end the mount
@@ -890,6 +895,14 @@ struct FeedMessageRow: View {
                       unfurl: hooks.unfurl,
                       peekUnfurl: hooks.peekUnfurl)
             .environment(\.chatFontSize, hooks.chatFontSize)
+            .environment(\.mentionIndex, hooks.mentionIndex())
+            // A tapped @mention chip carries a MentionLink URL — intercept it
+            // into the profile card; every real link keeps the system route.
+            .environment(\.openURL, OpenURLAction { url in
+                guard let uid = MentionLink.uid(from: url) else { return .systemAction }
+                hooks.onMentionTap(uid)
+                return .handled
+            })
         // The far-side gap + speaking-side alignment as two unary layout
         // nodes instead of HStack + Spacers: the profile pad's hot stacks
         // were StackLayout.sizeThatFits recursion — every stack/spacer is

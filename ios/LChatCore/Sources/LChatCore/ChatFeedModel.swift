@@ -98,6 +98,10 @@ public final class ChatFeedModel: ObservableObject {
     /// route senderNames takes. Render-level only: the fold below is
     /// untouched, so unmuting reveals history intact.
     @Published public var mutedPeople: Set<String> = []
+    /// The roster's @mention index (Mentions.swift) — seeded and refreshed by
+    /// NativeFeedModelCache from each ThreadStore fold, the senderNames route.
+    /// Render-level only: bubbles style "@PublishedName" runs against it.
+    @Published public var mentionIndex: MentionIndex?
     /// Muted stubs revealed this session, by message id. Deliberately not
     /// persisted: reopening the app re-folds — a mute means muted (the web's
     /// revealedMuted set, mirrored).

@@ -342,6 +342,12 @@ public final class ThreadStore: ObservableObject {
         // bubble headers resolve senders by uid, my name for them winning.
         NativeFeedModelCache.shared.updateSenderNames(instance: instance.id,
                                                       labels: folded.displayLabels)
+        // And the @mention index the bubbles style "@Name" runs against:
+        // published labels to MATCH (a mention travels as text every member
+        // resolves), my names to DISPLAY, yourself bold-but-not-tappable —
+        // the web chatHost's mentionNames/mentionDisplay/mentionable in one.
+        NativeFeedModelCache.shared.updateMentionIndex(
+            instance: instance.id, index: currentMentionIndex())
         // Park every member's decrypted profile photo (downscaled) in the
         // shared cache — the way the fold parks thread keys in
         // SharedThreadKeys — so the notification extension can show a sender's
@@ -772,6 +778,19 @@ public final class ThreadStore: ObservableObject {
         return name.isEmpty ? entry.label : name
     }
 
+    /// The feed's @mention index (Mentions.swift): matching stays on
+    /// PUBLISHED labels — a mention travels as text every member must
+    /// resolve, so "@MyNickname" would highlight for no one else — while the
+    /// chip shows this viewer's name for them (#577). Your own label indexes
+    /// as not-tappable: a self-mention is a plain bold chip, like the web.
+    public func currentMentionIndex() -> MentionIndex {
+        MentionIndex(entries: roster.map { e in
+            .init(label: e.label, uid: e.user_id,
+                  display: displayName(for: e),
+                  tappable: e.user_id != myUserId)
+        })
+    }
+
     /// The web picker's rosterMatches, natively: case-insensitive substring on
     /// the published label OR my nickname for them (displayName), so the filter
     /// finds people by whichever name the picker row shows. An empty query
@@ -1185,6 +1204,21 @@ public final class ThreadStore: ObservableObject {
     public func reopenIfHidden(_ thread: ChatThread) {
         guard let i = threads.firstIndex(where: { $0.id == thread.id }), threads[i].hidden else { return }
         setHidden(threads[i], false)
+    }
+
+    /// Open the DM with someone, creating it on first use — the web's
+    /// openOrCreateDM, behind every "Message them" (the profile card, a
+    /// tapped @mention). There's exactly one DM per pair, so an existing one
+    /// reopens (un-hiding a closed row) rather than spawning a second.
+    /// Returns the thread id to navigate to, or nil — the refusal copy
+    /// ("They're not accepting messages" when their DM door is closed, #578)
+    /// is already in loadError, exactly as createChat leaves it.
+    public func openOrCreateDM(uid: String) async -> String? {
+        if let dm = threads.first(where: { $0.kind == "dm" && $0.members.contains(uid) }) {
+            reopenIfHidden(dm)
+            return dm.id
+        }
+        return await createChat(memberIDs: [uid], groupName: nil)
     }
 
     // MARK: DM privacy + end conversation (#578)

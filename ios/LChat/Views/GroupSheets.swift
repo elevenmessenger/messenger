@@ -9,6 +9,9 @@ import SwiftUI
 struct MembersSheet: View {
     let store: ThreadStore
     let thread: ChatThread
+    // A profile card's "Message them" — the presenter navigates; this sheet
+    // just gets out of the way first.
+    var onOpenThread: ((String) -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     @State private var selected: Set<String> = []
@@ -56,7 +59,10 @@ struct MembersSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .sheet(item: $profile) { target in
-                MemberProfileSheet(store: store, uid: target.id) { e in
+                MemberProfileSheet(store: store, uid: target.id,
+                                   onOpenThread: onOpenThread.map { open in
+                                       { id in profile = nil; dismiss(); open(id) }
+                                   }) { e in
                     Avatar(name: store.displayName(for: e), size: 72,
                            source: store.avatarSource(for: e))
                 }
