@@ -1,0 +1,10 @@
+{
+  "date": "2026-07-28",
+  "operator": "Paul Campbell",
+  "window": "06:06–06:10 UTC (approx)",
+  "why": "Destroyed the mention-tap canary after its PRs merged; stale-branch cleanup session",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1341",
+    "https://github.com/elevenmessenger/messenger/pull/1344"
+  ]
+}
