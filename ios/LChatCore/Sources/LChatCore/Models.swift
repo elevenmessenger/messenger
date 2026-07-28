@@ -184,6 +184,15 @@ public struct MessagePayload: Codable, Equatable, Sendable {
     // renders it). Optional, so it's absent on messages that don't gossip.
     public var _ckpt: CkptGossip?
 
+    // Optimistic-send client id (web shell.js `_cid`): a per-message id the
+    // sender tucks inside the ciphertext so the hub's broadcast carries it back
+    // verbatim. It lets the sender pair its own echo with the optimistic copy it
+    // showed on send and upgrade that copy in place (adopt the server id, clear
+    // pending) instead of duplicating it. Host metadata, never chat content;
+    // absent on messages sent before this shipped, and ignored by every peer but
+    // the original sender. Vector contract: chat.json / EventVectorTests.
+    public var _cid: String?
+
     /// Mirrors web/static/message.js acceptsMessageType: render untyped (legacy)
     /// and "chat" payloads; skip unknown future kinds rather than mis-render them.
     public var isRenderableChat: Bool { type == nil || type == "chat" }

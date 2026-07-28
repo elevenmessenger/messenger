@@ -411,6 +411,13 @@ struct NativeFeedView: View {
                                     }
                                 }
                             }
+                            // Optimistic send (web parity): the copy already shows
+                            // instantly and the confirm swaps it in place; once it's
+                            // gone slow (5s unconfirmed) the bubble dims, with a
+                            // VoiceOver cue so the delay isn't conveyed by opacity
+                            // alone.
+                            .opacity(m.pending && m.slow ? 0.55 : 1)
+                            .accessibilityHint(m.pending ? (m.slow ? "Still sending" : "Sending") : "")
                     }
                     // The web's typing bubble: three bouncing dots, them-side,
                     // living IN the feed (the old composer-inset text line's

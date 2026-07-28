@@ -964,6 +964,12 @@ struct FeedMessageRow: View {
         // The jump wave, applied AFTER .clipped() so the wag never
         // beheads at the row edge (shared keyframes: JumpWave in core).
         .jumpWave(on: message.id == interaction.danceID, tick: interaction.danceTick)
+        // Optimistic send (web parity): the copy already shows instantly; once it
+        // has gone slow (5s unconfirmed) the bubble dims, with a non-visual cue
+        // for VoiceOver so the delay isn't conveyed by opacity alone. Outermost +
+        // additive, so it never disturbs the bubble's own layout.
+        .opacity(message.pending && message.slow ? 0.55 : 1)
+        .accessibilityHint(message.pending ? (message.slow ? "Still sending" : "Sending") : "")
     }
 
     private func separator(_ sep: TimeSeparator, at seconds: Int64) -> some View {
