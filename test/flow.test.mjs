@@ -13,7 +13,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 // A fake io that mirrors the real engine surface: say dedupes by key||text
 // (like eleven.js) but always re-arms chips; verbs return scripted results.
-function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, myName = "", envExtra = {} } = {}) {
+function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, canEnrol = true, myName = "", envExtra = {} } = {}) {
   const h = {
     transcript: [], // { text, chips: [labels], extra }
     verbLog: [],
@@ -25,6 +25,7 @@ function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, my
     doneSteps: { ...done },
     enrolled,
     fromHome,
+    canEnrol,
     myName,
   };
   h.env = {
@@ -32,7 +33,14 @@ function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, my
     respond: () => {},
     typing: null,
     sender: { name: "Eleven", kind: "bot" },
-    bridge: { myName: () => h.myName, enrolled: () => h.enrolled, fromHome: () => h.fromHome },
+    bridge: {
+      myName: () => h.myName,
+      enrolled: () => h.enrolled,
+      fromHome: () => h.fromHome,
+      // Whether signing in is possible at all (#1377) — false on self-hosted
+      // spaces with no home server; the flows skip the un-actionable pitch.
+      canEnrol: () => h.canEnrol,
+    },
     space: { name: "Old Name", nameSet: false },
     onEnd: () => (h.ended = true),
   };
@@ -432,6 +440,65 @@ await test("setup: native creator — greeting shows, name pre-set, passkey neve
   const chipLabels = h.transcript.flatMap((t) => t.chips || []); // harness stores labels
   assert.equal(chipLabels.includes("Take the tour"), false, "the tour stays web-only");
   assert.ok(chipLabels.includes("Open admin"), "native hops to Admin");
+});
+
+await test("setup: keys answered-but-not-enrolled resumes to FINISH — never re-pitched (#1377)", async () => {
+  // The bug: done.keys with the enrolled flag lost ("Continue" after a
+  // detour, "I understand the risk", cleared storage) re-pitched the whole
+  // sign-in speech on every resume and never reached markSetupComplete.
+  const h = harness({
+    myName: "Paul",
+    enrolled: false,
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true, keys: true },
+  });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  assert.equal(h.transcript.some((t) => /Now the most important thing of all/.test(t.text)), false, "the pitch never replays");
+  assert.deepEqual(h.records, [{ step: "finish", label: "Your space is ready", value: "done" }]);
+  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"), "setup completes");
+  // Not enrolled in THIS browser: the finish reminder stays, honestly.
+  assert.ok(h.transcript.find((t) => /One more reminder before you go/.test(t.text)));
+  // And the finish bubble carries its stable dedup key (renames and backup
+  // flips must not persist a second copy).
+  assert.equal(h.transcript.find((t) => /is ready! 🎉/.test(t.text)).extra.key, "q-finish");
+});
+
+await test("setup: no home server — the sign-in pitch vanishes, recorded honestly (#1377)", async () => {
+  const h = harness({
+    myName: "Paul",
+    canEnrol: false,
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true },
+  });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  assert.equal(h.transcript.some((t) => /Now the most important thing of all/.test(t.text)), false, "no un-actionable pitch");
+  assert.deepEqual(h.records[0], { step: "keys", label: "This browser holds this space's key", value: "local" });
+  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
+  // No sign-in to nag about, and no dead Sign in chip on the finish line.
+  assert.equal(h.transcript.some((t) => /One more reminder before you go/.test(t.text)), false);
+  assert.equal(h.transcript.flatMap((t) => t.chips || []).includes("Sign in"), false);
+});
+
+await test("welcome: no home server — the access ask vanishes, recorded honestly (#1377)", async () => {
+  // Inline env — welcomeEnv() is declared with the welcome section below.
+  const h = harness({
+    canEnrol: false,
+    envExtra: { suggested: "", inviterName: "", adminName: "", hasPendingThread: false, space: { name: "Test Space", nameSet: true } },
+  });
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  assert.equal(h.transcript.some((t) => /make sure you can't lose your way in/.test(t.text)), false, "no un-actionable ask");
+  assert.deepEqual(h.records[0], { step: "access", label: "Your access lives in this browser", value: "local" });
+  // Straight to the name question instead.
+  assert.ok(h.transcript.find((t) => /call you/.test(t.text) || /your name/i.test(t.text)));
+});
+
+await test("engine: a re-derive consumes env.reentry — the NEXT resume greets again (#1377)", async () => {
+  const h = harness({ myName: "Paul", done: { name: true, group: true }, envExtra: { reentry: true } });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  assert.equal(h.transcript.some((t) => /Welcome back/.test(t.text)), false, "the re-derive itself stays quiet");
+  assert.equal(h.env.reentry, false, "consumed — a later genuine resume isn't silenced");
 });
 
 await test("engine: template + condition mini-language", () => {

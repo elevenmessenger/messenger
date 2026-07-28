@@ -6075,6 +6075,10 @@ setSetupBridge({
     }
   },
   markSetupComplete: async () => {
+    // The from-home marker's one job — steering the key step's copy — is done
+    // with setup; left behind (#1377) it steered keys-home's "your sign-in
+    // doesn't hold it yet" forever, even long after enrolling.
+    try { localStorage.removeItem("lchat_from_home"); } catch { /* private mode */ }
     try {
       return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ setup_complete: true }) })).ok;
     } catch {
@@ -6401,7 +6405,19 @@ setSetupBridge({
 // no /admin. Gated server-side by role + the setup_complete flag, so it appears
 // for exactly one person, until finished.
 async function maybeStartSetup(mePromise) {
-  const me = await mePromise;
+  let me = await mePromise;
+  // The boot race hands back null after 4s so a stalled /api/me never holds
+  // the reveal hostage — but deciding "no setup" on that null silently
+  // cancelled the whole resume (#1377): the admin came back from a successful
+  // sign-in ceremony to no Eleven at all. The reveal already happened by the
+  // time we're here, so a patient un-raced retry costs nothing.
+  if (!me) {
+    try {
+      me = await fetch(`/api/me?token=${encodeURIComponent(session.token)}`).then((r) => r.json());
+    } catch {
+      me = null; // truly unreachable — setup retries next load, as before
+    }
+  }
   const setupActive = !!me && me.role === "admin" && !me.setup_complete;
   // The sidebar backup nudge defers to Eleven's conversations entirely (setup
   // AND the joiner welcome — one voice); afterwards it renders on its normal

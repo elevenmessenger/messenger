@@ -10,11 +10,14 @@
 // + the host binding: the bridge-verb table and the io wiring the engine to
 // eleven.js's feel and shell.js's setup bridge. Like setup it must work with
 // no AI and no sidecar (the sidecar's welcome DM stood down in its favour).
-import { defineApp, namespace, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
+import { defineApp, namespace, setupBridge, awaitAnswer, cancelAnswer, hasAnswerWaiter, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
 import { makeSay, makeLiveSay, sayEvents, sayBubble } from "../eleven.js";
 import { runFlow } from "../flow.js";
 import WELCOME_FLOW from "../welcome.flow.js";
 import { startTour } from "../tutorial.js";
+// The run-scoped timer ledger + record-echo wait live with the setup host —
+// one implementation, both conversations (#1377).
+import { delayFor, clearRunTimers, waitForRecordEchoes } from "./setup.js";
 
 // One declaration of the app's prefix — N.ev("step") → the "welcome.step" wire type.
 const N = namespace("welcome");
@@ -43,11 +46,31 @@ export const app = defineApp({
     if (e.type !== N.ev("step") || !e.label) return null;
     return { text: e.label, action: true };
   },
+  // A step-record from ANOTHER client (a second device/tab answering this
+  // same conversation) landing while OUR engine sits parked on a question —
+  // the 2026-07-19 stale-composer bug, fixed for setup then and ported here
+  // (#1377): tear the parked run down and boot the flow again; every
+  // say/record dedups against the folded log, so the restart lands parked on
+  // the first genuinely-unanswered step.
+  folded(threadId, event) {
+    if (event.type !== N.ev("step") || !event.step) return;
+    const env = runningEnvs.get(threadId);
+    if (!env || !hasAnswerWaiter(threadId)) return; // not parked — mid-run or ended
+    const own = ownRecords.get(threadId);
+    if (own && own.has(event.step)) return;
+    cancelAnswer(threadId);
+    running.delete(threadId);
+    clearRunTimers(threadId); // the old run's settle/probe timers die with it
+    env.reentry = true;
+    startWelcome(env);
+  },
 });
 
 // ---- the host binding -------------------------------------------------------
 
 const running = new Set();
+const runningEnvs = new Map(); // threadId → env, for the folded reboot
+const ownRecords = new Map(); // threadId → Set(step) — own echoes aren't news
 const say = makeSay("welcome", N.ev("say"));
 
 const stepState = (threadId, step) => {
@@ -68,7 +91,9 @@ function makeVerb(env) {
       case "adoptProfilePhoto":
         return bridge.adoptProfilePhoto(env.threadId, args[0], args[1]);
       case "savePasskey":
-        return bridge.savePasskey();
+        // Wait for this run's record echoes before the same-tab navigation —
+        // the redirect must not outrun the step recorded just before the tap.
+        return waitForRecordEchoes(env.threadId, "welcome", ownRecords.get(env.threadId)).then(() => bridge.savePasskey());
       case "deferBackupReminders":
         return bridge.deferBackupReminders && bridge.deferBackupReminders();
       case "markWelcomeDone":
@@ -109,8 +134,15 @@ export function startWelcome(env) {
   const bridge = setupBridge();
   if (!bridge || running.has(env.threadId)) return;
   running.add(env.threadId);
+  runningEnvs.set(env.threadId, env);
   env.sender = { name: "Eleven", kind: "bot" };
-  env.bridge = { myName: () => setupBridge().myName(), enrolled: () => setupBridge().enrolled() };
+  env.bridge = {
+    myName: () => setupBridge().myName(),
+    enrolled: () => setupBridge().enrolled(),
+    // Whether signing in is possible at all — self-hosted spaces have no home
+    // server, and the flow skips the un-actionable ask (#1377).
+    canEnrol: () => !!window.__homeOrigin,
+  };
   env.hasPendingThread = !!env.openPendingThread;
   // Backed-up is real state, not run-local memory: enrolled now, or the access
   // step recorded a passkey in an earlier session — or "native", where access
@@ -121,6 +153,9 @@ export function startWelcome(env) {
   };
   env.onEnd = () => {
     running.delete(env.threadId);
+    runningEnvs.delete(env.threadId);
+    ownRecords.delete(env.threadId);
+    clearRunTimers(env.threadId);
     if (env.live) env.live.flowState(false); // un-mute the real Eleven
   };
   if (env.live) env.live.flowState(true); // the script has the floor
@@ -129,13 +164,20 @@ export function startWelcome(env) {
     ask: awaitAnswer,
     cancelAnswer,
     verb: makeVerb(env),
-    record: (step, label, value) => emitAppEvent(env.threadId, { type: N.ev("step"), step, label, value: value || "" }),
+    record: (step, label, value) => {
+      // Ledger our own record BEFORE the emit — its socket echo folds back
+      // through the `folded` hook and must read as ours, not a foreign answer.
+      let own = ownRecords.get(env.threadId);
+      if (!own) ownRecords.set(env.threadId, (own = new Set()));
+      own.add(step);
+      return emitAppEvent(env.threadId, { type: N.ev("step"), step, label, value: value || "" });
+    },
     done: (step) => {
       const s = stepState(env.threadId, step);
       return !!(s && s.done);
     },
     imgSource: (token) => (token === "$myAvatar" ? setupBridge().myAvatarURL().catch(() => null) : token),
-    delay: (ms, fn) => setTimeout(fn, ms),
+    delay: delayFor(env.threadId),
   };
   spaceInfo()
     .then((info) => {

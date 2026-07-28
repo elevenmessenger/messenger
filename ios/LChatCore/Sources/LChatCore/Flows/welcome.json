@@ -74,6 +74,14 @@
           },
           "sayIfNew": "Great — welcome back. 🔒 You're signed in, so your access is safe. Let's continue.",
           "goto": "name"
+        },
+        {
+          "if": "!bridge.canEnrol",
+          "recordIfNew": {
+            "label": "Your access lives in this browser",
+            "value": "local"
+          },
+          "goto": "name"
         }
       ],
       "settle": {
@@ -332,7 +340,12 @@
               "text": "\n\nThis space also has open groups anyone here can join — have a look around whenever you like."
             },
             {
-              "if": "!accessBackedUp",
+              "if": {
+                "all": [
+                  "!accessBackedUp",
+                  "bridge.canEnrol"
+                ]
+              },
               "text": "\n\nOne more reminder before you go: you haven't signed in yet, so your access to this space lives only in this browser — if it's cleared or lost, there's no way back in. Sign in any time and you're safe."
             }
           ],
@@ -344,7 +357,12 @@
       ],
       "chips": [
         {
-          "if": "!accessBackedUp",
+          "if": {
+            "all": [
+              "!accessBackedUp",
+              "bridge.canEnrol"
+            ]
+          },
           "label": "Sign in",
           "advancing": false,
           "effect": {

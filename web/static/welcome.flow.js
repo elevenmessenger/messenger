@@ -53,6 +53,13 @@ export default {
           sayIfNew: "Great — welcome back. 🔒 You're signed in, so your access is safe. Let's continue.",
           goto: "name",
         },
+        // No home server to sign in with (self-hosted): the ask would be a
+        // dead-end chip — record the honest state and carry on (#1377).
+        {
+          if: "!bridge.canEnrol",
+          recordIfNew: { label: "Your access lives in this browser", value: "local" },
+          goto: "name",
+        },
       ],
       // The sign-in ceremony returns asynchronously (a redirect back, or tabbing
       // back from a system browser); auto-detect that return and carry on without
@@ -256,7 +263,7 @@ export default {
             // The one honest parting warning for someone who chose "Not now":
             // plain consequences, no mechanism talk, and the way out right there.
             {
-              if: "!accessBackedUp",
+              if: { all: ["!accessBackedUp", "bridge.canEnrol"] },
               text:
                 "\n\nOne more reminder before you go: you haven't signed in yet, so your access to this space lives only in this browser — if it's cleared or lost, there's no way back in. Sign in any time and you're safe.",
             },
@@ -268,7 +275,7 @@ export default {
       chips: [
         // The parting reminder's action — finish-line chips stay live, and the
         // completion poll picks the sign-in up even after the flow has ended.
-        { if: "!accessBackedUp", label: "Sign in", advancing: false, effect: { verb: "savePasskey" } },
+        { if: { all: ["!accessBackedUp", "bridge.canEnrol"] }, label: "Sign in", advancing: false, effect: { verb: "savePasskey" } },
         {
           if: { all: ["hasPendingThread", "inviterName"] },
           label: "Say hi to {inviterName}",
