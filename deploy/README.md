@@ -16,6 +16,7 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops ship                # every fleet box catches up NOW
 ./deploy/ops canary create x     # per-session test instance (test-x.11ch.at)
 ./deploy/ops canary deploy x     # build THIS branch onto it — always pinned
+./deploy/ops canary reset x      # wipe back to first-run (iterate onboarding)
 ./deploy/ops canary destroy x    # reset + remove, data archived to trash
 ./deploy/ops dev plan            # dev-mesh tofu plan, AMI-replacement guarded
 ./deploy/ops dev apply           # tofu apply behind the same guard
@@ -90,9 +91,14 @@ ssh root@<box> '/opt/lchat/lchat add-instance chat.example.com'
 #    create a named account per operator (groups lchat-operators + systemd-journal),
 #    install deploy/sudoers-operators -> /etc/sudoers.d/lchat-operators (0440)
 #    and deploy/lchat-env-install + deploy/lchat-svc -> /usr/local/sbin/ (0755),
-#    add each operator's WireGuard peer, close public 22, and set
-#    PermitRootLogin no (drop-in /etc/ssh/sshd_config.d/10-lchat-noroot.conf —
-#    the 10- prefix wins sshd's first-match over the 50-hardening.conf default)
+#    add each operator's WireGuard peer, close public 22, and run
+#    `lchat bootstrap --ssh-noroot` — writes the PermitRootLogin-no drop-in
+#    (/etc/ssh/sshd_config.d/10-lchat-noroot.conf), validates, reloads sshd,
+#    and confirms the EFFECTIVE config reports no (sshd is first-match-wins;
+#    a pre-existing drop-in sorting before 10- silently wins otherwise).
+#    It refuses until lchat-operators has members, and every later full
+#    bootstrap converges the same drop-in — a box that missed the step picks
+#    it up on the next provision pass, root shell not required.
 ```
 
 `lchat bootstrap` embeds the unit files (source `deploy/systemd/`) and writes

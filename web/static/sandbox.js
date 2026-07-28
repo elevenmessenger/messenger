@@ -107,6 +107,11 @@ export function validateManifest(m) {
       if (c.args !== undefined && (typeof c.args !== "string" || c.args.length > 40)) return "bad command args";
     }
   }
+  // Optional native chrome (docs/icons.md): an SF Symbols name — dotted
+  // lowercase words, bounded. The emoji glyph stays the identity; a name
+  // native can't resolve falls back to it. `mark` is deliberately NOT a
+  // member-app field (vendored brand assets — impersonation).
+  if (m.symbol !== undefined && (typeof m.symbol !== "string" || m.symbol.length > 60 || !/^[a-z0-9.]+$/.test(m.symbol))) return "bad symbol";
   // Optional companion opt-in: the app projects each event into a Chat view.
   if (m.chat !== undefined && typeof m.chat !== "boolean") return "bad chat flag";
   // Optional group opt-in: the app may ALSO be added to a group chat, where
@@ -785,6 +790,7 @@ export function registerMemberApp({ id, manifest, source, author }) {
     name: manifest.name,
     title: manifest.title,
     glyph: manifest.glyph,
+    symbol: manifest.symbol,
     blurb: author ? `Built by ${author}` : "A member-built app",
     incremental: true, // the iframe must survive re-renders; we pump instead
     initialState: () => ({ v: null, vUpTo: 0, pend: [], chat: [] }),

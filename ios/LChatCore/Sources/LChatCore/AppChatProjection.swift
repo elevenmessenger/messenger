@@ -31,6 +31,49 @@ public enum AppChatProjection {
         ["todo": "To-do", "remind": "Reminders"][appID] ?? appID
     }
 
+    /// One projected chat line answered by the APP HOST (docs/native-apps.md
+    /// phase 5 — window.lchatNative.projectEvent): the web's chatMessage /
+    /// groupFeedMessage output plus the owning app's title, so native builds
+    /// the same bubble renderable() synthesizes without re-deriving anything.
+    public struct ProjectedLine: Sendable, Equatable {
+        public let text: String
+        public let action: Bool
+        public let title: String
+        public init(text: String, action: Bool, title: String) {
+            self.text = text
+            self.action = action
+            self.title = title
+        }
+    }
+
+    /// One app event native has NO built-in projection for — the raw material
+    /// of a projectEvent query. Decoded when renderable() drew a blank: any
+    /// namespaced event type ("myhabits.checkin") plus the envelope fields an
+    /// answered line needs (attribution + timestamp) and the decrypted JSON
+    /// itself, handed verbatim to the host (native already holds the thread
+    /// key — no key material rides the query).
+    public struct UnprojectedAppEvent: Sendable, Equatable {
+        public let eventJSON: String
+        public let name: String
+        public let uid: String?
+        public let ts: Double?
+    }
+
+    nonisolated public static func unprojected(_ blob: String, key: GroupKey) -> UnprojectedAppEvent? {
+        guard let data = try? key.decryptData(blob: blob),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let type = obj["type"] as? String,
+              let dot = type.firstIndex(of: "."), dot != type.startIndex,
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        // Only namespaced app events query — chat.* internals (typing beats)
+        // and anything unnamespaced stay silent, exactly as they fold today.
+        if type.hasPrefix("chat.") { return nil }
+        return UnprojectedAppEvent(eventJSON: json,
+                                   name: obj["name"] as? String ?? "",
+                                   uid: obj["uid"] as? String,
+                                   ts: (obj["ts"] as? NSNumber)?.doubleValue)
+    }
+
     /// Project one event into a chat line; nil = this event doesn't render
     /// (state-only events like todo.toggle, mirroring chatMessage's nulls).
     /// `group` = the event lives in a GROUP thread (chatMessage's opts.group):
@@ -45,10 +88,16 @@ public enum AppChatProjection {
                     false, "remind")
         case "remind.add":
             let at = e.when.map(absTime) ?? ""
-            return ("set a reminder: “\(e.text ?? "")”" + (at.isEmpty ? "" : " — " + at),
-                    true, "remind")
+            // Group wording says when in prose ("for 9:00") — the line lands
+            // among unrelated conversation; the personal thread keeps the
+            // terse dash. Mirrors remind.js chatMessage exactly.
+            let when = at.isEmpty ? "" : (group ? " for " + at : " — " + at)
+            return ("set a reminder: “\(e.text ?? "")”" + when, true, "remind")
         case "todo.add":
-            return ("added “\(e.text ?? "")”", true, "todo")
+            // Mirrors todo.js chatMessage: a group line says where the item
+            // went; the personal thread IS the list.
+            return (group ? "added “\(e.text ?? "")” to the to-dos"
+                          : "added “\(e.text ?? "")”", true, "todo")
         // Adding/removing an app on a group is a visible act, like a rename —
         // apps.js groupAppsApp.chatMessage, word for word.
         case "groupapps.add":

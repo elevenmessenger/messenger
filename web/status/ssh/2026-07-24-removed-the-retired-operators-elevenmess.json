@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-24",
+  "operator": "Paul Campbell",
+  "window": "≈19:40–19:45 UTC",
+  "why": "Removed the retired operators.elevenmessenger.com instance (operator-vault idea superseded by Bitwarden) and cleaned the staged token files from the operator home dir. No data deleted — DB/env parked in /data per data-safety.",
+  "refs": []
+}

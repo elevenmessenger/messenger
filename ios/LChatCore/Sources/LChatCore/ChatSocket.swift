@@ -22,6 +22,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         public let user_id: String?    // "presence" / "label" frames: whose state changed
         public let presence: String?   // "presence" frames: "online" | "away" | "offline"
         public let last_read_at: Int64?    // "read" frames: our watermark, moved on another device
+        public let kind: String?       // "apps_changed" frames: "created" | "updated" | "removed"
     }
 
     /// Delivered on the main thread.

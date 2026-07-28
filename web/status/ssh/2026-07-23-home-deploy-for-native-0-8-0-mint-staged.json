@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-23",
+  "operator": "Paul Campbell",
+  "window": "09:49–09:50 UTC",
+  "why": "Deployed the home server for the native 0.8.0 release: staged and installed the new build and restarted the service, so the apps' new sign-in options (Google / Microsoft / GitHub) switch on. Preceded by a read-only preflight the evening before.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1278", "https://github.com/elevenmessenger/messenger/pull/1291"]
+}

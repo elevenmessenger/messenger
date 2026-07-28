@@ -126,9 +126,9 @@ inputs, which `groupCapable` requires):
   re-seal it to that member's roster public key as a fresh `member` handoff they
   self-enrol from. This is an insider **giving** access, never an outsider
   requesting it — it replaces the old request+grant round-trip.
-- `vault.revoke { aid, wrapId }` — drop a wrap. Never the last wrap, never a
-  recovery wrap. Housekeeping, **not** crypto revocation (see "What this does
-  not do").
+- `vault.revoke { aid, wrapId }` — drop a wrap. Never the last wrap (it would
+  strand the vault keyless). Housekeeping, **not** crypto revocation (see "What
+  this does not do").
 - `vault.add` / `vault.change` carry `sealed` instead of `value` once a
   keyring exists. The reducer accepts exactly one of the two; a plaintext
   `value` arriving at a locked vault (a stale client) folds but renders

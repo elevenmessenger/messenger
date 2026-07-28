@@ -294,7 +294,7 @@ struct NativeChatView: View {
             if id.hasPrefix("app:") {
                 app.nativeOpenThread = nil
                 let appID = String(id.dropFirst(4))
-                let title = ThreadStore.personalApps.first { $0.id == appID }?.title ?? appID
+                let title = store.registry.title(appID)
                 Task {
                     if let tid = await store.openOrCreateAppThread(app: appID, title: title) {
                         selectedID = tid
@@ -328,9 +328,9 @@ struct NativeChatView: View {
             .map { .init(id: "user:" + $0.user_id, title: $0.label,
                          glyph: nil, avatar: store.avatarSource(for: $0)) }
         let openApps = Set(store.threads.compactMap(\.appId))
-        items += ThreadStore.personalApps
-            .filter { !openApps.contains($0.id) }
-            .map { .init(id: "app:" + $0.id, title: $0.title, glyph: $0.glyph, avatar: nil, appId: $0.id) }
+        items += store.registry.personalApps
+            .filter { !openApps.contains($0.name) }
+            .map { .init(id: "app:" + $0.name, title: $0.title, glyph: $0.glyph, avatar: nil, appId: $0.name) }
         app.nativeChats = items
     }
 
@@ -637,6 +637,7 @@ struct NativeChatView: View {
                               isActive: isActive,
                               roster: store.roster,
                               instance: instance, instanceKeyB64: store.instanceKey(),
+                              store: store,
                               mentionAvatar: { [weak store] uid in
                                   store.flatMap { s in
                                       s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
@@ -810,23 +811,51 @@ struct NativeChatView: View {
 
     // The companion split (web: Chat | Split | Interface): the CHAT half is
     // the native feed, the interface stays the app's webview in a resizable
-    // sidebar. Which apps are companion mirrors appWantsChatView (apps.js) —
-    // the apps that implement chatMessage; keep in sync like appTitles.
+    // sidebar. Which apps are companion is the manifest's declaration
+    // (appWantsChatView, pre-answered in the registry catalogue) — no
+    // hand-kept set to keep in sync anymore.
     enum AppViewMode: String, CaseIterable {
         case chat = "Chat", split = "Both", interface = "View"
     }
-    private static let companionApps: Set<String> = ["todo", "remind"]
     @State private var appModes: [String: AppViewMode] = [:] // per-thread, session-only
     @AppStorage("macAppPaneWidth") private var appPaneWidth = 380.0
     @State private var appPaneDragStart: Double?
 
     private func isCompanion(_ t: ChatThread) -> Bool {
-        t.isApp && Self.companionApps.contains(t.appId ?? "")
+        // The full presentation decision, not the bare companion flag: Eleven's
+        // conversations (setup/welcome) are chatOnly companions on the web but
+        // run on the FLOW interpreter here — presentation() puts flow first,
+        // and a chat-only companion has no interface to split with, so both
+        // fall through to the ladder's later branches (a bare isCompanion
+        // check split Eleven into two copies of the same chat).
+        guard t.isApp else { return false }
+        switch store.registry.presentation(t.appId ?? "") {
+        case .schema(let companion):
+            return companion
+        case .companion(_, let chatOnly, _):
+            return !chatOnly
+        default:
+            return false // flow and takeover
+        }
     }
 
     private func appModeBinding(_ t: ChatThread) -> Binding<AppViewMode> {
-        Binding(get: { appModes[t.id] ?? .split },
+        // First open honours the app's own defaultView ("interface" is how
+        // Admin opens on its console; the web's appDefaultView) — after that
+        // the member's per-session choice sticks.
+        Binding(get: { appModes[t.id] ?? initialMode(t) },
                 set: { appModes[t.id] = $0 })
+    }
+
+    private func initialMode(_ t: ChatThread) -> AppViewMode {
+        guard case .companion(let defaultView, let chatOnly, _) =
+                store.registry.presentation(t.appId ?? "") else { return .split }
+        if chatOnly { return .chat }
+        switch defaultView {
+        case "chat": return .chat
+        case "interface": return .interface
+        default: return .split
+        }
     }
 
     // ---- group apps: the shared widgets a group added (web's groupapps) ----
@@ -873,7 +902,7 @@ struct NativeChatView: View {
                         .font(.system(size: 12, weight: .medium))
                 }
                 appModeButton(.interface, binding) {
-                    Text(GroupApps.glyph(active ?? ""))
+                    Text(store.registry.glyph(active ?? ""))
                         .font(.system(size: 11))
                 }
             }
@@ -890,7 +919,7 @@ struct NativeChatView: View {
                         sel.wrappedValue = app.id
                         if binding.wrappedValue == .chat { binding.wrappedValue = .split }
                     } label: {
-                        Text("\(GroupApps.glyph(app.id))  \(GroupApps.title(app.id))")
+                        Text("\(store.registry.glyph(app.id))  \(store.registry.title(app.id))")
                     }
                 }
                 Divider()
@@ -910,7 +939,9 @@ struct NativeChatView: View {
     }
 
     @ViewBuilder private var feed: some View {
-        if let thread = selectedThread, isCompanion(thread) {
+        if let sel = selectedID, sel.hasPrefix("space:") {
+            spaceAppPane(String(sel.dropFirst(6)))
+        } else if let thread = selectedThread, isCompanion(thread) {
             companionSplit(thread)
         } else if let thread = selectedThread,
                   thread.appId == "setup" || thread.appId == "welcome" {
@@ -935,6 +966,23 @@ struct NativeChatView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // A space app rendered full-pane (the web's openSpaceApp): the webview
+    // seeded with the SPACE thread + its key, wearing the app's identity —
+    // bootEmbed's space flag routes it through the web's own space pane.
+    @ViewBuilder private func spaceAppPane(_ app: String) -> some View {
+        if let thread = store.spaceApps.surfaceThread(
+            app: app, title: store.registry.title(app), glyph: store.registry.glyph(app)) {
+            AppWebSurface(instance: instance, thread: thread, myUserId: store.myUserId,
+                          instanceKeyB64: store.instanceKey(), app: app, space: true)
+                .id("space|" + thread.id + "|" + app)
+        } else {
+            Text("This app isn't ready yet — try again in a moment.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -1335,6 +1383,18 @@ struct NativeChatView: View {
                                   content: { AnyView(threadRow(thread)) })
                         .equatable()
                 }
+                // The SPACE BAND (docs/native-apps.md phase 4): one row per
+                // space-wide install with an openable surface — the web
+                // sidebar's space rows, folded from the space thread
+                // (SpaceAppsStore) and filtered through the registry.
+                if search.trimmingCharacters(in: .whitespaces).isEmpty,
+                   (!filtering || filterApps), !filterOnline {
+                    SpaceBandSection(spaceApps: store.spaceApps,
+                                     registry: store.registry,
+                                     selectedID: selectedID) { app in
+                        selectedID = "space:" + app
+                    }
+                }
                 // The funnel emptied the list — say so instead of presenting
                 // a silently blank pane. (Search's empty case is the panel's.)
                 if visibleThreads.isEmpty, filtering,
@@ -1590,6 +1650,27 @@ struct NativeChatView: View {
                 store.applyDMClosed(threadID: tid, closed: frame.type == "dm_closed")
                 return
             }
+            // The space thread was just created somewhere (content-free prod,
+            // spacethread.go) — fetch it and fold its installs.
+            if frame.type == "space_thread" {
+                Task { await store.reloadSpaceApps() }
+                return
+            }
+            // The app set changed (a custom/member app deployed or updated,
+            // anywhere): refresh the catalogue — through a command host,
+            // minted if no page is alive to answer (an all-native session
+            // may have none).
+            if frame.type == "apps_changed" {
+                store.refreshAppCatalog()
+                return
+            }
+            // The space thread's own frames: fold installs in place — the
+            // thread never appears in /api/threads, so a refresh would learn
+            // nothing about it.
+            if let tid = frame.thread_id, tid == store.spaceApps.threadID {
+                store.spaceApps.handleLive(frame)
+                return
+            }
             // Any stored-message mutation anywhere in the instance refreshes
             // the sidebar (previews, ordering, unread) — debounced so a burst
             // is one refresh. role_changed rides the same path: an admin
@@ -1662,17 +1743,42 @@ struct NativeChatView: View {
                     UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
                 return
             }
+            // An APP EVENT banners only what a feed would say — the same
+            // renderable() projection the iOS extension uses. A whiteboard
+            // stroke or a todo re-order (state-only, no projection) stays
+            // SILENT instead of buzzing "New message"; a projected event
+            // speaks the app's own line ("added “buy milk”"), and apps
+            // customise further via their events' notice field, which the
+            // projections already read (remind.fire).
+            var body = p
+            var actorBaked = false
+            if !p.isRenderableChat {
+                guard let proj = ChatFeedModel.renderable(blob, key: key,
+                                                          group: thread.kind == "group",
+                                                          myUserId: myUserId)
+                else { return }
+                body = proj
+                // Group action lines carry their actor in the text now
+                // ("James added …") — prefixing the sender again would
+                // stutter ("James James added …").
+                actorBaked = thread.kind == "group" && proj.action == true
+            }
             // The banner text mirrors the iOS extension exactly — and it must
             // never be empty: macOS re-lays-out a communication banner with no
             // body as "app name + sender", dropping the message entirely (a
             // textless app event rendered as the baffling "Eleven / James").
-            var text = markdownPlainText(p.text ?? "")
+            var text = markdownPlainText(body.text ?? "")
             if text.isEmpty {
-                let n = p.attachments?.count ?? 0
+                let n = body.attachments?.count ?? 0
                 text = n > 0 ? (n == 1 ? "📎 Attachment" : "📎 \(n) attachments") : "New message"
             }
-            // In a DM the title already names the sender; groups prefix them.
-            content.body = thread.kind == "group" ? "\(sender): \(text)" : text
+            // An action line reads as one sentence ("Bob added “buy milk”");
+            // in a DM the title already names the sender; groups prefix them.
+            if body.action == true {
+                content.body = actorBaked ? text : "\(sender) \(text)"
+            } else {
+                content.body = thread.kind == "group" ? "\(sender): \(text)" : text
+            }
             content.sound = .default
             content.userInfo = ["instance": instanceID, "thread": tid]
             // Sender's face on the banner where possible — same restyle the
@@ -1814,5 +1920,68 @@ struct RailRowButtonStyle: ButtonStyle {
             .onChange(of: configuration.isPressed) { _, pressed in
                 if pressed { onPress() }
             }
+    }
+}
+
+// 🤖 The sidebar's SPACE BAND (docs/native-apps.md phase 4): one row per
+// space-wide install with an openable surface — the native twin of the web's
+// space rows. Its own view so it observes the SpaceAppsStore and AppRegistry
+// directly (ThreadStore doesn't republish their changes).
+private struct SpaceBandSection: View {
+    @ObservedObject var spaceApps: SpaceAppsStore
+    @ObservedObject var registry: AppRegistry
+    let selectedID: String?
+    let onOpen: (String) -> Void
+
+    private var apps: [AppManifest] {
+        registry.knownSpace(spaceApps.installs)
+            .compactMap { registry.manifest($0.id) }
+            .filter { $0.surface ?? true }
+    }
+
+    var body: some View {
+        if !apps.isEmpty {
+            Text("SPACE")
+                .font(.system(size: 10, weight: .semibold))
+                .kerning(0.5)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: 10, leading: 10, bottom: 2, trailing: 0))
+                .accessibilityAddTraits(.isHeader)
+            ForEach(apps) { app in
+                row(app)
+            }
+        }
+    }
+
+    private func row(_ app: AppManifest) -> some View {
+        let selected = selectedID == "space:" + app.name
+        return Button { onOpen(app.name) } label: {
+            HStack(spacing: 8) {
+                Text(app.glyph)
+                    .font(.system(size: 15))
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(.primary.opacity(0.06)))
+                Text(app.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                Spacer()
+                Text("space")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(.primary.opacity(0.08)))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? AnyShapeStyle(.selection) : AnyShapeStyle(.clear)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(app.title), space app")
+        .accessibilityHint("Opens the app shared with everyone in this space")
     }
 }

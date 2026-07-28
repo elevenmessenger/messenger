@@ -62,14 +62,12 @@ public enum SlashCommand: Equatable {
     }
 }
 
-// 🤖 Commands the native shell forwards to its per-thread COMMAND-HOST webview
-// (the web command engine — shell.js installCommandHost) instead of handling
-// natively or sending as a message. These are the web's panel-opening commands;
-// only ones that act in the CURRENT thread (or need no thread at all) belong
-// here — the embed page holds a single thread's key, so a command that routes
-// to another thread (/todo) can't resolve there. Keep name + desc matching the
-// web app's declaration (apps/emoji.js), like the botCommands mirror in
-// ComposerTypeahead.swift.
+// 🤖 The historical command-host whitelist (/emoji, /gif) — now only the
+// FALLBACK the router below uses before a thread's commandItems() rows have
+// landed (a booting host, or an instance still serving a pre-bridge deploy).
+// With live rows, every framework-owned command forwards (docs/native-apps.md
+// phase 3) — the needKey/needAppThread bridge lifted the "can't route to
+// another thread" constraint that used to cap this list at two.
 public enum WebPanelCommands {
     public static let catalog: [(name: String, desc: String)] = [
         ("/emoji", "browse emoji — tap one to add it to your message"),
@@ -83,5 +81,34 @@ public enum WebPanelCommands {
         guard t.first == "/" else { return false }
         let name = t.split(separator: " ", maxSplits: 1).first.map(String.init) ?? t
         return catalog.contains { $0.name == name.lowercased() }
+    }
+}
+
+// 🤖 The forwarding decision for a typed slash command that ISN'T the native
+// floor (/me, /theme, /themes, /integrity — SlashCommand.parse answers those)
+// and isn't the current app-thread's own default-command verb (routed
+// natively by AppDefaultCommand): consult the thread's commandItems() rows.
+// Bot-answered rows ride to the conversation as ordinary messages (the bot
+// replies there, matching the web); framework rows — and unknown commands,
+// which the web engine answers with an honest "Unknown command — try /help"
+// private notice instead of posting the literal — forward to the command
+// host. Before rows land, the historical /emoji//gif whitelist stands.
+public enum CommandRouting {
+    public enum Decision: Equatable {
+        case host    // run through the command host (the web app framework)
+        case message // send as a chat message (bot-answered, or pre-rows floor)
+    }
+
+    public static func route(_ text: String, rows: [CommandRow]) -> Decision {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.first == "/", t.count > 1 else { return .message }
+        let name = (t.split(separator: " ", maxSplits: 1).first.map(String.init) ?? t).lowercased()
+        if rows.isEmpty {
+            return WebPanelCommands.owns(t) ? .host : .message
+        }
+        if let row = rows.first(where: { $0.name.lowercased() == name }) {
+            return (row.bot ?? false) ? .message : .host
+        }
+        return .host
     }
 }

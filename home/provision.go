@@ -168,6 +168,20 @@ func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
 		"spaces": s.cloud != nil,
 		"demo":   s.demo != nil && s.cloud != nil,
 	}
+	// Which of the web-flow sign-in doors are lit — for the NATIVE apps,
+	// which can't read index.html's meta tag or the web's registry. Booleans
+	// plus GitHub's client id, the one value natives can't compile in (prod
+	// and dev are separate GitHub OAuth apps); a client id is a public
+	// identifier, not a secret — Google's and Microsoft's ship in client
+	// code on every platform.
+	doors := map[string]any{
+		"google":    s.oidc["google"] != nil,
+		"microsoft": s.oidc["microsoft"] != nil,
+	}
+	if s.github != nil {
+		doors["github_client_id"] = s.github.clientID
+	}
+	out["doors"] = doors
 	// When home provisions per country, advertise the regions — code + name
 	// only, never a url or token — and the default, so the create UI can offer
 	// the choice. Absent → the client shows no region control (single-region).
@@ -242,6 +256,7 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	// pow_required below.
 	var req struct {
 		Region    string `json:"region"`
+		Name      string `json:"name"`
 		Challenge string `json:"challenge"`
 		Nonce     string `json:"nonce"`
 	}
@@ -266,7 +281,17 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	// Owner override: an explicit region places the space there; empty
 	// auto-assigns to the default region. An unknown code quietly falls back to
 	// the default (cloudForRegion) rather than failing the create.
-	status, body, err := s.cloudForRegion(req.Region).createSpace(uid)
+	// The name rides through to the provisioner (→ the instance's seeded
+	// display name). Plaintext branding by design; capped here so a huge body
+	// never travels further.
+	name := strings.TrimSpace(req.Name)
+	if len(name) > 60 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "bad_request", "message": "The space name can be at most 60 characters.",
+		})
+		return
+	}
+	status, body, err := s.cloudForRegion(req.Region).createSpace(uid, name)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": "create_failed", "message": "could not reach the space provisioner",
@@ -307,7 +332,12 @@ func (s *Server) listSpacesHandler(w http.ResponseWriter, r *http.Request) {
 	// region we tried failed, surface the gateway error rather than an empty list
 	// that would read as "you have no spaces".
 	path := "/api/instances?requester=" + url.QueryEscape(uid)
-	spaces, gotOne, sawErr := []any{}, false, false
+	// billing carries the tier picker's price book. The default region's cloud
+	// is its source of truth (checkout still validates per host downstream);
+	// any region's book is the fallback so one unreachable region doesn't hide
+	// the Upgrade UI. (The fan-out rewrite in #1083 dropped this key entirely,
+	// which silently removed the Upgrade affordance — home.js reads r.billing.)
+	spaces, billing, gotOne, sawErr := []any{}, any(nil), false, false
 	for _, c := range clouds {
 		status, body, err := c.do("GET", path, nil)
 		if err != nil || status != http.StatusOK {
@@ -318,12 +348,19 @@ func (s *Server) listSpacesHandler(w http.ResponseWriter, r *http.Request) {
 		if arr, ok := body["spaces"].([]any); ok {
 			spaces = append(spaces, arr...)
 		}
+		if b, ok := body["billing"]; ok && b != nil && b != false && (billing == nil || c == s.cloud) {
+			billing = b
+		}
 	}
 	if !gotOne && sawErr {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "list_failed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"spaces": spaces})
+	out := map[string]any{"spaces": spaces}
+	if billing != nil {
+		out["billing"] = billing
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // deleteSpaceHandler: DELETE /api/spaces/{host} — permanently deprovision a
@@ -356,8 +393,168 @@ func (s *Server) deleteSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	case http.StatusOK, http.StatusNotFound:
 		writeJSON(w, status, body)
 	default:
+		// Keep the provisioner's member-facing message when it has one — e.g.
+		// "couldn't cancel this space's subscription — nothing was deleted" is
+		// actionable in a way a flat "deletion failed" isn't.
+		msg, _ := body["message"].(string)
+		if msg == "" {
+			msg = "space deletion failed"
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": "delete_failed", "message": "space deletion failed",
+			"error": "delete_failed", "message": msg,
+		})
+	}
+}
+
+// checkoutCreateHandler: POST /api/spaces/checkout-create {name, tier, band,
+// region, challenge, nonce} — start a PAID space: the provisioner mints a
+// Stripe Checkout link bound to a pending allocation, and the space is only
+// provisioned once the payment confirms (claimCreateHandler). Same gates as
+// the free create — link token, the member gate, and the proof of work: a
+// checkout mint is priced like a create, not like a read.
+func (s *Server) checkoutCreateHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.linkUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if s.cloud == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error": "unavailable", "message": "this home server does not offer space creation",
+		})
+		return
+	}
+	if _, _, hasBlob, err := s.store.getBlob(uid); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"error": "create_failed", "message": "could not check your account",
+		})
+		return
+	} else if !hasBlob {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error":   "not_eligible",
+			"message": "You need at least one Eleven space before you can create a new one.",
+		})
+		return
+	}
+	var req struct {
+		Region    string `json:"region"`
+		Name      string `json:"name"`
+		Tier      string `json:"tier"`
+		Band      string `json:"band"`
+		Challenge string `json:"challenge"`
+		Nonce     string `json:"nonce"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req)
+	if s.pow != nil {
+		if req.Challenge == "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "pow_required", "message": "This home server asks for a little proof of work first — try again.",
+			})
+			return
+		}
+		if err := s.pow.verify(uid, req.Challenge, req.Nonce); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "pow_failed", "message": "The proof of work didn't check out — try again.",
+			})
+			return
+		}
+	}
+	if strings.TrimSpace(req.Tier) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "bad_request", "message": "tier required",
+		})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if len(name) > 60 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "bad_request", "message": "The space name can be at most 60 characters.",
+		})
+		return
+	}
+	// Stripe substitutes {CHECKOUT_SESSION_ID} into the redirect, which is how
+	// the landing page knows what to claim; the region rides along so the claim
+	// dials the same cloud that minted the session.
+	successURL := s.origin + "/?paidcreate={CHECKOUT_SESSION_ID}"
+	if region := strings.TrimSpace(req.Region); region != "" {
+		successURL += "&pcregion=" + url.QueryEscape(region)
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"requester":   uid,
+		"tier":        req.Tier,
+		"band":        req.Band,
+		"name":        name,
+		"success_url": successURL,
+		"cancel_url":  s.origin + "/",
+	})
+	status, body, err := s.cloudForRegion(req.Region).do("POST", "/api/instances/checkout-create", payload)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "checkout_failed", "message": "could not reach the space provisioner",
+		})
+		return
+	}
+	switch status {
+	case http.StatusOK, http.StatusBadRequest, http.StatusNotImplemented, http.StatusServiceUnavailable:
+		writeJSON(w, status, body)
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "checkout_failed", "message": "couldn't start the checkout — please try again",
+		})
+	}
+}
+
+// claimCreateHandler: POST /api/spaces/claim-create {session_id, region} —
+// finish a pay-first create after the Stripe redirect (or any later visit:
+// the claim is idempotent downstream). Link-token auth: the session id is
+// worthless to anyone but the pending row's owner, which the provisioner
+// re-checks against its ledger.
+func (s *Server) claimCreateHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.linkUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if s.cloud == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error": "unavailable", "message": "this home server does not offer space creation",
+		})
+		return
+	}
+	var req struct {
+		Region    string `json:"region"`
+		SessionID string `json:"session_id"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req)
+	if strings.TrimSpace(req.SessionID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "bad_request", "message": "session_id required",
+		})
+		return
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"requester":  uid,
+		"session_id": strings.TrimSpace(req.SessionID),
+	})
+	status, body, err := s.cloudForRegion(req.Region).do("POST", "/api/instances/claim-create", payload)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "claim_failed", "message": "could not reach the space provisioner",
+		})
+		return
+	}
+	switch status {
+	case http.StatusOK, http.StatusCreated, http.StatusPaymentRequired, http.StatusNotFound, http.StatusNotImplemented:
+		writeJSON(w, status, body)
+	default:
+		// Keep the provisioner's message when it has one — "payment confirmed,
+		// try again in a moment" must reach the person waiting.
+		msg, _ := body["message"].(string)
+		if msg == "" {
+			msg = "the space couldn't be set up just now — try again in a moment"
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "claim_failed", "message": msg,
 		})
 	}
 }
@@ -460,8 +657,12 @@ func (s *Server) portalSpaceHandler(w http.ResponseWriter, r *http.Request) {
 
 // createSpace forwards one provisioning request; the user id is the quota key
 // (opaque to the provisioner — random, no email or name anywhere).
-func (c *cloudProvisioner) createSpace(requester string) (int, map[string]any, error) {
-	payload, _ := json.Marshal(map[string]string{"requester": requester})
+func (c *cloudProvisioner) createSpace(requester, name string) (int, map[string]any, error) {
+	body := map[string]string{"requester": requester}
+	if name != "" {
+		body["name"] = name
+	}
+	payload, _ := json.Marshal(body)
 	return c.do("POST", "/api/instances", payload)
 }
 

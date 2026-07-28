@@ -24,6 +24,12 @@
   if (navigator.userAgent.includes("lchatMac"))
     document.documentElement.classList.add("native");
 </script>
+<!-- The home server (sign-in / passkey backup; server-configured via
+     LCHAT_HOME_ORIGIN — same substitution as index.html). The error card's
+     "Sign in" door reads it; the origin is public, so exposing it is fine. -->
+<script nonce="__CSP_NONCE__">
+  window.__homeOrigin = "__HOME_ORIGIN__";
+</script>
 <link rel="stylesheet" href="/static/style.css" />
 <!-- Same identity as the chat root, so "Add to Home Screen" from here installs as
      __GROUP_NAME__ (not a generic "Join") and launches at the app's start_url ("/"). -->
@@ -99,6 +105,12 @@
 <template id="error-tpl">
   <h1>This link doesn't work</h1>
   <p id="error-msg">This invite link is invalid or has been turned off. Ask for a new one.</p>
+  <!-- Revealed by showError({signin}) for dead-invite errors on the web: a
+       returning member whose session is gone doesn't need a new invite — their
+       account gets them back in via the home sign-in page. Stays hidden in the
+       native add-chat webview (it owns navigation and expects a join) and on
+       self-hosts with no home server (no sign-in to offer). -->
+  <div class="row"><button id="error-signin" class="secondary hidden">Already a member? Sign in</button></div>
 </template>
 
 <!-- The welcome card (deferred claim — see docs/onboarding-and-home-server.md).

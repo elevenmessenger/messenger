@@ -438,6 +438,10 @@ func runRouter(args []string) {
 	if mesh != nil {
 		mux := http.NewServeMux()
 		mux.Handle("POST /api/mesh/route", meshRouteHandler(reg, rt, mesh.token))
+		// Deletion + reconciliation (#1346): a destroyed space's tombstone,
+		// and the route listing mesh-seed --prune diffs against.
+		mux.Handle("DELETE /api/mesh/route/{host}", meshRouteDeleteHandler(reg, rt, mesh.token))
+		mux.Handle("GET /api/mesh/routes", meshRouteListHandler(reg, rt, mesh.token, mesh.domains))
 		mux.Handle("/", rt)
 		httpsHandler = mux
 	}

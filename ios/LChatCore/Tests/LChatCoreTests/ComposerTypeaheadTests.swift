@@ -180,3 +180,42 @@ final class ComposerTypeaheadTests: XCTestCase {
                        "apps with no default-command spec offer no in-thread verbs")
     }
 }
+
+// 🤖 Phase 3 (docs/native-apps.md): a thread's live commandItems() rows drive
+// the "/" menu — the web's own per-thread catalogue — with the hard-coded
+// floor standing only until they land.
+final class TypeaheadRowsTests: XCTestCase {
+    private let rows = [
+        CommandRow(name: "/todo", desc: "add a to-do — lands in your To-do", bot: false),
+        CommandRow(name: "/board", desc: "open the whiteboard", bot: false),
+        CommandRow(name: "/help", desc: "what I can do", bot: true),
+    ]
+    private let token = ComposerToken(kind: .command, query: "", start: 0)
+
+    func testRowsDriveTheMenu() {
+        let items = typeaheadItems(token, roster: [], myUserId: "u1", hasBot: true, rows: rows)
+        let names: [String] = items.compactMap {
+            if case .command(let name, _) = $0 { return name } else { return nil }
+        }
+        // Row order is the web's ranking; /integrity (native-only, absent
+        // from the web catalogue) rides along.
+        XCTAssertEqual(names, ["/todo", "/board", "/help", "/integrity"])
+    }
+
+    func testBotRowsGateOnABot() {
+        let items = typeaheadItems(token, roster: [], myUserId: "u1", hasBot: false, rows: rows)
+        let names: [String] = items.compactMap {
+            if case .command(let name, _) = $0 { return name } else { return nil }
+        }
+        XCTAssertFalse(names.contains("/help"))
+        XCTAssertTrue(names.contains("/todo"))
+    }
+
+    func testEmptyRowsKeepTheHardCodedFloor() {
+        let items = typeaheadItems(token, roster: [], myUserId: "u1", hasBot: false, rows: [])
+        let names: [String] = items.compactMap {
+            if case .command(let name, _) = $0 { return name } else { return nil }
+        }
+        XCTAssertEqual(names, ["/emoji", "/gif", "/me", "/integrity", "/theme", "/themes"])
+    }
+}

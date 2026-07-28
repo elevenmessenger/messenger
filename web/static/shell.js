@@ -90,6 +90,7 @@ import {
   notifyLive,
   renderApp as renderMiniApp,
   appByName,
+  appCatalogReport,
   appIsQuiet,
   appForType,
   appWantsChatView,
@@ -210,7 +211,7 @@ Object.assign(verbs, {
 });
 
 onThemeApplied(pushTheme); // live-retint mounted sandbox frames on theme change
-wireSearch({ openThread, chatAppFor, chatAppLoadOlder }); // navigation + thread predicate + scroll-back paging
+wireSearch({ openThread, chatAppFor, chatAppLoadOlder, threadAvatar: threadRowAvatarEl }); // navigation + thread predicate + scroll-back paging + row avatars
 
 // Ephemeral transport (ctx.emitEphemeral): same encryption as emit, but the
 // envelope's `ephemeral` flag asks the server to relay-and-forget — no store,
@@ -887,12 +888,15 @@ let nativeMenuSeq = 0;
 const nativeMenuPending = new Set();
 
 // Pop up `menuEl`'s items as a native menu, anchored under `anchorEl`. Skips
-// items the web layer has hidden (inline display:none — group-only entries, the
-// notifications toggle where push is unusable), so the native menu matches
-// exactly what the HTML one would show.
+// items the web layer has hidden — inline display:none (group-only entries,
+// the notifications toggle where push is unusable) or the `hidden` attribute
+// (Open in the app, Upgrade) — so the native menu matches exactly what the
+// HTML one would show. Missing the `hidden` half of this used to leak
+// Upgrade into the native NSMenu, which the caller deliberately keeps out of
+// native for App Store rules (see the Upgrade wiring below).
 function openNativeMenu(menuEl, anchorEl) {
   const items = [...menuEl.querySelectorAll(".menu-item")]
-    .filter((el) => el.style.display !== "none")
+    .filter((el) => el.style.display !== "none" && !el.hidden)
     .map((el) => ({ id: el.id, label: el.textContent.trim(), danger: el.classList.contains("danger") }));
   if (!items.length) return;
   const token = ++nativeMenuSeq;
@@ -1066,7 +1070,13 @@ const spaceAppUnread = {}; // appName → unseen activity (local, like the rows 
 // band see the installs. Safe to call repeatedly — re-seeding + catch-up
 // converge.
 async function loadSpaceThread() {
-  if (embed || !instanceKey) return;
+  // Embeds included, when the native shell seeded the instance key (the
+  // phase-4 lift, docs/native-apps.md): a command host that knows the space
+  // thread routes space-installed apps' commands correctly — /gif works
+  // natively where installed. Without the key (not granted, or an old
+  // native shell), the bail stands and space commands answer "isn't
+  // available here yet", exactly as before.
+  if (!instanceKey) return;
   try {
     const r = await (await fetch(`/api/space-thread?token=${encodeURIComponent(session.token)}`)).json();
     if (!r.id || !r.open_key) return; // no space installs yet
@@ -1419,14 +1429,36 @@ async function bootEmbed() {
     // purely that app's interface). Assigned directly — the groupapps fold
     // hasn't run yet, so setAppThreadView's guard would reject it here; the
     // open below folds state and refreshGroupAppsUI applies the view.
-    if (embed.app) {
+    if (embed.app && !embed.space) {
       groupAppView[tid] = embed.app;
       appThreadView[tid] = "interface";
     }
     renderApp();
-    await openThread(tid);
+    if (embed.space && embed.app) {
+      // 🤖 A SPACE APP's surface (docs/native-apps.md phase 4): this page is
+      // that app rendered full-pane over the space thread — the web's own
+      // openSpaceApp path, never a chat (the space thread has no chat
+      // surface; without the flag the dm-fallback row above would mount the
+      // conversation feed). The seed's thread IS the space thread, so its
+      // key is already in place; fold its state, then open the app.
+      spaceThreadId = tid;
+      await seedAppState(tid, { full: true });
+      openSpaceApp(embed.app);
+    } else {
+      await openThread(tid);
+    }
     connectWS();
     installNativeBridge();
+    // Space-installed apps' commands route in this host too (phase 4): learn
+    // the space thread when the native shell seeded the instance key.
+    // Deliberately not awaited — {ready} must not wait on it; a command
+    // racing the load still answers honestly ("isn't available here yet").
+    if (!embed.space) loadSpaceThread();
+    // Cross-thread command routing (docs/native-apps.md phase 3): resolving
+    // an app's personal thread needs decrypted name_blobs this page can't
+    // open — route the resolution through the native shell instead of the
+    // shell.js resolver (which would create a duplicate thread here).
+    setAppThreadResolver(embedResolveAppThread);
     // Command-host mode (the Mac shell's panel webview): this page exists to
     // RUN slash commands and show their panels — the native feed renders the
     // chat itself. See installCommandHost.
@@ -1441,6 +1473,85 @@ async function bootEmbed() {
   } finally {
     hideLoading();
   }
+}
+
+// ---- app-host key requests (docs/native-apps.md phase 3) -------------------
+// A command typed in one thread can legitimately land in another — a personal
+// /todo typed in a group routes to the todo app-thread (instanceThread). The
+// embed page holds a single thread's key, so that emit would silently fail;
+// instead it asks the NATIVE shell, which can unwrap exactly the threads this
+// member is in and hands back one narrow thread key — never the private key.
+// Two requests: {needKey: threadId} when the id is known, and
+// {needAppThread: {app, title}} when the app→thread resolution itself needs
+// native (the embed can't decrypt other threads' name_blobs, so resolving
+// here would mint a DUPLICATE app thread). Native answers by calling
+// __lchatProvideKey / __lchatProvideAppThread; a missing answer times out to
+// the same graceful failure as today.
+const nativeKeyWaits = new Map(); // threadId -> [resolve(bool)]
+const nativeAppThreadWaits = new Map(); // appName -> [resolve(threadId|null)]
+window.__lchatProvideKey = async (threadId, keyB64) => {
+  try {
+    if (threadId && keyB64 && !threadKeys[threadId]) {
+      threadKeys[threadId] = await importKey(keyB64);
+      threadKeyB64[threadId] = keyB64;
+    }
+  } catch {}
+  const waits = nativeKeyWaits.get(threadId) || [];
+  nativeKeyWaits.delete(threadId);
+  waits.forEach((r) => r(!!threadKeys[threadId]));
+};
+window.__lchatProvideAppThread = async (appName, threadId, keyB64) => {
+  await window.__lchatProvideKey(threadId, keyB64);
+  if (threadId && threadKeys[threadId]) threadApp[threadId] = appName;
+  const waits = nativeAppThreadWaits.get(appName) || [];
+  nativeAppThreadWaits.delete(appName);
+  waits.forEach((r) => r(threadId && threadKeys[threadId] ? threadId : null));
+};
+function requestNativeKey(threadId) {
+  if (!embed || !threadId) return Promise.resolve(false);
+  if (threadKeys[threadId]) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const waits = nativeKeyWaits.get(threadId) || [];
+    if (!waits.length) nativePost({ needKey: threadId }); // first asker posts; the rest share the answer
+    let done = false;
+    const once = (ok) => {
+      if (!done) {
+        done = true;
+        resolve(ok);
+      }
+    };
+    waits.push(once);
+    nativeKeyWaits.set(threadId, waits);
+    setTimeout(() => once(false), 4000);
+  });
+}
+function requestNativeAppThread(appName, title) {
+  if (!embed || !appName) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const waits = nativeAppThreadWaits.get(appName) || [];
+    if (!waits.length) nativePost({ needAppThread: { app: appName, title: title || appName } });
+    let done = false;
+    const once = (id) => {
+      if (!done) {
+        done = true;
+        resolve(id);
+      }
+    };
+    waits.push(once);
+    nativeAppThreadWaits.set(appName, waits);
+    // Creation is server round-trips on the native side — wait longer than needKey.
+    setTimeout(() => once(null), 8000);
+  });
+}
+// The embed's app→thread resolver: the active thread if it IS the app, else
+// ask native (which opens-or-creates and answers with id + key). Never create
+// from here — a duplicate app thread is worse than an honest miss.
+async function embedResolveAppThread(appName) {
+  for (const id in threadApp) {
+    if (threadApp[id] === appName && threadKeys[id]) return id;
+  }
+  const title = (appByName(appName) || {}).title || appName;
+  return requestNativeAppThread(appName, title);
 }
 
 // The bridge the native composer drives: forward typed text and staged photos into
@@ -1514,6 +1625,72 @@ function installNativeBridge() {
       groupAppView[tid] = app;
       appThreadView[tid] = "interface";
       refreshGroupAppsUI(tid);
+    },
+    // The app-host protocol (docs/native-apps.md): the native shell pulls the
+    // registered-app catalogue — every app this page loaded across all three
+    // tiers (built-in, admin custom, member), with places / presentation /
+    // commands — to drive its own registry, pickers, and surface routing.
+    // Pull-based on purpose: an evaluateJavaScript call returns the plain
+    // JSON directly, and native re-pulls on {catalogChanged} posts.
+    appCatalog() {
+      return appCatalogReport();
+    },
+    // This thread's command rows — the same commandCatalog(threadId) that
+    // feeds the web "/" typeahead and /help, place-stamped and with the
+    // install-flag alt rows, so the native composer can list and rank exactly
+    // what the web would. Rows change as installs fold, so native re-pulls
+    // per composer session rather than caching long.
+    commandItems() {
+      return embed && embed.threadId !== undefined ? commandCatalog(embed.threadId) : commandCatalog();
+    },
+    // The app-host protocol, phase 5 (docs/native-apps.md): project ONE app
+    // event into its chat line for the NATIVE feed — the web's chatMessage /
+    // groupFeedMessage answered by the engine that owns them. The event is
+    // the decrypted payload (native already holds the thread key; no key
+    // material rides here). Ownership resolves via appForType — the same
+    // registry the web folds use, so families like webhooks.* land on their
+    // app. Mirrors foldGroupAppEventBubble/foldAppEventBubble: a group feed
+    // prefers groupFeedMessage, else chatMessage({group:true}); a personal
+    // companion projects through chatMessage. null = silent by the app's own
+    // choice, an unknown type, or a member app (its hook runs only in the
+    // sandbox, never here). `title` rides along so native names the bubble
+    // without re-deriving it.
+    // The app-host protocol, voice surfaces: the sidebar line for one app
+    // event — the app's own preview hook (opts.you = the actor is the
+    // reader), defaulting to the actor-prefixed chat projection (appPreview's
+    // chain). null = leave the row's line alone.
+    previewEvent(event, you) {
+      try {
+        if (!event || typeof event.type !== "string") return null;
+        const text = appPreview(event, { you: !!you });
+        return text ? { text } : null;
+      } catch {
+        return null;
+      }
+    },
+    projectEvent(event, group) {
+      try {
+        if (!event || typeof event.type !== "string") return null;
+        const app = appForType(event.type);
+        if (!app) return null;
+        let line = null;
+        if (group) {
+          if (typeof app.groupFeedMessage === "function") line = app.groupFeedMessage(event);
+          else if (typeof app.chatMessage === "function") line = app.chatMessage(event, { group: true });
+        } else if (typeof app.chatMessage === "function") {
+          line = app.chatMessage(event);
+        }
+        if (!line) return null;
+        const text = typeof line === "string" ? line : typeof line.text === "string" ? line.text : "";
+        if (!text) return null;
+        return {
+          text,
+          action: typeof line === "object" && !!line.action,
+          title: app.title || app.name,
+        };
+      } catch {
+        return null;
+      }
     },
     // Composer typeahead for the native input: same token detection + ranking
     // as the web menu (composerToken + typeaheadItems). caret is a UTF-16
@@ -2144,7 +2321,7 @@ async function applyThreads(r) {
         // instead (same as the live path below), leaving the row's stale
         // preview in place when the app declares none (silent, not blank).
         if (isAppType(payload.type)) {
-          const pv = appPreview(payload);
+          const pv = appPreview(payload, { you: payload.uid && payload.uid === myUserId });
           if (pv) threadPreview[t.id] = pv;
         } else if (payload.type !== "reaction") {
           // A trailing reaction event stays silent (like the live path) —
@@ -2664,10 +2841,15 @@ function renderApp() {
     document.documentElement.classList.contains("native") ||
     !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lchat);
   if (window.__entitlement === "free" && window.__homeOrigin && !inNativeWrapper) {
-    document.getElementById("menu-upgrade").hidden = false;
-    wireItem("menu-upgrade", () =>
-      window.open(window.__homeOrigin + "/#upgrade=" + encodeURIComponent(location.host), "_blank"),
-    );
+    // A real <a> (not a button + window.open): ad/privacy-blocker extensions
+    // commonly swallow script-initiated window.open() popups silently — no
+    // console error, no address-bar indicator — while leaving ordinary link
+    // navigation alone. closeMenu() runs as a plain side effect; it never
+    // calls preventDefault, so the browser still follows href natively.
+    const upgradeLink = document.getElementById("menu-upgrade");
+    upgradeLink.hidden = false;
+    upgradeLink.href = window.__homeOrigin + "/#upgrade=" + encodeURIComponent(location.host);
+    upgradeLink.onclick = closeMenu;
   }
 
   // Demo countdown band (docs/demo-spaces.md): a demo space wears its 24-hour
@@ -2979,6 +3161,37 @@ async function openThreadById(id) {
   if (threads.some((t) => t.id === id)) openThread(id);
 }
 
+// A thread's avatar node, as the chat list paints it: DM/self rows show the
+// person's profile photo, groups their thread photo, app-threads the app's
+// glyph (or its shipped image — Eleven wears the app icon). Shared with the
+// search dropdown's Conversations rows so the two surfaces can't drift.
+function threadRowAvatarEl(t) {
+  const appName = threadApp[t.id];
+  if (appName) {
+    const app = appByName(appName);
+    const av = document.createElement("span");
+    av.className = "avatar app-avatar";
+    // An app can ship an avatar image (Eleven wears the app icon); the glyph
+    // stays the fallback. In-code URLs only — never user content.
+    if (app && app.avatar) {
+      av.style.backgroundImage = `url(${app.avatar})`;
+      av.style.backgroundSize = "cover";
+      av.setAttribute("role", "img");
+      av.setAttribute("aria-label", (app && app.title) || appName);
+    } else {
+      appGlyphInto(av, app);
+    }
+    return av;
+  }
+  let loader = null;
+  if (t.kind === "group") loader = () => threadAvatarFor(t.id);
+  else {
+    const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
+    loader = () => avatarFor(u);
+  }
+  return avatarEl(threadName[t.id] || "?", loader);
+}
+
 function renderThreadList() {
   const list = document.getElementById("thread-list");
   if (!list) return;
@@ -3112,34 +3325,8 @@ function renderThreadList() {
     const row = document.createElement("button");
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
     row.dataset.id = t.id;
-
-    // DM/self rows show the person's profile photo; groups use initials (group
-    // photos are thread-scoped — phase 2). An app-thread shows the app's glyph.
-    const appName = threadApp[t.id];
-    if (appName) {
-      const app = appByName(appName);
-      const av = document.createElement("span");
-      av.className = "avatar app-avatar";
-      // An app can ship an avatar image (Eleven wears the app icon); the glyph
-      // stays the fallback. In-code URLs only — never user content.
-      if (app && app.avatar) {
-        av.style.backgroundImage = `url(${app.avatar})`;
-        av.style.backgroundSize = "cover";
-        av.setAttribute("role", "img");
-        av.setAttribute("aria-label", (app && app.title) || appName);
-      } else {
-        appGlyphInto(av, app);
-      }
-      row.appendChild(av);
-    } else {
-      let loader = null;
-      if (t.kind === "group") loader = () => threadAvatarFor(t.id);
-      else {
-        const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
-        loader = () => avatarFor(u);
-      }
-      row.appendChild(avatarEl(threadName[t.id] || "?", loader));
-    }
+    row.appendChild(threadRowAvatarEl(t));
+    const appName = threadApp[t.id]; // the badge + blurb below still key off it
 
     const body = document.createElement("span");
     body.className = "thread-row-body";
@@ -4141,9 +4328,13 @@ registerFloorCommand("/integrity", {
 // Mini-app events ride the exact same encrypted-message path as chat: the app
 // only produces a typed payload, and the transport wraps it with the same
 // envelope (name/uid/ts) chat uses, encrypts to the thread key, and sends it.
-setEmitTransport((threadId, event) => {
-  const key = threadKeys[threadId];
-  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+setEmitTransport(async (threadId, event) => {
+  let key = threadKeys[threadId];
+  // An embed emitting into a thread it wasn't seeded with (a personal command
+  // typed in a group): ask the native shell for that one thread's key before
+  // giving up — the web app proper never hits this (it unwraps every thread).
+  if (!key && embed && (await requestNativeKey(threadId))) key = threadKeys[threadId];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
   const payload = { ...event, name: session.name, ts: Date.now() };
   if (myUserId) payload.uid = myUserId;
   // Tuck our verified chain head into the encrypted payload (tamper-evidence
@@ -7284,6 +7475,15 @@ function connectWS() {
     if (msg.type === "apps_changed") {
       // Something in the app set changed: a member app (bot build / App Studio),
       // or an admin-installed custom app (an ES module, which needs a reload).
+      // In an embed the NATIVE shell owns reloads (a web banner would render
+      // inside a pane the shell controls): register member apps live, then
+      // post {catalogChanged} so native re-pulls appCatalog() and recreates
+      // any webviews that need a fresh module load (docs/native-apps.md).
+      if (embed) {
+        loadMemberAppsNow().then(() => activeId && renderActiveSurfaces());
+        nativePost({ catalogChanged: msg.kind || "updated" });
+        return;
+      }
       if (recentLocalDeploy()) {
         // We deployed it ourselves — App Studio already registered it live and
         // suppressed its own reload; just refresh the surfaces.
@@ -7437,7 +7637,7 @@ function connectWS() {
         foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
         const owner = appForType(payload.type);
         if (owner && owner.name !== "installs") {
-          const pv = appPreview(payload);
+          const pv = appPreview(payload, { you: payload.uid && payload.uid === myUserId });
           if (pv) spaceAppPreview[owner.name] = pv;
           const seeing = activeId === spaceThreadId && spaceAppOpen === owner.name;
           if (!seeing && appUnread(payload) && !ownMessage(payload, myUserId, session.name)) spaceAppUnread[owner.name] = true;
@@ -7459,7 +7659,7 @@ function connectWS() {
         }
       }
       notifyLive(tid, payload);
-      const pv = appPreview(payload);
+      const pv = appPreview(payload, { you: payload.uid && payload.uid === myUserId });
       if (pv) threadPreview[tid] = pv;
       if (tid !== activeId && appUnread(payload) && !ownMessage(payload, myUserId, session.name)) {
         unread[tid] = true;

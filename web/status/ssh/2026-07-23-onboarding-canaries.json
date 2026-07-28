@@ -1,0 +1,11 @@
+{
+  "date": "2026-07-23",
+  "operator": "Paul Campbell",
+  "window": "2026-07-23 morning",
+  "why": "Onboarding-iteration rig: created + pinned three canaries on the Helsinki dev box (test-onb-setup / test-onb-join / test-onb-subs), verified the new ops canary reset loop (#1293), provisioned a keyless Eleven sidecar on the join canary, and pointed the subs canary at the sandbox dev broker. One accidental argless lchat run left stray /root/lchat.db* files (inert; cleanup owed). Dublin dev-box SSH found timed out (operator re-IP, fixed by #1296).",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1293",
+    "https://github.com/elevenmessenger/messenger/pull/1295",
+    "https://github.com/elevenmessenger/messenger/pull/1296"
+  ]
+}

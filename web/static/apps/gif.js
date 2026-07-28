@@ -78,6 +78,7 @@ export const app = defineApp({
   name: "gif",
   title: "GIFs",
   glyph: "🎞️",
+  symbol: "film", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_FILM,
   // The command acts in the chat you typed it in, but its one piece of data —
   // the space's Giphy key — lives in the space. listed:false keeps it out of the

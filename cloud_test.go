@@ -662,3 +662,43 @@ func TestCloudNoRegionLeavesHomeRegionEmpty(t *testing.T) {
 		t.Errorf("home_region = %q, want empty (region-agnostic)", got)
 	}
 }
+
+// The optional display name rides create → controld verbatim (sanitization is
+// the control seam's job); an oversized one is refused before the dial.
+func TestCloudCreatePassesName(t *testing.T) {
+	var gotName string
+	ctl := fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
+		var req controlCreateReq
+		json.NewDecoder(r.Body).Decode(&req)
+		gotName = req.Name
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"host": req.Host, "url": "https://" + req.Host, "setup_link": "https://" + req.Host + "/join/setup#S",
+		})
+	})
+	srv, _ := newTestCloud(t, ctl)
+	tok := mintCaller(t, srv, "home")
+
+	post := func(body map[string]string) *http.Response {
+		payload, _ := json.Marshal(body)
+		req, _ := http.NewRequest("POST", srv.URL+"/api/instances", bytes.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	if r := post(map[string]string{"requester": "user-1", "name": " The Campbells "}); r.StatusCode != http.StatusCreated {
+		t.Fatalf("create with name: %d, want 201", r.StatusCode)
+	}
+	if gotName != "The Campbells" {
+		t.Errorf("controld saw name %q, want %q", gotName, "The Campbells")
+	}
+
+	long := strings.Repeat("x", 61)
+	if r := post(map[string]string{"requester": "user-1", "name": long}); r.StatusCode != http.StatusBadRequest {
+		t.Errorf("61-char name: %d, want 400", r.StatusCode)
+	}
+}

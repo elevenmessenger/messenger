@@ -106,6 +106,16 @@ struct ThreadListView: View {
                 if filtering { filterChip }
             }
         }
+        // The SPACE BAND (docs/native-apps.md phase 4): space-wide installs,
+        // folded from the space thread and filtered through the registry —
+        // in-layout via the inset, tucked above the home indicator.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if search.trimmingCharacters(in: .whitespaces).isEmpty {
+                SpaceBand(spaceApps: store.spaceApps, registry: store.registry) { app in
+                    path.append(.spaceApp(app))
+                }
+            }
+        }
         .searchable(text: $search, prompt: "Search chats")
         // A fresh member lands straight in Eleven's welcome conversation (the
         // web's maybeStartWelcome, natively): open the welcome app-thread on
@@ -458,6 +468,27 @@ struct ThreadListView: View {
                 store.applyDMClosed(threadID: tid, closed: frame.type == "dm_closed")
                 return
             }
+            // The space thread was just created somewhere (content-free prod,
+            // spacethread.go) — fetch it and fold its installs.
+            if frame.type == "space_thread" {
+                Task { await store.reloadSpaceApps() }
+                return
+            }
+            // The app set changed (a custom/member app deployed or updated,
+            // anywhere): refresh the catalogue — through a command host,
+            // minted if no page is alive to answer (an all-native session
+            // may have none).
+            if frame.type == "apps_changed" {
+                store.refreshAppCatalog()
+                return
+            }
+            // The space thread's own frames: fold installs in place — the
+            // thread never appears in /api/threads, so a refresh would learn
+            // nothing about it.
+            if let tid = frame.thread_id, tid == store.spaceApps.threadID {
+                store.spaceApps.handleLive(frame)
+                return
+            }
             // role_changed rides the same debounced refresh: an admin
             // promotion (main.go adoptKeyInvite) is server-synthesized, not a
             // stored-message mutation, but the roster it invalidates is the
@@ -562,22 +593,28 @@ struct ThreadDestination: View {
     }
 
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
-        // Mini-app threads take the webview surface — with two native
-        // exceptions: Eleven's onboarding conversations (setup, welcome) run
-        // on the bundled flow interpreter, and schema-described mini-apps
-        // (To-do, Reminders) render the schema-driven Interface plus the
-        // companion Chat view. Everything else keeps the webview, whatever
-        // the native-feed flag says.
+        // One registry decision (docs/native-apps.md Layer 3) instead of
+        // hard-coded app-id checks: the flow interpreter and the schema
+        // engine are native enhancements; the webview is the universal
+        // fallback, seeded with the app's own default view — a takeover app
+        // (Admin) opens on its interface, never an empty chat.
         if !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store)
-        } else if t.appId == "setup" || t.appId == "welcome" {
-            ElevenChatScreen(instance: store.instance, thread: t, store: store, path: $path)
-        } else if AppSchemaRegistry.hasSchema(for: t.appId), !t.threadKeyB64.isEmpty,
-                  let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store) {
-            screen
         } else {
-            ChatView(instance: store.instance, thread: t, store: store,
-                     myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+            switch store.registry.presentation(t.appId ?? "") {
+            case .flow:
+                ElevenChatScreen(instance: store.instance, thread: t, store: store, path: $path)
+            case .schema where !t.threadKeyB64.isEmpty:
+                if let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store) {
+                    screen
+                } else {
+                    ChatView(instance: store.instance, thread: t, store: store,
+                             myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                }
+            default:
+                ChatView(instance: store.instance, thread: t, store: store,
+                         myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+            }
         }
     }
 }

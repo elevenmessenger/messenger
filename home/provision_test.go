@@ -79,6 +79,50 @@ func TestFeaturesReflectsProvisioner(t *testing.T) {
 	}
 }
 
+// The doors block tells native clients which web-flow doors are lit — and
+// carries GitHub's per-instance client id, the one value they can't compile
+// in. Dark doors read false / absent; never an error.
+func TestFeaturesAdvertisesSigninDoors(t *testing.T) {
+	ts, s := newTestServer(t)
+
+	get := func() map[string]any {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/api/features")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var f struct {
+			Doors map[string]any `json:"doors"`
+		}
+		json.NewDecoder(resp.Body).Decode(&f)
+		if f.Doors == nil {
+			t.Fatal("features: no doors block")
+		}
+		return f.Doors
+	}
+
+	dark := get()
+	if dark["google"] != false || dark["microsoft"] != false {
+		t.Errorf("dark: google=%v microsoft=%v, want false/false", dark["google"], dark["microsoft"])
+	}
+	if _, ok := dark["github_client_id"]; ok {
+		t.Errorf("dark: github_client_id present, want absent")
+	}
+
+	s.oidc = map[string]*oidcProvider{
+		"google": newOIDCProvider("google", []string{"cid"}, []byte("pepper")),
+	}
+	s.github = &githubDoor{clientID: "Ov23liTESTID", secret: "sec", pepper: []byte("p")}
+	lit := get()
+	if lit["google"] != true || lit["microsoft"] != false {
+		t.Errorf("lit: google=%v microsoft=%v, want true/false", lit["google"], lit["microsoft"])
+	}
+	if lit["github_client_id"] != "Ov23liTESTID" {
+		t.Errorf("lit: github_client_id = %v, want Ov23liTESTID", lit["github_client_id"])
+	}
+}
+
 func TestCreateSpaceRequiresAuth(t *testing.T) {
 	ts, _ := newTestServer(t)
 	if resp := postSpaces(t, ts, ""); resp.StatusCode != http.StatusUnauthorized {
@@ -373,5 +417,93 @@ func TestListSpacesProxiesLedger(t *testing.T) {
 	}
 	if !strings.Contains(captured.URL.RawQuery, "requester="+uid) {
 		t.Errorf("cloud saw ?%s, want requester=%s", captured.URL.RawQuery, uid)
+	}
+}
+
+// The optional space name rides the create body through to the provisioner;
+// an oversized one is refused before any dial.
+func TestCreateSpaceForwardsName(t *testing.T) {
+	ts, s := newTestServer(t)
+	_, token := seedMember(t, s)
+	cloud, _, capturedBody := fakeCloud(t, http.StatusCreated, map[string]any{
+		"host": "h.example.com", "url": "https://h.example.com",
+	})
+	s.cloud = newCloudProvisioner(cloud.URL, "caller-token")
+
+	post := func(body string) *http.Response {
+		req, _ := http.NewRequest("POST", ts.URL+"/api/spaces", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	if r := post(`{"name":"  Book Club  "}`); r.StatusCode != http.StatusCreated {
+		t.Fatalf("create with name: %d, want 201", r.StatusCode)
+	}
+	var sent map[string]string
+	json.Unmarshal(*capturedBody, &sent)
+	if sent["name"] != "Book Club" {
+		t.Errorf("provisioner saw name %q, want %q", sent["name"], "Book Club")
+	}
+
+	if r := post(`{"name":"` + strings.Repeat("x", 61) + `"}`); r.StatusCode != http.StatusBadRequest {
+		t.Errorf("61-char name: %d, want 400", r.StatusCode)
+	}
+}
+
+// The pay-first pair forwards with the session-id template in the redirect and
+// relays the provisioner's answers (including the claim's retriable message).
+func TestCheckoutCreateAndClaimForward(t *testing.T) {
+	ts, s := newTestServer(t)
+	uid, token := seedMember(t, s)
+	cloud, captured, capturedBody := fakeCloud(t, http.StatusOK, map[string]any{
+		"url": "https://checkout.stripe.com/c/pay/cs_1",
+	})
+	s.cloud = newCloudProvisioner(cloud.URL, "caller-token")
+
+	post := func(path, body string) *http.Response {
+		req, _ := http.NewRequest("POST", ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	if r := post("/api/spaces/checkout-create", `{"tier":"family","band":"base","name":"Book Club"}`); r.StatusCode != http.StatusOK {
+		t.Fatalf("checkout-create: %d, want 200", r.StatusCode)
+	}
+	if captured.URL.Path != "/api/instances/checkout-create" {
+		t.Errorf("forwarded to %s", captured.URL.Path)
+	}
+	var sent map[string]string
+	json.Unmarshal(*capturedBody, &sent)
+	if sent["requester"] != uid || sent["tier"] != "family" || sent["name"] != "Book Club" {
+		t.Errorf("forwarded body = %v", sent)
+	}
+	if !strings.Contains(sent["success_url"], "?paidcreate={CHECKOUT_SESSION_ID}") {
+		t.Errorf("success_url = %q, want the session-id template", sent["success_url"])
+	}
+
+	// Missing tier → 400 before any dial; claim without a session likewise.
+	if r := post("/api/spaces/checkout-create", `{"name":"X"}`); r.StatusCode != http.StatusBadRequest {
+		t.Errorf("no tier: %d, want 400", r.StatusCode)
+	}
+	if r := post("/api/spaces/claim-create", `{}`); r.StatusCode != http.StatusBadRequest {
+		t.Errorf("no session: %d, want 400", r.StatusCode)
+	}
+
+	if r := post("/api/spaces/claim-create", `{"session_id":"cs_1"}`); r.StatusCode != http.StatusOK {
+		t.Fatalf("claim relay: %d, want 200", r.StatusCode)
+	}
+	json.Unmarshal(*capturedBody, &sent)
+	if sent["requester"] != uid || sent["session_id"] != "cs_1" {
+		t.Errorf("claim body = %v", sent)
 	}
 }

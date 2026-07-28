@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-22",
+  "operator": "Paul Campbell",
+  "window": "16:00–16:35 UTC (approx)",
+  "why": "Flipped the fleet onto the fetch service: expedited the stable update on the main box and applied the routing setting across every instance; verified spaces serving it. The second box was unreachable (tunnel) and follows later.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1272"]
+}

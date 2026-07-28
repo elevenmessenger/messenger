@@ -438,6 +438,116 @@ func registerLinksApex(host, registryPath string) {
 	fmt.Printf("bootstrap: short-link apex %s -> %s\n", host, linksSocket)
 }
 
+// --- root-SSH lockdown -------------------------------------------------------
+
+// The drop-in that turns root SSH off for good — the last step of operator
+// setup (docs/instance-router.md § Hardening), encoded here because a box that
+// misses the manual step has no root shell left to fix it with; the allowlisted
+// `sudo -n /opt/lchat/lchat bootstrap --ssh-noroot` is the remaining root-
+// capable path. The 10- prefix matters: sshd config is first-match-wins, so
+// this must sort before the distro's 50-*.conf (prohibit-password) to win.
+const noRootConfPath = "/etc/ssh/sshd_config.d/10-lchat-noroot.conf"
+
+const noRootConf = `# Installed by lchat bootstrap (--ssh-noroot). Root SSH is bootstrap-only on
+# fleet boxes: operators are named accounts over WireGuard whose root capability
+# is the sudoers allowlist (deploy/sudoers-operators). Undo via console/rescue
+# only — see docs/instance-router.md § Hardening.
+PermitRootLogin no
+`
+
+// operatorsExist reports whether the lchat-operators group has members — the
+// "someone other than root can still get in" gate for the lockdown, so a fresh
+// box can never shut root out before operator accounts exist. Parsed from the
+// group file directly: os/user resolves groups but can't list their members.
+func operatorsExist(groupFile string) bool {
+	b, err := os.ReadFile(groupFile)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Split(line, ":"); len(f) == 4 && f[0] == "lchat-operators" && strings.TrimSpace(f[3]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// sshdCheck validates the merged sshd config (`sshd -t`); a var so tests can
+// stand in for the daemon binary.
+var sshdCheck = func() error {
+	sshd, err := exec.LookPath("sshd")
+	if err != nil {
+		sshd = "/usr/sbin/sshd" // sudo's PATH may omit sbin; the fleet's lives here
+	}
+	if out, err := exec.Command(sshd, "-t").CombinedOutput(); err != nil {
+		return fmt.Errorf("sshd -t: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// sshdRootLogin reports sshd's EFFECTIVE permitrootlogin (`sshd -T`) — the
+// merged, first-match-wins truth, not the drop-in's content; a var so tests
+// can stand in for the daemon binary.
+var sshdRootLogin = func() (string, error) {
+	sshd, err := exec.LookPath("sshd")
+	if err != nil {
+		sshd = "/usr/sbin/sshd"
+	}
+	out, err := exec.Command(sshd, "-T").Output()
+	if err != nil {
+		return "", fmt.Errorf("sshd -T: %v", err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "permitrootlogin" {
+			return f[1], nil
+		}
+	}
+	return "", fmt.Errorf("sshd -T reported no permitrootlogin")
+}
+
+// applyNoRootSSH converges the drop-in: write, validate the merged config,
+// reload sshd, then confirm sshd's EFFECTIVE permitrootlogin is "no". The
+// confirm runs even when the file was already correct, and it is the step
+// that matters: a correct drop-in can still lose sshd's first-match to an
+// earlier-sorting sshd_config.d file — kepler's 00-hardening.conf (2026-07-23)
+// made this verb report success while root login stayed enabled. A failed
+// `sshd -t` restores the prior state so a bad write can never leave config
+// sshd would refuse on its next real restart; a failed effective check leaves
+// the (inert, harmless) drop-in in place and errors with the cause. Reload
+// only re-reads config: existing sessions and named-account logins are
+// untouched — only new root logins are refused.
+func applyNoRootSSH(confPath string) (changed bool, err error) {
+	prev, prevErr := os.ReadFile(confPath)
+	if prevErr != nil || string(prev) != noRootConf {
+		if err := os.WriteFile(confPath, []byte(noRootConf), 0o644); err != nil {
+			return false, err
+		}
+		if err := sshdCheck(); err != nil {
+			if prevErr == nil {
+				os.WriteFile(confPath, prev, 0o644)
+			} else {
+				os.Remove(confPath)
+			}
+			return false, err
+		}
+		// Ubuntu names the unit ssh; other distros sshd.
+		if err := systemctl("reload", "ssh"); err != nil {
+			if err2 := systemctl("reload", "sshd"); err2 != nil {
+				return false, fmt.Errorf("%v; %v", err, err2)
+			}
+		}
+		changed = true
+	}
+	got, gerr := sshdRootLogin()
+	if gerr != nil {
+		return changed, fmt.Errorf("verify effective config: %v", gerr)
+	}
+	if got != "no" {
+		return changed, fmt.Errorf("drop-in in place but sshd's effective permitrootlogin is %q — sshd_config is first-match-wins, so a file sorting before %s (ls /etc/ssh/sshd_config.d) or a directive above the Include line is overriding it; rename the offender to sort after it and re-run", got, filepath.Base(confPath))
+	}
+	return changed, nil
+}
+
 // runBootstrap installs the systemd units + runtime dir and starts the router, so
 // provisioning a fresh box is one command after the binary is copied to
 // /opt/lchat/lchat. Idempotent — safe to re-run. See docs/instance-router.md.
@@ -449,7 +559,29 @@ func runBootstrap(args []string) {
 	collectorsOnly := fs.Bool("collectors-only", false, "refresh ONLY the status collectors (scripts, units, viewer pages) + enable their timers — no service user, no control token, no router restart")
 	linksApex := fs.String("links-apex", "", "make this box the short-link apex for this host (starts the redirector and routes the host at it); without it, a box that isn't already routed as the apex doesn't run the redirector at all")
 	noUpdateTimer := fs.Bool("no-update-timer", false, "ensure the hourly auto-updater is DISABLED instead of enabled (for boxes that must never track a release channel, e.g. the dev mesh)")
+	sshNoRoot := fs.Bool("ssh-noroot", false, "ONLY converge the root-SSH lockdown (PermitRootLogin no drop-in + sshd reload) — refused until the lchat-operators group has members")
 	_ = fs.Parse(args)
+
+	// --ssh-noroot is the scoped, allowlist-reachable form of the hardening
+	// recipe's last step: on a box where root SSH is already unreachable (keys
+	// pulled) but sshd still says prohibit-password, an operator flips the
+	// config itself over WireGuard — no root shell involved. Refused until
+	// operator accounts exist so a fresh box can't shut root out first.
+	if *sshNoRoot {
+		if !operatorsExist("/etc/group") {
+			die("bootstrap: refusing to disable root SSH — the lchat-operators group has no members yet; finish operator setup first (docs/instance-router.md § Hardening)")
+		}
+		changed, err := applyNoRootSSH(noRootConfPath)
+		if err != nil {
+			die("bootstrap: root-SSH lockdown: %v", err)
+		}
+		if changed {
+			fmt.Println("bootstrap: root SSH disabled (PermitRootLogin no; sshd reloaded) — confirm: sshd -T | grep permitrootlogin")
+		} else {
+			fmt.Println("bootstrap: root-SSH lockdown already in place — nothing to do")
+		}
+		return
+	}
 
 	// --collectors-only is the no-root-shell refresh path: with the fleet
 	// hardened there's no root scp to drop new collector scripts/pages, so an
@@ -548,6 +680,20 @@ func runBootstrap(args []string) {
 	// enable their 5-minute timers (safe everywhere — a pass with no /data/status.env
 	// creds is a near no-op).
 	enableCollectorTimers()
+	// Converge the root-SSH lockdown on boxes that completed operator setup, so
+	// a box that missed the manual step (kepler, 2026-07) picks it up on the
+	// next provision pass. A box with no operator accounts — a fresh bootstrap,
+	// or a self-hoster who never ran operator setup — is skipped: shutting root
+	// out there could shut everyone out.
+	if operatorsExist("/etc/group") {
+		changed, err := applyNoRootSSH(noRootConfPath)
+		if err != nil {
+			die("bootstrap: root-SSH lockdown: %v", err)
+		}
+		if changed {
+			fmt.Println("  root SSH disabled (PermitRootLogin no; sshd reloaded)")
+		}
+	}
 	autoUpdate := "auto-update"
 	if *noUpdateTimer {
 		autoUpdate = "NO auto-update"

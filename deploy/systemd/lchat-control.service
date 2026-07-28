@@ -4,6 +4,13 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# The router's env FIRST: controld executes add-instance, whose mesh route
+# replication (fanOutMeshRoute) must see the box's mesh identity exactly as
+# the router does (LCHAT_MESH_SELF/_TOKEN/_DOMAINS, the hibernate bucket +
+# store credentials). Without this line the fan-out silently no-ops and any
+# create HRW-placed on a peer box is born dark — the peer answers "unknown
+# host" for it. control.env second, so control-specific values still win.
+EnvironmentFile=-/data/router.env
 # Optional overrides: LCHAT_MAX_INSTANCES / LCHAT_MIN_FREE_GB (capacity policy).
 EnvironmentFile=-/data/control.env
 ExecStart=/opt/lchat/lchat controld

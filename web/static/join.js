@@ -71,7 +71,7 @@ function init() {
   // Already installed? The link in this URL is likely spent — go to the app,
   // which signs in via paste-to-join.
   if (isStandalone && !window.__lchatEmbed) return location.replace("/");
-  if (!T) return showError("This link is missing its secret.");
+  if (!T) return showError("This link is missing its secret.", { signin: true });
   start();
 }
 
@@ -114,7 +114,7 @@ async function start() {
     // owns navigation, and its shell expects a join, not a redirect.
     const existing = window.__lchatEmbed ? null : await liveSession();
     if (existing) return location.replace("/");
-    return showError("This invite has been used or is no longer valid. Ask for a new one.");
+    return showError("This invite has been used or is no longer valid. Ask for a new one.", { signin: true });
   }
 
   // The space's description rides on the invite lookup (holders of a valid link
@@ -180,7 +180,7 @@ async function start() {
     try {
       payload = await decrypt(wrapKey, info.wrapped);
     } catch {
-      return showError("Couldn't unlock this link (wrong or corrupt secret).");
+      return showError("Couldn't unlock this link (wrong or corrupt secret).", { signin: true });
     }
   }
 
@@ -597,11 +597,22 @@ async function plugIn() {
   await new Promise((r) => setTimeout(r, 300));
 }
 
-function showError(msg) {
+function showError(msg, opts = {}) {
   card.classList.remove("onboard", "status");
   card.innerHTML = "";
   card.appendChild(document.getElementById("error-tpl").content.cloneNode(true));
   card.querySelector("#error-msg").textContent = msg;
+  // A dead invite can be a returning member's stale bookmark on a device whose
+  // session is gone — they don't need a new invite, they need the sign-in door
+  // (their account restores their spaces from home). Opt-in per call site so
+  // unrelated errors ("couldn't reach the server") don't grow a misleading CTA.
+  // The startsWith guard also covers a dev page served without substitution.
+  const home = window.__homeOrigin || "";
+  if (opts.signin && !window.__lchatEmbed && home.startsWith("http")) {
+    const btn = card.querySelector("#error-signin");
+    btn.classList.remove("hidden");
+    btn.onclick = () => { location.href = home; };
+  }
   showCard();
 }
 

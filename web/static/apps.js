@@ -529,6 +529,60 @@ export function appIsQuiet(name) {
   return !!(app && app.quiet);
 }
 
+// appCatalogReport serializes the registered-app catalogue for the NATIVE
+// shell — the app-host protocol (docs/native-apps.md). The native apps can't
+// execute app JS, so this page (which just did, across all three tiers:
+// built-in, admin custom, member) reports every app's manifest facts as plain
+// JSON: identity, places, presentation, and commands. That one report is what
+// lets native drive its registry, pickers, surface routing, and composer
+// typeahead for ANY app with zero per-app native code. Plain data only — a
+// WKWebView evaluateJavaScript call returns it directly.
+export function appCatalogReport() {
+  return apps.map((app) => ({
+    name: app.name,
+    title: app.title || app.name,
+    glyph: app.glyph || "▦",
+    blurb: app.blurb || "",
+    places: [...app.places],
+    listed: !!app.listed,
+    quiet: !!app.quiet,
+    member: !!app.memberApp,
+    // Native chrome (docs/icons.md): the SF Symbols name / vendored template
+    // asset iOS and Mac render for this app — declared HERE, in the app's own
+    // spec beside its web `logo`, so no native table has to be kept in step.
+    // "" = none: the app's emoji glyph is its face everywhere.
+    symbol: app.symbol || "",
+    mark: app.mark || "",
+    // Some apps (board) gate their visible content behind an "open" event
+    // rather than rendering the moment they're added — the add flow fires it
+    // right after the install lands (installGroupApp), and native add paths
+    // must do the same or the app sits silently present but empty.
+    openEvent: app.openEvent || "",
+    // The connected-service gate ("" = ungated): DNSimple's app only
+    // "installs" once you've linked DNSimple — the pickers hide gated apps
+    // until /api/connected lists the service (newchat.js matchingApps).
+    requiresService: app.requiresService || "",
+    // Whether the app HAS an openable surface (a render) — command-only apps
+    // (gif) get no sidebar/space-band row anywhere, native included.
+    surface: typeof app.render === "function",
+    // The presentation contract, pre-answered (same rules as appWantsChatView
+    // / appChatOnly / appDefaultView) so native never re-derives it: companion
+    // = has a Chat view; chatOnly = ONLY a Chat view; otherwise no companion
+    // means the app's render takes over the whole surface.
+    companion: typeof app.chatMessage === "function",
+    chatOnly: !!(typeof app.chatMessage === "function" && app.chatOnly),
+    chatReadOnly: !!app.chatReadOnly,
+    defaultView: app.defaultView === "chat" || app.defaultView === "interface" ? app.defaultView : "split",
+    defaultCommand: app.defaultCommand && app.commands[app.defaultCommand] ? app.defaultCommand : "",
+    commands: Object.entries(app.commands).map(([name, c]) => ({
+      name,
+      desc: c.desc || "",
+      args: c.args || "",
+      local: !!c.local,
+    })),
+  }));
+}
+
 // appWantsChatView decides how a personal app-thread presents. An app that
 // implements chatMessage(event) — the hook projecting its events into chat
 // bubbles / action lines — opts into the COMPANION view: a Chat conversation of
@@ -2363,11 +2417,29 @@ export function messageActionsFor(msg) {
 // the sidebar — so an app opts IN to presence (e.g. poll shows "📊 <question>"
 // and marks unread when someone starts a poll). This removes the host's
 // hardcoded "app events never preview/unread" special case: the app decides.
-export function appPreview(event) {
+export function appPreview(event, opts) {
   const app = typeOwner.get(event && event.type);
-  if (!app || !app.preview) return null;
+  if (!app) return null;
+  const you = !!(opts && opts.you);
+  if (app.preview) {
+    try {
+      return app.preview(event, { you }) || null;
+    } catch {
+      return null;
+    }
+  }
+  // The voice defaulting chain (docs/native-apps.md): no preview hook → the
+  // chat projection speaks for the sidebar too, actor-prefixed the way the
+  // feed prefixes action lines. Silent projections stay silent.
   try {
-    return app.preview(event) || null;
+    let line = null;
+    if (typeof app.groupFeedMessage === "function") line = app.groupFeedMessage(event);
+    else if (typeof app.chatMessage === "function") line = app.chatMessage(event, { group: true });
+    if (!line) return null;
+    if (typeof line === "string") return line;
+    if (typeof line.text !== "string" || !line.text) return null;
+    if (!line.action) return line.text;
+    return `${you ? "You" : event.name || "Someone"} ${line.text}`;
   } catch {
     return null;
   }

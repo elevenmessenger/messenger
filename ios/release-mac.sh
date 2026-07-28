@@ -21,6 +21,15 @@
 #     before running this script (never committed, never passed on argv).
 # Optional env:
 #   LCHAT_RELEASES_REPO   Default elevenmessenger/releases.
+#   LCHAT_MAC_SIGNING_PROFILE
+#     Name of an INSTALLED Developer ID provisioning profile to export with
+#     (manual signing). Needed when no Xcode-managed "Mac Team Direct" profile
+#     is cached locally: automatic export then tries to cloud-mint one, which
+#     an API key cannot do (Developer ID profiles are Account-Holder-only), and
+#     dies with "Cloud signing permission error" / "No profiles … were found".
+#     Mint a profile via the ASC API (POST /v1/profiles, profileType
+#     MAC_APP_DIRECT), drop it in ~/Library/Developer/Xcode/UserData/
+#     Provisioning Profiles/, and pass its Name here.
 #
 # Host tools: xcodebuild + notarytool/stapler (Xcode), and dmgbuild
 #   (`pip install dmgbuild`), which lays out the install window from
@@ -85,8 +94,22 @@ cat > "$TMP/export-options.plist" <<PLIST
 	<string>developer-id</string>
 	<key>teamID</key>
 	<string>$TEAM_ID</string>
+$(if [ -n "${LCHAT_MAC_SIGNING_PROFILE:-}" ]; then cat <<MANUAL
+	<key>signingStyle</key>
+	<string>manual</string>
+	<key>signingCertificate</key>
+	<string>Developer ID Application</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>com.elevenmessenger.messenger.mac</key>
+		<string>$LCHAT_MAC_SIGNING_PROFILE</string>
+	</dict>
+MANUAL
+else cat <<AUTO
 	<key>signingStyle</key>
 	<string>automatic</string>
+AUTO
+fi)
 </dict>
 </plist>
 PLIST

@@ -72,9 +72,10 @@ final class FeedWebCache {
     // interface instead of the chat feed, and caches separately from the feed
     // (same thread, different surface).
     func webView(for instance: SavedInstance, thread: ChatThread, myUserId: String,
-                 instanceKeyB64: String?, app: String? = nil) -> WKWebView {
+                 instanceKeyB64: String?, app: String? = nil,
+                 space: Bool = false) -> WKWebView {
         let e = entry(for: instance, thread: thread, myUserId: myUserId,
-                      instanceKeyB64: instanceKeyB64, app: app)
+                      instanceKeyB64: instanceKeyB64, app: app, space: space)
         e.lastUsed = Date()
         return e.web
     }
@@ -82,9 +83,10 @@ final class FeedWebCache {
     // The bridge that owns this thread's webview. ChatView observes this instead of
     // creating its own, so composer state (staged reply/photo) survives with the page.
     func bridge(for instance: SavedInstance, thread: ChatThread, myUserId: String,
-                instanceKeyB64: String?, app: String? = nil) -> WebBridge {
+                instanceKeyB64: String?, app: String? = nil,
+                defaultView: String = "chat") -> WebBridge {
         entry(for: instance, thread: thread, myUserId: myUserId,
-              instanceKeyB64: instanceKeyB64, app: app).bridge
+              instanceKeyB64: instanceKeyB64, app: app, defaultView: defaultView).bridge
     }
 
     // Pre-warm feeds for the given threads (the top of the sidebar): create their
@@ -97,17 +99,22 @@ final class FeedWebCache {
     }
 
     private func entry(for instance: SavedInstance, thread: ChatThread, myUserId: String,
-                       instanceKeyB64: String?, app: String? = nil) -> Entry {
+                       instanceKeyB64: String?, app: String? = nil,
+                       defaultView: String = "chat", space: Bool = false) -> Entry {
         // One shared pane per group for ALL its apps (switching apps is a JS
         // call into the same page — WebBridge.setGroupApp — not a reload), so
-        // the key marks the surface, not the app.
-        let key = instance.id + "|" + thread.id + (app != nil ? "|groupapps" : "")
+        // the key marks the surface, not the app — EXCEPT space surfaces:
+        // a space app is fixed at page boot (openSpaceApp), so each keeps
+        // its own page.
+        let key = instance.id + "|" + thread.id
+            + (space ? "|space:" + (app ?? "") : (app != nil ? "|groupapps" : ""))
         // Reuse only if the page was seeded with the same thread key — a re-invite /
         // key change makes the parked page stale, so rebuild it.
         if let e = entries[key], e.seedKey == thread.threadKeyB64 { return e }
         if let e = entries.removeValue(forKey: key) { release(e) }
         let e = makeEntry(instance: instance, thread: thread, myUserId: myUserId,
-                          instanceKeyB64: instanceKeyB64, app: app)
+                          instanceKeyB64: instanceKeyB64, app: app, defaultView: defaultView,
+                          space: space)
         entries[key] = e
         evictIfNeeded()
         return e
@@ -115,13 +122,16 @@ final class FeedWebCache {
 
     // The webview construction that used to live in ChatFeedWebView.makeUIView.
     private func makeEntry(instance: SavedInstance, thread: ChatThread, myUserId: String,
-                           instanceKeyB64: String?, app: String? = nil) -> Entry {
+                           instanceKeyB64: String?, app: String? = nil,
+                           defaultView: String = "chat", space: Bool = false) -> Entry {
         let bridge = WebBridge()
+        bridge.origin = instance.origin // the app-catalogue pull's registry key
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         if let script = Self.bootScript(instance: instance, thread: thread, myUserId: myUserId,
-                                        instanceKeyB64: instanceKeyB64, app: app) {
+                                        instanceKeyB64: instanceKeyB64, app: app,
+                                        defaultView: defaultView, space: space) {
             cfg.userContentController.addUserScript(script)
         }
         cfg.userContentController.add(bridge, name: "lchat")
@@ -150,18 +160,20 @@ final class FeedWebCache {
     // the thread key crosses over — never the user private key.
     // (AppViewMemory lives below so the seed and ChatView's toggle share one truth.)
     private static func bootScript(instance: SavedInstance, thread: ChatThread, myUserId: String,
-                                   instanceKeyB64: String?, app: String? = nil) -> WKUserScript? {
+                                   instanceKeyB64: String?, app: String? = nil,
+                                   defaultView: String = "chat", space: Bool = false) -> WKUserScript? {
         var seed: [String: Any] = [
             "token": instance.deviceToken,
             "name": instance.screenName,
             "myUserId": myUserId,
             "threadId": thread.id,
             "threadKey": thread.threadKeyB64,
-            // Companion app-threads open on the remembered view (default chat),
-            // deterministically — the native header's toggle (ChatView) drives
+            // App-threads open on the remembered view, falling back to the
+            // app's own default (registry presentation — a takeover app is
+            // its interface). The native header's toggle (ChatView) drives
             // any switch and shares this memory, so the button state and the
             // page always start in agreement, parked OR freshly booted.
-            "view": AppViewMemory.views[thread.id] ?? "chat",
+            "view": AppViewMemory.views[thread.id] ?? defaultView,
         ]
         if let app {
             // A group's shared app pane: this page is purely that app's
@@ -169,6 +181,10 @@ final class FeedWebCache {
             seed["app"] = app
             seed["view"] = "interface"
         }
+        // A SPACE app's surface (docs/native-apps.md phase 4): the seed's
+        // thread IS the space thread — bootEmbed folds its installs and opens
+        // the app via the web's own openSpaceApp path (never a chat).
+        if space { seed["space"] = true }
         if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
         // Per-viewer names (#577): the resolved uid → name map, so the page
         // shows my names for people. Names only — never key material (the

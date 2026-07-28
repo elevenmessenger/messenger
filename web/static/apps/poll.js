@@ -52,6 +52,7 @@ export const app = defineApp({
   title: "Poll",
   blurb: "Start a poll", // sidebar subtitle before first use (sync w/ native)
   glyph: "📊",
+  symbol: "chart.bar", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_CHART_COLUMN,
   // A poll needs an audience — it lives in a chat (the places model; the old
   // always-on panel above every feed retired with #405). Using /poll in a

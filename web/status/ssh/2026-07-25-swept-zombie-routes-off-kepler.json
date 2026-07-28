@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-25",
+  "operator": "Paul Campbell",
+  "window": "≈09:55–10:25 UTC",
+  "why": "Triaged and swept six zombie registry rows off kepler (r4u/3bu/fp9/gqh/hvx/vmb.11ch.at): read-only checks confirmed each was a space properly destroyed on elevenbox (journal 'deleted … archived to trash', no cloud-ledger row) whose replicated route lingered because deletions don't replicate (filed #1346). Operator ran the lchat remove sweep; session verified kepler now serves 10 routes and the router reloads cleanly. Also this window: woke vmb for its setup-link re-mint before its destroy.",
+  "refs": ["https://github.com/elevenmessenger/messenger/issues/1346"]
+}

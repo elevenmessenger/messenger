@@ -536,6 +536,21 @@
     font-size: .62rem; font-weight: 600; color: var(--muted);
     padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px;
   }
+  /* Plan screen (create step 1): the name field + who-pays picker. Selection
+     mirrors the band chips — border + weight, never colour alone. */
+  #create-plan { text-align: center; }
+  #plan-name {
+    width: 100%; margin-top: 8px; padding: 12px 14px; font: inherit; text-align: center;
+    color: var(--ink); background: var(--quiet); border: 1px solid var(--border); border-radius: 12px;
+  }
+  #plan-name:focus-visible { outline: none; border-color: var(--accent); background: var(--panel); }
+  #plan-tiers-wrap { margin-top: 16px; }
+  #plan-tiers { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .tier-btn.selected { border-color: var(--accent); border-width: 2px; padding: 11px 13px; font-weight: 600; }
+  .tier-btn .tier-sub { color: var(--muted); font-size: .78rem; flex-basis: 100%; text-align: left; }
+  .tier-btn.wrap { flex-wrap: wrap; }
+  #create-plan .actions { margin-top: 16px; }
+
   /* The honor-band row: four open prices, one selected — selection is shown
      by weight + border, never colour alone. */
   .band-row { display: flex; justify-content: center; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
@@ -1056,13 +1071,35 @@
     <p class="status" id="combine-status"></p>
   </div>
 
+  <!-- Plan a space (create, step 1 of 2): name it and pick who pays. The
+       slider screen (step 2) then creates a free space immediately, or hands
+       off to Stripe's checkout and the space is created once the payment
+       confirms (the claim on return). Tier cards render from the provisioner's
+       price book; with billing off the picker vanishes and this is just the
+       name step. -->
+  <div id="create-plan" class="hidden screen">
+    <button id="plan-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title">Create a space</h2>
+    <label class="create-sub" for="plan-name">What's your space called?</label>
+    <input id="plan-name" type="text" maxlength="60" autocomplete="off" placeholder="e.g. The Campbells">
+    <div id="plan-tiers-wrap" class="hidden">
+      <p class="create-sub" id="plan-tiers-lead">And how is it paid for?</p>
+      <div id="plan-tiers" role="group" aria-label="How your space is paid for"></div>
+      <p class="fx-note hidden" id="plan-fx"></p>
+    </div>
+    <div class="actions">
+      <button id="plan-continue" class="secondary" type="button" disabled>Continue</button>
+    </div>
+    <p class="status" id="plan-status"></p>
+  </div>
+
   <!-- Create a space: a focused screen — one line, one button. On success the
        pitch is replaced by a single-serve confirmation with a Done. -->
   <div id="create" class="hidden screen">
     <button id="create-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <div id="create-pitch">
       <h2 class="create-title">Slide to create</h2>
-      <p class="create-sub">Your new space will be created immediately.</p>
+      <p class="create-sub" id="create-sub-line">Your new space will be created immediately.</p>
       <!-- The goes-to-eleven fader (fader.js): slide 1→10, hold the pull for a
            beat and it snaps to eleven — which fires the real create. -->
       <div class="strip">
@@ -1159,7 +1196,9 @@
       <div id="destroy-zone" class="hidden">
         <p class="create-sub stern-copy" id="destroy-note">You created this space — deleting just
            your access keeps it <b>counting toward your space limit</b>, with nobody able to manage
-           it. Destroying it for everyone frees that slot: every message, photo, and member in it.</p>
+           it. Destroying it for everyone frees that slot: every message, photo, and member in
+           it.<span id="destroy-paid" class="hidden"> Its subscription is cancelled with it —
+           no further charges.</span></p>
         <button id="destroy-forever" type="button" class="linkish danger-link" disabled>Destroy the space for everyone…</button>
       </div>
       <button id="archive-cancel" type="button" class="wide-quiet">Cancel</button>

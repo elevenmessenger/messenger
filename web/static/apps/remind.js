@@ -165,6 +165,7 @@ export const app = defineApp({
   title: schema.title,
   blurb: schema.blurb, // sidebar subtitle before first use (sync w/ native)
   glyph: schema.glyph,
+  symbol: "alarm", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_ALARM_CLOCK,
   // Also addable to a group chat (⋮ → Add apps): shared reminders for the whole
   // group — the server delivers remind.fire into the GROUP thread, so every
@@ -223,14 +224,22 @@ export const app = defineApp({
     }
     if (e.type === N.ev("add")) {
       const at = absTime(e.when);
-      return { text: `set a reminder: “${e.text}”${at ? " — " + at : ""}`, action: true };
+      // Group wording says when in prose ("for 9:00") — the line lands among
+      // unrelated conversation; the personal thread keeps the terse dash.
+      const when = at ? (opts && opts.group ? ` for ${at}` : ` — ${at}`) : "";
+      return { text: `set a reminder: “${e.text}”${when}`, action: true };
     }
     return null;
   },
 
-  preview(e) {
+  preview(e, opts) {
     // The reminder text rides in the scheduled event's encrypted notice.
     if (e.type === N.ev("fire")) return "⏰ " + ((e.notice && e.notice.body) || "Reminder fired");
+    if (e.type === N.ev("add") && e.text) {
+      const actor = opts && opts.you ? "You" : e.name || "Someone";
+      const at = absTime(e.when);
+      return `⏰ ${actor} set a reminder: “${e.text}”${at ? " for " + at : ""}`;
+    }
     return null;
   },
 

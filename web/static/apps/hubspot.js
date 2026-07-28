@@ -60,6 +60,7 @@ export const app = defineApp({
   title: "HubSpot",
   blurb: "Contacts & deals",
   glyph: "🧲",
+  mark: "hubspot", // native chrome: the vendored template asset iOS/Mac render (docs/icons.md)
   logo: LOGO_HUBSPOT,
   places: ["you"],
   // Only listed in New chat once HubSpot is linked (shell.js gates on this).

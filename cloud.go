@@ -27,6 +27,7 @@ import (
 	sqids "github.com/sqids/sqids-go"
 
 	"lchat/internal/idalloc"
+	"sync"
 )
 
 // spaceUnavailableMsg is the member-facing "we're full" message, relayed
@@ -96,12 +97,12 @@ type cloudServer struct {
 	// production's single provisioner, every self-hoster, any box without the flag
 	// — keeps today's cloud.db-PK hostname, byte for byte. Only the address's id
 	// source moves; the PK stays the ledger key.
-	ids         *idalloc.Allocator
-	quota       int              // max spaces per (caller, requester)
-	reapAfter   time.Duration    // reclaim never-claimed spaces older than this (0 = reaper off)
-	reapDryRun  bool             // log what the reaper would reclaim, delete nothing
-	reapMax     int              // max reclaims per sweep (blast-radius cap; 0 = unlimited)
-	billing     *stripeBilling   // optional space upgrades (billing.go); nil = not offered
+	ids        *idalloc.Allocator
+	quota      int            // max spaces per (caller, requester)
+	reapAfter  time.Duration  // reclaim never-claimed spaces older than this (0 = reaper off)
+	reapDryRun bool           // log what the reaper would reclaim, delete nothing
+	reapMax    int            // max reclaims per sweep (blast-radius cap; 0 = unlimited)
+	billing    *stripeBilling // optional space upgrades (billing.go); nil = not offered
 	// enterprise is the Enterprise Edition page's public checkout
 	// (enterprise.go) — its own Stripe key, deliberately separate from
 	// billing's so it can run against the sandbox; nil = off.
@@ -128,6 +129,18 @@ type cloudServer struct {
 	aiRates        map[string]aiRates
 	aiAllowanceEUR float64 // LCHAT_CLOUD_AI_ALLOWANCE_EUR
 	aiPoolEUR      float64 // LCHAT_CLOUD_AI_POOL_EUR
+	// claimLinks parks a pay-first create's one-time setup link between the
+	// provision and the redirect landing (billing.go claimCreateHandler) so a
+	// claim retry after a dropped response can still hand it over. Memory only,
+	// short-lived, single process — the link is never persisted anywhere.
+	claimLinksMu sync.Mutex
+	claimLinks   map[string]claimLink
+}
+
+// claimLink is one parked setup link (claimLinks); At bounds its life.
+type claimLink struct {
+	Link string
+	At   time.Time
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -139,6 +152,10 @@ func (s *cloudServer) handler() http.Handler {
 	// Billing (optional — 501 unless Stripe is configured; see billing.go). The
 	// webhook is signature-gated rather than token-gated: Stripe calls it.
 	mux.HandleFunc("POST /api/instances/{host}/checkout", s.callerAuth(s.checkoutHandler))
+	// Pay-before-create (billing.go): mint a checkout for a space that doesn't
+	// exist yet, then provision it once the payment confirms.
+	mux.HandleFunc("POST /api/instances/checkout-create", s.callerAuth(s.checkoutCreateHandler))
+	mux.HandleFunc("POST /api/instances/claim-create", s.callerAuth(s.claimCreateHandler))
 	// Claiming a demo (demo.go) — additive, so caller-token gated like creation.
 	mux.HandleFunc("POST /api/instances/{host}/claim", s.callerAuth(s.claimDemoHandler))
 	// The countdown banner's live "still a demo?" check (demo.go) — read-only,
@@ -224,6 +241,9 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Requester string `json:"requester"`
 		Kind      string `json:"kind"` // "" = a free space (the default); "demo" = a 24h demo (demo.go)
+		// Name optionally seeds the space's display name (plaintext branding by
+		// design — never member content). Sanitized again at the control seam.
+		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
@@ -236,6 +256,11 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	}
 	if req.Kind != "" && req.Kind != entDemo {
 		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown kind (want empty or \"demo\")")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if len(req.Name) > 60 {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "name must be at most 60 characters")
 		return
 	}
 
@@ -316,7 +341,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	}
 	host := slug + "." + s.baseDomain
 
-	status, body, err := s.controlCreate(host, entFree)
+	status, body, err := s.controlCreate(host, entFree, req.Name)
 	if err != nil {
 		s.db.deleteSpaceByID(id)
 		log.Printf("cloud: control call for %s: %v", host, err)
@@ -362,8 +387,8 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 // of the durability ladder (billing flips re-push via pushReplicationByID);
 // a demo's class is always empty — controld keeps demos off the activator
 // entirely, so they never replicate (docs/demo-spaces.md: no backups).
-func (s *cloudServer) controlCreate(host, entitlement string) (int, map[string]any, error) {
-	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entitlement,
+func (s *cloudServer) controlCreate(host, entitlement, name string) (int, map[string]any, error) {
+	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entitlement, Name: name,
 		Replication: s.replicationFor(entitlement, ""),
 		// Stamp this box's region as the new space's home_region (multi-edge
 		// Phase 1) — the same on every create, regular or demo, since both reach
@@ -410,6 +435,30 @@ func (s *cloudServer) deleteSpaceHandler(w http.ResponseWriter, r *http.Request)
 	if !owned {
 		writeControlErr(w, http.StatusNotFound, "not_found", "no such space for this account")
 		return
+	}
+	// A paid space's subscription dies with it — otherwise Stripe keeps
+	// charging for a space that no longer exists, and destroying the ledger row
+	// severs the payer's only route to the Billing Portal (Manage is per-space).
+	// Cancel-first, and refuse the destroy if the cancel fails, so a retry can
+	// still reach the subscription. Entitlement gates the attempt: a lapsed
+	// space keeps its old subscription id, and re-cancelling a canceled
+	// subscription is a Stripe error, not a no-op.
+	if ent, subID, err := s.db.spaceSubscription(id); err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "delete_failed", "db error")
+		return
+	} else if ent == entPaid && subID != "" {
+		if s.billing == nil {
+			writeControlErr(w, http.StatusConflict, "billing_unavailable",
+				"this space has an active subscription but billing is not configured — cancel it in Stripe first")
+			return
+		}
+		if err := s.billing.cancelSubscription(subID); err != nil {
+			log.Printf("cloud: cancel subscription %s for %s (id %d): %v", subID, host, id, err)
+			writeControlErr(w, http.StatusBadGateway, "cancel_failed",
+				"couldn't cancel this space's subscription — nothing was deleted; please try again")
+			return
+		}
+		log.Printf("cloud: canceled subscription %s for %s (id %d) ahead of destroy", subID, host, id)
 	}
 	status, body, err := s.controlDelete(host, false)
 	if err != nil {

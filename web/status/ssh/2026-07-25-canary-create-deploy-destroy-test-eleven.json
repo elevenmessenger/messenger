@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-25",
+  "operator": "Paul Campbell",
+  "window": "13:45–14:00 UTC",
+  "why": "canary create/deploy/destroy test-eleven-name on fi dev — verified unnamed-space default name change (#1351)",
+  "refs": ["#1351"]
+}

@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/benbjohnson/litestream"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The control subcommands automate what an operator would otherwise do by hand to
@@ -122,8 +124,13 @@ type addInstanceOpts struct {
 	// the space menu's Upgrade. Empty for operator-created instances, which have
 	// no billing surface and show nothing.
 	Entitlement string
-	HomeRegion  string // geo seam (#550 Part 7): "" = the single implicit region
-	Provider    string // co-op seam (#550 Part 10): "" = the single implicit provider
+	// GroupName seeds the space's display name (LCHAT_GROUP_NAME → the instance
+	// names itself at first boot; main.go applySeededName). The create flow asks
+	// for the name up front, so a provisioned space greets its admin by name
+	// instead of as "lchat". Seed-only: an already-named space ignores it.
+	GroupName  string
+	HomeRegion string // geo seam (#550 Part 7): "" = the single implicit region
+	Provider   string // co-op seam (#550 Part 10): "" = the single implicit provider
 	// Hibernate registers the instance as activator-managed (#550 Part 4 v2):
 	// no systemd unit is created — the router wakes it on first request. Needs
 	// the router running with LCHAT_HIBERNATE_BUCKET, or the host never answers.
@@ -137,6 +144,28 @@ type addInstanceOpts struct {
 	Replication string
 	UnitTmpl    string // default "lchat@"
 	RouterUnit  string // default "lchat-router"
+}
+
+// sanitizeGroupName makes an untrusted display name safe to carry in the
+// KEY=value env file writeEnvFile emits: control characters (newlines would
+// inject env lines) are dropped, whitespace trimmed, and length capped at 60
+// bytes on a rune boundary — the same cap the instance's own rename enforces.
+func sanitizeGroupName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if len(name) > 60 {
+		cut := 60
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = strings.TrimSpace(name[:cut])
+	}
+	return name
 }
 
 // addInstanceResult is what a successful creation yields. SetupLink may be empty
@@ -158,6 +187,7 @@ type addInstanceResult struct {
 // blip). Today the two always run back to back and the caller's capacity cap
 // (controld.atCapacity) guards the pair, exactly as it did before the split.
 func addInstance(reg *Registry, opts addInstanceOpts) (*addInstanceResult, error) {
+	opts.GroupName = sanitizeGroupName(opts.GroupName)
 	route, token, err := registerInstance(reg, opts)
 	if err != nil {
 		return nil, err
@@ -235,18 +265,8 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 	// The instance stores only the token's hash, so this is the one chance to
 	// capture the plaintext. Persist it (and per-instance config) to an
 	// EnvironmentFile the unit reads — that keeps it recoverable via `admin-link`.
-	env := map[string]string{"LCHAT_ADMIN_TOKEN": token}
-	for k, v := range map[string]string{
-		"LCHAT_APP_STORE_URL":    opts.AppStoreURL,
-		"LCHAT_HOME_ORIGIN":      opts.HomeOrigin,
-		"LCHAT_PUSH_RELAY_URL":   opts.PushRelayURL,
-		"LCHAT_PUSH_RELAY_TOKEN": opts.PushRelayToken,
-		"LCHAT_ENTITLEMENT":      opts.Entitlement,
-	} {
-		if v != "" {
-			env[k] = v
-		}
-	}
+	env := instanceEnvMap(token, opts.AppStoreURL, opts.HomeOrigin,
+		opts.PushRelayURL, opts.PushRelayToken, opts.Entitlement, opts.GroupName)
 	envPath := filepath.Join(instanceDataDir, host+".env")
 	if err := writeEnvFile(envPath, env); err != nil {
 		return nil, fmt.Errorf("write env file: %v", err)
@@ -315,7 +335,7 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 		if hc, hcErr := hibernateConfigFromEnv(); hcErr != nil {
 			log.Printf("mesh: skipping route replication for %s: %v", host, hcErr)
 		} else {
-			fanOutMeshRoute(hc, route)
+			fanOutMeshRoute(hc, route, env)
 		}
 	}
 	if err := systemctl("reload", routerUnit); err != nil {
@@ -345,9 +365,39 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 	res := &addInstanceResult{Host: host, AdminToken: token}
 	res.SetupLink, res.SetupErr = mintSetupInvite(socketClient(socket), "http://lchat", "https://"+host, token)
 	if res.SetupErr != nil {
-		res.SetupLink = ""
+		// A hibernating instance may live behind the local socket in name only:
+		// the mesh can place it on a peer box, where the readiness probe above
+		// woke it — locally nothing listens, ever. Mint through the public path
+		// instead (the same router hop the member will use), which follows the
+		// mesh to wherever the instance actually runs; the replicated env means
+		// it holds the same admin token. Non-mesh boxes just get a second local
+		// try through the router, which is harmless.
+		link, perr := mintPublicSetupInvite(host, token)
+		if perr != nil {
+			res.SetupErr = fmt.Errorf("socket: %v; public: %v", res.SetupErr, perr)
+			res.SetupLink = ""
+		} else {
+			res.SetupLink, res.SetupErr = link, nil
+		}
 	}
 	return res, nil
+}
+
+// mintPublicSetupInvite mints the setup link through the local router's public
+// HTTPS front (SNI-pinned like confirmPublicReady, so the real route + cert
+// are exercised) — the path that works no matter which mesh box the instance
+// woke on. A var so the add-instance tests, which run no TLS router, can stub
+// it alongside confirmPublicReady.
+var mintPublicSetupInvite = func(host, adminToken string) (string, error) {
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&tls.Dialer{Config: &tls.Config{ServerName: host}}).DialContext(ctx, "tcp", routerHTTPSAddr)
+			},
+		},
+	}
+	return mintSetupInvite(client, "https://"+host, "https://"+host, adminToken)
 }
 
 // runAddInstance: `lchat add-instance <host>` — mint token + env file, start the
@@ -360,6 +410,7 @@ func runAddInstance(args []string) {
 	adminToken := fs.String("admin-token", "", "import: use this admin token instead of minting a new one (preserves saved admin links when migrating an instance whose DB is already in place)")
 	appStoreURL := fs.String("app-store-url", "", "per-instance LCHAT_APP_STORE_URL")
 	homeOrigin := fs.String("home-origin", "", "per-instance LCHAT_HOME_ORIGIN")
+	groupName := fs.String("group-name", "", "seed the space's display name (LCHAT_GROUP_NAME; the instance names itself at first boot — an already-named space ignores it)")
 	pushRelayURL := fs.String("push-relay-url", "", "per-instance LCHAT_PUSH_RELAY_URL")
 	pushRelayToken := fs.String("push-relay-token", "", "per-instance LCHAT_PUSH_RELAY_TOKEN")
 	homeRegion := fs.String("home-region", "", "placement region recorded as the instance's home_region (multi-edge, docs/multi-edge.md) — the mesh owns the space on a box whose LCHAT_MESH_REGION matches; empty = region-agnostic (today's behaviour)")
@@ -377,6 +428,7 @@ func runAddInstance(args []string) {
 		AdminToken:     *adminToken,
 		AppStoreURL:    *appStoreURL,
 		HomeOrigin:     *homeOrigin,
+		GroupName:      *groupName,
 		PushRelayURL:   *pushRelayURL,
 		PushRelayToken: *pushRelayToken,
 		HomeRegion:     strings.TrimSpace(*homeRegion),
@@ -500,6 +552,13 @@ func deleteInstance(reg *Registry, host string, discard bool) error {
 	if err := systemctl("reload", "lchat-router"); err != nil {
 		return fmt.Errorf("reload router: %v", err)
 	}
+	// The row is authoritatively gone here — tell the mesh peers so a
+	// destroyed space can't live on (or wake!) from a replicated copy
+	// (#1346). Best-effort like creation fan-out; a missed peer reconciles at
+	// the next mesh-seed --prune. No-op off-mesh.
+	if hc, hcErr := hibernateConfigFromEnv(); hcErr == nil {
+		fanOutMeshRouteDelete(hc, host)
+	}
 	if rt.Hibernate {
 		// The retire is asynchronous inside the router process; wait (bounded)
 		// for the child to release the socket so the archive renames below
@@ -586,6 +645,12 @@ func runRemove(args []string) {
 	}
 	if err := systemctl("reload", *routerUnit); err != nil {
 		die("remove: reload %s: %v", *routerUnit, err)
+	}
+	// Tombstone the mesh peers too (#1346) — same reasoning as deleteInstance.
+	if rt.Kind == "instance" {
+		if hc, hcErr := hibernateConfigFromEnv(); hcErr == nil {
+			fanOutMeshRouteDelete(hc, host)
+		}
 	}
 	if *stop && rt.Kind == "instance" {
 		_ = systemctl("disable", "--now", *botUnit+host)       // best-effort: a sidecar may not exist
@@ -1411,12 +1476,22 @@ var confirmPublicReady = func(host, httpsAddr string) {
 		resp, err := client.Get("https://" + host + "/")
 		if err == nil {
 			resp.Body.Close()
-			if resp.StatusCode < 500 {
+			if publicReadyStatus(resp.StatusCode) {
 				return
 			}
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// publicReadyStatus classifies one probe response: anything the instance
+// itself could have answered counts as ready, but 404 is the ROUTER's
+// "unknown host" (an instance's "/" always serves a page) — the route hasn't
+// landed on whichever box owns this host yet (mesh replication in flight).
+// Treating 404 as ready is exactly how a create once handed out a dead space,
+// so it waits like any 5xx.
+func publicReadyStatus(code int) bool {
+	return code < 500 && code != http.StatusNotFound
 }
 
 // socketClient returns an HTTP client that dials an instance's unix socket
@@ -1546,6 +1621,27 @@ func matchOwner(path, dir string) error {
 // writeEnvFile writes KEY=value lines (sorted for a stable file) at 0600 — it
 // holds the admin token, so it's operator-secret, like the platform env it
 // replaces.
+// instanceEnvMap builds a per-instance EnvironmentFile's contents — the ONE
+// definition, shared by materializeInstance and the mesh route receiver
+// (meshreplicate.go), so a replicated instance wakes with exactly the env its
+// creator wrote. Empty values are omitted, like the unit's "-" prefix.
+func instanceEnvMap(adminToken, appStoreURL, homeOrigin, pushRelayURL, pushRelayToken, entitlement, groupName string) map[string]string {
+	env := map[string]string{"LCHAT_ADMIN_TOKEN": adminToken}
+	for k, v := range map[string]string{
+		"LCHAT_APP_STORE_URL":    appStoreURL,
+		"LCHAT_HOME_ORIGIN":      homeOrigin,
+		"LCHAT_PUSH_RELAY_URL":   pushRelayURL,
+		"LCHAT_PUSH_RELAY_TOKEN": pushRelayToken,
+		"LCHAT_ENTITLEMENT":      entitlement,
+		"LCHAT_GROUP_NAME":       groupName,
+	} {
+		if v != "" {
+			env[k] = v
+		}
+	}
+	return env
+}
+
 func writeEnvFile(path string, kv map[string]string) error {
 	keys := make([]string, 0, len(kv))
 	for k := range kv {

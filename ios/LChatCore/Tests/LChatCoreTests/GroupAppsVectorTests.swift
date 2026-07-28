@@ -74,11 +74,12 @@ final class GroupAppsVectorTests: XCTestCase {
   }
 
   // Unknown app names fold into state (log convergence) but are filtered at
-  // read time — the web's groupAppsFor rule.
+  // read time — the web's groupAppsFor rule, now the registry's known().
+  @MainActor
   func testUnknownAppsStayInert() {
     let out = fold([1: .init(type: "groupapps.add", app: "evil-app", by: "Mallory", ts: 0)])
     XCTAssertEqual(out.count, 1)
-    XCTAssertEqual(GroupApps.known(out), [])
+    XCTAssertEqual(AppRegistry.shared(origin: "https://vector-tests.example").known(out), [])
   }
 
   // The chat projection — apps.js groupAppsApp.groupFeedMessage, word for word
@@ -92,6 +93,22 @@ final class GroupAppsVectorTests: XCTestCase {
     XCTAssertEqual(remove?.action, true)
     let anonymous = AppChatProjection.project(.init(type: "groupapps.add"))
     XCTAssertEqual(anonymous?.text, "added an app to this chat")
+  }
+
+  // Group lines say where the item went — todo.js/remind.js chatMessage's
+  // opts.group branch, mirrored word for word (the group vector in
+  // test/event-vectors/todo.json pins the web side).
+  func testGroupWordingSaysWhere() {
+    let add = AppChatProjection.AppEvent(type: "todo.add", text: "buy milk")
+    XCTAssertEqual(AppChatProjection.project(add)?.text, "added “buy milk”")
+    XCTAssertEqual(AppChatProjection.project(add, group: true)?.text,
+                   "added “buy milk” to the to-dos")
+    var remind = AppChatProjection.AppEvent(type: "remind.add", text: "standup")
+    remind.when = 1_700_000_000_000
+    let personal = AppChatProjection.project(remind)?.text ?? ""
+    let grouped = AppChatProjection.project(remind, group: true)?.text ?? ""
+    XCTAssertTrue(personal.hasPrefix("set a reminder: “standup” — "), personal)
+    XCTAssertTrue(grouped.hasPrefix("set a reminder: “standup” for "), grouped)
   }
 
   // A shared Reminders' fire speaks to everyone — remind.js chatMessage's
@@ -121,5 +138,17 @@ final class GroupAppsVectorTests: XCTestCase {
     let parsed = GroupApps.parseSnapshot(json)
     XCTAssertEqual(parsed?.upTo, 7)
     XCTAssertEqual(parsed?.seed, [])
+  }
+
+  // Snapshots written since the registry unification (apps.js installsApp)
+  // hold the state under "installs" — and it wins over a stale legacy key
+  // left in the same blob.
+  func testSnapshotParseUnifiedInstallsKey() {
+    let json = """
+    {"states":{"installs":{"apps":[{"id":"vault","by":"Bob","ts":9}]},"groupapps":{"apps":[{"id":"todo","by":"Ana","ts":1}]}},"upTo":9}
+    """.data(using: .utf8)!
+    let parsed = GroupApps.parseSnapshot(json)
+    XCTAssertEqual(parsed?.upTo, 9)
+    XCTAssertEqual(parsed?.seed, [GroupApps.Item(id: "vault", by: "Bob", ts: 9)])
   }
 }

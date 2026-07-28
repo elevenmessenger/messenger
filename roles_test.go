@@ -224,6 +224,12 @@ func TestApplySkipSetup(t *testing.T) {
 	}
 	t.Setenv("LCHAT_SKIP_SETUP", "1")
 	t.Setenv("LCHAT_GROUP_NAME", "Canary Nest")
+	// Boot runs the pair: applySeededName consumes LCHAT_GROUP_NAME (for every
+	// instance, not just skip-setup ones — see TestApplySeededName), then
+	// applySkipSetup backfills the dev defaults around it.
+	if err := applySeededName(db); err != nil {
+		t.Fatalf("applySeededName: %v", err)
+	}
 	if err := applySkipSetup(db); err != nil {
 		t.Fatalf("applySkipSetup: %v", err)
 	}

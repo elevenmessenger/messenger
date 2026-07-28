@@ -380,3 +380,129 @@ func assertFileMode(t *testing.T, path string, want os.FileMode) {
 		t.Errorf("%s mode = %o, want %o", path, got, want)
 	}
 }
+
+// TestOperatorsExist pins the lockdown gate: only a group file whose
+// lchat-operators entry actually lists members opens it — a missing file,
+// missing group, or empty member list must all read as "no operators".
+func TestOperatorsExist(t *testing.T) {
+	cases := map[string]struct {
+		content string
+		want    bool
+	}{
+		"members":             {"root:x:0:\nlchat-operators:x:990:paul,james\n", true},
+		"one member":          {"lchat-operators:x:990:paul\n", true},
+		"empty list":          {"lchat-operators:x:990:\n", false},
+		"blank list":          {"lchat-operators:x:990:   \n", false},
+		"no group":            {"root:x:0:\nlchat:x:999:\n", false},
+		"name is prefix only": {"lchat-operators-old:x:991:paul\n", false},
+	}
+	for name, tc := range cases {
+		p := filepath.Join(t.TempDir(), "group")
+		if err := os.WriteFile(p, []byte(tc.content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := operatorsExist(p); got != tc.want {
+			t.Errorf("%s: operatorsExist = %v, want %v", name, got, tc.want)
+		}
+	}
+	if operatorsExist(filepath.Join(t.TempDir(), "missing")) {
+		t.Error("missing group file should read as no operators")
+	}
+}
+
+// TestNoRootDropIn guards the drop-in contract: the directive itself, and the
+// filename ordering that makes it effective — sshd config is first-match-wins,
+// so the file must sort before the distro's 50-*.conf (prohibit-password).
+func TestNoRootDropIn(t *testing.T) {
+	if !strings.Contains(noRootConf, "PermitRootLogin no\n") {
+		t.Error("drop-in missing its PermitRootLogin no directive")
+	}
+	base := filepath.Base(noRootConfPath)
+	if base >= "50-" {
+		t.Errorf("drop-in %s sorts after 50-*.conf — it would lose first-match to the distro default", base)
+	}
+	if filepath.Dir(noRootConfPath) != "/etc/ssh/sshd_config.d" {
+		t.Errorf("drop-in in %s, want /etc/ssh/sshd_config.d", filepath.Dir(noRootConfPath))
+	}
+}
+
+// TestApplyNoRootSSH covers the converge flow with the exec seams stubbed:
+// fresh write reloads sshd, an already-correct file is a silent no-op, a
+// failed validation restores exactly the prior state (file absent or prior
+// content) so sshd's next real restart can never hit config it would refuse,
+// and a drop-in that fails the EFFECTIVE-config check errors on both the
+// fresh and idempotent paths (the kepler 00-hardening.conf shape).
+func TestApplyNoRootSSH(t *testing.T) {
+	oldCheck, oldSysctl, oldEff := sshdCheck, systemctl, sshdRootLogin
+	defer func() { sshdCheck, systemctl, sshdRootLogin = oldCheck, oldSysctl, oldEff }()
+
+	var reloads []string
+	systemctl = func(args ...string) error {
+		reloads = append(reloads, strings.Join(args, " "))
+		return nil
+	}
+	sshdCheck = func() error { return nil }
+	sshdRootLogin = func() (string, error) { return "no", nil }
+
+	p := filepath.Join(t.TempDir(), "10-lchat-noroot.conf")
+	changed, err := applyNoRootSSH(p)
+	if err != nil || !changed {
+		t.Fatalf("fresh apply: changed=%v err=%v, want true, nil", changed, err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != noRootConf {
+		t.Errorf("drop-in content = %q", b)
+	}
+	if len(reloads) != 1 || reloads[0] != "reload ssh" {
+		t.Errorf("reloads = %v, want [reload ssh]", reloads)
+	}
+
+	// Second pass: already converged — no write, no reload.
+	reloads = nil
+	if changed, err = applyNoRootSSH(p); err != nil || changed {
+		t.Fatalf("idempotent apply: changed=%v err=%v, want false, nil", changed, err)
+	}
+	if len(reloads) != 0 {
+		t.Errorf("idempotent apply reloaded sshd: %v", reloads)
+	}
+
+	// Validation failure over an existing (stale) file restores it verbatim.
+	stale := "PermitRootLogin prohibit-password\n"
+	if err := os.WriteFile(p, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sshdCheck = func() error { return os.ErrInvalid }
+	if _, err = applyNoRootSSH(p); err == nil {
+		t.Fatal("apply with failing sshd -t should error")
+	}
+	if b, _ := os.ReadFile(p); string(b) != stale {
+		t.Errorf("failed validation left %q, want prior content restored", b)
+	}
+
+	// Validation failure on a fresh box removes the file entirely.
+	p2 := filepath.Join(t.TempDir(), "10-lchat-noroot.conf")
+	if _, err = applyNoRootSSH(p2); err == nil {
+		t.Fatal("apply with failing sshd -t should error")
+	}
+	if _, statErr := os.Stat(p2); !os.IsNotExist(statErr) {
+		t.Errorf("failed validation left the drop-in behind (stat err %v)", statErr)
+	}
+
+	// An earlier-sorting file overriding the drop-in (effective config stays
+	// prohibit-password): the fresh write must error — success here is the
+	// kepler bug — and the drop-in stays in place (inert, not harmful) for the
+	// re-run after the operator fixes the ordering.
+	sshdCheck = func() error { return nil }
+	sshdRootLogin = func() (string, error) { return "prohibit-password", nil }
+	p3 := filepath.Join(t.TempDir(), "10-lchat-noroot.conf")
+	if _, err = applyNoRootSSH(p3); err == nil || !strings.Contains(err.Error(), "first-match-wins") {
+		t.Fatalf("ineffective drop-in: err = %v, want first-match-wins explanation", err)
+	}
+	if b, _ := os.ReadFile(p3); string(b) != noRootConf {
+		t.Errorf("ineffective drop-in should stay in place, got %q", b)
+	}
+	// Same on the idempotent path: an already-correct file that isn't winning
+	// must not report success.
+	if _, err = applyNoRootSSH(p3); err == nil {
+		t.Fatal("idempotent apply over an ineffective drop-in should error")
+	}
+}

@@ -55,6 +55,8 @@ set -eu
 # The Bitwarden item names this script reads — the vault contract.
 # shellcheck source=deploy/vault-items.sh
 . "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/vault-items.sh"
+# shellcheck source=deploy/bw-lib.sh
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/bw-lib.sh"
 
 REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
 # Per-commit server-<sha> build artifacts live in their own public repo so the
@@ -97,7 +99,7 @@ case "${1:-}" in publish|promote)
     # never-a-hang promise, enforced. The seed stays in the pipe, never on
     # disk. bw_stalled distinguishes a killed 30s read from a fast empty one
     # (vault locked), which still falls through to the unlock prompt below.
-    bw_key() { perl -e 'alarm 30; exec @ARGV' bw get item "$BW_ITEM_SIGNING_KEY" 2>/dev/null \
+    bw_key() { bw_run 30 get item "$BW_ITEM_SIGNING_KEY" 2>/dev/null \
       | jq -r '.fields[]? | select((.value|length)>40).value' | head -1; }
     bw_stalled() {   # $1 = start epoch; empty result + ≥30s elapsed = the watchdog fired
       [ $(( $(date +%s) - $1 )) -ge 30 ] || return 1
@@ -112,11 +114,10 @@ case "${1:-}" in publish|promote)
       # session): unlock — prompts for the master password on the tty — then
       # read again.
       echo "release-server: unlocking Bitwarden to read the signing key…" >&2
-      # stdin pinned to the tty: without it bw's Node prompt sits invisible
-      # until a stray Enter nudges it (inquirer inherits whatever stdin state
-      # the pipeline left behind — the "I had to press Enter" papercut).
-      BW_SESSION="$(bw unlock --raw </dev/tty)" && export BW_SESSION || {
-        echo "release-server: Bitwarden unlock failed — unlock it (or set LCHAT_RELEASE_KEY), then retry" >&2; exit 1; }
+      # Our prompt, never bw's; watchdogged — the whole policy lives in
+      # bw-lib.sh (set -e: die with a hint, not silently).
+      BW_SESSION="$(bw_unlock_session)" && export BW_SESSION || {
+        echo "release-server: set LCHAT_RELEASE_KEY (or export BW_SESSION) and retry" >&2; exit 1; }
       _t0="$(date +%s)"
       LCHAT_RELEASE_KEY="$(bw_key)"
       [ -n "$LCHAT_RELEASE_KEY" ] || { bw_stalled "$_t0" && exit 1 || true; }
@@ -426,13 +427,19 @@ promote)
   ;;
 
 ship)
+  # --expedite: pass --ignore-bake through to the box updater — the deliberate
+  # operator override of the supply-chain bake window (docs/server-releases.md),
+  # for shipping an incident fix the moment it's promoted. The hold is the
+  # default for a reason; expediting is a stated decision, never routine.
+  EXPEDITE=""
+  if [ "${1:-}" = "--expedite" ]; then EXPEDITE="--ignore-bake"; shift; fi
   VER="${1:-$(git rev-parse --short HEAD)}"
   BOX="${LCHAT_BOX:-}"
   [ -n "$BOX" ] || { echo "release-server: set LCHAT_BOX (e.g. <box-ip>; user comes from ssh config) to ship" >&2; exit 1; }
-  echo "ship: updating instances on $BOX until current (feed target: $VER)"
+  echo "ship: updating instances on $BOX until current (feed target: $VER${EXPEDITE:+, expedited past the bake window})"
   DEADLINE=$(( $(date +%s) + 600 ))
   while :; do
-    ssh "$BOX" sudo -n /opt/lchat/lchat update run || true
+    ssh "$BOX" sudo -n /opt/lchat/lchat update run $EXPEDITE || true
     STATUS="$(ssh "$BOX" sudo -n /opt/lchat/lchat update status || true)"
     # Done when no un-pinned instance with a known channel head is behind, and
     # at least one row proves a feed landed at all. Pinned rows are someone's

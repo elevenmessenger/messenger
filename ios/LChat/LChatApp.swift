@@ -325,6 +325,7 @@ final class NavModel: ObservableObject {
 enum Route: Hashable {
     case chats
     case thread(String)
+    case spaceApp(String) // a space-wide app's full-pane surface (docs/native-apps.md phase 4)
 }
 
 // The shell, the Mimestream shape: the stack's ROOT is the spaces home screen
@@ -379,6 +380,12 @@ struct RootView: View {
                 case .thread(let id):
                     if let store = nav.store {
                         ThreadDestination(store: store, id: id, path: $path)
+                    } else {
+                        ProgressView()
+                    }
+                case .spaceApp(let app):
+                    if let store = nav.store {
+                        SpaceAppScreen(store: store, app: app)
                     } else {
                         ProgressView()
                     }

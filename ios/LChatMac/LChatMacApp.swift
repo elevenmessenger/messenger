@@ -268,9 +268,16 @@ final class MacAppState: ObservableObject {
     // Add-from-link sheet — the sheet IS the confirming click; a URL arriving
     // from outside the app must never join silently. Consumed on sheet appear.
     @Published var pendingAddLink: String?
+    // Context for the sheet when a rung opens it (the locked pane's "Link
+    // from Your iPhone…" / "Ask for a New Invite…") — replaces the sheet's
+    // generic subtitle for that one presentation. Consumed on sheet appear.
+    @Published var addFromLinkHint: String?
 
     func requestCreateSpace() { createSpaceTick += 1 }
-    func requestAddFromLink() { addFromLinkTick += 1 }
+    func requestAddFromLink(hint: String? = nil) {
+        addFromLinkHint = hint
+        addFromLinkTick += 1
+    }
 
     // The Spaces menu's rail mirror: favourites when any exist, else the first
     // nine active spaces (⌘1…⌘9 follow this order); the rest fold under More.

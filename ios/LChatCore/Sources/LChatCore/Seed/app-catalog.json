@@ -1,0 +1,609 @@
+[
+  {
+    "name": "admin",
+    "title": "Admin",
+    "glyph": "🛠️",
+    "blurb": "",
+    "places": [],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "wrench.adjustable",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": true,
+    "chatOnly": false,
+    "chatReadOnly": true,
+    "defaultView": "interface",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
+    "name": "board",
+    "title": "Whiteboard",
+    "glyph": "🎨",
+    "blurb": "Sketch on a whiteboard",
+    "places": [
+      "chat"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "rectangle.on.rectangle",
+    "mark": "",
+    "openEvent": "board.open",
+    "requiresService": "",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/board",
+        "desc": "",
+        "args": "",
+        "local": false
+      }
+    ]
+  },
+  {
+    "name": "bookmarks",
+    "title": "Bookmarks",
+    "glyph": "🔖",
+    "blurb": "Save a bookmark",
+    "places": [
+      "you",
+      "chat"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "bookmark",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/save",
+        "desc": "Save a bookmark",
+        "args": "<url> [| note]",
+        "local": false
+      }
+    ]
+  },
+  {
+    "name": "chat",
+    "title": "Chat",
+    "glyph": "💬",
+    "blurb": "",
+    "places": [],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
+    "name": "connect",
+    "title": "Integrations",
+    "glyph": "🔌",
+    "blurb": "Connect third-party services",
+    "places": [
+      "you"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "plug",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/connect",
+        "desc": "Connect a third-party service",
+        "args": "",
+        "local": false
+      }
+    ]
+  },
+  {
+    "name": "dnsimple",
+    "title": "DNSimple",
+    "glyph": "🌐",
+    "blurb": "",
+    "places": [
+      "you"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "dnsimple",
+    "openEvent": "",
+    "requiresService": "dnsimple",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
+    "name": "emoji",
+    "title": "Emoji",
+    "glyph": "😊",
+    "blurb": "",
+    "places": [],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "face.smiling",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": false,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/emoji",
+        "desc": "browse emoji — tap one to add it to your message",
+        "args": "[search]",
+        "local": false
+      }
+    ]
+  },
+  {
+    "name": "gif",
+    "title": "GIFs",
+    "glyph": "🎞️",
+    "blurb": "",
+    "places": [
+      "space"
+    ],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "film",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": false,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/gif",
+        "desc": "find a GIF — tap one to send it here",
+        "args": "[search]",
+        "local": false
+      }
+    ]
+  },
+  {
+    "name": "github",
+    "title": "GitHub",
+    "glyph": "🐙",
+    "blurb": "",
+    "places": [
+      "you"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "github",
+    "openEvent": "",
+    "requiresService": "github",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
+    "name": "hubspot",
+    "title": "HubSpot",
+    "glyph": "🧲",
+    "blurb": "Contacts & deals",
+    "places": [
+      "you"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "hubspot",
+    "openEvent": "",
+    "requiresService": "hubspot",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
+    "name": "installs",
+    "title": "Apps",
+    "glyph": "▦",
+    "blurb": "",
+    "places": [],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": false,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
+    "name": "linear",
+    "title": "Linear",
+    "glyph": "📐",
+    "blurb": "",
+    "places": [
+      "you"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "linear",
+    "openEvent": "",
+    "requiresService": "linear",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
+    "name": "memory",
+    "title": "Memory",
+    "glyph": "🧠",
+    "blurb": "",
+    "places": [],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "brain",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": false,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/memory",
+        "desc": "See and edit what this AI remembers about you",
+        "args": "",
+        "local": false
+      }
+    ]
+  },
+  {
+    "name": "poll",
+    "title": "Poll",
+    "glyph": "📊",
+    "blurb": "Start a poll",
+    "places": [
+      "chat"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "chart.bar",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/poll",
+        "desc": "",
+        "args": "",
+        "local": false
+      }
+    ]
+  },
+  {
+    "name": "remind",
+    "title": "Reminders",
+    "glyph": "⏰",
+    "blurb": "Set a reminder",
+    "places": [
+      "you",
+      "chat"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "alarm",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": true,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "/remind",
+    "commands": [
+      {
+        "name": "/remind",
+        "desc": "Set a reminder",
+        "args": "<what> <when>",
+        "local": false
+      }
+    ]
+  },
+  {
+    "name": "setup",
+    "title": "Eleven",
+    "glyph": "🕚",
+    "blurb": "",
+    "places": [],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": false,
+    "companion": true,
+    "chatOnly": true,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
+    "name": "stripe",
+    "title": "Stripe",
+    "glyph": "💳",
+    "blurb": "Balance, charges & payouts",
+    "places": [
+      "you"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "stripe",
+    "openEvent": "",
+    "requiresService": "stripe",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
+    "name": "todo",
+    "title": "To-do",
+    "glyph": "✓",
+    "blurb": "Create a to-do list",
+    "places": [
+      "you",
+      "chat"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "checkmark.square",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": true,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "/add",
+    "commands": [
+      {
+        "name": "/todo",
+        "desc": "Add a to-do",
+        "args": "<task>",
+        "local": false
+      },
+      {
+        "name": "/add",
+        "desc": "Add a to-do",
+        "args": "<task>",
+        "local": true
+      }
+    ]
+  },
+  {
+    "name": "vault",
+    "title": "Vault",
+    "glyph": "🔒",
+    "blurb": "Keep secrets safe",
+    "places": [
+      "you",
+      "chat"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "lock",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/vault",
+        "desc": "Store a secret",
+        "args": "<name> = <value>",
+        "local": false
+      }
+    ]
+  },
+  {
+    "name": "views",
+    "title": "Views",
+    "glyph": "▤",
+    "blurb": "",
+    "places": [],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": false,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/views",
+        "desc": "See this chat's views",
+        "args": "",
+        "local": false
+      }
+    ]
+  },
+  {
+    "name": "webhook-monitor",
+    "title": "Webhook Monitor",
+    "glyph": "📡",
+    "blurb": "",
+    "places": [
+      "you",
+      "chat",
+      "space"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": true,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/clear-webhooks",
+        "desc": "Clear all webhook events from this monitor",
+        "args": "",
+        "local": true
+      }
+    ]
+  },
+  {
+    "name": "webhooks",
+    "title": "Webhooks",
+    "glyph": "📥",
+    "blurb": "",
+    "places": [],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
+    "name": "welcome",
+    "title": "Eleven",
+    "glyph": "🕚",
+    "blurb": "",
+    "places": [],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": false,
+    "companion": true,
+    "chatOnly": true,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  }
+]

@@ -55,6 +55,7 @@ export const app = defineApp({
   title: "Whiteboard",
   blurb: "Sketch on a whiteboard", // sidebar subtitle before first use (sync w/ native)
   glyph: "🎨",
+  symbol: "rectangle.on.rectangle", // native chrome: the SF Symbols name iOS/Mac render (docs/icons.md)
   logo: ICON_PRESENTATION,
   // Drawing together is the point — the whiteboard lives in a chat (places
   // model; the ambient panel retired with #405). /board in a group adopts it.

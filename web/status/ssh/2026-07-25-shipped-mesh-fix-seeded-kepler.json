@@ -1,0 +1,7 @@
+{
+  "date": "2026-07-25",
+  "operator": "Paul Campbell",
+  "window": "≈08:38–08:55 UTC",
+  "why": "Rolled out the mesh dark-creates fix (54433dab, promoted to stable by the operator): ops ship --expedite both boxes (bake window overridden for the incident fix), ops provision units elevenbox+kepler (controld now reads the router env; routers restarted onto the new mesh-route receiver), restarted both lchat-control units (posture now logs 'mesh route replication on'), ops mesh seed of 11 in-scope routes (+instance env) to kepler, then verified vmb.11ch.at wakes publicly (200, new build) and home/cloud/push are active on the new build.",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1337", "https://github.com/elevenmessenger/messenger/pull/1342"]
+}

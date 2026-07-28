@@ -29,7 +29,7 @@ resource "aws_key_pair" "ie_node" {
 variable "ssh_ingress_cidr" {
   description = "Operator IPs allowed to SSH (a /32 each)"
   type        = list(string)
-  default     = ["109.255.91.23/32", "51.155.205.89/32"] # paul, james
+  default     = ["136.206.228.80/32", "109.255.91.23/32", "51.155.205.89/32"] # paul (two networks), james
 }
 
 resource "aws_security_group" "ie_node" {
@@ -106,6 +106,13 @@ resource "aws_instance" "ie_node" {
     volume_size = 20
     volume_type = "gp3"
     encrypted   = true
+  }
+
+  # A newer Canonical AMI must never replace this box via a routine apply —
+  # that destroys /data (it did, 2026-07-23). Deliberate rebuilds still work:
+  # `ops dev rebuild` uses -replace, which overrides ignore_changes.
+  lifecycle {
+    ignore_changes = [ami]
   }
 
   tags = { Name = "eleven-dev-mesh-ie" }

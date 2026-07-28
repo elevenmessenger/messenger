@@ -40,7 +40,6 @@ func runVault(spaces []*space, args []string) {
 	fromFile := fs.String("from-file", "", "`set`: read the value from a file (e.g. an .env) instead of prompting")
 	label := fs.String("label", "", "`enroll`: how this key is listed in the vault's Access panel")
 	dbPath := fs.String("db", "", "read a raw instance DB file OFFLINE (a copy of /data/<host>.db or an S3 replica restore) — no server involved; list/get only")
-	recovery := fs.Bool("recovery", false, "`get`: open via the recovery passphrase (any machine, no keychain) instead of Touch ID (#995/#996)")
 	outFile := fs.String("o", "", "`get`: write the value to this file (mode 600) instead of stdout — the deploy/DR-safe form (#997)")
 	fs.Usage = vaultUsage
 	_ = fs.Parse(rest)
@@ -50,7 +49,7 @@ func runVault(spaces []*space, args []string) {
 	if *dbPath != "" && verb != "list" && verb != "get" {
 		die("only list and get work offline (-db) — %s needs the live space", verb)
 	}
-	opts := getOpts{recovery: *recovery, outFile: *outFile}
+	opts := getOpts{outFile: *outFile}
 
 	switch verb {
 	case "list":
@@ -63,7 +62,7 @@ func runVault(spaces []*space, args []string) {
 		vaultList(title, foldVault(sp, tid))
 	case "get":
 		if len(rest) != 1 {
-			die("usage: eleven vault get [-chat c] [-db f] [-recovery] [-o file] <name>")
+			die("usage: eleven vault get [-chat c] [-db f] [-o file] <name>")
 		}
 		if *dbPath != "" {
 			host, tid, _, s := vaultOffline(spaces, *dbPath, *chat)
@@ -80,14 +79,11 @@ func runVault(spaces []*space, args []string) {
 		vaultSet(sp, tid, foldVault(sp, tid), rest[0], *fromFile)
 	case "enroll":
 		sp, tid, _ := vaultTarget(spaces, *chat)
-		vaultEnroll(sp, tid, foldVault(sp, tid), *label, *recovery)
+		vaultEnroll(sp, tid, foldVault(sp, tid), *label)
 	case "give":
 		who := strings.Join(rest, " ")
 		sp, tid, _ := vaultTarget(spaces, *chat)
 		vaultGive(sp, tid, foldVault(sp, tid), who)
-	case "recovery-wrap":
-		sp, tid, _ := vaultTarget(spaces, *chat)
-		vaultRecoveryWrap(sp, tid, foldVault(sp, tid))
 	default:
 		fmt.Fprintf(os.Stderr, "eleven: unknown vault command %q\n\n", verb)
 		vaultUsage()
@@ -101,26 +97,18 @@ func vaultUsage() {
 commands:
   list                     names, who added them, and the vault's lock state
                            — never the values
-  get [-o f] [-recovery] <name>
-                           print one value (a locked vault asks for Touch ID);
-                           -o writes it to a mode-600 file instead of stdout;
-                           -recovery opens via the passphrase (any machine)
+  get [-o f] <name>        print one value (a locked vault asks for Touch ID);
+                           -o writes it to a mode-600 file instead of stdout
   set [-from-file f] <name>
                            store/overwrite a value — hidden prompt, piped
                            stdin, or a file; on a locked vault it seals to the
                            vault key with no unlock needed
-  enroll [-label s] [-recovery]
-                           set up THIS machine's key from your handoff — the
+  enroll [-label s]        set up THIS machine's key from your handoff — the
                            vault key was sealed to you when the vault was locked
                            (or given to you); mints a Touch ID-guarded key. No
                            approval: being in the thread is the entitlement.
-                           -recovery bootstraps from the recovery passphrase
-                           instead (any machine, when you have no handoff yet).
   give <who>               give a thread member (who has no key yet) access —
                            seals the vault key to them (needs your Touch ID key)
-  recovery-wrap            mint the vault's un-revokable recovery key: a
-                           passphrase-wrapped copy of the vault key (escrow the
-                           passphrase in 1Password) that opens on ANY machine
 
 flags:
   -chat <needle>           target a group chat's shared Vault instead of your
@@ -128,17 +116,15 @@ flags:
   -db <file>               OFFLINE list/get from a raw instance DB — a copy of
                            /data/<host>.db or an S3 replica restore. No server
                            anywhere.
-  -recovery                get: open sealed values with the recovery passphrase
-                           instead of the keychain; enroll: bootstrap this
-                           machine's key from it — both work on a fresh Mac, a
-                           Linux box, or a CGO_ENABLED=0 build (no keychain).
   -o <file>                get: write the value to a mode-600 file, never
                            stdout — the deploy/DR-safe form (use this in any
                            logged or Claude-driven shell).
 
 Your personal Vault is the default target. Bare "get" prints to stdout for
 VAR="$(eleven vault get name)"; NEVER use that form in a logged/Claude shell —
-use -o. Recovery + offline: eleven vault get -db <replica> -recovery -o f <name>.
+use -o. There is no passphrase back door: access is your enrolled keys —
+lose them all and it's the other members (or a synced passkey) that let you
+back in.
 `)
 }
 
@@ -306,14 +292,11 @@ func vaultList(title string, s vault.State) {
 	}
 }
 
-// getOpts carries the `get` flags: recovery (open sealed items via the
-// passphrase-derived recovery wrap instead of the keychain — any machine, #996)
-// and outFile (write the value to a mode-600 file instead of stdout — the
-// deploy/DR-safe form that keeps secrets out of shell history / a transcript,
-// #997).
+// getOpts carries the `get` flags: outFile (write the value to a mode-600 file
+// instead of stdout — the deploy/DR-safe form that keeps secrets out of shell
+// history / a transcript, #997).
 type getOpts struct {
-	recovery bool
-	outFile  string
+	outFile string
 }
 
 func vaultGet(host, threadID string, s vault.State, name string, opts getOpts) {
@@ -323,12 +306,7 @@ func vaultGet(host, threadID string, s vault.State, name string, opts getOpts) {
 	}
 	value := it.Value
 	if it.Sealed != "" {
-		priv := ""
-		if opts.recovery {
-			priv = recoverVaultPriv(s) // passphrase, no keychain — works on any machine
-		} else {
-			priv = unlockVaultPriv(host, threadID, s) // Touch ID
-		}
+		priv := unlockVaultPriv(host, threadID, s) // Touch ID
 		var env struct {
 			V string `json:"v"`
 		}
@@ -372,57 +350,6 @@ func writeSecretFile(path, value string) error {
 	return err
 }
 
-// recoverVaultPriv opens the vault private key via the passphrase-derived
-// recovery wrap (#995) — the any-machine break-glass, no keychain, no biometric.
-func recoverVaultPriv(s vault.State) string {
-	if s.Keyring == nil {
-		die("this vault isn't locked — nothing to recover")
-	}
-	var rec *vault.Wrap
-	for i := range s.Keyring.Wraps {
-		if s.Keyring.Wraps[i].Kind == "recovery" {
-			rec = &s.Keyring.Wraps[i]
-		}
-	}
-	if rec == nil {
-		die("this vault has no recovery key — an operator mints one with `eleven vault recovery-wrap`")
-	}
-	priv, err := unwrapVaultPrivRecovery(rec.Wrapped, readPassphrase("Recovery passphrase"))
-	if err != nil {
-		die("that passphrase doesn't open the recovery key")
-	}
-	return priv
-}
-
-// vaultRecoveryWrap mints the vault's recovery key: unlock the vault key (Touch
-// ID), wrap it under a high-entropy passphrase (PBKDF2), and enrol it as an
-// un-revokable `recovery` wrap. The operator escrows the passphrase in
-// 1Password — it's the vault's any-machine, sops-parity break-glass.
-func vaultRecoveryWrap(sp *space, threadID string, s vault.State) {
-	if s.Keyring == nil {
-		die("this vault isn't locked yet — lock it (in the app) or enrol first")
-	}
-	for _, w := range s.Keyring.Wraps {
-		if w.Kind == "recovery" {
-			die("a recovery key is already enrolled — it's un-revokable, so there's nothing to replace")
-		}
-	}
-	priv := unlockVaultPriv(spaceHost(sp.sess), threadID, s) // Touch ID → the vault key
-	pass := readPassphraseConfirmed("New recovery passphrase (use a 1Password-generated one)")
-	wrapped, err := wrapVaultPrivRecovery(priv, pass)
-	if err != nil {
-		die("%v", err)
-	}
-	err = sp.c.SendEvent(threadID, map[string]any{
-		"type": "vault.enroll", "aid": newID(),
-		"wrap": map[string]any{"id": newID(), "kind": "recovery", "label": "Recovery key (1Password)", "wrapped": wrapped},
-	})
-	if err != nil {
-		die("%v", err)
-	}
-	fmt.Fprintln(os.Stderr, "Recovery key enrolled. Store the passphrase in 1Password — it opens this vault on ANY machine (no keychain, `-recovery`), and it can't be revoked.")
-}
-
 func vaultSet(sp *space, threadID string, s vault.State, name, fromFile string) {
 	value := readSecretValue(name, fromFile)
 	if value == "" {
@@ -460,11 +387,8 @@ func vaultSet(sp *space, threadID string, s vault.State, name, fromFile string) 
 // that handoff with my session private key — no biometric, it's sealed to my
 // identity — then re-wrap the vault key under this machine's Touch ID-guarded
 // keychain KEK and enrol it. That drops my `member` handoff (the reducer keys
-// the drop by uid). No approval: being in the thread is the entitlement. The
-// -recovery path instead opens the vault key with the escrowed passphrase — the
-// any-machine bootstrap for an operator who has no handoff (e.g. the locker
-// setting up their own CLI, where no one else is enrolled yet to give one).
-func vaultEnroll(sp *space, threadID string, s vault.State, label string, recovery bool) {
+// the drop by uid). No approval: being in the thread is the entitlement.
+func vaultEnroll(sp *space, threadID string, s vault.State, label string) {
 	if s.Keyring == nil {
 		die("this vault isn't locked yet — lock it in the app first (the first key is a passkey ceremony)")
 	}
@@ -482,26 +406,20 @@ func vaultEnroll(sp *space, threadID string, s vault.State, label string, recove
 			handoff = w
 		}
 	}
-	var vaultPriv string
-	if recovery {
-		vaultPriv = recoverVaultPriv(s) // the escrowed passphrase → the vault key, any machine
-	} else {
-		if handoff == nil {
-			die("you don't have a handoff for this vault yet — ask someone already in to `eleven vault give %q` (or Give access in the app), or `eleven vault enroll -recovery` to bootstrap from the recovery passphrase", orSomeone(sp.sess.Name))
-		}
-		// Open the handoff with my session (roster) private key → the vault key.
-		var env struct {
-			K string `json:"k"`
-		}
-		if err := e2ee.OpenSealed(handoff.Wrapped, sp.sess.UserPriv, &env); err != nil || env.K == "" {
-			die("couldn't open your vault key — ask someone in the vault to `give` you access again")
-		}
-		vaultPriv = env.K
+	if handoff == nil {
+		die("you don't have a handoff for this vault yet — ask someone already in to `eleven vault give %q` (or Give access in the app)", orSomeone(sp.sess.Name))
 	}
+	// Open the handoff with my session (roster) private key → the vault key.
+	var env struct {
+		K string `json:"k"`
+	}
+	if err := e2ee.OpenSealed(handoff.Wrapped, sp.sess.UserPriv, &env); err != nil || env.K == "" {
+		die("couldn't open your vault key — ask someone in the vault to `give` you access again")
+	}
+	vaultPriv := env.K
 	// Integrity: the key must actually open this vault. If any value is sealed, it
 	// has to decrypt — a mismatched/hostile handoff fails HERE, before it's
-	// wrapped under the keychain. (The recovery wrap is already authenticated, so
-	// this is belt-and-braces for that path.)
+	// wrapped under the keychain.
 	for _, it := range s.Items {
 		if it.Sealed != "" {
 			var probe struct {
@@ -698,53 +616,6 @@ func readSecretValue(name, fromFile string) string {
 	}
 	if string(first) != string(second) {
 		die("the two entries differ — nothing stored")
-	}
-	return string(first)
-}
-
-// readPassphrase reads one hidden passphrase (for opening a recovery wrap — a
-// wrong one just fails the AES-GCM auth, so no confirm needed). Requires a TTY:
-// the passphrase must never come from argv, a pipe, or anything a transcript
-// could capture.
-func readPassphrase(label string) string {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		die("%s must be typed at a terminal (never piped or in argv)", label)
-	}
-	fmt.Fprintf(os.Stderr, "%s (hidden): ", label)
-	pass, err := term.ReadPassword(int(os.Stdin.Fd()))
-	fmt.Fprintln(os.Stderr)
-	if err != nil {
-		die("%v", err)
-	}
-	if len(pass) == 0 {
-		die("empty passphrase")
-	}
-	return string(pass)
-}
-
-// readPassphraseConfirmed reads a hidden passphrase twice (for MINTING a
-// recovery wrap — a typo would escrow an unopenable key).
-func readPassphraseConfirmed(label string) string {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		die("%s must be typed at a terminal (never piped or in argv)", label)
-	}
-	fmt.Fprintf(os.Stderr, "%s (hidden): ", label)
-	first, err := term.ReadPassword(int(os.Stdin.Fd()))
-	fmt.Fprintln(os.Stderr)
-	if err != nil {
-		die("%v", err)
-	}
-	if len(first) < 12 {
-		die("use a longer, high-entropy passphrase (a 1Password-generated one) — this is the vault's break-glass")
-	}
-	fmt.Fprint(os.Stderr, "Once more to confirm: ")
-	second, err := term.ReadPassword(int(os.Stdin.Fd()))
-	fmt.Fprintln(os.Stderr)
-	if err != nil {
-		die("%v", err)
-	}
-	if string(first) != string(second) {
-		die("the two entries differ — nothing enrolled")
 	}
 	return string(first)
 }
