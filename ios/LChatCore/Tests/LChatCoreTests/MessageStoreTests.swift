@@ -31,4 +31,27 @@ final class MessageStoreTests: XCTestCase {
         XCTAssertTrue(page.isEmpty)
         await store.clear(instance: instance)
     }
+
+    // suspend() (the 0xdead10cc lock-hygiene close) must be transparent:
+    // everything written before it reads back after, via the lazy reopen.
+    func testSuspendReopensLazily() async {
+        let store = MessageStore.shared
+        let instance = "test-\(UUID().uuidString)"
+        var p = MessagePayload()
+        p.text = "written before the suspend"
+        await store.upsert(instance: instance, thread: "t1", [
+            .init(id: 1, at: 100, edited: false, reactions: [], payload: p)
+        ])
+        await store.suspend()
+        let page = await store.page(instance: instance, thread: "t1")
+        XCTAssertEqual(page.first?.payload.text, "written before the suspend")
+        // And a fresh write after the close still lands.
+        p.text = "written after"
+        await store.upsert(instance: instance, thread: "t1", [
+            .init(id: 2, at: 200, edited: false, reactions: [], payload: p)
+        ])
+        let again = await store.page(instance: instance, thread: "t1")
+        XCTAssertEqual(again.count, 2)
+        await store.clear(instance: instance)
+    }
 }

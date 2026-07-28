@@ -138,6 +138,21 @@ public actor MessageStore {
         sqlite3_exec(handle, sql, nil, nil, nil)
     }
 
+    /// Close the connection so nothing spans suspension. Holding a file lock
+    /// in a shared (app-group) container while suspended is the 0xdead10cc
+    /// RunningBoard kill — four of them on a daily-driver phone 26–28 Jul
+    /// 2026: the app suspended mid-write (or mid-3s busy_timeout wait on the
+    /// NSE's write lock) and the system executed it. Called when the iOS app
+    /// backgrounds, when a Background App Refresh pass ends, and after the
+    /// NSE's per-push ingest; every op reopens lazily via open(), so this is
+    /// pure lock hygiene — actor serialization means no in-flight statement
+    /// can be interrupted (statements are prepared and finalized per call).
+    public func suspend() {
+        guard let db else { return }
+        sqlite3_close(db)
+        self.db = nil
+    }
+
     // ---- ingest -------------------------------------------------------------
 
     /// Upsert a decrypted batch (history page or a single live frame). Existing

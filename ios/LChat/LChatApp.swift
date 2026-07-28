@@ -463,6 +463,11 @@ struct RootView: View {
             // Leaving for the background arms the next Background App Refresh
             // wake, so chats keep syncing into the local store while we sleep.
             if phase == .background, !app.instances.isEmpty { BackgroundRefresh.schedule() }
+            // …and releases the shared store's sqlite connection: a lock on an
+            // app-group file held across suspension is the 0xdead10cc kill
+            // (MessageStore.suspend). Queued behind any in-flight op; the next
+            // op reopens lazily.
+            if phase == .background { Task { await MessageStore.shared.suspend() } }
         }
         // A push landing while we're open (see PushManager.inboxPing) refreshes live.
         .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
