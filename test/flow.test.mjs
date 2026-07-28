@@ -13,7 +13,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 // A fake io that mirrors the real engine surface: say dedupes by key||text
 // (like eleven.js) but always re-arms chips; verbs return scripted results.
-function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, myName = "", envExtra = {} } = {}) {
+function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, myName = "", planBook = null, envExtra = {} } = {}) {
   const h = {
     transcript: [], // { text, chips: [labels], extra }
     verbLog: [],
@@ -32,7 +32,23 @@ function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, my
     respond: () => {},
     typing: null,
     sender: { name: "Eleven", kind: "bot" },
-    bridge: { myName: () => h.myName, enrolled: () => h.enrolled, fromHome: () => h.fromHome },
+    bridge: {
+      myName: () => h.myName,
+      enrolled: () => h.enrolled,
+      fromHome: () => h.fromHome,
+      // The plan step's price book (#1374) — mirrors apps/setup.js's getters;
+      // absent (the default) skips the step, like a self-hosted space.
+      planPrices: () => !!planBook,
+      planTeam: () => !!(planBook && planBook.team),
+      planCommunity: () => !!(planBook && planBook.community),
+      planFamily: () => !!(planBook && planBook.family),
+      planNameTeam: () => (planBook && planBook.team && planBook.team.name) || "",
+      planPriceTeam: () => (planBook && planBook.team && planBook.team.price) || "",
+      planNameCommunity: () => (planBook && planBook.community && planBook.community.name) || "",
+      planPriceCommunity: () => (planBook && planBook.community && planBook.community.price) || "",
+      planNameFamily: () => (planBook && planBook.family && planBook.family.name) || "",
+      planPriceFamily: () => (planBook && planBook.family && planBook.family.price) || "",
+    },
     space: { name: "Old Name", nameSet: false },
     onEnd: () => (h.ended = true),
   };
@@ -432,6 +448,87 @@ await test("setup: native creator — greeting shows, name pre-set, passkey neve
   const chipLabels = h.transcript.flatMap((t) => t.chips || []); // harness stores labels
   assert.equal(chipLabels.includes("Take the tour"), false, "the tour stays web-only");
   assert.ok(chipLabels.includes("Open admin"), "native hops to Admin");
+});
+
+await test("setup: the plan step — asked with a price book, priced from it, recorded on 'plan'", async () => {
+  // #1374: "who is this space for?" lives in the conversation; the create
+  // slider is never pay-gated. Names + prices interpolate from the book.
+  const book = {
+    team: { key: "business", name: "Business", price: "€11 per person per year" },
+    community: { key: "community", name: "Community & Friends", price: "€0.11 per member per year (€11 minimum)" },
+    family: { key: "family", name: "Family", price: "€5.50 a year" },
+  };
+  const h = harness({
+    myName: "Paul",
+    planBook: book,
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true },
+  });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+
+  const q = h.transcript.find((t) => t.extra.key === "q-plan");
+  assert.ok(q, "the plan question is asked");
+  assert.match(q.text, /who is this space for\?/);
+  assert.deepEqual(q.chips, ["A team", "A community", "Family & friends", "Keep it free"]);
+
+  await h.tap("A team");
+  const price = h.transcript.find((t) => t.extra.key === "q-plan-team");
+  assert.match(price.text, /Business: €11 per person per year/, "name + price come from the book, not the script");
+  await h.tap("Choose Business");
+  assert.deepEqual(h.records.find((r) => r.step === "plan"), {
+    step: "plan",
+    label: "chose the Business plan — payment waits at the finish line",
+    value: "team",
+  });
+
+  // The keys pitch follows; decline through to finish — which carries the
+  // plan note and the payment chip (an action chip, never a side effect).
+  await h.tap("Not now");
+  await h.tap("I understand the risk");
+  assert.ok(h.transcript.find((t) => /the plan you picked — tap below/.test(t.text)));
+  await h.tap("Set up your plan");
+  assert.ok(h.verbLog.find((v) => v[0] === "openPlanCheckout"), "the chip fires the checkout verb");
+  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"), "the flow still completes");
+});
+
+await test("setup: the plan step — 'Keep it free' records free; a partial book trims its chips", async () => {
+  const h = harness({
+    myName: "Paul",
+    planBook: { family: { key: "family", name: "Family", price: "€5.50 a year" } },
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true },
+  });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  const q = h.transcript.find((t) => t.extra.key === "q-plan");
+  assert.deepEqual(q.chips, ["Family & friends", "Keep it free"], "only tiers the book offers get chips");
+  await h.tap("Family & friends");
+  await h.tap("Keep it free");
+  assert.deepEqual(h.records.find((r) => r.step === "plan"), { step: "plan", label: "kept this space free", value: "free" });
+  // No plan chosen → no payment note and no payment chip at the finish.
+  await h.tap("Not now");
+  await h.tap("I understand the risk");
+  assert.equal(h.transcript.some((t) => /the plan you picked/.test(t.text)), false);
+  assert.equal(h.transcript.flatMap((t) => t.chips || []).includes("Set up your plan"), false);
+});
+
+await test("setup: the plan step vanishes without a price book, on native, and once done", async () => {
+  // No book (self-hosted, billing off, unreachable): straight to keys.
+  const h = harness({ myName: "Paul", done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true } });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  assert.equal(h.transcript.some((t) => t.extra.key === "q-plan"), false);
+  assert.ok(h.transcript.find((t) => /Now the most important thing of all/.test(t.text)));
+
+  // Done (answered on another client): never re-asked, even with a book.
+  const book = { family: { key: "family", name: "Family", price: "€5.50 a year" } };
+  const h2 = harness({
+    myName: "Paul",
+    planBook: book,
+    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true, plan: true },
+  });
+  runFlow(SETUP_FLOW, h2.env, h2.io);
+  await tick();
+  assert.equal(h2.transcript.some((t) => t.extra.key === "q-plan"), false);
 });
 
 await test("engine: template + condition mini-language", () => {
