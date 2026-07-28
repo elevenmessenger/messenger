@@ -560,8 +560,22 @@ struct RootView: View {
     private func routeNotificationTap() {
         guard let threadID = push.pendingThreadID else { return }
         push.pendingThreadID = nil
-        guard let entry = SharedThreadKeys.lookup(threadID: threadID),
-              let inst = app.instances.first(where: { $0.origin == entry.origin }) else { return }
+        // The parked SharedThreadKeys entry is the fast path; a stale or
+        // missing park falls back to the spaces' thread snapshots, then to
+        // the only signed-in space (NotificationRoute) — a tap must never
+        // silently strand the member on the chat list.
+        let inst: SavedInstance
+        switch NotificationRoute.resolve(threadID: threadID, instances: app.instances) {
+        case .parkedKey(let i), .snapshot(let i), .onlySpace(let i):
+            inst = i
+        case .unresolved:
+            // Multi-space and the thread is in none of their records — no
+            // safe guess exists. Leave the member where the launch landed
+            // them, and say why in the log (the one place field reports of
+            // "the tap did nothing" can be diagnosed from).
+            NSLog("notification tap: thread not resolvable to a space, dropped")
+            return
+        }
         if nav.instanceID != inst.id {
             nav.selectInstance(inst)
         }

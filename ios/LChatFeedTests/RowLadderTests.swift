@@ -132,7 +132,7 @@ final class RowLadderTests: XCTestCase {
                     blocks: MessageBubble.cachedTree(m.text),
                     ctx: .init(fontSize: 15,
                                ink: m.mine ? .white : .primary,
-                               mine: m.mine)))
+                               mine: m.mine, mentions: nil)))
             default:
                 inner = AnyView(Text(m.text).font(.system(size: 15)))
             }

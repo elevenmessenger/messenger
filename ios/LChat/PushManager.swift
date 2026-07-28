@@ -47,6 +47,22 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
         BackgroundRefresh.register()
         // Signposts + (consent-gated) perf recording — apps only, never the NSE.
         Perf.install()
+        #if DEBUG
+        // The sim rig's notification-tap door (the LCHAT_DEV_JOIN pattern): a
+        // thread id in the environment replays a tap's exact effect — what
+        // didReceive below does — shortly after launch, so the cold-launch
+        // tap route can run unattended in the simulator, where no script can
+        // press a springboard banner.
+        if let thread = ProcessInfo.processInfo.environment["LCHAT_TEST_TAP_THREAD"],
+           !thread.isEmpty {
+            let delay = Double(ProcessInfo.processInfo
+                .environment["LCHAT_TEST_TAP_DELAY"] ?? "") ?? 0.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                Self.forceScrollThreadID = thread
+                self?.pendingThreadID = thread
+            }
+        }
+        #endif
         return true
     }
 
