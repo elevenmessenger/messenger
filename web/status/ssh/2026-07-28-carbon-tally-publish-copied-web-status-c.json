@@ -1,0 +1,9 @@
+{
+  "date": "2026-07-28",
+  "operator": "Paul Campbell",
+  "window": "06:15\u201306:25 UTC",
+  "why": "Carbon tally publish: copied web/status/carbon.json to the box status-pages dir after accrual PR #1364",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1364"
+  ]
+}
