@@ -609,10 +609,10 @@ struct ThreadDestination: View {
                 if let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store, path: $path) {
                     screen
                 } else {
-                    AppThreadScreen(instance: store.instance, thread: t, store: store)
+                    AppThreadScreen(instance: store.instance, thread: t, store: store, path: $path)
                 }
             default:
-                AppThreadScreen(instance: store.instance, thread: t, store: store)
+                AppThreadScreen(instance: store.instance, thread: t, store: store, path: $path)
             }
         }
     }

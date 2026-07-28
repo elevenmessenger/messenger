@@ -34,13 +34,17 @@ struct AppThreadScreen: View {
     // The app posts into its chat, the member doesn't (Admin's update stream —
     // the manifest's chatReadOnly): the native feed drops its composer.
     private let chatReadOnly: Bool
+    // Passed through to the chat view: its profile cards hop threads.
+    @Binding private var path: [Route]
     @Environment(\.dismiss) private var dismiss
 
     @MainActor
-    init(instance: SavedInstance, thread: ChatThread, store: ThreadStore) {
+    init(instance: SavedInstance, thread: ChatThread, store: ThreadStore,
+         path: Binding<[Route]>) {
         self.instance = instance
         self.thread = thread
         self.store = store
+        self._path = path
         switch store.registry.presentation(thread.appId ?? "") {
         case .companion(let defaultView, let chatOnly, let readOnly):
             hasChat = true
@@ -64,7 +68,7 @@ struct AppThreadScreen: View {
     var body: some View {
         if mode == "chat", hasChat {
             NativeChatScreen(instance: instance, thread: thread, store: store,
-                             readOnlyChat: chatReadOnly,
+                             path: $path, readOnlyChat: chatReadOnly,
                              appView: hasInterface ? $mode : nil)
         } else {
             AppInterfacePane(instance: instance, thread: thread,
