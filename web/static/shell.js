@@ -145,7 +145,7 @@ import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
-import { editGroup, openOrCreateDM, showMembers, viewProfile, confirmRemoveFromSpace, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
+import { editGroup, showMembers, viewProfile, confirmRemoveFromSpace, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
 import { existingDM, showNewChat, showMembership, flash, showDiscover, showApps, createThread, pickerApps } from "/static/newchat.js";
 import { addDevice, openInApp } from "/static/adddevice.js";
 import { loadTiers, applyTiers, setTierShown, subscribeToLevel, cancelLevelSub, resumeLevelSub, changeLevelSub, levelPortal, billingDate, levelPrice, ensureTierKeys } from "/static/billingui.js";
@@ -5222,14 +5222,14 @@ setChatAppHost({
     const e = roster.find((x) => x.user_id === uid);
     return displayNameFor(nicknames[uid], e && e.label);
   },
-  // Mentions: the roster's (client-decrypted) display names, and the original
-  // tap-a-mention member menu (Message them …). Deliberately the PUBLISHED
-  // names, not my nicknames — a mention travels as text every member must
-  // resolve, so "@Dermo" would highlight for no one else.
+  // Mentions: the roster's (client-decrypted) display names. Deliberately the
+  // PUBLISHED names, not my nicknames — a mention travels as text every member
+  // must resolve, so "@Dermo" would highlight for no one else. Tapping one
+  // opens the member's profile card (Message them, mute, block, …).
   mentionNames: () => roster.map((e) => e.label).filter(Boolean),
-  mention: (label, anchor) => {
+  mention: (label) => {
     const entry = roster.find((e) => e.label === label);
-    if (entry && entry.user_id !== myUserId) openMentionMenu(entry, anchor);
+    if (entry && entry.user_id !== myUserId) viewProfile(entry.user_id);
   },
   // Renderers gate the tappable @mention affordance on this so a self-mention
   // stays a plain bold chip (no link, no menu) — matching the classic feed.
@@ -8647,33 +8647,6 @@ function typeaheadItems(tok) {
   ].slice(0, 8);
 }
 
-
-// Small menu anchored to a tapped @mention. One action for now — message the
-// person (reopen the existing DM, or start one) — with room to grow.
-function openMentionMenu(entry, anchor) {
-  document.querySelector(".mention-menu")?.remove();
-  const pop = document.createElement("div");
-  pop.className = "mention-menu";
-  const msg = document.createElement("button");
-  msg.className = "mention-menu-item";
-  msg.textContent = `Message ${entry.label}`;
-  msg.onclick = () => {
-    pop.remove();
-    openOrCreateDM(entry.user_id);
-  };
-  pop.appendChild(msg);
-  document.body.appendChild(pop);
-  const r = anchor.getBoundingClientRect();
-  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
-  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
-  const close = (e) => {
-    if (!pop.contains(e.target)) {
-      pop.remove();
-      document.removeEventListener("pointerdown", close, true);
-    }
-  };
-  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
-}
 
 // A centered modal sheet. Click the backdrop or Esc to dismiss.
 function modal() {

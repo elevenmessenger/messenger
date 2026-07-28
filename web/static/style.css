@@ -1528,28 +1528,6 @@ select:disabled { opacity: 0.5; cursor: default; }
 .mention { font-weight: 600; }
 .mention-link { cursor: pointer; }
 .mention-link:hover { text-decoration: underline; text-underline-offset: 2px; }
-/* the little menu a tapped mention opens (anchored + fixed, like .emoji-picker) */
-.mention-menu {
-  position: fixed;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: 0 12px 40px var(--shadow);
-  padding: 6px;
-  z-index: 60;
-}
-.mention-menu-item {
-  display: block;
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  color: var(--ink);
-  border-radius: 8px;
-  padding: 9px 14px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.mention-menu-item:hover { background: var(--bubble-them); }
 
 .composer {
   display: flex;
