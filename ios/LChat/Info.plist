@@ -43,7 +43,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Camera access is needed to scan QR codes for joining chats</string>
+	<string>Camera access lets you take photos to share in chats and scan QR codes for joining</string>
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>INSendMessageIntent</string>
