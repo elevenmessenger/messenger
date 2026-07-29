@@ -506,3 +506,96 @@ func TestApplyNoRootSSH(t *testing.T) {
 		t.Fatal("idempotent apply over an ineffective drop-in should error")
 	}
 }
+
+func TestCountAuthorizedKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		n    int
+		ok   bool
+	}{
+		{"one ed25519", "ssh-ed25519 AAAAC3Nza james@mac\n", 1, true},
+		{"two with comments and blanks", "# ci key\nssh-ed25519 AAAA a\n\nsk-ssh-ed25519@openssh.com BBBB b\n", 2, true},
+		{"ecdsa", "ecdsa-sha2-nistp256 AAAA\n", 1, true},
+		{"empty", "", 0, false},
+		{"whitespace only", "\n  \n", 0, false},
+		{"junk line", "ssh-ed25519 AAAA ok\nnot a key\n", 0, false},
+		{"missing key body", "ssh-ed25519\n", 0, false},
+	}
+	for _, c := range cases {
+		n, err := countAuthorizedKeys([]byte(c.in))
+		if (err == nil) != c.ok || n != c.n {
+			t.Errorf("%s: n=%d err=%v, want n=%d ok=%v", c.name, n, err, c.n, c.ok)
+		}
+	}
+}
+
+// TestAddOperatorAccount drives the whole verb through the exec/user seams:
+// the create path must run useradd, the converge path must not, and a bad
+// keys pipe must fail BEFORE any account command runs — with root SSH off, a
+// clobbered authorized_keys is a console/rescue trip.
+func TestAddOperatorAccount(t *testing.T) {
+	oldRun, oldLookup := runAccountCmd, lookupAccount
+	defer func() { runAccountCmd, lookupAccount = oldRun, oldLookup }()
+
+	home := t.TempDir()
+	exists := false
+	var calls []string
+	runAccountCmd = func(name string, args ...string) error {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if name == "useradd" {
+			exists = true
+		}
+		return nil
+	}
+	lookupAccount = func(string) (string, int, int, bool) {
+		return home, os.Getuid(), os.Getgid(), exists
+	}
+
+	keys := "ssh-ed25519 AAAA james@mac\nssh-ed25519 BBBB james@laptop\n"
+	if err := addOperatorAccount("james", strings.NewReader(keys)); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	want := []string{"groupadd -f lchat-operators", "useradd -m -s /bin/bash james",
+		"usermod -aG lchat-operators,systemd-journal james"}
+	if strings.Join(calls, ";") != strings.Join(want, ";") {
+		t.Errorf("create calls = %v, want %v", calls, want)
+	}
+	ak := filepath.Join(home, ".ssh", "authorized_keys")
+	if b, err := os.ReadFile(ak); err != nil || string(b) != keys {
+		t.Errorf("authorized_keys = %q, %v", b, err)
+	}
+	for p, want := range map[string]os.FileMode{filepath.Join(home, ".ssh"): 0o700, ak: 0o600} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s mode = %v, want %v", p, fi.Mode().Perm(), want)
+		}
+	}
+
+	// Converge an existing account with a rotated key set: no useradd, and
+	// the file is REPLACED, not appended.
+	calls = nil
+	rotated := "ssh-ed25519 CCCC james@new\n"
+	if err := addOperatorAccount("james", strings.NewReader(rotated)); err != nil {
+		t.Fatalf("converge: %v", err)
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, "useradd") {
+			t.Errorf("converge ran useradd: %v", calls)
+		}
+	}
+	if b, _ := os.ReadFile(ak); string(b) != rotated {
+		t.Errorf("rotated authorized_keys = %q, want replacement", b)
+	}
+
+	// Bad pipes and bad names fail before any account command.
+	calls = nil
+	if err := addOperatorAccount("james", strings.NewReader("")); err == nil {
+		t.Error("empty stdin should error")
+	}
+	if err := addOperatorAccount("James Adam", strings.NewReader(rotated)); err == nil {
+		t.Error("invalid account name should error")
+	}
+	if len(calls) != 0 {
+		t.Errorf("failed runs still executed commands: %v", calls)
+	}
+}

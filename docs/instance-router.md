@@ -693,7 +693,15 @@ else binds a unix socket and needs no capabilities (`CapabilityBoundingSet=`).
   Thereafter operators are named users over the tunnel; root capability exists
   only through the allowlist, and anything new that needs root gets a line
   added **via a reviewed PR + redeploy**, never a root shell or a hand-edit on
-  the box. Two small helpers back the allowlist, because a couple of routine
+  the box.
+  **Operators who join after the lockdown** are added the same no-root-shell
+  way: an existing operator runs `ops provision operator <name> <box>
+  (--github <handle> | --keys-file <path>)`, which drives the allowlisted
+  `bootstrap --add-operator <name>` with the keys piped on stdin — account +
+  groups + `authorized_keys` (replaced, so re-running is also key rotation).
+  The account is only half of access: the joiner's WireGuard peer must be on
+  the box's `wg0` too, or nothing routes. (Encoded after kepler was found
+  carrying an operator's peer but no account, 2026-07-29.) Two small helpers back the allowlist, because a couple of routine
   privileged ops don't fit a fixed command line — install both alongside the
   sudoers file (`/usr/local/sbin/…`, mode `0755`):
     - **`deploy/lchat-env-install`** places a secret:

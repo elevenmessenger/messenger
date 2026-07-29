@@ -4,10 +4,13 @@ import (
 	"embed"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -548,6 +551,125 @@ func applyNoRootSSH(confPath string) (changed bool, err error) {
 	return changed, nil
 }
 
+// --- operator accounts -------------------------------------------------------
+
+// The account half of the hardening recipe's operator-setup stage
+// (docs/instance-router.md § Hardening), encoded because a box hardened before
+// an operator joined it has no root shell left to add them with — kepler
+// carried James's WireGuard peer but no account (2026-07-29). The allowlisted
+// `sudo -n /opt/lchat/lchat bootstrap --add-operator <name>` over the tunnel
+// is the remaining root-capable path; the keys ride stdin so the committed
+// sudoers line (`/opt/lchat/lchat *`) already covers it.
+
+// Conservative unix account names only — this lands in useradd's argv.
+var operatorNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// countAuthorizedKeys confirms the piped bytes LOOK like an authorized_keys
+// file and counts the keys. Installing an empty or wrong file as someone's
+// login credentials must fail loudly here — with root SSH off, a clobbered
+// key file is a console/rescue trip.
+func countAuthorizedKeys(b []byte) (int, error) {
+	n := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 2 || !(strings.HasPrefix(f[0], "ssh-") || strings.HasPrefix(f[0], "ecdsa-") || strings.HasPrefix(f[0], "sk-")) {
+			return 0, fmt.Errorf("stdin line %q is not a public key", line)
+		}
+		n++
+	}
+	if n == 0 {
+		return 0, fmt.Errorf("no keys on stdin — pipe the operator's authorized_keys content in")
+	}
+	return n, nil
+}
+
+// runAccountCmd is the exec seam for the user/group commands — a var so tests
+// record instead of running (the chownToService pattern).
+var runAccountCmd = func(name string, args ...string) error {
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// lookupAccount is the user-database seam: home dir + numeric ids, or
+// exists=false. A var for the same reason.
+var lookupAccount = func(name string) (home string, uid, gid int, exists bool) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return "", 0, 0, false
+	}
+	uid, _ = strconv.Atoi(u.Uid)
+	gid, _ = strconv.Atoi(u.Gid)
+	return u.HomeDir, uid, gid, true
+}
+
+// addOperatorAccount converges one named operator: the account, its groups
+// (lchat-operators carries the sudo allowlist, systemd-journal the log
+// reads), and ~/.ssh/authorized_keys REPLACED by the piped keys —
+// replacement, not append, so re-running with a fresh key set is also the
+// rotation path. Idempotent like the rest of bootstrap.
+func addOperatorAccount(name string, keys io.Reader) error {
+	if !operatorNameRe.MatchString(name) {
+		return fmt.Errorf("invalid operator name %q (want lowercase, [a-z][a-z0-9-]{0,31})", name)
+	}
+	b, err := io.ReadAll(io.LimitReader(keys, 1<<20))
+	if err != nil {
+		return err
+	}
+	nkeys, err := countAuthorizedKeys(b)
+	if err != nil {
+		return err
+	}
+	// -f converges on a box whose operator-setup stage already made the group.
+	if err := runAccountCmd("groupadd", "-f", "lchat-operators"); err != nil {
+		return err
+	}
+	_, _, _, existed := lookupAccount(name)
+	if !existed {
+		if err := runAccountCmd("useradd", "-m", "-s", "/bin/bash", name); err != nil {
+			return err
+		}
+	}
+	if err := runAccountCmd("usermod", "-aG", "lchat-operators,systemd-journal", name); err != nil {
+		return err
+	}
+	home, uid, gid, ok := lookupAccount(name)
+	if !ok {
+		return fmt.Errorf("account %s missing after create", name)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(sshDir, 0o700); err != nil {
+		return err
+	}
+	akPath := filepath.Join(sshDir, "authorized_keys")
+	if err := os.WriteFile(akPath, b, 0o600); err != nil {
+		return err
+	}
+	for _, p := range []string{sshDir, akPath} {
+		if err := os.Chown(p, uid, gid); err != nil {
+			return err
+		}
+	}
+	verb := "converged"
+	if !existed {
+		verb = "created"
+	}
+	noun := "keys"
+	if nkeys == 1 {
+		noun = "key"
+	}
+	fmt.Printf("bootstrap: operator %s %s — groups lchat-operators+systemd-journal, %d %s installed\n", name, verb, nkeys, noun)
+	return nil
+}
+
 // runBootstrap installs the systemd units + runtime dir and starts the router, so
 // provisioning a fresh box is one command after the binary is copied to
 // /opt/lchat/lchat. Idempotent — safe to re-run. See docs/instance-router.md.
@@ -560,7 +682,18 @@ func runBootstrap(args []string) {
 	linksApex := fs.String("links-apex", "", "make this box the short-link apex for this host (starts the redirector and routes the host at it); without it, a box that isn't already routed as the apex doesn't run the redirector at all")
 	noUpdateTimer := fs.Bool("no-update-timer", false, "ensure the hourly auto-updater is DISABLED instead of enabled (for boxes that must never track a release channel, e.g. the dev mesh)")
 	sshNoRoot := fs.Bool("ssh-noroot", false, "ONLY converge the root-SSH lockdown (PermitRootLogin no drop-in + sshd reload) — refused until the lchat-operators group has members")
+	addOperator := fs.String("add-operator", "", "ONLY create/converge the named operator account (groups lchat-operators+systemd-journal; ~/.ssh/authorized_keys REPLACED from stdin) — the allowlist-reachable form of the operator-setup stage")
 	_ = fs.Parse(args)
+
+	// --add-operator is operator-setup for a box that already shut root out:
+	// an existing operator adds the next one over the tunnel, keys on stdin
+	// (`ops provision operator` is the front door).
+	if *addOperator != "" {
+		if err := addOperatorAccount(*addOperator, os.Stdin); err != nil {
+			die("bootstrap: --add-operator: %v", err)
+		}
+		return
+	}
 
 	// --ssh-noroot is the scoped, allowlist-reachable form of the hardening
 	// recipe's last step: on a box where root SSH is already unreachable (keys
