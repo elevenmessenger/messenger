@@ -67,7 +67,7 @@ targets:
         # builds don't stall on the per-build "Missing Compliance" prompt.
         ITSAppUsesNonExemptEncryption: false
         CFBundleDisplayName: Eleven
-        NSCameraUsageDescription: Camera access is needed to scan QR codes for joining chats
+        NSCameraUsageDescription: Camera access lets you take photos to share in chats and scan QR codes for joining
         UILaunchScreen: {}
         # Communication notifications (sender's photo on message banners): the
         # system requires the intent to be declared here, alongside the
