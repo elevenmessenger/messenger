@@ -104,21 +104,77 @@ public struct ElevenChatView: View {
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
             fieldPill
-            Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, input.trimmingCharacters(in: .whitespaces).isEmpty
-                        ? AnyShapeStyle(.gray.opacity(0.5))
-                        : AnyShapeStyle(theme.accent.resolved(scheme)))
+            // A labelled ask's dismiss X (#1375) borrows the send disc's slot
+            // while it's free — typing swaps Send back in, the exact feel of
+            // the web's .composer-label-x.
+            if model.composerLabel != nil && input.isEmpty {
+                dismissAskButton
+            } else {
+                sendButton
             }
-            .buttonStyle(.plain)
-            .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
-            .accessibilityLabel("Send")
-            .padding(.bottom, 2)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .background(askEscapeCatcher)
+    }
+
+    private var sendButton: some View {
+        Button(action: send) {
+            Image(systemName: "arrow.up.circle.fill")
+                .font(.system(size: 28))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, input.trimmingCharacters(in: .whitespaces).isEmpty
+                    ? AnyShapeStyle(.gray.opacity(0.5))
+                    : AnyShapeStyle(theme.accent.resolved(scheme)))
+        }
+        .buttonStyle(.plain)
+        .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+        .accessibilityLabel("Send")
+        .padding(.bottom, 2)
+    }
+
+    // Back to a regular input without answering: quiet ink in the send disc's
+    // exact geometry (28pt — comfortably over the 24pt floor). Escape is the
+    // keyboard twin wherever a hardware keyboard exists — primarily the Mac.
+    private var dismissAskButton: some View {
+        Button(action: dismissAsk) {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 28))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.cancelAction)
+        .accessibilityLabel("Dismiss question")
+        .padding(.bottom, 2)
+    }
+
+    // Escape with text already typed still dismisses (the web's Escape branch
+    // isn't gated on an empty field): while Send occupies the slot, a
+    // zero-size stand-in carries the cancel action — never rendered, never a
+    // focus stop. Exactly one cancel-action button exists at a time.
+    @ViewBuilder private var askEscapeCatcher: some View {
+        if model.composerLabel != nil && !input.isEmpty {
+            Button(action: dismissAsk) { Color.clear }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .focusable(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    // Wave the question off: disarm the flow's waiter and drop the pill
+    // (cancelAnswer clears label + hint), so the next plain message is an
+    // ordinary message, never a swallowed answer — the parked step re-arms on
+    // the next cold open, exactly like the web after a reload. Clearing the
+    // label re-keys the field's .id (the AppKit recreate-on-prompt-change
+    // dance), so the onChange handlers below hand focus back; the explicit
+    // set covers the button tap itself stealing first responder on the Mac.
+    private func dismissAsk() {
+        model.cancelAnswer()
+        DispatchQueue.main.async { focused = true }
     }
 
     // The bordered pill: optional inset label + the field (split out — one
