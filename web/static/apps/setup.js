@@ -65,6 +65,7 @@ export const app = defineApp({
     if (own && own.has(event.step)) return;
     cancelAnswer(threadId);
     running.delete(threadId);
+    clearRunTimers(threadId); // the old run's settle/probe timers die with it
     env.reentry = true;
     startSetup(env);
   },
@@ -80,6 +81,50 @@ const running = new Set();
 const runningEnvs = new Map(); // threadId → env
 const ownRecords = new Map(); // threadId → Set(step)
 const say = makeSay("setup", N.ev("say"));
+
+// ---- run-scoped timers (#1377) ----------------------------------------------
+// flow.js documents io.delay as cancellable; a bare setTimeout let a torn-down
+// run's settle/probe timers keep walking the old step graph beside the new
+// run — two engines on one thread. Every timer is ledgered per thread and
+// cleared on re-derive, on end, and at pagehide (the same-tab sign-in
+// navigation: an in-flight probe was persisting an orphan "I'll wait here…").
+const runTimers = new Map(); // threadId → Set(timeout id)
+export function delayFor(threadId) {
+  return (ms, fn) => {
+    let set = runTimers.get(threadId);
+    if (!set) runTimers.set(threadId, (set = new Set()));
+    const id = setTimeout(() => {
+      set.delete(id);
+      fn();
+    }, ms);
+    set.add(id);
+  };
+}
+export function clearRunTimers(threadId) {
+  const set = runTimers.get(threadId);
+  if (!set) return;
+  for (const id of set) clearTimeout(id);
+  runTimers.delete(threadId);
+}
+// Guarded for Node (the flow tests import this module without a DOM).
+if (typeof addEventListener === "function") {
+  addEventListener("pagehide", () => {
+    for (const threadId of [...runTimers.keys()]) clearRunTimers(threadId);
+  });
+}
+
+// waitForRecordEchoes: records ride the WebSocket, and a same-tab redirect can
+// outrun their echoes and lose the step answered right before "Sign in" — the
+// quick form already waits exactly like this (onboardingui.js). Capped, so a
+// lost echo can never wedge the ceremony.
+export async function waitForRecordEchoes(threadId, app, own) {
+  if (!own || !own.size) return;
+  const settled = (step) => {
+    const st = appStateFor(threadId, app);
+    return !!(st && st.steps && st.steps[step] && st.steps[step].done);
+  };
+  for (let i = 0; i < 20 && ![...own].every(settled); i++) await new Promise((r) => setTimeout(r, 100));
+}
 
 // ---- the plan step's price data (#1374) -------------------------------------
 
@@ -132,7 +177,9 @@ function verb(name, args, env) {
     case "adoptServerPhoto":
       return bridge.adoptServerPhoto(env.threadId, args[0], args[1]);
     case "savePasskey":
-      return bridge.savePasskey();
+      // Wait for this run's record echoes before the same-tab navigation —
+      // the redirect must not outrun the step recorded just before the tap.
+      return waitForRecordEchoes(env.threadId, "setup", ownRecords.get(env.threadId)).then(() => bridge.savePasskey());
     case "markSetupComplete":
       return bridge.markSetupComplete();
     case "deferBackupReminders":
@@ -184,6 +231,9 @@ export function startSetup(env) {
     // than pitching passkeys from scratch. Must be forwarded here — the flow's
     // bridge.* only sees what env.bridge exposes.
     fromHome: () => setupBridge().fromHome(),
+    // Whether signing in is possible at all — self-hosted spaces have no home
+    // server, and the flow skips the un-actionable pitch (#1377).
+    canEnrol: () => !!window.__homeOrigin,
     // The plan step's price book (#1374) — absent means the step is skipped.
     planPrices: () => !!planBook,
     planTeam: () => !!(planBook && planBook.team),
@@ -200,6 +250,7 @@ export function startSetup(env) {
     running.delete(env.threadId);
     runningEnvs.delete(env.threadId);
     ownRecords.delete(env.threadId);
+    clearRunTimers(env.threadId);
     if (env.live) env.live.flowState(false); // un-mute the real Eleven
   };
   if (env.live) env.live.flowState(true); // the script has the floor (one Eleven)
@@ -221,7 +272,7 @@ export function startSetup(env) {
       return !!(st && st.steps && st.steps[step] && st.steps[step].done);
     },
     imgSource: (token) => (token === "$serverAvatar" ? "/api/server-avatar?t=" + Date.now() : token),
-    delay: (ms, fn) => setTimeout(fn, ms),
+    delay: delayFor(env.threadId),
   };
   // The plan step's price book rides alongside the space info — both settle
   // before the flow starts, so every bridge getter stays synchronous.

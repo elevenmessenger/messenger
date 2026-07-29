@@ -672,6 +672,18 @@
           "goto": "finish"
         },
         {
+          "if": "done",
+          "goto": "finish"
+        },
+        {
+          "if": "!bridge.canEnrol",
+          "recordIfNew": {
+            "label": "This browser holds this space's key",
+            "value": "local"
+          },
+          "goto": "finish"
+        },
+        {
           "if": "bridge.fromHome",
           "goto": "keys-home"
         }
@@ -857,14 +869,20 @@
             "That's it — {space.name|your space} is ready! 🎉\n\n",
             "Everything we just set up lives in your Admin panel — invite links, the space's name and photo, who can invite. Type `/admin` anywhere to open it; it's yours alone as this space's admin.",
             {
-              "if": "!vars.backedUp",
+              "if": {
+                "all": [
+                  "!vars.backedUp",
+                  "bridge.canEnrol"
+                ]
+              },
               "text": "\n\nOne more reminder before you go: you haven't signed in, so this browser holds the only key to this space. If it's lost or cleared, the space is gone with it — for everyone. Sign in any time and it's safe."
             },
             {
               "if": "vars.planTier",
               "text": "\n\nAnd the plan you picked — tap below whenever you're ready to set up the payment. Your space runs free until then."
             }
-          ]
+          ],
+          "key": "q-finish"
         },
         {
           "text": "Where would you like to start?"
@@ -872,7 +890,12 @@
       ],
       "chips": [
         {
-          "if": "!vars.backedUp",
+          "if": {
+            "all": [
+              "!vars.backedUp",
+              "bridge.canEnrol"
+            ]
+          },
           "label": "Sign in",
           "advancing": false,
           "effect": {

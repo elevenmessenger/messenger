@@ -455,6 +455,20 @@ export default {
           sayIfNew: "You're signed in — your space's key is safe. ✅",
           goto: "finish",
         },
+        // Answered in an earlier session, but this browser isn't enrolled
+        // ("Continue" after a detour, "I understand the risk", a lost local
+        // flag): the step is DONE — never re-pitch it. Without this entry the
+        // flow re-asked on every resume and never reached finish, so
+        // markSetupComplete never ran (#1377). backedUp stays false, so the
+        // finish line still carries the honest reminder.
+        { if: "done", goto: "finish" },
+        // No home server to sign in with (self-hosted): the pitch would be a
+        // dead-end chip — record the honest state and move on (#1377).
+        {
+          if: "!bridge.canEnrol",
+          recordIfNew: { label: "This browser holds this space's key", value: "local" },
+          goto: "finish",
+        },
         // Someone who created this space from their Eleven sign-in page already
         // holds an account — don't pitch signing in from scratch, offer to add
         // this space's key to it (keys-home).
@@ -590,9 +604,11 @@ export default {
             "That's it — {space.name|your space} is ready! 🎉\n\n",
             "Everything we just set up lives in your Admin panel — invite links, the space's name and photo, who can invite. Type `/admin` anywhere to open it; it's yours alone as this space's admin.",
             // The one honest parting warning for an admin who chose "Not now":
-            // plain consequences, no mechanism talk, and the way out right there.
+            // plain consequences, no mechanism talk, and the way out right
+            // there. Gated on canEnrol — a self-hosted admin has no sign-in
+            // to be reminded of.
             {
-              if: "!vars.backedUp",
+              if: { all: ["!vars.backedUp", "bridge.canEnrol"] },
               text:
                 "\n\nOne more reminder before you go: you haven't signed in, so this browser holds the only key to this space. If it's lost or cleared, the space is gone with it — for everyone. Sign in any time and it's safe.",
             },
@@ -604,13 +620,17 @@ export default {
               text: "\n\nAnd the plan you picked — tap below whenever you're ready to set up the payment. Your space runs free until then.",
             },
           ],
+          // A stable dedup key (welcome has q-finish too): without one the
+          // dedupe rides the rendered text, and a renamed space or a flipped
+          // backup state persisted a second finish bubble (#1377).
+          key: "q-finish",
         },
         { text: "Where would you like to start?" },
       ],
       chips: [
         // The parting reminder's action — finish-line chips stay live, and the
         // completion poll picks the sign-in up even after the flow has ended.
-        { if: "!vars.backedUp", label: "Sign in", advancing: false, effect: { verb: "savePasskey" } },
+        { if: { all: ["!vars.backedUp", "bridge.canEnrol"] }, label: "Sign in", advancing: false, effect: { verb: "savePasskey" } },
         // The chosen plan's payment (#1374): hands off to the home page's
         // upgrade picker with the tier pre-highlighted. Same tab — setup is
         // complete, and home brings you back to your list.

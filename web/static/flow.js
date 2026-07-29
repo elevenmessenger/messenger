@@ -152,7 +152,12 @@ export function runFlow(flow, env, io) {
   // folded hook), not a returning member: greeting them "Welcome back" once
   // per foreign answer would spam the feed.
   env.resumed = evalCond(env, flow.resumedIf || false);
-  if (env.resumed && !env.reentry
+  // Consume the reentry flag: one re-derive suppresses one greeting. Left
+  // set (the pre-#1377 bug) every later genuine resume in the same page life
+  // lost its "Welcome back".
+  const reentry = env.reentry;
+  env.reentry = false;
+  if (env.resumed && !reentry
       && !(flow.resumeUnless && evalCond(env, flow.resumeUnless)) && flow.resumeSay) {
     io.say(env, flow.resumeSay, null, { local: true });
   }
