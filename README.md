@@ -374,4 +374,4 @@ trained on the combined knowledge of all of humanity, so what it derives
 must be returned to humanity: any derivative you distribute stays open,
 bound by this same licence — and AI-written material keeps its 🤖 marker
 (spec: [docs/ai-markers.md](docs/ai-markers.md)). Canonical text and
-version history: https://11factor.org/gai-licence.
+version history: https://11factor.org/gaiest-licence.
