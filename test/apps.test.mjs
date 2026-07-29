@@ -44,6 +44,7 @@ import {
   NOTICE_COMPACT_AFTER_MS,
   awaitAnswer,
   cancelAnswer,
+  setAnswerCancelledHook,
   deliverAnswer,
   groupAppsApp,
   groupAppsFor,
@@ -1593,6 +1594,18 @@ await test("conversational answers: one waiter per thread, consumed on delivery"
   awaitAnswer("t2", () => {});
   cancelAnswer("t2");
   assert.equal(deliverAnswer("t2", "x", () => {}), false, "cancelled waiter never fires");
+});
+
+await test("conversational answers: every cancel fires the cancelled hook (#1375)", () => {
+  // chat.js registers this to clear the labelled composer — the dismiss X, a
+  // chip's cancelInput, and the folded re-derive all ride the same path.
+  const cleared = [];
+  setAnswerCancelledHook((threadId) => cleared.push(threadId));
+  awaitAnswer("t9", () => {});
+  cancelAnswer("t9");
+  cancelAnswer("t-idle"); // no waiter parked — the label still clears
+  assert.deepEqual(cleared, ["t9", "t-idle"]);
+  setAnswerCancelledHook(null);
 });
 
 await test("conversational answers: attachments ride the payload (the photo step)", () => {
