@@ -107,8 +107,11 @@ Same shape, one platform beat behind (iOS-first rule):
 
 1. Server: `serveAASA` adds the Mac app id
    (`J5NDF5PCD8.com.elevenmessenger.messenger.mac`) beside the iOS one —
-   today's payload names only iOS.
-2. Entitlements: the Mac gains its first `applinks` entries (same domains).
+   **done** (PR #1383).
+2. Entitlements: the Mac gains its first `applinks` entries (same domains) —
+   **done** (`LChatMac.entitlements`, with #1383's server half; the Mac App
+   ID needs the Associated Domains capability before a release build's
+   profile authorizes it).
 3. `LChatMacApp.onOpenURL` grows a second accepted URL family: join links →
    the same welcome card in a sheet.
 
@@ -118,11 +121,16 @@ here — it fires the custom scheme, which macOS routes unconditionally.
 
 ## What deliberately stays out
 
-- **No welcome *conversation* natively (yet).** The web's scripted joiner
-  conversation (name → photo → passkey, `welcome.flow.js`) is JS-only; the
-  conversation-scripts doc's Swift interpreter is real future work. The native
-  welcome card + the passkey nudge covers the essentials without it. When the
-  interpreter lands, the card can hand off to the full conversation.
+- ~~**No welcome *conversation* natively (yet).**~~ **Superseded — the
+  interpreter shipped.** The Swift flow interpreter is real now
+  (`FlowEngine.swift` running the bundled `Flows/welcome.json`, a byte-derived
+  copy of `welcome.flow.js` drift-gated by `test/flow.test.mjs`, hosted by
+  `ElevenConversationModel`), and a native member/DM-invite claim creates the
+  welcome app-thread and lands the joiner in the full conversation — which
+  asks their name — on both platforms (`SpaceClaim.claim` →
+  `WelcomeLanding.markPending`/`threadToLand`, #1376). The passkey ceremony
+  step stays web-only by design (`env.native` skips it — native access *is*
+  the sign-in).
 - **No QR scanning revival, no paste field.** Links open the app; that's the
   door. (The `NSCameraUsageDescription` string left from the retired QR flow
   should be dropped when the welcome card lands.)

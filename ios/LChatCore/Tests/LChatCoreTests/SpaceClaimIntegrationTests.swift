@@ -75,5 +75,61 @@ final class SpaceClaimIntegrationTests: XCTestCase {
                                            screenName: "Second Claimer")
             XCTFail("single-use invite claimed twice")
         } catch {}
+
+        // A setup (admin-granting) claim lands in the SETUP conversation, so
+        // the claim must NOT have created a welcome thread for the admin.
+        let adminThreads = await api.threads()
+        for th in adminThreads {
+            guard th.kind == "self", let nb = th.name_blob, !nb.isEmpty,
+                  let w = th.wrapped, !w.isEmpty,
+                  let rawT = try? ECIES.unwrap(wrappedB64: w, privPkcs8B64: inst.userPriv),
+                  let payload = try? GroupKey(rawKey: rawT)
+                      .decryptJSON(AppThreadPayload.self, blob: nb) else { continue }
+            XCTAssertNotEqual(payload.app, "welcome",
+                              "an admin-granting claim must not create a welcome thread")
+        }
+
+        // ---- the joiner side (#1376): a MEMBER invite claimed natively ------
+        // Mint a plain member invite (no grants_admin) and claim it as a
+        // second person — the Mac/iOS "Add from link" path.
+        let t2 = InviteCrypto.randomSecret()
+        let derived2 = try InviteCrypto.derive(t2)
+        var mint2 = URLRequest(url: base.appending(path: "/api/admin/key-invites"))
+        mint2.httpMethod = "POST"
+        mint2.setValue("Bearer " + admin, forHTTPHeaderField: "Authorization")
+        mint2.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        mint2.httpBody = try JSONSerialization.data(withJSONObject: [
+            "id": derived2.id, "claim_hash": derived2.claimHash, "label": "Joiner",
+            "expires": Int(Date().addingTimeInterval(3600).timeIntervalSince1970),
+        ])
+        let (_, mint2Resp) = try await URLSession.shared.data(for: mint2)
+        XCTAssertEqual((mint2Resp as? HTTPURLResponse)?.statusCode, 200, "member invite mint failed")
+
+        let joiner = try await SpaceClaim.claim(setupLink: origin + "/join/member#" + t2,
+                                                screenName: "")
+        XCTAssertFalse(joiner.myUserId.isEmpty)
+
+        // The joiner is keyless (the key exists, held by the admin, and no
+        // grant has landed — no live holder answered the claim-time nudge)
+        // and the claim must NOT have re-minted the instance key over it.
+        let joinerAPI = LChatAPI(baseURL: base, token: joiner.deviceToken)
+        let joinerStatus = await joinerAPI.instanceKeyStatus()
+        XCTAssertNil(joinerStatus?.wrapped, "no holder was online to grant")
+        XCTAssertEqual(joinerStatus?.have, [inst.myUserId],
+                       "the admin's key stands — a joiner never re-mints")
+
+        // The welcome app-thread exists, keyed to the joiner, its encrypted
+        // name_blob naming the welcome app — what WelcomeLanding.threadToLand
+        // scans for, so the bundled flow runs and asks the name.
+        let joinerThreads = await joinerAPI.threads()
+        let welcome = joinerThreads.first { th in
+            guard th.kind == "self", let nb = th.name_blob, !nb.isEmpty,
+                  let w = th.wrapped, !w.isEmpty,
+                  let rawT = try? ECIES.unwrap(wrappedB64: w, privPkcs8B64: joiner.userPriv),
+                  let payload = try? GroupKey(rawKey: rawT)
+                      .decryptJSON(AppThreadPayload.self, blob: nb) else { return false }
+            return payload.app == "welcome"
+        }
+        XCTAssertNotNil(welcome, "a member-invite claim creates Eleven's welcome thread (#1376)")
     }
 }

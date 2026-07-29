@@ -235,7 +235,10 @@ public final class ThreadStore: ObservableObject {
         if myUserId.isEmpty, let me = people.first(where: { $0.public_key == instance.userPub }) {
             myUserId = me.user_id
         }
-        let wrappedInstanceKey = await api.instanceKeyWrapped()
+        // Full status, not just our wrapped copy: `have` is what tells a
+        // keyless member the key EXISTS and holders can be nudged (#1376).
+        let instanceKeyState = await api.instanceKeyStatus()
+        let wrappedInstanceKey = instanceKeyState?.wrapped
         // Sealed branding: groupName() deliberately degrades to "" on a sealed
         // instance — we're a member, so open the blob via the instance-key
         // copy of B (SealedBranding.swift). LATCHED to one resolution per
@@ -312,6 +315,21 @@ public final class ThreadStore: ObservableObject {
                       tierRows: tierRows, manifests: manifests)
         }.value
         instanceKeyB64 = folded.instanceKeyB64
+        // Keyless self-heal (#1376): while the key exists but no copy is
+        // wrapped to us, keep prodding online holders — a keyless member
+        // renders everyone as "Someone" until the grant lands.
+        updateKeylessNudge(keyExists: !(instanceKeyState?.have.isEmpty ?? true))
+        // A name accepted while keyless (setScreenName / the welcome flow's
+        // name step) publishes the moment the key arrives; cleared only once
+        // the server verifiably took the blob, so a failed post retries on
+        // the next pass.
+        if let ik = instanceKeyB64, let parked = PendingLabel.peek(instanceID: instance.id),
+           await publishLabel(parked, ikB64: ik) {
+            PendingLabel.clear(instanceID: instance.id)
+            // The pass that just folded read the roster BEFORE this publish —
+            // queue a trailing pass so the fresh label lands in the rows.
+            Task { [weak self] in await self?.refresh() }
+        }
         tierKeysB64 = folded.tierKeysB64
         tiers = tierRows
         // A level we belong to whose key hasn't reached this device: prod the
@@ -1714,20 +1732,102 @@ public final class ThreadStore: ObservableObject {
         return Int64(bitPattern: h)
     }
 
+    /// How a screen-name change landed: published to everyone, queued for the
+    /// moment the instance key arrives, or failed outright. `queued` is a
+    /// success the UI should say honestly ("shows for everyone shortly"), not
+    /// silently misreport as published (#1376).
+    public enum SetNameOutcome { case published, queued, failed }
+
     /// Change your display name across the instance: encrypted under the
     /// instance key (the web's publishMyLabel). Callers should also persist
     /// the new name into the SavedInstance so outgoing payloads carry it.
+    /// While the key hasn't reached this device (a fresh joiner whose grant
+    /// is still in flight) the name PARKS instead of silently failing — the
+    /// refresh that unwraps the granted key publishes it (#1376).
     @discardableResult
-    public func setScreenName(_ name: String) async -> Bool {
-        guard let api, let ikB64 = instanceKeyB64 else { return false }
+    public func setScreenName(_ name: String) async -> SetNameOutcome {
+        guard let api else { return .failed }
+        guard let ikB64 = instanceKeyB64 else {
+            PendingLabel.park(name, instanceID: instance.id)
+            await api.nudgeInstanceKey() // hurry the grant along
+            return .queued
+        }
+        guard await publishLabel(name, ikB64: ikB64) else { return .failed }
+        // A name parked in an earlier keyless moment is superseded — it must
+        // not overwrite this one when the key arrives.
+        PendingLabel.clear(instanceID: instance.id)
+        await refresh()
+        return .published
+    }
+
+    // The label post itself (crypto off main): true only when the server took
+    // the blob. Shared by setScreenName and the parked-name publish above.
+    private func publishLabel(_ name: String, ikB64: String) async -> Bool {
+        guard let api else { return false }
         let blob = await Task.detached(priority: .userInitiated) { () -> String? in
             guard let ik = try? GroupKey(base64url: ikB64) else { return nil }
             return try? ik.encryptJSON(name)
         }.value
         guard let blob else { return false }
-        let ok = await api.postLabel(labelBlob: blob)
-        if ok { await refresh() }
-        return ok
+        return await api.postLabel(labelBlob: blob)
+    }
+
+    // ---- keyless self-heal (#1376) -------------------------------------------
+    // The web nudges persistently (shell.js setupInstanceKey: on boot, on
+    // focus, and every ~60s) because the first holder to see a nudge may come
+    // online long after the join. Natively, refresh() already refires on
+    // foregrounding and socket activity; this loop covers the idle stretches
+    // in between, polling briefly after each nudge so a grant lands within
+    // seconds of a holder answering.
+    private var keylessNudge: Task<Void, Never>?
+
+    private func updateKeylessNudge(keyExists: Bool) {
+        guard instanceKeyB64 == nil, keyExists else {
+            keylessNudge?.cancel()
+            keylessNudge = nil
+            return
+        }
+        guard keylessNudge == nil, let api else { return }
+        keylessNudge = Task { [weak self] in
+            while !Task.isCancelled, self != nil {
+                await api.nudgeInstanceKey()
+                for _ in 0..<8 { // ~20s of quick polls, then back off
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    if Task.isCancelled || self == nil { return }
+                    if await api.instanceKeyWrapped() != nil {
+                        self?.keylessNudge = nil
+                        await self?.refresh() // unwraps the key, folds labels, publishes any parked name
+                        return
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 40_000_000_000) // the web's ~60s cadence
+            }
+        }
+    }
+
+    deinit { keylessNudge?.cancel() }
+
+    /// A member without the instance key asked for it (an instance_key_nudge
+    /// frame) — the holder side of the self-heal, mirroring shell.js: never
+    /// wrap to a key handed to us in a raw frame (a compromised server could
+    /// forge one and harvest members' names/photos); re-fetch the roster and
+    /// wrap only to the public key the server has PUBLISHED for that user.
+    /// An unseen/forged nudge is simply ignored — the joiner re-nudges.
+    public func handleInstanceKeyNudge(userID: String) {
+        guard let api, let ikB64 = instanceKeyB64, !userID.isEmpty else { return }
+        Task { [weak self] in
+            let people = await api.roster()
+            guard let target = people.first(where: { $0.user_id == userID && !$0.public_key.isEmpty }),
+                  let raw = Data(base64urlEncoded: ikB64) else { return }
+            let pub = target.public_key
+            let wrapped = await Task.detached(priority: .userInitiated) {
+                try? ECIES.wrap(rawKey: raw, recipientPubB64: pub)
+            }.value
+            guard let wrapped else { return }
+            if await api.grantInstanceKey([["user_id": userID, "wrapped": wrapped]]) {
+                await self?.refresh() // the joiner may be new to our roster too
+            }
+        }
     }
 
     /// Rename a group (encrypted under its own thread key, like the web).
@@ -1780,6 +1880,26 @@ public final class ThreadStore: ObservableObject {
         case 3: return "\(names[0]), \(names[1]) & \(names[2])"
         default: return "\(names[0]), \(names[1]) & \(names.count - 2) more"
         }
+    }
+}
+
+// 🤖 A screen name accepted while the instance key hadn't reached this device
+// yet (#1376): parked per-instance and published by the first refresh that
+// holds the key, so "set my name" — from Settings or the welcome flow's name
+// step — never silently vanishes for a keyless joiner. Just a name, no key
+// material, so UserDefaults is fine (main-actor writes only, like ReadState).
+@MainActor
+enum PendingLabel {
+    static func key(_ instanceID: String) -> String { "lchat.pendingLabel|" + instanceID }
+    static func park(_ name: String, instanceID: String) {
+        UserDefaults.standard.set(name, forKey: key(instanceID))
+    }
+    static func peek(instanceID: String) -> String? {
+        let name = UserDefaults.standard.string(forKey: key(instanceID))
+        return (name?.isEmpty ?? true) ? nil : name
+    }
+    static func clear(instanceID: String) {
+        UserDefaults.standard.removeObject(forKey: key(instanceID))
     }
 }
 

@@ -157,6 +157,20 @@ public struct LChatAPI {
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
+    /// Ask any online instance-key holder to wrap the key to us — the web's
+    /// keyless self-heal (shell.js setupInstanceKey → /api/instance-key/nudge).
+    /// The token rides the query string: that's the only place the handler
+    /// looks (main.go nudgeInstanceKey), unlike the JSON-body POSTs above.
+    public func nudgeInstanceKey() async {
+        var comps = URLComponents(url: baseURL.appending(path: "api/instance-key/nudge"),
+                                  resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = comps?.url else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        _ = try? await session.data(for: req)
+    }
+
     /// The space's connected third-party services (connect.go): the set the
     /// pickers gate service apps on (AppRegistry.updateConnected). nil on a
     /// network error so callers keep what they hold.

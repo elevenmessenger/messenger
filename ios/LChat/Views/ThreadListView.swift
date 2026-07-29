@@ -482,6 +482,14 @@ struct ThreadListView: View {
                 store.refreshAppCatalog()
                 return
             }
+            // A member lacks the instance key (#1376): if we hold it, wrap it
+            // to them — the holder side of the keyless self-heal, mirroring
+            // the web (shell.js). Without this a native-only space never
+            // grants, and the joiner stays "Someone" to everyone.
+            if frame.type == "instance_key_nudge", let uid = frame.user_id {
+                store.handleInstanceKeyNudge(userID: uid)
+                return
+            }
             // The space thread's own frames: fold installs in place — the
             // thread never appears in /api/threads, so a refresh would learn
             // nothing about it.

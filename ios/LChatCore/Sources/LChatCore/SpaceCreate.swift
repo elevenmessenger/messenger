@@ -177,14 +177,36 @@ public enum SpaceClaim {
         // a label under a key the server never kept decrypts for no one.
         if !inst.myUserId.isEmpty,
            let status = await api.instanceKeyStatus(),
-           status.wrapped == nil, status.have.isEmpty {
-            let raw = ECIES.randomAESKey()
-            if let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: keypair.pub),
-               await api.grantInstanceKey([["user_id": inst.myUserId, "wrapped": wrapped]]),
-               !screenName.isEmpty, let ik = try? GroupKey(rawKey: raw),
-               let blob = try? ik.encryptJSON(screenName) {
-                await api.postLabel(labelBlob: blob)
+           status.wrapped == nil {
+            if status.have.isEmpty {
+                let raw = ECIES.randomAESKey()
+                if let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: keypair.pub),
+                   await api.grantInstanceKey([["user_id": inst.myUserId, "wrapped": wrapped]]),
+                   !screenName.isEmpty, let ik = try? GroupKey(rawKey: raw),
+                   let blob = try? ik.encryptJSON(screenName) {
+                    await api.postLabel(labelBlob: blob)
+                }
+            } else {
+                // Joining an existing space: the key exists but no copy is
+                // wrapped to us yet. Nudge any online holder right now (the
+                // web's setupInstanceKey keyless branch); ThreadStore keeps
+                // re-nudging on foreground + a slow timer until the grant
+                // lands — a keyless member renders everyone as "Someone".
+                await api.nudgeInstanceKey()
             }
+        }
+
+        // A fresh member/DM-invite joiner — not add-device (an existing
+        // member's new device) and not an admin-granting setup link (that
+        // path lands in Eleven's SETUP conversation via SpaceCreationFlow):
+        // create Eleven's welcome app-thread now and flag the landing, so
+        // their first screen is the welcome conversation asking their name —
+        // the native twin of join.js markWelcomePending + shell.js
+        // maybeStartWelcome. Without it a native joiner never meets Eleven,
+        // is never asked a name, and stays "Someone" to everyone (#1376).
+        if !addDevice, info.grants_admin != true,
+           await SpaceSetup.createWelcomeThread(inst) {
+            await WelcomeLanding.markPending(inst)
         }
         return inst
     }
@@ -281,6 +303,18 @@ public enum SpaceSetup {
     /// natively): a self thread whose encrypted name_blob is {app, title},
     /// key wrapped only to us. Nil myUserId (roster lag) skips quietly.
     static func createSetupThread(_ inst: SavedInstance) async -> Bool {
+        await createElevenThread(inst, app: "setup")
+    }
+
+    /// The setup thread's joiner-side twin (#1376): the "welcome" app-thread —
+    /// Eleven's member welcome conversation (the web's
+    /// resolveAppThread("welcome"), natively), where a fresh joiner is greeted
+    /// and asked their name. Created by SpaceClaim for member/DM-invite joins.
+    static func createWelcomeThread(_ inst: SavedInstance) async -> Bool {
+        await createElevenThread(inst, app: "welcome")
+    }
+
+    private static func createElevenThread(_ inst: SavedInstance, app: String) async -> Bool {
         guard let base = inst.baseURL, !inst.myUserId.isEmpty else { return false }
         let api = LChatAPI(baseURL: base, token: inst.deviceToken)
         let userPub = inst.userPub
@@ -288,7 +322,7 @@ public enum SpaceSetup {
             await Task.detached(priority: .userInitiated) {
                 let raw = ECIES.randomAESKey()
                 guard let key = try? GroupKey(rawKey: raw),
-                      let nameBlob = try? key.encryptJSON(["app": "setup", "title": "Eleven"]),
+                      let nameBlob = try? key.encryptJSON(["app": app, "title": "Eleven"]),
                       let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: userPub)
                 else { return nil }
                 return (nameBlob, wrapped)
