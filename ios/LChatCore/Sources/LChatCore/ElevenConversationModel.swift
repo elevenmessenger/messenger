@@ -489,11 +489,23 @@ extension ElevenConversationModel: FlowIO {
         guard let api else { return }
         // The instance key comes wrapped to us on the roster path; SpaceClaim
         // minted it for creators. Fetch + unwrap via the instance keypair.
-        guard let wrapped = await api.instanceKeyWrapped(),
-              let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: instance.userPriv),
+        guard let wrapped = await api.instanceKeyWrapped() else {
+            // A keyless joiner mid-welcome (#1376): the grant hasn't landed
+            // yet. Park the name — ThreadStore's keyless loop is already
+            // nudging holders, and the refresh that unwraps the granted key
+            // publishes the parked name. onNameSet persisted it locally, so
+            // outgoing messages carry it in the meantime.
+            PendingLabel.park(name, instanceID: instance.id)
+            await api.nudgeInstanceKey()
+            return
+        }
+        guard let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: instance.userPriv),
               let ik = try? GroupKey(rawKey: raw),
               let blob = try? ik.encryptJSON(name) else { return }
-        _ = await api.postLabel(labelBlob: blob)
+        if await api.postLabel(labelBlob: blob) {
+            // A name parked in an earlier keyless moment is superseded.
+            PendingLabel.clear(instanceID: instance.id)
+        }
     }
 }
 

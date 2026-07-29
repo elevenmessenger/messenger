@@ -16,6 +16,11 @@
 		     LCHAT_HOME_BASE / home_base_override. Plain association like the
 		     one above (?mode=developer never engaged on macOS). -->
 		<string>webcredentials:home.dev.elevenmessenger.com</string>
+		<!-- Universal links over /join (#1376) — mirrors the ship set
+		     (LChatMac.entitlements), plain association as above. -->
+		<string>applinks:*.elevenmessenger.com</string>
+		<string>applinks:11ch.at</string>
+		<string>applinks:*.11ch.at</string>
 	</array>
 	<!-- Everything below mirrors LChatMac.entitlements (the ship set) so dev
 	     builds run under the same sandbox they'll ship with. -->

@@ -1,10 +1,12 @@
 import Foundation
 
 // 🤖 Landing a member in Eleven's welcome conversation, natively — the native
-// arm of the web's maybeStartWelcome. The conversation itself is the web's
-// client-local flow (welcome.js + flow.js), which the app-thread's embedded
-// webview runs; the native shell's only job is to OPEN that thread on first
-// entry into a space, and only while the conversation is unfinished.
+// arm of the web's maybeStartWelcome. The conversation itself runs natively
+// too (FlowEngine + the bundled Flows/welcome.json, hosted by
+// ElevenConversationModel — wire-identical to the web's welcome.flow.js, so a
+// conversation started on one surface resumes on the other); the shell's job
+// here is to OPEN that thread on first entry into a space, and only while the
+// conversation is unfinished.
 //
 // "Unfinished" is read from the conversation's own persisted state: the flow's
 // finish step records itself into the encrypted "apps" snapshot, which native
@@ -14,6 +16,24 @@ import Foundation
 @MainActor
 public enum WelcomeLanding {
     static func flagKey(_ instance: SavedInstance) -> String { "welcomeLanded-" + instance.id }
+    static func pendingKey(_ instance: SavedInstance) -> String { "welcomePending-" + instance.id }
+
+    /// Flag a freshly-claimed join for the welcome landing (SpaceClaim) — the
+    /// joiner-side twin of SetupLanding.markPending, and the native form of
+    /// join.js's markWelcomePending. A fresh join must land even if an earlier
+    /// life of this space (same origin, e.g. left and re-invited) already
+    /// landed once on this device, so the once-per-device flag re-arms here.
+    public static func markPending(_ instance: SavedInstance) {
+        UserDefaults.standard.set(true, forKey: pendingKey(instance))
+        UserDefaults.standard.removeObject(forKey: flagKey(instance))
+    }
+
+    /// Whether a native claim armed the welcome conversation for this space.
+    /// Stays true after landing (reopening the thread mid-conversation resumes
+    /// it) and clears for good once the flow's finish marker is seen.
+    public static func isPending(_ instance: SavedInstance) -> Bool {
+        UserDefaults.standard.bool(forKey: pendingKey(instance))
+    }
 
     /// The welcome thread to auto-open on this device, or nil (none exists,
     /// already landed once, or the conversation is finished). Marks the flag
@@ -25,7 +45,11 @@ public enum WelcomeLanding {
         let key = flagKey(instance)
         guard !UserDefaults.standard.bool(forKey: key) else { return nil }
         UserDefaults.standard.set(true, forKey: key)
-        return await conversationFinished(instance: instance, thread: thread, app: "welcome") ? nil : thread
+        if await conversationFinished(instance: instance, thread: thread, app: "welcome") {
+            UserDefaults.standard.removeObject(forKey: pendingKey(instance)) // done — disarm for good
+            return nil
+        }
+        return thread
     }
 
     // The flow's finish step records { steps: { finish: { done: true } } } into

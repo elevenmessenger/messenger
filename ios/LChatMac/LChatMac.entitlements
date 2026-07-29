@@ -40,6 +40,19 @@
 	     sender's photo/monogram as the icon (CommunicationNotification.swift). -->
 	<key>com.apple.developer.usernotifications.communication</key>
 	<true/>
+	<!-- Universal links (docs/native-onboarding.md E.2, #1376): clicking an
+	     https /join link on a covered domain opens the Mac app directly
+	     instead of riding the elevenmessenger:// custom-scheme handoff. Same
+	     domain set as iOS (LChat.entitlements — Apple's rule: every domain
+	     named in the shipped binary, so custom domains keep the web join page
+	     + its "Open in the app" button). Inert until the server half deploys:
+	     the AASA names the Mac app id since PR #1383 (main.go serveAASA). -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:*.elevenmessenger.com</string>
+		<string>applinks:11ch.at</string>
+		<string>applinks:*.11ch.at</string>
+	</array>
 	<!-- Sparkle under the sandbox: the running app must connect to the
 	     installer's status (-spks) and installer (-spki) mach services, or
 	     every update dies at "An error occurred while running the updater" —

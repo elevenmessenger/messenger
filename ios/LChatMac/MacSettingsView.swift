@@ -245,13 +245,19 @@ struct MacSettingsView: View {
         Task {
             let store = ThreadStore(instance: inst)
             await store.refresh()
-            let ok = await store.setScreenName(trimmed)
-            if ok {
+            let outcome = await store.setScreenName(trimmed)
+            if outcome != .failed {
                 app.noteIdentity(origin: inst.origin, token: inst.deviceToken,
                                  name: trimmed, userPub: inst.userPub, userPriv: inst.userPriv)
             }
             saving = false
-            note = ok ? "Saved — everyone sees “\(trimmed)” now." : "Couldn't save. Try again."
+            switch outcome {
+            case .published: note = "Saved — everyone sees “\(trimmed)” now."
+            // Keyless (a fresh join whose key grant is still in flight): the
+            // name is parked and publishes itself the moment the key arrives.
+            case .queued: note = "Saved — “\(trimmed)” will show for everyone shortly."
+            case .failed: note = "Couldn't save. Try again."
+            }
         }
     }
 }
