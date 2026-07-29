@@ -1,6 +1,6 @@
 # 🤖 AI-authorship markers — specification, version 1.0
 
-This is the Marker Specification referenced by Condition 3 of the GAI
+This is the Marker Specification referenced by Condition 3 of the GAIEST
 Licence (`LICENSE`): the convention for marking material written by
 generative AI. It is versioned; the licence names the version that binds
 it. The canonical copy travels with the Software as this file and is also
@@ -49,6 +49,6 @@ person. In HTML or Markdown the person marker may be hidden in a comment
 
 ## Versioning
 
-Changes to this specification bump its version number; the GAI Licence
+Changes to this specification bump its version number; the GAIEST Licence
 binds the version it names, and the version history is published alongside
 the licence's at https://11factor.org/gai-licence.

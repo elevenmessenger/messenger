@@ -366,9 +366,10 @@ docs/*.md              design notes (router, threads/DMs, push relay, mini-apps,
 
 ## Licence
 
-[The GAI Licence](LICENSE) — the **Generative Artificial Intelligence
-Licence** (pronounced "gay"): the MIT Licence with two additions, in the
-spirit of [the Eleven Factors](https://11factor.org). Generative AI is
+[The GAIEST Licence](LICENSE) — the **Generative Artificial Intelligence
+Evolving Software Technology Licence**: the MIT Licence with two
+additions, in the spirit of [the Eleven Factors](https://11factor.org).
+Generative AI is
 trained on the combined knowledge of all of humanity, so what it derives
 must be returned to humanity: any derivative you distribute stays open,
 bound by this same licence — and AI-written material keeps its 🤖 marker
