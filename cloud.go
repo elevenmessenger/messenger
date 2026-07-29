@@ -151,6 +151,9 @@ func (s *cloudServer) handler() http.Handler {
 	// The provisioning surface: bearer caller token (a home server).
 	mux.HandleFunc("POST /api/instances", s.callerAuth(s.createSpaceHandler))
 	mux.HandleFunc("GET /api/instances", s.callerAuth(s.listSpacesHandler))
+	// The price book alone, without a requester's ledger — home republishes it
+	// unauthenticated for the setup conversation's plan step (#1374).
+	mux.HandleFunc("GET /api/pricebook", s.callerAuth(s.pricebookHandler))
 	mux.HandleFunc("DELETE /api/instances/{host}", s.callerAuth(s.deleteSpaceHandler))
 	// Billing (optional — 501 unless Stripe is configured; see billing.go). The
 	// webhook is signature-gated rather than token-gated: Stripe calls it.
@@ -530,6 +533,18 @@ func (s *cloudServer) listSpacesHandler(w http.ResponseWriter, r *http.Request) 
 		billing = map[string]any{"tiers": s.billing.publicTiers()}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"spaces": spaces, "billing": billing})
+}
+
+// pricebookHandler: GET /api/pricebook — the public price book, same shape as
+// the listing's billing key ({tiers} or false when billing is off). It exists
+// so home can serve the book WITHOUT a signed-in requester: the conversational
+// plan step (#1374) runs on the space origin, which holds no home session.
+func (s *cloudServer) pricebookHandler(w http.ResponseWriter, r *http.Request) {
+	billing := any(false)
+	if s.billing != nil {
+		billing = map[string]any{"tiers": s.billing.publicTiers()}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"billing": billing})
 }
 
 // ---- admin: caller tokens ---------------------------------------------------

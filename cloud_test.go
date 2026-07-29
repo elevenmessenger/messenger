@@ -702,3 +702,56 @@ func TestCloudCreatePassesName(t *testing.T) {
 		t.Errorf("61-char name: %d, want 400", r.StatusCode)
 	}
 }
+
+// The public price book endpoint (#1374): the book alone, caller-token gated,
+// billing:false when Stripe isn't configured.
+func TestPricebookHandler(t *testing.T) {
+	srv, s := newTestCloud(t, okControl(t))
+	tok := mintCaller(t, srv, "home")
+
+	get := func() (int, map[string]any) {
+		req, _ := http.NewRequest("GET", srv.URL+"/api/pricebook", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+
+	// Billing off: the same "no Upgrade UI" signal the listing sends.
+	status, body := get()
+	if status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	if b, ok := body["billing"].(bool); !ok || b {
+		t.Fatalf("billing = %v, want false with Stripe unconfigured", body["billing"])
+	}
+
+	// Billing on: the tiers ride out in publicTiers shape.
+	s.billing = &stripeBilling{tiers: []billingTier{{Key: "family", Name: "Family", Label: "€5.50 a year", Price: "price_f"}}}
+	_, body = get()
+	b, ok := body["billing"].(map[string]any)
+	if !ok {
+		t.Fatalf("billing = %v, want the tier map", body["billing"])
+	}
+	tiers, _ := b["tiers"].([]any)
+	if len(tiers) != 1 || tiers[0].(map[string]any)["key"] != "family" {
+		t.Fatalf("tiers = %v, want the configured family tier", tiers)
+	}
+
+	// No caller token → the gate holds (this is not a public endpoint here;
+	// HOME republishes it publicly).
+	req, _ := http.NewRequest("GET", srv.URL+"/api/pricebook", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no-token status %d, want 401", resp.StatusCode)
+	}
+}

@@ -89,6 +89,9 @@ type Server struct {
 	// fx caches the ECB reference rates behind the picker's ≈ display
 	// (fx.go) — zero value ready (empty until the loop's first fetch).
 	fx fxCache
+	// pricebook caches the provisioner's public price book for the
+	// unauthenticated /api/pricebook (pricebook.go) — zero value ready.
+	pricebook pricebookCache
 	// demoStatus caches the countdown banner's live status reads (demo.go) —
 	// zero value ready.
 	demoStatus demoStatusCache
@@ -456,6 +459,9 @@ func (s *Server) handler() http.Handler {
 	// budget with anyone (the write side is rate-limited like the begins).
 	mux.HandleFunc("POST /api/enroll-done", s.rateLimited(s.enrollDoneHandler))
 	mux.HandleFunc("GET /api/enroll-status", s.enrollStatusHandler)
+	// The public price book (pricebook.go): read by SPACE origins' browser JS
+	// (the setup conversation's plan step, #1374) — no auth, CORS-open.
+	mux.HandleFunc("GET /api/pricebook", s.pricebookHandler)
 
 	// The blob: read/write with a link token; delete only with a fresh ceremony.
 	mux.HandleFunc("GET /api/blob", s.getBlobHandler)

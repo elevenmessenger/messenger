@@ -144,8 +144,14 @@ role-based auth):
    hosted instances it takes effect; on self-hosted it's a preference the
    sidecar respects when one exists.
 6. **Can people invite other people?** → `user_invites` (exists).
-7. **The key ceremony** (next section) — deliberately last, so it's the note
-   the setup ends on.
+7. **Who is this space for?** (#1374) — the plan question, moved here from the
+   create flow so creating is never pay-gated. Web-only, and only when home's
+   public `/api/pricebook` answers with tiers (native wrappers and self-hosted
+   spaces never see it); a paid answer becomes a "Set up your plan" chip on
+   the finish line that hands off to home's upgrade picker. The space runs
+   free until that tap.
+8. **The key ceremony** (next section) — deliberately near-last, so it's the
+   note the setup ends on.
 
 On completion the script sets `setup_complete` and hands over: "you can change
 any of this later — I've put an **Admin** app in your sidebar."
