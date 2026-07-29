@@ -5,6 +5,8 @@
 #   ./deploy/ops provision units [box...]        # refresh unit files (lchat bootstrap)
 #   ./deploy/ops provision apex <host> [box]     # ...and make that box the apex for <host>
 #   ./deploy/ops provision status [box...]       # read-only: who runs what
+#   ./deploy/ops provision operator <name> <box> (--github <handle> | --keys-file <path>)
+#                                                # create/converge an operator account
 #
 # Why this verb exists: **no new systemd unit ever reaches an existing box on
 # its own.** `deploy` and `ship` swap binaries and restart units that already
@@ -45,11 +47,13 @@ APEX_BOX="${LCHAT_APEX_BOX:-elevenbox}"
 
 usage() {
   echo "usage: ops provision units [box...] | ops provision apex <host> [box] |" >&2
-  echo "       ops provision status [box...]" >&2
+  echo "       ops provision status [box...] |" >&2
+  echo "       ops provision operator <name> <box> (--github <handle> | --keys-file <path>)" >&2
   echo >&2
-  echo "  units   re-run 'lchat bootstrap' so newly-added systemd units land (restarts the router)" >&2
-  echo "  apex    the same, declaring that box the short-link apex for <host>" >&2
-  echo "  status  read-only: unit + route state, no changes" >&2
+  echo "  units     re-run 'lchat bootstrap' so newly-added systemd units land (restarts the router)" >&2
+  echo "  apex      the same, declaring that box the short-link apex for <host>" >&2
+  echo "  status    read-only: unit + route state, no changes" >&2
+  echo "  operator  create/converge a named operator account on <box> (bootstrap --add-operator)" >&2
   exit 2
 }
 
@@ -144,6 +148,41 @@ status)
   boxes="${*:-$BOXES}"
   echo "ops provision: short-link state"
   for box in $boxes; do report "$box"; done
+  ;;
+
+# The later-joiner half of operator setup (docs/instance-router.md §
+# Hardening): the first operators were created in the box's one root
+# session, and a box hardened before an operator joined has no root shell
+# left — kepler had James's WireGuard peer but no account. This drives the
+# allowlist-reachable `bootstrap --add-operator`, keys piped on stdin.
+# The account is only HALF of access: the operator's WireGuard peer must
+# already be on the box's wg0 (see RUNBOOK § Box access), or nothing routes.
+operator)
+  name="${1:-}"; box="${2:-}"; src="${3:-}"; arg="${4:-}"
+  [ -n "$name" ] && [ -n "$box" ] && [ -n "$arg" ] || usage
+  case "$name" in
+    *[!a-z0-9-]*|-*) echo "ops provision: operator name must be lowercase [a-z0-9-]" >&2; exit 1 ;;
+  esac
+  case "$src" in
+    --github)    keys="$(curl -fsS "https://github.com/$arg.keys")" ;;
+    --keys-file) keys="$(cat "$arg")" ;;
+    *) usage ;;
+  esac
+  [ -n "$keys" ] || { echo "ops provision: no keys from $src $arg" >&2; exit 1; }
+  echo "ops provision: installing for '$name' on $box:"
+  printf '%s\n' "$keys" | awk '{print "  " $1 " ..." substr($2, length($2)-7) " " $3}'
+  # Public keys fetched from GitHub are an INTAKE, not an identity proof —
+  # same caveat as the vault recipients: confirm over the messenger that the
+  # keys are currently theirs.
+  [ "$src" = "--github" ] && echo "  (from github.com/$arg.keys — confirm with them over the messenger that these are current)"
+  printf '%s\n' "$keys" | on "$box" "sudo /opt/lchat/lchat bootstrap --add-operator $name"
+  echo "ops provision: verifying:"
+  on "$box" "id $name"
+  echo
+  echo "note: their WireGuard peer must already be on $box's wg0 for SSH to route"
+  echo "      (sudo wg show wg0 — see RUNBOOK § Box access to add one)."
+  echo "note: this opened box SSH sessions — if this session hasn't written its"
+  echo "      access-ledger why-entry yet: ./deploy/ops ledger \"...\""
   ;;
 
 -h|--help|help|"") usage ;;
