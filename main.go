@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -22,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -457,10 +459,17 @@ func (s *Server) handler() http.Handler {
 
 	mux := http.NewServeMux()
 	// Pages
-	mux.HandleFunc("GET /", s.servePage("index.html"))
-	mux.HandleFunc("GET /admin", s.servePage("admin.html"))
-	mux.HandleFunc("GET /join/{token}", s.servePage("join.html"))
-	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
+	mux.Handle("GET /", gzipped(s.servePage("index.html")))
+	mux.Handle("GET /admin", gzipped(s.servePage("admin.html")))
+	mux.Handle("GET /join/{token}", gzipped(s.servePage("join.html")))
+	// Static assets keep no-cache semantics (deploys take effect without a hard
+	// reload) but gain a validator + compression: the frontend is ~1.6 MB of
+	// uncompressed ES modules, and the native apps' webviews cold-boot the whole
+	// graph on every uncached open — without a 304 path each open re-downloads
+	// all of it (embed.FS has zero modtimes, so FileServer alone sends no
+	// validator at all).
+	mux.Handle("GET /static/", revalidated(staticTag(staticFS),
+		gzipped(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))))
 	// Custom (sideloaded) mini-apps. Deliberately one segment below /static/ so a
 	// custom app's relative `import "../apps.js"` resolves to /static/apps.js —
 	// same imports as a compiled-in app. See customapps.go for the trust model.
@@ -4673,6 +4682,120 @@ func noCache(h http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		h.ServeHTTP(w, r)
 	})
+}
+
+// staticTag fingerprints an embedded asset tree into one ETag. The assets can
+// only change when the binary does, so a single whole-tree tag is exact — and
+// hashing (rather than using buildVersion) keeps dev builds honest, where
+// buildVersion is always "dev". Weak by design: the same tag covers the gzip
+// and identity representations.
+func staticTag(fsys fs.FS) string {
+	h := sha256.New()
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00", p, len(b))
+		h.Write(b)
+		return nil
+	})
+	if err != nil {
+		return ""
+	}
+	return `W/"` + hex.EncodeToString(h.Sum(nil))[:16] + `"`
+}
+
+// revalidated is noCache plus a validator: the browser still asks on every
+// load (no-cache), but an unchanged asset answers 304 instead of shipping the
+// body again — the difference between a webview cold-boot re-downloading the
+// whole module graph and a handful of empty round-trips.
+func revalidated(etag string, h http.Handler) http.Handler {
+	if etag == "" {
+		return noCache(h)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("ETag", etag)
+		if inm := r.Header.Get("If-None-Match"); strings.Contains(inm, etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// gzipped compresses text responses on the fly. Applied only to the pages and
+// /static/ — never blobs (ciphertext doesn't compress) or the websocket (needs
+// Hijack). Compression is decided per request: the client must accept gzip,
+// range requests are served identity, and only text-ish extensions (or
+// extensionless paths — the HTML pages) are worth the CPU; images skip it.
+func gzipped(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
+			r.Header.Get("Range") != "" || !compressiblePath(r.URL.Path) {
+			h.ServeHTTP(w, r)
+			return
+		}
+		gw := &gzipResponseWriter{ResponseWriter: w}
+		defer gw.close()
+		h.ServeHTTP(gw, r)
+	})
+}
+
+func compressiblePath(p string) bool {
+	switch strings.ToLower(path.Ext(p)) {
+	case "", ".js", ".mjs", ".css", ".html", ".json", ".svg", ".md", ".txt":
+		return true
+	}
+	return false
+}
+
+var gzPool = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
+
+// gzipResponseWriter turns on compression at WriteHeader time, and only for a
+// plain 200 — 304s and errors pass through untouched. Content-Length can't
+// survive compression, so it's dropped and the response streams chunked.
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	if code == http.StatusOK && g.Header().Get("Content-Encoding") == "" {
+		g.Header().Del("Content-Length")
+		g.Header().Set("Content-Encoding", "gzip")
+		g.gz = gzPool.Get().(*gzip.Writer)
+		g.gz.Reset(g.ResponseWriter)
+	}
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.gz != nil {
+		return g.gz.Write(b)
+	}
+	return g.ResponseWriter.Write(b)
+}
+
+func (g *gzipResponseWriter) close() {
+	if g.gz != nil {
+		g.gz.Close()
+		gzPool.Put(g.gz)
+		g.gz = nil
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
