@@ -26,6 +26,12 @@ final class ThreadEventLog: ObservableObject {
         let type: String
         let summary: String
         let raw: String
+        // The blob's plaintext JSON, decrypted at record time with the
+        // thread's key from the store (nil when there's no blob or no key —
+        // e.g. the space thread, which isn't in the sidebar's list). Local
+        // display of the user's own data on their own device; the E2E rule
+        // binds the server, not this window.
+        let decrypted: String?
     }
 
     // One global stream, newest last — the per-thread window filters it.
@@ -36,11 +42,26 @@ final class ThreadEventLog: ObservableObject {
     private static let cap = 2000
 
     /// Called from each instance socket's onFrame (main thread) with every
-    /// frame — several mounted spaces' sockets record here at once.
-    func record(_ frame: ChatSocket.Frame, origin: String) {
-        let entry = Entry(id: nextID, at: Date(), origin: origin,
+    /// frame — several mounted spaces' sockets record here at once. The
+    /// store supplies the thread keys for payload decryption.
+    func record(_ frame: ChatSocket.Frame, store: ThreadStore) {
+        var decrypted: String?
+        var payloadType: String?
+        if let blob = frame.blob, let tid = frame.thread_id,
+           let keyB64 = store.threads.first(where: { $0.id == tid })?.threadKeyB64,
+           let key = try? GroupKey(base64url: keyB64),
+           let data = try? key.decryptData(blob: blob) {
+            decrypted = Self.pretty(String(data: data, encoding: .utf8))
+            // The payload's inner event type ("reaction", "todo.add", …) —
+            // plain chat messages carry none.
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            payloadType = obj?["type"] as? String
+        }
+        let entry = Entry(id: nextID, at: Date(), origin: store.instance.origin,
                           threadID: frame.thread_id, type: frame.type,
-                          summary: Self.summary(frame), raw: Self.pretty(frame.raw))
+                          summary: Self.summary(frame, payloadType: payloadType,
+                                                decrypted: decrypted != nil),
+                          raw: Self.pretty(frame.raw), decrypted: decrypted)
         nextID += 1
         all.append(entry)
         if all.count > Self.cap { all.removeFirst(all.count - Self.cap) }
@@ -52,9 +73,10 @@ final class ThreadEventLog: ObservableObject {
     }
 
     // One line of the frame's interesting fields, skipping what it doesn't
-    // carry. The blob stays a length — ciphertext is noise at a glance and
-    // the full text is one disclosure away.
-    private static func summary(_ f: ChatSocket.Frame) -> String {
+    // carry. A decrypted blob shows its inner event type (or "chat" for a
+    // plain message); an undecryptable one stays a ciphertext length.
+    private static func summary(_ f: ChatSocket.Frame, payloadType: String?,
+                                decrypted: Bool) -> String {
         var parts: [String] = []
         if let id = f.id { parts.append("id \(id)") }
         if let uid = f.user_id { parts.append("user \(uid)") }
@@ -64,8 +86,12 @@ final class ThreadEventLog: ObservableObject {
         if let at = f.last_read_at { parts.append("last_read_at \(at)") }
         if f.ephemeral == true { parts.append("ephemeral") }
         if let blob = f.blob {
-            parts.append(blob.count == 1 ? "blob 1 char"
-                                         : "blob \(blob.count.formatted()) chars")
+            if decrypted {
+                parts.append("payload \(payloadType ?? "chat")")
+            } else {
+                parts.append(blob.count == 1 ? "blob 1 char (no key)"
+                                             : "blob \(blob.count.formatted()) chars (no key)")
+            }
         }
         return parts.joined(separator: " · ")
     }
@@ -263,11 +289,14 @@ private struct DebugEventRow: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
-            Text(entry.raw)
-                .font(.system(size: 11, design: .monospaced))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
+            VStack(alignment: .leading, spacing: 6) {
+                if let decrypted = entry.decrypted {
+                    section("payload (decrypted)", decrypted)
+                }
+                section("frame (wire)", entry.raw)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
         } label: {
             HStack(spacing: 8) {
                 Text(DebugEventList.timeFmt.string(from: entry.at))
@@ -290,6 +319,17 @@ private struct DebugEventRow: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 3)
+    }
+
+    private func section(_ title: String, _ body: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.tertiary)
+            Text(body)
+                .font(.system(size: 11, design: .monospaced))
+                .textSelection(.enabled)
+        }
     }
 
     // "host › thread" — enough to tell streams apart without eating the row.

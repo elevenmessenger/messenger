@@ -1653,8 +1653,9 @@ struct NativeChatView: View {
         socket?.onFrame = { frame in
 #if DEBUG
             // Every frame for the instance lands on this one socket — feed the
-            // per-thread Debug Events windows before any routing/early return.
-            ThreadEventLog.shared.record(frame, origin: instance.origin)
+            // Debug Events windows before any routing/early return. The store
+            // rides along for thread keys (payloads display decrypted).
+            ThreadEventLog.shared.record(frame, store: store)
 #endif
             // Presence needs no refetch — fold the transition straight into the
             // store (rows re-render off the published change).
