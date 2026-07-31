@@ -325,6 +325,56 @@ func TestUniqueAppName(t *testing.T) {
 	}
 }
 
+// The apps note lists exactly the SENDER's apps — never another member's,
+// never owner-less rows — with the exact ids the tools need; no owned apps
+// means no note at all.
+func TestMemberAppsNoteText(t *testing.T) {
+	apps := []deployedApp{
+		{ID: "app-aaaa11", Version: 3, Doc: memberAppDoc{Manifest: memberAppManifest{
+			Name: "habits", Title: "Habit Tracker", Glyph: "🌱", Owner: "u1", BuiltBy: "Claude"}}},
+		{ID: "app-bbbb22", Version: 1, Doc: memberAppDoc{Manifest: memberAppManifest{
+			Name: "notes", Title: "Notes", Glyph: "📝", Owner: "u2"}}},
+		{ID: "app-cccc33", Version: 2, Doc: memberAppDoc{Manifest: memberAppManifest{
+			Name: "legacy", Title: "Legacy", Glyph: "🗿"}}}, // owner-less: nobody's
+	}
+	note := memberAppsNoteText(apps, "u1")
+	for _, want := range []string{"app-aaaa11", "Habit Tracker", "version 3", "built by Claude", "create_app", "read_app_source"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note missing %q:\n%s", want, note)
+		}
+	}
+	for _, banned := range []string{"app-bbbb22", "app-cccc33", "Notes", "Legacy"} {
+		if strings.Contains(note, banned) {
+			t.Errorf("note leaked another member's app (%q):\n%s", banned, note)
+		}
+	}
+	if got := memberAppsNoteText(apps, "u3"); got != "" {
+		t.Errorf("member with no apps should get no note, got:\n%s", got)
+	}
+	if got := memberAppsNoteText(nil, "u1"); got != "" {
+		t.Errorf("empty list should give no note, got:\n%s", got)
+	}
+	// An empty uid must never match owner-less rows.
+	if got := memberAppsNoteText(apps, ""); got != "" {
+		t.Errorf("empty uid should give no note, got:\n%s", got)
+	}
+}
+
+// runReadAppSource's pre-network gates: a malformed id and an unverifiable
+// sender are refused before any fetch happens (no Runtime client needed).
+func TestRunReadAppSourceGates(t *testing.T) {
+	r := &Runtime{}
+	if got := r.runReadAppSource(map[string]any{"app_id": "Not-An-Id!"}, "u1"); !strings.Contains(got, "bad app_id") {
+		t.Errorf("malformed id: %q", got)
+	}
+	if got := r.runReadAppSource(map[string]any{}, "u1"); !strings.Contains(got, "bad app_id") {
+		t.Errorf("missing id: %q", got)
+	}
+	if got := r.runReadAppSource(map[string]any{"app_id": "app-abc123"}, ""); !strings.Contains(got, "can't be verified") {
+		t.Errorf("uid-less sender: %q", got)
+	}
+}
+
 func TestStripJS(t *testing.T) {
 	src := `const a = "fetch("; // fetch( in comment
 /* fetch( in block */ const b = ` + "`fetch(${x}`" + `; real(a);`

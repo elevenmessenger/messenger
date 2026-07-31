@@ -25,6 +25,11 @@ const classifierModel = "claude-haiku-4-5"
 
 const defaultPersona = "Keep replies short, warm, and easy to read."
 
+// maxSourceReadRounds bounds modelReply's read_app_source loop — a member owns
+// at most a handful of apps worth reading in one breath, and each round is a
+// full model call, so the ceiling is small and deliberate.
+const maxSourceReadRounds = 3
+
 // adaptiveThinking returns the extended-thinking config for a model, or nil for
 // models that reject it. Haiku 400s on adaptive thinking ("adaptive thinking is
 // not supported on this model") where Sonnet/Opus accept it, so a Haiku bot must
@@ -169,8 +174,11 @@ func (r *Runtime) systemPrompt() string {
 			"alongside the call should only say you've started. Never claim an app was built or " +
 			"updated yourself — the build system posts the real confirmation (with the app's new " +
 			"version number) once the deploy is verified, and a build or update happens ONLY through " +
-			"a create_app call, never through your text. To change an app you built earlier, " +
-			"call create_app again with its app_id from your earlier reply. Apps are personal to the " +
+			"a create_app call, never through your text. You can also FIX and CHANGE apps a member " +
+			"already owns, whoever built them: any they own are listed in your context with their exact " +
+			"app_ids — call create_app with that app_id (the build loads the app's current source, so " +
+			"put the precise bug or change in the spec), and call read_app_source first when you need " +
+			"to see the code to diagnose a bug or answer how the app works. Apps are personal to the " +
 			"member who asked and appear in their Apps menu (＋ New chat). An app can also offer slash " +
 			"commands for quick capture from any chat (e.g. /habit water) and a companion chat view where " +
 			"its activity reads as a conversation — include those in the spec when they fit."
@@ -206,7 +214,7 @@ func (r *Runtime) replyTools(tc *ThreadCtx) []anthTool {
 	// here rather than in the forced-retry chip palette.
 	tools := append(retryTools(), createViewTool())
 	if r.appGuide != "" {
-		tools = append(tools, createAppTool())
+		tools = append(tools, createAppTool(), readAppSourceTool())
 	}
 	if r.Charters {
 		tools = append(tools, createBotTool(), removeBotTool())
@@ -511,19 +519,56 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 	if tc.Kind == "dm" {
 		system = append(system, anthBlock{Type: "text", Text: r.memoryNote(tc)})
 	}
-	resp, err := r.ai.create(anthRequest{
-		Model: r.model,
-		// Thinking, text and any tool call share this budget — a tight cap
-		// truncates the tool_use off the end and the chip silently vanishes.
-		MaxTokens: 4096,
-		System:    system,
-		Thinking:  adaptiveThinking(r.model),
-		Tools:     r.replyTools(tc),
-		Messages:  context,
-	})
-	if err != nil {
-		r.logf("claude: %v", err)
-		return Reply{}, false
+	// The sender's own deployed apps, exact ids included (appbuild.go) — what
+	// lets "fix my habit tracker" target the existing app instead of blindly
+	// building a second one.
+	if note := r.memberAppsNote(tc.SenderUID); note != "" {
+		system = append(system, anthBlock{Type: "text", Text: note})
+	}
+	// The reply is usually one call, but read_app_source turns it into a short
+	// tool loop: the model may read the code of apps the sender owns (bounded
+	// rounds), then everything below acts on the final, read-free response.
+	messages := context
+	var resp *anthResponse
+	for round := 0; ; round++ {
+		resp, err = r.ai.create(anthRequest{
+			Model: r.model,
+			// Thinking, text and any tool call share this budget — a tight cap
+			// truncates the tool_use off the end and the chip silently vanishes.
+			MaxTokens: 4096,
+			System:    system,
+			Thinking:  adaptiveThinking(r.model),
+			Tools:     r.replyTools(tc),
+			Messages:  messages,
+		})
+		if err != nil {
+			r.logf("claude: %v", err)
+			return Reply{}, false
+		}
+		reads := false
+		for _, u := range toolUses(resp.Content) {
+			if u.Name == "read_app_source" {
+				reads = true
+				break
+			}
+		}
+		if !reads || round >= maxSourceReadRounds {
+			break
+		}
+		// Continue the turn: the API requires a tool_result for EVERY tool_use
+		// in the assistant turn we echo back, so the reads get real results and
+		// anything else gets a "not now" — chips and builders are only ever
+		// acted on from the final, read-free response below.
+		messages = append(messages, anthMessage{Role: "assistant", Content: resp.Content})
+		var results []anthBlock
+		for _, u := range toolUses(resp.Content) {
+			out := "not run — only read_app_source runs mid-turn; call this tool again in your final reply, after the reads."
+			if u.Name == "read_app_source" {
+				out = r.runReadAppSource(u.Input, tc.SenderUID)
+			}
+			results = append(results, anthBlock{Type: "tool_result", ToolUseID: u.ID, Content: out})
+		}
+		messages = append(messages, anthMessage{Role: "user", Content: results})
 	}
 	text := scrubSelfNotes(resp.text())
 	// create_app / create_bot are EXECUTORS, not chips: the sidecar itself runs

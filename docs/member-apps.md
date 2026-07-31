@@ -48,6 +48,32 @@ coexist — so member apps get a cage instead of a vetting step.
    events, and snapshots exactly like a built-in. Opening it mounts the
    sandbox frame; the member sees their custom UI full-pane in the shell.
 
+## Fixing an existing app: the bot's eyes
+
+Building is only half the loop — members come back with "the done button does
+nothing, fix it". The server can't help (it holds ciphertext), so the bot's
+sight is client-side, built from the same instance key it deploys with
+(`internal/bot/appbuild.go`):
+
+- **Discovery.** Every model reply carries a per-sender system note listing
+  the apps *that member owns* — exact `app_id`, title, name, version, builder
+  — decrypted from the deployed list (briefly cached; the sidecar's own
+  deploys invalidate it). Without this, the model only ever knew an id that
+  happened to appear in the recent conversation, and "fix my habit tracker"
+  from a fresh chat silently became a blind second build.
+- **Reading.** A `read_app_source` tool returns one app's manifest + current
+  source (owner-gated, exactly like updating), run in a short bounded tool
+  loop inside the reply — so the bot can diagnose a bug or explain the app's
+  behaviour before (or without) rebuilding.
+- **Updating.** `create_app` with the `app_id` from the note; the build call
+  regenerates from the app's current source, so the fix is an edit, not a
+  from-scratch rewrite. The deploy verifies and announces the new version,
+  and the old one stays in App Studio's History to revert to.
+
+All three stay inside the ownership gate: the note lists only the sender's
+apps, reads and updates check the manifest's `owner` against the requester,
+and other members' apps are invisible and untouchable.
+
 ## The sandbox
 
 The proxy's `render` mounts:
@@ -132,7 +158,7 @@ untouched.
 | route | gate | notes |
 |---|---|---|
 | `GET /api/member-apps` | member token | blobs included (only clients can decrypt) |
-| `PUT /api/member-apps/{id}` | member token | new id: any member (cap 200); existing: author only |
+| `PUT /api/member-apps/{id}` | member token | new id: any member (cap 200); existing: author, owner, or an agent asserting that same recorded owner |
 | `DELETE /api/member-apps/{id}` | author or admin | admin = moderation without readability |
 | `GET /app-sandbox` | none (static runtime) | the caged frame document |
 | `GET /api/member-app-guide` | none | the authoring guide the bot builds against |
@@ -151,7 +177,13 @@ moderation.
 Ownership: the server's author is whoever deployed (the bot, for bot-built
 apps). The *requester* is recorded inside the encrypted manifest (`owner`),
 and the bot refuses to update an app for anyone but its requester — the gate
-lives where the plaintext lives. Residual: chat payloads aren't
+lives where the plaintext lives. The server's overwrite gate mirrors that
+split: author or owner always may, and an **agent** that is neither may
+overwrite *on the recorded owner's behalf* by asserting that same `owner_id`
+(the visible half of the manifest check it already ran) — which is what lets
+a bot fix an app the member wrote in App Studio, or one a different bot built
+for them. Ownership never transfers via an overwrite, and owner-less legacy
+rows stay closed to agents. Residual: chat payloads aren't
 sender-authenticated (the thread key is symmetric — every member can encrypt
 one), so a determined member could assert another's uid to redirect an
 update, exactly as they could impersonate anyone in plain chat. That's a

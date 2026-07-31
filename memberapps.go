@@ -17,7 +17,8 @@ package main
 // owner, size, times) — the same class of metadata a message row leaks; owner is
 // the member id the app belongs to, so the app is manageable by the person it was
 // built for. Deploying and listing are member-token-gated; overwriting is
-// author-or-owner; deleting is author-or-owner-or-admin, the moderation lever
+// author-or-owner (or an agent acting for that same recorded owner); deleting
+// is author-or-owner-or-admin, the moderation lever
 // ("an admin can pull any member app without being able to read it").
 
 import (
@@ -68,10 +69,10 @@ func (s *Server) listMemberAppsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // putMemberAppHandler deploys (or updates) a member app. Any member may deploy a
-// new id; only the app's author OR its owner may overwrite an existing one — an
-// app someone relies on can't be swapped out from under them by a third party.
-// (Admins moderate by deletion, not by overwrite: they can't author content they
-// can't read.)
+// new id; only the app's author, its owner, or an agent asserting that same
+// owner may overwrite an existing one — an app someone relies on can't be
+// swapped out from under them by a third party. (Admins moderate by deletion,
+// not by overwrite: they can't author content they can't read.)
 //
 // owner_id lets a deploy record who the app belongs to. A regular member can only
 // deploy apps owned by themselves (no spoofing); an AGENT may set it to the
@@ -130,7 +131,17 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	version := 1
 	if exists {
-		if existing.AuthorID != uid && existing.OwnerID != uid {
+		// Author or owner may overwrite. An AGENT that is neither may also
+		// overwrite ON THE OWNER'S BEHALF when it asserts that same owner: the
+		// sidecar has already checked, against the decrypted manifest, that
+		// the member asking IS the recorded owner — the server can't read the
+		// blob, so the asserted owner_id is that check's visible half. This is
+		// what lets a bot fix an app the member wrote in App Studio (author =
+		// owner = member) or one a different bot built for them. Ownership
+		// still never transfers via an overwrite, and owner-less legacy rows
+		// stay closed to agents.
+		agentForOwner := existing.OwnerID != "" && owner == existing.OwnerID && s.db.isAgent(uid)
+		if existing.AuthorID != uid && existing.OwnerID != uid && !agentForOwner {
 			httpError(w, http.StatusForbidden, "only the app's author or owner may update it")
 			return
 		}

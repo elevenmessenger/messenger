@@ -132,6 +132,60 @@ func TestMemberAppsOwnerCanManage(t *testing.T) {
 	}
 }
 
+// An agent that is neither author nor owner may overwrite an existing app when
+// it asserts the app's recorded owner — the server half of "ask a bot to fix an
+// app you wrote in App Studio" (the sidecar checks, against the decrypted
+// manifest, that the member asking IS that owner). Missing or wrong owner
+// assertions, and owner-less legacy rows, all stay 403.
+func TestMemberAppsAgentUpdatesForOwner(t *testing.T) {
+	ts, s := newTestServer(t)
+	ownerTok, ownerUID, _ := joinedMember(t, s, "Ana")
+	botTok, botUID, _ := joinedMember(t, s, "Claude")
+	if err := s.db.setUserAgent(botUID); err != nil {
+		t.Fatal(err)
+	}
+	otherBotTok, otherBotUID, _ := joinedMember(t, s, "Eleven")
+	if err := s.db.setUserAgent(otherBotUID); err != nil {
+		t.Fatal(err)
+	}
+	_, boUID, _ := joinedMember(t, s, "Bo")
+
+	// Ana deploys her own app (author = owner = Ana) — the App Studio shape.
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-anasown", fmt.Sprintf(`{"token":"%s","blob":"v1"}`, ownerTok)); r.StatusCode != http.StatusOK {
+		t.Fatalf("deploy: want 200, got %d", r.StatusCode)
+	}
+
+	// An agent asserting the recorded owner may overwrite…
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-anasown", fmt.Sprintf(`{"token":"%s","blob":"v2","owner_id":"%s"}`, botTok, ownerUID)); r.StatusCode != http.StatusOK {
+		t.Fatalf("agent-for-owner update: want 200, got %d", r.StatusCode)
+	}
+	app, _, _ := s.db.getMemberApp("app-anasown")
+	if app.Blob != "v2" || app.Version != 2 || app.AuthorID != ownerUID || app.OwnerID != ownerUID {
+		t.Fatalf("update must land without transferring author/owner: %+v", app)
+	}
+	// …and so may a different agent (a member may ask whichever bot they like).
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-anasown", fmt.Sprintf(`{"token":"%s","blob":"v3","owner_id":"%s"}`, otherBotTok, ownerUID)); r.StatusCode != http.StatusOK {
+		t.Fatalf("second agent update: want 200, got %d", r.StatusCode)
+	}
+
+	// No owner assertion → the agent is just a stranger here.
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-anasown", fmt.Sprintf(`{"token":"%s","blob":"evil"}`, botTok)); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("agent without owner assertion: want 403, got %d", r.StatusCode)
+	}
+	// A wrong owner assertion is refused too.
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-anasown", fmt.Sprintf(`{"token":"%s","blob":"evil","owner_id":"%s"}`, botTok, boUID)); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("agent with wrong owner: want 403, got %d", r.StatusCode)
+	}
+	// An owner-less legacy row stays closed to agents — with nobody recorded,
+	// there is no owner an agent could be acting for.
+	if _, err := s.db.sql.Exec("INSERT INTO member_apps(id, blob, author_id, owner_id, version, created_at, updated_at) VALUES('app-legacy1','x','gone-uid','',1,0,0)"); err != nil {
+		t.Fatal(err)
+	}
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-legacy1", fmt.Sprintf(`{"token":"%s","blob":"evil"}`, botTok)); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("owner-less row: want 403, got %d", r.StatusCode)
+	}
+}
+
 // A non-agent member can't deploy an app owned by someone else — owner_id is
 // forced to the caller, so a regular member can't plant apps in others' lists.
 func TestMemberAppsNonAgentCantSetOwner(t *testing.T) {
