@@ -81,6 +81,7 @@ import {
   isAppType,
   foldEvent,
   foldHostEvent,
+  optimisticFold,
   deliverEphemeral,
   appPreview,
   appUnread,
@@ -4335,17 +4336,70 @@ setEmitTransport(async (threadId, event) => {
   // giving up — the web app proper never hits this (it unwraps every thread).
   if (!key && embed && (await requestNativeKey(threadId))) key = threadKeys[threadId];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
-  const payload = { ...event, name: session.name, ts: Date.now() };
+  // A client id for this event: it rides inside the ciphertext (the server never
+  // sees it), and the server relays the SAME blob back, so the echo carries it
+  // verbatim — that's how we pair our optimistic local copy with its
+  // authoritative confirmation and replace it silently (see optimisticEmit).
+  const cid = newCid();
+  const payload = { ...event, name: session.name, ts: Date.now(), _cid: cid };
   if (myUserId) payload.uid = myUserId;
   // Tuck our verified chain head into the encrypted payload (tamper-evidence
   // gossip) — peers compare it against their own view; apps never see it.
   const head = integrity.gossipOut();
   if (head) payload._ckpt = head;
+  optimisticEmit(threadId, payload, cid);
   return encrypt(key, payload).then((blob) => {
     ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
     return true;
   });
 });
+
+// A fresh client id for an outgoing event (crypto.randomUUID where available; a
+// cheap unique fallback otherwise — it only needs to be unique within this tab).
+let cidSeq = 0;
+function newCid() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  return "c" + Date.now() + "-" + (cidSeq++);
+}
+
+// Optimistic local echo: fold our own event straight into its surface so a send
+// appears with no network wait, then let the server's broadcast quietly replace
+// it. A CHAT message becomes a pending bubble (and, if unconfirmed after 5s, a
+// subtle "sending…" state via markSlow); a typed app event folds only when its
+// app opted in (optimistic: true) with an id-idempotent reducer, so the echo
+// re-fold lands on the same entity rather than duplicating it.
+function optimisticEmit(threadId, payload, cid) {
+  if (payload.type) {
+    if (optimisticFold(threadId, payload, cid) && threadId === activeId) renderActiveSurfaces();
+    return;
+  }
+  if ((chatAppFor(threadId) || threadApp[threadId]) && (payload.text || payload.attachments)) {
+    foldHostEvent(threadId, "chat", chatMsgEvent(payload), { cid, ts: payload.ts, pending: true });
+    if (threadId === activeId) renderActiveSurfaces();
+    markSlow(threadId, cid);
+  }
+}
+
+// Pending optimistic sends, keyed by client id → a timer that, 5s after emit and
+// still unconfirmed, flips the bubble to a subtle "sending…" state (delivery is
+// taking a while and might not have gone through). The echo clears it. We never
+// remove the optimistic copy on failure — stay-pending — only surface the delay.
+const slowTimers = new Map();
+function markSlow(threadId, cid) {
+  const t = setTimeout(() => {
+    slowTimers.delete(cid);
+    foldHostEvent(threadId, "chat", { type: "chat.pending", _cid: cid });
+    if (threadId === activeId) renderActiveSurfaces();
+  }, 5000);
+  slowTimers.set(cid, t);
+}
+function clearSlow(cid) {
+  const t = slowTimers.get(cid);
+  if (t) {
+    clearTimeout(t);
+    slowTimers.delete(cid);
+  }
+}
 
 // Connected third-party services (docs/connected-services.md). The privileged
 // half of the connect app — the parts an app can't do itself because they need
@@ -7698,6 +7752,9 @@ function connectWS() {
       if (applyMembershipDelta(tid, payload) && tid !== activeId) renderThreadList();
     }
     if ((chatAppFor(tid) || threadApp[tid]) && payload && !payload.type && (payload.text || payload.attachments)) {
+      // Our own echo landing: the fold upgrades the pending bubble in place
+      // (matched on _cid) — cancel its "sending…" timer so it never trips.
+      if (payload._cid) clearSlow(payload._cid);
       foldHostEvent(tid, "chat", chatMsgEvent(payload), { id: msg.id, ts: payload.ts });
       if (tid === activeId) renderActiveSurfaces();
     }

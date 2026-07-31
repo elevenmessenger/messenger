@@ -588,6 +588,37 @@ select:disabled { opacity: 0.5; cursor: default; }
 /* persistent "Edited" label under an edited bubble */
 .edited-tag { font-size: 11px; color: var(--muted); margin: 1px 6px 0; }
 
+/* Optimistic send: an outgoing message renders instantly (`.pending`) and looks
+   completely normal — a sub-second send is never decorated. Only once it's gone
+   unconfirmed for a while (`.slow`, flipped 5s in) does the bubble dim and a
+   "Sending…" status appear, hinting delivery is taking a while and may not have
+   gone through. The text carries the meaning (not colour alone); the spinner is
+   decoration and stops under Reduce Motion. */
+.send-status {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  margin: 1px 6px 0;
+}
+.msg.me .send-status { align-self: flex-end; }
+.msg.slow .content { opacity: 0.6; } /* dims the bubble/photo/card together; the status sits outside .content */
+.msg.slow .send-status { display: inline-flex; }
+.send-status::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  animation: send-spin 0.7s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .send-status::before { animation: none; border-top-color: currentColor; opacity: 0.4; }
+}
+@keyframes send-spin { to { transform: rotate(360deg); } }
+
 /* Hover affordances live in a full-height strip beside the bubble: the hover zone
    spans the whole message height, so you can move straight from anywhere in the
    bubble to an icon (no need to find the vertical centre), and the action icons +

@@ -20,12 +20,34 @@ import "../web/static/apps/webhooks.js";
 // The app.hostEvents from web/static/apps/chat.js.
 // For testing purposes, we'll reconstruct them here so the test is self-contained.
 
+// Mirrors chat.js's chat.msg hostEvent — the SPEC, not a snapshot. Includes the
+// optimistic-send lifecycle: an emitted message folds PENDING (meta.pending, a
+// client id `_cid`, no server id) so it shows instantly; its own broadcast echo
+// (same _cid, now with a server id) UPGRADES that record in place rather than
+// duplicating it. Keep this in step with the real fold in web/static/apps/chat.js.
+function bySidPendingLast(a, b) {
+  if (a.sid && b.sid) return a.sid - b.sid;
+  if (!a.sid && !b.sid) return a.ts - b.ts;
+  return a.sid ? -1 : 1;
+}
 function testChatMsgFold(state, event, meta) {
   const text = typeof event.text === "string" ? event.text : "";
   const atts = Array.isArray(event.attachments) ? event.attachments.filter((a) => a && a.id) : [];
   const sid = (meta && meta.id) || 0;
-  if ((!text.trim() && !atts.length) || !sid) return state;
-  if (state.msgs.some((m) => m.sid === sid)) return state;
+  const cid = typeof event._cid === "string" ? event._cid : "";
+  const pending = !!(meta && meta.pending);
+  if ((!text.trim() && !atts.length) || (!sid && !pending)) return state;
+  if (sid && state.msgs.some((m) => m.sid === sid)) return state;
+  if (cid) {
+    const idx = state.msgs.findIndex((m) => m.cid === cid);
+    if (idx >= 0) {
+      if (!sid) return state;
+      const upgraded = state.msgs.slice();
+      upgraded[idx] = { ...upgraded[idx], sid, ts: event.ts || upgraded[idx].ts, pending: false, slow: false };
+      upgraded.sort(bySidPendingLast);
+      return { msgs: upgraded };
+    }
+  }
   const raw = { name: event.name || "", text, ts: event.ts || ((meta && meta.ts) || 0) };
   if (event.uid) raw.uid = event.uid;
   if (atts.length) raw.attachments = atts.map((a) => ({ ...a }));
@@ -36,8 +58,11 @@ function testChatMsgFold(state, event, meta) {
   const msgs = [
     ...state.msgs,
     {
-      id: "m" + sid,
+      id: sid ? "m" + sid : "c" + cid,
       sid,
+      cid,
+      pending,
+      slow: false,
       text,
       name: raw.name,
       uid: event.uid || "",
@@ -53,7 +78,7 @@ function testChatMsgFold(state, event, meta) {
       rev: 0,
     },
   ];
-  msgs.sort((a, b) => a.sid - b.sid);
+  msgs.sort(bySidPendingLast);
   return { msgs };
 }
 
@@ -187,6 +212,52 @@ function test(name, fn) {
     fails++;
   }
 }
+
+// Optimistic-send lifecycle (the web/native contract for `_cid`). A message
+// folds PENDING the instant it's emitted, then its own echo silently upgrades
+// that same record — never a duplicate. Native must carry `_cid` through and
+// apply the same pairing.
+test("chat.optimistic: an emitted message folds pending, then its echo upgrades it in place", () => {
+  const cid = "cid-abc";
+  // 1. Optimistic local echo: no server id yet, pending, keyed by cid.
+  let state = testChatMsgFold({ msgs: [] }, { text: "hi there", name: "Ada", uid: "u1", ts: 1000, _cid: cid }, { cid, ts: 1000, pending: true });
+  assert.strictEqual(state.msgs.length, 1, "pending message shows immediately");
+  let m = state.msgs[0];
+  assert.strictEqual(m.sid, 0, "no server id while pending");
+  assert.strictEqual(m.pending, true, "flagged pending");
+  assert.strictEqual(m.cid, cid, "keyed by the client id");
+  assert.strictEqual(m.id, "c" + cid, "keyedList id is cid-stable so the bubble is never rebuilt");
+  // 2. The server broadcasts our own message back (same _cid, now a real id).
+  state = testChatMsgFold(state, { text: "hi there", name: "Ada", uid: "u1", ts: 1000, _cid: cid }, { id: 42, ts: 1000 });
+  assert.strictEqual(state.msgs.length, 1, "echo upgrades in place — no duplicate");
+  m = state.msgs[0];
+  assert.strictEqual(m.sid, 42, "adopts the server id");
+  assert.strictEqual(m.pending, false, "no longer pending");
+  assert.strictEqual(m.slow, false, "slow cleared");
+  assert.strictEqual(m.id, "c" + cid, "keyedList id stays stable across the upgrade");
+  // 3. A duplicate echo (catch-up on reopen) is idempotent.
+  const again = testChatMsgFold(state, { text: "hi there", name: "Ada", uid: "u1", ts: 1000, _cid: cid }, { id: 42, ts: 1000 });
+  assert.strictEqual(again.msgs.length, 1, "re-folding the confirmed message changes nothing");
+});
+
+test("chat.optimistic: a pending copy sorts after confirmed messages, then slots into id order on confirm", () => {
+  let state = testChatMsgFold({ msgs: [] }, { text: "first", ts: 10 }, { id: 100, ts: 10 });
+  state = testChatMsgFold(state, { text: "mine", ts: 20, _cid: "z" }, { cid: "z", ts: 20, pending: true });
+  assert.deepStrictEqual(state.msgs.map((m) => m.text), ["first", "mine"], "pending sits at the bottom");
+  // A higher-id message arriving before our echo still lands before the pending copy.
+  state = testChatMsgFold(state, { text: "later", ts: 30 }, { id: 200, ts: 30 });
+  assert.deepStrictEqual(state.msgs.map((m) => m.text), ["first", "later", "mine"], "pending stays last until confirmed");
+  state = testChatMsgFold(state, { text: "mine", ts: 20, _cid: "z" }, { id: 150, ts: 20 });
+  assert.deepStrictEqual(state.msgs.map((m) => m.text), ["first", "mine", "later"], "on confirm it slots into server order");
+});
+
+test("chat.optimistic: a normal server message carrying _cid still folds its text (native carry-and-ignore)", () => {
+  const state = testChatMsgFold({ msgs: [] }, { text: "hello", name: "Bo", ts: 5, _cid: "unmatched" }, { id: 7, ts: 5 });
+  assert.strictEqual(state.msgs.length, 1, "folds like any message");
+  assert.strictEqual(state.msgs[0].text, "hello", "_cid never leaks into the text");
+  assert.strictEqual(state.msgs[0].sid, 7, "real id");
+  assert.strictEqual(state.msgs[0].pending, false, "not pending — it arrived confirmed");
+});
 
 allVectors.chat.forEach((vector) => {
   if (vector.expected_fold_event?.type === "chat.msg") {
