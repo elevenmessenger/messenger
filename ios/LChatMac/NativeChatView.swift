@@ -1673,9 +1673,19 @@ struct NativeChatView: View {
             // The app set changed (a custom/member app deployed or updated,
             // anywhere): refresh the catalogue — through a command host,
             // minted if no page is alive to answer (an all-native session
-            // may have none).
+            // may have none). An update or removal also refreshes every cached
+            // app webview: a live page can't swap an app's code in place
+            // (sandbox.js won't re-register a loaded id), so parked pages
+            // reload invisibly and a visible one gets an inline reload offer
+            // — without this a surface keeps running the old version until
+            // its webview happens to be rebuilt. A brand-new app registers
+            // live in-page, so "created" needs no reload.
             if frame.type == "apps_changed" {
                 store.refreshAppCatalog()
+                if frame.kind == "updated" || frame.kind == "removed" {
+                    AppWebViewCache.shared.handleAppsChanged(
+                        instanceID: store.instance.id, kind: frame.kind ?? "updated")
+                }
                 return
             }
             // A member lacks the instance key (#1376): if we hold it, wrap it

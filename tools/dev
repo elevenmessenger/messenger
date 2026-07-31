@@ -192,24 +192,25 @@ const commands = {
   },
 
   "run mac": async () => {
-    // Find the build output directory
+    // Find the build output directory. Must pass the same -derivedDataPath
+    // "build mac" builds with — without it xcodebuild reports the default
+    // DerivedData location, where the app was never built, and launch fails.
+    const macSettingsArgs = [
+      "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
+      "-scheme", "LChatMac",
+      "-destination", "generic/platform=macOS",
+      "-derivedDataPath", path.join(IOS_DIR, "build"),
+      "-showBuildSettings",
+    ];
     let buildSettingsOutput;
     try {
-      buildSettingsOutput = execFileSync("xcodebuild", [
-        "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
-        "-scheme", "LChatMac",
-        "-destination", "generic/platform=macOS",
-        "-showBuildSettings",
-      ], { cwd: IOS_DIR, encoding: "utf8" });
+      buildSettingsOutput = execFileSync("xcodebuild", macSettingsArgs,
+        { cwd: IOS_DIR, encoding: "utf8" });
     } catch (e) {
       console.log("Build settings lookup failed. Building first...");
       await commands["build mac"]();
-      buildSettingsOutput = execFileSync("xcodebuild", [
-        "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
-        "-scheme", "LChatMac",
-        "-destination", "generic/platform=macOS",
-        "-showBuildSettings",
-      ], { cwd: IOS_DIR, encoding: "utf8" });
+      buildSettingsOutput = execFileSync("xcodebuild", macSettingsArgs,
+        { cwd: IOS_DIR, encoding: "utf8" });
     }
 
     const builtProductsDir = buildSettingsOutput

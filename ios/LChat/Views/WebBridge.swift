@@ -33,6 +33,23 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     // a blank pane.
     @Published var pageReady = false
 
+    // An apps_changed update/removal arrived while this page was on screen
+    // (FeedWebCache.handleAppsChanged): the page is running stale app code,
+    // but yanking a surface someone is actively looking at is worse than
+    // telling them — the pane renders an inline offer (AppUpdateBar) instead.
+    // `appUpdateKind` is the frame's kind (picks the copy); "Later" only
+    // hides the bar — the flag stays, so the cache still reloads the page
+    // the next time it comes back from parked.
+    @Published var appUpdateKind: String?
+    @Published var appUpdateDismissed = false
+
+    // The banner's Reload: pick up the new app code now.
+    func reloadForAppUpdate() {
+        appUpdateKind = nil
+        appUpdateDismissed = false
+        webView?.reload()
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         pageReady = false
     }

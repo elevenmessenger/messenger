@@ -95,11 +95,14 @@ struct AppWebSurface: View {
     }
 
     var body: some View {
-        ZStack {
-            AppThreadWebView(instance: instance, thread: thread, myUserId: myUserId,
-                             instanceKeyB64: instanceKeyB64, app: app, space: space)
-            if !bridge.pageReady {
-                WebLoadingVeil().transition(.opacity)
+        VStack(spacing: 0) {
+            AppUpdateBar(bridge: bridge)
+            ZStack {
+                AppThreadWebView(instance: instance, thread: thread, myUserId: myUserId,
+                                 instanceKeyB64: instanceKeyB64, app: app, space: space)
+                if !bridge.pageReady {
+                    WebLoadingVeil().transition(.opacity)
+                }
             }
         }
         .animation(.easeOut(duration: 0.25), value: bridge.pageReady)
@@ -110,6 +113,36 @@ struct AppWebSurface: View {
         .onChange(of: app) { _, newApp in if let newApp { bridge.setGroupApp(newApp) } }
         .onChange(of: bridge.pageReady) { _, ready in
             if ready, let app { bridge.setGroupApp(app) }
+        }
+    }
+}
+
+// 🤖 The in-place offer for an app whose code changed while its surface was
+// on screen (AppWebViewCache.handleAppsChanged): a page can't swap app code
+// in place, and reloading it out from under someone is worse than asking —
+// so the pane grows this bar inline, occupying layout space above the
+// webview (never a floating overlay), with the web sidebar banner's copy and
+// choices. Reload picks the new version up now; Later hides the bar, and the
+// page still reloads on its next return from parked. The Mac twin of iOS's
+// AppUpdateBar.
+struct AppUpdateBar: View {
+    @ObservedObject var bridge: MacWebBridge
+
+    var body: some View {
+        if let kind = bridge.appUpdateKind, !bridge.appUpdateDismissed {
+            HStack(spacing: 16) {
+                Text(kind == "updated" ? "App updated." : "Apps changed.")
+                    .font(.subheadline)
+                Spacer(minLength: 0)
+                Button("Reload") { bridge.reloadForAppUpdate() }
+                    .font(.subheadline.weight(.semibold))
+                Button("Later") { bridge.appUpdateDismissed = true }
+                    .font(.subheadline)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.bar)
+            .overlay(Divider(), alignment: .bottom)
         }
     }
 }
@@ -130,6 +163,22 @@ final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
     // its first render — the honest "painted" moment; didFinish is only the
     // fallback (it fires when the HTML lands, before the app has drawn).
     @Published var pageReady = false
+
+    // An apps_changed update/removal arrived while this page was on screen
+    // (AppWebViewCache.handleAppsChanged): the page is running stale app
+    // code, but yanking a surface someone is actively looking at is worse
+    // than telling them — the pane renders an inline offer (AppUpdateBar)
+    // instead. "Later" only hides the bar — the flag stays, so the cache
+    // still reloads the page the next time it comes back from parked.
+    @Published var appUpdateKind: String?
+    @Published var appUpdateDismissed = false
+
+    // The banner's Reload: pick up the new app code now.
+    func reloadForAppUpdate() {
+        appUpdateKind = nil
+        appUpdateDismissed = false
+        webView?.reload()
+    }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         pageReady = false
@@ -245,6 +294,16 @@ final class AppWebViewCache {
         if var e = entries[key], e.seedKey == thread.threadKeyB64 {
             e.lastUsed = Date()
             entries[key] = e
+            // A deferred app update (flagged while on screen, or "Later"):
+            // this access is (re)attaching a parked page — reload it now,
+            // before it's back under someone's eyes. A page that's already
+            // on screen (superview != nil, a SwiftUI re-render) keeps
+            // running and keeps its banner.
+            if e.bridge.appUpdateKind != nil, e.web.superview == nil {
+                e.bridge.appUpdateKind = nil
+                e.bridge.appUpdateDismissed = false
+                e.web.reload()
+            }
             return e
         }
         if let old = entries.removeValue(forKey: key) { release(old) }
@@ -272,6 +331,28 @@ final class AppWebViewCache {
             if let old = entries.removeValue(forKey: oldest.key) { release(old) }
         }
         return e
+    }
+
+    // An app's code changed under a live page (apps_changed, kind updated /
+    // removed). A reload is the only way to swap — custom apps are ES modules
+    // imported at boot, and sandbox.js refuses to re-register a member app id
+    // a running page already loaded — but never reload a surface someone is
+    // actively looking at: parked pages reload invisibly now, while a page
+    // that's on screen gets flagged and its pane offers an inline reload
+    // (AppUpdateBar). The embed seed survives the reload (it's a WKUserScript
+    // on the configuration), so a page reboots straight back into its pinned
+    // surface.
+    func handleAppsChanged(instanceID: String, kind: String) {
+        for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
+            if entry.web.superview != nil {
+                entry.bridge.appUpdateKind = kind
+                entry.bridge.appUpdateDismissed = false
+            } else {
+                entry.bridge.appUpdateKind = nil
+                entry.bridge.appUpdateDismissed = false
+                entry.web.reload()
+            }
+        }
     }
 
     private func release(_ e: Entry) {
