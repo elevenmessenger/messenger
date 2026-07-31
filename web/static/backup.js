@@ -238,7 +238,7 @@ function renderBanner(el, session) {
 // here on success. A one-time nonce (stored locally, echoed in the return
 // fragment) makes that return signal unforgeable: another site can't send you
 // back with a fake success marker to suppress the backup reminder.
-export function launchEnrol(session) {
+export function launchEnrol(session, opts = {}) {
   const home = window.__homeOrigin;
   if (!home) return;
   const native = isNativeWrapper();
@@ -256,6 +256,9 @@ export function launchEnrol(session) {
     nonce, // echoed back in the return fragment to prove the redirect is genuine
     ret: location.origin, // where /enroll sends the user back to (web only)
     native: stay, // stay mode: /enroll ends on a "done" screen, no redirect back
+    // auto: a post-claim handoff from the signup-first join — /enroll tries its
+    // live-session fast path without a tap (and only that; see enroll.js).
+    auto: !!opts.auto,
     entry: {
       url: location.origin, // the instance being enrolled
       name: groupName(), // best-effort, for the confirmation UI

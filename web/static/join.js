@@ -530,6 +530,14 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     } catch {}
     return;
   }
+  // Signed up before joining: save this brand-new session to the account NOW,
+  // via the /enroll round trip. The home-tab session from the sign-in moments
+  // ago is still live, so enrolment completes hands-free (payload.auto) and
+  // lands back at "/" with the standard nonce marker — the joiner arrives in
+  // the chat already backed up, and Eleven never has to ask.
+  if (prejoin.signedUp && (window.__homeOrigin || "").startsWith("http")) {
+    return launchEnrol({ token: claim.token, name, userPub: pub, userPriv: priv }, { auto: true });
+  }
   await plugIn();
   location.href = "/"; // drop the fragment from the URL bar
 }
