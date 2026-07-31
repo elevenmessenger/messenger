@@ -12,9 +12,12 @@ import {
   deriveInvite,
   bindMac,
   wrapThreadKey,
+  bytesToB64url,
 } from "/static/crypto.js";
 import { parseInviteFragment } from "/static/invite.js";
 import { appSchemeFrom } from "/static/ui.js";
+import { PREJOIN_STASH_KEY, offerPrejoin, prejoinStash, readPrejoinReturn, homeSigninURL } from "/static/prejoin.js";
+import { launchEnrol } from "/static/backup.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
@@ -44,7 +47,24 @@ function showCard() {
 const isStandalone =
   window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
 
-const { T, name: fragName, b: fragB } = parseInviteFragment(location.hash.slice(1));
+// The pre-join sign-in round trip returns here as /join/<label>?su=<nonce>
+// with NO fragment — the invite secret parked in this origin's localStorage
+// before leaving (it never travels to the home origin). Verify the nonce,
+// recover the fragment (restoring it to the URL so "Open in the app" still
+// hands over a complete link), and scrub the marker.
+const prejoin = (() => {
+  let stored = "";
+  try { stored = localStorage.getItem(PREJOIN_STASH_KEY) || ""; } catch {}
+  const r = readPrejoinReturn({ search: location.search, storedJSON: stored, now: Date.now() });
+  if (r.signedUp) {
+    try { localStorage.removeItem(PREJOIN_STASH_KEY); } catch {}
+    try {
+      if (!location.hash && r.frag) history.replaceState(null, "", location.pathname + "#" + r.frag);
+    } catch {}
+  }
+  return r;
+})();
+const { T, name: fragName, b: fragB } = parseInviteFragment(location.hash.slice(1) || prejoin.frag);
 
 // ?src=home marks a link opened from the person's Eleven sign-in page (the
 // create-a-space flow). Remember it on this origin so the setup conversation's
@@ -92,6 +112,9 @@ let inviteBindKey = "";
 let serverHasAvatar = false;
 let serverAvatarAlt = "";
 let serverPhotoURL = "/api/server-avatar";
+// The sealed branding name, when this link's fragment can open it — the lead
+// card's h1 was server-baked with the generic fallback and needs the real name.
+let brandingName = "";
 
 async function start() {
   let id, wrapKey, info;
@@ -143,6 +166,7 @@ async function start() {
       const bKey = await deriveBrandingKey(fragB, info.branding_salt);
       const branding = await decrypt(bKey, info.branding_blob);
       if (branding.name) {
+        brandingName = branding.name;
         document.title = branding.name;
         // The h1 was server-baked with the generic fallback (the server can't
         // read the sealed name); the standard join card never re-sets it, so
@@ -317,8 +341,19 @@ function markWelcomePending(suggested) {
 let cohortName = ""; // cohort invite: the level the joiner will be part of
 
 // `spaceDesc` is the space's admin-set description (from the invite lookup).
-function showWelcome(kind, onContinue, spaceDesc = "") {
+function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
   if (window.__lchatEmbed) return onContinue();
+  // Signup-first: a fresh joiner leads with the sign-in door, not the app/web
+  // choice (skippable; established identities and native contexts never see it).
+  if (!opts.skipPrejoin && offerPrejoin({
+    kind,
+    homeOrigin: window.__homeOrigin || "",
+    embed: !!window.__lchatEmbed,
+    native: document.documentElement.classList.contains("native"),
+    signedUp: prejoin.signedUp,
+  })) {
+    return showPrejoin(kind, onContinue, spaceDesc);
+  }
   card.classList.add("onboard");
   card.classList.remove("status");
   card.innerHTML = "";
@@ -339,6 +374,13 @@ function showWelcome(kind, onContinue, spaceDesc = "") {
     c.textContent = `You'll be part of ${cohortName}.`.slice(0, 120);
     const sub = card.querySelector("#welcome-sub");
     if (sub) sub.after(c);
+  }
+  // Back from the pre-join sign-in: the browser-only caveat is no longer true —
+  // their access rides their account (finish() saves the session to it).
+  if (prejoin.signedUp) {
+    const cav = card.querySelector("#welcome-caveat");
+    if (cav) cav.textContent =
+      "Your access will be saved to your Eleven account — you can get back in from any device.";
   }
   if (kind === "device") {
     // document.title carries the substituted group name.
@@ -389,6 +431,52 @@ function showWelcome(kind, onContinue, spaceDesc = "") {
     webBtn.disabled = true; // instant feedback — no dead-feeling first tap
     go();
   };
+}
+
+// The signup-first lead card: sign in with Eleven BEFORE anything is claimed.
+// The tap parks the invite fragment (and a fresh nonce) on THIS origin and
+// heads to the home server's doors; home returns to /join/<label>?su=<nonce>.
+// Skipping falls through to the classic welcome card — zero-friction stays.
+function showPrejoin(kind, onContinue, spaceDesc) {
+  card.classList.add("onboard");
+  card.classList.remove("status");
+  card.innerHTML = "";
+  showCard();
+  card.appendChild(document.getElementById("prejoin-tpl").content.cloneNode(true));
+  applyServerPhoto(card);
+  // The h1 was server-baked with the generic fallback on sealed instances.
+  if (brandingName) card.querySelector("#prejoin-title").textContent = `You're invited to ${brandingName}`;
+  if (kind === "setup") {
+    card.querySelector("#prejoin-title").textContent = "Welcome to your new space";
+    card.querySelector("#prejoin-sub").textContent =
+      "This one-time link makes you its administrator. Sign in first, and your access is saved from the start.";
+  }
+  if (spaceDesc) {
+    const d = card.querySelector("#prejoin-desc");
+    d.textContent = spaceDesc.slice(0, 600);
+    d.classList.remove("hidden");
+  }
+  if (cohortName) {
+    const c = document.createElement("p");
+    c.className = "sub";
+    c.textContent = `You'll be part of ${cohortName}.`.slice(0, 120);
+    card.querySelector("#prejoin-sub").after(c);
+  }
+  card.querySelector("#prejoin-signin").onclick = () => {
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    const nonce = bytesToB64url(b);
+    try {
+      localStorage.setItem(PREJOIN_STASH_KEY, prejoinStash({ frag: location.hash.slice(1), nonce, now: Date.now() }));
+    } catch {
+      // No storage: the fragment can't survive the round trip — fall through to
+      // the classic card rather than strand the secret.
+      return showWelcome(kind, onContinue, spaceDesc, { skipPrejoin: true });
+    }
+    location.assign(homeSigninURL(window.__homeOrigin, location.origin, location.pathname, nonce));
+  };
+  card.querySelector("#prejoin-skip").onclick = () =>
+    showWelcome(kind, onContinue, spaceDesc, { skipPrejoin: true });
 }
 
 async function finish(id, name, pub, priv, wrappedSelf = "") {
