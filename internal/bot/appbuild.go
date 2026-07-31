@@ -21,9 +21,17 @@ package bot
 //
 // Updates reuse the same tool with app_id: the bot decrypts the existing app,
 // checks the manifest's owner (the member who asked for it) against the
-// requester, and refuses otherwise — the server's author gate covers the
-// bot's own deploys; requester ownership is enforced here where the plaintext
+// requester, and refuses otherwise — the server's author-or-owner gate covers
+// the bot's own deploys (and its agent-for-owner extension covers apps the bot
+// didn't author); requester ownership is enforced here where the plaintext
 // lives.
+//
+// The brain's EYES on existing apps live here too: memberAppsNote lists the
+// requester's deployed apps (exact ids included) into the model's context, and
+// the read_app_source tool returns one app's current code — together they're
+// what turns "fix the bug in my habit tracker" from a blind rebuild into a
+// targeted update (the model knows the id, can read the code, and the build
+// call regenerates FROM that code).
 
 import (
 	"crypto/rand"
@@ -162,7 +170,8 @@ func createAppTool() anthTool {
 	return anthTool{
 		Name: "create_app",
 		Description: "Build a small personal mini-app for THIS member and deploy it to this chat's Apps " +
-			"menu (or update one you built earlier). The app is theirs alone — a private tool like a " +
+			"menu (or update one they already own — fixing a bug counts, whoever built it: an update " +
+			"loads the app's current source into the build). The app is theirs alone — a private tool like a " +
 			"tracker, list, counter, or tiny game — and runs sandboxed. Before calling, make sure you " +
 			"understand what they want (at most one or two clarifying questions: the core thing being " +
 			"tracked and its lifecycle). Then call with a precise spec. The build takes about a minute " +
@@ -176,9 +185,9 @@ func createAppTool() anthTool {
 			"properties": map[string]any{
 				"app_id": map[string]any{
 					"type": "string",
-					"description": "ONLY to UPDATE an app you already built in this conversation — pass the exact opaque id " +
-						"from your earlier reply (looks like \"app-1a2b3c4d\"). NEVER invent one, and never use the app's name " +
-						"here. Omit entirely to create a new app (the usual case).",
+					"description": "ONLY to UPDATE an app this member already owns — pass the exact opaque id " +
+						"(looks like \"app-1a2b3c4d\") from the list of their apps in your context, or from your earlier " +
+						"reply. NEVER invent one, and never use the app's name here. Omit entirely to create a new app.",
 				},
 				"name": map[string]any{
 					"type":        "string",
@@ -691,6 +700,9 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 		return
 	}
 	r.logf("app build %q: deployed as %s version %d (%d types, %d bytes)", req.Name, id, listed, len(types), len(source))
+	// The next reply's apps note must already list this deploy at its new
+	// version — don't let a stale cache contradict the confirmation below.
+	r.invalidateAppsCache()
 	// New apps register live, so it's usable straight away; an update replaces
 	// code the app already loaded, so it needs a reload. Either way we point at
 	// the gentle Reload offer rather than implying a forced refresh.
@@ -832,23 +844,206 @@ func (r *Runtime) fetchMemberApp(id string, instKey []byte) (*memberAppDoc, erro
 // a real load error.
 var errMemberAppNotFound = errors.New("no app with that id")
 
-// deployedAppNames returns the set of names of every deployed member app, read
-// via the instance key — so the builder can guarantee a unique name without the
-// server ever seeing (or storing) a name. A blob we can't decrypt is skipped.
-func (r *Runtime) deployedAppNames(instKey []byte) (map[string]bool, error) {
+// deployedApp is one decrypted entry of the member-app list: the server-side
+// metadata (id, version) plus the document only instance-key holders can open.
+type deployedApp struct {
+	ID      string
+	Version int
+	Doc     memberAppDoc
+}
+
+// fetchDeployedApps loads and decrypts the full member-app list. A blob that
+// doesn't open under the instance key (foreign content, corruption) is skipped
+// rather than failing the list — same tolerance as deployedAppNames.
+func (r *Runtime) fetchDeployedApps(instKey []byte) ([]deployedApp, error) {
 	var list struct {
 		Apps []struct {
-			Blob string `json:"blob"`
+			ID      string `json:"id"`
+			Version int    `json:"version"`
+			Blob    string `json:"blob"`
 		} `json:"apps"`
 	}
 	if err := r.get("/api/member-apps", &list); err != nil {
 		return nil, err
 	}
-	names := make(map[string]bool, len(list.Apps))
+	out := make([]deployedApp, 0, len(list.Apps))
 	for _, a := range list.Apps {
 		var doc memberAppDoc
-		if e2ee.DecryptJSON(instKey, a.Blob, &doc) == nil && doc.Manifest.Name != "" {
-			names[doc.Manifest.Name] = true
+		if e2ee.DecryptJSON(instKey, a.Blob, &doc) == nil {
+			out = append(out, deployedApp{ID: a.ID, Version: a.Version, Doc: doc})
+		}
+	}
+	return out, nil
+}
+
+// appsNoteTTL is how long one decrypted list serves memberAppsNote — the note
+// rides EVERY model reply, and refetching + decrypting every deployed blob per
+// message would be pure waste at chat cadence. Deploys through this sidecar
+// invalidate immediately (runAppBuild); a deploy from elsewhere (App Studio,
+// another bot) shows up within the TTL.
+const appsNoteTTL = 30 * time.Second
+
+// cachedDeployedApps returns the deployed list, refreshing after appsNoteTTL.
+func (r *Runtime) cachedDeployedApps() ([]deployedApp, error) {
+	r.appsMu.Lock()
+	if !r.appsAt.IsZero() && time.Since(r.appsAt) < appsNoteTTL {
+		apps := r.apps
+		r.appsMu.Unlock()
+		return apps, nil
+	}
+	r.appsMu.Unlock()
+	instKey, err := r.instanceKey()
+	if err != nil {
+		return nil, err
+	}
+	apps, err := r.fetchDeployedApps(instKey)
+	if err != nil {
+		return nil, err
+	}
+	r.appsMu.Lock()
+	r.apps, r.appsAt = apps, time.Now()
+	r.appsMu.Unlock()
+	return apps, nil
+}
+
+// invalidateAppsCache drops the cached list — called after this sidecar's own
+// deploys so the very next reply's note already shows the new version.
+func (r *Runtime) invalidateAppsCache() {
+	r.appsMu.Lock()
+	r.apps, r.appsAt = nil, time.Time{}
+	r.appsMu.Unlock()
+}
+
+// memberAppsNote renders the per-reply system addendum listing the apps the
+// current sender owns — the discovery half of fixing an existing app. Without
+// it the model only ever knows an app_id that happens to appear in the last 30
+// messages, so "fix my habit tracker" from a fresh conversation silently
+// became a blind NEW build. Empty (and silent) on any failure: the note is an
+// enrichment, never worth failing a reply over.
+func (r *Runtime) memberAppsNote(uid string) string {
+	if uid == "" || r.appGuide == "" {
+		return ""
+	}
+	apps, err := r.cachedDeployedApps()
+	if err != nil {
+		r.logf("memberAppsNote: %v", err)
+		return ""
+	}
+	return memberAppsNoteText(apps, uid)
+}
+
+// memberAppsNoteText is the pure render: only apps whose manifest owner is the
+// sender (an app with no recorded owner is nobody's to change — same rule as
+// the update gate), with the EXACT ids the tools need.
+func memberAppsNoteText(apps []deployedApp, uid string) string {
+	var own []deployedApp
+	for _, a := range apps {
+		if a.Doc.Manifest.Owner != "" && a.Doc.Manifest.Owner == uid {
+			own = append(own, a)
+		}
+	}
+	if len(own) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Mini-apps the member you're replying to already owns — the complete list, with the EXACT app_id the app tools need:\n")
+	for _, a := range own {
+		m := a.Doc.Manifest
+		fmt.Fprintf(&b, "- %s — %s %s (name: %s, version %d", a.ID, m.Title, m.Glyph, m.Name, a.Version)
+		if m.BuiltBy != "" {
+			fmt.Fprintf(&b, ", built by %s", m.BuiltBy)
+		}
+		b.WriteString(")\n")
+	}
+	b.WriteString("\nWhen they ask to fix, change, or extend one of these — whoever built it — call create_app " +
+		"with that exact app_id: the build loads the app's current source itself, so put the precise bug or " +
+		"change in the spec (never code). To diagnose a bug or answer how one works, call read_app_source " +
+		"first and read the code before replying. Apps owned by other members are not yours to touch — " +
+		"their owner must ask themselves.")
+	return b.String()
+}
+
+// readAppSourceTool lets the conversational brain LOOK at a deployed app
+// before acting — the diagnosis half of a bug fix ("why does the done button
+// do nothing?"). Reading is gated exactly like updating: the requester must
+// own the app. Offered alongside create_app (replyTools).
+func readAppSourceTool() anthTool {
+	return anthTool{
+		Name: "read_app_source",
+		Description: "Read the current source code of a mini-app THIS member owns — to diagnose a bug or " +
+			"answer a question about how the app works before you reply. Pass the exact app_id from the " +
+			"apps list in your context (or your earlier reply); you get the app's manifest and complete " +
+			"current source back, then you continue your reply. Call it on its own and wait for the " +
+			"result — other tools called in the same turn are not run. You never need this just to " +
+			"UPDATE an app: create_app loads the current source into the build automatically.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"app_id": map[string]any{
+					"type":        "string",
+					"description": "the app's exact opaque id, e.g. \"app-1a2b3c4d\" — never its name",
+				},
+			},
+			"required": []any{"app_id"},
+		},
+	}
+}
+
+// maxReadSourceChars caps one read_app_source result's share of the model
+// context. Generous next to typical member apps (a few KB); a source at the
+// 256 KB deploy cap is truncated, not refused.
+const maxReadSourceChars = 48 * 1024
+
+// runReadAppSource executes one read_app_source call: fetch, decrypt, gate on
+// the requester's ownership, render manifest + source as the tool result.
+// Errors come back as result text — the model should know a read failed and
+// say so, not hallucinate code it never saw.
+func (r *Runtime) runReadAppSource(input map[string]any, requesterUID string) string {
+	id, _ := input["app_id"].(string)
+	id = strings.TrimSpace(id)
+	if !appIDRe.MatchString(id) {
+		return "bad app_id — pass the exact opaque id from the apps list (never the app's name)."
+	}
+	if requesterUID == "" {
+		return "the sender can't be verified, so app code stays closed."
+	}
+	instKey, err := r.instanceKey()
+	if err != nil {
+		return "this space's shared key isn't available right now — try again shortly."
+	}
+	doc, err := r.fetchMemberApp(id, instKey)
+	if errors.Is(err, errMemberAppNotFound) {
+		return "no deployed app has that id — check the apps list in your context."
+	}
+	if err != nil {
+		return "couldn't load that app: " + err.Error()
+	}
+	if doc.Manifest.Owner == "" || doc.Manifest.Owner != requesterUID {
+		return "that app belongs to another member — only its owner can ask about its code."
+	}
+	manifest, err := json.Marshal(doc.Manifest)
+	if err != nil {
+		return "couldn't render that app's manifest."
+	}
+	src, note := doc.Source, ""
+	if len(src) > maxReadSourceChars {
+		src, note = src[:maxReadSourceChars], "\n[source truncated]"
+	}
+	return "manifest: " + string(manifest) + "\n\nsource:\n```js\n" + src + "\n```" + note
+}
+
+// deployedAppNames returns the set of names of every deployed member app, read
+// via the instance key — so the builder can guarantee a unique name without the
+// server ever seeing (or storing) a name. A blob we can't decrypt is skipped.
+func (r *Runtime) deployedAppNames(instKey []byte) (map[string]bool, error) {
+	apps, err := r.fetchDeployedApps(instKey)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]bool, len(apps))
+	for _, a := range apps {
+		if a.Doc.Manifest.Name != "" {
+			names[a.Doc.Manifest.Name] = true
 		}
 	}
 	return names, nil

@@ -65,22 +65,34 @@ type anthBlock struct {
 	Data      string `json:"data,omitempty"` // redacted_thinking payload
 }
 
-// MarshalJSON closes an omitempty trap on the tool-loop echo: the API
-// REQUIRES tool_use.input to be present, but Go's omitempty drops empty maps
-// along with nil ones — so echoing a tool the model called with NO arguments
-// (a bare issues.list, say) produced an assistant turn whose tool_use carried
-// no input at all, a hard 400 ("tool_use.input: Field required") on the
-// loop's next call. An argless tool_use marshals with an explicit empty
-// input; every other block shape is untouched.
+// MarshalJSON closes two omitempty traps on the tool-loop echo — both the
+// same shape: the API REQUIRES a field the model sometimes returns EMPTY,
+// and Go's omitempty drops empty values entirely, turning the echo into a
+// hard 400 on the loop's next call.
+//
+//   - tool_use.input: a tool called with NO arguments (a bare issues.list)
+//     echoed with no input at all → "tool_use.input: Field required".
+//   - thinking.thinking: adaptive thinking can emit a ZERO-LENGTH thinking
+//     block on a continuation turn (seen live from the read_app_source
+//     loop) → "thinking.thinking: Field required".
+//
+// Each marshals with the field explicitly present; every other block shape
+// is untouched.
 func (b anthBlock) MarshalJSON() ([]byte, error) {
 	type alias anthBlock // method-less: plain marshalling, no recursion
-	if b.Type != "tool_use" || len(b.Input) > 0 {
-		return json.Marshal(alias(b))
+	switch {
+	case b.Type == "tool_use" && len(b.Input) == 0:
+		return json.Marshal(struct {
+			alias
+			Input map[string]any `json:"input"` // shallower field wins: {} rides
+		}{alias(b), map[string]any{}})
+	case b.Type == "thinking" && b.Thinking == "":
+		return json.Marshal(struct {
+			alias
+			Thinking string `json:"thinking"` // shallower field wins: "" rides
+		}{alias(b), ""})
 	}
-	return json.Marshal(struct {
-		alias
-		Input map[string]any `json:"input"` // shallower field wins: {} rides
-	}{alias(b), map[string]any{}})
+	return json.Marshal(alias(b))
 }
 
 type anthCache struct {

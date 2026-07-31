@@ -109,9 +109,28 @@ func TestRetryToolsIncludeServiceOp(t *testing.T) {
 			t.Fatalf("forced retry cannot propose %s — the promised action stays unfulfillable", want)
 		}
 	}
-	for _, banned := range []string{"create_app", "create_bot", "remove_bot"} {
+	for _, banned := range []string{"create_app", "create_bot", "remove_bot", "read_app_source"} {
 		if names[banned] {
 			t.Fatalf("forced retry must never offer %s", banned)
+		}
+	}
+}
+
+// The app tools (builder + source reader) are offered together, and only when
+// the instance served the authoring guide — no guide, no app surface at all.
+func TestReplyToolsAppTools(t *testing.T) {
+	withGuide := &Runtime{appGuide: "the guide"}
+	names := map[string]bool{}
+	for _, tool := range withGuide.replyTools(nil) {
+		names[tool.Name] = true
+	}
+	if !names["create_app"] || !names["read_app_source"] {
+		t.Fatalf("guide present: want create_app + read_app_source, got %v", names)
+	}
+	noGuide := &Runtime{}
+	for _, tool := range noGuide.replyTools(nil) {
+		if tool.Name == "create_app" || tool.Name == "read_app_source" {
+			t.Fatalf("no guide: %s must not be offered", tool.Name)
 		}
 	}
 }

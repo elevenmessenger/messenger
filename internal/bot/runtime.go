@@ -91,6 +91,14 @@ type Runtime struct {
 	buildMu  sync.Mutex
 	building map[string]bool
 
+	// The decrypted member-app list behind memberAppsNote (appbuild.go),
+	// cached briefly so every model reply doesn't refetch + re-decrypt every
+	// deployed blob. Guarded by appsMu; invalidated after this sidecar's own
+	// deploys, refreshed after appsNoteTTL otherwise.
+	appsMu sync.Mutex
+	apps   []deployedApp
+	appsAt time.Time
+
 	// The charter host's self-thread (id + key), snapshotted at connect so the
 	// builder goroutine and the reconcile ticker can read it without touching
 	// r.keys (which stays single-goroutine, owned by the frame loop).
