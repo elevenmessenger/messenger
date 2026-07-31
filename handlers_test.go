@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -3068,5 +3069,96 @@ func TestInstanceKeyOrphanAndReset(t *testing.T) {
 	}
 	if w, ok, _ := srv.db.instanceKeyFor(beaUID); !ok || w != "wrapped-to-bea" {
 		t.Fatalf("fresh key not held after reset: %q ok=%v", w, ok)
+	}
+}
+
+// Static assets carry a whole-tree ETag + gzip (revalidated/gzipped in
+// main.go) so the native webviews' cold boots stop re-downloading ~1.6 MB of
+// modules: unchanged assets answer 304, and text assets ship compressed.
+func TestStaticCachingAndCompression(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	// Hand-setting headers (even none) keeps the transport from adding its own
+	// Accept-Encoding and transparently gunzipping, so raw headers are visible.
+	get := func(path string, hdr map[string]string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest("GET", ts.URL+path, nil)
+		req.Header.Set("Accept-Encoding", "identity")
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		return resp
+	}
+
+	resp := get("/static/shell.js", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("shell.js: want 200, got %d", resp.StatusCode)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("Cache-Control: want no-cache, got %q", cc)
+	}
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		t.Fatal("static response has no ETag")
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	// Revalidation: the same tag answers 304 with no body; a stale one, 200.
+	resp = get("/static/shell.js", map[string]string{"If-None-Match": etag})
+	if resp.StatusCode != http.StatusNotModified {
+		t.Fatalf("If-None-Match %q: want 304, got %d", etag, resp.StatusCode)
+	}
+	if b, _ := io.ReadAll(resp.Body); len(b) != 0 {
+		t.Fatalf("304 carried a body of %d bytes", len(b))
+	}
+	resp.Body.Close()
+	resp = get("/static/shell.js", map[string]string{"If-None-Match": `W/"stale"`})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stale If-None-Match: want 200, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// Compression: gzip-accepting clients get gzip that decodes to the same
+	// bytes; already-compressed images are served identity.
+	resp = get("/static/shell.js", map[string]string{"Accept-Encoding": "gzip"})
+	if ce := resp.Header.Get("Content-Encoding"); ce != "gzip" {
+		t.Fatalf("Content-Encoding: want gzip, got %q", ce)
+	}
+	zr, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	unzipped, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gunzip: %v", err)
+	}
+	resp.Body.Close()
+	if !bytes.Equal(unzipped, raw) {
+		t.Fatalf("gzip body decodes to %d bytes, identity was %d", len(unzipped), len(raw))
+	}
+	resp = get("/static/icon-512.png", map[string]string{"Accept-Encoding": "gzip"})
+	if ce := resp.Header.Get("Content-Encoding"); ce != "" {
+		t.Fatalf("png Content-Encoding: want identity, got %q", ce)
+	}
+	resp.Body.Close()
+
+	// The HTML pages gzip too (templated per request, so no ETag there).
+	resp = get("/", map[string]string{"Accept-Encoding": "gzip"})
+	if ce := resp.Header.Get("Content-Encoding"); ce != "gzip" {
+		t.Fatalf("index Content-Encoding: want gzip, got %q", ce)
+	}
+	zr, err = gzip.NewReader(resp.Body)
+	if err != nil {
+		t.Fatalf("index gzip reader: %v", err)
+	}
+	page, _ := io.ReadAll(zr)
+	resp.Body.Close()
+	if !bytes.Contains(page, []byte(`<meta charset="utf-8"`)) {
+		t.Fatal("gzipped index does not decode to HTML")
 	}
 }
