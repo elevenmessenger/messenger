@@ -57,19 +57,52 @@ final class ThreadEventLog: ObservableObject {
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             payloadType = obj?["type"] as? String
         }
-        let entry = Entry(id: nextID, at: Date(), origin: store.instance.origin,
-                          threadID: frame.thread_id, type: frame.type,
-                          summary: Self.summary(frame, payloadType: payloadType,
-                                                decrypted: decrypted != nil),
-                          raw: Self.pretty(frame.raw), decrypted: decrypted)
-        nextID += 1
-        all.append(entry)
-        if all.count > Self.cap { all.removeFirst(all.count - Self.cap) }
+        append(Entry(id: nextID, at: Date(), origin: store.instance.origin,
+                     threadID: frame.thread_id, type: frame.type,
+                     summary: Self.summary(frame, payloadType: payloadType,
+                                           decrypted: decrypted != nil),
+                     raw: Self.pretty(frame.raw), decrypted: decrypted))
     }
 
     func clear() { all = [] }
     func clear(origin: String, threadID: String) {
         all.removeAll { $0.origin == origin && $0.threadID == threadID }
+    }
+
+    /// Wires the store's unread-flip tap into the log (called once at app
+    /// start): every dot a refresh turns on or off becomes a synthetic
+    /// "unread" entry carrying the rule's inputs, so a phantom flip shows up
+    /// in the same window as the frames that did (or didn't) cause it.
+    static func installStoreTaps() {
+        ThreadStore.debugUnreadChanged = { instance, prev, row in
+            let seen = ReadState.lastSeen(instance: instance.id, thread: row.id)
+            let manual = ReadState.manualUnreadAt(instance: instance.id, thread: row.id)
+            let mine = row.lastMine.map { $0 ? "yes" : "no" } ?? "unknown"
+            let detail: [String: Any] = [
+                "event": "refresh flipped unread",
+                "unread": ["was": prev.unread, "now": row.unread],
+                "lastAt": ["was": prev.lastAt, "now": row.lastAt],
+                "seen_watermark": seen,
+                "manual_unread_at": manual,
+                "last_message_mine": mine,
+                "title": row.title,
+            ]
+            let raw = (try? JSONSerialization.data(withJSONObject: detail,
+                                                   options: [.prettyPrinted, .sortedKeys]))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "\(detail)"
+            let summary = "\(prev.unread ? "YES" : "no") → \(row.unread ? "YES" : "no")"
+                + " · lastAt \(row.lastAt)\(row.lastAt == prev.lastAt ? "" : " (was \(prev.lastAt))")"
+                + " · seen \(seen) · manual \(manual) · mine \(mine)"
+            shared.append(Entry(id: shared.nextID, at: Date(), origin: instance.origin,
+                                threadID: row.id, type: "unread",
+                                summary: summary, raw: raw, decrypted: nil))
+        }
+    }
+
+    private func append(_ entry: Entry) {
+        nextID += 1
+        all.append(entry)
+        if all.count > Self.cap { all.removeFirst(all.count - Self.cap) }
     }
 
     // One line of the frame's interesting fields, skipping what it doesn't
@@ -200,10 +233,11 @@ private struct ThreadDebugView: View {
         } else {
             why = "read (or last message is yours)"
         }
+        let mine = row?.lastMine.map { $0 ? "yes" : "no" } ?? "unknown"
         return VStack(alignment: .leading, spacing: 2) {
             Text("unread: \(row?.unread == true ? "YES" : "no") — \(why)")
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-            Text("lastAt \(stamp(lastAt)) · seen \(stamp(seen)) · manualUnreadAt \(stamp(manual))")
+            Text("lastAt \(stamp(lastAt)) · seen \(stamp(seen)) · manualUnreadAt \(stamp(manual)) · lastMine \(mine)")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
         }

@@ -37,6 +37,11 @@ struct LChatMacApp: App {
         // Sockets heartbeat "active" while the app is frontmost (presence +
         // push suppression) — wired per platform because LChatCore can't see AppKit.
         ChatSocket.appIsActive = { NSApp.isActive }
+#if DEBUG
+        // Unread flips land in the Debug Events windows beside the frames
+        // that did (or didn't) cause them (ThreadDebug.swift).
+        ThreadEventLog.installStoreTaps()
+#endif
     }
 
     var body: some Scene {

@@ -389,7 +389,21 @@ public final class ThreadStore: ObservableObject {
         // we have and let the next refresh reconcile, rather than blanking a
         // list the member is looking at (and its snapshot with it).
         if !folded.rows.isEmpty || threads.isEmpty {
-            if threads != folded.rows { threads = folded.rows }
+            if threads != folded.rows {
+                // Debug tap (Mac's ThreadDebug window): surface every unread
+                // flip a refresh causes, with the old and new rows — the dot
+                // is recomputed here from server truth + the local watermark,
+                // so a "phantom" flip is only diagnosable at this seam.
+                if let tap = Self.debugUnreadChanged {
+                    let old = Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) })
+                    for row in folded.rows {
+                        if let prev = old[row.id], prev.unread != row.unread {
+                            tap(instance, prev, row)
+                        }
+                    }
+                }
+                threads = folded.rows
+            }
         }
         // Park the rows for next time: the hydrate() above is what makes
         // re-entering a space instant across launches. Off-main, dedup-skipped
@@ -744,6 +758,7 @@ public final class ThreadStore: ObservableObject {
                 unread: Self.isUnread(lastAt: lastAt, lastMine: lastMine,
                                       seen: ReadState.lastSeen(instance: instance.id, thread: t.id),
                                       manualUnreadAt: ReadState.manualUnreadAt(instance: instance.id, thread: t.id)),
+                lastMine: lastMine,
                 pinned: t.pinned ?? false,
                 hidden: t.hidden ?? false,
                 dmClosed: t.dm_closed ?? false,
@@ -1560,6 +1575,11 @@ public final class ThreadStore: ObservableObject {
     /// reading a chat clears its delivered notifications, PR #260); the Mac
     /// has no per-thread notification-centre entries yet.
     public static var onMarkRead: ((String) -> Void)?
+
+    /// Debug tap: a refresh flipped a row's unread state (old row, new row).
+    /// Wired by the Mac's Debug-build event windows (ThreadDebug.swift);
+    /// nil everywhere else. Called on the main actor.
+    public static var debugUnreadChanged: ((SavedInstance, ChatThread, ChatThread) -> Void)?
 
     // The server's last-known read watermark per thread, so markRead only POSTs
     // when it actually advances the synced mark (opening an already-read chat,
