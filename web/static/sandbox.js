@@ -907,20 +907,29 @@ export async function loadMemberApps({ token, instanceKey, authorName }) {
       const r = await fetch(`/api/member-apps?token=${encodeURIComponent(token)}`);
       if (!r.ok) return;
       const { apps } = await r.json();
-      for (const entry of apps || []) {
-        if (!entry || typeof entry.id !== "string" || registeredIds.has(entry.id)) continue;
-        try {
-          const doc = await decrypt(instanceKey, entry.blob);
-          const res = registerMemberApp({
-            id: entry.id,
-            manifest: doc && doc.manifest,
-            source: doc && doc.source,
-            author: (authorName && authorName(entry.author_id)) || "",
-          });
-          if (!res.ok) console.warn(`member app ${entry.id} skipped: ${res.reason}`);
-        } catch (e) {
-          console.warn(`member app ${entry.id} failed to load:`, e);
-        }
+      // Decrypt every blob concurrently (they're independent), then register
+      // in listing order so registration stays deterministic.
+      const opened = await Promise.all(
+        (apps || []).map(async (entry) => {
+          if (!entry || typeof entry.id !== "string" || registeredIds.has(entry.id)) return null;
+          try {
+            return { entry, doc: await decrypt(instanceKey, entry.blob) };
+          } catch (e) {
+            console.warn(`member app ${entry.id} failed to load:`, e);
+            return null;
+          }
+        }),
+      );
+      for (const item of opened) {
+        if (!item) continue;
+        const { entry, doc } = item;
+        const res = registerMemberApp({
+          id: entry.id,
+          manifest: doc && doc.manifest,
+          source: doc && doc.source,
+          author: (authorName && authorName(entry.author_id)) || "",
+        });
+        if (!res.ok) console.warn(`member app ${entry.id} skipped: ${res.reason}`);
       }
     } catch (e) {
       console.error("member apps skipped:", e);
