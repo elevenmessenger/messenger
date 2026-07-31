@@ -230,7 +230,7 @@ func TestBotBuildsAndDeploysMemberApp(t *testing.T) {
 		return false
 	})
 	replies := botReplies(t, s, dmID, dmKey, "Claude")
-	var haveAck, haveID bool
+	var haveAck, haveID, haveVersion bool
 	for _, rp := range replies {
 		if strings.Contains(rp.Text, "On it") {
 			haveAck = true
@@ -238,12 +238,23 @@ func TestBotBuildsAndDeploysMemberApp(t *testing.T) {
 		if strings.Contains(rp.Text, apps[0].ID) {
 			haveID = true
 		}
+		// The confirmation quotes the VERIFIED deployed version (read back from
+		// the server after the PUT), so the member can check it in App Studio.
+		if strings.Contains(rp.Text, "version 1") {
+			haveVersion = true
+		}
 	}
 	if !haveAck {
 		t.Fatalf("expected the model's ack among the replies: %+v", replies)
 	}
 	if !haveID {
 		t.Fatalf("expected the deploy confirmation to carry the app id: %+v", replies)
+	}
+	if !haveVersion {
+		t.Fatalf("expected the deploy confirmation to carry the verified version: %+v", replies)
+	}
+	if apps[0].Version != 1 {
+		t.Fatalf("first deploy should be version 1: %+v", apps[0])
 	}
 }
 

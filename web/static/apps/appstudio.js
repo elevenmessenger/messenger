@@ -280,14 +280,20 @@ export const app = defineApp({
         }
         if (a.mine) {
           const extra =
+            // Version + id let the member cross-check a bot's build report
+            // ("✨ … version 3 is live … (app id: app-…)") against what's
+            // actually deployed — the numbers here are the server's, not the
+            // bot's.
+            ` · version ${a.version || 1}` +
             (m.chat ? " · chat view" : "") +
             ((m.places ? m.places.includes("chat") : m.groupCapable) ? " · group-capable" : "") +
             ((m.commands || []).length ? " · " + m.commands.map((c) => c.name).join(" ") : "") +
             // The legacy-format flag (docs/member-apps.md § Legacy formats):
             // the app still loads fine, but its stored manifest predates the
             // places vocabulary — the Upgrade button below modernizes it.
-            (manifestIsLegacy(m) ? " · older format" : "");
-          if (extra) by.appendChild(document.createTextNode(extra));
+            (manifestIsLegacy(m) ? " · older format" : "") +
+            ` · ${a.id}`;
+          by.appendChild(document.createTextNode(extra));
         }
         meta.appendChild(by);
         row.appendChild(meta);

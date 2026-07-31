@@ -42,8 +42,19 @@ func TestMemberAppsCRUDAndGates(t *testing.T) {
 	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-abc123", fmt.Sprintf(`{"token":"%s","blob":""}`, tok1)); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("empty blob: want 400, got %d", r.StatusCode)
 	}
-	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-abc123", fmt.Sprintf(`{"token":"%s","blob":"ciphertext-1"}`, tok1)); r.StatusCode != http.StatusOK {
+	// A deploy reports the version it produced — the read-back the bot sidecar
+	// verifies against before announcing a build.
+	var put struct {
+		OK      bool `json:"ok"`
+		Version int  `json:"version"`
+	}
+	r = doReq(t, "PUT", ts.URL+"/api/member-apps/app-abc123", fmt.Sprintf(`{"token":"%s","blob":"ciphertext-1"}`, tok1))
+	if r.StatusCode != http.StatusOK {
 		t.Fatalf("deploy: want 200, got %d", r.StatusCode)
+	}
+	decodeJSON(t, r, &put)
+	if !put.OK || put.Version != 1 {
+		t.Fatalf("create should report version 1: %+v", put)
 	}
 
 	// The list returns the blob and the author.
@@ -57,8 +68,13 @@ func TestMemberAppsCRUDAndGates(t *testing.T) {
 	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-abc123", fmt.Sprintf(`{"token":"%s","blob":"evil"}`, tok2)); r.StatusCode != http.StatusForbidden {
 		t.Fatalf("non-author overwrite: want 403, got %d", r.StatusCode)
 	}
-	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-abc123", fmt.Sprintf(`{"token":"%s","blob":"ciphertext-2"}`, tok1)); r.StatusCode != http.StatusOK {
+	r = doReq(t, "PUT", ts.URL+"/api/member-apps/app-abc123", fmt.Sprintf(`{"token":"%s","blob":"ciphertext-2"}`, tok1))
+	if r.StatusCode != http.StatusOK {
 		t.Fatalf("author update: want 200, got %d", r.StatusCode)
+	}
+	decodeJSON(t, r, &put)
+	if put.Version != 2 {
+		t.Fatalf("update should report version 2: %+v", put)
 	}
 	app, ok, _ := s.db.getMemberApp("app-abc123")
 	if !ok || app.Blob != "ciphertext-2" || app.Version != 2 || app.AuthorID != uid1 {
@@ -243,7 +259,7 @@ func TestMemberAppsDeployCap(t *testing.T) {
 	ts, s := newTestServer(t)
 	tok, uid, _ := joinedMember(t, s, "Ana")
 	for i := 0; i < maxMemberApps; i++ {
-		if err := s.db.putMemberApp(fmt.Sprintf("app-cap-%03d", i), "b", uid, 0); err != nil {
+		if _, err := s.db.putMemberApp(fmt.Sprintf("app-cap-%03d", i), "b", uid, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -263,7 +279,7 @@ func TestMemberAppsPerAuthorCap(t *testing.T) {
 	tokA, uidA, _ := joinedMember(t, s, "Ana")
 	tokB, _, _ := joinedMember(t, s, "Bo")
 	for i := 0; i < maxMemberAppsPerAuthor; i++ {
-		if err := s.db.putMemberApp(fmt.Sprintf("app-ana-%03d", i), "b", uidA, 0); err != nil {
+		if _, err := s.db.putMemberApp(fmt.Sprintf("app-ana-%03d", i), "b", uidA, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -289,7 +305,7 @@ func TestMemberAppsConcurrentCap(t *testing.T) {
 	// Seed to one below the global cap, then fire many concurrent new deploys.
 	for i := 0; i < maxMemberApps-1; i++ {
 		uid, _ := s.db.deviceTokenUser(tokens[i%len(tokens)])
-		if err := s.db.putMemberApp(fmt.Sprintf("app-seed-%03d", i), "b", uid, 0); err != nil {
+		if _, err := s.db.putMemberApp(fmt.Sprintf("app-seed-%03d", i), "b", uid, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
