@@ -63,15 +63,24 @@ final class FeedWebCache {
     }
 
     // An app's code changed under a live page (apps_changed, kind updated /
-    // removed): reload every cached page of the instance so the next look at
-    // any surface runs the new version. A reload is the only way to swap —
-    // custom apps are ES modules imported at boot, and sandbox.js refuses to
-    // re-register a member app id a running page already loaded. The embed
-    // seed survives the reload (it's a WKUserScript on the configuration),
-    // and the page reboots straight back into its pinned surface.
-    func reloadAll(instanceID: String) {
+    // removed). A reload is the only way to swap — custom apps are ES modules
+    // imported at boot, and sandbox.js refuses to re-register a member app id
+    // a running page already loaded — but never reload a surface someone is
+    // actively looking at: parked pages reload invisibly now, while a page
+    // that's on screen gets flagged and its pane offers an inline reload
+    // (AppUpdateBar). The embed seed survives the reload (it's a WKUserScript
+    // on the configuration), so a page reboots straight back into its pinned
+    // surface.
+    func handleAppsChanged(instanceID: String, kind: String) {
         for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
-            entry.web.reload()
+            if entry.web.window != nil {
+                entry.bridge.appUpdateKind = kind
+                entry.bridge.appUpdateDismissed = false
+            } else {
+                entry.bridge.appUpdateKind = nil
+                entry.bridge.appUpdateDismissed = false
+                entry.web.reload()
+            }
         }
     }
 
@@ -92,9 +101,10 @@ final class FeedWebCache {
     // The bridge that owns this thread's webview. Panes observe this instead of
     // creating their own, so ready state survives with the page.
     func bridge(for instance: SavedInstance, thread: ChatThread, myUserId: String,
-                instanceKeyB64: String?, app: String? = nil) -> WebBridge {
+                instanceKeyB64: String?, app: String? = nil,
+                space: Bool = false) -> WebBridge {
         entry(for: instance, thread: thread, myUserId: myUserId,
-              instanceKeyB64: instanceKeyB64, app: app).bridge
+              instanceKeyB64: instanceKeyB64, app: app, space: space).bridge
     }
 
     private func entry(for instance: SavedInstance, thread: ChatThread, myUserId: String,
@@ -109,7 +119,19 @@ final class FeedWebCache {
             + (space ? "|space:" + (app ?? "") : (app != nil ? "|groupapps" : ""))
         // Reuse only if the page was seeded with the same thread key — a re-invite /
         // key change makes the parked page stale, so rebuild it.
-        if let e = entries[key], e.seedKey == thread.threadKeyB64 { return e }
+        if let e = entries[key], e.seedKey == thread.threadKeyB64 {
+            // A deferred app update (flagged while on screen, or "Later"):
+            // this access is (re)attaching a parked page — reload it now,
+            // before it's back under someone's eyes. A page that's already
+            // on screen (window != nil, a SwiftUI re-render) keeps running
+            // and keeps its banner.
+            if e.bridge.appUpdateKind != nil, e.web.window == nil {
+                e.bridge.appUpdateKind = nil
+                e.bridge.appUpdateDismissed = false
+                e.web.reload()
+            }
+            return e
+        }
         if let e = entries.removeValue(forKey: key) { release(e) }
         let e = makeEntry(instance: instance, thread: thread, myUserId: myUserId,
                           instanceKeyB64: instanceKeyB64, app: app, space: space)

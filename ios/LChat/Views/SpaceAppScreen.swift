@@ -15,10 +15,9 @@ struct SpaceAppScreen: View {
         Group {
             if let thread = store.spaceApps.surfaceThread(
                 app: app, title: store.registry.title(app), glyph: store.registry.glyph(app)) {
-                SpaceAppWebView(instance: store.instance, thread: thread,
+                SpaceAppSurface(instance: store.instance, thread: thread,
                                 myUserId: store.myUserId,
                                 instanceKeyB64: store.instanceKey(), app: app)
-                    .ignoresSafeArea(edges: .bottom)
             } else {
                 ContentUnavailableView("This app isn't ready yet",
                                        systemImage: "square.grid.2x2",
@@ -27,6 +26,41 @@ struct SpaceAppScreen: View {
         }
         .navigationTitle(store.registry.title(app))
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// The webview plus its bridge-observing chrome: the inline app-update offer
+// (AppUpdateBar) above the pane, so a space app that changed while on screen
+// asks before reloading like every other app surface.
+private struct SpaceAppSurface: View {
+    @ObservedObject private var bridge: WebBridge
+    let instance: SavedInstance
+    let thread: ChatThread
+    let myUserId: String
+    let instanceKeyB64: String?
+    let app: String
+
+    @MainActor
+    init(instance: SavedInstance, thread: ChatThread, myUserId: String,
+         instanceKeyB64: String?, app: String) {
+        self.instance = instance
+        self.thread = thread
+        self.myUserId = myUserId
+        self.instanceKeyB64 = instanceKeyB64
+        self.app = app
+        bridge = FeedWebCache.shared.bridge(for: instance, thread: thread,
+                                            myUserId: myUserId,
+                                            instanceKeyB64: instanceKeyB64,
+                                            app: app, space: true)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            AppUpdateBar(bridge: bridge)
+            SpaceAppWebView(instance: instance, thread: thread, myUserId: myUserId,
+                            instanceKeyB64: instanceKeyB64, app: app)
+                .ignoresSafeArea(edges: .bottom)
+        }
     }
 }
 

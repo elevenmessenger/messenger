@@ -30,11 +30,14 @@ struct GroupAppPane: View {
     }
 
     var body: some View {
-        ZStack {
-            GroupAppWebView(instance: instance, thread: thread, myUserId: myUserId,
-                            instanceKeyB64: instanceKeyB64, app: app)
-            if !bridge.pageReady {
-                WebLoadingVeil().transition(.opacity)
+        VStack(spacing: 0) {
+            AppUpdateBar(bridge: bridge)
+            ZStack {
+                GroupAppWebView(instance: instance, thread: thread, myUserId: myUserId,
+                                instanceKeyB64: instanceKeyB64, app: app)
+                if !bridge.pageReady {
+                    WebLoadingVeil().transition(.opacity)
+                }
             }
         }
         .animation(.easeOut(duration: 0.25), value: bridge.pageReady)

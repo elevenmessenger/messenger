@@ -171,11 +171,14 @@ struct AppInterfacePane: View {
     }
 
     var body: some View {
-        ZStack {
-            AppInterfaceWebView(instance: instance, thread: thread,
-                                myUserId: myUserId, instanceKeyB64: instanceKeyB64)
-            if !bridge.pageReady {
-                WebLoadingVeil().transition(.opacity)
+        VStack(spacing: 0) {
+            AppUpdateBar(bridge: bridge)
+            ZStack {
+                AppInterfaceWebView(instance: instance, thread: thread,
+                                    myUserId: myUserId, instanceKeyB64: instanceKeyB64)
+                if !bridge.pageReady {
+                    WebLoadingVeil().transition(.opacity)
+                }
             }
         }
         .animation(.easeOut(duration: 0.25), value: bridge.pageReady)
