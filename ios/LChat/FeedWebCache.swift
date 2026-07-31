@@ -62,6 +62,19 @@ final class FeedWebCache {
         }
     }
 
+    // An app's code changed under a live page (apps_changed, kind updated /
+    // removed): reload every cached page of the instance so the next look at
+    // any surface runs the new version. A reload is the only way to swap —
+    // custom apps are ES modules imported at boot, and sandbox.js refuses to
+    // re-register a member app id a running page already loaded. The embed
+    // seed survives the reload (it's a WKUserScript on the configuration),
+    // and the page reboots straight back into its pinned surface.
+    func reloadAll(instanceID: String) {
+        for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
+            entry.web.reload()
+        }
+    }
+
     // The live webview for this thread — reused if we have it, created (and left
     // loading) if not. Marks the entry most-recently-used so eviction spares it.
     // `app` names one of a GROUP's added apps: that pane renders the app's

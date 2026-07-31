@@ -274,6 +274,19 @@ final class AppWebViewCache {
         return e
     }
 
+    // An app's code changed under a live page (apps_changed, kind updated /
+    // removed): reload every cached page of the instance so the next look at
+    // any surface runs the new version. A reload is the only way to swap —
+    // custom apps are ES modules imported at boot, and sandbox.js refuses to
+    // re-register a member app id a running page already loaded. The embed
+    // seed survives the reload (it's a WKUserScript on the configuration),
+    // and the page reboots straight back into its pinned surface.
+    func reloadAll(instanceID: String) {
+        for (key, entry) in entries where key.hasPrefix(instanceID + "|") {
+            entry.web.reload()
+        }
+    }
+
     private func release(_ e: Entry) {
         e.web.stopLoading()
         // The controller retains the bridge; break that so the whole page tears down.
