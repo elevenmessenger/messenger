@@ -786,7 +786,7 @@ await test("welcome: passkey-return leg — richer ack, no generic re-greet, que
   // access entry supplies the richer ack instead, and the passkey question
   // never renders.
   assert.equal(h.transcript.some((t) => /^Welcome back — let's pick up/.test(t.text)), false);
-  assert.ok(h.transcript.find((t) => /^Great — welcome back\. 🔒/.test(t.text)));
+  assert.ok(h.transcript.find((t) => /^Great — you're signed in/.test(t.text)));
   assert.equal(h.transcript.some((t) => /Sign in with Eleven and your access is safe/.test(t.text)), false);
   assert.deepEqual(h.records[0], { step: "access", label: "Signed in — your access is safe", value: "passkey" });
   assert.ok(h.transcript.find((t) => t.extra.key === "q-name"));
@@ -828,7 +828,7 @@ await test("welcome: enrolment confirmed while on access-waiting settles through
   await tick();
   assert.deepEqual(h.records.find((r) => r.step === "access"),
     { step: "access", label: "Signed in — your access is safe", value: "passkey" });
-  assert.ok(h.transcript.find((t) => /^Great — welcome back\. 🔒/.test(t.text)));
+  assert.ok(h.transcript.find((t) => /^Great — you're signed in/.test(t.text)));
   assert.ok(h.transcript.find((t) => t.extra.key === "q-name"), "carried on to the name step");
 });
 
