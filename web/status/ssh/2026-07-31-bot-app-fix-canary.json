@@ -1,8 +1,8 @@
 {
   "date": "2026-07-31",
   "operator": "James Adam",
-  "window": "12:10–12:25 UTC",
-  "why": "Stand up the bot-app-fix canary on the dev mesh: create + deploy test-bot-app-fix.fi.dev.11ch.at pinned to the PR #1401 branch build and provision its bot sidecar, so the bots-fix-existing-apps work can be evaluated end to end.",
+  "window": "12:10–12:55 UTC",
+  "why": "Stand up, iterate, and tear down the bot-app-fix canary on the dev mesh: create + deploy test-bot-app-fix.fi.dev.11ch.at pinned to the PR #1401 branch builds, provision its bot sidecar, redeploy once with a fix, and destroy it after evaluation.",
   "refs": [
     "https://github.com/elevenmessenger/messenger/pull/1401"
   ]
