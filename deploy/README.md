@@ -24,6 +24,7 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops dev provision       # dev mesh: refresh systemd units + route short links
 ./deploy/ops dev rebuild         # destroy + recreate the Dublin box (new keys)
 ./deploy/ops ledger "why..."     # draft the public SSH-access why-entry
+./deploy/ops pages push          # committed web/status data -> the status box
 ```
 
 Verbs that need credentials fetch them themselves (the `release-server.sh`

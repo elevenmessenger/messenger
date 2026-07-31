@@ -444,8 +444,9 @@ the session is told to accrue. The accrual itself:
    merged promptly: two long-lived branches accruing the same window is the
    one race the cutoffs can't see, and the contract test fails main on the
    overlap (fix: drop the younger duplicate entry, re-run `--write`).
-3. Copy `web/status/carbon.json` to the box's `/opt/lchat/status-pages/` (with
-   `carbon.html` if the page changed); the next 5-minute publish uploads it.
+3. `./deploy/ops pages push` — copies the committed `carbon.json` to the box's
+   `/opt/lchat/status-pages/` (add `carbon.html` as an argument if the page
+   changed); the next 5-minute publish uploads it.
 
 The conversion factors live in the JSON so a recalibration (better public
 data) is one committed change; if the factors change, recompute the whole

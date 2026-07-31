@@ -32,6 +32,8 @@ ops — the operator command surface
   ./deploy/ops ledger  "why..."         draft the public SSH-access why-entry
   ./deploy/ops mesh    seed [--prune] <peer> [box]
                                         replicate routes (+env) to a mesh peer
+  ./deploy/ops pages   push [file...]   push committed web/status data files to the
+                                        status box (default: carbon.json)
 
 Start with `ops doctor` — it checks every credential and access path the other
 verbs need, and prints the fix under each failure. `ops validate` is its
@@ -63,6 +65,7 @@ case "$verb" in
   dev)     exec "$here/ops-dev.sh"     "$@" ;;
   ledger)  exec "$here/ops-ledger.sh"  "$@" ;;
   mesh)    exec "$here/ops-mesh.sh"    "$@" ;;
+  pages)   exec "$here/ops-pages.sh"   "$@" ;;
   ""|-h|--help|help) usage ;;
   *)
     printf 'ops: unknown verb %s\n\n' "$verb" >&2
