@@ -86,6 +86,20 @@ URL bar. Claim happens only on an explicit choice.
 3. Joiners who skipped sign-in get a post-join nudge instead ("Don't lose
    access to this chat — save a passkey"), Apple-style, after they've arrived.
 
+🤖 *Shipped 2026-07-31 (signup-first join):* the sign-in-first ordering above
+now exists as the join page's **lead card** — fresh joiners see "Continue with
+your Eleven sign-in" before the app/web choice, with a quiet "Continue without
+an account" escape. The round trip differs from the sketch in two details:
+it's always a same-tab navigation (never a popup — Safari blocks WebAuthn in
+cross-origin popups), and the fragment parks in the instance origin's
+`localStorage` (nonce-stamped, expiring), not `sessionStorage`, so a mobile
+OAuth app-switch can't orphan it. On return the welcome card renders
+caveat-free, and after the claim the session auto-saves to the account via a
+hands-free `/enroll` bounce (`payload.auto` — the live-session fast path
+only). Decision logic: `web/static/prejoin.js`; the home-side return guard:
+`home/web/static/joinreturn.js`. Design:
+`docs/superpowers/specs/2026-07-31-signup-first-join-design.md`.
+
 **Signed-out server root** (e.g. visiting `chat.paulca.com` with no session) is
 currently a dead end. It becomes the same card: **Restore with passkey** /
 **Open in the app** / *"I have an invite link"*. During restore the instance
