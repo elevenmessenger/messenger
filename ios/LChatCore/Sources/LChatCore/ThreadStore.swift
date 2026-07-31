@@ -1589,9 +1589,13 @@ public final class ThreadStore: ObservableObject {
     // The one unread rule, shared by refresh() and applyReadFrame(): someone
     // else's message newer than the watermark — or an explicit device-local
     // mark-as-unread of exactly the current newest message (a newer arrival or
-    // the watermark passing it retires the manual flag naturally).
+    // the watermark passing it retires the manual flag naturally). The manual
+    // clause needs a real flag (> 0): 0 means "none", and a thread with no
+    // messages has lastAt 0 too, so a bare == made every EMPTY thread read as
+    // unread on every refresh — the App Studio phantom-dot bug (opening
+    // cleared the dot in place; the next refresh recomputed it back on).
     nonisolated static func isUnread(lastAt: Int64, lastMine: Bool, seen: Int64, manualUnreadAt: Int64) -> Bool {
-        !lastMine && (lastAt > seen || manualUnreadAt == lastAt)
+        !lastMine && (lastAt > seen || (manualUnreadAt > 0 && manualUnreadAt == lastAt))
     }
 
     /// Clear a thread's unread state once it's opened — locally, and via the
