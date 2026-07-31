@@ -816,6 +816,12 @@ struct NativeChatView: View {
         if t.kind == "dm", !t.dmClosed {
             Button("End Conversation…", role: .destructive) { endConversationTarget = t }
         }
+#if DEBUG
+        Divider()
+        // Dev builds only (ClickLab's gate): a floating window of this
+        // thread's raw hub frames + its unread inputs — see ThreadDebug.swift.
+        Button("Debug Events") { ThreadDebugWindows.show(thread: t, store: store) }
+#endif
     }
 
     // The End-conversation confirm's target thread (#578) — nil = no dialog.
@@ -1645,6 +1651,11 @@ struct NativeChatView: View {
         guard liveSocket == nil, let base = instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
         socket?.onFrame = { frame in
+#if DEBUG
+            // Every frame for the instance lands on this one socket — feed the
+            // per-thread Debug Events windows before any routing/early return.
+            ThreadEventLog.shared.record(frame, origin: instance.origin)
+#endif
             // Presence needs no refetch — fold the transition straight into the
             // store (rows re-render off the published change).
             if frame.type == "presence", let uid = frame.user_id, let state = frame.presence {

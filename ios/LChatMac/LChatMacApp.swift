@@ -143,6 +143,14 @@ struct LChatMacApp: App {
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesView(updater: appDelegate.updaterController.updater)
             }
+#if DEBUG
+            // Dev builds only: the client-wide event log — every WebSocket
+            // frame from every mounted space (ThreadDebug.swift). The
+            // per-thread view lives in the thread context menu.
+            CommandMenu("Debug") {
+                Button("All Received Events") { ThreadDebugWindows.showAll() }
+            }
+#endif
         }
         Settings {
             TabView {
