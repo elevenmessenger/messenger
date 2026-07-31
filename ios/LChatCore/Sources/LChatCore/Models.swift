@@ -372,6 +372,11 @@ public struct ChatThread: Identifiable, Equatable, Codable {
     public var preview: String       // last-message snippet
     public var lastAt: Int64         // seconds; drives ordering + the relative time
     public var unread: Bool
+    // The fold's "last message is yours" attribution — the `!lastMine` input
+    // of the unread rule, carried so debug surfaces (ThreadDebug.swift) can
+    // show why a dot is on. Optional so parked snapshots from before the
+    // field decode; nil reads as unknown.
+    public var lastMine: Bool? = nil
     public var pinned: Bool          // user pinned this chat to the top (set on the web/Mac client)
     public var hidden: Bool          // user "closed" this chat: dropped from the list, still findable in search
     public var dmClosed = false      // an ended DM (mutual, server-enforced): the composer gives way to the closed banner (#578)

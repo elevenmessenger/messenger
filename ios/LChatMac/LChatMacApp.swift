@@ -37,6 +37,11 @@ struct LChatMacApp: App {
         // Sockets heartbeat "active" while the app is frontmost (presence +
         // push suppression) — wired per platform because LChatCore can't see AppKit.
         ChatSocket.appIsActive = { NSApp.isActive }
+#if DEBUG
+        // Unread flips land in the Debug Events windows beside the frames
+        // that did (or didn't) cause them (ThreadDebug.swift).
+        ThreadEventLog.installStoreTaps()
+#endif
     }
 
     var body: some Scene {
@@ -143,6 +148,14 @@ struct LChatMacApp: App {
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesView(updater: appDelegate.updaterController.updater)
             }
+#if DEBUG
+            // Dev builds only: the client-wide event log — every WebSocket
+            // frame from every mounted space (ThreadDebug.swift). The
+            // per-thread view lives in the thread context menu.
+            CommandMenu("Debug") {
+                Button("All Received Events") { ThreadDebugWindows.showAll() }
+            }
+#endif
         }
         Settings {
             TabView {
