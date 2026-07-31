@@ -167,7 +167,10 @@ func createAppTool() anthTool {
 			"understand what they want (at most one or two clarifying questions: the core thing being " +
 			"tracked and its lifecycle). Then call with a precise spec. The build takes about a minute " +
 			"and you will post the result to the thread when it finishes — your accompanying text should " +
-			"just say you've started.",
+			"just say you've started. NEVER announce an app as built or updated yourself: the ✅/✨ " +
+			"confirmation (naming the app's new version) is posted by the build system only after the " +
+			"deploy is verified on the server. If you did not call this tool, nothing was built, and " +
+			"writing a confirmation-style message would be false.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -668,11 +671,26 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 		id = "app-" + hex.EncodeToString(buf[:])
 		verb = "built"
 	}
-	if err := r.putMemberApp(id, blob, requesterUID); err != nil {
+	version, err := r.putMemberApp(id, blob, requesterUID)
+	if err != nil {
 		fail(fmt.Sprintf("the deploy was rejected (%v).", err))
 		return
 	}
-	r.logf("app build %q: deployed as %s (%d types, %d bytes)", req.Name, id, len(types), len(source))
+	// Double-check before telling the member anything: read the deployed list
+	// back and confirm the app really is there at the version the PUT reported.
+	// The success message quotes that verified version (App Studio shows the
+	// same number), so "✨ … version N is live" is a checkable claim — never a
+	// report written on the strength of a 200 alone.
+	listed, err := r.deployedAppVersion(id)
+	if err != nil {
+		fail(fmt.Sprintf("the deploy didn't verify — I couldn't read the app back (%v).", err))
+		return
+	}
+	if listed == 0 || (version > 0 && listed < version) {
+		fail(fmt.Sprintf("the deploy didn't verify — the server lists version %d, expected %d.", listed, version))
+		return
+	}
+	r.logf("app build %q: deployed as %s version %d (%d types, %d bytes)", req.Name, id, listed, len(types), len(source))
 	// New apps register live, so it's usable straight away; an update replaces
 	// code the app already loaded, so it needs a reload. Either way we point at
 	// the gentle Reload offer rather than implying a forced refresh.
@@ -680,9 +698,9 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	if verb == "updated" {
 		pickup = "Tap Reload in the sidebar (or whenever you're ready) to pick up the changes — no rush."
 	}
-	settle(fmt.Sprintf("✅ %s %s %s.", req.Title, req.Glyph, verb),
-		fmt.Sprintf("✨ %s %s %s. %s Want changes? Just describe them here. (app id: %s)",
-			req.Title, req.Glyph, verb, pickup, id))
+	settle(fmt.Sprintf("✅ %s %s %s (version %d).", req.Title, req.Glyph, verb, listed),
+		fmt.Sprintf("✨ %s %s %s — version %d is live. %s Want changes? Just describe them here. (app id: %s)",
+			req.Title, req.Glyph, verb, listed, pickup, id))
 }
 
 // generateApp is the dedicated build call (+ regenerate-on-validation-failure
@@ -858,24 +876,53 @@ func uniqueAppName(name string, taken map[string]bool) string {
 
 // putMemberApp deploys the encrypted blob with the bot's member token, recording
 // the requester as the app's owner so it's theirs to manage (App Studio
-// view/edit/remove) even though the bot deployed it.
-func (r *Runtime) putMemberApp(id, blob, ownerID string) error {
+// view/edit/remove) even though the bot deployed it. Returns the version the
+// server reports for this deploy (0 against an older server that doesn't say).
+func (r *Runtime) putMemberApp(id, blob, ownerID string) (int, error) {
 	body, err := json.Marshal(map[string]string{"token": r.Session.Token, "blob": blob, "owner_id": ownerID})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req, err := http.NewRequest("PUT", r.Base+"/api/member-apps/"+id, strings.NewReader(string(body)))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("server %d", resp.StatusCode)
+		return 0, fmt.Errorf("server %d", resp.StatusCode)
 	}
-	return nil
+	var out struct {
+		Version int `json:"version"`
+	}
+	// Tolerate a version-less response (older server): verification then only
+	// requires the app to be listed at all.
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return out.Version, nil
+}
+
+// deployedAppVersion returns the version the server currently lists for the
+// given app id — 0 when the id isn't deployed at all. This is the read-back
+// behind runAppBuild's verification: no metadata endpoint exists on purpose
+// (the list is the only surface), so it re-fetches the list like any client.
+func (r *Runtime) deployedAppVersion(id string) (int, error) {
+	var list struct {
+		Apps []struct {
+			ID      string `json:"id"`
+			Version int    `json:"version"`
+		} `json:"apps"`
+	}
+	if err := r.get("/api/member-apps", &list); err != nil {
+		return 0, err
+	}
+	for _, a := range list.Apps {
+		if a.ID == id {
+			return a.Version, nil
+		}
+	}
+	return 0, nil
 }

@@ -166,7 +166,10 @@ func (r *Runtime) systemPrompt() string {
 			"understand the core thing being tracked and its lifecycle — at most one or two short " +
 			"clarifying questions, then build; don't interrogate. Call create_app with a precise spec; " +
 			"the build runs in the background and you post the result when it's done, so your reply " +
-			"alongside the call should only say you've started. To change an app you built earlier, " +
+			"alongside the call should only say you've started. Never claim an app was built or " +
+			"updated yourself — the build system posts the real confirmation (with the app's new " +
+			"version number) once the deploy is verified, and a build or update happens ONLY through " +
+			"a create_app call, never through your text. To change an app you built earlier, " +
 			"call create_app again with its app_id from your earlier reply. Apps are personal to the " +
 			"member who asked and appear in their Apps menu (＋ New chat). An app can also offer slash " +
 			"commands for quick capture from any chat (e.g. /habit water) and a companion chat view where " +

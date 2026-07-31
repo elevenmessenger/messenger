@@ -4698,15 +4698,16 @@ type MemberApp struct {
 // bad change, not so many that big blobs pile up unbounded.
 const maxMemberAppVersions = 25
 
-// putMemberApp deploys or updates a member app. A fresh insert is author-owned
-// (owner = author); an update keeps the original author_id AND owner_id
-// (ownership never transfers via an overwrite) and bumps version. Each deploy
-// records the blob in member_app_versions (the history the member can restore).
-// basedOn > 0 marks a revert — the version this deploy's code came from.
-func (db *DB) putMemberApp(id, blob, authorID string, basedOn int) error {
+// putMemberApp deploys or updates a member app and returns the resulting
+// version. A fresh insert is author-owned (owner = author); an update keeps the
+// original author_id AND owner_id (ownership never transfers via an overwrite)
+// and bumps version. Each deploy records the blob in member_app_versions (the
+// history the member can restore). basedOn > 0 marks a revert — the version
+// this deploy's code came from.
+func (db *DB) putMemberApp(id, blob, authorID string, basedOn int) (int, error) {
 	tx, err := db.sql.Begin()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
@@ -4716,16 +4717,16 @@ func (db *DB) putMemberApp(id, blob, authorID string, basedOn int) error {
 			"version = member_apps.version + 1, updated_at = excluded.updated_at",
 		id, blob, authorID, authorID, now, now,
 	); err != nil {
-		return err
+		return 0, err
 	}
 	var version int
 	if err := tx.QueryRow("SELECT version FROM member_apps WHERE id = ?", id).Scan(&version); err != nil {
-		return err
+		return 0, err
 	}
 	if err := recordMemberAppVersion(tx, id, version, blob, authorID, now, basedOn); err != nil {
-		return err
+		return 0, err
 	}
-	return tx.Commit()
+	return version, tx.Commit()
 }
 
 // recordMemberAppVersion writes one version row (basedOn > 0 records the version

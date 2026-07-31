@@ -128,12 +128,13 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	version := 1
 	if exists {
 		if existing.AuthorID != uid && existing.OwnerID != uid {
 			httpError(w, http.StatusForbidden, "only the app's author or owner may update it")
 			return
 		}
-		if err := s.db.putMemberApp(id, body.Blob, uid, body.BasedOn); err != nil {
+		if version, err = s.db.putMemberApp(id, body.Blob, uid, body.BasedOn); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
@@ -159,7 +160,10 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 		kind = "updated"
 	}
 	s.broadcastAppsChanged(kind)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+	// The version lets the deployer verify (and tell the member) exactly which
+	// version this deploy produced — the bot sidecar reads it back before it
+	// announces a build as done.
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "version": version})
 }
 
 // deleteMemberAppHandler removes a member app: its author or owner retiring their
