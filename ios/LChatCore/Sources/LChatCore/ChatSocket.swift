@@ -23,6 +23,15 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         public let presence: String?   // "presence" frames: "online" | "away" | "offline"
         public let last_read_at: Int64?    // "read" frames: our watermark, moved on another device
         public let kind: String?       // "apps_changed" frames: "created" | "updated" | "removed"
+        // The wire text this frame decoded from, attached after decode (never
+        // a server field — CodingKeys excludes it): debug surfaces show what
+        // actually arrived, fields the lenient decode ignores included.
+        public var raw: String? = nil
+
+        private enum CodingKeys: String, CodingKey {
+            case type, thread_id, id, created_at, blob, edited_at, ephemeral,
+                 user_id, presence, last_read_at, kind
+        }
     }
 
     /// Delivered on the main thread.
@@ -168,6 +177,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
             var frame: Frame?
             if case .success(.string(let text)) = result {
                 frame = try? JSONDecoder().decode(Frame.self, from: Data(text.utf8))
+                frame?.raw = text
             }
             let failed: Bool
             if case .failure = result { failed = true } else { failed = false }

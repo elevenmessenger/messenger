@@ -25,6 +25,12 @@ final class ReadSyncTests: XCTestCase {
         XCTAssertFalse(ThreadStore.isUnread(lastAt: 120, lastMine: false, seen: 120, manualUnreadAt: 100))
         // …and never overrides the own-message rule.
         XCTAssertFalse(ThreadStore.isUnread(lastAt: 100, lastMine: true, seen: 100, manualUnreadAt: 100))
+
+        // An EMPTY thread (no messages, so lastAt 0) is never unread: 0 also
+        // means "no manual flag", and the bare `manualUnreadAt == lastAt`
+        // matched 0 == 0 — every empty thread relit its dot on every refresh
+        // (the App Studio phantom dot, caught by the debug event window).
+        XCTAssertFalse(ThreadStore.isUnread(lastAt: 0, lastMine: false, seen: 0, manualUnreadAt: 0))
     }
 
     func testManualUnreadStorage() {
