@@ -207,6 +207,16 @@ final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
             // re-registered member apps live; re-pull the catalogue.
             AppCatalogPull.pull(from: web, origin: origin, force: true)
         }
+        // App Studio's Open, handed off from the embed (shell.js
+        // memberAdmin.openApp): open the app's thread as its own native
+        // surface — this pane must never navigate itself, or the target app
+        // renders inside App Studio's window. The active NativeChatView
+        // consumes it through the palette's "app:" open-or-create path.
+        if let req = body["openAppThread"] as? [String: Any], let app = req["app"] as? String {
+            NotificationCenter.default.post(name: .lchatOpenAppThread, object: nil,
+                                            userInfo: ["app": app])
+            return
+        }
         guard body["ready"] as? Bool == true else { return }
         pageReady = true
         // A ready page has loaded all three app tiers — pull the live

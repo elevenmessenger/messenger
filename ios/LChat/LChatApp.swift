@@ -451,6 +451,21 @@ struct RootView: View {
         // this fires. (onAppear covers the cold-launch case where it was set first.)
         .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }
         .onChange(of: push.pendingChangelogTap) { _, _ in routeChangelogTap() }
+        // App Studio's Open, forwarded by an app pane's webview bridge
+        // (WebBridge {openAppThread}): open — or create — the app's personal
+        // thread and push it, like a notification tap. The pane itself must
+        // never navigate, or the app renders inside App Studio's screen.
+        .onReceive(NotificationCenter.default.publisher(for: .lchatOpenAppThread)) { note in
+            guard let store = nav.store,
+                  let name = note.userInfo?["app"] as? String, !name.isEmpty else { return }
+            let title = note.userInfo?["title"] as? String ?? name
+            Task {
+                if let id = await store.openOrCreateAppThread(app: name, title: title),
+                   path.last != .thread(id) {
+                    path = [.chats, .thread(id)]
+                }
+            }
+        }
         // Coming back to the app re-fetches the active server's chats, so a chat
         // started with us while we were away (thread creation sends no push) is
         // there when we look. The `.task(id:)` in ThreadListView only fires on first

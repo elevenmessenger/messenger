@@ -1136,11 +1136,33 @@ export async function deployMemberApp(source, opts = {}) {
   return { ok: true, id, updated: updating };
 }
 
-// openMemberApp launches a member app's thread (App Studio's "Open"), via the
-// host opener shell.js injects.
+// openMemberApp launches a member app's personal thread (App Studio's "Open"),
+// via the host opener shell.js injects.
 export function openMemberApp(name) {
   const admin = memberAdmin && memberAdmin();
   if (admin && admin.openApp) return admin.openApp(name);
+}
+
+// The rest of the place-aware "Open" seam (appOpenPlan in ui.js): the group
+// chats an app could be added to, the add-and-land opener for one of them,
+// the space-wide opener, and whether this page is a native embed (where only
+// the personal open can hand off to the native shell today). All thin
+// forwards to the host context — the studio never touches shell state itself.
+export function memberAppGroups() {
+  const admin = memberAdmin && memberAdmin();
+  return admin && admin.groups ? admin.groups() : [];
+}
+export function openMemberAppInGroup(name, threadId) {
+  const admin = memberAdmin && memberAdmin();
+  return admin && admin.openAppInGroup ? admin.openAppInGroup(name, threadId) : false;
+}
+export function openMemberAppForSpace(name) {
+  const admin = memberAdmin && memberAdmin();
+  return admin && admin.openAppForSpace ? admin.openAppForSpace(name) : false;
+}
+export function memberHostEmbedded() {
+  const admin = memberAdmin && memberAdmin();
+  return !!(admin && admin.embedded);
 }
 
 // retireMemberApp deletes a member app (author-only, enforced server-side).

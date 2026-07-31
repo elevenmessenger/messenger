@@ -100,6 +100,8 @@ import {
   appStateFor,
   groupCapableApps,
   groupAppsFor,
+  installGroupApp,
+  installSpaceApp,
   spaceAppsFor,
   setSpaceThread,
   setSpaceThreadResolver,
@@ -1022,16 +1024,53 @@ setSurfaceRefresh((tid) => {
   if (tid === activeId) renderActiveSurfaces();
 });
 // App Studio's privileged context: the token + instance key it needs to
-// encrypt/deploy member apps, plus an opener to launch one. An accessor, so it
-// always reads the live instance key (which arrives after boot).
+// encrypt/deploy member apps, plus the openers its place-aware "Open" button
+// routes through (appOpenPlan in ui.js). An accessor, so it always reads the
+// live instance key (which arrives after boot).
 setMemberAdmin(() => ({
   token: session.token,
   instanceKey,
   uid: myUserId,
   name: session.name,
+  // In a native embed this page IS one thread's pane — navigating it here
+  // would render the app inside App Studio's own window. Flagged so the
+  // studio offers only what works, and openApp hands the gesture to the
+  // native shell instead ({openAppThread}), which opens — or creates — the
+  // app's thread as its own native surface.
+  embedded: !!embed,
   openApp: async (name) => {
+    if (embed) {
+      nativePost({ openAppThread: { app: name, title: (appByName(name) || {}).title || name } });
+      return;
+    }
     const id = await resolveAppThread(name);
     if (id) openThread(id);
+  },
+  // The group chats this member could add an app to (the studio's "which
+  // group?" picker). Groups whose key hasn't arrived can't take the install
+  // event yet, so they're left out rather than offered and failed.
+  groups: () =>
+    threads
+      .filter((t) => t.kind === "group" && threadKeys[t.id])
+      .map((t) => ({ id: t.id, title: threadName[t.id] || "Group" })),
+  // Add a shared copy to a group chat and land there — the same groupapps.add
+  // every Apps sheet emits, so the add is an event in the group's own log.
+  openAppInGroup: async (name, tid) => {
+    const app = appByName(name);
+    if (!app || !threadKeys[tid]) return false;
+    if (!(await installGroupApp(tid, app))) return false;
+    openThread(tid);
+    return true;
+  },
+  // Open the space-wide copy (its sidebar home), installing it first when it
+  // isn't there yet. installSpaceApp enforces the install policy — false
+  // means "admins only" here, and the studio says so instead of half-opening.
+  openAppForSpace: async (name) => {
+    const app = appByName(name);
+    if (!app || !app.render) return false;
+    if (!spaceAppsFor().some((a) => a.name === name) && !(await installSpaceApp(app))) return false;
+    openSpaceApp(name);
+    return true;
   },
 }));
 

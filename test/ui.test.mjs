@@ -24,6 +24,7 @@ import {
   DEFAULT_APPEARANCE,
   sanitizeActions,
   capAllows,
+  appOpenPlan,
   normalizeTextSize,
   TEXT_SIZES,
   DEFAULT_TEXT_SIZE,
@@ -445,6 +446,22 @@ await test("appSchemeFrom: the shipped scheme and dev alts pass, junk falls back
     "elevenmessenger.alt-UPPER", "elevenmessenger.alt-" + "x".repeat(33), null, undefined, 7]) {
     assert.equal(appSchemeFrom(junk), "elevenmessenger", `junk ${JSON.stringify(junk)} falls back`);
   }
+});
+
+await test("appOpenPlan routes App Studio's Open by the app's places", () => {
+  // No group place → open straight into where the app lives.
+  assert.deepEqual(appOpenPlan(["you"]), { ask: false, direct: "you" });
+  assert.deepEqual(appOpenPlan(["you", "space"]), { ask: false, direct: "you" });
+  assert.deepEqual(appOpenPlan(["space"]), { ask: false, direct: "space" });
+  // Group-only → nothing to open until it's added somewhere: ask which group.
+  assert.deepEqual(appOpenPlan(["chat"]), { ask: "group", direct: null });
+  // Group + another place → ask where to open it.
+  assert.deepEqual(appOpenPlan(["you", "chat"]), { ask: "how", direct: "you" });
+  assert.deepEqual(appOpenPlan(["chat", "space"]), { ask: "how", direct: "space" });
+  assert.deepEqual(appOpenPlan(["you", "chat", "space"]), { ask: "how", direct: "you" });
+  // Legacy/empty manifests read as personal-only, like registerMemberApp's default.
+  assert.deepEqual(appOpenPlan(undefined), { ask: false, direct: "you" });
+  assert.deepEqual(appOpenPlan([]), { ask: false, direct: "you" });
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
