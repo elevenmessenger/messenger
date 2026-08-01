@@ -50,7 +50,10 @@ export default {
           recordIfNew: { label: "Signed in — your access is safe", value: "passkey" },
           // Just back from the sign-in ceremony: acknowledge it worked, then
           // move on — a separate bubble, so the ack lands before the question.
-          sayIfNew: "Great — welcome back. 🔒 You're signed in, so your access is safe. Let's continue.",
+          // Covers BOTH arrivals: the mid-conversation return leg AND a joiner
+          // who signed up before the conversation started (signup-first join) —
+          // so no "welcome back", which reads wrong when nobody left.
+          sayIfNew: "Great — you're signed in, so your access is safe. 🔒 Let's continue.",
           goto: "name",
         },
         // No home server to sign in with (self-hosted): the ask would be a

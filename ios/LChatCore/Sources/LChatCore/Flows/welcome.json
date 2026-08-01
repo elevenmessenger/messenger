@@ -72,7 +72,7 @@
             "label": "Signed in — your access is safe",
             "value": "passkey"
           },
-          "sayIfNew": "Great — welcome back. 🔒 You're signed in, so your access is safe. Let's continue.",
+          "sayIfNew": "Great — you're signed in, so your access is safe. 🔒 Let's continue.",
           "goto": "name"
         },
         {

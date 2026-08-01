@@ -414,4 +414,16 @@ if (payload && !window.PublicKeyCredential) {
   back.textContent = "Cancel";
   back.addEventListener("click", () => goBack(false));
   $("actions").append(back);
+
+  // A post-claim handoff from the signup-first join (payload.auto): the tab
+  // signed in at home moments ago, so try the live-session fast path without
+  // a tap. Auto NEVER runs a ceremony and never skips the replace guard — if
+  // the session can't complete the save silently, the normal card stands and
+  // the buttons above do their usual work.
+  if (payload.auto) {
+    disable();
+    trySessionReuse()
+      .then((done) => { if (!done) enable(); })
+      .catch((e) => onError(e, "signin"));
+  }
 }

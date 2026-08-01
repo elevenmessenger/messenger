@@ -36,6 +36,7 @@ import {
   addTombstone, clearTombstone, mergeRemoved,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
+import { parseJoinReturn, validJoinReturn, stashJoinReturn, readJoinReturnStash } from "/static/joinreturn.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 
@@ -168,6 +169,31 @@ let bandLink = (() => {
 // the fragment through sign-in — a demo needs no account, so its claimant
 // often has to create their sign-in first, and the claim resumes after.
 let claimLinkHost = ((location.hash.match(/^#claim=([A-Za-z0-9.-]+)$/) || [])[1] || "").toLowerCase();
+// A join page sends its visitor here to sign in FIRST (#joinret=<url> — the
+// signup-first join flow). The return URL parks in sessionStorage so it
+// survives the anchor doors' round trips (Apple/Google leave this page and
+// come back via their trampolines, dropping the hash), and the first vault
+// render after sign-in sends the person straight back to finish joining
+// instead of showing the space list. Guarded both ends: joinreturn.js pins
+// the destination to an https /join/ path.
+{
+  const jr = parseJoinReturn(location.hash);
+  if (jr && validJoinReturn(jr)) {
+    try { sessionStorage.setItem("home_join_return", stashJoinReturn(jr, Date.now())); } catch { /* no storage — plain sign-in */ }
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+}
+function joinReturnURL() {
+  try { return readJoinReturnStash(sessionStorage.getItem("home_join_return") || "", Date.now()); } catch { return ""; }
+}
+// consumeJoinReturn: the redirect back. True = navigating; callers stop rendering.
+function consumeJoinReturn() {
+  const url = joinReturnURL();
+  if (!url) return false;
+  try { sessionStorage.removeItem("home_join_return"); } catch {}
+  location.replace(url);
+  return true;
+}
 
 // Ceremony options are pre-fetched so the button click reaches
 // navigator.credentials.* synchronously — Safari drops the user activation
@@ -2477,6 +2503,7 @@ function canCreateSpace() {
 }
 
 function showVault() {
+  if (consumeJoinReturn()) return; // pre-join sign-in: back to the join page, not the list
   $("signed-out").classList.add("hidden");
   $("reassure").classList.add("hidden");
   resetEmailDoor(); // arriving from the email door hides it
@@ -4072,6 +4099,12 @@ const onCreatePasskeyError = (err) => {
 // opens on the first vault render after sign-in (or after creating one).
 if (claimLinkHost && !(state.token && state.dek)) {
   setStatus("Sign in to keep your demo space.", "");
+}
+
+// Arriving from a join page's sign-in-first card while signed out: say where
+// this leads, host included (the display half of the redirect guard).
+if (joinReturnURL() && !(state.token && state.dek)) {
+  setStatus("Sign in, and you'll head straight back to " + hostOf(joinReturnURL()) + " to finish joining.", "");
 }
 
 if (window.PublicKeyCredential) {
