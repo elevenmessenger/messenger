@@ -47,6 +47,17 @@ root="$(CDPATH= cd -- "$here/.." && pwd)"
 # shared 50/week 11ch.at LE budget — fine at canary cadence, not for bursts.
 BOX="${LCHAT_CANARY_BOX:-elevendev-fi}"
 DOMAIN="${LCHAT_CANARY_DOMAIN:-fi.dev.11ch.at}"
+# The home server a canary's instance points at (LCHAT_HOME_ORIGIN — the
+# sign-in/enrol origin baked into its pages). Dev canaries must ride the DEV
+# home: without this, add-instance leaves the env empty and the binary falls
+# back to the compiled PRODUCTION home — a dev canary whose sign-in round
+# trips hit prod (old code, real accounts). Keyed off the domain so the
+# deliberate prod exception (LCHAT_CANARY_DOMAIN=11ch.at) keeps the compiled
+# default; LCHAT_CANARY_HOME_ORIGIN overrides either way.
+case "$DOMAIN" in
+  *.dev.*) HOME_ORIGIN="${LCHAT_CANARY_HOME_ORIGIN:-https://home.dev.elevenmessenger.com}" ;;
+  *)       HOME_ORIGIN="${LCHAT_CANARY_HOME_ORIGIN:-}" ;;
+esac
 LCHAT=/opt/lchat/lchat
 
 usage() {
@@ -80,7 +91,9 @@ create)
   echo "ops canary: creating $host on $BOX (flagged --canary)"
   # add-instance prints the admin link + the one-time setup link — both carry
   # secrets, so the full output is staged box-side and echoed here redacted.
-  out="$(ssh "$BOX" "sudo -n $LCHAT add-instance --canary '$host' > \$HOME/$host.link 2>&1; st=\$?; cat \$HOME/$host.link; exit \$st")" || {
+  homeflag=""
+  [ -n "$HOME_ORIGIN" ] && homeflag="--home-origin '$HOME_ORIGIN'"
+  out="$(ssh "$BOX" "sudo -n $LCHAT add-instance --canary $homeflag '$host' > \$HOME/$host.link 2>&1; st=\$?; cat \$HOME/$host.link; exit \$st")" || {
     printf '%s\n' "$out" | redact_secrets >&2
     exit 1
   }
