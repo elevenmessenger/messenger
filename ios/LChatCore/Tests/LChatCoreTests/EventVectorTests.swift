@@ -244,6 +244,73 @@ final class EventVectorTests: XCTestCase {
                    "an event for another message never touches this one")
   }
 
+  func testOptimisticSendLifecycle() {
+    // The optimistic-send contract (web parity — chat.js): a message folds as a
+    // PENDING copy the instant it's sent, then its own echo (same _cid, now a
+    // real server id) UPGRADES that copy in place rather than duplicating it.
+    let cid = "cid-abc"
+    var list: [ChatFeedModel.Message] = []
+
+    // 1. Optimistic copy: a synthetic pending id (sorts last), pending, keyed by cid.
+    var pending = ChatFeedModel.Message(id: (1 << 62), name: "Ada", text: "hi there",
+                                        mine: true, at: 1700000000, edited: false)
+    pending.cid = cid
+    pending.pending = true
+    ChatFeedModel.foldOptimistic(pending, pairCid: cid, pending: true, into: &list)
+    XCTAssertEqual(list.count, 1, "the pending copy shows immediately")
+    XCTAssertTrue(list[0].pending, "flagged pending")
+    XCTAssertEqual(list[0].cid, cid, "keyed by the client id")
+
+    // 2. Our own echo confirms it: adopt the server id, drop pending, no duplicate.
+    let echo = ChatFeedModel.Message(id: 42, name: "Ada", text: "hi there",
+                                     mine: true, at: 1700000005, edited: false)
+    ChatFeedModel.foldOptimistic(echo, pairCid: cid, pending: false, into: &list)
+    XCTAssertEqual(list.count, 1, "the echo upgrades in place — no duplicate")
+    XCTAssertEqual(list[0].id, 42, "adopts the real server id")
+    XCTAssertFalse(list[0].pending, "no longer pending")
+    XCTAssertNil(list[0].cid, "client id cleared on confirm")
+    XCTAssertEqual(list[0].at, 1700000005, "adopts the server time")
+
+    // 3. A duplicate echo (reconnect / history re-pull) is idempotent.
+    ChatFeedModel.foldOptimistic(echo, pairCid: cid, pending: false, into: &list)
+    XCTAssertEqual(list.count, 1, "re-folding the confirmed message changes nothing")
+  }
+
+  func testOptimisticPendingSortsLast() {
+    // A pending copy sits below every confirmed message until its echo slots it
+    // into server order (mirrors the web bySidPendingLast comparator).
+    var list: [ChatFeedModel.Message] = []
+    let first = ChatFeedModel.Message(id: 100, name: "Bo", text: "first",
+                                      mine: false, at: 10, edited: false)
+    ChatFeedModel.foldOptimistic(first, pairCid: nil, pending: false, into: &list)
+    var mine = ChatFeedModel.Message(id: (1 << 62), name: "Ada", text: "mine",
+                                     mine: true, at: 20, edited: false)
+    mine.cid = "z"; mine.pending = true
+    ChatFeedModel.foldOptimistic(mine, pairCid: "z", pending: true, into: &list)
+    XCTAssertEqual(list.map { $0.text }, ["first", "mine"], "pending sits at the bottom")
+
+    // A higher-id message arriving before our echo still lands before the pending copy.
+    let later = ChatFeedModel.Message(id: 200, name: "Cy", text: "later",
+                                      mine: false, at: 30, edited: false)
+    ChatFeedModel.foldOptimistic(later, pairCid: nil, pending: false, into: &list)
+    XCTAssertEqual(list.map { $0.text }, ["first", "later", "mine"], "pending stays last until confirmed")
+
+    // On confirm it slots into server order.
+    let confirm = ChatFeedModel.Message(id: 150, name: "Ada", text: "mine",
+                                        mine: true, at: 20, edited: false)
+    ChatFeedModel.foldOptimistic(confirm, pairCid: "z", pending: false, into: &list)
+    XCTAssertEqual(list.map { $0.text }, ["first", "mine", "later"], "confirmed message sorts by server id")
+  }
+
+  func testOptimisticCidCarriedAndIgnored() {
+    // A MessagePayload carrying _cid decodes cleanly and never leaks the id into
+    // content — native must carry-and-ignore it (Codable drops unknown-to-old keys).
+    let json = #"{"text":"hello","name":"Bo","ts":5,"_cid":"unmatched"}"#.data(using: .utf8)!
+    let p = try? JSONDecoder().decode(MessagePayload.self, from: json)
+    XCTAssertEqual(p?.text, "hello", "_cid never leaks into the text")
+    XCTAssertEqual(p?._cid, "unmatched", "the client id round-trips")
+  }
+
   func testEditedMessage() {
     // Edited messages: the payload is the new text, edited_at is server-side.
     let original = MessagePayload(
