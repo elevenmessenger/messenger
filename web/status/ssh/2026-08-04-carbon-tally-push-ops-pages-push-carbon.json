@@ -1,0 +1,7 @@
+{
+  "date": "2026-08-04",
+  "operator": "James Adam",
+  "window": "11:26–11:28 UTC",
+  "why": "carbon tally push: ops pages push carbon.json to elevenbox status-pages after accruing this machine's 07-31→08-04 window (PR #1414); no other box access",
+  "refs": ["#1414"]
+}
