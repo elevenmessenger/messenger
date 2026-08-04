@@ -151,6 +151,30 @@ targets:
     # timestamp keep notarization happy. Runs before the product's own CodeSign
     # step, so the app seal covers it.
     postBuildScripts:
+      # Stamp the commit the app was built from into the bundle, so the About
+      # panel can show it (BuildInfo.swift) — the answer to "which build is
+      # this?" for a locally-built app. A custom Info.plist key on purpose:
+      # CFBundleVersion is how Sparkle orders updates, so the SHA must never
+      # go there. Runs before the product's CodeSign step, like the phase
+      # below, so the seal covers the edited plist. No outputs (and dependency
+      # analysis off) so it re-stamps on EVERY build — otherwise switching
+      # branches would leave the previous SHA in the bundle. Silently skipped
+      # when there's no git to ask (a source tarball), rather than failing.
+      - name: Stamp git SHA
+        shell: /bin/bash
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          SHA="$(git -C "$SRCROOT/.." rev-parse --short HEAD 2>/dev/null || true)"
+          [ -n "$SHA" ] || exit 0
+          # A local build usually has edits in flight; say so, or the SHA
+          # implies the running app matches that commit when it doesn't.
+          if [ -n "$(git -C "$SRCROOT/.." status --porcelain 2>/dev/null)" ]; then
+            SHA="$SHA-dirty"
+          fi
+          # $INFOPLIST_PATH, not a hardcoded name: PRODUCT_NAME varies (a dev
+          # alt's bundle is "Eleven Dev.app").
+          plutil -replace GitSHA -string "$SHA" "$TARGET_BUILD_DIR/$INFOPLIST_PATH"
       - name: Embed eleven CLI
         shell: /bin/bash
         outputFiles:

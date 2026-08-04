@@ -144,6 +144,13 @@ struct LChatMacApp: App {
                 Button("Create a space") { app.requestCreateSpace() }
                 Button("Add from link…") { app.requestAddFromLink() }
             }
+            // Our own About item, so the standard panel can carry the git SHA
+            // the build was stamped with (BuildInfo). Same position and title
+            // as the one SwiftUI provides — it just opens the panel with
+            // options.
+            CommandGroup(replacing: .appInfo) {
+                Button("About \(BuildInfo.appName)") { BuildInfo.showAboutPanel() }
+            }
             // Sits right below "About Eleven" in the app menu.
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesView(updater: appDelegate.updaterController.updater)
