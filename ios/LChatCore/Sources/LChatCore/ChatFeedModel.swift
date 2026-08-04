@@ -827,6 +827,11 @@ public final class ChatFeedModel: ObservableObject {
               let socket, socket.isLive,
               let m = messages.first(where: { $0.id == id }) else { return }
         let mine = m.reactions.first { $0.emoji == emoji }?.isMine ?? false
+        // The quote goes through the markdown plain projection, like every
+        // other preview line — raw text would show the marks the bubble renders
+        // as styling. Projected at the stamp, so no payload carries them.
+        var quoted = m.raw
+        quoted.text = markdownPlainText(m.raw.text ?? "")
         var payload = MessagePayload(type: "reaction",
                                      name: instance.screenName,
                                      ts: Int64(Date().timeIntervalSince1970 * 1000),
@@ -834,7 +839,7 @@ public final class ChatFeedModel: ObservableObject {
                                      targetUid: m.raw.uid,
                                      emoji: emoji,
                                      on: !mine,
-                                     targetText: replySnippet(m.raw))
+                                     targetText: replySnippet(quoted))
         if !myUserId.isEmpty { payload.uid = myUserId }
         encryptAndSend(payload, via: socket)
         // Optimistic local fold so the chip responds instantly; the echo frame
