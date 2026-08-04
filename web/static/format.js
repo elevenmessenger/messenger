@@ -244,6 +244,25 @@ export function replySnippet(payload, max = 140) {
   return "";
 }
 
+// The chat-list line for a reaction event — "James reacted 👍 to “buy milk”".
+// A reaction is an ordinary encrypted message, so it can be the newest thing in
+// a thread; before this the row simply went blank (previewText saw a payload
+// with no text). `who` is resolved by the caller, so it can say "You".
+// The quoted snippet rides inside the ciphertext as `targetText`, stamped by
+// the reacting client — reactions sent before that shipped (and by older
+// clients) carry none, so the bare "James reacted 👍" is the fallback, not an
+// error. Pure so both the sidebar and its tests can use it.
+export function reactionLine(who, payload, max = 40) {
+  const actor = String(who || "").trim() || "Someone";
+  const emoji = (payload && payload.emoji ? String(payload.emoji) : "").trim();
+  // on === false is an un-react. It still speaks: the list has to say the same
+  // thing after a reload as it did live, and on reload all we have is this event.
+  const off = !!payload && payload.on === false;
+  const head = `${actor} ${off ? "removed" : "reacted"}${emoji ? " " + emoji : ""}`;
+  const snip = replySnippet({ text: payload && payload.targetText }, max);
+  return snip ? `${head} ${off ? "from" : "to"} “${snip}”` : head;
+}
+
 // Counts the emoji in a message whose only content is emoji (plus whitespace),
 // returning 0 for anything else. Used to render short all-emoji messages large
 // and bubble-less (à la Messages). Grapheme-segmented so ZWJ families (👨‍👩‍👧‍👦),

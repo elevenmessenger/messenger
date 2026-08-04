@@ -324,6 +324,7 @@
         "targetSid": 12345,
         "targetUid": "user-eve-1",
         "emoji": "👍",
+        "targetText": "buy milk",
         "name": "Alice",
         "uid": "user-alice-1",
         "ts": 1700000010000,
@@ -346,10 +347,11 @@
         "targetSid": 12345,
         "targetUid": "user-eve-1",
         "emoji": "👍",
+        "targetText": "buy milk",
         "uid": "user-alice-1",
         "on": true
       },
-      "note": "Reactions are encrypted events stored as messages. Clients decrypt and fold them into the target message's reactions array. Count and mine-flag are derived client-side from the accumulated reaction events. on=true adds the reaction; on=false removes it. The mine-flag is true if uid===me, false otherwise. targetUid is the reacted-to message's author, stamped by the reacting client so push handlers (sw.js, the iOS NSE) can show the notification only to the author; the fold ignores it. Omitted when the target is a legacy uid-less message — then no one is notified."
+      "note": "Reactions are encrypted events stored as messages. Clients decrypt and fold them into the target message's reactions array. Count and mine-flag are derived client-side from the accumulated reaction events. on=true adds the reaction; on=false removes it. The mine-flag is true if uid===me, false otherwise. targetUid is the reacted-to message's author, stamped by the reacting client so push handlers (sw.js, the iOS NSE) can show the notification only to the author; the fold ignores it. Omitted when the target is a legacy uid-less message — then no one is notified. targetText is a replySnippet of the reacted-to message, likewise stamped by the reacting client and likewise ignored by the fold: it exists so the chat list can say 'Alice reacted 👍 to “buy milk”' for a thread built from last_blob alone (format.js reactionLine / the Swift twin). Optional — reactions from clients that predate it carry none, and the line falls back to 'Alice reacted 👍'."
     },
     {
       "name": "reaction_remove",
@@ -359,6 +361,7 @@
         "targetSid": 12346,
         "targetUid": "user-eve-1",
         "emoji": "❤️",
+        "targetText": "shipped it 🎉",
         "name": "Bob",
         "uid": "user-bob-1",
         "ts": 1700000015000,
@@ -381,10 +384,11 @@
         "targetSid": 12346,
         "targetUid": "user-eve-1",
         "emoji": "❤️",
+        "targetText": "shipped it 🎉",
         "uid": "user-bob-1",
         "on": false
       },
-      "note": "Removal is signaled by on=false. Clients fold both add and remove into the target message's reaction array; the current state is derived by filtering for on=true and counting. Removals never notify anyone (push handlers suppress on=false)."
+      "note": "Removal is signaled by on=false. Clients fold both add and remove into the target message's reaction array; the current state is derived by filtering for on=true and counting. Removals never notify anyone (push handlers suppress on=false) — but they DO speak in the chat list ('Bob removed ❤️ from “shipped it 🎉”'), because on reload this event is all the list has to render the row from."
     },
     {
       "name": "edit",

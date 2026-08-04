@@ -819,7 +819,9 @@ public final class ChatFeedModel: ObservableObject {
     /// (type="reaction") sent as an ordinary message — the server never sees
     /// the emoji or the target; every client folds the event into the target's
     /// tally. targetUid (the reacted-to message's author) rides inside the
-    /// ciphertext so push handlers can show the notification only to the author.
+    /// ciphertext so push handlers can show the notification only to the author;
+    /// targetText (its snippet) rides along so the sidebar can quote what was
+    /// reacted to without loading the thread.
     public func toggleReaction(_ id: Int64, emoji: String) {
         guard Self.allowedReactions.contains(emoji), key != nil,
               let socket, socket.isLive,
@@ -831,7 +833,8 @@ public final class ChatFeedModel: ObservableObject {
                                      targetSid: id,
                                      targetUid: m.raw.uid,
                                      emoji: emoji,
-                                     on: !mine)
+                                     on: !mine,
+                                     targetText: replySnippet(m.raw))
         if !myUserId.isEmpty { payload.uid = myUserId }
         encryptAndSend(payload, via: socket)
         // Optimistic local fold so the chip responds instantly; the echo frame

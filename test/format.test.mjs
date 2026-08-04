@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId, changelogParagraphs, formatCountdown } from "../web/static/format.js";
+import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, reactionLine, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId, changelogParagraphs, formatCountdown } from "../web/static/format.js";
 import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -125,6 +125,39 @@ await test("replySnippet caps an over-long attachment name", () => {
 await test("replySnippet is empty for an empty message", () => {
   assert.equal(replySnippet({}), "");
   assert.equal(replySnippet(null), "");
+});
+
+await test("reactionLine quotes what was reacted to", () => {
+  assert.equal(
+    reactionLine("James", { type: "reaction", emoji: "👍", on: true, targetText: "buy milk" }),
+    "James reacted 👍 to “buy milk”",
+  );
+});
+
+await test("reactionLine speaks for an un-react too", () => {
+  // The list must say the same thing after a reload as it did live, and on
+  // reload the un-react event is all it has.
+  assert.equal(
+    reactionLine("James", { type: "reaction", emoji: "❤️", on: false, targetText: "shipped it" }),
+    "James removed ❤️ from “shipped it”",
+  );
+});
+
+await test("reactionLine falls back to the bare form without a snippet", () => {
+  // Reactions sent before targetText shipped — the primary path on rollout.
+  assert.equal(reactionLine("James", { type: "reaction", emoji: "👍", on: true }), "James reacted 👍");
+  assert.equal(reactionLine("James", { type: "reaction", emoji: "👍", on: false }), "James removed 👍");
+});
+
+await test("reactionLine clamps a long quote", () => {
+  const line = reactionLine("Jo", { emoji: "👍", on: true, targetText: "a".repeat(200) }, 10);
+  assert.ok(line.startsWith("Jo reacted 👍 to “"));
+  assert.ok(line.endsWith("…”"));
+});
+
+await test("reactionLine takes the caller's actor, including “You”", () => {
+  assert.equal(reactionLine("You", { emoji: "🎉", on: true, targetText: "hi" }), "You reacted 🎉 to “hi”");
+  assert.equal(reactionLine("", { emoji: "🎉", on: true }), "Someone reacted 🎉");
 });
 
 await test("emojiOnlyCount counts 1–3 all-emoji messages", () => {

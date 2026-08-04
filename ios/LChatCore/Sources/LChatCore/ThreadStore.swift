@@ -656,7 +656,7 @@ public final class ThreadStore: ObservableObject {
                     lastMine = n == rosterLabels[myUserId]
                 }
                 if p.isRenderableChat || p.isReactionEvent {
-                    preview = previewText(kind: t.kind, payload: p)
+                    preview = previewText(kind: t.kind, payload: p, mine: lastMine)
                 } else {
                     // An APP EVENT (docs/native-apps.md voice surfaces): the
                     // raw payload text is app data, not a sidebar line ("buy
