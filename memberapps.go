@@ -295,9 +295,13 @@ func (s *Server) serveAppSandbox(w http.ResponseWriter, r *http.Request) {
 	// embedded in — NOT --bg (the page/sidebar colour). applyTheme forwards
 	// --panel/--ink and color-scheme (so the light-dark() resolves right); with no
 	// theme yet it falls back to transparent, never the black UA canvas.
+	// box-sizing matches the parent app's global reset (style.css) — app CSS is
+	// written against that environment, and under content-box a common idiom
+	// like `height:100%; padding:16px` overflows the frame by its padding.
 	w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8">` +
 		`<meta name="referrer" content="no-referrer">` +
-		`<style>html,body{margin:0;padding:0;height:100%;background:var(--panel);color:var(--ink)}</style></head><body>` +
+		`<style>*,*::before,*::after{box-sizing:border-box}` +
+		`html,body{margin:0;padding:0;height:100%;background:var(--panel);color:var(--ink)}</style></head><body>` +
 		`<script type="module">` + string(runtime) +
 		`</script></body></html>`))
 }
