@@ -2865,6 +2865,18 @@ html.native .thread-head {
   flex: none;
   height: calc(16px + var(--native-bottom-inset, 0px));
 }
+/* A sandboxed member app (.sandbox-pane — the pane itself is tagged) is an
+   iframe surface that owns its own padding, so the 16px breathing room above
+   reads as a bare strip around it. Keep only the native-bar insets: the app
+   still starts clear of the floating bars, but runs edge-to-edge otherwise. */
+.native-embed #interface-pane.sandbox-pane,
+.native-embed #app-pane.sandbox-pane {
+  padding-top: var(--native-top-inset, 0px);
+}
+.native-embed #interface-pane.sandbox-pane::after,
+.native-embed #app-pane.sandbox-pane::after {
+  height: var(--native-bottom-inset, 0px);
+}
 
 /* Command-host embed (embed.mode === "command"): the page the native Mac shell
    keeps beside each thread purely to run slash commands — everything except a
