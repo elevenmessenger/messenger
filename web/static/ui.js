@@ -402,6 +402,23 @@ export function capAllows(cap, access) {
   return cap !== "read"; // writes need a read+write (or legacy, cap-less) connection
 }
 
+// appOpenPlan: what App Studio's "Open" should do for an app with these
+// places (docs/member-apps.md). An app that can't live in a group chat opens
+// straight into where it does live — a personal thread when "you" is among
+// its places, else its space-wide home. One that ONLY lives in group chats
+// has nothing to open until it's added to one, so the button asks which
+// group; one that supports group chats AND another place asks how to open it.
+// Pure, so the routing rule is one testable place.
+//   → { ask: false | "group" | "how", direct: "you" | "space" | null }
+// `direct` is the non-group place a direct open (or the how-chooser's
+// non-group option) targets; null only for group-only apps.
+export function appOpenPlan(places) {
+  const p = Array.isArray(places) && places.length ? places : ["you"];
+  const direct = p.includes("you") ? "you" : p.includes("space") ? "space" : null;
+  if (!p.includes("chat")) return { ask: false, direct };
+  return { ask: direct ? "how" : "group", direct };
+}
+
 // sanitizeActions coerces an untrusted payload `actions` array to renderable
 // chips: whitelist the type, validate the param (plus the type's own sanitize
 // hook, when it has one), cap the count and label size.

@@ -198,5 +198,14 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
             // member apps live and told us — re-pull so pickers/routing follow.
             AppCatalogPull.pull(from: web, origin: origin, force: true)
         }
+        // App Studio's Open, handed off from the embed (shell.js
+        // memberAdmin.openApp): open the app's thread as its own native
+        // surface — this pane must never navigate itself, or the target app
+        // renders inside App Studio's screen. LChatApp consumes it and
+        // pushes the opened-or-created thread.
+        if let req = body["openAppThread"] as? [String: Any], let app = req["app"] as? String {
+            NotificationCenter.default.post(name: .lchatOpenAppThread, object: nil,
+                                            userInfo: ["app": app, "title": req["title"] as? String ?? app])
+        }
     }
 }

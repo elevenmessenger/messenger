@@ -10,9 +10,10 @@
 // It's a TRUSTED compiled-in app (it holds the token + instance key to
 // encrypt/deploy), so the privileged work lives in ../sandbox.js; App Studio
 // is just the UI over it. The authoring rules are at GET /api/member-app-guide.
-import { defineApp, namespace } from "../apps.js";
+import { defineApp, namespace, appByName } from "../apps.js";
 import { ICON_PUZZLE } from "../icons.js";
 import { ENABLE_MEMBER_APPS } from "../shellstate.js";
+import { appOpenPlan } from "../ui.js";
 import {
   listDeployedApps,
   listAppVersions,
@@ -20,6 +21,10 @@ import {
   retireMemberApp,
   extractManifest,
   openMemberApp,
+  memberAppGroups,
+  openMemberAppInGroup,
+  openMemberAppForSpace,
+  memberHostEmbedded,
   manifestIsLegacy,
 } from "../sandbox.js";
 
@@ -97,6 +102,142 @@ function el(tag, cls, text) {
   return n;
 }
 
+// ---- the place-aware "Open" (appOpenPlan in ui.js) -------------------------
+// Where this app can live. The live registry has the normalized answer
+// (registerMemberApp folds the legacy boolean flags into places); fall back
+// to the stored manifest, normalized the same way, for an app that didn't
+// register this session (e.g. its name collided with another's).
+function placesOf(m) {
+  const reg = appByName(m.name);
+  if (reg && Array.isArray(reg.places) && reg.places.length) return reg.places;
+  return m.places || ["you", ...(m.groupCapable ? ["chat"] : []), ...(m.spaceCapable ? ["space"] : [])];
+}
+
+// The one open chooser — a transient strip under the tapped row (never a
+// floating overlay). Any other Open tap or its Cancel closes it; a re-render
+// wipes the pane, so render() just drops the stale handle.
+let chooser = null;
+function closeChooser() {
+  if (chooser) {
+    chooser.remove();
+    chooser = null;
+  }
+}
+function chooserFor(row, label) {
+  closeChooser();
+  const box = el("div", "chooser");
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", label);
+  row.after(box);
+  chooser = box;
+  return box;
+}
+function chooserCancel(box) {
+  const c = el("button", "cancel", "Cancel");
+  c.onclick = closeChooser;
+  box.appendChild(c);
+}
+function chooserNote(row, text) {
+  const box = chooserFor(row, "Open");
+  box.appendChild(el("span", "chooser-note", text));
+  chooserCancel(box);
+  box.querySelector("button").focus();
+}
+
+// "Add to which group chat?" — pick a group, install the shared copy there
+// (the same groupapps.add every Apps sheet emits), and land in that chat.
+function showGroupPicker(m, row) {
+  const title = m.title || m.name;
+  const groups = memberAppGroups();
+  const box = chooserFor(row, `Add ${title} to a group chat`);
+  if (!groups.length) {
+    box.appendChild(el("span", "chooser-note", "This app lives in group chats, and you're not in any yet — start one from ＋ New chat, then add the app there."));
+    chooserCancel(box);
+    box.querySelector("button").focus();
+    return;
+  }
+  box.appendChild(el("span", "chooser-label", "Add to which group chat?"));
+  for (const g of groups) {
+    const b = el("button", null, g.title); // group names are user content — textContent via el()
+    b.onclick = async () => {
+      b.disabled = true;
+      if (await openMemberAppInGroup(m.name, g.id)) {
+        closeChooser();
+        return;
+      }
+      b.disabled = false;
+      box.appendChild(el("span", "chooser-note err", "Couldn't add it there — try again."));
+    };
+    box.appendChild(b);
+  }
+  chooserCancel(box);
+  box.querySelector("button").focus();
+}
+
+// "Open it where?" — for an app that supports group chats AND another place.
+// Options name places, in the Apps sheets' vocabulary; the group option leads
+// to the picker above.
+function showHowChooser(m, row) {
+  const places = placesOf(m);
+  const box = chooserFor(row, `Where to open ${m.title || m.name}`);
+  box.appendChild(el("span", "chooser-label", "Open it where?"));
+  if (places.includes("you")) {
+    const you = el("button", null, "Just for you");
+    you.onclick = () => {
+      closeChooser();
+      openMemberApp(m.name);
+    };
+    box.appendChild(you);
+  }
+  if (places.includes("space")) {
+    const sp = el("button", null, "For the whole space");
+    sp.onclick = async () => {
+      sp.disabled = true;
+      if (await openMemberAppForSpace(m.name)) {
+        closeChooser();
+        return;
+      }
+      sp.disabled = false;
+      box.appendChild(el("span", "chooser-note err", "Couldn't add it for the whole space — that may be admins-only here."));
+    };
+    box.appendChild(sp);
+  }
+  const grp = el("button", null, "In a group chat…");
+  grp.onclick = () => showGroupPicker(m, row);
+  box.appendChild(grp);
+  chooserCancel(box);
+  box.querySelector("button").focus();
+}
+
+// The Open button: route by the app's places. No group place → open straight
+// into where it lives (personal thread, else its space home); group-only →
+// ask which group; group + another place → ask where.
+async function openApp(m, row) {
+  closeChooser();
+  const places = placesOf(m);
+  const plan = appOpenPlan(places);
+  // A native embed is one thread's pane: only the personal open can hand off
+  // to the native shell today, so take it whenever the app supports it
+  // (asking would offer options this pane can't do), and point group/space
+  // shapes at the native Apps sheet instead of opening inside this pane.
+  if (memberHostEmbedded()) {
+    if (places.includes("you")) return openMemberApp(m.name);
+    chooserNote(row, places.includes("chat")
+      ? "This app lives in group chats — open one and add it from that chat's Apps menu."
+      : "This app is for the whole space — add it from a chat's Apps menu.");
+    return;
+  }
+  if (plan.ask === "group") return showGroupPicker(m, row);
+  if (plan.ask === "how") return showHowChooser(m, row);
+  if (plan.direct === "space") {
+    if (!(await openMemberAppForSpace(m.name))) {
+      chooserNote(row, "Couldn't add it for the whole space — that may be admins-only here.");
+    }
+    return;
+  }
+  openMemberApp(m.name);
+}
+
 export const app = defineApp({
   name: "appstudio",
   title: "App Studio",
@@ -149,10 +290,20 @@ export const app = defineApp({
 .studio .note.err { color: var(--danger); }
 .studio .note.ok { color: var(--accent); }
 .studio .spacer { flex: 1 1 auto; }
+/* The Open chooser: an inline strip under the tapped row (occupies layout
+   space, never floats). Wraps like the rows' action cluster on narrow panes. */
+.studio .chooser { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 12px; margin: 8px 0; border-radius: var(--radius); background: var(--bubble-them); }
+.studio .chooser .chooser-label { font-size: 13px; font-weight: 600; }
+.studio .chooser .chooser-note { font-size: 13px; line-height: 1.5; }
+.studio .chooser .chooser-note.err { color: var(--danger); flex: 1 1 100%; }
+.studio .chooser button { cursor: var(--ui-cursor, pointer); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 12px; color: var(--ink); font-size: 13px; }
+.studio .chooser button[disabled] { opacity: .5; cursor: default; }
+.studio .chooser button.cancel { background: none; border-color: transparent; color: var(--muted); }
 `,
 
   render(_state, root, ctx) {
     root.textContent = "";
+    chooser = null; // the wipe above just removed any open chooser's DOM
     const wrap = el("div", "studio");
     root.appendChild(wrap);
 
@@ -302,7 +453,7 @@ export const app = defineApp({
         const actions = el("div", "actions");
         if (m.name) {
           const open = el("button", null, "Open");
-          open.onclick = () => openMemberApp(m.name);
+          open.onclick = () => openApp(m, row);
           actions.appendChild(open);
         }
         if (a.mine && a.source) {

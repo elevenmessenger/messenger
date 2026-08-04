@@ -288,6 +288,14 @@ struct NativeChatView: View {
             guard list.indices.contains(next) else { return }
             selectedID = list[next].id
         }
+        // App Studio's Open, forwarded by an app pane's webview bridge
+        // (MacWebBridge {openAppThread}): route it through the palette's
+        // "app:" open-or-create path below — the pane itself must never
+        // navigate, or the app renders inside App Studio's window.
+        .onReceive(NotificationCenter.default.publisher(for: .lchatOpenAppThread)) { note in
+            guard isActive, let name = note.userInfo?["app"] as? String, !name.isEmpty else { return }
+            app.nativeOpenThread = "app:" + name
+        }
         .onChange(of: app.nativeOpenThread) { _, id in
             guard isActive, let id else { return }
             // "user:"/"app:" rows have no thread yet — create (the server
