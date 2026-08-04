@@ -251,6 +251,11 @@ function injectSandboxStyles() {
   st.id = "sandbox-style";
   st.textContent = `
 .sandbox-pane { display: flex; flex-direction: column; height: 100%; }
+/* Sandboxed apps own their full surface edge-to-edge — drop the app-pane's
+   16px inset (apps.js), which is meant for built-in apps rendering DOM
+   directly into the pane. The app adds its own padding inside the frame.
+   (render() puts .sandbox-pane on the pane element itself.) */
+.thread-view.app-mode .app-pane.sandbox-pane { padding: 0; gap: 0; }
 .sandbox-note { padding: 8px 12px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--border); }
 .sandbox-note.err { color: var(--danger); }
 .sandbox-frame { flex: 1 1 auto; width: 100%; border: 0; display: block; }

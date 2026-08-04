@@ -2545,6 +2545,10 @@ export function renderApp(threadId, appName, el) {
   const app = appByName(appName);
   if (!app || !app.render || !el) return;
   runCleanups(threadId, app.name);
+  // A member-app mount tags the pane .sandbox-pane (sandbox.js), which now
+  // strips the pane's padding; the tag must not survive onto a built-in app
+  // reusing the same pane. The sandbox render re-adds it every time.
+  if (!app.memberApp) el.classList.remove("sandbox-pane");
   if (!app.incremental) el.textContent = "";
   // A mini-app's render must NEVER take down the host. This surface can be the
   // whole thread, and it's reached on boot (reopening your last thread) — an
