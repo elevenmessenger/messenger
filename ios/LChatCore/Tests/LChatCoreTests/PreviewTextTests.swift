@@ -136,4 +136,39 @@ final class PreviewTextTests: XCTestCase {
         p.name = nil
         XCTAssertEqual(previewText(kind: "dm", payload: p), "Someone reacted 👍 to “buy milk”")
     }
+
+    // The group prefix takes the same by-uid resolution as the reaction line:
+    // my name for them, so the row survives a rename and never renders a bare
+    // ": hello" for a sender whose device stamped no screen name. Web twin:
+    // previewText in shell.js resolves `who` once and uses it for both.
+    func testGroupPrefixUsesTheResolvedActor() {
+        var p = MessagePayload()
+        p.name = "Old Name"
+        p.text = "hello"
+        XCTAssertEqual(previewText(kind: "group", payload: p, actor: "My Name For Them"),
+                       "My Name For Them: hello")
+    }
+
+    func testGroupPrefixFallsBackToThePayloadName() {
+        var p = MessagePayload()
+        p.name = "Ada"
+        p.text = "hello"
+        XCTAssertEqual(previewText(kind: "group", payload: p), "Ada: hello")
+    }
+
+    // Nothing to resolve and nothing stamped: no stray colon.
+    func testGroupPrefixIsSkippedWithNoNameAtAll() {
+        var p = MessagePayload()
+        p.text = "hello"
+        XCTAssertEqual(previewText(kind: "group", payload: p), "hello")
+    }
+
+    // An action line names its own actor — prefixing it doubles the name up.
+    func testActionLineTakesNoGroupPrefix() {
+        var p = MessagePayload()
+        p.name = "Ada"
+        p.text = "waves"
+        p.action = true
+        XCTAssertEqual(previewText(kind: "group", payload: p, actor: "Ada"), "waves")
+    }
 }

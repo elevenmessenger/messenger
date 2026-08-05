@@ -442,6 +442,14 @@ public func previewText(kind: String, payload: MessagePayload, mine: Bool = fals
             body = n > 1 ? "📎 \(n) files" : "📎 " + (a.first?.name ?? "File")
         }
     }
-    if kind == "group", let n = payload.name, !n.isEmpty { return "\(n): \(body)" }
+    // The group prefix takes the same by-uid resolution as the reaction line
+    // above (web twin: previewText resolves `who` once, for both). So a group
+    // row names the sender by MY name for them and survives a rename, instead
+    // of quoting whatever the payload froze at send time — and a message from
+    // a device with no screen name stops rendering as a bare ": hello".
+    // An action line ("Ada waves") already names its actor: no prefix, or it
+    // doubles up.
+    let who = actor.isEmpty ? (payload.name ?? "") : actor
+    if kind == "group", !who.isEmpty, payload.action != true { return "\(who): \(body)" }
     return body
 }
