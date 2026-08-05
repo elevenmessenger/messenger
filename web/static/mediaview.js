@@ -273,9 +273,23 @@ function renderMediaTab(body, entries, tid) {
         const url = await deps.loadBlob(tid, att);
         if (url) img.src = url;
       });
+      tile.dataset.sid = e.sid;
+      tile.dataset.att = a.id;
       tile.onclick = async () => {
-        const url = await deps.loadBlob(tid, isVideo && a.poster ? { id: a.poster, type: "image/jpeg" } : a);
-        if (url) openLightbox(url, img); // PR 2 upgrades this to collection swipe
+        // The whole tab's current media list becomes the swipe collection —
+        // videos ride their poster still, same as the single-tap path below.
+        const all = mediaIdx.tab(tid, "media", { hiddenUids: hiddenUids() });
+        const items = all.map((x) => {
+          const xa = x.att;
+          const still = (xa.type || "").startsWith("video/") && xa.poster ? { id: xa.poster, type: "image/jpeg" } : xa;
+          return {
+            load: () => deps.loadBlob(tid, still),
+            source: () => document.querySelector(`.media-tile[data-sid="${x.sid}"][data-att="${xa.id}"] img`),
+          };
+        });
+        const index = all.findIndex((x) => x.sid === e.sid && x.att.id === a.id);
+        const url = await items[index].load();
+        if (url) openLightbox(url, img, { collection: { items, index } });
       };
       // The jump button is a SIBLING of the tile, never a descendant — a
       // <button> inside a <button> is invalid HTML (nested-interactive) and
