@@ -262,6 +262,9 @@ struct NativeFeedView: View {
     // threadFallback (chat.js openThread's ref argument).
     @State private var threadRootID: Int64?
     @State private var threadFallback: ReplyRef?
+    // The message ⌘T armed the keyboard reaction bar on (issue #392), nil when
+    // no bar is up. One at a time, feed and thread view alike.
+    @State private var reactTargetID: Int64?
     // Messages' "Show Times": how far the time gutter is revealed (0…44).
     // Driven continuously by two-finger horizontal swipes over the feed and
     // snapped open/closed on release, or toggled whole from the context menu.
@@ -539,6 +542,29 @@ struct NativeFeedView: View {
             // Search hits land on their message: page history until the
             // target is loaded, then jump-and-wave.
             .onChange(of: app.nativeJump) { _, _ in consumeJump(proxy) }
+            // ⌘R / ⌘T (Message ▸ Reply to / React to Latest Message, issue
+            // #392) — the web feed's two keyboard message verbs, which the Mac
+            // never had. Both act on the surface in FRONT of the reader: the
+            // reply-thread view's messages while it's open, the feed's
+            // otherwise.
+            .onChange(of: app.replyLatestTick) { _, _ in
+                guard isActive, !model.dmClosed,
+                      let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
+                reactTargetID = nil
+                startReply(m)
+            }
+            .onChange(of: app.reactLatestTick) { _, _ in
+                guard isActive,
+                      let m = ChatFeedModel.latestReactionTarget(in: hotkeyMessages) else { return }
+                // Arm the bar on a row the reader can actually SEE: a feed
+                // scrolled back into history would otherwise float it off
+                // screen with no sign anything happened. (The thread view
+                // scrolls itself and opens at the bottom, so it's exempt.)
+                if threadRootID == nil, !rowClearOfTop(m.id) {
+                    withAnimation { proxy.scrollTo(m.id, anchor: .bottom) }
+                }
+                reactTargetID = m.id
+            }
             // A Text Size change (⌘+/⌘−, Settings slider) relayouts every row
             // at once; a shrink can leave the scroll offset clamped past the
             // new content end — a fully blank feed, the same wedge the
@@ -704,7 +730,13 @@ struct NativeFeedView: View {
             // from the visible pane's field (the old @FocusState dropped
             // itself automatically; the representable's @State cannot).
             composerFocused = active
+            // ⌘T's bar is a transient, keyboard-owned layer — it never
+            // survives the pane leaving the screen.
+            if !active { reactTargetID = nil }
         }
+        // Nor does it survive the thread view opening or closing over it: the
+        // bar it armed belongs to whichever surface was in front at the time.
+        .onChange(of: threadRootID) { _, _ in reactTargetID = nil }
         .onDisappear {
             // Deliberately NOT model.stop(): parked models keep their socket
             // (the FeedWebCache rule); the cache's eviction stops them.
@@ -1047,6 +1079,7 @@ struct NativeFeedView: View {
         let timesReveal: CGFloat
         let downloadingID: String?
         let downloadingProgress: Double?
+        let reacting: Bool                    // ⌘T's bar is floating over this row
     }
 
     private struct FeedRow: View, Equatable {
@@ -1069,7 +1102,8 @@ struct NativeFeedView: View {
                    isGroup: isGroup, themeName: themeName,
                    stageWidth: stageWidth, timesReveal: timesReveal,
                    downloadingID: videoDownload?.id,
-                   downloadingProgress: videoDownload?.progress)
+                   downloadingProgress: videoDownload?.progress,
+                   reacting: reactTargetID == m.id)
     }
 
     @ViewBuilder
@@ -1204,6 +1238,29 @@ struct NativeFeedView: View {
         .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 14,
                             bottom: 2, trailing: 10))
         .jumpWave(on: m.id == danceID, tick: danceTick)
+        .reactionHotkeyBar(on: reactTargetID == m.id, message: m,
+                           onPick: { toggleReactionFromBar(m, emoji: $0) },
+                           onDismiss: { reactTargetID = nil })
+    }
+
+    // A pick from ⌘T's bar: the same toggle the right-click menu's Tapback row
+    // runs, and the bar goes — one reaction per arming, like Messages.
+    private func toggleReactionFromBar(_ m: ChatFeedModel.Message, emoji: String) {
+        model.toggleReaction(m.id, emoji: emoji)
+        reactTargetID = nil
+    }
+
+    // The list ⌘R / ⌘T read — see the tick handlers above.
+    private var hotkeyMessages: [ChatFeedModel.Message] {
+        guard let rootID = threadRootID else { return model.messages }
+        return ChatFeedModel.threadItems(in: model.messages, root: rootID)
+    }
+
+    // Materialised, and low enough that the bar's 46pt overhang still lands
+    // inside the viewport rather than clipping at the scroll view's top edge.
+    private func rowClearOfTop(_ id: Int64) -> Bool {
+        guard let f = frames.rows[id] else { return false }
+        return f.minY >= 52 && f.maxY <= frames.viewport.height
     }
 
     // The native composer — the first native SEND path: the message is
@@ -1960,6 +2017,11 @@ struct NativeFeedView: View {
                           app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                     sourceFrame: frame)
                       })
+            // The thread view lays its own gutter out, so the bar hangs flush
+            // with the bubble rather than at the feed's 14pt inset.
+            .reactionHotkeyBar(on: reactTargetID == m.id, message: m, leading: 0,
+                               onPick: { toggleReactionFromBar(m, emoji: $0) },
+                               onDismiss: { reactTargetID = nil })
     }
 
     private func openThread(_ rootID: Int64) {
