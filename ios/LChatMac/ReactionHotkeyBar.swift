@@ -29,10 +29,10 @@ struct ReactionHotkeyBar: View {
     let onDismiss: () -> Void
 
     @State private var monitor: Any?
-    // The window that was key when the bar appeared: keys only count while
-    // that window still has them, so a sheet or a Debug Events window opening
-    // over the feed can't have its digits stolen.
-    @State private var keyWindow: NSWindow?
+    // The bar's own window frame, so a click can be told from a click
+    // ELSEWHERE without asking SwiftUI — read only at event time, never
+    // observed (LiveFrame).
+    @State private var barFrame = LiveFrame()
     @State private var hovering: String?
 
     var body: some View {
@@ -80,22 +80,27 @@ struct ReactionHotkeyBar: View {
         .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("React to the latest message")
+        .trackingFrame(into: barFrame)
         .onAppear { install() }
         .onDisappear { remove() }
     }
 
     private func install() {
         remove()
-        keyWindow = NSApp.keyWindow
-        // Mouse-UP, not down: a click on one of these buttons has already run
-        // its action by then, so "click anywhere else closes it" (the web's
-        // pointerdown teardown) costs the bar none of its own clicks.
+        // The window that was key when the bar appeared: its keys are the only
+        // ones that count, so a sheet or a Debug Events window opening over the
+        // feed can't have its digits stolen.
+        let keyed = NSApp.keyWindow
         monitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.keyDown, .leftMouseUp, .rightMouseUp]
-        ) { event in
-            guard event.window == nil || event.window === keyWindow else { return event }
+            matching: [.keyDown, .leftMouseDown, .rightMouseDown]
+        ) { [weak keyed] event in
+            guard event.window == nil || event.window === keyed else { return event }
             guard event.type == .keyDown else {
-                onDismiss()
+                // A click anywhere ELSE closes the bar (the web's pointerdown
+                // teardown). A click ON it must not: this monitor runs ahead of
+                // sendEvent, so dismissing here would pull the buttons out from
+                // under the very click that meant to press one.
+                if !hits(event) { onDismiss() }
                 return event
             }
             if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
@@ -115,10 +120,19 @@ struct ReactionHotkeyBar: View {
         }
     }
 
+    // Is this click on the bar itself? AppKit window coords are bottom-left and
+    // LiveFrame answers in SwiftUI's top-left space, so flip the point first —
+    // the same conversion the feed's swipe monitor does.
+    private func hits(_ event: NSEvent) -> Bool {
+        guard let content = event.window?.contentView else { return false }
+        let point = CGPoint(x: event.locationInWindow.x,
+                            y: content.bounds.height - event.locationInWindow.y)
+        return barFrame.rect.contains(point)
+    }
+
     private func remove() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        keyWindow = nil
     }
 }
 
