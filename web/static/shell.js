@@ -48,7 +48,7 @@ import {
   capAllows,
   appReloadMessage,
 } from "/static/ui.js";
-import { richTokens, blockTokens, firstLink, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime, formatCountdown } from "/static/format.js";
+import { richTokens, blockTokens, firstLink, replySnippet, reactionLine, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime, formatCountdown } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { processImage, videoMeta } from "/static/media.js";
@@ -2372,9 +2372,10 @@ async function applyThreads(r) {
         if (isAppType(payload.type)) {
           const pv = appPreview(payload, { you: payload.uid && payload.uid === myUserId });
           if (pv) threadPreview[t.id] = pv;
-        } else if (payload.type !== "reaction") {
-          // A trailing reaction event stays silent (like the live path) —
-          // previewText would render it as "Name: " with nothing after.
+        } else {
+          // Anything else — a chat message, or a trailing reaction event, which
+          // previewText speaks as "James reacted 👍 to …" rather than the blank
+          // row it used to leave behind.
           previewPayload[t.id] = payload;
           threadPreview[t.id] = previewText(t, payload);
         }
@@ -2653,6 +2654,14 @@ window.lchatPaletteRun = (kind, id) => {
 
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
 function previewText(t, data) {
+  // The actor, resolved by uid like the bubble headers (#592) — my name for
+  // them, their current name, then the payload's snapshot. Both the reaction
+  // line and the group prefix below name them.
+  const who = (data.uid && displayNameFor(nicknames[data.uid], (roster.find((x) => x.user_id === data.uid) || {}).label)) || data.name;
+  // A reaction event: it has no text of its own, so say what happened —
+  // "James reacted 👍 to “buy milk”" (#520 left this blank). It names the
+  // actor itself, so it returns before the group prefix below.
+  if (data.type === "reaction") return reactionLine(data.uid && data.uid === myUserId ? "You" : who, data);
   // Through the markdown plain projection, never raw: raw text leaks the
   // composer's opt-out escapes as visible backslashes (\*lit\*), and shows
   // the marks the bubble renders as styling.
@@ -2670,10 +2679,7 @@ function previewText(t, data) {
     }
   }
   // An action line ("Alice waves") already names the actor — skip the group
-  // prefix so it doesn't double up ("Alice: Alice waves"). The prefix resolves
-  // by uid like the bubble headers (#592) — my name for them, their current
-  // name, then the payload snapshot.
-  const who = (data.uid && displayNameFor(nicknames[data.uid], (roster.find((x) => x.user_id === data.uid) || {}).label)) || data.name;
+  // prefix so it doesn't double up ("Alice: Alice waves").
   return t.kind === "group" && who && !data.action ? `${who}: ${body}` : body;
 }
 
@@ -5240,7 +5246,7 @@ setChatAppHost({
     const t = threads.find((x) => x.id === threadId);
     return !!t && t.kind === "self";
   },
-  react: async (threadId, targetSid, emoji, on, targetUid) => {
+  react: async (threadId, targetSid, emoji, on, targetUid, targetText) => {
     const key = threadKeys[threadId];
     if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
     const payload = {
@@ -5261,6 +5267,12 @@ setChatAppHost({
     // author — the server never learns whose message it was. Absent for
     // legacy uid-less messages (then no one is notified).
     if (targetUid) payload.targetUid = targetUid;
+    // A snippet of the reacted-to message, likewise inside the ciphertext: the
+    // chat list needs it to say "reacted 👍 to “buy milk”" for a thread it has
+    // never opened (the row is built from last_blob alone, so there is nothing
+    // to look the target up in). A snapshot, like a reply quote's — it outlives
+    // an edit or a delete of the original.
+    if (targetText) payload.targetText = targetText;
     try {
       const blob = await encrypt(key, payload);
       ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -7717,15 +7729,21 @@ function connectWS() {
     // Own echoes still compare (per-device split view) but don't count as peers.
     takeGossip(payload, payload && payload.uid && payload.uid !== myUserId);
     // A reaction event: fold it so the target bubble's chips update live, then
-    // stop — reactions stay silent in the thread list (no preview, no unread
-    // dot, no native notify), like the plaintext reaction frames they replace.
-    // last_at still advances (the server counts the event as the thread's
-    // latest message, so a reload would order the list the same way).
+    // stop — a reaction never lights the unread dot or fires a native notify
+    // (the author's own push says it instead). It DOES retitle the chat-list
+    // row ("James reacted 👍 to …"): the server counts the event as the
+    // thread's latest message, so last_at advances either way and a reload
+    // would render exactly this line — staying silent here would mean the list
+    // said one thing live and another after a refresh.
     if (payload && payload.type === "reaction") {
       foldHostEvent(tid, "chat", { type: "chat.reaction", targetSid: payload.targetSid, emoji: payload.emoji, uid: payload.uid, on: payload.on, ts: payload.ts });
       if (tid === activeId) renderActiveSurfaces();
       const rt = threads.find((x) => x.id === tid);
-      if (rt) rt.last_at = msg.created_at || Math.floor(Date.now() / 1000);
+      if (rt) {
+        rt.last_at = msg.created_at || Math.floor(Date.now() / 1000);
+        previewPayload[tid] = payload;
+        threadPreview[tid] = previewText(rt, payload);
+      }
       if (tid === activeId && document.hasFocus()) markThreadRead(tid);
       renderThreadList();
       return;

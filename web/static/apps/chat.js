@@ -25,7 +25,7 @@
 import { defineApp, namespace, keyedList, runCommand, runAppMention, messageActionsFor, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, cancelAnswer, setAnswerCancelledHook, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
 import { replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { openLightbox } from "../lightbox.js";
-import { parseMessage, renderTree } from "../markdown.js";
+import { parseMessage, renderTree, plainText as mdPlainText } from "../markdown.js";
 import { createComposer, adoptComposer, classicComposerPref, formatAsYouTypePref } from "../composer.js";
 
 // The rich (ProseMirror) composer backend loads via a primed dynamic import —
@@ -45,7 +45,8 @@ import { decodeBlurhash } from "../blurhash.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms,
 // key-holding machinery, or host state — the app never touches crypto/tokens.
-//   react(threadId, sid, emoji, on)      original react/unreact WS frames
+//   react(threadId, sid, emoji, on, targetUid, targetText)
+//                                        encrypted react/unreact event
 //   del(threadId, sid)                   original delete frame (server-verified)
 //   edit(threadId, sid, payload)         re-encrypt + original edit frame
 //   loadBlob(threadId, att) → url        fetch + decrypt an attachment blob
@@ -1469,9 +1470,15 @@ function toggleReaction(m, emoji, ctx) {
   // Reactions are now encrypted events. Optimistically update local state, but
   // if the send fails, revert on the next render. host.react is now async.
   // m.uid (the reacted-to message's author) rides inside the encrypted payload
-  // so push handlers can show the reaction only to the author.
+  // so push handlers can show the reaction only to the author; its snippet
+  // rides along too so the chat list can say what was reacted to.
+  // Through the markdown plain projection, like every other preview line —
+  // quoting raw text would show the marks the bubble renders as styling, and
+  // the composer's opt-out escapes as visible backslashes. Projected here, at
+  // the stamp, so no payload ever carries them.
   const onVal = !mine;
-  host.react(ctx.threadId, sid, emoji, onVal, m.uid || "").then((sent) => {
+  const quote = replySnippet({ ...m.raw, text: mdPlainText(m.raw.text || "") });
+  host.react(ctx.threadId, sid, emoji, onVal, m.uid || "", quote).then((sent) => {
     if (!sent) {
       if (onVal) myReactions.delete(key);
       else myReactions.add(key);

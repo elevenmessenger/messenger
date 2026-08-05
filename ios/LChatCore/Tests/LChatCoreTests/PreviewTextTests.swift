@@ -58,4 +58,82 @@ final class PreviewTextTests: XCTestCase {
         p.attachments = [att("report.docx", "application/msword")]
         XCTAssertEqual(previewText(kind: "group", payload: p), "Ada: 📎 report.docx")
     }
+
+    // A reaction has no text of its own — the row used to go blank (in a group,
+    // a bare "Ada: "). It says what happened instead, quoting the snippet the
+    // reacting client stamped inside the ciphertext. Web twin: reactionLine in
+    // format.js + the reaction branch in shell.js previewText.
+    private func reaction(_ name: String, _ emoji: String, on: Bool, target: String?) -> MessagePayload {
+        var p = MessagePayload()
+        p.type = "reaction"
+        p.name = name
+        p.emoji = emoji
+        p.on = on
+        p.targetSid = 12345
+        p.targetText = target
+        return p
+    }
+
+    func testReactionQuotesItsTarget() {
+        let p = reaction("Ada", "👍", on: true, target: "buy milk")
+        XCTAssertEqual(previewText(kind: "dm", payload: p), "Ada reacted 👍 to “buy milk”")
+    }
+
+    // It names the actor itself, so the group prefix never doubles up.
+    func testReactionTakesNoGroupPrefix() {
+        let p = reaction("Ada", "👍", on: true, target: "buy milk")
+        XCTAssertEqual(previewText(kind: "group", payload: p), "Ada reacted 👍 to “buy milk”")
+    }
+
+    func testMyOwnReactionSaysYou() {
+        let p = reaction("Ada", "🎉", on: true, target: "shipped it")
+        XCTAssertEqual(previewText(kind: "group", payload: p, mine: true), "You reacted 🎉 to “shipped it”")
+    }
+
+    // An un-react speaks too: on reload this event is all the sidebar has, so
+    // silence would mean a different row after a refresh than the one shown live.
+    func testUnReactSpeaks() {
+        let p = reaction("Bob", "❤️", on: false, target: "shipped it 🎉")
+        XCTAssertEqual(previewText(kind: "dm", payload: p), "Bob removed ❤️ from “shipped it 🎉”")
+    }
+
+    // Reactions from clients that predate targetText (and every reaction
+    // already in a database) carry no snippet — the bare form still reads.
+    func testReactionWithoutASnippet() {
+        XCTAssertEqual(previewText(kind: "dm", payload: reaction("Ada", "👍", on: true, target: nil)),
+                       "Ada reacted 👍")
+        XCTAssertEqual(previewText(kind: "dm", payload: reaction("Ada", "👍", on: false, target: nil)),
+                       "Ada removed 👍")
+    }
+
+    func testReactionQuoteIsClamped() {
+        let p = reaction("Ada", "👍", on: true, target: String(repeating: "a", count: 200))
+        let line = previewText(kind: "dm", payload: p)
+        XCTAssertTrue(line.hasPrefix("Ada reacted 👍 to “"))
+        XCTAssertTrue(line.hasSuffix("…”"))
+        XCTAssertLessThan(line.count, 70, "the sidebar line stays one line's worth")
+    }
+
+    // The caller resolves the actor by uid (ThreadStore's displayLabels — my
+    // name for them, #577), and that wins over the payload's snapshot. Without
+    // it, a reaction from a device that stamped no screen name — common on real
+    // data — reads "Someone reacted 👍".
+    func testActorResolvesByUidOverThePayloadName() {
+        var p = reaction("", "😂", on: true, target: nil)
+        p.name = ""
+        XCTAssertEqual(previewText(kind: "group", payload: p, actor: "Paul"), "Paul reacted 😂")
+    }
+
+    func testResolvedActorBeatsAStalePayloadName() {
+        let p = reaction("Old Name", "👍", on: true, target: "buy milk")
+        XCTAssertEqual(previewText(kind: "dm", payload: p, actor: "My Name For Them"),
+                       "My Name For Them reacted 👍 to “buy milk”")
+    }
+
+    // Nobody to resolve (they left the space, and the payload named no one).
+    func testReactionWithoutANameSaysSomeone() {
+        var p = reaction("", "👍", on: true, target: "buy milk")
+        p.name = nil
+        XCTAssertEqual(previewText(kind: "dm", payload: p), "Someone reacted 👍 to “buy milk”")
+    }
 }

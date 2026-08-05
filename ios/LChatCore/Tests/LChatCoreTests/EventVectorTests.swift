@@ -169,7 +169,8 @@ final class EventVectorTests: XCTestCase {
       targetSid: 12345,
       targetUid: "user-eve-1",
       emoji: "👍",
-      on: true
+      on: true,
+      targetText: "buy milk"
     )
 
     XCTAssertTrue(reactionAdd.isReactionEvent, "should be identified as a reaction event")
@@ -187,6 +188,11 @@ final class EventVectorTests: XCTestCase {
     XCTAssertEqual(reactionAdd.targetUid, "user-eve-1")
     XCTAssertNotEqual(reactionAdd.targetUid, reactionAdd.uid, "reactor and author differ in this vector")
 
+    // The sidebar-side contract: targetText is a snippet of the reacted-to
+    // message, stamped by the reacting client so the chat list can quote it
+    // from last_blob alone. The fold ignores it (see expected_fold_event).
+    XCTAssertEqual(reactionAdd.targetText, "buy milk", "targetText carries the reacted-to snippet")
+
     let reactionRemove = MessagePayload(
       type: "reaction",
       uid: "user-bob-1",
@@ -199,12 +205,14 @@ final class EventVectorTests: XCTestCase {
       targetSid: 12346,
       targetUid: "user-eve-1",
       emoji: "❤️",
-      on: false
+      on: false,
+      targetText: "shipped it 🎉"
     )
 
     XCTAssertTrue(reactionRemove.isReactionEvent, "should be identified as a reaction event")
     XCTAssertFalse(reactionRemove.on ?? true, "on should be false for removing")
     XCTAssertEqual(reactionRemove.targetUid, "user-eve-1", "targetUid rides on removals too")
+    XCTAssertEqual(reactionRemove.targetText, "shipped it 🎉", "so does targetText — an un-react still speaks in the sidebar")
   }
 
   func testReactionFold() {

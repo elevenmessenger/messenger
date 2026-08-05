@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseMessage, houseParser, plainText } from "../web/static/markdown.js";
+import { replySnippet } from "../web/static/format.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -125,6 +126,19 @@ await test("link hrefs are never non-http(s)", () => {
   };
   for (const v of vectors) walk(v.tree);
   walk(parseMessage("[a](data:text/html,x) [b](vbscript:x) [c](file:///etc) <ftp://x.com>"));
+});
+
+// The reaction quote a chat-list row shows ("James reacted 👍 to “buy milk”")
+// is stamped at react time as replySnippet(plainText(text)) — the same plain
+// projection every other preview line uses. Pinned here because the stamp
+// itself lives in DOM code (chat.js toggleReaction, ChatFeedModel on native):
+// quoting raw text would show the marks the bubble renders as styling, and the
+// composer's opt-out escapes as visible backslashes.
+await test("a reaction quote is stamped through the plain projection", () => {
+  assert.equal(replySnippet({ text: plainText("**buy** milk") }), "buy milk");
+  assert.equal(replySnippet({ text: plainText("\\*lit\\*") }), "*lit*");
+  // No text (a photo someone reacted to) still labels itself.
+  assert.equal(replySnippet({ text: plainText(""), attachments: [{ type: "image/png" }] }), "📷 Photo");
 });
 
 if (failures) {

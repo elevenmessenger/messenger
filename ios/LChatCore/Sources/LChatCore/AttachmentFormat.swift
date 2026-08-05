@@ -64,6 +64,24 @@ public func replySnippet(_ payload: MessagePayload, max: Int = 140) -> String {
     return ""
 }
 
+/// format.js reactionLine: the sidebar line for a reaction event —
+/// "James reacted 👍 to “buy milk”". A reaction has no text of its own, so
+/// without this the row went blank. `who` is resolved by the caller so it can
+/// say "You"; the quoted snippet is the payload's `targetText`, absent on
+/// reactions from older clients (then the bare form stands on its own).
+public func reactionLine(_ who: String, _ payload: MessagePayload, max: Int = 40) -> String {
+    let actor = who.trimmingCharacters(in: .whitespaces).isEmpty ? "Someone" : who
+    let emoji = (payload.emoji ?? "").trimmingCharacters(in: .whitespaces)
+    // on == false is an un-react. It still speaks: on reload this event is all
+    // the list has, so silence here would mean a different row after a refresh.
+    let off = payload.on == false
+    let head = "\(actor) \(off ? "removed" : "reacted")" + (emoji.isEmpty ? "" : " \(emoji)")
+    var quoted = MessagePayload()
+    quoted.text = payload.targetText
+    let snip = replySnippet(quoted, max: max)
+    return snip.isEmpty ? head : "\(head) \(off ? "from" : "to") “\(snip)”"
+}
+
 /// format.js typingSummary: who's typing, as a subtle one-liner that never
 /// grows unbounded past two names.
 public func typingSummary(_ names: [String]) -> String {
