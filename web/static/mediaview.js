@@ -359,6 +359,9 @@ function renderMediaTab(body, entries, tid) {
           };
         });
         const index = all.findIndex((x) => x.sid === e.sid && x.att.id === a.id);
+        // A tile can outlive its index entry — e.g. the message got deleted
+        // or its sender muted between paint and this tap resolving.
+        if (index < 0) return;
         const url = await items[index].load();
         if (url) openLightbox(url, img, { collection: { items, index } });
       };

@@ -315,7 +315,7 @@ export function openLightbox(url, source, opts = {}) {
   let navBusy = false;
   let navGen = 0;
   const navTo = async (delta) => {
-    if (!coll || navBusy) return;
+    if (!coll || navBusy || closing) return;
     const next = stepIndex(collIndex, delta, coll.items.length);
     if (next === collIndex) return springBack();
     navBusy = true;
