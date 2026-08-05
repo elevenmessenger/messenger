@@ -114,6 +114,23 @@ final class PreviewTextTests: XCTestCase {
         XCTAssertLessThan(line.count, 70, "the sidebar line stays one line's worth")
     }
 
+    // The caller resolves the actor by uid (ThreadStore's displayLabels — my
+    // name for them, #577), and that wins over the payload's snapshot. Without
+    // it, a reaction from a device that stamped no screen name — common on real
+    // data — reads "Someone reacted 👍".
+    func testActorResolvesByUidOverThePayloadName() {
+        var p = reaction("", "😂", on: true, target: nil)
+        p.name = ""
+        XCTAssertEqual(previewText(kind: "group", payload: p, actor: "Paul"), "Paul reacted 😂")
+    }
+
+    func testResolvedActorBeatsAStalePayloadName() {
+        let p = reaction("Old Name", "👍", on: true, target: "buy milk")
+        XCTAssertEqual(previewText(kind: "dm", payload: p, actor: "My Name For Them"),
+                       "My Name For Them reacted 👍 to “buy milk”")
+    }
+
+    // Nobody to resolve (they left the space, and the payload named no one).
     func testReactionWithoutANameSaysSomeone() {
         var p = reaction("", "👍", on: true, target: "buy milk")
         p.name = nil

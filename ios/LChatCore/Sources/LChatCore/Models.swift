@@ -413,12 +413,18 @@ public struct ChatThread: Identifiable, Equatable, Codable {
 
 // A one-line snippet for the sidebar: "Name: text" in groups, just text in DMs —
 // mirrors previewText in web/static/chat.js.
-public func previewText(kind: String, payload: MessagePayload, mine: Bool = false) -> String {
+public func previewText(kind: String, payload: MessagePayload, mine: Bool = false,
+                        actor: String = "") -> String {
     // A reaction event carries no text, so say what happened instead of
     // rendering an empty row (web twin: the reaction branch in previewText).
     // It names the actor itself, so it returns before the group prefix below.
+    // `actor` is the caller's by-uid resolution — my name for them (#577), the
+    // way the web resolves it; the payload's own `name` is only the fallback,
+    // and it is EMPTY whenever the reacting device had no screen name to stamp
+    // (which is what made these rows read "Someone reacted 👍").
     if payload.isReactionEvent {
-        return reactionLine(mine ? "You" : (payload.name ?? ""), payload)
+        let who = actor.isEmpty ? (payload.name ?? "") : actor
+        return reactionLine(mine ? "You" : who, payload)
     }
     // Through the markdown plain projection, never raw: raw text leaks the
     // composer's opt-out escapes as visible backslashes (\*lit\*), and shows

@@ -656,7 +656,12 @@ public final class ThreadStore: ObservableObject {
                     lastMine = n == rosterLabels[myUserId]
                 }
                 if p.isRenderableChat || p.isReactionEvent {
-                    preview = previewText(kind: t.kind, payload: p, mine: lastMine)
+                    // displayLabels: my name for them (#577) — the same by-uid
+                    // resolution the web's previewText does, so a reaction from
+                    // a device that stamped no screen name still names its
+                    // sender instead of "Someone".
+                    let actor = p.uid.flatMap { displayLabels[$0] } ?? ""
+                    preview = previewText(kind: t.kind, payload: p, mine: lastMine, actor: actor)
                 } else {
                     // An APP EVENT (docs/native-apps.md voice surfaces): the
                     // raw payload text is app data, not a sidebar line ("buy
