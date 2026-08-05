@@ -681,10 +681,13 @@ stripe_get() {
 
 # fetch_pages <path> <query> <prefix> — follow Stripe's cursor pagination
 # (has_more + starting_after) into $TMP/<prefix>-N.json. Hard cap of 50 pages
-# (5000 objects) keeps a pathological account from wedging the run. Every
-# failure is an explicit `return 1` — callers run this inside an `if !`, where
-# set -e is suspended, and a half-fetched month must degrade to "unavailable",
-# never aggregate to zeros that read as "no income".
+# (5000 objects) keeps a pathological account from wedging the run — and
+# hitting it with data still pending is a FAILURE, not a silent truncation:
+# the all-time collected window aggregates every page, so an under-fetch
+# would publish an under-count. Every failure is an explicit `return 1` —
+# callers run this inside an `if !`, where set -e is suspended, and a
+# half-fetched window must degrade to "unavailable", never aggregate to
+# numbers that read as less income than there is.
 fetch_pages() {
   local path=$1 query=$2 prefix=$3 after="" n=0 f has_more
   while :; do
@@ -694,7 +697,8 @@ fetch_pages() {
     # A page that isn't a valid list envelope is a failed/garbled fetch.
     [ "$(sqj "SELECT json_valid(readfile('$f')) AND json_type(readfile('$f'), '\$.data')='array'")" = "1" ] || return 1
     has_more=$(sqj "SELECT json_extract(readfile('$f'), '\$.has_more')")
-    [ "$has_more" = "1" ] && [ "$n" -lt 50 ] || break
+    [ "$has_more" = "1" ] || break
+    [ "$n" -lt 50 ] || return 1
     after=$(sqj "SELECT json_extract(readfile('$f'), '\$.data[#-1].id')")
     [ -n "$after" ] || return 1
   done
@@ -1010,17 +1014,23 @@ build_books() {
     return
   fi
 
-  # Month boundary via sqlite (portable — GNU/BSD date flags differ).
+  # Month/year boundaries via sqlite (portable — GNU/BSD date flags differ).
   month=$(sqj "SELECT strftime('%Y-%m','now')")
   month_start=$(sqj "SELECT strftime('%s', datetime('now','start of month'))")
+  year=$(sqj "SELECT strftime('%Y','now')")
+  year_start=$(sqj "SELECT strftime('%s', datetime('now','start of year'))")
 
   # The three aggregation sources (decision #19 — these are the ONLY Stripe
   # reads, all fleet-wide):
   #   GET /v1/subscriptions?status=active&limit=100 (+ cursor pages)
   #     → active count, per-tier counts (metadata.tier = public price-book
   #       key), MRR from each item's price amount normalized to monthly.
-  #   GET /v1/balance_transactions?created[gte]=<month start>&limit=100
-  #     → gross collected this month (positive charge/payment amounts).
+  #   GET /v1/balance_transactions?limit=100 (+ cursor pages, unbounded window)
+  #     → gross collected: this month, this year, and all-time, windowed in
+  #       SQL from each transaction's `created`. All-time is the whole account
+  #       history by design — Stripe IS the start of income — and the volume
+  #       stays trivial for years at 100/page (the page cap below degrades to
+  #       "unavailable" rather than under-counting if that ever stops holding).
   #   GET /v1/application_fees?created[gte]=<month start>&expand[]=data.charge
   #     → spaces selling to their own members via Stripe Connect
   #       (subscriptions.go's stripeConnect: direct charges on the space
@@ -1032,7 +1042,7 @@ build_books() {
   # Degrade to "unavailable" on any fetch failure — a Stripe outage must not
   # publish half-numbers.
   if ! fetch_pages /v1/subscriptions "status=active" subs ||
-     ! fetch_pages /v1/balance_transactions "created[gte]=$month_start" bal ||
+     ! fetch_pages /v1/balance_transactions "" bal ||
      ! fetch_pages /v1/application_fees "created[gte]=$month_start&expand[]=data.charge" fees; then
     books_unavailable "$out" "stripe unreachable" "$expenses_json"
     return
@@ -1057,6 +1067,8 @@ build_books() {
     # MRR: unit_amount × quantity per item, normalized to a month. EUR items
     # only (the price book is EUR; mixing currencies without FX would lie).
     # Unknown intervals contribute 0 to MRR but still count as subscribers.
+    # Collected: gross positive charge/payment EUR amounts (refunds/payouts
+    # excluded), windowed on `created` — this month, this year, all-time.
     # Connect: commission = the fee amounts, GMV = each fee's expanded charge
     # amount — same gross semantics as collected_month_cents (positive EUR
     # amounts; refunds don't net). GMV is the spaces' money, not ours: our
@@ -1068,6 +1080,7 @@ SELECT json_object(
   'available', json('true'),
   'currency', 'eur',
   'month', '$month',
+  'year', '$year',
   'subscriptions', json_object(
     'active', (SELECT COUNT(*) FROM subs),
     'by_tier', (SELECT COALESCE(json_group_array(json_object('tier', tier, 'count', c)), json('[]'))
@@ -1088,6 +1101,18 @@ SELECT json_object(
     FROM subs s, json_each(s.j, '\$.items.data') i
     WHERE json_extract(i.value,'\$.price.currency')='eur'), 0)) AS INTEGER),
   'collected_month_cents', CAST(COALESCE((
+    SELECT SUM(json_extract(b.j,'\$.amount')) FROM bal b
+    WHERE json_extract(b.j,'\$.type') IN ('charge','payment')
+      AND json_extract(b.j,'\$.currency')='eur'
+      AND json_extract(b.j,'\$.amount') > 0
+      AND json_extract(b.j,'\$.created') >= $month_start), 0) AS INTEGER),
+  'collected_ytd_cents', CAST(COALESCE((
+    SELECT SUM(json_extract(b.j,'\$.amount')) FROM bal b
+    WHERE json_extract(b.j,'\$.type') IN ('charge','payment')
+      AND json_extract(b.j,'\$.currency')='eur'
+      AND json_extract(b.j,'\$.amount') > 0
+      AND json_extract(b.j,'\$.created') >= $year_start), 0) AS INTEGER),
+  'collected_total_cents', CAST(COALESCE((
     SELECT SUM(json_extract(b.j,'\$.amount')) FROM bal b
     WHERE json_extract(b.j,'\$.type') IN ('charge','payment')
       AND json_extract(b.j,'\$.currency')='eur'
@@ -1599,12 +1624,23 @@ EOF
   "items":{"data":[{"quantity":1,"price":{"unit_amount":4800,"currency":"eur","recurring":{"interval":"year","interval_count":1}}}]}}
 ]}
 EOF
-  cat > "$FIXDIR/stripe-bal-1.json" <<'EOF'
+  # Balance transactions spanning the three collected windows: one charge this
+  # month (400), one at the start of the year (800 — in January that's also
+  # this month; the self-check below accounts for it), one back in 2000 (300 —
+  # all-time only), plus refund/payout decoys that must never count. Window
+  # boundaries are computed here exactly as build_books computes them; the
+  # once-in-a-blue-moon race (a run straddling midnight on a month boundary)
+  # is accepted, same as build_books' own now-vs-query races.
+  local bal_m_start bal_y_start
+  bal_m_start=$(sqj "SELECT strftime('%s', datetime('now','start of month'))")
+  bal_y_start=$(sqj "SELECT strftime('%s', datetime('now','start of year'))")
+  cat > "$FIXDIR/stripe-bal-1.json" <<EOF
 {"object":"list","has_more":false,"data":[
- {"id":"txn_fixture_1","type":"charge","amount":400,"currency":"eur","created":1751328000},
- {"id":"txn_fixture_2","type":"charge","amount":800,"currency":"eur","created":1751414400},
- {"id":"txn_fixture_3","type":"refund","amount":-400,"currency":"eur","created":1751500800},
- {"id":"txn_fixture_4","type":"payout","amount":-1200,"currency":"eur","created":1751587200}
+ {"id":"txn_fixture_1","type":"charge","amount":400,"currency":"eur","created":$((bal_m_start + 1))},
+ {"id":"txn_fixture_2","type":"charge","amount":800,"currency":"eur","created":$((bal_y_start + 1))},
+ {"id":"txn_fixture_3","type":"payment","amount":300,"currency":"eur","created":946684800},
+ {"id":"txn_fixture_4","type":"refund","amount":-400,"currency":"eur","created":$((bal_m_start + 2))},
+ {"id":"txn_fixture_5","type":"payout","amount":-1200,"currency":"eur","created":$((bal_m_start + 3))}
 ]}
 EOF
   # Application fees with the charge expanded (Connect: spaces selling to
@@ -1642,6 +1678,18 @@ EOF
       { echo "dry-run: connect GMV must sum the expanded charges, EUR only (want 1450)" >&2; exit 1; }
     [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.connect.commission_month_cents')")" = "145" ] ||
       { echo "dry-run: connect commission must sum the fee amounts, EUR only (want 145)" >&2; exit 1; }
+    # Collected windows: month excludes the year-start and year-2000 charges
+    # (except in January, when month start IS year start and the 800 joins),
+    # YTD excludes only the year-2000 one, all-time sums all three; the
+    # refund/payout decoys never count anywhere.
+    local exp_month=400
+    [ "$bal_m_start" = "$bal_y_start" ] && exp_month=1200
+    [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.collected_month_cents')")" = "$exp_month" ] ||
+      { echo "dry-run: collected month must window on created >= month start (want $exp_month)" >&2; exit 1; }
+    [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.collected_ytd_cents')")" = "1200" ] ||
+      { echo "dry-run: collected YTD must window on created >= year start (want 1200)" >&2; exit 1; }
+    [ "$(sqj "SELECT json_extract(readfile('$outdir/books.json'), '\$.collected_total_cents')")" = "1500" ] ||
+      { echo "dry-run: collected all-time must sum every positive EUR charge/payment (want 1500)" >&2; exit 1; }
   fi
   # Capacity must publish as an abstract band word — a known word, and not a
   # single digit anywhere in the capacity subtree (no slots, GB, percentages).
