@@ -122,6 +122,17 @@ struct LChatMacApp: App {
                     .keyboardShortcut("0", modifiers: .command)
                 Divider()
             }
+            // The keyboard's two message verbs (issue #392), the web feed's
+            // ⌘R / ⌘T. Menu items for the same reason ⌘F is one: the composer
+            // is a real NSTextView and a mini-app pane is a WKWebView, and
+            // either would swallow a view-level key equivalent — a menu item
+            // wins first, the way ⌘C does.
+            CommandMenu("Message") {
+                Button("Reply to Latest Message") { app.replyLatestTick += 1 }
+                    .keyboardShortcut("r", modifiers: .command)
+                Button("React to Latest Message") { app.reactLatestTick += 1 }
+                    .keyboardShortcut("t", modifiers: .command)
+            }
             // ⌘1…⌘9 jump straight to a space, like browser/Slack tabs. The
             // menu mirrors the rail: favourites (else the first nine active),
             // the rest under More, and the two ways a space arrives.
@@ -278,6 +289,11 @@ final class MacAppState: ObservableObject {
     // counter moves ±1), and any change is one step — the active NativeChatView
     // observes it.
     @Published var cycleChatTick = 0
+    // Message ▸ Reply to / React to Latest Message (⌘R / ⌘T, issue #392).
+    // Ticks like the two above — pressing the same shortcut twice must fire
+    // twice — consumed by whichever native feed is on screen.
+    @Published var replyLatestTick = 0
+    @Published var reactLatestTick = 0
     // File → New Space (and anything else app-level) asks for the create flow
     // by bumping this; RootView owns the takeover and opens on the tick.
     @Published var createSpaceTick = 0

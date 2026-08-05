@@ -2,25 +2,34 @@
 import AppKit
 import SwiftUI
 
-// The Mac bubble menu, Messages-style: a real NSMenu with the Tapback emoji
-// row hosted as a custom view item (NSMenuItem.view — the same trick Messages
-// uses). It exists because SwiftUI's .contextMenu and selectable text can't
+// The Mac bubble menu, Messages-style: a real NSMenu whose Tapback emoji row
+// is a macOS 14 palette submenu (see buildMenu). It exists because SwiftUI's
+// .contextMenu and selectable text can't
 // coexist — the text system claims right-click for Look Up/Translate — so a
 // transparent catcher overlays the bubble, passes every LEFT event through
 // (drag-to-select keeps working underneath) and claims right/ctrl-click only.
 struct MessageRightClick: NSViewRepresentable {
+    let id: Int64
     let actions: MessageActions
     let mine: Bool
     let timestamp: String
 
     func makeNSView(context: Context) -> RightClickCatcher {
         let view = RightClickCatcher()
-        view.makeMenu = { Self.buildMenu(actions: actions, mine: mine, timestamp: timestamp) }
+        wire(view, context: context)
         return view
     }
 
     func updateNSView(_ view: RightClickCatcher, context: Context) {
+        wire(view, context: context)
+    }
+
+    // The catcher carries what it needs to pop the menu on its own — from a
+    // right-click, or from ⌘T reaching it through the surrounding surface's
+    // MessageMenuScope (issue #392).
+    private func wire(_ view: RightClickCatcher, context: Context) {
         view.makeMenu = { Self.buildMenu(actions: actions, mine: mine, timestamp: timestamp) }
+        context.environment.messageMenuScope?.register(id, view)
     }
 
     static func buildMenu(actions: MessageActions, mine: Bool, timestamp: String) -> NSMenu {
@@ -28,18 +37,29 @@ struct MessageRightClick: NSViewRepresentable {
         menu.autoenablesItems = false
 
         if let react = actions.onReact {
-            let item = NSMenuItem()
-            // [weak menu]: menu → item → hosting view → row → closure → menu
-            // is otherwise a closed strong cycle, leaking one menu (and its
-            // captured actions) per right-click.
-            let row = ReactionRow(onReact: { [weak menu] emoji in
-                menu?.cancelTracking()
-                react(emoji)
-            })
-            let host = NSHostingView(rootView: row)
-            host.frame = NSRect(x: 0, y: 0, width: 6 * 38 + 16, height: 42)
-            item.view = host
-            menu.addItem(item)
+            // The Tapback row, as a macOS 14 PALETTE submenu: presentation
+            // style .palette lays its items out in a horizontal strip, and —
+            // the whole point — they are ORDINARY menu items rather than a
+            // hosted custom view. So AppKit treats them like any other item:
+            // ← → walk along the row, Return picks, and 1…6 fire as bare key
+            // equivalents. A custom-view row could never take a key at all
+            // (proven: AppKit skips view-bearing items when matching), which
+            // is why the emoji are rasterised into image labels here exactly
+            // as the SwiftUI ControlGroup palette does on iOS.
+            let palette = NSMenu()
+            palette.presentationStyle = .palette
+            for (index, emoji) in ChatFeedModel.allowedReactions.enumerated() {
+                let item = ClosureMenuItem(title: emoji, handler: { react(emoji) })
+                item.image = MessageBubble.emojiImage(emoji)
+                item.keyEquivalent = "\(index + 1)"
+                // A BARE digit: ⌘1…⌘9 already switch spaces. A palette has no
+                // shortcut column, so the number never shows — it just works.
+                item.keyEquivalentModifierMask = []
+                palette.addItem(item)
+            }
+            let row = NSMenuItem()
+            row.submenu = palette
+            menu.addItem(row)
             menu.addItem(.separator())
         }
         if let reply = actions.onReply {
@@ -102,6 +122,55 @@ final class RightClickCatcher: NSView {
         guard let menu = makeMenu?() else { return }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
+
+    // ⌘T's entry (issue #392): the SAME menu a right-click gives, hung off the
+    // bubble's bottom-left instead of the pointer, so the Tapback row lands
+    // right under the message.
+    func popFromKeyboard() {
+        guard let menu = makeMenu?() else { return }
+        menu.popUp(positioning: nil, at: .zero, in: self)
+    }
+}
+
+// 🤖 One feed surface's message menus, addressed by message id — how ⌘T
+// reaches the right bubble's catcher without a global registry that two
+// mounted panes (or a feed and its open reply-thread view) could collide in.
+// Handed down the Environment, so MessageBubble's call sites are untouched.
+@MainActor
+public final class MessageMenuScope {
+    private struct Weak { weak var view: RightClickCatcher? }
+    private var catchers: [Int64: Weak] = [:]
+
+    public init() {}
+
+    func register(_ id: Int64, _ view: RightClickCatcher) {
+        catchers[id] = Weak(view: view)
+    }
+
+    /// Pop the message menu for `id` exactly as a right-click would.
+    /// False when that message has no catcher on screen — it scrolled out of
+    /// the lazy stack, or it's an action line, which has no menu at all.
+    @discardableResult
+    public func popUpMenu(for id: Int64) -> Bool {
+        // Rows are recycled constantly; prune on the way past rather than
+        // asking every torn-down bubble to unregister itself.
+        catchers = catchers.filter { $0.value.view?.window != nil }
+        guard let view = catchers[id]?.view else { return false }
+        view.popFromKeyboard()
+        return true
+    }
+}
+
+private struct MessageMenuScopeKey: EnvironmentKey {
+    static let defaultValue: MessageMenuScope? = nil
+}
+
+public extension EnvironmentValues {
+    /// The surface whose message menus ⌘T can open (nil = no keyboard route).
+    var messageMenuScope: MessageMenuScope? {
+        get { self[MessageMenuScopeKey.self] }
+        set { self[MessageMenuScopeKey.self] = newValue }
+    }
 }
 
 private final class ClosureMenuItem: NSMenuItem {
@@ -118,38 +187,4 @@ private final class ClosureMenuItem: NSMenuItem {
     @objc private func fire() { handler() }
 }
 
-// The Tapback-style row: the six-emoji allowlist, hover-highlighted circles.
-private struct ReactionRow: View {
-    let onReact: (String) -> Void
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(ChatFeedModel.allowedReactions, id: \.self) { emoji in
-                ReactionButton(emoji: emoji) { onReact(emoji) }
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(maxHeight: .infinity)
-    }
-
-    private struct ReactionButton: View {
-        let emoji: String
-        let action: () -> Void
-        @State private var hovering = false
-
-        var body: some View {
-            Button(action: action) {
-                Text(emoji)
-                    .font(.system(size: 22))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(hovering ? Color.primary.opacity(0.12) : .clear))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering = $0 }
-            .scaleEffect(hovering ? 1.15 : 1)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: hovering)
-        }
-    }
-}
 #endif

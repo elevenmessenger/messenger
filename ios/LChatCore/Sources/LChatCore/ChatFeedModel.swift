@@ -1746,6 +1746,24 @@ public final class ChatFeedModel: ObservableObject {
         Self.replyTarget(in: messages, for: m)
     }
 
+    /// What ⌘R replies to: the newest real message, yours or anyone else's
+    /// (chat.js's `latest(false)`). Action lines are skipped — a /me-style
+    /// line has no bubble to quote — and so are optimistic copies: their id is
+    /// a synthetic pending one, so a reply staged on it would carry a sid the
+    /// server has never heard of. (The web has that wart; there's no reason to
+    /// port it.)
+    nonisolated public static func latestReplyTarget(in list: [Message]) -> Message? {
+        list.last { !$0.action && !$0.pending }
+    }
+
+    /// What ⌘T reacts to: the newest message that ISN'T yours (chat.js's
+    /// `latest(true)`) — reacting to your own message is what the right-click
+    /// menu is for. Attribution falls back to `mine`, which already resolves
+    /// uid-less legacy messages by name.
+    nonisolated public static func latestReactionTarget(in list: [Message]) -> Message? {
+        list.last { !$0.action && !$0.pending && !$0.mine }
+    }
+
     /// The reply thread rooted at `rootID`: the root message (when loaded)
     /// first, then every message whose RESOLVED thread root is that id, in
     /// server order. Legacy chains (a reply quoting another reply) resolve

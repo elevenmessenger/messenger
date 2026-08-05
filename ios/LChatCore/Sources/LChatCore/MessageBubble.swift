@@ -331,7 +331,8 @@ public struct MessageBubble: View {
             if let actions = owner.actions, !owner.message.action {
                 #if canImport(AppKit) && !targetEnvironment(macCatalyst)
                 content.overlay {
-                    MessageRightClick(actions: actions, mine: owner.message.mine,
+                    MessageRightClick(id: owner.message.id, actions: actions,
+                                      mine: owner.message.mine,
                                       timestamp: owner.hoverTime)
                 }
                 #else
@@ -384,8 +385,10 @@ public struct MessageBubble: View {
     }
 
     // Rasterise an emoji for the palette row (image labels only), cached.
+    // Internal, not private: the Mac's NSMenu builds the same palette row out
+    // of real menu items (MessageRightClick) and needs the same glyphs.
     private static var emojiImages: [String: PlatformImage] = [:]
-    private static func emojiImage(_ emoji: String) -> PlatformImage {
+    static func emojiImage(_ emoji: String) -> PlatformImage {
         if let hit = emojiImages[emoji] { return hit }
         let side = 36.0 // @2x for a crisp ~18pt menu glyph
         let attrs: [NSAttributedString.Key: Any] = [.font: PlatformFont.systemFont(ofSize: 28)]
