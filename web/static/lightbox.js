@@ -4,6 +4,21 @@
 // avatar's full photo). Self-contained: everything it needs rides in the call
 // (the image URL + the source element whose corner radius the fly-out must
 // land on). Extracted from the twin verbatim copies both files carried.
+
+// Pure decision helpers for collection mode, exported for Node tests.
+// A horizontal gesture navigates; vertical keeps the flick-dismiss. Thresholds
+// mirror the dismiss fling's own (speed 0.55 px/ms, reach 130px).
+export function stepIndex(i, delta, len) {
+  return Math.max(0, Math.min(len - 1, i + delta));
+}
+
+export function dragIntent(tx, ty, vx, vy) {
+  const horizontal = Math.abs(tx) > Math.abs(ty) * 1.5;
+  if (horizontal && (Math.abs(tx) > 80 || Math.abs(vx) > 0.5)) return tx < 0 ? "nav-next" : "nav-prev";
+  if (Math.hypot(vx, vy) >= 0.55 || Math.hypot(tx, ty) >= 130) return "dismiss";
+  return "settle";
+}
+
 export function openLightbox(url, source) {
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const back = document.createElement("div");
