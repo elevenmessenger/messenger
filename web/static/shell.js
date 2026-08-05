@@ -2006,6 +2006,20 @@ function backfillLegacyLabels() {
   }
 }
 
+// The name outgoing payloads stamp. session.name is THIS DEVICE's copy, and it
+// is routinely empty: the chat-first join claims nameless and lets Eleven ask
+// in-chat (loadSession says so), and a member who answered on another device
+// leaves this one blank forever. Everything stamped in that window reads as
+// "Someone" wherever the payload's own name is the only source (sidebar
+// previews, push copy). So fall back to my PUBLISHED roster label — never a
+// nickname: this rides where other members read it. Local name first, so a
+// rename takes effect before its label finishes publishing.
+function stampName() {
+  if (session.name) return session.name;
+  const me = roster.find((e) => e.user_id === myUserId);
+  return (me && me.label) || "";
+}
+
 // Publish our own display name, encrypted under the instance key — for a fresh
 // joiner, and to migrate anyone whose name is still stored in plaintext. The
 // server only ever stores the blob.
@@ -4395,7 +4409,7 @@ setEmitTransport(async (threadId, event) => {
   // verbatim — that's how we pair our optimistic local copy with its
   // authoritative confirmation and replace it silently (see optimisticEmit).
   const cid = newCid();
-  const payload = { ...event, name: session.name, ts: Date.now(), _cid: cid };
+  const payload = { ...event, name: stampName(), ts: Date.now(), _cid: cid };
   if (myUserId) payload.uid = myUserId;
   // Tuck our verified chain head into the encrypted payload (tamper-evidence
   // gossip) — peers compare it against their own view; apps never see it.
@@ -5254,7 +5268,7 @@ setChatAppHost({
       targetSid,
       emoji,
       on,
-      name: session.name || "",
+      name: stampName(),
       uid: myUserId,
       ts: Date.now(),
     };
