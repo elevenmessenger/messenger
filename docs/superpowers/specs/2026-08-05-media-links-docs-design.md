@@ -93,8 +93,11 @@ All untrusted strings (filenames, link URLs, unfurl titles) rendered via
   view call `host.loadBlob` (memoized in `blobURLs`). Videos use their
   smaller **poster** blob for the tile plus a duration badge (`dur`); GIFs
   show their still.
-- Tap → lightbox with **collection swipe** (below). Videos tap into the
-  existing video player.
+- Tap → lightbox with **collection swipe** (below). 🤖 v1 reality: videos
+  open their **poster still** in the lightbox, same as photos — there's no
+  in-grid video player yet. Playing the video rides **"Show in chat"** (jump
+  to the source message, which has the existing feed player). An in-grid
+  player that plays inline from the tile is a named follow-up, not v1 scope.
 
 ### Links tab
 
