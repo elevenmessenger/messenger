@@ -30,9 +30,21 @@ export const mediaIdx = new ThreadMediaIndex(async (row, tid) => {
 });
 
 // Live edit/delete frames re-extract / drop (Task 4 calls this beside the
-// store's own applyEditRow/deleteMessageRow mirrors).
+// store's own applyEditRow/deleteMessageRow mirrors). Repaint an open overlay
+// on the same thread so the entry drops live (spec: "drops the entries
+// live"), not just on next open.
 export function mediaInvalidate(tid, sid) {
   mediaIdx.invalidate(tid, sid);
+  if (openIs(tid)) open.repaint();
+}
+
+// A mute/block change can hide or reveal entries (hiddenUids). shell.js's
+// single onModerationChange sink already does its own repaint (see
+// moderation.js — onModerationChange(fn) REPLACES the sink, so mediaview.js
+// must not call it directly); shell.js calls this from inside that same
+// callback instead. Repaint if the overlay is open, on whichever thread.
+export function mediaModerationChanged() {
+  if (open) open.repaint();
 }
 
 const hiddenUids = () => new Set([...mutedPeople, ...blockedPeople]);
@@ -115,6 +127,10 @@ export async function openMediaView(tid) {
   };
   const paintBody = () => {
     const t = TABS.find((x) => x.id === open.tab);
+    // Every full repaint rebuilds tiles from scratch (tab switch, live
+    // invalidation, each backfill page) — drop the old observer first so it
+    // doesn't keep watching nodes that are about to be detached (leak).
+    disconnectTileObserver();
     body.replaceChildren();
     body.setAttribute("role", "tabpanel");
     body.setAttribute("aria-labelledby", `media-tab-${open.tab}`);
@@ -129,8 +145,14 @@ export async function openMediaView(tid) {
     t.render(body, entries, tid);
   };
   open.repaint = () => {
+    // The auto-walk repaints the body on every backfill page. Each repaint
+    // tears down and rebuilds the DOM, which would otherwise punt keyboard
+    // focus to <body> mid-walk — capture by a stable key and restore the
+    // equivalent element afterwards.
+    const focusKey = captureFocusKey(root);
     paintTabs();
     paintBody();
+    restoreFocus(root, focusKey);
   };
 
   // Instant: what the store already holds. Then the one-time walk (below).
@@ -144,10 +166,48 @@ function openIs(tid) {
   return open && open.tid === tid;
 }
 
+// A stable key for whatever's focused inside the overlay, so a repaint
+// (which tears down and rebuilds the DOM) can find the equivalent element
+// afterwards. Tabs/back/stop key off fixed classes/ids; grid/list items key
+// off the source message id (`data-sid`, set by each tab renderer) plus
+// whether the focused control was the item's primary control or its
+// sibling "Show in chat" jump button.
+function captureFocusKey(root) {
+  const active = document.activeElement;
+  if (!active || !root.contains(active)) return null;
+  if (active.id && active.id.startsWith("media-tab-")) return { type: "tab", id: active.id };
+  if (active.classList.contains("media-back")) return { type: "back" };
+  if (active.classList.contains("media-stop")) return { type: "stop" };
+  const itemEl = active.closest(".media-item[data-sid]");
+  if (itemEl) return { type: "item", sid: itemEl.dataset.sid, jump: active.classList.contains("media-jump") };
+  return null;
+}
+
+function restoreFocus(root, key) {
+  if (!key) return;
+  let target = null;
+  if (key.type === "tab") target = document.getElementById(key.id);
+  else if (key.type === "back") target = root.querySelector(".media-back");
+  else if (key.type === "stop") target = root.querySelector(".media-stop");
+  else if (key.type === "item") {
+    const itemEl = root.querySelector(`.media-item[data-sid="${CSS.escape(key.sid)}"]`);
+    if (itemEl) target = key.jump ? itemEl.querySelector(".media-jump") : itemEl.querySelector(".media-tile, .media-link-row, .media-doc-row");
+  }
+  if (target) {
+    target.focus();
+    return;
+  }
+  // The previously-focused element is gone (its entry dropped out — deleted
+  // or muted mid-walk). Only steal focus back if the browser actually lost
+  // it to <body>; if something else already has focus, leave it alone.
+  if (document.activeElement === document.body) root.querySelector(".media-back")?.focus();
+}
+
 export function closeMediaView() {
   if (!open) return;
   if (open.walk) open.walk.abort();
   document.removeEventListener("keydown", onOverlayKey);
+  disconnectTileObserver();
   const focus = open.returnFocus;
   open.root.remove();
   open = null;
@@ -155,7 +215,10 @@ export function closeMediaView() {
 }
 
 function onOverlayKey(e) {
-  if (e.key === "Escape" && open) {
+  // A lightbox or message action sheet stacked on top owns Escape first —
+  // same guard chat.js uses (see its keydown handlers) — otherwise closing
+  // the top layer also closes the media overlay underneath it.
+  if (e.key === "Escape" && open && !document.querySelector(".lightbox, .msg-sheet")) {
     e.preventDefault();
     closeMediaView();
   }
@@ -209,7 +272,10 @@ function monthSections(body, entries, paintItem, containerClass) {
 }
 
 // Lazy blob loading: tiles carry their blurhash/aspect immediately; the blob
-// decrypts only when scrolled into view. One observer per overlay open.
+// decrypts only when scrolled into view. One observer per repaint — see
+// disconnectTileObserver, called before every rebuild so detached tiles from
+// the previous paint (tab switch, live invalidation, each backfill page)
+// aren't retained by a still-watching observer.
 let tileObserver = null;
 function observeTile(el, onVisible) {
   if (!tileObserver) {
@@ -226,6 +292,11 @@ function observeTile(el, onVisible) {
   }
   el._onVisible = onVisible;
   tileObserver.observe(el);
+}
+function disconnectTileObserver() {
+  if (!tileObserver) return;
+  tileObserver.disconnect();
+  tileObserver = null;
 }
 
 function renderMediaTab(body, entries, tid) {
@@ -282,6 +353,7 @@ function renderMediaTab(body, entries, tid) {
       // axe/VoiceOver flatten or hide the inner control.
       const item = document.createElement("div");
       item.className = "media-item";
+      item.dataset.sid = String(e.sid);
       item.appendChild(tile);
       addShowInChat(item, tid, e.sid);
       return item;
@@ -319,6 +391,7 @@ function renderLinksTab(body, entries, tid) {
       // Sibling, not descendant — see the note in renderMediaTab.
       const item = document.createElement("div");
       item.className = "media-item";
+      item.dataset.sid = String(e.sid);
       item.appendChild(row);
       addShowInChat(item, tid, e.sid);
       return item;
@@ -357,6 +430,7 @@ function renderDocsTab(body, entries, tid) {
       // Sibling, not descendant — see the note in renderMediaTab.
       const item = document.createElement("div");
       item.className = "media-item";
+      item.dataset.sid = String(e.sid);
       item.appendChild(row);
       addShowInChat(item, tid, e.sid);
       return item;
