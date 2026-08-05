@@ -303,20 +303,32 @@ export function openLightbox(url, source, opts = {}) {
   // Move to a neighbour: quick fade + src swap on the ONE img element (the
   // FLIP fly-in stays an open/close-only effect), neighbours preloading on
   // approach so a swipe usually lands on a ready decrypted URL.
+  //
+  // navBusy only blocks a second nav while the first is still awaiting
+  // .load() — it clears before the 150ms fade/swap phase, so a nav that
+  // starts in that window (arrow-key repeat, a fast double-swipe) can still
+  // race its own deferred swap against an earlier one, and a dismiss
+  // (Escape/backdrop/tap) can land mid-fly-out on a still-scheduled swap.
+  // A monotonic generation counter is the single guard for both: each
+  // accepted call claims the current generation, and the deferred callback
+  // only applies if no later nav (and no close) has superseded it since.
   let navBusy = false;
+  let navGen = 0;
   const navTo = async (delta) => {
     if (!coll || navBusy) return;
     const next = stepIndex(collIndex, delta, coll.items.length);
     if (next === collIndex) return springBack();
     navBusy = true;
+    const gen = ++navGen;
     const url2 = await coll.items[next].load();
     navBusy = false;
-    if (!url2 || closing) return springBack();
+    if (!url2 || closing || gen !== navGen) return springBack();
     collIndex = next;
     scale = 1; tx = 0; ty = 0; rot = 0;
     img.style.transition = reduceMotion ? "none" : "opacity 0.15s";
     img.style.opacity = "0";
     setTimeout(() => {
+      if (closing || gen !== navGen) return; // superseded by a close or a newer nav
       img.src = url2;
       img.style.transform = "translate3d(0,0,0)";
       img.style.opacity = "1";
