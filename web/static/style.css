@@ -2916,17 +2916,25 @@ body.command-host .cmd-panel-body { max-height: calc(100vh - 40px); }
 .media-month { font-size: 0.8em; opacity: 0.65; margin: 14px 2px 6px; }
 .media-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
 @media (min-width: 900px) { .media-grid { grid-template-columns: repeat(4, 1fr); } }
-.media-tile { position: relative; border: none; padding: 0; background: var(--bubble-them); border-radius: 6px; overflow: hidden; cursor: zoom-in; aspect-ratio: 1; }
+/* .media-item is the non-interactive wrapper every renderer builds around its
+   primary control (tile button, or link/doc anchor) so the "Show in chat"
+   jump button can sit beside it as a SIBLING rather than nested inside it —
+   a button inside a button/anchor is invalid HTML (nested-interactive) and
+   axe/screen readers flatten or hide the inner control. It owns the
+   positioning context .media-jump anchors to in both layouts. */
+.media-item { position: relative; }
+.media-grid .media-item { aspect-ratio: 1; } /* the grid cell; the tile fills it */
+.media-tile { position: relative; border: none; padding: 0; background: var(--bubble-them); border-radius: 6px; overflow: hidden; cursor: zoom-in; width: 100%; height: 100%; display: block; }
 .media-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .media-dur { position: absolute; right: 6px; bottom: 6px; background: rgba(0, 0, 0, 0.65); color: #fff; font-size: 0.72em; padding: 1px 6px; border-radius: 4px; }
 .media-list { display: flex; flex-direction: column; gap: 6px; }
-.media-link-row, .media-doc-row { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 10px 44px 10px 12px; border: 1px solid var(--border); border-radius: 10px; text-decoration: none; color: inherit; }
+.media-link-row, .media-doc-row { display: flex; flex-direction: column; gap: 2px; padding: 10px 44px 10px 12px; border: 1px solid var(--border); border-radius: 10px; text-decoration: none; color: inherit; }
 .media-link-title { font-weight: 600; }
 .media-link-url { font-size: 0.85em; opacity: 0.75; overflow-wrap: anywhere; }
 .media-doc-name { font-weight: 500; overflow-wrap: anywhere; }
 .media-item-who { font-size: 0.78em; opacity: 0.6; }
 .media-jump { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); min-width: 28px; min-height: 28px; border: none; background: none; cursor: pointer; opacity: 0.6; border-radius: 6px; }
-.media-tile .media-jump { top: auto; bottom: 4px; transform: none; background: rgba(0, 0, 0, 0.5); color: #fff; opacity: 0; }
-.media-tile:hover .media-jump, .media-tile:focus-within .media-jump { opacity: 1; }
+.media-grid .media-jump { top: auto; bottom: 4px; transform: none; background: rgba(0, 0, 0, 0.5); color: #fff; opacity: 0; }
+.media-grid .media-item:hover .media-jump, .media-grid .media-item:focus-within .media-jump { opacity: 1; }
 .media-jump:hover, .media-jump:focus-visible { opacity: 1; }
 .media-empty { text-align: center; opacity: 0.6; padding: 40px 0; }

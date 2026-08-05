@@ -277,8 +277,14 @@ function renderMediaTab(body, entries, tid) {
         const url = await deps.loadBlob(tid, isVideo && a.poster ? { id: a.poster, type: "image/jpeg" } : a);
         if (url) openLightbox(url, img); // PR 2 upgrades this to collection swipe
       };
-      addShowInChat(tile, tid, e.sid);
-      return tile;
+      // The jump button is a SIBLING of the tile, never a descendant — a
+      // <button> inside a <button> is invalid HTML (nested-interactive) and
+      // axe/VoiceOver flatten or hide the inner control.
+      const item = document.createElement("div");
+      item.className = "media-item";
+      item.appendChild(tile);
+      addShowInChat(item, tid, e.sid);
+      return item;
     },
     "media-grid",
   );
@@ -310,8 +316,12 @@ function renderLinksTab(body, entries, tid) {
         t.textContent = card.title;
         row.prepend(t);
       });
-      addShowInChat(row, tid, e.sid);
-      return row;
+      // Sibling, not descendant — see the note in renderMediaTab.
+      const item = document.createElement("div");
+      item.className = "media-item";
+      item.appendChild(row);
+      addShowInChat(item, tid, e.sid);
+      return item;
     },
     "media-list",
   );
@@ -344,16 +354,23 @@ function renderDocsTab(body, entries, tid) {
         const url = await deps.loadBlob(tid, a);
         if (url) row.href = url;
       });
-      addShowInChat(row, tid, e.sid);
-      return row;
+      // Sibling, not descendant — see the note in renderMediaTab.
+      const item = document.createElement("div");
+      item.className = "media-item";
+      item.appendChild(row);
+      addShowInChat(item, tid, e.sid);
+      return item;
     },
     "media-list",
   );
 }
 
 // Every item's second affordance: land on the source message. A visible
-// sibling button (≥24px target) rather than a long-press-only gesture, so
-// it's reachable by keyboard and screen reader too.
+// button (≥24px target) that's a SIBLING of the tile/row (never nested
+// inside it — a button-in-a-button or button-in-an-anchor is invalid HTML
+// and axe/screen readers flatten or hide the inner control), so it's
+// reachable by keyboard and screen reader alike. `el` is the non-interactive
+// `.media-item` wrapper each renderer builds around its primary control.
 function addShowInChat(el, tid, sid) {
   const b = document.createElement("button");
   b.type = "button";
