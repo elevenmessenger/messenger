@@ -1,0 +1,7 @@
+{
+  "date": "2026-08-05",
+  "operator": "Paul Campbell",
+  "window": "23:07–23:15 UTC",
+  "why": "Stood up + deployed the media-links canary (test-media-links.fi.dev.11ch.at) for hand-verifying PR #1424's Media/Links/Docs overlay",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1424"]
+}
