@@ -262,9 +262,15 @@ struct NativeFeedView: View {
     // threadFallback (chat.js openThread's ref argument).
     @State private var threadRootID: Int64?
     @State private var threadFallback: ReplyRef?
-    // The message ⌘T armed the keyboard reaction bar on (issue #392), nil when
-    // no bar is up. One at a time, feed and thread view alike.
-    @State private var reactTargetID: Int64?
+    // This surface's message menus, keyed by message id, so ⌘T can pop the one
+    // belonging to the right bubble (issue #392). A plain reference handed down
+    // the Environment: the catchers register themselves as they mount, and
+    // nothing here ever observes it.
+    // One per surface, never shared: a message showing in BOTH the feed and an
+    // open reply-thread view has a catcher in each, and a single scope would
+    // hand ⌘T whichever mounted last.
+    @State private var menuScope = MessageMenuScope()
+    @State private var threadMenuScope = MessageMenuScope()
     // Messages' "Show Times": how far the time gutter is revealed (0…44).
     // Driven continuously by two-finger horizontal swipes over the feed and
     // snapped open/closed on release, or toggled whole from the context menu.
@@ -470,6 +476,9 @@ struct NativeFeedView: View {
                 })
             }
             .coordinateSpace(name: "feed")
+            // Every bubble's menu catcher registers itself here as it mounts,
+            // so ⌘T can pop the right one (issue #392).
+            .environment(\.messageMenuScope, menuScope)
             .background(GeometryReader { g in
                 Color.clear
                     .onAppear {
@@ -550,20 +559,27 @@ struct NativeFeedView: View {
             .onChange(of: app.replyLatestTick) { _, _ in
                 guard isActive, !model.dmClosed,
                       let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
-                reactTargetID = nil
                 startReply(m)
             }
             .onChange(of: app.reactLatestTick) { _, _ in
                 guard isActive,
                       let m = ChatFeedModel.latestReactionTarget(in: hotkeyMessages) else { return }
-                // Arm the bar on a row the reader can actually SEE: a feed
-                // scrolled back into history would otherwise float it off
-                // screen with no sign anything happened. (The thread view
-                // scrolls itself and opens at the bottom, so it's exempt.)
-                if threadRootID == nil, !rowClearOfTop(m.id) {
+                // The menu hangs off the bubble, so the bubble has to be on
+                // screen — and materialised at all, or there's no catcher to
+                // pop it from. A feed scrolled back into history scrolls first
+                // and pops once the row has landed. (The thread view scrolls
+                // itself and opens at the bottom, so it's exempt.)
+                let scope = threadRootID == nil ? menuScope : threadMenuScope
+                if threadRootID == nil, !rowOnScreen(m.id) {
                     withAnimation { proxy.scrollTo(m.id, anchor: .bottom) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        scope.popUpMenu(for: m.id)
+                    }
+                    return
                 }
-                reactTargetID = m.id
+                // Never straight from the onChange: popping runs a modal
+                // tracking loop, and this one is still inside a view update.
+                DispatchQueue.main.async { scope.popUpMenu(for: m.id) }
             }
             // A Text Size change (⌘+/⌘−, Settings slider) relayouts every row
             // at once; a shrink can leave the scroll offset clamped past the
@@ -671,6 +687,7 @@ struct NativeFeedView: View {
         .overlay {
             if let rootID = threadRootID {
                 threadOverlay(rootID)
+                    .environment(\.messageMenuScope, threadMenuScope)
                     .transition(.opacity.combined(with: .offset(y: 12)))
             }
         }
@@ -730,13 +747,7 @@ struct NativeFeedView: View {
             // from the visible pane's field (the old @FocusState dropped
             // itself automatically; the representable's @State cannot).
             composerFocused = active
-            // ⌘T's bar is a transient, keyboard-owned layer — it never
-            // survives the pane leaving the screen.
-            if !active { reactTargetID = nil }
         }
-        // Nor does it survive the thread view opening or closing over it: the
-        // bar it armed belongs to whichever surface was in front at the time.
-        .onChange(of: threadRootID) { _, _ in reactTargetID = nil }
         .onDisappear {
             // Deliberately NOT model.stop(): parked models keep their socket
             // (the FeedWebCache rule); the cache's eviction stops them.
@@ -1079,7 +1090,6 @@ struct NativeFeedView: View {
         let timesReveal: CGFloat
         let downloadingID: String?
         let downloadingProgress: Double?
-        let reacting: Bool                    // ⌘T's bar is floating over this row
     }
 
     private struct FeedRow: View, Equatable {
@@ -1102,8 +1112,7 @@ struct NativeFeedView: View {
                    isGroup: isGroup, themeName: themeName,
                    stageWidth: stageWidth, timesReveal: timesReveal,
                    downloadingID: videoDownload?.id,
-                   downloadingProgress: videoDownload?.progress,
-                   reacting: reactTargetID == m.id)
+                   downloadingProgress: videoDownload?.progress)
     }
 
     @ViewBuilder
@@ -1238,16 +1247,6 @@ struct NativeFeedView: View {
         .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 14,
                             bottom: 2, trailing: 10))
         .jumpWave(on: m.id == danceID, tick: danceTick)
-        .reactionHotkeyBar(on: reactTargetID == m.id, message: m,
-                           onPick: { toggleReactionFromBar(m, emoji: $0) },
-                           onDismiss: { reactTargetID = nil })
-    }
-
-    // A pick from ⌘T's bar: the same toggle the right-click menu's Tapback row
-    // runs, and the bar goes — one reaction per arming, like Messages.
-    private func toggleReactionFromBar(_ m: ChatFeedModel.Message, emoji: String) {
-        model.toggleReaction(m.id, emoji: emoji)
-        reactTargetID = nil
     }
 
     // The list ⌘R / ⌘T read — see the tick handlers above.
@@ -1256,11 +1255,12 @@ struct NativeFeedView: View {
         return ChatFeedModel.threadItems(in: model.messages, root: rootID)
     }
 
-    // Materialised, and low enough that the bar's 46pt overhang still lands
-    // inside the viewport rather than clipping at the scroll view's top edge.
-    private func rowClearOfTop(_ id: Int64) -> Bool {
+    // Materialised (an unrealised row has no catcher to pop a menu from) and
+    // wholly inside the viewport, so the menu hangs off a bubble the reader
+    // can see.
+    private func rowOnScreen(_ id: Int64) -> Bool {
         guard let f = frames.rows[id] else { return false }
-        return f.minY >= 52 && f.maxY <= frames.viewport.height
+        return f.minY >= 0 && f.maxY <= frames.viewport.height
     }
 
     // The native composer — the first native SEND path: the message is
@@ -2017,11 +2017,6 @@ struct NativeFeedView: View {
                           app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                     sourceFrame: frame)
                       })
-            // The thread view lays its own gutter out, so the bar hangs flush
-            // with the bubble rather than at the feed's 14pt inset.
-            .reactionHotkeyBar(on: reactTargetID == m.id, message: m, leading: 0,
-                               onPick: { toggleReactionFromBar(m, emoji: $0) },
-                               onDismiss: { reactTargetID = nil })
     }
 
     private func openThread(_ rootID: Int64) {

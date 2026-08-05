@@ -331,7 +331,8 @@ public struct MessageBubble: View {
             if let actions = owner.actions, !owner.message.action {
                 #if canImport(AppKit) && !targetEnvironment(macCatalyst)
                 content.overlay {
-                    MessageRightClick(actions: actions, mine: owner.message.mine,
+                    MessageRightClick(id: owner.message.id, actions: actions,
+                                      mine: owner.message.mine,
                                       timestamp: owner.hoverTime)
                 }
                 #else
