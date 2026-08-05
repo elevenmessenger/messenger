@@ -19,7 +19,7 @@ export function dragIntent(tx, ty, vx, vy) {
   return "settle";
 }
 
-export function openLightbox(url, source) {
+export function openLightbox(url, source, opts = {}) {
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const back = document.createElement("div");
   back.className = "lightbox";
@@ -35,6 +35,31 @@ export function openLightbox(url, source) {
   back.appendChild(backdrop);
   back.appendChild(img);
 
+  // ---- collection controls: prev/next buttons, only when opts.collection ----
+  // Built here (gated on the raw opts.collection, not the `coll` binding below,
+  // which doesn't exist yet) but wired to `navTo`/`paintNav` by closure — those
+  // are defined further down and only ever called after a user interaction, by
+  // which point the bindings are live (same forward-reference pattern `onKey`
+  // already uses to call `animateClose`).
+  let navPrev = null;
+  let navNext = null;
+  if (opts.collection) {
+    navPrev = document.createElement("button");
+    navPrev.type = "button";
+    navPrev.className = "lightbox-nav lightbox-nav-prev";
+    navPrev.setAttribute("aria-label", "Previous photo");
+    navPrev.textContent = "‹"; // ‹
+    navPrev.onclick = () => navTo(-1);
+    back.appendChild(navPrev);
+    navNext = document.createElement("button");
+    navNext.type = "button";
+    navNext.className = "lightbox-nav lightbox-nav-next";
+    navNext.setAttribute("aria-label", "Next photo");
+    navNext.textContent = "›"; // ›
+    navNext.onclick = () => navTo(1);
+    back.appendChild(navNext);
+  }
+
   let tapTimer = 0; // pending single-tap-to-close, cancelled by a 2nd tap or a drag/pinch
   let closing = false;
   const close = () => {
@@ -44,6 +69,8 @@ export function openLightbox(url, source) {
   };
   const onKey = (e) => {
     if (e.key === "Escape") animateClose();
+    else if (coll && e.key === "ArrowLeft") navTo(-1);
+    else if (coll && e.key === "ArrowRight") navTo(1);
   };
   // Tapping empty space (not the photo) closes — unless a gesture just ran, whose
   // synthesized click we swallow.
@@ -66,9 +93,11 @@ export function openLightbox(url, source) {
   // transform scales the element, the CSS radius that *renders* as `r` at scale `s`
   // is `r / s`.
   const restRadius = parseFloat(getComputedStyle(img).borderTopLeftRadius) || 8;
-  const sourceRadius = (rect) => {
-    if (!source) return restRadius;
-    const raw = getComputedStyle(source).borderTopLeftRadius;
+  // Takes the element explicitly (rather than closing over `source`) so both the
+  // two-arg path and collection mode's per-item `liveSource()` can share it.
+  const sourceRadius = (rect, el) => {
+    if (!el) return restRadius;
+    const raw = getComputedStyle(el).borderTopLeftRadius;
     const r = raw.endsWith("%") ? (parseFloat(raw) / 100) * Math.min(rect.width, rect.height) : parseFloat(raw);
     return r || 0;
   };
@@ -128,6 +157,22 @@ export function openLightbox(url, source) {
   let lastTapX = 0;
   let lastTapY = 0;
 
+  // ---- collection mode (opts.collection): swipe/arrow between items -------
+  const coll = opts.collection || null;
+  let collIndex = coll ? coll.index : 0;
+  const liveSource = () => {
+    // The fly-out targets the CURRENT item's tile when the grid still shows
+    // it; falls back to the original tap's element (or none — plain fade).
+    if (!coll) return source;
+    const el = coll.items[collIndex].source && coll.items[collIndex].source();
+    return el && el.isConnected ? el : source;
+  };
+  const paintNav = () => {
+    if (!coll) return;
+    navPrev.classList.toggle("hidden", collIndex === 0);
+    navNext.classList.toggle("hidden", collIndex === coll.items.length - 1);
+  };
+
   const render = () => {
     raf = 0;
     let t = `translate3d(${tx}px, ${ty}px, 0)`;
@@ -150,7 +195,8 @@ export function openLightbox(url, source) {
     openStarted = true;
     img.style.visibility = "";
     setBase();
-    const S = source && source.getBoundingClientRect();
+    const src = liveSource();
+    const S = src && src.getBoundingClientRect();
     if (!haveBase || !img.clientWidth || !S || !S.width || reduceMotion) {
       backdrop.style.transition = reduceMotion ? "" : "opacity 0.2s";
       backdrop.style.opacity = "1"; // no thumbnail to fly from — just appear
@@ -161,7 +207,7 @@ export function openLightbox(url, source) {
     const fromY = S.top + S.height / 2 - baseCY;
     img.style.transition = "none";
     img.style.transform = `translate3d(${fromX}px, ${fromY}px, 0) scale(${s})`;
-    img.style.borderRadius = sourceRadius(S) / s + "px"; // match the thumbnail's rounding to start
+    img.style.borderRadius = sourceRadius(S, src) / s + "px"; // match the thumbnail's rounding to start
     void img.offsetWidth; // reflow so the changes below animate from here
     img.style.transition = "transform 0.3s cubic-bezier(0.2,0.8,0.2,1), border-radius 0.3s ease";
     img.style.transform = "translate3d(0,0,0)";
@@ -174,6 +220,15 @@ export function openLightbox(url, source) {
     img.addEventListener("load", runOpenAnim, { once: true });
     img.addEventListener("error", runOpenAnim, { once: true });
   }
+  if (coll) {
+    paintNav();
+    // Preload both neighbours once up front so a swipe right after open usually
+    // lands on an already-decrypted URL instead of waiting on `.load()`.
+    const prev = stepIndex(collIndex, -1, coll.items.length);
+    if (prev !== collIndex) coll.items[prev].load();
+    const next = stepIndex(collIndex, 1, coll.items.length);
+    if (next !== collIndex) coll.items[next].load();
+  }
 
   // Reverse of the fly-in: shrink the photo back onto its thumbnail, then remove.
   // Used by taps / Escape / backdrop closes; a fling instead hurls it off-screen.
@@ -185,14 +240,15 @@ export function openLightbox(url, source) {
       cancelAnimationFrame(raf);
       raf = 0;
     }
-    const S = source && source.getBoundingClientRect();
+    const src = liveSource();
+    const S = src && src.getBoundingClientRect();
     if (!haveBase || !S || !S.width || reduceMotion) return close();
     const s = Math.max(S.width / img.clientWidth, S.height / img.clientHeight);
     const toX = S.left + S.width / 2 - baseCX;
     const toY = S.top + S.height / 2 - baseCY;
     img.style.transition = "transform 0.28s cubic-bezier(0.4,0,0.2,1), border-radius 0.28s ease";
     img.style.transform = `translate3d(${toX}px, ${toY}px, 0) scale(${s})`;
-    img.style.borderRadius = sourceRadius(S) / s + "px"; // shrink to the thumbnail's rounding, no snap
+    img.style.borderRadius = sourceRadius(S, src) / s + "px"; // shrink to the thumbnail's rounding, no snap
     backdrop.style.transition = "opacity 0.28s";
     backdrop.style.opacity = "0";
     setTimeout(close, 300);
@@ -242,6 +298,33 @@ export function openLightbox(url, source) {
     img.style.transform = "translate3d(0,0,0)";
     backdrop.style.transition = "opacity 0.28s";
     backdrop.style.opacity = "1";
+  };
+
+  // Move to a neighbour: quick fade + src swap on the ONE img element (the
+  // FLIP fly-in stays an open/close-only effect), neighbours preloading on
+  // approach so a swipe usually lands on a ready decrypted URL.
+  let navBusy = false;
+  const navTo = async (delta) => {
+    if (!coll || navBusy) return;
+    const next = stepIndex(collIndex, delta, coll.items.length);
+    if (next === collIndex) return springBack();
+    navBusy = true;
+    const url2 = await coll.items[next].load();
+    navBusy = false;
+    if (!url2 || closing) return springBack();
+    collIndex = next;
+    scale = 1; tx = 0; ty = 0; rot = 0;
+    img.style.transition = reduceMotion ? "none" : "opacity 0.15s";
+    img.style.opacity = "0";
+    setTimeout(() => {
+      img.src = url2;
+      img.style.transform = "translate3d(0,0,0)";
+      img.style.opacity = "1";
+      setBase();
+      paintNav();
+      const n = stepIndex(collIndex, delta, coll.items.length);
+      if (n !== collIndex) coll.items[n].load(); // preload the next neighbour
+    }, reduceMotion ? 0 : 150);
   };
 
   // Settle a still-zoomed image: keep the zoom, clamp into view, straighten any
@@ -371,6 +454,17 @@ export function openLightbox(url, source) {
       if (scale <= 1.001) springBack();
       else settleZoom();
       armSuppress();
+      return;
+    }
+    // In a collection, a strongly horizontal committed drag navigates instead of
+    // dismissing (mirrors the dismiss fling's own speed/reach thresholds — see
+    // dragIntent). Reaching here already means !pinched && scale === 1, but the
+    // guard is spelled out so this can't fire outside that state if the checks
+    // above it ever change.
+    const intent = coll && !pinched && scale === 1 ? dragIntent(tx, ty, vx, vy) : null;
+    if (intent === "nav-next" || intent === "nav-prev") {
+      armSuppress();
+      navTo(intent === "nav-next" ? 1 : -1);
       return;
     }
     // Clean 1× drag: spring back, or fling off with momentum.
