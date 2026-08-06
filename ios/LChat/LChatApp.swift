@@ -460,14 +460,25 @@ struct RootView: View {
             // Foregrounding also pulls the vault: a star/archive made on the
             // home page (or another device) lands here without a re-sign-in.
             if phase == .active { pullHome() }
+            // …and lifts the store's suspension gate from the last background.
+            if phase == .active { Task { await MessageStore.shared.resume() } }
             // Leaving for the background arms the next Background App Refresh
             // wake, so chats keep syncing into the local store while we sleep.
             if phase == .background, !app.instances.isEmpty { BackgroundRefresh.schedule() }
             // …and releases the shared store's sqlite connection: a lock on an
             // app-group file held across suspension is the 0xdead10cc kill
-            // (MessageStore.suspend). Queued behind any in-flight op; the next
-            // op reopens lazily.
-            if phase == .background { Task { await MessageStore.shared.suspend() } }
+            // (MessageStore.suspend). suspend() queues behind any in-flight
+            // store write on the actor, so hold a background-task assertion
+            // until the close lands — without it iOS can suspend the process
+            // mid-statement with the lock held (the Aug 2026 recurrence was a
+            // page-fold write straddling exactly this moment).
+            if phase == .background {
+                let assertion = UIApplication.shared.beginBackgroundTask(withName: "store-suspend")
+                Task {
+                    await MessageStore.shared.suspend()
+                    if assertion != .invalid { UIApplication.shared.endBackgroundTask(assertion) }
+                }
+            }
         }
         // A push landing while we're open (see PushManager.inboxPing) refreshes live.
         .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
