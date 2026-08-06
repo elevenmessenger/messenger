@@ -159,7 +159,11 @@ async function trySessionReuse() {
   try {
     setStatus("Checking your sign-in…", "busy");
     got = await fetchBlob(cand.token); // throws on a dead token (401)
-    if (!got) return false; // signed in but no backup yet — the ceremony path knows that case
+    // Signed in but no backup yet (a fresh sign-up — the first blob needs a
+    // ceremony's PRF, which reuse can't supply). Clear the busy status before
+    // falling back: in auto mode nothing else repaints, so "Checking your
+    // sign-in…" would sit under the re-enabled buttons like a stuck spinner.
+    if (!got) { setStatus("", ""); return false; }
     dek = await importDEK(cand.dek);
     opened = await openBlob(got.bytes, dek);
   } catch {
