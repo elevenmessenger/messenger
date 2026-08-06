@@ -115,20 +115,21 @@
 
 <!-- The signup-first lead card (docs/superpowers/specs/2026-07-31-signup-first-
      join-design.md): fresh joiners see the sign-in door BEFORE the app/web
-     choice, so their access is saved to their account from the start. Skippable
-     — "Continue without an account" reveals the classic welcome card. -->
+     choice, so their access is saved to their account from the start. ONE path
+     — sign in — not a choice: the skip is deliberately small print (a quiet
+     link revealing the classic welcome card), never a competing button. -->
 <template id="prejoin-tpl">
   <img id="prejoin-photo" class="onboard-photo hidden" alt="" />
   <div class="onboard-icon" id="prejoin-icon">💬</div>
   <h1 id="prejoin-title">You're invited to __GROUP_NAME__</h1>
   <p id="prejoin-sub">Private, end-to-end encrypted chat.</p>
   <p id="prejoin-desc" class="welcome-desc hidden"></p>
-  <div class="row"><button id="prejoin-signin">Continue with your Eleven sign-in</button></div>
-  <div class="row"><button id="prejoin-skip" class="secondary">Continue without an account</button></div>
+  <div class="row"><button id="prejoin-signin">Sign in with Eleven</button></div>
   <p class="welcome-caveat">
     Signing in first keeps your access safe — get back into this space from any
     device, with nothing to remember.
   </p>
+  <div class="row"><button id="prejoin-skip" class="link-quiet">Continue without signing in</button></div>
 </template>
 
 <!-- The welcome card (deferred claim — see docs/onboarding-and-home-server.md).
