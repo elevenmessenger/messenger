@@ -107,6 +107,13 @@ struct NativeFeedView: View {
         // saved at all"). Capturing every ~150ms mid-scroll keeps the anchor
         // never more than a few frames stale, whatever happens next.
         var lastCaptureAt: TimeInterval = 0
+        // Which pin/restore chain currently owns the feed (see beginPin). Here
+        // rather than in @State for the same reason as everything else in this
+        // box: a bump must not invalidate the body. The chains are scheduling
+        // machinery — nothing rendered reads the counter — and re-rendering a
+        // long LazyVStack on every pin round is exactly the cost this store
+        // exists to avoid.
+        var pinGen = 0
     }
     @StateObject private var frames = FrameStore()
 
@@ -515,7 +522,7 @@ struct NativeFeedView: View {
                 // under a one-shot target and leave the viewport clamped past
                 // the real end — a fully blank feed. pinUntilSettled re-pins
                 // against measured geometry until the last row is truly flush.
-                if mine || nearBottom || wedged { pinUntilSettled(proxy) }
+                if mine || nearBottom || wedged { beginPin(proxy) }
             }
             // The typing bubble appearing at the bottom should scroll into
             // view when the reader is already there.
@@ -531,7 +538,7 @@ struct NativeFeedView: View {
             .onChange(of: staged.isEmpty) { _, _ in
                 if let last = model.messages.last?.id,
                    let f = frames.rows[last], f.minY < frames.viewport.height + 150 {
-                    pinUntilSettled(proxy)
+                    beginPin(proxy)
                 }
             }
             // Opening a chat lands at the newest message — and STAYS there:
@@ -542,9 +549,9 @@ struct NativeFeedView: View {
             .onChange(of: model.ready) { _, ready in
                 guard ready else { return }
                 if let anchor = savedAnchor() {
-                    restoreUntilSettled(proxy, anchor)
+                    beginRestore(proxy, anchor)
                 } else {
-                    pinUntilSettled(proxy)
+                    beginPin(proxy)
                 }
                 consumeJump(proxy)
             }
@@ -593,11 +600,11 @@ struct NativeFeedView: View {
                 let nearBottom = model.messages.last.flatMap { frames.rows[$0.id]?.minY }
                     .map { $0 < frames.viewport.height + 150 } ?? false
                 if nearBottom {
-                    pinUntilSettled(proxy)
+                    beginPin(proxy)
                     return
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    if frames.rows.isEmpty && !model.messages.isEmpty { pinUntilSettled(proxy) }
+                    if frames.rows.isEmpty && !model.messages.isEmpty { beginPin(proxy) }
                 }
             }
             .onAppear {
@@ -616,9 +623,9 @@ struct NativeFeedView: View {
                 // today's pin, still visible from the first frame.
                 if let anchor = savedAnchor() {
                     if settled { settled = false }
-                    restoreUntilSettled(proxy, anchor)
+                    beginRestore(proxy, anchor)
                 } else {
-                    pinUntilSettled(proxy)
+                    beginPin(proxy)
                 }
                 consumeJump(proxy)
             }
@@ -856,11 +863,12 @@ struct NativeFeedView: View {
     // message) falls back to the ordinary bottom pin, anchor cleared.
     private func restoreUntilSettled(_ proxy: ScrollViewProxy,
                                      _ anchor: NativeFeedModelCache.FeedScrollAnchor,
-                                     attempts: Int = 12) {
+                                     gen: Int, attempts: Int = 12) {
+        guard gen == frames.pinGen else { return } // a newer chain owns the feed
         guard model.ready else { return }
         guard model.messages.contains(where: { $0.id == anchor.rowID }) else {
             storeAnchor(nil)
-            pinUntilSettled(proxy)
+            pinUntilSettled(proxy, gen: gen)
             return
         }
         proxy.scrollTo(anchor.rowID, anchor: UnitPoint(x: 0, y: anchor.fraction))
@@ -869,6 +877,7 @@ struct NativeFeedView: View {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard gen == frames.pinGen else { return }
             if let f = frames.rows[anchor.rowID], frames.viewport.height > 0 {
                 let denom = frames.viewport.height - f.height
                 let want = denom > 0 ? anchor.fraction * denom : 0
@@ -877,8 +886,35 @@ struct NativeFeedView: View {
                     return
                 }
             }
-            restoreUntilSettled(proxy, anchor, attempts: attempts - 1)
+            restoreUntilSettled(proxy, anchor, gen: gen, attempts: attempts - 1)
         }
+    }
+
+    // Only ONE pin/restore chain may drive the feed at a time. Each chain
+    // carries the generation it began in and retires the moment a newer one
+    // starts, so two chains can never interleave competing scrollTo calls.
+    //
+    // Sends make this concrete rather than theoretical: an optimistic copy
+    // lands under a synthetic id and the server echo UPGRADES that same row to
+    // its real id in place (ChatFeedModel.foldOptimistic), so
+    // `onChange(of: model.messages.last?.id)` fires TWICE for one send. The
+    // first chain's own `messages.last?.id == id` bail can't help — its
+    // already-scheduled rescue rounds re-read the list fresh and carry on
+    // pinning against the newer one.
+    //
+    // Whoever retires a chain owes the reader the reveal: `settled` gates the
+    // feed's opacity and only these chains ever set it, so a retirement that
+    // leaves it false would strand the pane invisible.
+
+    private func beginPin(_ proxy: ScrollViewProxy) {
+        frames.pinGen &+= 1
+        pinUntilSettled(proxy, gen: frames.pinGen)
+    }
+
+    private func beginRestore(_ proxy: ScrollViewProxy,
+                              _ anchor: NativeFeedModelCache.FeedScrollAnchor) {
+        frames.pinGen &+= 1
+        restoreUntilSettled(proxy, anchor, gen: frames.pinGen)
     }
 
     // A COLD feed stays invisible until the pin is verified flush — the reader
@@ -921,6 +957,35 @@ struct NativeFeedView: View {
         return f.maxY > vh * 0.5 && f.maxY <= vh + 2
     }
 
+    // Where a stranded verify round jolts to in order to force a valid offset
+    // and real row heights. NOT the first message, which is what this used to
+    // be — in a LONG chat that target is wrong three times over:
+    //
+    //   • It's a viewport-shattering jump to the top of loaded history, and
+    //     the re-pin a beat later throws it back to the bottom. That round
+    //     trip IS the flicker James reported — the feed visibly bouncing
+    //     between top and bottom several times a second.
+    //   • It culls the last row, and the per-row probe's .onDisappear DELETES
+    //     that row's frame. lastRowFlush() reads exactly that frame and
+    //     returns false when it's missing — so the next round fails *because
+    //     of the previous jolt*, and jolts again. Self-sustaining: whether it
+    //     ever escapes depends on the row re-materialising inside the 50ms
+    //     window, a race a long chat loses more often than it wins.
+    //   • It materialises row 0, which arms the scroll-back prefetch above
+    //     (its `settled` gate only ever covered the opening pin) — so each
+    //     bounce also paged in history nobody asked for, growing the chat and
+    //     re-shifting the content under the pin.
+    //
+    // A few rows back from the newest forces the same real heights where they
+    // actually matter — around the bottom — while keeping the last row on
+    // screen and measured, so the verify reads a live frame rather than a
+    // hole. In a chat too short for that it degrades to the first message,
+    // which there is a trivial movement. (The choice itself is pure and lives
+    // in LChatCore, where FeedJoltAnchorTests pins it.)
+    private func joltAnchorID() -> Int64? {
+        ChatFeedModel.joltAnchor(in: model.messages)?.id
+    }
+
     // Pin to the bottom sentinel and VERIFY it landed: the frame store knows
     // where the last row actually is, so re-pin (a few frames apart) until its
     // bottom sits at the viewport's bottom or the attempts run out. Bails if
@@ -931,12 +996,13 @@ struct NativeFeedView: View {
     // materialised — and against a fully dematerialised lazy stack, the same
     // scrollTo(bottom) computes against nothing every round (the blank-feed
     // bug's stubborn form). When a verify round finds that state, jolt the
-    // offset back into range by scrolling to the FIRST message (top) — which
-    // forces materialisation — then resume pinning to the bottom. And never
-    // give up while genuinely wedged: park and retry on a slower cadence
-    // (bounded) instead of leaving a blank pane until the next arrival.
-    private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12,
-                                 rescues: Int = 4) {
+    // offset back into range (joltAnchorID) to force materialisation, then
+    // resume pinning to the bottom. And never give up while genuinely wedged:
+    // park and retry on a slower cadence (bounded) instead of leaving a blank
+    // pane until the next arrival.
+    private func pinUntilSettled(_ proxy: ScrollViewProxy, gen: Int,
+                                 attempts: Int = 12, rescues: Int = 4) {
+        guard gen == frames.pinGen else { return } // a newer chain owns the feed
         guard model.ready else { return } // the ready flip re-enters
         guard let id = model.messages.last?.id else {
             settled = true // nothing to pin (empty chat)
@@ -950,11 +1016,11 @@ struct NativeFeedView: View {
             // anchor and retry on a slower cadence (bounded by `rescues`)
             // rather than revealing a blank pane.
             if rescues > 0, !lastRowFlush(), !model.messages.isEmpty {
-                if let first = model.messages.first?.id {
-                    proxy.scrollTo(first, anchor: .top)
+                if let jolt = joltAnchorID() {
+                    proxy.scrollTo(jolt, anchor: .top)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    pinUntilSettled(proxy, attempts: 6, rescues: rescues - 1)
+                    pinUntilSettled(proxy, gen: gen, attempts: 6, rescues: rescues - 1)
                 }
             } else {
                 settled = true // flush, or out of rescues — reveal rather than hide forever
@@ -962,6 +1028,7 @@ struct NativeFeedView: View {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard gen == frames.pinGen else { return }
             guard model.messages.last?.id == id else {
                 settled = true
                 return
@@ -978,31 +1045,37 @@ struct NativeFeedView: View {
                 // shrinks, and the content shifts under the satisfied pin —
                 // an image bubble lands below the fold (Paul's screenshot).
                 // Confirm the pin HELD; if it slipped either way (pushed below
-                // OR stranded above), keep pinning.
+                // OR stranded above), keep pinning — on a DECREMENTED rescue
+                // budget. Re-entering with `rescues` intact re-armed the full
+                // budget every time this fired, so a feed that kept slipping
+                // could bounce indefinitely: the bound that should have ended
+                // it after a few seconds was never actually spent.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    guard model.messages.last?.id == id, !lastRowFlush() else { return }
-                    pinUntilSettled(proxy, attempts: max(attempts - 1, 2), rescues: rescues)
+                    guard gen == frames.pinGen, model.messages.last?.id == id,
+                          !lastRowFlush() else { return }
+                    pinUntilSettled(proxy, gen: gen, attempts: max(attempts - 1, 2),
+                                    rescues: max(rescues - 1, 0))
                 }
                 return
             }
             // Not flush: the offset is stranded — rows above/below the viewport
             // (the #900 blank: rows materialised but all with negative maxY), or
             // none materialised. scrollTo(sentinel) can't pull a past-the-end
-            // offset back on its own, so jolt to a materialised anchor (the
-            // first message, at the top) to force a valid offset + real row
-            // heights, THEN — a beat later, so the top scroll actually takes —
-            // re-pin the bottom. Recursing with no gap lets the same
-            // estimated-height overshoot recur every round, which is what made
-            // the stranded open sit blank for ~a second before the slow rescue
-            // path finally landed it. (Previously gated on frames.rows.isEmpty,
-            // so a stranded-but-materialised feed never recovered at all.)
-            if let first = model.messages.first?.id {
-                proxy.scrollTo(first, anchor: .top)
+            // offset back on its own, so jolt to a materialised anchor to force
+            // a valid offset + real row heights, THEN — a beat later, so the
+            // jolt actually takes — re-pin the bottom. Recursing with no gap
+            // lets the same estimated-height overshoot recur every round, which
+            // is what made the stranded open sit blank for ~a second before the
+            // slow rescue path finally landed it. (Previously gated on
+            // frames.rows.isEmpty, so a stranded-but-materialised feed never
+            // recovered at all.)
+            if let jolt = joltAnchorID() {
+                proxy.scrollTo(jolt, anchor: .top)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
+                    pinUntilSettled(proxy, gen: gen, attempts: attempts - 1, rescues: rescues)
                 }
             } else {
-                pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
+                pinUntilSettled(proxy, gen: gen, attempts: attempts - 1, rescues: rescues)
             }
         }
     }
@@ -1212,7 +1285,7 @@ struct NativeFeedView: View {
                               if card != nil, m.id == model.messages.last?.id,
                                  let f = frames.rows[m.id],
                                  f.minY < frames.viewport.height + 150 {
-                                  DispatchQueue.main.async { pinUntilSettled(proxy) }
+                                  DispatchQueue.main.async { beginPin(proxy) }
                               }
                               return card
                           },
@@ -2308,6 +2381,20 @@ struct NativeFeedView: View {
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {
         guard model.messages.contains(where: { $0.id == id }) else { return }
+        // A search hit is the reader's explicit destination, so it outranks any
+        // pin chain still in flight — and one usually IS: consumeJump pages
+        // history behind several 550ms cooldowns before landing here, while the
+        // open's pin can still be spending its rescue budget. Retire it rather
+        // than let the two trade scrollTo calls over the reader's head.
+        //
+        // Reveal FIRST. On a cold open into a search hit the pin chain is the
+        // only thing that would ever have set `settled`, so retiring it while
+        // still false would leave the feed at opacity 0 over a correctly
+        // positioned scroll — a blank pane, worse than the fight. We're about
+        // to place the reader deliberately, so revealing is right regardless of
+        // which chain won.
+        settled = true
+        frames.pinGen &+= 1
         // Already fully in view (with a little headroom for the wave)? Don't
         // yank the feed around — just wave where it stands.
         if let f = frames.rows[id], f.minY >= 12, f.maxY <= frames.viewport.height - 4 {
