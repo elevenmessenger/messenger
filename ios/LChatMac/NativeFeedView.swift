@@ -871,6 +871,29 @@ struct NativeFeedView: View {
         return f.maxY > vh * 0.5 && f.maxY <= vh + 2
     }
 
+    // Is the reader actually LOOKING at messages right now? True when any
+    // materialised row overlaps the viewport.
+    //
+    // This is the difference between the two states `lastRowFlush() == false`
+    // lumps together, and the pin's rescue must tell them apart:
+    //
+    //  - WEDGED — nothing on screen. Either no row is materialised at all, or
+    //    they're all off-viewport (the #900 stranded-above blank, every maxY
+    //    negative). The reader is staring at empty space; the jolt to the top
+    //    is the only way back and costs nothing, because there was nothing to
+    //    disturb.
+    //  - SIMPLY NOT PINNED YET — content is on screen, the newest row just
+    //    hasn't laid out at the bottom yet (a tall bubble, an image sizing, a
+    //    catch-up merge landing a beat after the arrival). Jolting HERE throws
+    //    the reader to the top of loaded history and back: the flash-and-jump.
+    //    Worse, materialising row 0 trips the scroll-back prefetch, so a page
+    //    of older history splices in and re-anchors on top of it.
+    private func viewportHasContent() -> Bool {
+        let vh = frames.viewport.height
+        guard vh > 0 else { return false }
+        return frames.rows.values.contains { $0.maxY > 0 && $0.minY < vh }
+    }
+
     // Pin to the bottom sentinel and VERIFY it landed: the frame store knows
     // where the last row actually is, so re-pin (a few frames apart) until its
     // bottom sits at the viewport's bottom or the attempts run out. Bails if
@@ -900,7 +923,10 @@ struct NativeFeedView: View {
             // anchor and retry on a slower cadence (bounded by `rescues`)
             // rather than revealing a blank pane.
             if rescues > 0, !lastRowFlush(), !model.messages.isEmpty {
-                if let first = model.messages.first?.id {
+                // Jolt only out of a genuine wedge — see viewportHasContent().
+                // With messages on screen the pin simply hasn't landed yet;
+                // keep retrying it rather than yanking the reader to the top.
+                if !viewportHasContent(), let first = model.messages.first?.id {
                     proxy.scrollTo(first, anchor: .top)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -935,18 +961,26 @@ struct NativeFeedView: View {
                 }
                 return
             }
-            // Not flush: the offset is stranded — rows above/below the viewport
-            // (the #900 blank: rows materialised but all with negative maxY), or
-            // none materialised. scrollTo(sentinel) can't pull a past-the-end
-            // offset back on its own, so jolt to a materialised anchor (the
-            // first message, at the top) to force a valid offset + real row
-            // heights, THEN — a beat later, so the top scroll actually takes —
-            // re-pin the bottom. Recursing with no gap lets the same
-            // estimated-height overshoot recur every round, which is what made
-            // the stranded open sit blank for ~a second before the slow rescue
-            // path finally landed it. (Previously gated on frames.rows.isEmpty,
-            // so a stranded-but-materialised feed never recovered at all.)
-            if let first = model.messages.first?.id {
+            // Not flush AND nothing on screen: the offset is stranded — rows
+            // above/below the viewport (the #900 blank: rows materialised but
+            // all with negative maxY), or none materialised. scrollTo(sentinel)
+            // can't pull a past-the-end offset back on its own, so jolt to a
+            // materialised anchor (the first message, at the top) to force a
+            // valid offset + real row heights, THEN — a beat later, so the top
+            // scroll actually takes — re-pin the bottom. Recursing with no gap
+            // lets the same estimated-height overshoot recur every round, which
+            // is what made the stranded open sit blank for ~a second before the
+            // slow rescue path finally landed it.
+            //
+            // The wedge gate matters as much as the jolt: this was once
+            // `frames.rows.isEmpty` (too narrow — a stranded-but-materialised
+            // feed never recovered), then nothing at all (too wide — every
+            // arrival whose newest row hadn't laid out within 50ms threw the
+            // reader to the top of history and back, the flash-and-jump, and
+            // materialising row 0 dragged a scroll-back page in behind it).
+            // viewportHasContent() is the honest middle: both stranded shapes
+            // read as "nothing on screen", a merely-unlanded pin does not.
+            if !viewportHasContent(), let first = model.messages.first?.id {
                 proxy.scrollTo(first, anchor: .top)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
