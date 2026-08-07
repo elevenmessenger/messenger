@@ -1764,6 +1764,24 @@ public final class ChatFeedModel: ObservableObject {
         list.last { !$0.action && !$0.pending && !$0.mine }
     }
 
+    /// Where the Mac feed's bottom pin jolts when a verify round finds the
+    /// scroll offset stranded: it needs a row it can scroll to that forces
+    /// real (not lazily-estimated) heights, and it must not disturb the
+    /// newest row, whose measured frame is the thing the next verify reads.
+    ///
+    /// So: a few rows back from the newest, never the FIRST message. Targeting
+    /// the first was the bug behind the Mac feed bouncing between top and
+    /// bottom several times a second on a long chat — it threw the viewport to
+    /// the top of loaded history, culled the last row (destroying the very
+    /// frame the verify needed, so the next round failed for that reason alone
+    /// and jolted again), and armed the scroll-back prefetch by materialising
+    /// row 0. Short chats have nothing further back, so they degrade to the
+    /// first message — a trivial movement there.
+    nonisolated public static func joltAnchor(in list: [Message], back: Int = 5) -> Message? {
+        guard !list.isEmpty else { return nil }
+        return list[max(0, list.count - back)]
+    }
+
     /// The reply thread rooted at `rootID`: the root message (when loaded)
     /// first, then every message whose RESOLVED thread root is that id, in
     /// server order. Legacy chains (a reply quoting another reply) resolve
