@@ -659,6 +659,8 @@ func (s *Server) handler() http.Handler {
 	// Frontend build version — clients poll this on returning to the app and reload
 	// if it changed (auto-update). No auth: it's just a build hash.
 	mux.HandleFunc("GET /api/version", s.getVersion)
+	// Platform liveness probe (CARLOS app contract) — no auth, no body but "ok".
+	mux.HandleFunc("GET /healthz", s.getHealthz)
 	mux.HandleFunc("GET /api/update-prefs", s.getUpdatePrefs)
 	mux.HandleFunc("GET /api/changelog", s.getChangelog)
 	// The mini-app authoring guide. Static documentation compiled into the
@@ -883,6 +885,19 @@ func frontendVersion() string {
 // a deploy can confirm the intended binary is actually the one now serving.
 func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"version": s.version, "build": buildVersion})
+}
+
+// getHealthz is the platform liveness probe: 200 and nothing else. The CARLOS
+// app contract (`carlos vet -boot`) requires a binary to answer GET /healthz
+// with 200 within 10s of exec, and its activator health-gates a woken instance
+// the same way. Deliberately untokened and body-free — it reveals only that a
+// process is up, never instance data — and it touches no database, so it stays
+// honest about the process rather than about SQLite.
+func (s *Server) getHealthz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok\n"))
 }
 
 // ChangelogEntry is one embedded release note (see the changelogFS comment).

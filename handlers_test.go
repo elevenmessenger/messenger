@@ -51,6 +51,26 @@ func adminPost(t *testing.T, url, body string) *http.Response {
 	return resp
 }
 
+// The platform liveness probe: 200 with no token, because a health check runs
+// before anyone has one. It is the CARLOS app contract (`carlos vet -boot`
+// polls it within 10s of exec), so a regression here fails a deploy, not a page.
+func TestHealthz(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	resp, err := http.Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz: want 200, got %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if strings.TrimSpace(string(body)) != "ok" {
+		t.Fatalf("healthz body: want ok, got %q", body)
+	}
+}
+
 func TestAdminAuthGating(t *testing.T) {
 	ts, _ := newTestServer(t)
 
