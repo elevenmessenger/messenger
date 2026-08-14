@@ -151,6 +151,16 @@ Config lands in the deployment bucket and materializes on the box as
 `/data/<host>.config.env`, under the instance's own `/data/<host>.env`
 (which wins every conflict). `carlos secrets set` is the sealed variant.
 
+### 7. The first member
+
+Open `/admin#token=…`, use **Invite the first person**, and follow the link
+it mints. There is no CLI verb for this on any substrate and there shouldn't
+be: the invite secret is generated in the browser and rides the URL
+`#fragment`, so the server stores only `{id, claim_hash}` and cannot
+reconstruct the link. (`lchat bot provision` takes the same route — it asks
+for a fragment minted in the console.) Once someone has joined, the console
+hides the form and people are invited from inside the chat.
+
 ### Deploying a new version later
 
 ```sh
