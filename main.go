@@ -325,12 +325,7 @@ func main() {
 	}
 	hub := newHub()
 	go hub.run()
-	// TrimSpace guards against env-injection paths that add surrounding whitespace;
-	// fall back to the shared home server when unset.
-	homeOrigin := strings.TrimSpace(os.Getenv("LCHAT_HOME_ORIGIN"))
-	if homeOrigin == "" {
-		homeOrigin = defaultHomeOrigin
-	}
+	homeOrigin := resolveHomeOrigin(os.Getenv("LCHAT_HOME_ORIGIN"))
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
 		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
 		fetchURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_FETCH_URL")), "/"),
@@ -839,6 +834,35 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 // The home server that hosts passkey backup enrolment when LCHAT_HOME_ORIGIN is
 // unset. See the enrolment cross-origin contract (web/static/backup.js).
 const defaultHomeOrigin = "https://home.elevenmessenger.com"
+
+// resolveHomeOrigin turns LCHAT_HOME_ORIGIN into the origin the page publishes
+// as window.__homeOrigin. Three cases, and the third is the point:
+//
+//   - unset — the shared home server, so every instance the fleet already runs
+//     keeps the behaviour it has;
+//   - a URL — that home server (a self-hoster running their own `home`);
+//   - anything else ("none", "off") — this space has NO home server.
+//
+// That third case needs a word of its own because an empty variable can't say
+// it: unset and empty are the same string, and unset has to keep meaning the
+// default. It matters because index.html bounces a signed-out visitor straight
+// to __homeOrigin before first paint — so a space the home server has never
+// heard of (a self-hosted box, a CARLOS instance) would send every new arrival
+// to a dead end. Empty is already how the client reads "no home server"
+// everywhere it looks (backup.js's canRestore, adddevice.js, the bounce's own
+// http check), so normalising to it here needs no client change.
+//
+// TrimSpace guards against env-injection paths that add surrounding whitespace.
+func resolveHomeOrigin(env string) string {
+	v := strings.TrimSpace(env)
+	switch {
+	case v == "":
+		return defaultHomeOrigin
+	case !strings.HasPrefix(v, "http"):
+		return ""
+	}
+	return v
+}
 
 // The apps this deployment's instances associate with (team + bundle ids) —
 // public by definition (they ship in every AASA file and in the apps

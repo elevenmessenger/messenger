@@ -1378,6 +1378,25 @@ func TestChatPageHomeOrigin(t *testing.T) {
 	}
 }
 
+// A space can say it has NO home server, which an empty variable cannot say
+// (unset must keep meaning the shared one). Without it, index.html's pre-paint
+// bounce sends every signed-out visitor to a home server that has never heard
+// of this space — the standalone and CARLOS-instance case.
+func TestResolveHomeOrigin(t *testing.T) {
+	for _, tc := range []struct{ env, want string }{
+		{"", defaultHomeOrigin},
+		{"   ", defaultHomeOrigin},
+		{"https://home.example.com", "https://home.example.com"},
+		{"  https://home.example.com  ", "https://home.example.com"},
+		{"none", ""},
+		{"off", ""},
+	} {
+		if got := resolveHomeOrigin(tc.env); got != tc.want {
+			t.Errorf("resolveHomeOrigin(%q) = %q, want %q", tc.env, got, tc.want)
+		}
+	}
+}
+
 // ---- custom apps (customapps.go) -----------------------------------------
 
 func TestCustomAppsManifestEmptyWhenUnset(t *testing.T) {
