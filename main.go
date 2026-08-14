@@ -190,6 +190,16 @@ func main() {
 		case "bot":
 			runBotCmd(os.Args[2:])
 			return
+		// `sidecar` is `bot` under the platform-neutral name. CARLOS spawns a
+		// host's sidecar as `<binary> sidecar run` (its activator's co-spawn,
+		// itself modelled on ours — its env file is `<host>-sidecar.env`, our
+		// `<host>-bot.env` renamed), and that argv is fixed: the platform has
+		// no per-app knob for it, deliberately. One synonym is the whole of
+		// what it costs us to be spawnable there, and `bot` stays the name in
+		// our own docs, units and activator.
+		case "sidecar":
+			runBotCmd(os.Args[2:])
+			return
 		case "add-hooks":
 			runAddHooks(os.Args[2:])
 			return

@@ -220,13 +220,67 @@ the same data-safety contract as `lchat remove`.
   release bytes and per-app config; it never sees thread keys, message
   content, or a member's private key — the server process it runs is the
   same one, holding the same nothing.
-- **Sidecars aren't placed yet.** Bots (`lchat bot run`) and webhook
-  ingest (`lchat hooks run`) are separate long-running processes; on the
-  fleet they're systemd units per instance. On CARLOS they'd want the
-  `command` capability (a subcommand other than the default) — designed
-  for, not done here.
+- **The bot sidecar can't be staged from off-box yet** — see below. Webhook
+  ingest (`lchat hooks run`) is untouched too, and is a different shape
+  again: it needs an inbound hostname, so it wants a route of its own
+  rather than a co-spawn.
 - **`carlos accounts list` and `carlos status -live` are box-local verbs**
   — they open the registry database or want bucket credentials, so from a
   laptop they fail rather than speaking through the console. The app-level
   verbs (`apps`, `ship`, `promote`, `channels`, `env`, `secrets`,
   `instances`) all work signed-in.
+
+## The bot sidecar
+
+CARLOS has a **sidecar co-spawn**, and it is Eleven's own design generalised —
+`internal/activator/backend_exec.go` calls its env file "Eleven's
+`<host>-bot.env`, renamed". A host has a sidecar iff
+`/data/<host>-sidecar.env` exists; the agent execs `<live binary> sidecar run`
+under that file right after the instance turns healthy, SIGTERMs it first at
+sleep, and restarts a dead one with backoff (2s → 60s, reset after a healthy
+minute). Sidecar traffic carries a header that keeps its own long-lived
+WebSocket from counting as activity, so the bot can't hold every space awake
+— the loop we would otherwise have to solve ourselves.
+
+Our half is done: `lchat sidecar` is a synonym for `lchat bot`, because that
+argv is fixed on the platform side. `lchat sidecar run` is the same runtime,
+and `bot run` already self-provisions from `LCHAT_INVITE` on first boot, so
+no separate provision step is needed. The env file would carry:
+
+```
+LCHAT_BASE=https://<host>
+LCHAT_SESSION=/data/<host>-bot/session.json
+LCHAT_INVITE=<agent invite fragment>            # Claude
+LCHAT_ELEVEN_SESSION=/data/<host>-bot/eleven-session.json
+LCHAT_ELEVEN_INVITE=<agent invite fragment>     # Eleven
+ANTHROPIC_API_KEY=...                           # omit → the deterministic
+                                                #   command floor, no model
+```
+
+**What blocks it: nothing on CARLOS writes that file.** The activator only
+reads it, and config sync refuses the name outright — `internal/appconfig/
+syncexec.go`: "`<host>.env` and `<host>-sidecar.env` are other owners' files
+and are never candidates". `carlos env set` writes `<host>.config.env`, a
+different file that the sidecar never reads. The word "sidecar" does not
+appear anywhere in the console, the CLI or the provisioner: there is no verb,
+no API route, no bundle name. Staging one today means creating a file on the
+box, which is the one thing the platform's own rule says not to do.
+
+So this is a **platform gap to close, not a workaround to find**: a
+`carlos instances sidecar -host <h> KEY=VAL…` verb, or a named config bundle
+that SyncExec materializes to the sidecar path. Until then the bots are
+absent from CARLOS spaces, and that is the honest state.
+
+Three things to settle before turning it on, once it can be:
+
+- **Bots sleep when the space sleeps.** Right for chat (a member's message
+  wakes the instance, then the sidecar), but member-bot charters
+  (`internal/bot/chartersched.go`) don't fire while hibernating. Decide
+  whether bot-bearing spaces hibernate at all.
+- **The bot's private key would not survive a move.** Session files hold the
+  bot's identity, and CARLOS's hibernation parks only `*.db` in S3
+  (`internal/ops/litestream.go` globs exactly that). An instance rehydrated
+  on another box comes back with no session and a spent one-time invite.
+- **`ANTHROPIC_API_KEY` would sit in the clear** in the deployment bucket
+  while sealed secrets are unavailable. Configure `CARLOS_SECRETS_PUBKEY`
+  on the console first.
