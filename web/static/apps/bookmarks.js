@@ -64,6 +64,12 @@ export const app = defineApp({
   // (The "Save link" message action still files into YOUR bookmarks —
   // saving somebody's link privately is the point of that gesture.)
   places: ["you", "chat"],
+  // Nothing here notifies — saving a link is filing, not telling. (To-do
+  // declares its `add` because a shared list is how a group hands each other
+  // work; a shared reading list is somewhere to look when you're ready.) If
+  // that's ever revisited, `add` needs words first — a `notice` or a chat
+  // projection — or the push arrives blank; see apps/README.md § Voice.
+  notifies: [],
   initialState: () => ({ items: [] }),
   events: {
     [N.ev("add")]: (s, e) => {

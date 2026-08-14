@@ -60,6 +60,11 @@ export const app = defineApp({
   // widget bar appears for everyone the moment the first poll exists.
   places: ["chat"],
   placeNote: "A poll needs an audience — it lives in a group chat.",
+  // A new poll is a question put to the room — the one event here worth
+  // interrupting for. Votes and closes never notify (the tally updates live in
+  // front of whoever is looking). The create event carries its own `notice`
+  // below, so it says the question on every surface, web and native.
+  notifies: ["create"],
   initialState: () => ({ polls: [] }),
   events: {
     [N.ev("create")]: (s, e) => {
@@ -86,7 +91,9 @@ export const app = defineApp({
       const hadSeparators = args.includes("|");
       const options = hadSeparators ? parts.filter(Boolean) : ["Yes", "No"];
       if (!q || options.length < 2) return;
-      ctx.emit({ type: N.ev("create"), id: ctx.id(), q, options });
+      // The notice is the poll's voice away from the app: the words a push,
+      // a hidden tab's system notification, and a native banner all show.
+      ctx.emit({ type: N.ev("create"), id: ctx.id(), q, options, notice: { title: "📊 New poll", body: q } });
     },
   },
 

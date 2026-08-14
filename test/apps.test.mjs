@@ -23,6 +23,7 @@ import {
   setToast,
   messageActionsFor,
   notifyLive,
+  eventNotifies,
   deliverEphemeral,
   appPreview,
   appUnread,
@@ -1033,6 +1034,98 @@ await test("notifyLive: app events never floating-toast; a hidden page gets a sy
     globalThis.document = priorDoc;
     globalThis.Notification = priorNote;
   }
+});
+
+await test("eventNotifies: silence by default; a notice or a `notifies` entry speaks", () => {
+  // A quiet app: strokes are state, not news. It declares nothing.
+  defineApp({
+    name: "scribble",
+    title: "Scribble",
+    glyph: "✎",
+    scope: "system",
+    initialState: () => ({}),
+    events: { "scribble.stroke": (s) => s, "scribble.clear": (s) => s },
+  });
+  // A declaring app — short names namespace exactly like ctx.ev.
+  defineApp({
+    name: "chores",
+    title: "Chores",
+    glyph: "🧹",
+    scope: "system",
+    notifies: ["add"],
+    initialState: () => ({}),
+    events: { "chores.add": (s) => s, "chores.done": (s) => s },
+  });
+
+  // Not a mini-app event at all — a plain chat message notifies, as always.
+  assert.equal(eventNotifies({ text: "hello" }), true);
+  assert.equal(eventNotifies({ type: "chat", text: "hello" }), true);
+  assert.equal(eventNotifies(null), true);
+
+  // The default: an undeclared app event never buzzes a phone.
+  assert.equal(eventNotifies({ type: "scribble.stroke", points: [] }), false);
+  assert.equal(eventNotifies({ type: "chores.done", id: "1" }), false);
+
+  // Two ways to speak: the declaration…
+  assert.equal(eventNotifies({ type: "chores.add", text: "sweep" }), true);
+  // …and a notice riding the event, which needs no declaration (it's the one
+  // field that alerts everywhere — see notifyLive).
+  assert.equal(eventNotifies({ type: "scribble.clear", notice: { title: "Board cleared" } }), true);
+  assert.equal(eventNotifies({ type: "scribble.clear", notice: { body: "no title" } }), false);
+
+  // A predicate form, for a decision the type alone can't make.
+  defineApp({
+    name: "watch",
+    title: "Watch",
+    glyph: "👁",
+    scope: "system",
+    notifies: (e) => e.urgent === true,
+    initialState: () => ({}),
+    events: { "watch.tick": (s) => s },
+  });
+  assert.equal(eventNotifies({ type: "watch.tick", urgent: true }), true);
+  assert.equal(eventNotifies({ type: "watch.tick" }), false);
+});
+
+// The shipped apps' stances, pinned: an app opting itself into notifications
+// should be a deliberate edit to this list, never a side effect.
+await test("eventNotifies: what the built-in apps declare", () => {
+  // To-do: an add to a SHARED list is someone handing the group work.
+  assert.equal(eventNotifies({ type: "todo.add", text: "buy milk" }), true);
+  for (const t of ["todo.done", "todo.reopen", "todo.remove", "todo.move"]) {
+    assert.equal(eventNotifies({ type: t, id: "1" }), false, t);
+  }
+  // Reminders: no list — the fire opts itself in by carrying its words.
+  assert.equal(
+    eventNotifies({ type: "remind.fire", id: "r1", notice: { title: "⏰ Reminder", body: "Call mum" } }),
+    true,
+  );
+  assert.equal(eventNotifies({ type: "remind.add", text: "call mum", when: 1 }), false);
+  assert.equal(eventNotifies({ type: "remind.done", id: "r1" }), false);
+  // Poll: the question speaks, the answers don't.
+  assert.equal(
+    eventNotifies({ type: "poll.create", q: "Lunch?", notice: { title: "📊 New poll", body: "Lunch?" } }),
+    true,
+  );
+  assert.equal(eventNotifies({ type: "poll.vote", pollId: "p1", choice: 0 }), false);
+  assert.equal(eventNotifies({ type: "poll.close", pollId: "p1" }), false);
+  // Whiteboard, Vault, Bookmarks: every event silent, declared as such.
+  for (const app of [boardApp, vaultApp, bookmarksApp]) {
+    assert.deepEqual(app.notifies, [], `${app.name} declares silence`);
+    for (const t of app.types) assert.equal(eventNotifies({ type: t }), false, t);
+  }
+});
+
+await test("poll: /poll gives the create event its own notification words", async () => {
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  assert.equal(runCommand("/poll Lunch? | Pizza | Sushi", "chatX"), true);
+  await tick();
+  assert.equal(sent.length, 1);
+  // The notice is what a push, a hidden tab, and a native banner all read —
+  // without it the opt-in would buy a wordless "New message".
+  assert.deepEqual(sent[0].notice, { title: "📊 New poll", body: "Lunch?" });
+  assert.equal(eventNotifies(sent[0]), true);
 });
 
 await test("command reply: only confirmations (those with a `short`) calm down", () => {

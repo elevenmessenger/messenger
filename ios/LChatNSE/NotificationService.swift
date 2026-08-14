@@ -98,22 +98,56 @@ final class NotificationService: UNNotificationServiceExtension {
         }
 
         let sender = senderName(payload.uid, payload.name) ?? "Someone"
+        // A MINI-APP event, not a message someone typed. Two questions, both
+        // answered by the app (AppNotify, the twin of the web's eventNotifies):
+        // is it worth interrupting for at all, and what does it say?
+        //
+        // Worth interrupting for = it carries its own notice, or its app
+        // declared the type. A whiteboard stroke or a to-do tick is neither, so
+        // it takes the same passive, silent shape muted pushes do — without
+        // Apple's notification-filtering entitlement the extension must ship
+        // *something*, and that's the quietest shape there is. Normally these
+        // never even arrive: the sender stamps the same answer on the envelope
+        // and the server skips the push (hub.go wsIn.Notify). This is the
+        // belt-and-braces for an instance still running older code.
+        //
+        // What it says = the same projection the feed folds ("added “buy milk”
+        // to the to-dos"), and failing that the event's own `notice` — the one
+        // field that works for apps native has no projection for. Either way a
+        // meriting app event no longer banners a bare "New message".
+        let appEvent = !payload.isRenderableChat
+        let verdict = appEvent ? AppNotify.inspect(blob: blob, key: key) : nil
+        let projected = appEvent ? ChatFeedModel.renderable(blob, key: key, group: entry.group) : nil
+        let silentAppEvent = !(verdict?.merits ?? true)
+        let noticeText = projected == nil ? verdict?.notice.map(AppNotify.line) : nil
+        let body = projected ?? payload
+        // A group action line already names its actor ("James added …") — a
+        // sender prefix on top of that stutters.
+        let actorBaked = entry.group && (projected?.action ?? false)
         // Plain projection, not raw text — a notification body shows the
         // composer's opt-out escapes and markdown marks otherwise (same rule
         // as the sidebar previews).
-        var text = markdownPlainText(payload.text ?? "")
+        var text = noticeText ?? markdownPlainText(body.text ?? "")
         if text.isEmpty {
-            let n = payload.attachments?.count ?? 0
+            let n = body.attachments?.count ?? 0
             text = n > 0 ? (n == 1 ? "📎 Attachment" : "📎 \(n) attachments") : "New message"
         }
         content.title = entry.title
-        // In a DM the title already names the sender; groups prefix them.
-        content.body = entry.group ? "\(sender): \(text)" : text
+        // A notice speaks for itself — it never wears a sender prefix (the app
+        // wrote it, not a person).
+        if noticeText != nil {
+            content.body = text
+        } else if body.action == true {
+            content.body = actorBaked ? text : "\(sender) \(text)"
+        } else {
+            content.body = entry.group ? "\(sender): \(text)" : text
+        }
         content.threadIdentifier = thread
-        if quiet {
-            // Muted thread or muted sender: full content (it's the member's
-            // own device — nothing to hide), but silent and passive; it only
-            // lands in the notification list.
+        if quiet || silentAppEvent {
+            // Muted thread, muted sender, or an app event nobody asked to be
+            // interrupted by: full content (it's the member's own device —
+            // nothing to hide), but silent and passive; it only lands in the
+            // notification list.
             content.sound = nil
             content.interruptionLevel = .passive
         }
@@ -126,7 +160,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // monogram is still applied by the system). Muted pushes skip the
         // dress-up — a passive list entry doesn't want a contact banner.
         var deliver: UNNotificationContent = content
-        if !quiet, let name = senderName(payload.uid, payload.name), !name.isEmpty,
+        if !quiet, !silentAppEvent, noticeText == nil, let name = senderName(payload.uid, payload.name), !name.isEmpty,
            let styled = CommunicationNotification.decorate(
                content, senderName: name, senderUID: payload.uid,
                origin: entry.origin, conversationID: thread,
@@ -141,7 +175,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // the feed folds (renderable), so app events land as their chat lines.
         guard let id = (info["id"] as? NSNumber)?.int64Value, id > 0,
               let at = (info["at"] as? NSNumber)?.int64Value,
-              let stored = ChatFeedModel.renderable(blob, key: key, group: entry.group)
+              let stored = projected ?? ChatFeedModel.renderable(blob, key: key, group: entry.group)
         else {
             ship(deliver)
             return

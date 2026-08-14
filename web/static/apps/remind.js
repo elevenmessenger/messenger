@@ -176,6 +176,10 @@ export const app = defineApp({
   // while the places UI is hidden (§ The pullback) — restore by adding
   // "space" back to this line.
   places: ["you", "chat"],
+  // No `notifies` list on purpose: the one event worth interrupting for —
+  // remind.fire — carries its own `notice` (see the scheduling code below),
+  // which opts it in *and* supplies the words on every surface. Setting a
+  // reminder is silent; the reminder itself speaks.
   initialState: schemaInitialState(schema),
   events: schemaEvents(schema),
   commands: {

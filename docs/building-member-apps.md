@@ -38,7 +38,10 @@ You also get, for free:
   so 1,000 items work as well as 10. Apps do nothing to opt in.
 - **Voice** — an event may carry a `notice: { title, body }`; when it arrives
   it alerts the member (in-app, system notification, or push), wording
-  end-to-end encrypted.
+  end-to-end encrypted. 🤖 That `notice` is also the *permission*: events are
+  silent by default (nothing an app records buzzes anyone unless it says
+  something), so an app that wants to interrupt puts a notice on the event —
+  usually a scheduled one.
 
 ## What a member app can and can't use
 
@@ -49,10 +52,13 @@ Space-capable apps), and the pure **`../format.js`** text helpers, in addition
 to the surface + events core.
 These fields still do **nothing** in a member app — do not emit them:
 
-- `messageAction`, `renderEvent`, `preview`, `unread`, `notify`, `hostEvents`,
+- `messageAction`, `renderEvent`, `preview`, `unread`, `notify`, `notifies`,
+  `hostEvents`,
   `requiresService`, `chatOnly`, `groupFeedMessage` — host-side hooks (member
   apps' events stay silent in a group's own feed today; the frame projects
-  into the app's Chat view only).
+  into the app's Chat view only). 🤖 `notifies` is the built-ins' way to opt an
+  event into notifying without a notice; a member app opts in the one way that
+  carries its own words — a `notice` on the event.
 - `scope`, `groupCapable`, `spaceCapable` — the LEGACY placement vocabulary.
   Already-deployed apps that declare them keep working (they normalize into
   `places`), but new apps declare `places` and nothing else.

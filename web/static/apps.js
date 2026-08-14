@@ -303,6 +303,10 @@ export function defineApp(spec) {
   // server enforces elsewhere (chat's react/edit/delete) that a member must not
   // be able to spoof by posting a typed message.
   app.types = Object.keys(app.events || {});
+  // Which of the app's events MERIT a notification (see eventNotifies). Short
+  // names namespace like ctx.ev, so `notifies: ["add"]` reads the same way the
+  // events map is written; a full type passes through unchanged.
+  if (Array.isArray(app.notifies)) app.notifies = app.notifies.map((t) => app.ns.ev(t));
   app.reduce = makeReducer({ ...(app.hostEvents || {}), ...(app.events || {}) }, app.initialState);
   apps.push(app);
   for (const t of app.types) typeOwner.set(t, app);
@@ -2484,6 +2488,37 @@ export function appUnread(event) {
 }
 
 // ---- spontaneous app → user communication --------------------------------
+
+// eventNotifies answers the one question the SENDER must settle before an event
+// goes on the wire: does this deserve to buzz a phone? It rides out as the
+// frame's plaintext `notify` flag (hub.go wsIn.Notify), so the server can skip
+// the Web Push / APNs fan-out entirely for the events that don't — the only way
+// a whiteboard stroke is truly silent on iOS, where an arrived push must always
+// leave *something* behind (the extension has no filtering entitlement).
+//
+// The default is SILENCE. An app event notifies only when:
+//   - it carries `notice: { title, … }` — the one field that alerts everywhere
+//     (see notifyLive), so an app that already speaks needs no extra
+//     declaration; or
+//   - its type is in the app's `notifies` declaration — for events whose
+//     wording comes from a projection or a `notify(event, ctx)` hook instead.
+// Anything that isn't a registered app event (a plain chat message, a reaction)
+// is not ours to silence: it notifies, exactly as before.
+export function eventNotifies(event) {
+  if (!event || !event.type) return true; // a plain chat message
+  const app = typeOwner.get(event.type);
+  if (!app) return true; // not a mini-app event (chat's own types are host-side)
+  if (event.notice && event.notice.title) return true;
+  const n = app.notifies;
+  if (typeof n === "function") {
+    try {
+      return !!n(event);
+    } catch {
+      return false; // a broken declaration stays quiet rather than spamming
+    }
+  }
+  return Array.isArray(n) && n.includes(event.type);
+}
 
 // notifyLive gives an app a voice when one of its events arrives LIVE (over the
 // WebSocket — including a scheduled event the server just delivered), no matter

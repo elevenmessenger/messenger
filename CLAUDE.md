@@ -125,7 +125,10 @@ in, so deploy is one file (no cgo).
 - `hub.go` — WebSocket fan-out (`coder/websocket`). Handles `msg` (incl.
   relay-only ephemeral frames) / `edit` / `delete` / `typing`; ignores unknown
   types (e.g. the client keepalive `ping`). Reactions are not a frame type —
-  they ride inside encrypted message events, folded client-side.
+  they ride inside encrypted message events, folded client-side. 🤖 A `msg`
+  frame also carries the plaintext `notify` bit (absent = notify): mini-app
+  events are silent by default, so a whiteboard stroke never triggers a push
+  (`web/static/apps/README.md § Voice`).
 - `miniapps.go` — the mini-app server surface: scheduled "future messages"
   (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
   and per-thread encrypted state snapshots with optimistic versioning.

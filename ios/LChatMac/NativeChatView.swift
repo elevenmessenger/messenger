@@ -1795,38 +1795,56 @@ struct NativeChatView: View {
                     UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
                 return
             }
-            // An APP EVENT banners only what a feed would say — the same
-            // renderable() projection the iOS extension uses. A whiteboard
-            // stroke or a todo re-order (state-only, no projection) stays
-            // SILENT instead of buzzing "New message"; a projected event
-            // speaks the app's own line ("added “buy milk”"), and apps
-            // customise further via their events' notice field, which the
-            // projections already read (remind.fire).
+            // An APP EVENT banners only when its app says it's worth
+            // interrupting for — silent by default (AppNotify, the native twin
+            // of the web's eventNotifies): a whiteboard stroke or a to-do tick
+            // never buzzes, while a fired reminder or an add to a shared list
+            // does. These banners come off the WEBSOCKET, so the server's push
+            // gate (hub.go wsIn.Notify) never applies here — this check is the
+            // whole filter on this path.
+            //
+            // What it says is the same renderable() projection the iOS
+            // extension uses (the app's own line, "added “buy milk”"), and
+            // failing that the event's own `notice` — the one field that works
+            // for apps native has no projection for. A meriting event with
+            // neither says nothing at all: a bare "New message" is worse than
+            // silence, and unlike the iOS extension this path can just drop it.
             var body = p
             var actorBaked = false
+            var noticeText: String?
             if !p.isRenderableChat {
-                guard let proj = ChatFeedModel.renderable(blob, key: key,
-                                                          group: thread.kind == "group",
-                                                          myUserId: myUserId)
-                else { return }
-                body = proj
-                // Group action lines carry their actor in the text now
-                // ("James added …") — prefixing the sender again would
-                // stutter ("James James added …").
-                actorBaked = thread.kind == "group" && proj.action == true
+                let verdict = AppNotify.inspect(blob: blob, key: key)
+                guard verdict.merits else { return }
+                if let proj = ChatFeedModel.renderable(blob, key: key,
+                                                       group: thread.kind == "group",
+                                                       myUserId: myUserId) {
+                    body = proj
+                    // Group action lines carry their actor in the text now
+                    // ("James added …") — prefixing the sender again would
+                    // stutter ("James James added …").
+                    actorBaked = thread.kind == "group" && proj.action == true
+                } else if let notice = verdict.notice {
+                    noticeText = AppNotify.line(notice)
+                } else {
+                    return
+                }
             }
             // The banner text mirrors the iOS extension exactly — and it must
             // never be empty: macOS re-lays-out a communication banner with no
             // body as "app name + sender", dropping the message entirely (a
             // textless app event rendered as the baffling "Eleven / James").
-            var text = markdownPlainText(body.text ?? "")
+            var text = noticeText ?? markdownPlainText(body.text ?? "")
             if text.isEmpty {
                 let n = body.attachments?.count ?? 0
                 text = n > 0 ? (n == 1 ? "📎 Attachment" : "📎 \(n) attachments") : "New message"
             }
+            // A notice speaks for itself — the app wrote it, not a person, so
+            // it never wears a sender prefix.
             // An action line reads as one sentence ("Bob added “buy milk”");
             // in a DM the title already names the sender; groups prefix them.
-            if body.action == true {
+            if noticeText != nil {
+                content.body = text
+            } else if body.action == true {
                 content.body = actorBaked ? text : "\(sender) \(text)"
             } else {
                 content.body = thread.kind == "group" ? "\(sender): \(text)" : text
@@ -1837,7 +1855,7 @@ struct NativeChatView: View {
             // iOS extension applies (CommunicationNotification); a build
             // without the communication entitlement just keeps the banner.
             var deliver: UNNotificationContent = content
-            if let name = resolvedName,
+            if noticeText == nil, let name = resolvedName,
                let styled = CommunicationNotification.decorate(
                    content, senderName: name, senderUID: p.uid,
                    origin: origin, conversationID: tid,

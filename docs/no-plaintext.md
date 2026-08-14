@@ -74,6 +74,12 @@ above stays honest about its scope:
 - **Shape**: the membership graph, thread kinds/visibility, timestamps,
   message/blob sizes, scheduled-message delivery times, push endpoints, the
   hostname itself.
+- **Envelope flags** the sender sets so the server can route without reading:
+  `ephemeral` (relay-only, never stored — typing, live cursors) and `notify`
+  (this message merits a push). Both are one bit about *handling*, never about
+  content; `notify` exists because a mini-app's state traffic must not wake
+  every phone, and only the sender — which can read what it just sent — can
+  answer it (`web/static/apps/README.md § Voice`).
 - **Transient disclosures** (never at rest, documented like the unfurl/Giphy
   exceptions): the unfurl fetch sees URLs; Stripe sees a sellable level's
   name at price-creation time; bot sidecars (deliberate members) decrypt the

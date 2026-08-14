@@ -74,6 +74,11 @@ export const app = defineApp({
   // via addItem; open/close/clear are self-checked), so the authoritative echo
   // re-folds onto the same entity rather than duplicating it.
   optimistic: true,
+  // NOTHING here notifies, stated rather than left to the default: a drawing
+  // is a stream of strokes, so a board that notified would fire a push per
+  // pen-up. You see the lines appear because you're looking at the board; if
+  // you're not, they'll be there when you are.
+  notifies: [],
   initialState: () => ({ open: false, strokes: [] }),
   events: {
     [N.ev("open")]: (s) => (s.open ? s : { ...s, open: true }),

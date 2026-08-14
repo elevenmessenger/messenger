@@ -247,8 +247,12 @@ async function handlePush(event) {
           title = String(msg.notice.title);
           body = msg.notice.body ? String(msg.notice.body) : "";
         } else if (msg.type && msg.type !== "chat" && !msg.text) {
-          // A mini-app event with nothing to say (a vote, a todo tick): stay
-          // silent rather than showing an empty "New message".
+          // A mini-app event with nothing to say (a vote, a whiteboard stroke):
+          // stay silent rather than showing an empty "New message". Belt and
+          // braces — an app declares which of its events merit a notification
+          // (apps.js eventNotifies, default none) and the sender stamps that on
+          // the envelope, so the server normally never pushes these at all.
+          // This still catches one in flight from an older instance.
           return;
         } else {
           const sender = nameFor(msg.uid, msg.name) || "";

@@ -243,6 +243,7 @@ companion that wants *different* group wording implements both, and returning
 | `messageAction`|   | `(msg) => spec \| null`. Adds an item to the chat message menu. |
 | `renderEvent`  |   | `(event, meta) => Node \| null`. An inline line in the message feed. |
 | `notify`       |   | `(event, ctx) => {title, body} \| null`. Speak on a live event (see Voice). |
+| `notifies`     |   | 🤖 Which event types may raise a NOTIFICATION at all — `["add"]` (short names namespace like `ctx.ev`) or a predicate `(event) => bool`. **Default: none.** An event carrying a `notice` is opted in without a declaration. See [Voice](#voice--talking-to-the-user). |
 | `ephemeral`    |   | `(event, ctx) => void`. Handle relay-only events (see Ephemeral events). |
 | `hostEvents`   |   | Like `events`, but HOST-ONLY: folded via `foldHostEvent`, never registered as wire types — a member can't trigger them by posting a typed message. For translating server-enforced mechanisms (chat's reactions/edits/deletes) into fold state. |
 | `snapshot`     |   | Set `false` to opt out of state snapshots (an app whose state IS the log). |
@@ -832,7 +833,11 @@ Rules of thumb (all visible in `remind.js`, the reference implementation):
 - **Store the returned `sid` inside an emitted event.** It's how *any* device —
   not just the one that scheduled — can later `ctx.unschedule(sid)`.
 - **Give a scheduled event a `notice`** (see Voice) — it's usually the whole
-  point of scheduling one.
+  point of scheduling one. 🤖 And note the one asymmetry with `ctx.emit`: a
+  scheduled delivery always pushes (the server holds the ciphertext, so it
+  can't re-ask whether this one merits a notification — asking it to speak at a
+  time IS the declaration). Schedule what should speak; without a `notice` the
+  banner has no words of its own.
 - **Handle `sid === null`** (offline / error): degrade gracefully (remind falls
   back to a best-effort client-side ticker for sid-less items).
 - **The scheduled event is still just an event.** Its fold handler must be
@@ -884,9 +889,52 @@ Apps can speak the moment something happens, wherever the user is:
    },
    ```
 
-App events with neither are silent — a `todo.add` from your other device never
-buzzes anyone. (Chat messages have their own notification path; this section is
-only about app events.)
+3. **A `notifies` declaration** — 🤖 the list of event types that may raise a
+   notification *at all*. This one isn't about wording; it's the gate, and its
+   default is **silence**:
+
+   ```js
+   export const app = defineApp({
+     name: "todo",
+     notifies: ["add"],   // → "todo.add"; short names namespace like ctx.ev
+     // …
+   });
+   ```
+
+   Any event carrying a `notice` is already opted in (that's the "one field,
+   every situation" promise above), so most apps need no list. Reach for
+   `notifies` when the event's words come from the projection chain instead — a
+   `todo.add` says "added “buy milk” to the to-dos" via `chatMessage`, so it
+   needs no notice of its own, only permission to speak. A predicate
+   (`notifies: (e) => e.urgent`) works where the type alone can't decide.
+
+🤖 **Silence is the default, and it's enforced on the wire.** An event with
+none of the three is silent everywhere — a whiteboard stroke never wakes a
+phone. The sender stamps the answer (`eventNotifies`) on the message
+envelope as a plaintext `notify` flag, like `ephemeral`, and the server skips
+the Web Push / APNs fan-out entirely for the ones that say no; the server never
+learns anything more than that one bit. That gate is what makes an event *truly*
+silent on iOS, where a push that arrives must always leave something behind (the
+extension has no notification-filtering entitlement). Native runs the same rule
+for its own local banners (`AppNotify.swift`), reading the declaration out of
+the app's schema where it has one.
+
+An event you DO opt in must have something to say, and **which words reach
+which platform depends on where they come from**:
+
+| the words come from | web push | native banner |
+| ------------------- | -------- | ------------- |
+| `notice` on the event | ✅ | ✅ — the portable one, any app |
+| the event's own `text` | ✅ | only via a native projection |
+| `chatMessage` / `groupFeedMessage` | — | only for apps native projects (schema apps) |
+
+So: a **schema app** can opt in with `notifies` alone and speak everywhere; any
+**other** app that wants to be heard on a phone puts a `notice` on the event
+(that's what `poll.create` does). Opt an event in with no words at all and iOS
+banners a bare "New message" while the web shows nothing — worse than silence.
+
+(Chat messages have their own notification path; this section is only about app
+events.)
 
 ## Ephemeral events — presence without a trace
 
@@ -978,7 +1026,7 @@ blob is encrypted client-side under the thread key; the server can never open it
 
 | capability     | endpoint(s)                              | server learns |
 | -------------- | ---------------------------------------- | ------------- |
-| Event log      | `POST /api/messages`, `GET /api/messages`, WS `msg` | thread, time, size |
+| Event log      | `POST /api/messages`, `GET /api/messages`, WS `msg` | thread, time, size, and whether the event asked to notify (see Voice) |
 | Scheduling     | `POST/GET /api/schedule`, `DELETE /api/schedule/{id}` | thread, delivery time |
 | State snapshots| `GET/PUT /api/threads/{id}/state`        | thread, size, write times |
 | Attachments    | `POST /api/upload`, `GET /api/blob/{id}` | size |
@@ -1197,9 +1245,13 @@ defaulting chain so declaring less still reads well everywhere:
 2. **The thread-list preview** — `preview(e, opts)`, with `opts.you` when
    the host resolved the actor as the reader. No hook → the chat
    projection speaks for the sidebar too, actor-prefixed.
-3. **Notifications** — the event's `notice: {title, body}` when set;
-   otherwise the same projection chain as the preview. State-only events
-   (a whiteboard stroke) project null and stay silent everywhere.
+3. **Notifications** — opt-in, and only the opted-in reach a device at all:
+   an event speaks when it carries `notice: {title, body}` or its type is in
+   the app's `notifies` declaration, and then the projection chain (or the
+   notice) supplies the words. Everything else — a whiteboard stroke, a
+   to-do tick — is silent everywhere, enforced on the wire: the sender
+   stamps a plaintext `notify` flag on the envelope and the server skips the
+   push fan-out (see § Voice).
 
 Native clients honour the same chain: schema apps project natively
 (AppChatProjection mirrors the wording — change both sides + the vectors

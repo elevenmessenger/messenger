@@ -1032,6 +1032,10 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ThreadID string `json:"thread_id"`
 		Blob     string `json:"blob"`
+		// Same notification declaration as the WebSocket "msg" frame, with the
+		// same absent-means-notify default (see wsIn.Notify) — native mini-apps
+		// emit over this REST path, so it needs the flag too.
+		Notify *bool `json:"notify"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1068,8 +1072,11 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: body.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 	s.broadcastToThread(body.ThreadID, out)
-	// Notify the thread's other members (not the poster), best-effort, async.
-	go s.pushNewMessage(m.Blob, body.ThreadID, token, m.ID, m.CreatedAt)
+	// Notify the thread's other members (not the poster), best-effort, async —
+	// unless the poster declared this one silent (see wsIn.Notify).
+	if wantsPush(body.Notify) {
+		go s.pushNewMessage(m.Blob, body.ThreadID, token, m.ID, m.CreatedAt)
+	}
 	writeJSON(w, http.StatusOK, m)
 }
 

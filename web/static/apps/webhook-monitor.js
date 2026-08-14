@@ -15,6 +15,16 @@ export const app = defineApp({
   // Works in personal threads, group chats, and space-wide
   places: ["you", "chat", "space"],
 
+  // No `notifies` declaration here, deliberately, and it would be inert if
+  // there were one: these events are posted by the INGEST SIDECAR
+  // (internal/hooks), not by a client, so nothing in the browser gets to stamp
+  // the envelope's notify flag — the sidecar's post keeps the default. What
+  // the clients then do is the contract in test/event-vectors/webhooks.json: a
+  // webhook event says nothing on its own, so it raises no banner anywhere.
+  // A future consumer app that DOES want a webhook to speak (a CI dashboard
+  // claiming webhooks.github) gives the event words — the sidecar would have
+  // to put a `notice` on it. Watching a monitor is not that: you open it.
+
   initialState: () => ({ events: [] }),
 
   // Listen for any webhooks.* events. The key here is "webhooks.test" but the
