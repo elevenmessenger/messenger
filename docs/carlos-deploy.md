@@ -211,11 +211,14 @@ the same data-safety contract as `lchat remove`.
   Do it while the app has exactly one space: any instance restarting during
   that window adopts the same token. Store the token where the fleet's
   admin tokens live, not in the deployment bucket.
-- **Sealed secrets aren't available on this deployment.** `carlos secrets
-  set` refuses ("this console does not serve one") — no
+- **Sealed secrets aren't available on this deployment yet.** `carlos
+  secrets set` refuses ("this console does not serve one") — no
   `CARLOS_SECRETS_PUBKEY` in the console's environment. Plain `carlos env`
   does deliver (measured: ~30s from `env sync` to a bounced instance), so
-  the sealing half is what's missing, not delivery.
+  the sealing half is what's missing, not delivery. Nothing in provisioning
+  ever mints the keypair, which is why: carlosframework/platform#190. The
+  pair for this deployment is minted and waiting to be installed — see
+  "Turning sealed secrets on" below.
 - **The E2EE story is unchanged and unaffected.** CARLOS moves opaque
   release bytes and per-app config; it never sees thread keys, message
   content, or a member's private key — the server process it runs is the
@@ -257,7 +260,8 @@ ANTHROPIC_API_KEY=...                           # omit → the deterministic
                                                 #   command floor, no model
 ```
 
-**What blocks it: nothing on CARLOS writes that file.** The activator only
+**What blocks it: nothing on CARLOS writes that file**
+(carlosframework/platform#192). The activator only
 reads it, and config sync refuses the name outright — `internal/appconfig/
 syncexec.go`: "`<host>.env` and `<host>-sidecar.env` are other owners' files
 and are never candidates". `carlos env set` writes `<host>.config.env`, a
@@ -277,10 +281,45 @@ Three things to settle before turning it on, once it can be:
   wakes the instance, then the sidecar), but member-bot charters
   (`internal/bot/chartersched.go`) don't fire while hibernating. Decide
   whether bot-bearing spaces hibernate at all.
-- **The bot's private key would not survive a move.** Session files hold the
-  bot's identity, and CARLOS's hibernation parks only `*.db` in S3
+- **The bot's private key would not survive a move**
+  (carlosframework/platform#191). Session files hold the bot's identity, and
+  CARLOS's hibernation parks only `*.db` in S3
   (`internal/ops/litestream.go` globs exactly that). An instance rehydrated
-  on another box comes back with no session and a spent one-time invite.
+  on another box comes back with no session and a spent one-time invite. The
+  fix that doesn't wait on the platform is ours: keep bot identities *in* the
+  instance database, where replication already reaches.
 - **`ANTHROPIC_API_KEY` would sit in the clear** in the deployment bucket
   while sealed secrets are unavailable. Configure `CARLOS_SECRETS_PUBKEY`
   on the console first.
+
+## Turning sealed secrets on (pending, needs box access)
+
+`carlos secrets set` seals client-side against a public key the console
+serves, and a host opens the sealed values with the private half. Neither is
+minted by provisioning (carlosframework/platform#190), so a fresh deployment
+has no sealed path at all — every credential would otherwise live in plain
+`carlos env`, i.e. readable in the deployment bucket.
+
+The pair for `carlos.exciting.io` is minted and stored beside the release key
+at `~/secrets/carlos-exciting-io/secrets-key.env` (0600), alongside
+`release-key.env`. It is the mirror image of that key: the **public** half
+only encrypts and can live anywhere (CI, laptops), the **private** half
+decrypts and belongs in exactly two places — a secret manager, and every
+host's `/etc/carlos/host.env`.
+
+Two placements finish it, both root on the box:
+
+1. **Console** environment: `CARLOS_SECRETS_PUBKEY=<public half>`, then
+   restart the console (adoption swaps a symlink; it does not restart
+   processes).
+2. **Every host's** `/etc/carlos/host.env`: `CARLOS_SECRETS_KEY=<private
+   half>`, then restart `carlos-agent`.
+
+Then `carlos secrets set -app eleven KEY=value` seals against the console's
+served key with nothing set in your own shell, and the hourly/fast config
+loops materialize it on the box.
+
+**Migrate an app's config into the bucket before enabling the key on its
+hosts**: once a manifest object exists for an app, the bucket is
+authoritative for its env files, so a fully-unset app converges to empty. An
+app with no manifest at all is left alone.
