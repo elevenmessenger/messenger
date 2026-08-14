@@ -45,4 +45,26 @@ final class AppNotifyTests: XCTestCase {
         XCTAssertEqual(AppNotify.declaredTypes("remind"), [])
         XCTAssertEqual(AppNotify.declaredTypes("nosuchapp"), [])
     }
+
+    // The notice is what an app native has no projection for says — a poll,
+    // a member-built app. Both halves ride in the banner body; the title slot
+    // belongs to the chat, as it does for every other notification.
+    func testNoticeCarriesTheWords() {
+        let v = AppNotify.inspect(event: [
+            "type": "poll.create",
+            "q": "Lunch?",
+            "notice": ["title": "📊 New poll", "body": "Lunch?"],
+        ])
+        XCTAssertTrue(v.merits)
+        XCTAssertEqual(v.notice, AppNotify.Notice(title: "📊 New poll", body: "Lunch?"))
+        XCTAssertEqual(v.notice.map(AppNotify.line), "📊 New poll — Lunch?")
+
+        // A title on its own stands alone (no dangling dash).
+        let bare = AppNotify.inspect(event: ["type": "x.y", "notice": ["title": "Board cleared"]])
+        XCTAssertEqual(bare.notice.map(AppNotify.line), "Board cleared")
+
+        // Silent events bring no words, and a chat message isn't ours to word.
+        XCTAssertNil(AppNotify.inspect(event: ["type": "board.stroke"]).notice)
+        XCTAssertNil(AppNotify.inspect(event: ["text": "hello"]).notice)
+    }
 }

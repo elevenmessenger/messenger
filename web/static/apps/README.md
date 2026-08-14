@@ -915,14 +915,23 @@ envelope as a plaintext `notify` flag, like `ephemeral`, and the server skips
 the Web Push / APNs fan-out entirely for the ones that say no; the server never
 learns anything more than that one bit. That gate is what makes an event *truly*
 silent on iOS, where a push that arrives must always leave something behind (the
-extension has no notification-filtering entitlement). Native honours the same
-declaration for its own local banners — from the app's schema, where the app has
-one (`AppNotify.swift`) — so an app that wants to speak on every platform either
-carries a `notice` or is a schema app.
+extension has no notification-filtering entitlement). Native runs the same rule
+for its own local banners (`AppNotify.swift`), reading the declaration out of
+the app's schema where it has one.
 
-An event you DO opt in must have something to say: a `notice`, or a
-`chatMessage`/`groupFeedMessage` projection. Opting in an event with neither
-buys a banner that reads "New message" — worse than silence.
+An event you DO opt in must have something to say, and **which words reach
+which platform depends on where they come from**:
+
+| the words come from | web push | native banner |
+| ------------------- | -------- | ------------- |
+| `notice` on the event | ✅ | ✅ — the portable one, any app |
+| the event's own `text` | ✅ | only via a native projection |
+| `chatMessage` / `groupFeedMessage` | — | only for apps native projects (schema apps) |
+
+So: a **schema app** can opt in with `notifies` alone and speak everywhere; any
+**other** app that wants to be heard on a phone puts a `notice` on the event
+(that's what `poll.create` does). Opt an event in with no words at all and iOS
+banners a bare "New message" while the web shows nothing — worse than silence.
 
 (Chat messages have their own notification path; this section is only about app
 events.)

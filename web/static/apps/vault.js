@@ -166,6 +166,13 @@ export const app = defineApp({
   // UI is hidden (docs/space-apps.md § The pullback) — restore by adding
   // "space" back to this line.
   places: ["you", "chat"],
+  // Nothing here notifies, and that's a security choice, not an oversight:
+  // push is one of the surfaces this app deliberately stays out of (see the
+  // header — a secret's NAME never reaches the conversation, its previews, or
+  // a notification). A group learns that the vault was touched from the feed
+  // line, where the words are already unnamed and already scoped to people who
+  // opened the chat.
+  notifies: [],
   initialState: () => ({ items: [], log: [], keyring: null }),
   events: {
     "vault.add": (s, e) => {
