@@ -123,21 +123,29 @@ deploy can prove *which* binary is serving rather than that *something* is.
 
 ```sh
 carlos env set -app eleven "LCHAT_GROUP_NAME=Eleven on CARLOS"
-carlos env set -app eleven "LCHAT_HOME_ORIGIN=none"
 carlos env list -app eleven
 carlos env sync -app eleven      # ask for immediate convergence
 ```
 
-`LCHAT_HOME_ORIGIN=none` is not optional dressing — **without it the space is
-unreachable.** `index.html` bounces a signed-out visitor to the home server
-before first paint, and unset means the *shared* home server
-(`home.elevenmessenger.com`), which has never heard of a CARLOS space: every
-new arrival lands on a dead end. The explicit word says "no home server" (a
-thing an empty variable cannot say, since unset has to keep meaning the
-default) and the whole client already reads that as standalone. The cost is
-the passkey-backup and sign-in-with-Eleven affordances, which a space outside
-the hosted product has no use for anyway; point it at a `home` you run
-instead if you want them back.
+**The home server, and the bounce it causes.** `index.html` sends a
+signed-out visitor to `window.__homeOrigin` before first paint — that is the
+hosted product's front door, and a CARLOS space keeps it: `LCHAT_HOME_ORIGIN`
+stays unset, so the space points at `home.elevenmessenger.com` like any
+other, and members get passkey backup and "Continue with your Eleven
+sign-in".
+
+What that means in practice on a space home has never heard of: **enter
+through the invite link, not the root.** `/join/...` does not bounce, so the
+first member joins normally and every visit afterwards has a session and
+lands in the space. `?stay=1` opens the root without the bounce if you need
+it while signed out.
+
+A space that genuinely wants no home server at all — an air-gapped or
+fully self-contained deployment — says so explicitly with
+`LCHAT_HOME_ORIGIN=none` (or `off`); an *empty* value cannot say it, because
+unset has to keep meaning the shared home server. That trades away passkey
+backup and sign-in-with-Eleven, so it is a deliberate choice, not the
+default: point it at a `home` you run instead if you want those back.
 
 Config lands in the deployment bucket and materializes on the box as
 `/data/<host>.config.env`, under the instance's own `/data/<host>.env`
