@@ -255,8 +255,15 @@ extension SchemaAppStore: SchemaActionIO {
               let blob = try? key.encryptData(data) else { return false }
         var comps = URLComponents(url: base.appending(path: "api/messages"), resolvingAgainstBaseURL: false)!
         comps.queryItems = [URLQueryItem(name: "token", value: instance.deviceToken)]
+        // Does this event merit a notification? The server can't read the
+        // ciphertext, so we answer on the envelope (AppNotify, the twin of the
+        // web's eventNotifies) and it skips the push fan-out for the ones that
+        // don't — a to-do tick never buzzes anyone's phone. Default: silence,
+        // unless the app's schema declared otherwise.
+        let notify = AppNotify.merits(event: (stamped.anyValue as? [String: Any]) ?? [:])
         guard let url = comps.url,
-              let body = try? JSONSerialization.data(withJSONObject: ["thread_id": thread.id, "blob": blob]) else { return false }
+              let body = try? JSONSerialization.data(
+                  withJSONObject: ["thread_id": thread.id, "blob": blob, "notify": notify]) else { return false }
         publish(SchemaEngine.fold(schema, state: state, event: stamped))
         let prev = sendChain
         // Strong self: a queued send must survive cache eviction of the store.

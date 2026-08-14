@@ -43,6 +43,12 @@ export const app = defineApp({
   // thread list read as a bug) — the reducer needs nothing more, so restoring
   // it is adding "space" back to this line.
   places: ["you", "chat"],
+  // Which events merit a notification (default: none — a tick or a re-order
+  // never buzzes anyone). Adding to a SHARED list is the one that does: it's
+  // someone telling the group something. Your own adds never buzz your other
+  // devices — the server drops the sender's own user from the fan-out. Declared
+  // in the schema so native reads the same list (AppNotify.swift).
+  notifies: schema.notifies,
   initialState: schemaInitialState(schema),
   events: schemaEvents(schema),
   commands: {

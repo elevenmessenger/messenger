@@ -89,6 +89,7 @@ import {
   seedThread as seedAppThread,
   takeSnapshot,
   notifyLive,
+  eventNotifies,
   renderApp as renderMiniApp,
   appByName,
   appCatalogReport,
@@ -4416,8 +4417,13 @@ setEmitTransport(async (threadId, event) => {
   const head = integrity.gossipOut();
   if (head) payload._ckpt = head;
   optimisticEmit(threadId, payload, cid);
+  // Does this event merit a notification? The server can't read the ciphertext,
+  // so we answer on the envelope (eventNotifies; hub.go wsIn.Notify) and it
+  // skips the push fan-out for the ones that don't — a whiteboard stroke never
+  // wakes a phone. Default: silence, unless the app declared otherwise.
+  const notify = eventNotifies(payload);
   return encrypt(key, payload).then((blob) => {
-    ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+    ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob, notify }));
     return true;
   });
 });

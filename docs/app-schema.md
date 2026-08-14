@@ -58,6 +58,7 @@ against both.
   "title": "To-do",
   "glyph": "✓",
   "collection": "items",
+  "notifies":  ["todo.add"],
 
   "state":     { … the data shape … },
   "events":    { … how events fold into state … },
@@ -70,6 +71,12 @@ against both.
 ```
 
 `collection` names the primary list in `state` that views bind to.
+
+🤖 `notifies` lists the event types that may raise a **notification** — the
+declaration both platforms read from this one file (web: `defineApp`'s
+`notifies`; native: `AppNotify.swift`). Omit it and the app's events are
+silent, which is the default for every app: only an event carrying its own
+`notice` (Reminders' fire) or a declared type ever buzzes a device.
 
 ### Values, references, conditions, templates
 

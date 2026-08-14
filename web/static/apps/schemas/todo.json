@@ -5,6 +5,7 @@
   "glyph": "✓",
   "blurb": "Create a to-do list",
   "collection": "items",
+  "notifies": ["todo.add"],
   "state": {
     "items": {
       "key": "id",

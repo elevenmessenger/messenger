@@ -98,7 +98,14 @@ into the bound thread), `schedule`/`unschedule` (server-fired future events,
 `meName`, `threadId`, `place`, `reply`, `panel`, `open`, `interval`,
 `onCleanup`. **Memory** is automatic: folded state snapshots to
 `GET/PUT /api/threads/{id}/state` (encrypted, optimistic-versioned, 409 →
-refold + retry). **Voice** is `notice`/`notify` on events.
+refold + retry). **Voice** is `notice`/`notify` on events — and whether an
+event may notify *at all* is the app's own declaration too (`notifies`,
+default none). A client implements that in two places: the sender stamps the
+answer on the message envelope (`notify`, so the server skips the push
+fan-out), and any client-side banner path re-checks it. Native's copy is
+`AppNotify.swift`, reading the same `notifies` list out of the bundled app
+schema; the Mac's WebSocket-driven local banners are the path that *only* that
+check covers.
 
 ### What the server provides — and why this needs no server changes
 

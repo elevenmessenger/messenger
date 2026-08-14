@@ -1795,16 +1795,21 @@ struct NativeChatView: View {
                     UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
                 return
             }
-            // An APP EVENT banners only what a feed would say — the same
-            // renderable() projection the iOS extension uses. A whiteboard
-            // stroke or a todo re-order (state-only, no projection) stays
-            // SILENT instead of buzzing "New message"; a projected event
-            // speaks the app's own line ("added “buy milk”"), and apps
-            // customise further via their events' notice field, which the
-            // projections already read (remind.fire).
+            // An APP EVENT banners only when its app says it's worth
+            // interrupting for — silent by default (AppNotify, the native twin
+            // of the web's eventNotifies): a whiteboard stroke or a to-do tick
+            // never buzzes, while a fired reminder or an add to a shared list
+            // does. These banners come off the WEBSOCKET, so the server's push
+            // gate (hub.go wsIn.Notify) never applies here — this check is the
+            // whole filter on this path.
+            //
+            // What it says is the same renderable() projection the iOS
+            // extension uses: the app's own line ("added “buy milk”"), a
+            // reminder's own words via its notice.
             var body = p
             var actorBaked = false
             if !p.isRenderableChat {
+                guard AppNotify.merits(blob: blob, key: key) else { return }
                 guard let proj = ChatFeedModel.renderable(blob, key: key,
                                                           group: thread.kind == "group",
                                                           myUserId: myUserId)

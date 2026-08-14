@@ -23,6 +23,7 @@ import {
   setToast,
   messageActionsFor,
   notifyLive,
+  eventNotifies,
   deliverEphemeral,
   appPreview,
   appUnread,
@@ -1033,6 +1034,57 @@ await test("notifyLive: app events never floating-toast; a hidden page gets a sy
     globalThis.document = priorDoc;
     globalThis.Notification = priorNote;
   }
+});
+
+await test("eventNotifies: silence by default; a notice or a `notifies` entry speaks", () => {
+  // A quiet app: strokes are state, not news. It declares nothing.
+  defineApp({
+    name: "scribble",
+    title: "Scribble",
+    glyph: "✎",
+    scope: "system",
+    initialState: () => ({}),
+    events: { "scribble.stroke": (s) => s, "scribble.clear": (s) => s },
+  });
+  // A declaring app — short names namespace exactly like ctx.ev.
+  defineApp({
+    name: "chores",
+    title: "Chores",
+    glyph: "🧹",
+    scope: "system",
+    notifies: ["add"],
+    initialState: () => ({}),
+    events: { "chores.add": (s) => s, "chores.done": (s) => s },
+  });
+
+  // Not a mini-app event at all — a plain chat message notifies, as always.
+  assert.equal(eventNotifies({ text: "hello" }), true);
+  assert.equal(eventNotifies({ type: "chat", text: "hello" }), true);
+  assert.equal(eventNotifies(null), true);
+
+  // The default: an undeclared app event never buzzes a phone.
+  assert.equal(eventNotifies({ type: "scribble.stroke", points: [] }), false);
+  assert.equal(eventNotifies({ type: "chores.done", id: "1" }), false);
+
+  // Two ways to speak: the declaration…
+  assert.equal(eventNotifies({ type: "chores.add", text: "sweep" }), true);
+  // …and a notice riding the event, which needs no declaration (it's the one
+  // field that alerts everywhere — see notifyLive).
+  assert.equal(eventNotifies({ type: "scribble.clear", notice: { title: "Board cleared" } }), true);
+  assert.equal(eventNotifies({ type: "scribble.clear", notice: { body: "no title" } }), false);
+
+  // A predicate form, for a decision the type alone can't make.
+  defineApp({
+    name: "watch",
+    title: "Watch",
+    glyph: "👁",
+    scope: "system",
+    notifies: (e) => e.urgent === true,
+    initialState: () => ({}),
+    events: { "watch.tick": (s) => s },
+  });
+  assert.equal(eventNotifies({ type: "watch.tick", urgent: true }), true);
+  assert.equal(eventNotifies({ type: "watch.tick" }), false);
 });
 
 await test("command reply: only confirmations (those with a `short`) calm down", () => {

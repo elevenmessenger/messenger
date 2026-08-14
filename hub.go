@@ -127,7 +127,22 @@ type wsIn struct {
 	// live cursors). The flag lives on the envelope, not the ciphertext, so the
 	// server can honour it while staying blind to the content.
 	Ephemeral bool `json:"ephemeral,omitempty"`
+	// Notify says whether this message merits a NOTIFICATION — a Web Push /
+	// APNs wake-up. Same envelope trick as Ephemeral: the server can't read
+	// the ciphertext, so the sender, which knows what it just sent, declares
+	// it, and the server honours it while staying blind to the content. A
+	// mini-app declares which of its event types merit one (default: none),
+	// so a whiteboard stroke never wakes a phone.
+	//
+	// A POINTER because absent must mean "notify": every chat message, and
+	// every client that predates the flag, keeps today's behaviour. Only a
+	// caller that deliberately says false is silenced.
+	Notify *bool `json:"notify,omitempty"`
 }
+
+// wantsPush reads the envelope's notify flag with the compatibility default —
+// absent (a chat message, an older client) notifies (see wsIn.Notify).
+func wantsPush(notify *bool) bool { return notify == nil || *notify }
 
 type wsOut struct {
 	Type      string `json:"type"`
@@ -322,8 +337,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: in.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 			s.broadcastToThread(in.ThreadID, out)
-			// Notify the thread's other members (not the sender), best-effort, async.
-			go s.pushNewMessage(m.Blob, in.ThreadID, token, m.ID, m.CreatedAt)
+			// Notify the thread's other members (not the sender), best-effort,
+			// async — but only when the sender said this one merits it. A
+			// silenced app event still stores and still fans out live; it just
+			// doesn't buzz anyone (see wsIn.Notify).
+			if wantsPush(in.Notify) {
+				go s.pushNewMessage(m.Blob, in.ThreadID, token, m.ID, m.CreatedAt)
+			}
 
 		case "edit":
 			if in.MessageID <= 0 || in.Blob == "" || len(in.Blob) > maxBlobBytes ||
