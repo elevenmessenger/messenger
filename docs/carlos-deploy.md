@@ -123,9 +123,21 @@ deploy can prove *which* binary is serving rather than that *something* is.
 
 ```sh
 carlos env set -app eleven "LCHAT_GROUP_NAME=Eleven on CARLOS"
+carlos env set -app eleven "LCHAT_HOME_ORIGIN=none"
 carlos env list -app eleven
 carlos env sync -app eleven      # ask for immediate convergence
 ```
+
+`LCHAT_HOME_ORIGIN=none` is not optional dressing — **without it the space is
+unreachable.** `index.html` bounces a signed-out visitor to the home server
+before first paint, and unset means the *shared* home server
+(`home.elevenmessenger.com`), which has never heard of a CARLOS space: every
+new arrival lands on a dead end. The explicit word says "no home server" (a
+thing an empty variable cannot say, since unset has to keep meaning the
+default) and the whole client already reads that as standalone. The cost is
+the passkey-backup and sign-in-with-Eleven affordances, which a space outside
+the hosted product has no use for anyway; point it at a `home` you run
+instead if you want them back.
 
 Config lands in the deployment bucket and materializes on the box as
 `/data/<host>.config.env`, under the instance's own `/data/<host>.env`
@@ -142,8 +154,9 @@ carlos promote -account bab -app eleven "$VER" canary/eleven
 ```
 
 Every instance following that channel picks the new release up on the box's
-next adoption pass. `carlos rollback -app eleven <channel> <older-version>`
-points a channel back.
+next adoption pass — measured at roughly 15 seconds from `promote` to the new
+`build` in `/api/version`, not the hourly worst case.
+`carlos rollback -app eleven <channel> <older-version>` points a channel back.
 
 ### Adding another space
 
