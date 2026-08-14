@@ -190,6 +190,16 @@ func main() {
 		case "bot":
 			runBotCmd(os.Args[2:])
 			return
+		// `sidecar` is `bot` under the platform-neutral name. CARLOS spawns a
+		// host's sidecar as `<binary> sidecar run` (its activator's co-spawn,
+		// itself modelled on ours — its env file is `<host>-sidecar.env`, our
+		// `<host>-bot.env` renamed), and that argv is fixed: the platform has
+		// no per-app knob for it, deliberately. One synonym is the whole of
+		// what it costs us to be spawnable there, and `bot` stays the name in
+		// our own docs, units and activator.
+		case "sidecar":
+			runBotCmd(os.Args[2:])
+			return
 		case "add-hooks":
 			runAddHooks(os.Args[2:])
 			return
@@ -325,12 +335,7 @@ func main() {
 	}
 	hub := newHub()
 	go hub.run()
-	// TrimSpace guards against env-injection paths that add surrounding whitespace;
-	// fall back to the shared home server when unset.
-	homeOrigin := strings.TrimSpace(os.Getenv("LCHAT_HOME_ORIGIN"))
-	if homeOrigin == "" {
-		homeOrigin = defaultHomeOrigin
-	}
+	homeOrigin := resolveHomeOrigin(os.Getenv("LCHAT_HOME_ORIGIN"))
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
 		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
 		fetchURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_FETCH_URL")), "/"),
@@ -659,6 +664,8 @@ func (s *Server) handler() http.Handler {
 	// Frontend build version — clients poll this on returning to the app and reload
 	// if it changed (auto-update). No auth: it's just a build hash.
 	mux.HandleFunc("GET /api/version", s.getVersion)
+	// Platform liveness probe (CARLOS app contract) — no auth, no body but "ok".
+	mux.HandleFunc("GET /healthz", s.getHealthz)
 	mux.HandleFunc("GET /api/update-prefs", s.getUpdatePrefs)
 	mux.HandleFunc("GET /api/changelog", s.getChangelog)
 	// The mini-app authoring guide. Static documentation compiled into the
@@ -838,6 +845,35 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 // unset. See the enrolment cross-origin contract (web/static/backup.js).
 const defaultHomeOrigin = "https://home.elevenmessenger.com"
 
+// resolveHomeOrigin turns LCHAT_HOME_ORIGIN into the origin the page publishes
+// as window.__homeOrigin. Three cases, and the third is the point:
+//
+//   - unset — the shared home server, so every instance the fleet already runs
+//     keeps the behaviour it has;
+//   - a URL — that home server (a self-hoster running their own `home`);
+//   - anything else ("none", "off") — this space has NO home server.
+//
+// That third case needs a word of its own because an empty variable can't say
+// it: unset and empty are the same string, and unset has to keep meaning the
+// default. It matters because index.html bounces a signed-out visitor straight
+// to __homeOrigin before first paint — so a space the home server has never
+// heard of (a self-hosted box, a CARLOS instance) would send every new arrival
+// to a dead end. Empty is already how the client reads "no home server"
+// everywhere it looks (backup.js's canRestore, adddevice.js, the bounce's own
+// http check), so normalising to it here needs no client change.
+//
+// TrimSpace guards against env-injection paths that add surrounding whitespace.
+func resolveHomeOrigin(env string) string {
+	v := strings.TrimSpace(env)
+	switch {
+	case v == "":
+		return defaultHomeOrigin
+	case !strings.HasPrefix(v, "http"):
+		return ""
+	}
+	return v
+}
+
 // The apps this deployment's instances associate with (team + bundle ids) —
 // public by definition (they ship in every AASA file and in the apps
 // themselves). The Mac id is the server half of Mac universal links
@@ -883,6 +919,19 @@ func frontendVersion() string {
 // a deploy can confirm the intended binary is actually the one now serving.
 func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"version": s.version, "build": buildVersion})
+}
+
+// getHealthz is the platform liveness probe: 200 and nothing else. The CARLOS
+// app contract (`carlos vet -boot`) requires a binary to answer GET /healthz
+// with 200 within 10s of exec, and its activator health-gates a woken instance
+// the same way. Deliberately untokened and body-free — it reveals only that a
+// process is up, never instance data — and it touches no database, so it stays
+// honest about the process rather than about SQLite.
+func (s *Server) getHealthz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok\n"))
 }
 
 // ChangelogEntry is one embedded release note (see the changelogFS comment).
