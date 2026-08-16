@@ -85,6 +85,22 @@ export function coverWait(brandAgeMs, quoteAgeMs) {
   return 0;
 }
 
+// Forces the still-unopened stages to their natural t0-relative offsets, so a
+// cache-cold boot that resolves before the smoke's gate still gets the full
+// reveal — never compressed, never delayed past what an organic boot would
+// have shown — instead of the plain-fade exit. Already-opened stages pass
+// through unchanged; sceneAt always chains off the (possibly just-
+// synthesized) qStart, which chains off the (possibly just-synthesized)
+// brandAt. Relies on STAGE_BRAND/BRAND_FADE/BRAND_DWELL/MIN_READ, defined
+// further down the file — safe, since this only runs once those are
+// initialized (same pattern coverWait already uses with MIN_READ).
+export function forceSceneTimestamps(S) {
+  const brandAt = S.brandAt != null ? S.brandAt : S.t0 + STAGE_BRAND;
+  const qStart = S.qStart != null ? S.qStart : brandAt + BRAND_FADE + BRAND_DWELL;
+  const sceneAt = S.sceneAt != null ? S.sceneAt : qStart + MIN_READ;
+  return { brandAt, qStart, sceneAt };
+}
+
 // ---- the quotes -----------------------------------------------------------
 // Something to actually read while the green drifts. The deck order and a
 // pointer persist in localStorage, so a member never meets the same quote
