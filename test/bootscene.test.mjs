@@ -132,7 +132,7 @@ test("the shipped library is valid, generous, and deduped", () => {
 
 test("forceSceneTimestamps: nothing entered — schedules all three at their natural t0-relative offsets", () => {
   const t0 = 100000;
-  const t = forceSceneTimestamps({ t0, brandAt: null, qStart: null, sceneAt: null });
+  const t = forceSceneTimestamps({ t0, brandAt: null, qStart: null, sceneAt: null }, t0);
   assert.equal(t.brandAt, t0 + 500, "brand at STAGE_BRAND");
   assert.equal(t.qStart, t0 + 500 + 350 + 500, "quote once the brand's fade+dwell would be spent");
   assert.equal(t.sceneAt, t0 + 500 + 350 + 500 + 2200 + 1000, "scene once the quote's min read would be spent");
@@ -142,7 +142,7 @@ test("forceSceneTimestamps: nothing entered — schedules all three at their nat
 test("forceSceneTimestamps: brand already entered — passes it through, chains the rest off it", () => {
   const t0 = 100000,
     brandAt = 100200; // a real tick can land anywhere at/after its own gate
-  const t = forceSceneTimestamps({ t0, brandAt, qStart: null, sceneAt: null });
+  const t = forceSceneTimestamps({ t0, brandAt, qStart: null, sceneAt: null }, t0);
   assert.equal(t.brandAt, brandAt, "an already-entered stage is never rescheduled");
   assert.equal(t.qStart, brandAt + 350 + 500);
   assert.equal(t.sceneAt, brandAt + 350 + 500 + 2200 + 1000);
@@ -152,29 +152,44 @@ test("forceSceneTimestamps: brand and quote already entered — only sceneAt is 
   const t0 = 0,
     brandAt = 500,
     qStart = 1400;
-  const t = forceSceneTimestamps({ t0, brandAt, qStart, sceneAt: null });
+  const t = forceSceneTimestamps({ t0, brandAt, qStart, sceneAt: null }, t0);
   assert.equal(t.brandAt, brandAt, "unchanged");
   assert.equal(t.qStart, qStart, "unchanged");
   assert.equal(t.sceneAt, qStart + 2200 + 1000);
 });
 
-test("forceSceneTimestamps: every synthesized timestamp lands strictly after any now that could have triggered it", () => {
+test("forceSceneTimestamps: every synthesized timestamp lands at or after the now that could have triggered it", () => {
   // finishBootScene only calls this while S.sceneAt is still null, which per
   // the staged-cover invariant means every still-open stage's natural gate
   // hasn't fired yet (the scene's rAF tick runs continuously, so an elapsed
-  // gate would already have set the field) — so `now` must be strictly
-  // before whichever offsets this synthesizes. Sweep the boundary.
+  // gate would already have set the field) — so `now` must be at or before
+  // whichever offsets this synthesizes (the floor makes equality possible
+  // too — see the stale-ticker test below). Sweep the boundary.
   const t0 = 0;
-  const t = forceSceneTimestamps({ t0, brandAt: null, qStart: null, sceneAt: null });
   for (const now of [0, 1, 250, 499]) {
-    assert.ok(t.brandAt > now, `brandAt must be ahead of now=${now}`);
-    assert.ok(t.qStart > now);
-    assert.ok(t.sceneAt > now);
+    const t = forceSceneTimestamps({ t0, brandAt: null, qStart: null, sceneAt: null }, now);
+    assert.ok(t.brandAt >= now, `brandAt must be at/ahead of now=${now}`);
+    assert.ok(t.qStart >= now);
+    assert.ok(t.sceneAt >= now);
   }
 });
 
+test("forceSceneTimestamps: a stale ticker (backgrounded tab) floors every synthesized stage at now, keeping full spacing", () => {
+  // A throttled/suspended rAF means real time can be far past the natural
+  // t0-relative schedule (natural sceneAt here would be 4550) by the time
+  // finishBootScene runs. The floor must anchor the WHOLE reveal to now
+  // instead of collapsing it into the past — each stage still gets its full
+  // natural spacing from the one before, just starting at now instead of at
+  // the stale t0-relative offset.
+  const now = 50000;
+  const t = forceSceneTimestamps({ t0: 0, brandAt: null, qStart: null, sceneAt: null }, now);
+  assert.equal(t.brandAt, now, "floored — brand starts immediately");
+  assert.equal(t.qStart, now + 350 + 500, "chains off the floored brandAt");
+  assert.equal(t.sceneAt, t.qStart + 2200 + 1000, "chains off the floored qStart");
+});
+
 test("forceSceneTimestamps: worst-case total to full exit matches the organic ceiling (~6.36s)", () => {
-  const t = forceSceneTimestamps({ t0: 0, brandAt: null, qStart: null, sceneAt: null });
+  const t = forceSceneTimestamps({ t0: 0, brandAt: null, qStart: null, sceneAt: null }, 0);
   const SCENE_FADE = 700,
     PUNCH = 190,
     HOLD = 400,

@@ -91,13 +91,21 @@ export function coverWait(brandAgeMs, quoteAgeMs) {
 // have shown — instead of the plain-fade exit. Already-opened stages pass
 // through unchanged; sceneAt always chains off the (possibly just-
 // synthesized) qStart, which chains off the (possibly just-synthesized)
-// brandAt. Relies on STAGE_BRAND/BRAND_FADE/BRAND_DWELL/MIN_READ, defined
-// further down the file — safe, since this only runs once those are
-// initialized (same pattern coverWait already uses with MIN_READ).
-export function forceSceneTimestamps(S) {
-  const brandAt = S.brandAt != null ? S.brandAt : S.t0 + STAGE_BRAND;
-  const qStart = S.qStart != null ? S.qStart : brandAt + BRAND_FADE + BRAND_DWELL;
-  const sceneAt = S.sceneAt != null ? S.sceneAt : qStart + MIN_READ;
+// brandAt. Every synthesized value is also floored at `now`: the natural
+// t0-relative offset assumes the cover's rAF tick has been running
+// continuously since t0, which is false for a backgrounded tab (browsers
+// throttle/suspend rAF there) — without the floor a stale ticker would
+// synthesize timestamps into the past, snapping the reveal to instantly
+// full-brightness instead of playing it. Flooring at now instead still gives
+// a stale ticker the FULL reveal, just anchored to whenever this actually
+// runs rather than to a schedule computed against a far-past t0. Relies on
+// STAGE_BRAND/BRAND_FADE/BRAND_DWELL/MIN_READ, defined further down the file
+// — safe, since this only runs once those are initialized (same pattern
+// coverWait already uses with MIN_READ).
+export function forceSceneTimestamps(S, now) {
+  const brandAt = S.brandAt != null ? S.brandAt : Math.max(now, S.t0 + STAGE_BRAND);
+  const qStart = S.qStart != null ? S.qStart : Math.max(now, brandAt + BRAND_FADE + BRAND_DWELL);
+  const sceneAt = S.sceneAt != null ? S.sceneAt : Math.max(now, qStart + MIN_READ);
   return { brandAt, qStart, sceneAt };
 }
 
@@ -466,8 +474,10 @@ export function startBootScene() {
     last = now;
     if (!S.reduced) stepChoreo(S, now);
     stepCover(S, now);
-    // nothing to draw while the smoke's stage hasn't opened (canvas is clear)
-    if (!S.reduced && S.sceneAt != null) drawFrame(S, dt, now);
+    // nothing to draw while the smoke's stage hasn't opened (canvas is clear),
+    // or before a FORCED future sceneAt actually arrives — the canvas' own
+    // opacity is still 0 until then, so drawing earlier is wasted work
+    if (!S.reduced && S.sceneAt != null && now >= S.sceneAt) drawFrame(S, dt, now);
     S.raf = requestAnimationFrame(tick);
   };
   S.raf = requestAnimationFrame(tick);
@@ -488,10 +498,14 @@ export function finishBootScene() {
   if (S === scene && !S.reduced && S.sceneAt == null) {
     // Cache-cold first boot resolving before the smoke's stage naturally
     // opened: force the full reveal instead of the plain exit below, by
-    // synthesizing whichever timestamps never got the chance to fire.
-    const forced = forceSceneTimestamps(S);
+    // synthesizing whichever timestamps never got the chance to fire. The
+    // quote is DEALT (not just timestamped) when it hadn't been already —
+    // dealQuote is the only thing that picks a card and writes its DOM text.
+    const dealsQuote = S.qStart == null;
+    const forced = forceSceneTimestamps(S, now);
     S.brandAt = forced.brandAt;
-    S.qStart = forced.qStart;
+    if (dealsQuote) dealQuote(S, forced.qStart);
+    else S.qStart = forced.qStart;
     S.sceneAt = forced.sceneAt;
   }
   const brandAge = S.brandAt == null ? null : now - S.brandAt;
