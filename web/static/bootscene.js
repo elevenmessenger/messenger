@@ -485,6 +485,15 @@ export function finishBootScene() {
   if (!S) return 0; // boot paths that never posed the cover just fade
   const now = performance.now();
   if (S.phase !== "climb") return Math.max(0, Math.round((S.exitAt || 0) - now));
+  if (S === scene && !S.reduced && S.sceneAt == null) {
+    // Cache-cold first boot resolving before the smoke's stage naturally
+    // opened: force the full reveal instead of the plain exit below, by
+    // synthesizing whichever timestamps never got the chance to fire.
+    const forced = forceSceneTimestamps(S);
+    S.brandAt = forced.brandAt;
+    S.qStart = forced.qStart;
+    S.sceneAt = forced.sceneAt;
+  }
   const brandAge = S.brandAt == null ? null : now - S.brandAt;
   const quoteAge = S.qStart == null ? null : now - S.qStart;
   if (S.sceneAt == null || S.reduced) {
