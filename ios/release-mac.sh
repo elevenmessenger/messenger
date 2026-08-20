@@ -9,7 +9,11 @@
 # repo instead (default elevenmessenger/releases); see CLAUDE.local.md.
 #
 # Usage: ios/release-mac.sh <marketing-version> <build-number>
-#   ios/release-mac.sh 1.1 2
+#   ios/release-mac.sh 0.9.0 14
+#
+# The build number must be ABOVE every build already in the published appcast
+# (it's Sparkle's ordering key, and it does not restart per marketing version
+# the way App Store Connect's does) — the script checks this before building.
 #
 # Required env:
 #   LCHAT_ASC_KEY_PATH / LCHAT_ASC_KEY_ID / LCHAT_ASC_ISSUER_ID
@@ -73,6 +77,31 @@ trap 'rm -rf "$TMP"' EXIT
 ASC_AUTH=(-authenticationKeyPath "$LCHAT_ASC_KEY_PATH" -authenticationKeyID "$LCHAT_ASC_KEY_ID" -authenticationKeyIssuerID "$LCHAT_ASC_ISSUER_ID")
 # notarytool takes different flag names than xcodebuild's -authenticationKey* set.
 NOTARY_AUTH=(--key "$LCHAT_ASC_KEY_PATH" --key-id "$LCHAT_ASC_KEY_ID" --issuer "$LCHAT_ASC_ISSUER_ID")
+
+# Sparkle ranks updates by CFBundleVersion, so the Mac's build number has to
+# climb across the whole Mac track — it is NOT the iPhone's build number, which
+# restarts at 1 for each marketing version. Get this wrong and nothing fails
+# loudly: generate_appcast decides the new DMG is an *older* update, reports
+# "Wrote 0 new updates", quietly files it under old_updates, and the release
+# never publishes. So check it up front, before an hour of building and two
+# notarization round trips. (Hit for real minting 0.9.0, 2026-08-20.)
+#
+# generate_appcast only needs the previous appcast.xml — it preserves entries
+# whose archives it can't find locally — so this same copy is what it reads later.
+APPCAST_DIR="$TMP/appcast"
+mkdir -p "$APPCAST_DIR"
+gh release download -R "$RELEASES_REPO" -p appcast.xml -D "$APPCAST_DIR" 2>/dev/null || \
+  echo "No previous release found on $RELEASES_REPO — generating the first appcast."
+
+if [ -f "$APPCAST_DIR/appcast.xml" ]; then
+  LATEST_BUILD="$(python3 "$IOS/appcast-latest-build.py" "$APPCAST_DIR/appcast.xml")"
+  if [ "$BUILD" -le "$LATEST_BUILD" ]; then
+    echo "error: build $BUILD is not above the published Mac track (latest is $LATEST_BUILD)." >&2
+    echo "       Sparkle would treat it as an older update and publish nothing." >&2
+    echo "       Re-run with: ios/release-mac.sh $VERSION $((LATEST_BUILD + 1))" >&2
+    exit 1
+  fi
+fi
 
 echo "Building $APP_NAME $VERSION ($BUILD) — Developer ID / notarized"
 
@@ -143,13 +172,6 @@ echo "Notarizing $APP_NAME-$VERSION.dmg…"
 xcrun notarytool submit "$DMG" "${NOTARY_AUTH[@]}" --wait
 xcrun stapler staple "$DMG"
 
-# generate_appcast only needs the previous appcast.xml (it preserves entries
-# it can't find a local archive for) plus the newly built DMG — not every
-# historical release's DMG.
-APPCAST_DIR="$TMP/appcast"
-mkdir -p "$APPCAST_DIR"
-gh release download -R "$RELEASES_REPO" -p appcast.xml -D "$APPCAST_DIR" 2>/dev/null || \
-  echo "No previous release found on $RELEASES_REPO — generating the first appcast."
 cp "$DMG" "$APPCAST_DIR/"
 
 echo "Fetching Sparkle $SPARKLE_VERSION command-line tools…"
