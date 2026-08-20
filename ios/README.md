@@ -185,17 +185,24 @@ To go live (needs a paid Apple Developer membership):
 
 ## Releasing
 
-Both apps are one product and mint together, from the same version and build
-number, off `main` (never a feature branch — a shipped build must match the
-repo). Each has one committed script; neither takes a secret on argv:
+Both apps are one product and mint together, on the same marketing version,
+off `main` (never a feature branch — a shipped build must match the repo).
+Each has one committed script; neither takes a secret on argv:
 
 ```sh
 export LCHAT_ASC_KEY_PATH=... LCHAT_ASC_KEY_ID=... LCHAT_ASC_ISSUER_ID=...
-export LCHAT_RELEASE_NOTES_MD=changelog/<the entry for this build>.md
+export LCHAT_RELEASE_NOTES_MD=$PWD/changelog/<the entry for this build>.md
 
-ios/release-ios.sh 0.9.0 1 --external   # archive -> TestFlight -> review
-LCHAT_SPARKLE_KEY_FILE=... ios/release-mac.sh 0.9.0 1   # notarize -> DMG -> appcast
+ios/release-ios.sh 0.9.0 1 --external    # archive -> TestFlight -> review
+LCHAT_SPARKLE_KEY_FILE=... ios/release-mac.sh 0.9.0 14   # notarize -> DMG -> appcast
 ```
+
+The **build numbers are not the same**, and that's not an oversight. App Store
+Connect scopes a build number to its marketing version, so the iPhone starts
+each version at 1. Sparkle instead ranks updates by raw `CFBundleVersion`, so
+the Mac's number has to keep climbing across the whole Mac track for the
+updater to see a new release at all — `ios/appcast-latest-build.py` reads the
+published feed, and `release-mac.sh` refuses anything that isn't above it.
 
 The iPhone script's App Store Connect half (processing, export compliance,
 what-to-test, tester groups, beta review) is `ios/asc-testflight.mjs`, and
