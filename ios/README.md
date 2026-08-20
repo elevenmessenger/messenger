@@ -183,6 +183,29 @@ To go live (needs a paid Apple Developer membership):
 4. Dev builds register with `sandbox: true` (`#if DEBUG`) and are delivered via
    Apple's sandbox gateway; TestFlight/App Store builds use production.
 
+## Releasing
+
+Both apps are one product and mint together, from the same version and build
+number, off `main` (never a feature branch — a shipped build must match the
+repo). Each has one committed script; neither takes a secret on argv:
+
+```sh
+export LCHAT_ASC_KEY_PATH=... LCHAT_ASC_KEY_ID=... LCHAT_ASC_ISSUER_ID=...
+export LCHAT_RELEASE_NOTES_MD=changelog/<the entry for this build>.md
+
+ios/release-ios.sh 0.9.0 1 --external   # archive -> TestFlight -> review
+LCHAT_SPARKLE_KEY_FILE=... ios/release-mac.sh 0.9.0 1   # notarize -> DMG -> appcast
+```
+
+The iPhone script's App Store Connect half (processing, export compliance,
+what-to-test, tester groups, beta review) is `ios/asc-testflight.mjs`, and
+every step of it is idempotent — if the upload lands but a later step fails,
+re-run that script alone with the same version and build.
+
+The changelog entry is part of the mint, not of the feature PRs: a native
+change ships *without* one, and the PR that mints the release adds a single
+entry covering everything in the build (CLAUDE.md § Conventions).
+
 ## Building on a device as a team member (not the account holder)
 
 Once the account holder invites you to their Apple Developer team (App Store
