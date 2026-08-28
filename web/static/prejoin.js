@@ -15,8 +15,15 @@ const MAX_AGE_MS = 60 * 60 * 1000;
 // device links and adopts already have an identity), only where a home server
 // exists to sign into, and never in the native embed/wrapper (the apps own
 // their sign-in). signedUp means the round trip already happened.
-export function offerPrejoin({ kind, homeOrigin, embed, native, signedUp }) {
-  if (embed || native || signedUp) return false;
+//
+// fromHome (the setup link's ?src=home) is the other established identity:
+// this person just created the space FROM their signed-in Eleven page, which
+// already saved it to their account — asking them to sign in again, one tap
+// after signing in, is the flow contradicting itself. They meet the sign-in
+// once more at the end, where it belongs: the setup conversation's keys-home
+// step, adding this space's key to the account they already have.
+export function offerPrejoin({ kind, homeOrigin, embed, native, signedUp, fromHome }) {
+  if (embed || native || signedUp || fromHome) return false;
   if (kind !== "join" && kind !== "setup") return false;
   return typeof homeOrigin === "string" && homeOrigin.startsWith("http");
 }
