@@ -112,3 +112,22 @@ export class ThreadMediaIndex {
     this.threads.delete(tid);
   }
 }
+
+// Search within a tab: a case-insensitive substring over what each entry
+// actually shows — the sender's name (every tab), the URL and its unfurl
+// title (links; `titleFor(url)` returns the title if it's been fetched, else
+// ""), and the filename (docs, and media that carry one). Empty/blank query =
+// everything. Pure, so the three UIs share one definition of "matches".
+export function filterEntries(entries, query, titleFor = () => "") {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return entries;
+  return entries.filter((e) => {
+    if ((e.name || "").toLowerCase().includes(q)) return true;
+    if (e.url) {
+      if (e.url.toLowerCase().includes(q)) return true;
+      if ((titleFor(e.url) || "").toLowerCase().includes(q)) return true;
+    }
+    if (e.att && (e.att.name || "").toLowerCase().includes(q)) return true;
+    return false;
+  });
+}

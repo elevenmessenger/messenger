@@ -25,6 +25,11 @@ struct MediaLinksDocsSheet: View {
     // The sheet's own walker — deliberately not shared with the search UI's
     // instance-wide runner; the store marks are the shared state.
     @StateObject private var backfill = HistoryBackfill()
+    @State private var query = ""
+    // Unfurl titles the Links tab has fetched so far, so search matches a
+    // link by title too (a title only exists once its row was on screen —
+    // search never triggers fetches of its own).
+    @State private var linkTitles: [URL: String] = [:]
     // A tapped tile's collection viewer (Quick Look, staged lazily).
     @State private var viewer: MediaCollectionItem?
     struct MediaCollectionItem: Identifiable {
@@ -45,10 +50,15 @@ struct MediaLinksDocsSheet: View {
     // needs no re-extraction.
     private var hiddenUids: Set<String> { store.mutedPeople.union(store.blockedPeople) }
 
+    // Moderation applies always; the query narrows the open tab (and the
+    // viewer's collection with it, so swipes walk the search results).
+    private func visible(_ entries: [ThreadMedia.Entry]) -> [ThreadMedia.Entry] {
+        ThreadMedia.filtered(ThreadMedia.filtered(entries, hiddenUids: hiddenUids),
+                             query: query, titleFor: { linkTitles[$0] })
+    }
+
     private var counts: (media: Int, links: Int, docs: Int) {
-        (ThreadMedia.filtered(tabs.media, hiddenUids: hiddenUids).count,
-         ThreadMedia.filtered(tabs.links, hiddenUids: hiddenUids).count,
-         ThreadMedia.filtered(tabs.docs, hiddenUids: hiddenUids).count)
+        (visible(tabs.media).count, visible(tabs.links).count, visible(tabs.docs).count)
     }
 
     var body: some View {
@@ -81,6 +91,11 @@ struct MediaLinksDocsSheet: View {
             }
             .navigationTitle("Media, links and docs")
             .navigationBarTitleDisplayMode(.inline)
+            // Search within the open tab — sender, URL/title, filename
+            // (ThreadMedia.filtered(query:)), the system bar-drawer field
+            // the people picker uses.
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Search")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -109,17 +124,19 @@ struct MediaLinksDocsSheet: View {
     }
 
     @ViewBuilder private var content: some View {
-        let entries = ThreadMedia.filtered(
-            tab == "media" ? tabs.media : tab == "links" ? tabs.links : tabs.docs,
-            hiddenUids: hiddenUids)
+        let all = tab == "media" ? tabs.media : tab == "links" ? tabs.links : tabs.docs
+        let entries = visible(all)
         if entries.isEmpty {
             Spacer()
-            if loaded {
+            if !loaded {
+                ProgressView()
+            } else if !ThreadMedia.filtered(all, hiddenUids: hiddenUids).isEmpty {
+                Text("Nothing matches.")
+                    .foregroundStyle(.secondary)
+            } else {
                 Text(tab == "media" ? "No photos or videos shared yet."
                      : tab == "links" ? "No links shared yet." : "No files shared yet.")
                     .foregroundStyle(.secondary)
-            } else {
-                ProgressView()
             }
             Spacer()
         } else {
@@ -177,7 +194,8 @@ struct MediaLinksDocsSheet: View {
 
     private func linkRow(_ e: ThreadMedia.Entry) -> some View {
         LinkUnfurlRow(e: e, unfurl: { await model.unfurl($0) },
-                      peek: { model.cachedUnfurl($0) })
+                      peek: { model.cachedUnfurl($0) },
+                      onTitle: { url, title in linkTitles[url] = title })
             .contextMenu {
                 Button { onJump(e.sid) } label: {
                     Label("Show in chat", systemImage: "arrow.uturn.left")
@@ -338,6 +356,7 @@ private struct LinkUnfurlRow: View {
     let e: ThreadMedia.Entry
     let unfurl: (URL) async -> LinkPreview?
     let peek: (URL) -> LinkPreview??
+    let onTitle: (URL, String) -> Void // feeds the sheet's search-by-title memo
 
     @Environment(\.openURL) private var openURL
     @State private var title: String?
@@ -366,8 +385,8 @@ private struct LinkUnfurlRow: View {
         .buttonStyle(.plain)
         .task(id: e.id) {
             guard let url = e.url else { return }
-            if case .some(let hit) = peek(url) { title = hit?.title; return }
-            title = await unfurl(url)?.title
+            if case .some(let hit) = peek(url) { title = hit?.title } else { title = await unfurl(url)?.title }
+            if let title, !title.isEmpty { onTitle(url, title) }
         }
     }
 }

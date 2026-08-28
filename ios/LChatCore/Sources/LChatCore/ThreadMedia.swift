@@ -82,6 +82,26 @@ public enum ThreadMedia {
         hiddenUids.isEmpty ? entries : entries.filter { !hiddenUids.contains($0.uid) }
     }
 
+    /// Search within a tab (web threadmedia filterEntries): a case-insensitive
+    /// substring over what each entry actually shows — the sender's name
+    /// (every tab), the URL and its unfurl title (links; `titleFor` returns
+    /// the title if it's been fetched, else nil), and the filename (docs, and
+    /// media that carry one). Blank query = everything.
+    public static func filtered(_ entries: [Entry], query: String,
+                                titleFor: (URL) -> String? = { _ in nil }) -> [Entry] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return entries }
+        return entries.filter { e in
+            if e.name.lowercased().contains(q) { return true }
+            if let url = e.url {
+                if url.absoluteString.lowercased().contains(q) { return true }
+                if let t = titleFor(url), t.lowercased().contains(q) { return true }
+            }
+            if let n = e.att?.name, n.lowercased().contains(q) { return true }
+            return false
+        }
+    }
+
     /// "August 2026" — the month section header (web threadmedia monthLabel).
     public static func monthLabel(_ tsMs: Int64) -> String {
         Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000)

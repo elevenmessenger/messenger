@@ -3,7 +3,7 @@
 // thread with Media | Links | Docs tabs, fed by threadmedia.js over the local
 // store, completed by an auto-run resumable backfill (marks shared with
 // search — either feature finishing the walk finishes it for both).
-import { ThreadMediaIndex, bucketByMonth } from "/static/threadmedia.js";
+import { ThreadMediaIndex, bucketByMonth, filterEntries } from "/static/threadmedia.js";
 import { allMessages as storeAllMessages, getBackfillMark as storeBackfillMark, runBackfill as storeRunBackfill } from "/static/store.js";
 import { decrypt } from "/static/crypto.js";
 import { threadKeys, threadName } from "/static/shellstate.js";
@@ -56,7 +56,13 @@ const TABS = [
   { id: "docs", label: "Docs", render: renderDocsTab },
 ];
 
-let open = null; // { tid, root, walk: AbortController|null, tab } — one overlay at a time
+let open = null; // { tid, root, walk: AbortController|null, tab, query } — one overlay at a time
+
+// Unfurl titles the Links tab has already fetched, so search can match a
+// link by its title too (a title only exists once its row has scrolled into
+// view — search never triggers fetches of its own). Session-lifetime memo,
+// like the shell's own unfurl cache.
+const linkTitles = new Map();
 
 export async function openMediaView(tid) {
   closeMediaView();
@@ -67,7 +73,7 @@ export async function openMediaView(tid) {
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-modal", "false"); // the chat stays beneath, inert to pointer only
   root.setAttribute("aria-label", `Media, links and docs — ${threadName[tid] || "Chat"}`);
-  open = { tid, root, walk: null, tab: "media", returnFocus: document.activeElement };
+  open = { tid, root, walk: null, tab: "media", query: "", returnFocus: document.activeElement };
 
   const head = document.createElement("div");
   head.className = "media-head";
@@ -85,6 +91,20 @@ export async function openMediaView(tid) {
   seg.className = "media-tabs";
   seg.setAttribute("role", "tablist");
   seg.setAttribute("aria-label", "Kind");
+  // Search within the open tab — sender, URL/title, filename (filterEntries).
+  // Filters as you type; the field survives repaints (it's built once, here).
+  const search = document.createElement("div");
+  search.className = "media-search";
+  const searchInput = document.createElement("input");
+  searchInput.type = "search";
+  searchInput.placeholder = "Search";
+  searchInput.setAttribute("aria-label", "Search media, links and docs");
+  searchInput.autocomplete = "off";
+  searchInput.oninput = () => {
+    open.query = searchInput.value;
+    paintBody();
+  };
+  search.appendChild(searchInput);
   const body = document.createElement("div");
   body.className = "media-body";
   // ONE polite live region for the walk's narration; sits in layout (never a
@@ -100,7 +120,7 @@ export async function openMediaView(tid) {
   stop.onclick = () => open && open.walk && open.walk.abort();
   progress.append(progressText, stop);
 
-  root.append(head, seg, progress, body);
+  root.append(head, seg, search, progress, body);
   host.appendChild(root);
   document.addEventListener("keydown", onOverlayKey);
   back.focus(); // focus lands in the overlay; Escape/back returns it
@@ -134,11 +154,14 @@ export async function openMediaView(tid) {
     body.replaceChildren();
     body.setAttribute("role", "tabpanel");
     body.setAttribute("aria-labelledby", `media-tab-${open.tab}`);
-    const entries = mediaIdx.tab(tid, open.tab, { hiddenUids: hiddenUids() });
+    const all = mediaIdx.tab(tid, open.tab, { hiddenUids: hiddenUids() });
+    const entries = filterEntries(all, open.query, (u) => linkTitles.get(u));
     if (!entries.length) {
       const empty = document.createElement("div");
       empty.className = "media-empty";
-      empty.textContent = { media: "No photos or videos shared yet.", links: "No links shared yet.", docs: "No files shared yet." }[open.tab];
+      empty.textContent = all.length
+        ? "Nothing matches."
+        : { media: "No photos or videos shared yet.", links: "No links shared yet.", docs: "No files shared yet." }[open.tab];
       body.appendChild(empty);
       return;
     }
@@ -220,6 +243,15 @@ function onOverlayKey(e) {
   // the top layer also closes the media overlay underneath it.
   if (e.key === "Escape" && open && !document.querySelector(".lightbox, .msg-sheet")) {
     e.preventDefault();
+    // Escape in a non-empty search clears the search first (the field's own
+    // convention); a second Escape closes the overlay.
+    const input = open.root.querySelector(".media-search input");
+    if (input && document.activeElement === input && input.value) {
+      input.value = "";
+      open.query = "";
+      open.repaint();
+      return;
+    }
     closeMediaView();
   }
 }
@@ -400,6 +432,7 @@ function renderLinksTab(body, entries, tid) {
       observeTile(row, async () => {
         const card = await deps.unfurl(e.url);
         if (!card || !card.ok || !card.title) return;
+        linkTitles.set(e.url, card.title);
         const t = document.createElement("span");
         t.className = "media-link-title";
         t.textContent = card.title;
