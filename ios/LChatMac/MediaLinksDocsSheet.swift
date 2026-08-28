@@ -230,9 +230,28 @@ struct MediaLinksDocsSheet: View {
         }
     }
 
+    // First load sweeps the whole store; each backfill page then folds ONLY
+    // the newly-filed (strictly older) rows — the web overlay's incremental
+    // onPage fold, not a full re-extract per tick.
+    @State private var oldestSID: Int64 = 0
     private func reload() async {
-        let rows = await MessageStore.shared.allMessages(instance: instance.id, thread: thread.id)
-        tabs = ThreadMedia.extractAll(rows)
+        if oldestSID == 0 {
+            let rows = await MessageStore.shared.allMessages(instance: instance.id,
+                                                             thread: thread.id)
+            tabs = ThreadMedia.extractAll(rows)
+            oldestSID = rows.last?.id ?? 0 // newest-first, so last = oldest
+        } else {
+            let older = await MessageStore.shared.page(instance: instance.id,
+                                                       thread: thread.id,
+                                                       before: oldestSID, limit: 50_000)
+            guard let first = older.first else { loaded = true; return }
+            // Strictly older rows: appending keeps each tab's newest-first order.
+            let ex = ThreadMedia.extractAll(older)
+            tabs.media.append(contentsOf: ex.media)
+            tabs.links.append(contentsOf: ex.links)
+            tabs.docs.append(contentsOf: ex.docs)
+            oldestSID = first.id // page() returns ascending, so first = oldest
+        }
         loaded = true
     }
 

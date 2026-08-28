@@ -28,10 +28,13 @@ decisions the spec left open, for the reviewer and the next reader.
 **One deliberate divergence from the web's extraction rule.** The web skips
 typed app events (`if (data.type) return null`). Native can't: MessageStore
 rows have been through `ChatFeedModel.renderable`, which rewrites app events
-into `type: "chat"` projections with `action: true` (and no attachments) —
-so the native guard is `isRenderableChat && action != true`. That also skips
-/me action lines, which carry no attachments and whose text is a stage
-direction, not a shared link. Recorded in `ThreadMedia.swift`'s header and
+into `type: "chat"` projections with `action: true` — erasing the
+discriminator. So the native guard is `isRenderableChat && action != true`,
+which knowingly also skips a member's /me lines (the web's Links tab keeps
+a /me line's URL): the two shapes are indistinguishable in the store, and
+letting them through would fill Links with app-event noise. The cost — a
+/me line's rare URL missing from native Links — is accepted until stored
+rows carry a discriminator. Recorded in `ThreadMedia.swift`'s header and
 tested.
 
 ## iOS (`ios/LChat/Views/MediaLinksDocsSheet.swift`)
@@ -51,8 +54,11 @@ tested.
   unbounded. Resolution: a lazy data source (`MediaCollectionPreview`) that
   returns a nil-URL item (Quick Look's own loading placeholder), decrypts
   current±1 to a per-open temp dir, and swaps via
-  `refreshCurrentPreviewItem`; the dir burns on dismiss. Videos stage their
-  real bytes, so Quick Look plays them in place.
+  `refreshCurrentPreviewItem`; staged files outside the current±3 window are
+  burned as the user swipes on, and the whole dir on dismiss. Videos stage
+  their real bytes so Quick Look plays them in place — but only when landed
+  on, never as a neighbour prefetch (the app's standing "no whole-video
+  decrypt for a thumbnail" rule; their tiles use posters).
 - Links: every occurrence, lazy unfurl title through the model's memoised
   fetcher; taps open the browser. Docs: emoji file icon, `formatBytes`,
   sender · time; tap stages + opens the existing `QuickLookPreview`.

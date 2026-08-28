@@ -247,9 +247,29 @@ struct MediaLinksDocsSheet: View {
         docCleanupDir = nil
     }
 
+    // First load sweeps the whole store; each backfill page then folds ONLY
+    // the newly-filed (strictly older) rows — the web overlay's incremental
+    // onPage fold, not a full re-extract per tick (a 10k-message walk would
+    // otherwise re-decode every stored row on every page).
+    @State private var oldestSID: Int64 = 0
     private func reload() async {
-        let rows = await MessageStore.shared.allMessages(instance: instance.id, thread: thread.id)
-        tabs = ThreadMedia.extractAll(rows)
+        if oldestSID == 0 {
+            let rows = await MessageStore.shared.allMessages(instance: instance.id,
+                                                             thread: thread.id)
+            tabs = ThreadMedia.extractAll(rows)
+            oldestSID = rows.last?.id ?? 0 // newest-first, so last = oldest
+        } else {
+            let older = await MessageStore.shared.page(instance: instance.id,
+                                                       thread: thread.id,
+                                                       before: oldestSID, limit: 50_000)
+            guard let first = older.first else { loaded = true; return }
+            // Strictly older rows: appending keeps each tab's newest-first order.
+            let ex = ThreadMedia.extractAll(older)
+            tabs.media.append(contentsOf: ex.media)
+            tabs.links.append(contentsOf: ex.links)
+            tabs.docs.append(contentsOf: ex.docs)
+            oldestSID = first.id // page() returns ascending, so first = oldest
+        }
         loaded = true
     }
 
@@ -407,18 +427,34 @@ private struct MediaCollectionPreview: UIViewControllerRepresentable {
             controller = ql
             ensure(ql.currentPreviewItemIndex)
             // Prefetch neighbours as the user swipes, so the next item is
-            // usually ready before it's on screen.
+            // usually ready before it's on screen; staged files outside the
+            // window burn as the user moves on, so a long swipe-through never
+            // accumulates the whole collection's plaintext on disk.
             indexWatch = ql.observe(\.currentPreviewItemIndex) { [weak self] ql, _ in
                 let i = ql.currentPreviewItemIndex
                 self?.ensure(i)
-                self?.ensure(i - 1)
-                self?.ensure(i + 1)
+                self?.ensure(i - 1, prefetch: true)
+                self?.ensure(i + 1, prefetch: true)
+                self?.prune(around: i)
             }
         }
 
-        private func ensure(_ i: Int) {
+        // Keep only the current item's neighbourhood staged (±3 — enough that
+        // a quick back-swipe re-lands on a ready file).
+        private func prune(around i: Int) {
+            for (idx, url) in staged where abs(idx - i) > 3 {
+                staged[idx] = nil
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
+        private func ensure(_ i: Int, prefetch: Bool = false) {
             guard entries.indices.contains(i), staged[i] == nil, !staging.contains(i),
                   let att = entries[i].att else { return }
+            // A neighbour prefetch never decrypts a whole video — the app's
+            // standing rule (posters exist so it needn't); the real bytes
+            // stage only once the user actually lands on the clip.
+            if prefetch, att.isVideo { return }
             staging.insert(i)
             Task { @MainActor [weak self] in
                 guard let self else { return }

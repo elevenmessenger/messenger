@@ -9,10 +9,13 @@ import Foundation
 //
 // One deliberate divergence from the web's "skip typed app events" rule:
 // MessageStore rows have already been through ChatFeedModel.renderable, which
-// rewrites app events into `type: "chat"` projections with `action: true`
-// (and no attachments) — so the native guard is on `action`, not `type`.
-// That also skips a member's own /me lines, which never carry attachments
-// and whose text is a stage direction, not a shared link.
+// rewrites app events into `type: "chat"` projections with `action: true` —
+// erasing the `type` discriminator the web filters on. So the native guard is
+// on `action`, and it knowingly also skips a member's own /me lines (which
+// the web's Links tab keeps when one carries a URL): the two shapes are
+// indistinguishable in the store, and letting them through would fill the
+// Links tab with app-event noise. The cost is a /me line's rare URL missing
+// from Links on native — accepted until stored rows carry a discriminator.
 public enum ThreadMedia {
     /// One tab entry: the source message's id + sender, plus the attachment
     /// (media/docs) or URL (links) needed to render without re-reading rows.
