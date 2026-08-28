@@ -22,6 +22,11 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     // appear, so the tap routes whether it arrives before or after the view is up.
     @Published var pendingThreadID: String?
 
+    // The NSE-stamped owning origin riding beside pendingThreadID (nil when the
+    // extension couldn't decrypt). Set BEFORE the published id so the route
+    // always reads a matched pair; plain var — the id's change is the signal.
+    var pendingThreadOrigin: String?
+
     // Bumped whenever a push lands while the app is open, for a thread other than
     // the one on-screen. RootView watches it and re-fetches the active thread list,
     // so a chat someone *just* started with us (or a message in another chat) shows
@@ -200,6 +205,7 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
             // route to the right instance + chat. (UN delegate callbacks are on the
             // main thread, so touching @Published / this static here is safe.)
             Self.forceScrollThreadID = thread
+            pendingThreadOrigin = response.notification.request.content.userInfo["origin"] as? String
             pendingThreadID = thread
         } else if response.notification.request.content.userInfo["changelog"] != nil {
             // "What's new" (the release-notes banner): route to the Admin app.
