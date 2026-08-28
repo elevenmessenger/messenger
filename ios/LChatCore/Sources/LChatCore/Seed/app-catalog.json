@@ -21,6 +21,29 @@
     "commands": []
   },
   {
+    "name": "agents",
+    "title": "Agents",
+    "glyph": "🛠️",
+    "blurb": "Steer Claude Code sessions on a shared workstation",
+    "places": [
+      "chat"
+    ],
+    "listed": false,
+    "quiet": false,
+    "member": false,
+    "symbol": "terminal",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": []
+  },
+  {
     "name": "board",
     "title": "Whiteboard",
     "glyph": "🎨",

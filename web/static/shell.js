@@ -127,6 +127,7 @@ import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
 import "/static/apps/vault.js";
 import "/static/apps/board.js";
+import "/static/apps/agents.js"; // shared remote Claude Code sessions (fleet board; bridge = lchat agents run)
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import "/static/apps/stripe.js";
