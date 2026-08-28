@@ -34,7 +34,14 @@ type Client struct {
 	OnMessage func(Message)
 	// OnReady, if set, is called once each time the client finishes connecting.
 	OnReady func()
-	Logf    func(format string, args ...any)
+	// OnEvent, if set, receives every decrypted TYPED payload (mini-app
+	// events), live or via catch-up — traffic OnMessage deliberately never
+	// sees. Unset, typed payloads are consumed silently, as before.
+	OnEvent func(Event)
+	// OnEphemeral, if set, receives relay-only frames (typing beats, live
+	// tails — id-less, never stored). Unset, they're dropped, as before.
+	OnEphemeral func(Event)
+	Logf        func(format string, args ...any)
 
 	hc  *http.Client
 	uid string // this member's user id (lazily fetched from /api/me)
@@ -187,9 +194,14 @@ func (c *Client) onFrame(data []byte) {
 	if json.Unmarshal(data, &f) != nil {
 		return
 	}
-	// v1 renders new messages only: reactions/edits/deletes and ephemeral
-	// presence traffic (typing beats ride as id-less type:"msg") are skipped.
-	if f.Type != "msg" || f.ThreadID == "" || f.Ephemeral {
+	// Chat renders new messages only: reactions/edits/deletes are skipped.
+	// Ephemeral presence traffic (id-less type:"msg" frames) goes to the
+	// OnEphemeral hook when a caller wants it, and nowhere else.
+	if f.Type != "msg" || f.ThreadID == "" {
+		return
+	}
+	if f.Ephemeral {
+		c.deliverEphemeral(f.ThreadID, f.Blob)
 		return
 	}
 	c.mu.Lock()
@@ -243,7 +255,10 @@ func (c *Client) deliver(threadID string, id int64, blob string) {
 		return // e.g. a message from before we held the key
 	}
 	if p.Type != "" {
-		return // a typed payload (mini-app event, connect traffic), not chat text
+		// A typed payload (mini-app event, connect traffic), not chat text —
+		// delivered through the event hook, never OnMessage.
+		c.deliverEvent(threadID, id, entry.key, blob)
+		return
 	}
 	if c.OnMessage != nil {
 		if p.Name == c.Session.Name {
