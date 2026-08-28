@@ -49,6 +49,19 @@ BUILD="${2:?usage: release-mac.sh <marketing-version> <build-number>}"
 RELEASES_REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
 TEAM_ID="J5NDF5PCD8"
 APP_NAME="Eleven"
+
+# Sparkle orders releases by <sparkle:version> — the BUILD number, not the
+# marketing version — so a build at or below the live feed's head is "old":
+# generate_appcast quietly shunts the fresh DMG to old_updates and ships
+# nothing, ten minutes and one notarization too late (the 0.9.1-as-build-1
+# mint, 2026-08-28). Refuse up front instead.
+LIVE_HEAD="$(gh release download -R "$RELEASES_REPO" -p appcast.xml -O - 2>/dev/null \
+  | sed -n 's/.*<sparkle:version>\([0-9][0-9]*\)<\/sparkle:version>.*/\1/p' \
+  | sort -n | tail -1)"
+if [ -n "$LIVE_HEAD" ] && [ "$BUILD" -le "$LIVE_HEAD" ]; then
+  echo "error: build $BUILD is not newer than the live appcast's head (build $LIVE_HEAD) — Sparkle would ignore it. Use $((LIVE_HEAD + 1))." >&2
+  exit 1
+fi
 # Keep in sync with the `packages.Sparkle.exactVersion` pin in ios/project.yml
 # — generate_appcast's flags are matched against this exact release's --help.
 SPARKLE_VERSION="2.9.4"
@@ -164,6 +177,15 @@ chmod +x "$TMP/sparkle-tools/bin/generate_appcast"
   --download-url-prefix "https://github.com/$RELEASES_REPO/releases/download/v$VERSION/" \
   --maximum-deltas 0 \
   "$APPCAST_DIR"
+
+# Belt to the preflight's braces: if generate_appcast still didn't write this
+# build (it moves anything it deems old to old_updates and reports success),
+# say so plainly instead of letting the release-create step fail on a missing
+# file two commands later.
+grep -q "<sparkle:version>$BUILD</sparkle:version>" "$APPCAST_DIR/appcast.xml" || {
+  echo "error: generate_appcast did not add build $BUILD to appcast.xml — nothing to publish" >&2
+  exit 1
+}
 
 # Embed the "what's new" HTML inline as this item's <description> so it renders
 # in the in-app updater (see embed-release-notes.py for why inline beats a link).
