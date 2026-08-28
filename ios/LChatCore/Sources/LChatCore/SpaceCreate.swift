@@ -66,13 +66,11 @@ public enum SpaceCreationFlow {
         let creation = try await HomeClient().createSpace(token: session.token)
         let inst = try await SpaceClaim.claim(setupLink: creation.setup_link,
                                               screenName: screenName)
+        // Eleven's setup conversation is already standing (SpaceClaim creates
+        // its thread and arms the landing for any admin-granting link), so
+        // this is just the minimal server-side setup: name-less, and
+        // setup_complete as the reaper's not-abandoned signal.
         await SpaceSetup.finish(origin: inst.origin, token: inst.deviceToken, name: "")
-        // Eleven's setup conversation: create its app-thread now and flag the
-        // landing, so the creator's first screen is that chat (SetupLanding).
-        // Best-effort — without it they land on the (empty) list, like today.
-        if await SpaceSetup.createSetupThread(inst) {
-            await SetupLanding.markPending(inst)
-        }
         return inst
     }
 }
@@ -196,17 +194,31 @@ public enum SpaceClaim {
             }
         }
 
-        // A fresh member/DM-invite joiner — not add-device (an existing
-        // member's new device) and not an admin-granting setup link (that
-        // path lands in Eleven's SETUP conversation via SpaceCreationFlow):
-        // create Eleven's welcome app-thread now and flag the landing, so
-        // their first screen is the welcome conversation asking their name —
-        // the native twin of join.js markWelcomePending + shell.js
-        // maybeStartWelcome. Without it a native joiner never meets Eleven,
-        // is never asked a name, and stays "Someone" to everyone (#1376).
-        if !addDevice, info.grants_admin != true,
-           await SpaceSetup.createWelcomeThread(inst) {
-            await WelcomeLanding.markPending(inst)
+        // Eleven's opening conversation, whichever side of the invite this is.
+        // Add-device is neither: an existing member's new device has already
+        // met Eleven.
+        //
+        // ADMIN (a setup link): the space's first screen is the SETUP
+        // conversation. Not only the natively-created space — a space created
+        // on the web and handed over with "Open in the app" arrives here too,
+        // and used to land its admin in a space with no threads at all: no
+        // Eleven, no name asked, no way to the Admin app. The gate is the
+        // web's own (shell.js maybeStartSetup): admin + setup not yet done,
+        // so an admin-granting invite into an already-set-up space (a
+        // co-admin) never resurfaces a finished conversation.
+        //
+        // MEMBER: the welcome conversation, where a fresh joiner is greeted
+        // and asked their name — the native twin of join.js
+        // markWelcomePending + shell.js maybeStartWelcome. Without it a
+        // native joiner stays "Someone" to everyone (#1376).
+        if !addDevice {
+            if info.grants_admin == true {
+                if await api.setupPending(), await SpaceSetup.createSetupThread(inst) {
+                    await SetupLanding.markPending(inst)
+                }
+            } else if await SpaceSetup.createWelcomeThread(inst) {
+                await WelcomeLanding.markPending(inst)
+            }
         }
         return inst
     }

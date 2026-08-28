@@ -39,8 +39,19 @@ final class NotificationService: UNNotificationServiceExtension {
         let info = request.content.userInfo
         guard let thread = info["thread"] as? String,
               let blob = info["blob"] as? String,
-              let entry = SharedThreadKeys.lookup(threadID: thread),
-              let key = try? GroupKey(rawKey: entry.key),
+              let entry = SharedThreadKeys.lookup(threadID: thread)
+        else {
+            ship(content)
+            return
+        }
+
+        // Stamp the owning space onto the delivered banner: the tap route
+        // reads it before anything else (NotificationRoute .stamped), so
+        // routing survives the park being evicted between delivery and tap.
+        // On-device only — userInfo never travels anywhere.
+        content.userInfo["origin"] = entry.origin
+
+        guard let key = try? GroupKey(rawKey: entry.key),
               let payload = try? key.decryptJSON(MessagePayload.self, blob: blob)
         else {
             ship(content)
@@ -148,6 +159,9 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         let final = deliver
         Task {
+            // A reused NSE process is still gated from the previous push's
+            // close (MessageStore.suspend) — every ingest opens its own bracket.
+            await MessageStore.shared.resume()
             await MessageStore.shared.upsert(
                 instance: entry.origin, thread: thread,
                 [.init(id: id, at: at, edited: false, reactions: [], payload: stored)])

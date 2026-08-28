@@ -366,12 +366,17 @@ docs/*.md              design notes (router, threads/DMs, push relay, mini-apps,
 
 ## Licence
 
-[The GAIEST Licence](LICENSE) — the **Generative Artificial Intelligence
-Evolving Software Technology Licence**: the MIT Licence with two
-additions, in the spirit of [the Eleven Factors](https://11factor.org).
-Generative AI is
-trained on the combined knowledge of all of humanity, so what it derives
-must be returned to humanity: any derivative you distribute stays open,
-bound by this same licence — and AI-written material keeps its 🤖 marker
-(spec: [docs/ai-markers.md](docs/ai-markers.md)). Canonical text and
-version history: https://11factor.org/gaiest-licence.
+[The Mozilla Public License, Version 2.0](LICENSE) — an OSI-approved,
+file-level ("weak") copyleft licence: modifications to this code stay open
+under the same terms, while a separate work that merely depends on it isn't
+dragged open with it.
+
+This is an interim choice, not a final one. In the spirit of
+[the Eleven Factors](https://11factor.org), the project's longer-term goal
+is a purpose-drafted licence — provisionally named GAIEST, the *Generative
+Artificial Intelligence Evolving Software Technology Licence* — that also
+closes the copyleft gap for hosted/SaaS use and carries a real disclosure
+requirement for AI-written material, once that draft has been through
+proper legal review and an OSI submission. Until then, AI-authorship
+marking is a **project convention**, not a licence condition — see
+[docs/ai-markers.md](docs/ai-markers.md).

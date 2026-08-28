@@ -87,9 +87,10 @@ URL bar. Claim happens only on an explicit choice.
    access to this chat — save a passkey"), Apple-style, after they've arrived.
 
 🤖 *Shipped 2026-07-31 (signup-first join):* the sign-in-first ordering above
-now exists as the join page's **lead card** — fresh joiners see "Continue with
-your Eleven sign-in" before the app/web choice, with a quiet "Continue without
-an account" escape. The round trip differs from the sketch in two details:
+now exists as the join page's **lead card** — fresh joiners see "Sign in with
+Eleven" before the app/web choice, with "Continue without signing in" as small
+print (a quiet link, not a competing button — one path, plus an escape hatch;
+Paul, 2026-08-06). The round trip differs from the sketch in two details:
 it's always a same-tab navigation (never a popup — Safari blocks WebAuthn in
 cross-origin popups), and the fragment parks in the instance origin's
 `localStorage` (nonce-stamped, expiring), not `sessionStorage`, so a mobile

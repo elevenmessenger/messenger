@@ -48,6 +48,11 @@ These paths fall through to today's behaviour untouched:
 - Dead/consumed invites — the existing error card (with its sign-in door).
 - Instances with no home server configured (`__HOME_ORIGIN__` empty —
   self-hosters).
+- 🤖 Setup links opened from home's create-a-space flow (`?src=home`): that
+  person signed in at home one tap ago, and home has already saved the new
+  space to their account. The sign-in they still owe — adding this space's
+  KEY to that account — is the setup conversation's `keys-home` step, at the
+  end.
 
 ## 3. The home-side pre-join intent
 
