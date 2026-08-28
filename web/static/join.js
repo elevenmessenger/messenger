@@ -68,10 +68,12 @@ const prejoin = (() => {
 const { T, name: fragName, b: fragB } = parseInviteFragment(location.hash.slice(1) || prejoin.frag);
 
 // ?src=home marks a link opened from the person's Eleven sign-in page (the
-// create-a-space flow). Remember it on this origin so the setup conversation's
-// key step can say "add to your passkey" instead of pitching passkeys from
-// scratch. A hint only — nothing downstream trusts it for access.
-if (new URLSearchParams(location.search).get("src") === "home") {
+// create-a-space flow). Two jobs, neither of them access: it stands the
+// signup-first lead card down (they signed in one tap ago — offerPrejoin), and
+// it's remembered on this origin so the setup conversation's key step can say
+// "add to your account" instead of pitching a sign-in from scratch.
+const fromHome = new URLSearchParams(location.search).get("src") === "home";
+if (fromHome) {
   try { localStorage.setItem("lchat_from_home", "1"); } catch { /* storage denied: the generic copy shows */ }
 }
 
@@ -358,6 +360,7 @@ function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
     embed: !!window.__lchatEmbed,
     native: document.documentElement.classList.contains("native"),
     signedUp: prejoin.signedUp,
+    fromHome, // came straight from a signed-in home page — don't ask twice
   })) {
     return showPrejoin(kind, onContinue, spaceDesc);
   }
