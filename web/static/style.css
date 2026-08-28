@@ -656,6 +656,7 @@ select:disabled { opacity: 0.5; cursor: default; }
 @media (hover: hover) {
   .msg:hover .msg-actions { opacity: 1; pointer-events: auto; }
 }
+.msg:focus-within .msg-actions { opacity: 1; pointer-events: auto; } /* keyboard: a focused strip is a visible strip */
 
 /* message content (text bubble + any attachments) */
 .content {
@@ -1289,15 +1290,24 @@ select:disabled { opacity: 0.5; cursor: default; }
   white-space: nowrap;
 }
 .msg.me .reply-quote-text { margin-left: auto; }
-/* "N Replies" tag under a message that's been replied to (opens the thread view) */
+/* "N Replies" tag under a message that's been replied to (opens the thread view).
+   A <button> like the quote card — keyboard-reachable, and the opener the view
+   hands focus back to — so the base pill chrome is reset to the old tag look. */
 .reply-count {
   font-size: 11px;
   font-weight: 600;
   color: var(--link);
   margin: 3px 6px 0;
   cursor: pointer;
+  background: transparent;
+  border: none;
+  border-radius: 4px; /* a tidy focus ring, not the pill's */
+  padding: 0;
+  text-align: left; /* stretched under a .them bubble; me shrinks to content */
+  line-height: inherit;
 }
 .reply-count[hidden] { display: none; }
+.reply-count:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 /* flash a message when you jump to it from a quote */
 .msg.flash { animation: flash-msg 1.2s ease; border-radius: var(--radius); }
 @keyframes flash-msg {

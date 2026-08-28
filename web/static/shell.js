@@ -146,7 +146,7 @@ import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admi
 import "/static/apps/webhooks.js"; // incoming-webhooks management (admin-only; /webhooks — docs/webhooks.md)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf, activeThreadPane } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 import { INVITER_HINT_KEY, readInviterHint, inviterHintTarget } from "/static/invitehint.js";
@@ -3741,11 +3741,35 @@ function threadHasAIPeer(id) {
   });
 }
 
-// viewsMenuEntries: what the ▤ Views dropdown offers for a thread — Memory
-// (the persistent view of an AI DM) first, then every live bot view, newest
-// first (the same order /views shows). Empty = the button hides.
+// viewsMenuEntries: what the ▤ Views dropdown offers for a thread — an open
+// reply thread first (it's the view you're in), then Memory (the persistent
+// view of an AI DM), then every live bot view, newest first (the same order
+// /views shows). Empty = the button hides.
 function viewsMenuEntries(id) {
   const entries = [];
+  // The reply thread is chat.js's (apps/chat.js `threads`), not a folded
+  // view: its row is there exactly while one is open — open/close dispatch
+  // lchat:views-changed — and carries no remove, since closing happens in
+  // the pane itself (✕ / Escape). Opening it puts focus back in the thread:
+  // the docked pane's own composer at desktop widths, else the lifted
+  // overlay's panel (the narrow presentation; its reply box is the main
+  // composer, already staged to the thread).
+  if (activeThreadPane(id)) {
+    entries.push({
+      svg: ICON_REPLY,
+      label: "Thread",
+      open: () => {
+        const t = activeThreadPane(id); // re-resolved: the menu may outlive a close
+        if (!t) return;
+        const pane = t.paneComposer && t.paneComposer();
+        if (pane) return pane.focus();
+        const panel = document.querySelector("#app-pane .chatapp-thread-panel");
+        if (!panel) return;
+        panel.tabIndex = -1; // programmatic focus only — never a Tab stop of its own
+        panel.focus();
+      },
+    });
+  }
   if (threadHasAIPeer(id)) entries.push({ svg: ICON_BRAIN, label: "Memory", open: () => openMemoryPanel(id) });
   const st = appStateFor(id, "views");
   const views = st && Array.isArray(st.views) ? st.views : [];
@@ -3775,9 +3799,12 @@ function paintViewsMenu(id) {
   if (!wrap) return;
   wrap.classList.toggle("hidden", !id || (viewsMenuEntries(id).length === 0 && !openPanelTitle[id]));
   // At rest the button offers "Open"; while a view is up it names it — the
-  // header tells you where you are, not just what exists.
+  // header tells you where you are, not just what exists. An open reply
+  // thread names itself the same way; a command panel wins when one is up
+  // (docked, the two can't share the dock, so that's only ever the narrow
+  // overlay + a bottom band).
   const label = document.getElementById("views-menu-label");
-  if (label) label.textContent = (id && openPanelTitle[id]) || "Open";
+  if (label) label.textContent = (id && openPanelTitle[id]) || (id && activeThreadPane(id) ? "Thread" : "Open");
 }
 
 function paintThreadHeader(id) {
