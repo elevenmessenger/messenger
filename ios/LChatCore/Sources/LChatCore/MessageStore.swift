@@ -349,6 +349,26 @@ public actor MessageStore {
         return out.reversed()
     }
 
+    /// Everything stored for a thread, newest first — the Media/Links/Docs
+    /// extraction sweep. The cap mirrors the web store's allMessages 50k
+    /// watermark (spec § Edge cases: huge threads inherit the documented gap).
+    public func allMessages(instance: String, thread: String,
+                            limit: Int = 50_000) -> [StoredMessage] {
+        guard let handle = open() else { return [] }
+        var out: [StoredMessage] = []
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle,
+            "SELECT id, at, edited, reactions, payload FROM messages WHERE instance=? AND thread=? ORDER BY id DESC LIMIT \(limit)",
+            -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, instance)
+        bind(stmt, 2, thread)
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let m = readRow(stmt) { out.append(m) }
+        }
+        return out
+    }
+
     /// The newest stored message's (id, at) for a thread — the incremental-sync
     /// watermark background refresh and the NSE-ingest catch-up key off. (0, 0)
     /// when nothing is stored yet.

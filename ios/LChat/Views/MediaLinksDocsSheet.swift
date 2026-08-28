@@ -1,0 +1,468 @@
+import LChatCore
+import QuickLook
+import SwiftUI
+
+// 🤖 "Media, Links & Docs" — the per-thread inventory of everything ever
+// shared in a chat (spec: docs/superpowers/specs/
+// 2026-08-05-media-links-docs-design.md § Native; web twin mediaview.js).
+// Three tabs over ThreadMedia's extraction of the local store's decrypted
+// rows; opening auto-runs the per-thread history walk (HistoryBackfill —
+// marks shared with search, so either finishing the walk finishes both).
+// Zero server involvement: the store holds what the feed already decrypted.
+struct MediaLinksDocsSheet: View {
+    let instance: SavedInstance
+    let thread: ChatThread
+    @ObservedObject var store: ThreadStore
+    let model: ChatFeedModel
+    // "Show in chat": the parent dismisses this sheet and lands the feed on
+    // the message (NativeChatScreen's pendingJump walk).
+    let onJump: (Int64) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var tabs = ThreadMedia.Tabs()
+    @State private var loaded = false
+    @State private var tab = "media"
+    // The sheet's own walker — deliberately not shared with the search UI's
+    // instance-wide runner; the store marks are the shared state.
+    @StateObject private var backfill = HistoryBackfill()
+    // A tapped tile's collection viewer (Quick Look, staged lazily).
+    @State private var viewer: MediaCollectionItem?
+    struct MediaCollectionItem: Identifiable {
+        let id = UUID()
+        let entries: [ThreadMedia.Entry]
+        let index: Int
+    }
+    // A tapped doc, staged for the single-file Quick Look (FilePreview's).
+    @State private var docPreview: DocPreviewItem?
+    @State private var docCleanupDir: URL?
+    @State private var docBusy: String? // att id mid-decrypt — one at a time
+    struct DocPreviewItem: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
+    // Muted/blocked senders hide at query time (web hiddenUids) — un-muting
+    // needs no re-extraction.
+    private var hiddenUids: Set<String> { store.mutedPeople.union(store.blockedPeople) }
+
+    private var counts: (media: Int, links: Int, docs: Int) {
+        (ThreadMedia.filtered(tabs.media, hiddenUids: hiddenUids).count,
+         ThreadMedia.filtered(tabs.links, hiddenUids: hiddenUids).count,
+         ThreadMedia.filtered(tabs.docs, hiddenUids: hiddenUids).count)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Kind", selection: $tab) {
+                    Text(segLabel("Media", counts.media)).tag("media")
+                    Text(segLabel("Links", counts.links)).tag("links")
+                    Text(segLabel("Docs", counts.docs)).tag("docs")
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                if backfill.running {
+                    // Inline, occupying layout (never a floating toast): the
+                    // walk's narration plus Stop, exactly the web overlay's.
+                    HStack(spacing: 8) {
+                        Text(backfill.progress ?? "Loading earlier messages…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Button("Stop") { backfill.cancel() }
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+                    .accessibilityElement(children: .combine)
+                }
+                content
+            }
+            .navigationTitle("Media, links and docs")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .task(id: backfill.pageTick) { await reload() }
+        .onAppear { startWalkIfIncomplete() }
+        .onDisappear { backfill.cancel() }
+        .fullScreenCover(item: $viewer) { item in
+            MediaCollectionPreview(entries: item.entries, index: item.index,
+                                   load: { await model.blobData($0) },
+                                   onClose: { viewer = nil })
+                .ignoresSafeArea()
+        }
+        .sheet(item: $docPreview, onDismiss: cleanupDoc) { item in
+            QuickLookPreview(url: item.url) { docPreview = nil }
+                .ignoresSafeArea()
+        }
+    }
+
+    // "Media · 12" — counts pluralise implicitly (the label is the kind) and
+    // localise (formatted() delimits digits per locale).
+    private func segLabel(_ label: String, _ n: Int) -> String {
+        n > 0 ? "\(label) · \(n.formatted())" : label
+    }
+
+    @ViewBuilder private var content: some View {
+        let entries = ThreadMedia.filtered(
+            tab == "media" ? tabs.media : tab == "links" ? tabs.links : tabs.docs,
+            hiddenUids: hiddenUids)
+        if entries.isEmpty {
+            Spacer()
+            if loaded {
+                Text(tab == "media" ? "No photos or videos shared yet."
+                     : tab == "links" ? "No links shared yet." : "No files shared yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+            Spacer()
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6, pinnedViews: []) {
+                    ForEach(ThreadMedia.bucketByMonth(entries)) { bucket in
+                        Text(bucket.label)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
+                        if tab == "media" {
+                            mediaGrid(bucket.items, all: entries)
+                        } else if tab == "links" {
+                            ForEach(bucket.items) { e in linkRow(e) }
+                        } else {
+                            ForEach(bucket.items) { e in docRow(e) }
+                        }
+                    }
+                }
+                .padding(.bottom, 16)
+            }
+        }
+    }
+
+    private func mediaGrid(_ items: [ThreadMedia.Entry], all: [ThreadMedia.Entry]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 2)], spacing: 2) {
+            ForEach(items) { e in
+                if let att = e.att {
+                    MediaGridTile(att: att, source: tileSource(att))
+                        .onTapGesture {
+                            viewer = MediaCollectionItem(entries: all,
+                                                         index: all.firstIndex { $0.id == e.id } ?? 0)
+                        }
+                        .accessibilityLabel("\(att.isVideo ? "Video" : "Photo") from \(e.name.isEmpty ? "someone" : e.name), \(relTime(e.ts / 1000))")
+                        .accessibilityAddTraits(.isButton)
+                        .contextMenu {
+                            Button { onJump(e.sid) } label: {
+                                Label("Show in chat", systemImage: "arrow.uturn.left")
+                            }
+                        }
+                }
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    // The tile's thumbnail source — a video tile shows its (much smaller)
+    // poster frame, so the grid never decrypts whole videos.
+    private func tileSource(_ att: Attachment) -> AvatarSource? {
+        guard var source = model.blobSource(att) else { return nil }
+        if att.isVideo, let poster = att.poster { source.blobID = poster }
+        return source
+    }
+
+    private func linkRow(_ e: ThreadMedia.Entry) -> some View {
+        LinkUnfurlRow(e: e, unfurl: { await model.unfurl($0) },
+                      peek: { model.cachedUnfurl($0) })
+            .contextMenu {
+                Button { onJump(e.sid) } label: {
+                    Label("Show in chat", systemImage: "arrow.uturn.left")
+                }
+            }
+    }
+
+    private func docRow(_ e: ThreadMedia.Entry) -> some View {
+        Button { if let att = e.att { openDoc(att) } } label: {
+            HStack(spacing: 10) {
+                Text(fileIcon(e.att?.name))
+                    .font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(e.att?.name ?? "file")
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                    Text(docSubline(e))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if docBusy == e.att?.id { ProgressView().controlSize(.small) }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button { onJump(e.sid) } label: {
+                Label("Show in chat", systemImage: "arrow.uturn.left")
+            }
+        }
+    }
+
+    private func docSubline(_ e: ThreadMedia.Entry) -> String {
+        var parts: [String] = []
+        if let size = e.att?.size, size > 0 { parts.append(formatBytes(size)) }
+        parts.append("\(e.name.isEmpty ? "Someone" : e.name) · \(relTime(e.ts / 1000))")
+        return parts.joined(separator: " · ")
+    }
+
+    // A doc tap decrypts to a temp file and opens Quick Look — the feed's
+    // file-chip recipe (deliberate act; the dir is burned on dismiss).
+    private func openDoc(_ att: Attachment) {
+        guard docBusy == nil else { return }
+        docBusy = att.id
+        Task {
+            defer { docBusy = nil }
+            guard let data = await model.blobData(att) else { return }
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("media-doc-\(UUID().uuidString)", isDirectory: true)
+            let name = AttachmentDownload.safeFilename(name: att.name, mime: att.type)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let url = dir.appendingPathComponent(name)
+                try data.write(to: url, options: .completeFileProtection)
+                docCleanupDir = dir
+                docPreview = DocPreviewItem(url: url)
+            } catch {}
+        }
+    }
+
+    private func cleanupDoc() {
+        if let dir = docCleanupDir { try? FileManager.default.removeItem(at: dir) }
+        docCleanupDir = nil
+    }
+
+    private func reload() async {
+        let rows = await MessageStore.shared.allMessages(instance: instance.id, thread: thread.id)
+        tabs = ThreadMedia.extractAll(rows)
+        loaded = true
+    }
+
+    // Auto-complete on open (spec § Completeness): quiet when the walk has
+    // already finished — from here or from search, whichever got there first.
+    private func startWalkIfIncomplete() {
+        Task {
+            let mark = await MessageStore.shared.backfillMark(instance: instance.id,
+                                                              thread: thread.id)
+            guard !mark.complete else { return }
+            backfill.start(instance: instance, threadID: thread.id,
+                           threadKind: thread.kind, threadKeyB64: thread.threadKeyB64)
+        }
+    }
+}
+
+// One grid tile: BlurHash ghost immediately (the payload carries it), the
+// decrypted thumbnail when loaded — MessageBubble.AttachmentImage's recipe at
+// grid size. LazyVGrid only materialises visible tiles, so decryption stays
+// proportional to what's viewed (the web's IntersectionObserver, for free).
+private struct MediaGridTile: View {
+    let att: Attachment
+    let source: AvatarSource?
+
+    @State private var image: UIImage?
+    @State private var blur: UIImage?
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .bottomTrailing) {
+                Rectangle().fill(Color(.secondarySystemBackground))
+                if let shown = image ?? blur {
+                    Image(uiImage: shown)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                }
+                if att.isVideo, let dur = att.dur, dur > 0 {
+                    Text(formatDuration(dur))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.black.opacity(0.65), in: Capsule())
+                        .padding(5)
+                }
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .task(id: att.id) {
+            if image == nil, let bh = att.bh, blur == nil,
+               let cg = await Task.detached(operation: { Blurhash.decode(bh) }).value {
+                blur = UIImage(cgImage: cg)
+            }
+            guard image == nil, let source else { return }
+            image = await BlobImageLoader.shared.image(source, maxPixel: 320)
+        }
+    }
+}
+
+// A link occurrence: unfurl title (lazily fetched; a failed unfurl leaves the
+// plain row), the URL, sender + time. Tapping opens the browser.
+private struct LinkUnfurlRow: View {
+    let e: ThreadMedia.Entry
+    let unfurl: (URL) async -> LinkPreview?
+    let peek: (URL) -> LinkPreview??
+
+    @Environment(\.openURL) private var openURL
+    @State private var title: String?
+
+    var body: some View {
+        Button { if let url = e.url { openURL(url) } } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                if let title, !title.isEmpty {
+                    Text(title)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(2)
+                }
+                Text(e.url?.absoluteString ?? "")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text("\(e.name.isEmpty ? "Someone" : e.name) · \(relTime(e.ts / 1000))")
+                    .font(.footnote)
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .task(id: e.id) {
+            guard let url = e.url else { return }
+            if case .some(let hit) = peek(url) { title = hit?.title; return }
+            title = await unfurl(url)?.title
+        }
+    }
+}
+
+// 🤖 The media grid's collection viewer: QLPreviewController over EVERY entry
+// in the tab, staged lazily — an item's bytes decrypt to a temp file only
+// when swiped to (plus its neighbours, prefetched), so opening a thousand-
+// photo grid stages three files, not a thousand. Quick Look gives the
+// swipe-between-items, pinch-zoom and share chrome natively; videos play in
+// place (their real bytes are staged, not the poster). The whole temp dir is
+// burned on dismiss, so plaintext never lingers.
+private struct MediaCollectionPreview: UIViewControllerRepresentable {
+    let entries: [ThreadMedia.Entry]
+    let index: Int
+    let load: (Attachment) async -> Data?
+    let onClose: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(entries: entries, load: load, onClose: onClose)
+    }
+
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let ql = QLPreviewController()
+        ql.dataSource = context.coordinator
+        ql.delegate = context.coordinator
+        ql.currentPreviewItemIndex = index
+        ql.navigationItem.leftBarButtonItem = UIBarButtonItem(
+            barButtonSystemItem: .done, target: context.coordinator,
+            action: #selector(Coordinator.done))
+        context.coordinator.attach(ql)
+        return UINavigationController(rootViewController: ql)
+    }
+
+    func updateUIViewController(_ controller: UINavigationController, context: Context) {}
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+        private let entries: [ThreadMedia.Entry]
+        private let load: (Attachment) async -> Data?
+        private let onClose: () -> Void
+        private let dir: URL
+        private var staged: [Int: URL] = [:]
+        private var staging: Set<Int> = []
+        private var indexWatch: NSKeyValueObservation?
+        private weak var controller: QLPreviewController?
+
+        init(entries: [ThreadMedia.Entry], load: @escaping (Attachment) async -> Data?,
+             onClose: @escaping () -> Void) {
+            self.entries = entries
+            self.load = load
+            self.onClose = onClose
+            self.dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("media-view-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        func attach(_ ql: QLPreviewController) {
+            controller = ql
+            ensure(ql.currentPreviewItemIndex)
+            // Prefetch neighbours as the user swipes, so the next item is
+            // usually ready before it's on screen.
+            indexWatch = ql.observe(\.currentPreviewItemIndex) { [weak self] ql, _ in
+                let i = ql.currentPreviewItemIndex
+                self?.ensure(i)
+                self?.ensure(i - 1)
+                self?.ensure(i + 1)
+            }
+        }
+
+        private func ensure(_ i: Int) {
+            guard entries.indices.contains(i), staged[i] == nil, !staging.contains(i),
+                  let att = entries[i].att else { return }
+            staging.insert(i)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let data = await self.load(att) else { self.staging.remove(i); return }
+                // The index prefixes the filename so two same-named photos
+                // never collide in the shared dir.
+                let name = AttachmentDownload.safeFilename(name: att.name, mime: att.type)
+                let url = self.dir.appendingPathComponent("\(i)-\(name)")
+                guard (try? data.write(to: url, options: .completeFileProtection)) != nil else {
+                    self.staging.remove(i)
+                    return
+                }
+                self.staged[i] = url
+                self.staging.remove(i)
+                // The current page was waiting on these bytes — swap the
+                // loading placeholder for the real file in place.
+                if let ql = self.controller, ql.currentPreviewItemIndex == i {
+                    ql.refreshCurrentPreviewItem()
+                }
+            }
+        }
+
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { entries.count }
+
+        func previewController(_ controller: QLPreviewController,
+                               previewItemAt index: Int) -> QLPreviewItem {
+            ensure(index)
+            // A nil URL renders Quick Look's own loading placeholder until
+            // refreshCurrentPreviewItem swaps the staged file in.
+            return LazyItem(url: staged[index])
+        }
+
+        @objc func done() { onClose() }
+
+        func previewControllerDidDismiss(_ controller: QLPreviewController) { onClose() }
+
+        deinit {
+            indexWatch?.invalidate()
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    private final class LazyItem: NSObject, QLPreviewItem {
+        let previewItemURL: URL?
+        init(url: URL?) { previewItemURL = url }
+    }
+}
