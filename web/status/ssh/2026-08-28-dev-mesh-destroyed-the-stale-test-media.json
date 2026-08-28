@@ -1,0 +1,11 @@
+{
+  "date": "2026-08-28",
+  "operator": "Paul Campbell",
+  "window": "20:40\u201320:41 UTC",
+  "why": "dev mesh: destroyed the stale test-media-links canary after the Media/Links/Docs web PRs (#1424, #1426) merged",
+  "refs": [
+    "#1424",
+    "#1426",
+    "#1459"
+  ]
+}
