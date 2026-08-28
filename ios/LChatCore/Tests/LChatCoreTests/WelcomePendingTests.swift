@@ -77,3 +77,44 @@ final class WelcomePendingTests: XCTestCase {
         PendingLabel.clear(instanceID: id)
     }
 }
+
+// 🤖 The admin-side twin: a space claimed through an admin-granting setup
+// link lands its admin in Eleven's SETUP conversation — whether the space was
+// created natively or on the web and handed over with "Open in the app".
+@MainActor
+final class SetupPendingTests: XCTestCase {
+    private func freshInstance() -> SavedInstance {
+        SavedInstance(origin: "https://setup-\(UUID().uuidString).invalid",
+                      deviceToken: "tok", screenName: "", userPub: "pub", userPriv: "priv")
+    }
+
+    private func setupThread(id: String = "s1", app: String = "setup") -> ChatThread {
+        ChatThread(id: id, kind: "self", title: "Eleven", preview: "", lastAt: 0,
+                   unread: false, pinned: false, hidden: false, muted: nil,
+                   members: ["u1"], threadKeyB64: "k", avatar: nil,
+                   isApp: true, appId: app, glyph: nil, badge: nil)
+    }
+
+    func testSetupLandsOnceWhenTheClaimArmedIt() async {
+        let inst = freshInstance()
+        // Unarmed: an admin whose setup was done long ago (before the flow
+        // recorded a finish marker) must never be dragged back into it.
+        let unarmed = await SetupLanding.threadToLand(instance: inst, threads: [setupThread()])
+        XCTAssertNil(unarmed)
+
+        SetupLanding.markPending(inst)
+        XCTAssertTrue(SetupLanding.isPending(inst))
+        let landed = await SetupLanding.threadToLand(instance: inst, threads: [setupThread()])
+        XCTAssertEqual(landed?.id, "s1")
+        let again = await SetupLanding.threadToLand(instance: inst, threads: [setupThread()])
+        XCTAssertNil(again, "the landing is once per device+instance")
+    }
+
+    func testSetupIgnoresOtherAppThreads() async {
+        let inst = freshInstance()
+        SetupLanding.markPending(inst)
+        let none = await SetupLanding.threadToLand(instance: inst,
+                                                   threads: [setupThread(app: "welcome")])
+        XCTAssertNil(none)
+    }
+}
