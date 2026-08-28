@@ -43,6 +43,7 @@ var subcommands = []subcommand{
 	{"fetch", "run the public-web fetch service: unfurl + signed image proxy (`fetch run`)"},
 	{"hooks", "run the webhook-ingest sidecar (`hooks run`)"},
 	{"bot", "run the bot sidecar (`bot run`)"},
+	{"agents", "run the workstation bridge for shared Claude Code sessions (`agents run`)"},
 
 	// Standing a box up, and putting things on it.
 	{"bootstrap", "install/refresh this box's systemd units, /data, and the router"},
