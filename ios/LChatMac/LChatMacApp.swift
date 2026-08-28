@@ -52,6 +52,7 @@ struct LChatMacApp: App {
         Window("Eleven", id: "main") {
             RootView()
                 .environmentObject(app)
+                .environmentObject(appDelegate.gentleReminder)
                 .frame(minWidth: 820, minHeight: 560)
                 .onAppear { appDelegate.appState = app }
                 .onOpenURL { url in
@@ -199,8 +200,19 @@ struct LChatMacApp: App {
 // we display it, and a tap jumps to that instance.
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var appState: MacAppState?
-    let updaterController = SPUStandardUpdaterController(
-        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    // Gentle update reminders (UpdaterUI): scheduled checks publish into this
+    // instead of popping Sparkle's dialog; the rail shows the indicator.
+    let gentleReminder: GentleUpdateReminder
+    let updaterController: SPUStandardUpdaterController
+
+    override init() {
+        let reminder = GentleUpdateReminder()
+        gentleReminder = reminder
+        updaterController = SPUStandardUpdaterController(
+            startingUpdater: true, updaterDelegate: nil, userDriverDelegate: reminder)
+        reminder.updater = updaterController.updater
+        super.init()
+    }
 
     // Every activation pulls the vault — switching back from the browser or
     // another Mac is exactly when a home-page change is freshest.
