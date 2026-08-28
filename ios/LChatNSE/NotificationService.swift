@@ -148,6 +148,9 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         let final = deliver
         Task {
+            // A reused NSE process is still gated from the previous push's
+            // close (MessageStore.suspend) — every ingest opens its own bracket.
+            await MessageStore.shared.resume()
             await MessageStore.shared.upsert(
                 instance: entry.origin, thread: thread,
                 [.init(id: id, at: at, edited: false, reactions: [], payload: stored)])
