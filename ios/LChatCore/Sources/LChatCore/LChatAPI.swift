@@ -735,6 +735,17 @@ public struct LChatAPI {
         return code == 429 ? .tooMany : .failed
     }
 
+    /// Whether this space still owes its admin the first-run setup
+    /// conversation (GET /api/me): we hold the admin role and setup_complete
+    /// is not yet set — shell.js maybeStartSetup's gate, natively. False on
+    /// any failure, so a flaky answer never conjures a setup conversation in
+    /// a space that has long finished one.
+    public func setupPending() async -> Bool {
+        struct Resp: Codable { let role: String?; let setup_complete: Bool? }
+        guard let me = try? await getJSON("/api/me", Resp.self) else { return false }
+        return me.role == "admin" && me.setup_complete != true
+    }
+
     /// The caller's pinned Away flag (GET /api/me) — what the settings toggle
     /// shows. nil when the fetch failed.
     public func away() async -> Bool? {
