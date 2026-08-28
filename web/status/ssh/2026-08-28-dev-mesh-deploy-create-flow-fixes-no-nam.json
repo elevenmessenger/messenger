@@ -1,0 +1,7 @@
+{
+  "date": "2026-08-28",
+  "operator": "Paul Campbell",
+  "window": "19:38–20:05 UTC",
+  "why": "dev mesh deploy: shipped the create-a-space fixes (no name step, no second sign-in) to the dev home + both mesh boxes for a live walkthrough; found and disabled the auto-update timer that had been putting Dublin back on stable.",
+  "refs": []
+}
