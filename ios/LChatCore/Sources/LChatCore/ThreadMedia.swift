@@ -29,6 +29,22 @@ public enum ThreadMedia {
         // An attachment id is unique per upload; a repeated URL in one message
         // is two rows (the web extractor's rule), so links key on position.
         public var id: String { att.map { "a\(sid):\($0.id)" } ?? "l\(sid):\(url?.absoluteString ?? "")" }
+
+        /// The still to show/index for a media entry: a photo is itself, a
+        /// video is its poster frame (whole videos never decrypt for a
+        /// thumbnail or a label — the app's standing rule).
+        public var stillAttachment: Attachment? {
+            guard let att, att.isImage || att.isVideo else { return nil }
+            if att.isVideo {
+                guard let poster = att.poster, !poster.isEmpty else { return nil }
+                var still = att
+                still.id = poster
+                still.type = "image/jpeg"
+                still.poster = nil
+                return still
+            }
+            return att
+        }
     }
 
     public struct Tabs: Sendable {
@@ -85,10 +101,13 @@ public enum ThreadMedia {
     /// Search within a tab (web threadmedia filterEntries): a case-insensitive
     /// substring over what each entry actually shows — the sender's name
     /// (every tab), the URL and its unfurl title (links; `titleFor` returns
-    /// the title if it's been fetched, else nil), and the filename (docs, and
-    /// media that carry one). Blank query = everything.
+    /// the title if it's been fetched, else nil), the filename (docs, and
+    /// media that carry one), and — native only — what's IN a photo:
+    /// `imageTextFor(stillBlobID)` returns the indexed labels + recognised
+    /// text (ImageSearchIndex), already lowercased. Blank query = everything.
     public static func filtered(_ entries: [Entry], query: String,
-                                titleFor: (URL) -> String? = { _ in nil }) -> [Entry] {
+                                titleFor: (URL) -> String? = { _ in nil },
+                                imageTextFor: (String) -> String? = { _ in nil }) -> [Entry] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return entries }
         return entries.filter { e in
@@ -98,6 +117,7 @@ public enum ThreadMedia {
                 if let t = titleFor(url), t.lowercased().contains(q) { return true }
             }
             if let n = e.att?.name, n.lowercased().contains(q) { return true }
+            if let still = e.stillAttachment, let t = imageTextFor(still.id), t.contains(q) { return true }
             return false
         }
     }

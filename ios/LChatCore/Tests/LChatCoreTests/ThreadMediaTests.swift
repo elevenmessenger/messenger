@@ -136,6 +136,30 @@ final class ThreadMediaTests: XCTestCase {
                        "no titleFor → titles don't match")
     }
 
+    func testQueryFilterMatchesIndexedPhotoContent() {
+        // A photo matches by what's IN it (ImageSearchIndex haystack) — and a
+        // video by its poster still's index, never its own blob id.
+        let photo = ThreadMedia.Entry(sid: 1, ts: 1, uid: "u", name: "Ada",
+                                      att: Attachment(id: "p1", name: nil, type: "image/jpeg", w: nil, h: nil,
+                                                      size: nil, poster: nil, dur: nil, bh: nil), url: nil)
+        let video = ThreadMedia.Entry(sid: 2, ts: 1, uid: "u", name: "Bob",
+                                      att: Attachment(id: "v1", name: nil, type: "video/mp4", w: nil, h: nil,
+                                                      size: nil, poster: "v1-poster", dur: 3, bh: nil), url: nil)
+        let index = ["p1": ImageSearchIndex.haystack(labels: ["dog", "beach"], text: "Wi-Fi: seaside2026"),
+                     "v1-poster": ImageSearchIndex.haystack(labels: ["birthday cake"], text: "")]
+        let ids = { (q: String) in
+            ThreadMedia.filtered([photo, video], query: q, imageTextFor: { index[$0] }).map { $0.sid }
+        }
+        XCTAssertEqual(ids("dog"), [1], "a scene label")
+        XCTAssertEqual(ids("SEASIDE"), [1], "recognised text, case-insensitive")
+        XCTAssertEqual(ids("birthday cake"), [2], "the video's poster index, keyed by the poster blob")
+        XCTAssertEqual(ids("v1"), [], "blob ids are never searchable text")
+        XCTAssertEqual(video.stillAttachment?.id, "v1-poster")
+        XCTAssertEqual(video.stillAttachment?.type, "image/jpeg")
+        XCTAssertEqual(ImageSearchIndex.normaliseLabel("Birthday_Cake"), "birthday cake")
+        XCTAssertEqual(ImageSearchIndex.progressLabel(done: 12, total: 1340), "Indexing photos… 12 of 1,340")
+    }
+
     func testAllLinksMatchesFirstLinkSemantics() {
         // allLinks (RichText) backs the extractor: every href, in order,
         // fenced code skipped, quote blocks included — firstLink's rules.

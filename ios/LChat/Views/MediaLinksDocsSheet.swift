@@ -25,6 +25,9 @@ struct MediaLinksDocsSheet: View {
     // The sheet's own walker — deliberately not shared with the search UI's
     // instance-wide runner; the store marks are the shared state.
     @StateObject private var backfill = HistoryBackfill()
+    // What's IN each photo (Vision, on device) — search matches "dog" or the
+    // text on a whiteboard. Indexes the thread's stills on open, resumably.
+    @StateObject private var imageIndex = ImageSearchIndex()
     @State private var query = ""
     // Unfurl titles the Links tab has fetched so far, so search matches a
     // link by title too (a title only exists once its row was on screen —
@@ -54,7 +57,8 @@ struct MediaLinksDocsSheet: View {
     // viewer's collection with it, so swipes walk the search results).
     private func visible(_ entries: [ThreadMedia.Entry]) -> [ThreadMedia.Entry] {
         ThreadMedia.filtered(ThreadMedia.filtered(entries, hiddenUids: hiddenUids),
-                             query: query, titleFor: { linkTitles[$0] })
+                             query: query, titleFor: { linkTitles[$0] },
+                             imageTextFor: { imageIndex.textFor($0) })
     }
 
     private var counts: (media: Int, links: Int, docs: Int) {
@@ -73,19 +77,10 @@ struct MediaLinksDocsSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 if backfill.running {
-                    // Inline, occupying layout (never a floating toast): the
-                    // walk's narration plus Stop, exactly the web overlay's.
-                    HStack(spacing: 8) {
-                        Text(backfill.progress ?? "Loading earlier messages…")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        Button("Stop") { backfill.cancel() }
-                            .font(.footnote.weight(.semibold))
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
-                    .accessibilityElement(children: .combine)
+                    progressRow(backfill.progress ?? "Loading earlier messages…") { backfill.cancel() }
+                }
+                if imageIndex.running {
+                    progressRow(imageIndex.progress ?? "Indexing photos…") { imageIndex.cancel() }
                 }
                 content
             }
@@ -104,7 +99,10 @@ struct MediaLinksDocsSheet: View {
         }
         .task(id: backfill.pageTick) { await reload() }
         .onAppear { startWalkIfIncomplete() }
-        .onDisappear { backfill.cancel() }
+        .onDisappear {
+            backfill.cancel()
+            imageIndex.cancel()
+        }
         .fullScreenCover(item: $viewer) { item in
             MediaCollectionPreview(entries: item.entries, index: item.index,
                                    load: { await model.blobData($0) },
@@ -121,6 +119,22 @@ struct MediaLinksDocsSheet: View {
     // localise (formatted() delimits digits per locale).
     private func segLabel(_ label: String, _ n: Int) -> String {
         n > 0 ? "\(label) · \(n.formatted())" : label
+    }
+
+    // Inline, occupying layout (never a floating toast): a walk's narration
+    // plus its Stop — the history walk and the photo indexer share the shape.
+    private func progressRow(_ text: String, stop: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button("Stop", action: stop)
+                .font(.footnote.weight(.semibold))
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var content: some View {
@@ -289,6 +303,9 @@ struct MediaLinksDocsSheet: View {
             oldestSID = first.id // page() returns ascending, so first = oldest
         }
         loaded = true
+        // Every photo the thread now holds gets looked at once (on device).
+        imageIndex.ensure(instance: instance.id, entries: tabs.media,
+                          load: { await model.blobData($0) })
     }
 
     // Auto-complete on open (spec § Completeness): quiet when the walk has

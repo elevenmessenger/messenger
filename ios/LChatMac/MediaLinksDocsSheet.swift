@@ -26,6 +26,9 @@ struct MediaLinksDocsSheet: View {
     @State private var loaded = false
     @State private var tab = "media"
     @StateObject private var backfill = HistoryBackfill()
+    // What's IN each photo (Vision, on device) — search matches "dog" or the
+    // text on a whiteboard. Indexes the thread's stills on open, resumably.
+    @StateObject private var imageIndex = ImageSearchIndex()
     // The in-sheet photo viewer's position in the media tab (nil = closed).
     @State private var viewerIndex: Int?
     @State private var query = ""
@@ -40,8 +43,11 @@ struct MediaLinksDocsSheet: View {
     // Moderation applies always; the query narrows the open tab (and the
     // viewer's collection with it, so ‹ › walk the search results).
     private func visible(_ entries: [ThreadMedia.Entry]) -> [ThreadMedia.Entry] {
+        // `_ = imageIndex.tick` isn't needed: the @StateObject's @Published
+        // tick re-renders the body, which re-runs this filter.
         ThreadMedia.filtered(ThreadMedia.filtered(entries, hiddenUids: hiddenUids),
-                             query: query, titleFor: { linkTitles[$0] })
+                             query: query, titleFor: { linkTitles[$0] },
+                             imageTextFor: { imageIndex.textFor($0) })
     }
 
     private var mediaEntries: [ThreadMedia.Entry] { visible(tabs.media) }
@@ -92,18 +98,10 @@ struct MediaLinksDocsSheet: View {
             .padding(.horizontal, 12)
             .padding(.top, 8)
             if backfill.running {
-                HStack(spacing: 8) {
-                    Text(backfill.progress ?? "Loading earlier messages…")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    Button("Stop") { backfill.cancel() }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-                .accessibilityElement(children: .combine)
+                progressRow(backfill.progress ?? "Loading earlier messages…") { backfill.cancel() }
+            }
+            if imageIndex.running {
+                progressRow(imageIndex.progress ?? "Indexing photos…") { imageIndex.cancel() }
             }
             content
                 .padding(.top, 6)
@@ -119,11 +117,31 @@ struct MediaLinksDocsSheet: View {
         }
         .task(id: backfill.pageTick) { await reload() }
         .onAppear { startWalkIfIncomplete() }
-        .onDisappear { backfill.cancel() }
+        .onDisappear {
+            backfill.cancel()
+            imageIndex.cancel()
+        }
     }
 
     private func segLabel(_ label: String, _ n: Int) -> String {
         n > 0 ? "\(label) · \(n.formatted())" : label
+    }
+
+    // Inline, occupying layout (never a floating toast): a walk's narration
+    // plus its Stop — the history walk and the photo indexer share the shape.
+    private func progressRow(_ text: String, stop: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button("Stop", action: stop)
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var content: some View {
@@ -294,6 +312,9 @@ struct MediaLinksDocsSheet: View {
             oldestSID = first.id // page() returns ascending, so first = oldest
         }
         loaded = true
+        // Every photo the thread now holds gets looked at once (on device).
+        imageIndex.ensure(instance: instance.id, entries: tabs.media,
+                          load: { await model.blobData($0) })
     }
 
     private func startWalkIfIncomplete() {

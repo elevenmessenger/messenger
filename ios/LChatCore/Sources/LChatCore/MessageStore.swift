@@ -139,6 +139,22 @@ public actor MessageStore {
               PRIMARY KEY(instance, thread)
             )
             """)
+        // What's IN each shared photo (ImageSearchIndex): Vision's scene labels
+        // + recognised text, per blob, so the media view can search photos by
+        // content. Derived plaintext — it lives here, in the protected store
+        // beside the decrypted payloads it came from, and never on a server.
+        // `ver` is the indexer's recipe version, so a smarter pass can re-do
+        // only the rows an older one produced.
+        exec(handle, """
+            CREATE TABLE IF NOT EXISTS image_index(
+              instance TEXT NOT NULL,
+              blob     TEXT NOT NULL,
+              labels   TEXT NOT NULL DEFAULT '',
+              text     TEXT NOT NULL DEFAULT '',
+              ver      INTEGER NOT NULL DEFAULT 1,
+              PRIMARY KEY(instance, blob)
+            )
+            """)
         // Never in a backup; protected at rest like the keys.
         try? FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
@@ -417,6 +433,51 @@ public actor MessageStore {
               (SELECT rowid FROM messages WHERE instance=?)
             """) { bind($0, 1, instance) }
         run(handle, "DELETE FROM messages WHERE instance=?") { bind($0, 1, instance) }
+        run(handle, "DELETE FROM image_index WHERE instance=?") { bind($0, 1, instance) }
+    }
+
+    // ---- image index (ImageSearchIndex) --------------------------------------
+
+    public struct ImageIndexRow: Sendable {
+        public let labels: [String]
+        public let text: String
+        public init(labels: [String], text: String) {
+            self.labels = labels
+            self.text = text
+        }
+    }
+
+    /// Every indexed photo for an instance, by blob id — one read at open,
+    /// held in memory by the index (a thread's photos are a subset).
+    public func imageIndex(instance: String, minVersion: Int = 1) -> [String: ImageIndexRow] {
+        guard let handle = open() else { return [:] }
+        var out: [String: ImageIndexRow] = [:]
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle,
+            "SELECT blob, labels, text FROM image_index WHERE instance=? AND ver>=?",
+            -1, &stmt, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, instance)
+        sqlite3_bind_int64(stmt, 2, Int64(minVersion))
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let blob = sqlite3_column_text(stmt, 0).map({ String(cString: $0) }) else { continue }
+            let labels = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+            let text = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
+            out[blob] = ImageIndexRow(labels: labels.split(separator: "\n").map(String.init), text: text)
+        }
+        return out
+    }
+
+    public func setImageIndex(instance: String, blob: String, row: ImageIndexRow, version: Int) {
+        guard let handle = open() else { return }
+        run(handle, """
+            INSERT INTO image_index(instance, blob, labels, text, ver) VALUES(?,?,?,?,?)
+            ON CONFLICT(instance, blob) DO UPDATE SET labels=excluded.labels, text=excluded.text, ver=excluded.ver
+            """) {
+            bind($0, 1, instance); bind($0, 2, blob)
+            bind($0, 3, row.labels.joined(separator: "\n")); bind($0, 4, row.text)
+            sqlite3_bind_int64($0, 5, Int64(version))
+        }
     }
 
     // ---- plumbing -----------------------------------------------------------
