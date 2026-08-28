@@ -156,6 +156,7 @@ import { loadTiers, applyTiers, setTierShown, subscribeToLevel, cancelLevelSub, 
 import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, maybeStartWelcome, openSetupQuickForm } from "/static/onboardingui.js";
 import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
+import { wireMediaView, openMediaView, closeMediaView, mediaInvalidate, mediaModerationChanged } from "/static/mediaview.js"; // Media/Links/Docs overlay
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
 import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS, PLACES_UI, threadApp, tiers, setTiers, tierKeys, tierKeyB64, pendingJoinThread, setPendingJoinThread, ACTIVE_KEY, MAX_UPLOAD, pinned, muted, sealedBranding, setSealedBranding, brandingB, setBrandingB } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
@@ -216,6 +217,7 @@ Object.assign(verbs, {
 
 onThemeApplied(pushTheme); // live-retint mounted sandbox frames on theme change
 wireSearch({ openThread, chatAppFor, chatAppLoadOlder, threadAvatar: threadRowAvatarEl }); // navigation + thread predicate + scroll-back paging + row avatars
+wireMediaView({ loadBlob: (threadId, att) => loadBlob(att.id, threadId, att.type), unfurl }); // Media/Links/Docs overlay: same blob loader + unfurl fetcher as the chat app's host bridge
 
 // Ephemeral transport (ctx.emitEphemeral): same encryption as emit, but the
 // envelope's `ephemeral` flag asks the server to relay-and-forget — no store,
@@ -235,6 +237,7 @@ setEphemeralTransport((threadId, event) => {
 onModerationChange((threadsToo) => {
   renderActiveSurfaces();
   if (threadsToo) renderThreadList();
+  mediaModerationChanged(); // repaint an open Media/Links/Docs overlay too
 });
 
 const SESSION_KEY = "lchat_session";
@@ -3143,6 +3146,10 @@ function renderApp() {
     closeTMenu();
     showMembers();
   };
+  document.getElementById("thread-media").onclick = () => {
+    closeTMenu();
+    openMediaView(activeId);
+  };
   document.getElementById("thread-apps").onclick = () => {
     closeTMenu();
     manageGroupApps();
@@ -3832,6 +3839,10 @@ function paintThreadHeader(id) {
   }
   const appsItem = document.getElementById("thread-apps");
   if (appsItem) appsItem.style.display = isGroup || (PLACES_UI && t && t.kind === "dm") ? "" : "none";
+  // Media/links/docs shows for every chat-feed thread (DMs included, unlike
+  // the group-only items above) and hides on app-threads, which have no feed.
+  const mediaItem = document.getElementById("thread-media");
+  if (mediaItem) mediaItem.style.display = chatAppFor(id) ? "" : "none";
   document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
   document.getElementById("thread-mute").textContent = muted[id] ? "Unmute chat" : "Mute chat";
   paintViewsMenu(id);
@@ -4052,6 +4063,7 @@ function refreshGroupAppsUI(id) {
 }
 
 async function openThread(id) {
+  closeMediaView(); // navigating threads dismisses any open Media/Links/Docs overlay (no-op if none is open)
   // The space thread has no chat surface — a stray navigation to it (an old
   // deep link, a stale saved id) opens its home instead of a ghost chat.
   if (spaceThreadId && id === spaceThreadId) {
@@ -5274,6 +5286,31 @@ setScheduleTransport({
   },
 });
 
+// Fetch a link preview card, named (not inline) so the Media/Links/Docs
+// overlay's Links tab (mediaview.js) can reuse the exact same fetcher the
+// chat app's host bridge hands out below — one unfurl path, two callers.
+async function unfurl(url) {
+  // Prefer the shared fetch service when this instance points at one (docs/fetch.md):
+  // identity-free — no token rides along — and the card's image comes back
+  // as the service's signed proxy URL. Any transport failure falls through to
+  // the instance's own unfurler, so a fetch-service outage degrades to today's path
+  // (an ok:false answer is a real answer — the page had nothing — not
+  // a reason to re-ask the instance).
+  if (window.__fetchURL) {
+    try {
+      const r = await fetchServiceGET(`/api/unfurl?url=${encodeURIComponent(url)}`);
+      if (r && r.ok) return await r.json();
+    } catch {}
+  }
+  try {
+    return await (
+      await fetch(`/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(url)}`)
+    ).json();
+  } catch {
+    return null;
+  }
+}
+
 // The chat app's host bridge: everything that is a server mechanism or needs
 // the keys/token rather than an event. Reactions/unsend/edit ride the exact WS
 // frames the original feed sends (so author-verification and per-user dedupe
@@ -5346,27 +5383,7 @@ setChatAppHost({
   // original feed uses for thumbnails and downloads).
   loadBlob: (threadId, att, onProgress) => loadBlob(att.id, threadId, att.type, onProgress),
   upload: (threadId, file, onProgress) => chatAppUpload(threadId, file, onProgress),
-  unfurl: async (url) => {
-    // Prefer the shared fetch service when this instance points at one (docs/fetch.md):
-    // identity-free — no token rides along — and the card's image comes back
-    // as the service's signed proxy URL. Any transport failure falls through to
-    // the instance's own unfurler, so a fetch-service outage degrades to today's path
-    // (an ok:false answer is a real answer — the page had nothing — not
-    // a reason to re-ask the instance).
-    if (window.__fetchURL) {
-      try {
-        const r = await fetchServiceGET(`/api/unfurl?url=${encodeURIComponent(url)}`);
-        if (r && r.ok) return await r.json();
-      } catch {}
-    }
-    try {
-      return await (
-        await fetch(`/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(url)}`)
-      ).json();
-    } catch {
-      return null;
-    }
-  },
+  unfurl,
   loadOlder: (threadId, beforeSid) => chatAppLoadOlder(threadId, beforeSid),
   // A member's current (client-decrypted) roster name by uid, "" when unknown —
   // the bubble-header lookup, my own name for them winning (#577). Deliberately
@@ -7672,6 +7689,7 @@ function connectWS() {
       // Chat app: an edit (server-verified author) replaces the message text in
       // the fold; the original feed's in-place bubble update follows unchanged.
       if (!embed) storeApplyEdit(msg.thread_id, msg.id, msg.blob, msg.edited_at).catch(() => {});
+      if (!embed) mediaInvalidate(msg.thread_id, msg.id); // drop the stale entry so the overlay re-extracts it (links can change) on next open
       if (chatAppFor(msg.thread_id) && threadKeys[msg.thread_id]) {
         try {
           const nd = await decrypt(threadKeys[msg.thread_id], msg.blob);
@@ -7687,6 +7705,7 @@ function connectWS() {
       // ciphertext too — deleting really deletes, here as on the server —
       // and the in-memory search index forgets it the same moment.
       if (!embed) storeDeleteMessage(msg.thread_id, msg.id).catch(() => {});
+      if (!embed) mediaInvalidate(msg.thread_id, msg.id); // hard-deleted upstream: drop it from the overlay's index too
       searchIdx.dropMessage(msg.thread_id, msg.id);
       if (chatAppFor(msg.thread_id)) {
         foldHostEvent(msg.thread_id, "chat", { type: "chat.delete", msgId: msg.id });

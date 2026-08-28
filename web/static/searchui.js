@@ -375,7 +375,7 @@ async function startDeepSearch(query, threadIds) {
 }
 
 // One history page for the backfill walk (before=0 ⇒ the most recent page).
-async function fetchMessagePage(threadId, before) {
+export async function fetchMessagePage(threadId, before) {
   const q = before ? `&before=${before}&limit=200` : "&limit=200";
   const r = await (
     await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}${q}`)
@@ -386,7 +386,7 @@ async function fetchMessagePage(threadId, before) {
 // Open the hit's thread and land on the message: page history back (bounded,
 // DOM-guided — the oldest rendered bubble's data-id is the cursor) until the
 // sid is in the feed, then reuse the reply-jump's scroll + flash.
-async function jumpToMessage(tid, sid) {
+export async function jumpToMessage(tid, sid) {
   await openThreadFn(tid);
   const pane = document.getElementById("app-pane");
   let feed = pane && pane.querySelector(".chatapp-feed");
