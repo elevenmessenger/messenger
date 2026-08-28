@@ -192,6 +192,7 @@ struct MediaLinksDocsSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(RowHover())
         .contextMenu {
             Button("Show in Chat") { onJump(e.sid) }
         }
@@ -341,12 +342,27 @@ private struct LinkUnfurlRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(RowHover())
         .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
         .task(id: e.id) {
             guard let url = e.url else { return }
             if case .some(let hit) = peek(url) { title = hit?.title; return }
             title = await unfurl(url)?.title
         }
+    }
+}
+
+// Rows highlight under the pointer — the sidebar hover idiom
+// (NativeChatView's `.primary.opacity(0.08)` wash), inset a touch so the
+// wash doesn't kiss the sheet's edges.
+private struct RowHover: ViewModifier {
+    @State private var hovering = false
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.primary.opacity(hovering ? 0.07 : 0))
+                .padding(.horizontal, 6))
+            .onHover { hovering = $0 }
     }
 }
 
