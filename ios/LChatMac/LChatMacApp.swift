@@ -131,6 +131,11 @@ struct LChatMacApp: App {
             CommandMenu("Message") {
                 Button("Reply to Latest Message") { app.replyLatestTick += 1 }
                     .keyboardShortcut("r", modifiers: .command)
+                // ⌘R's thread-pane twin (thread-pane spec §3.5): opens the
+                // latest message's thread in the docked pane instead of
+                // staging a reply on the channel bar.
+                Button("Reply in Thread to Latest Message") { app.replyInThreadLatestTick += 1 }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("React to Latest Message") { app.reactLatestTick += 1 }
                     .keyboardShortcut("t", modifiers: .command)
             }
@@ -305,6 +310,9 @@ final class MacAppState: ObservableObject {
     // Ticks like the two above — pressing the same shortcut twice must fire
     // twice — consumed by whichever native feed is on screen.
     @Published var replyLatestTick = 0
+    // Message ▸ Reply in Thread to Latest Message (⇧⌘R) — ⌘R's docked-pane
+    // twin, the same tick shape.
+    @Published var replyInThreadLatestTick = 0
     @Published var reactLatestTick = 0
     // File → New Space (and anything else app-level) asks for the create flow
     // by bumping this; RootView owns the takeover and opens on the tick.
