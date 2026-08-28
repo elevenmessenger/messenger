@@ -866,6 +866,7 @@ struct NativeChatScreen: View {
         var actions = MessageActions(
             canEdit: model.canEdit(m),
             onReply: { startReply(m) },
+            onReplyInThread: { replyInThread(m) },
             onEdit: { startEdit(m) },
             onDelete: { model.deleteMessage(m.id) },
             onCopy: { UIPasteboard.general.string = m.text },
@@ -892,6 +893,22 @@ struct NativeChatScreen: View {
         threadFallback = model.threadReplyRef(root: rootID)
         withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
         stageThreadReply()
+    }
+
+    // "Reply in thread" (thread-pane spec §3.5): resolve the tapped message
+    // to its thread's ROOT (replyTarget — replying to a reply continues its
+    // thread), open the thread view pinned to it (a re-tap inside the open
+    // thread just re-arms the root reply), then put the caret in the reply
+    // box. Unlike a tally/quote tap this IS a reply intent, so the keyboard
+    // pops — the one thread-open path that focuses on touch.
+    private func replyInThread(_ m: ChatFeedModel.Message) {
+        guard let rootID = model.replyTarget(for: m).id, rootID > 0 else { return }
+        if threadRootID == rootID {
+            stageThreadReply()
+        } else {
+            openThread(rootID)
+        }
+        composerFocused = true
     }
 
     // Stage the composer's reply on the thread's root — the view's composer
