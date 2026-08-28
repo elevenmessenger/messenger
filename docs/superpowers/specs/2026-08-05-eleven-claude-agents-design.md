@@ -1,7 +1,7 @@
 # 🤖 Shared remote Claude Code sessions — an Eleven group fronting a workstation
 
-**Date:** 2026-08-05 · **Status:** draft, for Paul's review · **Scope:** design
-only — no implementation yet
+**Date:** 2026-08-05 · **Status:** accepted — open questions decided by Paul
+2026-08-28 (see § Decisions) · **Scope:** design only — no implementation yet
 
 ## What this is
 
@@ -234,15 +234,14 @@ under `web/static/apps/`.
 - **Native drill-in tail** — boards are native-free via the views engine;
   the live tail ships web-first.
 
-## Open questions for review
+## Decisions (Paul, 2026-08-28)
 
-1. Naming: the app/command surface says `agents` (`lchat agents run`,
-   `apps/agents.js`, `session.*` events) — happy with that vocabulary, or
-   should the member/app read as something else than "@claude"?
-2. Should `session.prompt` events double as the member's visible chat message
-   (one event, two projections) or stay separate from the ordinary `chat.msg`
-   the member sees themselves send? Lean: the prompt IS the chat message,
-   tagged with the target — one source of truth.
-3. Worktree lifecycle on the box: who cleans up a scoped session's worktree —
-   `session.end` (bridge removes if merged/unchanged), or leave-and-list like
-   canaries?
+1. **Naming: `agents` stands.** `lchat agents run`, `apps/agents.js`,
+   `session.*` events, and the member reads as @claude.
+2. **The prompt IS the chat message.** One `session.prompt` event, two
+   projections — the member's visible bubble in the feed and the bridge's
+   steering input, tagged with the target. No separate `chat.msg`.
+3. **Closing a session closes its worktree.** Sessions are closable from
+   within Eleven, and `session.end` is the cleanup moment: the bridge removes
+   a scoped session's worktree then. The branch (any committed work) survives
+   worktree removal as an ordinary git branch; only the checkout goes.
