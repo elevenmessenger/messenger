@@ -16,6 +16,14 @@ import SwiftUI
 // root (capped, with the inline loading note, falling back to the quoted
 // snapshot as its header); and it closes itself when the whole thread is
 // deleted underneath it.
+//
+// A SECOND presentation (the Mac's docked thread pane, thread-pane spec §6):
+// `docked: true` renders the same panel CONTENT — header/✕, pinned root,
+// paging note, reply rows — flush, with no dim, no floating card chrome and
+// no drag, for the container to mount as a right-hand column beside its feed
+// (the container supplies the column's width, divider, background and its
+// own composer). The container contract above holds unchanged either way;
+// iOS never passes the flag, so its overlay presentation is untouched.
 public struct ReplyThreadView<Row: View>: View {
     @ObservedObject private var model: ChatFeedModel
     private let rootID: Int64
@@ -27,6 +35,9 @@ public struct ReplyThreadView<Row: View>: View {
     /// iOS opts in: dragging the header down rides the panel with the finger
     /// and releases into a close — the sheet gesture readers expect on touch.
     private let swipeDownCloses: Bool
+    /// The docked presentation (see the header note): panel content only,
+    /// flush in the container's column — no dim, no card, no drag.
+    private let docked: Bool
     private let onClose: () -> Void
     /// Paging just surfaced the root — the container refreshes its staged
     /// reply banner to the live snapshot (web pageInRoot's tail).
@@ -51,6 +62,7 @@ public struct ReplyThreadView<Row: View>: View {
 
     public init(model: ChatFeedModel, rootID: Int64, fallback: ReplyRef?,
                 theme: ChatTheme, isGroup: Bool, swipeDownCloses: Bool = false,
+                docked: Bool = false,
                 onClose: @escaping () -> Void, onRootPaged: (() -> Void)? = nil,
                 @ViewBuilder row: @escaping (ChatFeedModel.Message, _ showSender: Bool) -> Row) {
         self.model = model
@@ -59,6 +71,7 @@ public struct ReplyThreadView<Row: View>: View {
         self.theme = theme
         self.isGroup = isGroup
         self.swipeDownCloses = swipeDownCloses
+        self.docked = docked
         self.onClose = onClose
         self.onRootPaged = onRootPaged
         self.row = row
@@ -71,18 +84,25 @@ public struct ReplyThreadView<Row: View>: View {
         let rootLoaded = items.first?.id == rootID
         let replies = rootLoaded ? Array(items.dropFirst()) : items
         GeometryReader { geo in
-            ZStack {
-                // Lighter than a sheet dim: the frosted panel reads the
-                // transcript through itself, so the backdrop only needs to
-                // recede, not vanish. Tapping it leaves the thread.
-                Color.black.opacity(0.25)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: onClose)
-                panel(root: rootLoaded ? items.first : nil, replies: replies,
-                      cap: geo.size.height * 0.4)
-                    .padding(10)
-                    .offset(y: dragOffset)
-                    .opacity(dragOffset > 0 ? Double(1 - min(0.5, dragOffset / 400)) : 1)
+            if docked {
+                // Docked: the panel content fills the container's column
+                // flush — the container draws the column chrome around it.
+                panelContent(root: rootLoaded ? items.first : nil, replies: replies,
+                             cap: geo.size.height * 0.4)
+            } else {
+                ZStack {
+                    // Lighter than a sheet dim: the frosted panel reads the
+                    // transcript through itself, so the backdrop only needs to
+                    // recede, not vanish. Tapping it leaves the thread.
+                    Color.black.opacity(0.25)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: onClose)
+                    panel(root: rootLoaded ? items.first : nil, replies: replies,
+                          cap: geo.size.height * 0.4)
+                        .padding(10)
+                        .offset(y: dragOffset)
+                        .opacity(dragOffset > 0 ? Double(1 - min(0.5, dragOffset / 400)) : 1)
+                }
             }
         }
         // The whole thread got deleted under the open view — nothing left to
@@ -93,8 +113,25 @@ public struct ReplyThreadView<Row: View>: View {
         .task(id: rootID) { await pageInRoot() }
     }
 
+    // The overlay's floating card: the shared content wrapped in the frosted
+    // glass chrome. The docked presentation mounts panelContent directly.
     private func panel(root: ChatFeedModel.Message?, replies: [ChatFeedModel.Message],
                        cap: CGFloat) -> some View {
+        panelContent(root: root, replies: replies, cap: cap)
+        // The frosted glass (web: color-mix(var(--panel)) + backdrop blur) —
+        // material adapts to light/dark for free.
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(.quaternary, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: .black.opacity(0.25), radius: 20, y: 6)
+    }
+
+    // The panel CONTENT both presentations share: header/✕, the pinned root,
+    // the paging note, the reply rows.
+    private func panelContent(root: ChatFeedModel.Message?, replies: [ChatFeedModel.Message],
+                              cap: CGFloat) -> some View {
         VStack(spacing: 0) {
             header(replyCount: replies.count)
             Divider()
@@ -111,14 +148,6 @@ public struct ReplyThreadView<Row: View>: View {
             }
             repliesList(replies)
         }
-        // The frosted glass (web: color-mix(var(--panel)) + backdrop blur) —
-        // material adapts to light/dark for free.
-        .background(.ultraThinMaterial,
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(.quaternary, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: .black.opacity(0.25), radius: 20, y: 6)
         // Inside the view every row already IS the thread — quotes/tallies off.
         .environment(\.inReplyThread, true)
     }
@@ -144,7 +173,9 @@ public struct ReplyThreadView<Row: View>: View {
         .padding(EdgeInsets(top: 12, leading: 14, bottom: 10, trailing: 10))
         .contentShape(Rectangle())
         .gesture(headerDrag)
-        .accessibilityAddTraits(.isModal)
+        // The overlay is modal (it lifts over a dimmed transcript); the
+        // docked pane is an ordinary sibling region, never a modal.
+        .accessibilityAddTraits(docked ? [] : .isModal)
     }
 
     // Ride the panel with a downward header drag; release past the threshold
