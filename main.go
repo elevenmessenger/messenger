@@ -190,6 +190,9 @@ func main() {
 		case "bot":
 			runBotCmd(os.Args[2:])
 			return
+		case "agents":
+			runAgentsCmd(os.Args[2:])
+			return
 		case "add-hooks":
 			runAddHooks(os.Args[2:])
 			return
