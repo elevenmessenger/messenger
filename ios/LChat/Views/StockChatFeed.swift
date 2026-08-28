@@ -1053,6 +1053,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 items.append(.init(title: "Reply…",
                                    icon: "arrowshape.turn.up.left", handler: reply))
             }
+            // Right after Reply, same gating (thread-pane spec §3.5): the
+            // same reply glyph, the label differentiates.
+            if let inThread = actions.onReplyInThread {
+                items.append(.init(title: "Reply in thread…",
+                                   icon: "arrowshape.turn.up.left", handler: inThread))
+            }
             if let copy = actions.onCopy {
                 items.append(.init(title: "Copy", icon: "doc.on.doc", handler: copy))
             }
