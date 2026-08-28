@@ -148,6 +148,7 @@ import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
+import { INVITER_HINT_KEY, readInviterHint, inviterHintTarget } from "/static/invitehint.js";
 import { editGroup, showMembers, viewProfile, confirmRemoveFromSpace, updateRenameBanner, showSpaceInfo, closeChat, endConversation, toggleMute, togglePin, addPeople, manageGroupApps, leaveGroup } from "/static/groupactions.js";
 import { existingDM, showNewChat, showMembership, flash, showDiscover, showApps, createThread, pickerApps } from "/static/newchat.js";
 import { addDevice, openInApp } from "/static/adddevice.js";
@@ -1870,7 +1871,28 @@ async function applyRoster(r) {
   // they send anything before answering, recipients never see a blank sender.
   setCurrentUser(myUserId, session.name || "New member"); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
+  applyInviterNameHint();
   verifyInviteBindings(); // KT: check any invitees we hold bind keys for (#573)
+}
+
+// The joiner's first paint (#1436): their invite's sealed payload carried the
+// inviter's display name. While the instance key (and so the inviter's real
+// label) hasn't reached this fresh device, fill the hinted DM's other member
+// with that name instead of "Someone" — and the moment the real label has
+// decrypted, drop the hint for good. Scoping (only that one member, never a
+// bot, never over a decrypted label) lives in inviterHintTarget.
+function applyInviterNameHint() {
+  let hint = null;
+  try { hint = readInviterHint(localStorage.getItem(INVITER_HINT_KEY) || "", Date.now()); } catch {}
+  if (!hint) return;
+  const t = inviterHintTarget(hint, threads, roster, myUserId);
+  if (!t) return;
+  if (t.resolved) {
+    try { localStorage.removeItem(INVITER_HINT_KEY); } catch {}
+    return;
+  }
+  const e = roster.find((x) => x.user_id === t.userId);
+  if (e) e.label = t.name;
 }
 
 // ---- key transparency: verify-before-wrap (advisory, #573) ----------------
@@ -2338,6 +2360,10 @@ async function loadThreads() {
 // path are one code path.
 async function applyThreads(r) {
   setThreads(r.threads || []);
+  // Threads may land after the roster on a fresh boot — re-apply the
+  // inviter-name hint (#1436) now that the hinted DM's members are known,
+  // BEFORE titles compute below, so the DM lists under the inviter's name.
+  applyInviterNameHint();
   for (const t of threads) {
     if (!threadKeys[t.id] && (t.wrapped || t.open_key)) {
       // Two key sources: the per-member wrapped copy, then — for open groups —
@@ -7943,7 +7969,12 @@ async function inviteSomeone(name, tierID = "") {
   if (!me || !me.public_key) throw friendlyError("Your account is still loading — give it a second and try again.");
   if (!instanceKey) throw friendlyError(keylessInviteReason());
   const selfWrapped = await wrapThreadKey(b64, me.public_key);
-  const wrapped = await encrypt(wrapKey, { threadKey: b64 });
+  // My published name rides INSIDE the sealed payload (#1436): the joiner's
+  // first paint can then label me before the instance key (and my real label)
+  // reaches them. Published label only — never a nickname — and the server
+  // still sees only ciphertext.
+  const fromName = String(me.label || session.name || "").trim().slice(0, 64);
+  const wrapped = await encrypt(wrapKey, fromName ? { threadKey: b64, from: fromName } : { threadKey: b64 });
   // The invitee's name is stored encrypted under the instance key (the server never
   // sees it); the plaintext name rides in the invite link's #fragment for pre-fill.
   const labelBlob = await encrypt(instanceKey, name);
@@ -7988,7 +8019,11 @@ async function resendInvite(threadId) {
   const name = publishedLabel(other); // rides in the link they open — never my private name for them
   const T = randomSecret();
   const { id, wrapKey, claimHash } = await deriveInvite(T);
-  const wrapped = await encrypt(wrapKey, { threadKey: b64 });
+  // Same inviter-name hint as inviteSomeone (#1436) — a resent link's joiner
+  // deserves the same first paint.
+  const me = roster.find((e) => e.user_id === myUserId);
+  const fromName = String((me && me.label) || session.name || "").trim().slice(0, 64);
+  const wrapped = await encrypt(wrapKey, fromName ? { threadKey: b64, from: fromName } : { threadKey: b64 });
   const r = await (
     await fetch("/api/invites", {
       method: "POST",

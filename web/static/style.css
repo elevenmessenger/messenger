@@ -1955,6 +1955,17 @@ select:disabled { opacity: 0.5; cursor: default; }
    air between it and the button it annotates. (.card selectors so this outranks
    the generic .card p margin rule.) */
 .card .welcome-caveat { font-size: 13px; color: var(--muted); margin: 20px auto 4px; max-width: 42ch; }
+/* A quiet escape hatch on the onboarding cards (e.g. the prejoin card's
+   "Continue without signing in"): small print that acts, not a competing
+   button — a real <button> so it stays keyboard-operable and focusable. */
+button.link-quiet {
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  text-decoration: underline;
+  padding: 6px 8px; /* keeps the tap target ≥24px despite the small type */
+}
 /* the space's own description on the welcome card: the admin's note to the
    person joining — content to read, not chrome. A tinted panel with
    full-strength text sets it apart from the muted boilerplate around it. */

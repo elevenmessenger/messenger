@@ -40,6 +40,9 @@ enum BackgroundRefresh {
         // can race; BGTaskScheduler wants exactly one completion call.
         let done = OneShot()
         let work = Task {
+            // The app's background close gated the store (MessageStore.suspend);
+            // this pass is a legitimate write window, so open the bracket first.
+            await MessageStore.shared.resume()
             await BackgroundSync.run(instances: InstancesStore.load())
             // Release the shared store's connection BEFORE declaring done —
             // the process suspends any moment after, and a held app-group

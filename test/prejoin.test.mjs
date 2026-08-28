@@ -24,6 +24,15 @@ test("offerPrejoin: never for established or unsupported contexts", () => {
   assert.equal(offerPrejoin({ ...base, signedUp: true }), false);
 });
 
+// The create-a-space journey: home hands over /join/setup?src=home moments
+// after a sign-in there (and having already saved the space to that account).
+// Leading with the sign-in door again reads as the flow forgetting.
+test("offerPrejoin: a setup link from a signed-in home page never leads with sign-in", () => {
+  assert.equal(offerPrejoin({ ...base, kind: "setup", fromHome: true }), false);
+  assert.equal(offerPrejoin({ ...base, kind: "join", fromHome: true }), false);
+  assert.equal(offerPrejoin({ ...base, kind: "setup", fromHome: false }), true);
+});
+
 test("round trip: stash then read back on a genuine return", () => {
   const now = 1_000_000;
   const stored = prejoinStash({ frag: "e1.SECRET~Ann~bkey", nonce: "n0nce", now });

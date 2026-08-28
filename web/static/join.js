@@ -17,6 +17,7 @@ import {
 import { parseInviteFragment } from "/static/invite.js";
 import { appSchemeFrom } from "/static/ui.js";
 import { PREJOIN_STASH_KEY, offerPrejoin, prejoinStash, readPrejoinReturn, homeSigninURL } from "/static/prejoin.js";
+import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
 import { launchEnrol } from "/static/backup.js";
 
 const SESSION_KEY = "lchat_session";
@@ -67,10 +68,12 @@ const prejoin = (() => {
 const { T, name: fragName, b: fragB } = parseInviteFragment(location.hash.slice(1) || prejoin.frag);
 
 // ?src=home marks a link opened from the person's Eleven sign-in page (the
-// create-a-space flow). Remember it on this origin so the setup conversation's
-// key step can say "add to your passkey" instead of pitching passkeys from
-// scratch. A hint only — nothing downstream trusts it for access.
-if (new URLSearchParams(location.search).get("src") === "home") {
+// create-a-space flow). Two jobs, neither of them access: it stands the
+// signup-first lead card down (they signed in one tap ago — offerPrejoin), and
+// it's remembered on this origin so the setup conversation's key step can say
+// "add to your account" instead of pitching a sign-in from scratch.
+const fromHome = new URLSearchParams(location.search).get("src") === "home";
+if (fromHome) {
   try { localStorage.setItem("lchat_from_home", "1"); } catch { /* storage denied: the generic copy shows */ }
 }
 
@@ -102,6 +105,9 @@ let inviteClaimSecret = "";
 // published public key under it so the inviter (a T-holder) can verify the
 // roster key wasn't substituted. Set in start(), read by finish().
 let inviteBindKey = "";
+// The inviter's display name from the sealed payload (#1436), stashed at claim
+// time so the app labels them before the instance key arrives. Set in start().
+let inviterFrom = "";
 
 // Whether this instance has a branding photo. Fetched in start() and shown on
 // the onboarding cards in place of the generic emoji. On a sealed instance
@@ -217,6 +223,9 @@ async function start() {
     });
   }
   if (payload && payload.threadKey) {
+    // The inviter's display name rides the sealed payload (#1436): remember it
+    // so the app's first paint can label them before the instance key lands.
+    inviterFrom = typeof payload.from === "string" ? payload.from.trim().slice(0, 64) : "";
     // User invite: it drops the joiner into a DM with the person who invited them.
     // In the native embed the shell owns identities (Keychain) — never adopt a
     // stray webview session; always run the fresh-person flow and hand back.
@@ -351,6 +360,7 @@ function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
     embed: !!window.__lchatEmbed,
     native: document.documentElement.classList.contains("native"),
     signedUp: prejoin.signedUp,
+    fromHome, // came straight from a signed-in home page — don't ask twice
   })) {
     return showPrejoin(kind, onContinue, spaceDesc);
   }
@@ -518,6 +528,13 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
     // Land straight in the DM this invite created (the app opens it on boot).
     if (claim.thread_id) localStorage.setItem("lchat_open_thread", claim.thread_id);
+    // First-paint label for the inviter (#1436) — provisional until their real
+    // label decrypts; shell.js applies and clears it.
+    if (claim.thread_id && inviterFrom) {
+      try {
+        localStorage.setItem(INVITER_HINT_KEY, inviterHintStash({ thread: claim.thread_id, name: inviterFrom, now: Date.now() }));
+      } catch {}
+    }
   }
   if (window.__lchatEmbed) {
     // Native add-instance flow: hand the resolved identity back to the shell, which

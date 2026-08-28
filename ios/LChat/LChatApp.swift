@@ -475,14 +475,25 @@ struct RootView: View {
             // Foregrounding also pulls the vault: a star/archive made on the
             // home page (or another device) lands here without a re-sign-in.
             if phase == .active { pullHome() }
+            // …and lifts the store's suspension gate from the last background.
+            if phase == .active { Task { await MessageStore.shared.resume() } }
             // Leaving for the background arms the next Background App Refresh
             // wake, so chats keep syncing into the local store while we sleep.
             if phase == .background, !app.instances.isEmpty { BackgroundRefresh.schedule() }
             // …and releases the shared store's sqlite connection: a lock on an
             // app-group file held across suspension is the 0xdead10cc kill
-            // (MessageStore.suspend). Queued behind any in-flight op; the next
-            // op reopens lazily.
-            if phase == .background { Task { await MessageStore.shared.suspend() } }
+            // (MessageStore.suspend). suspend() queues behind any in-flight
+            // store write on the actor, so hold a background-task assertion
+            // until the close lands — without it iOS can suspend the process
+            // mid-statement with the lock held (the Aug 2026 recurrence was a
+            // page-fold write straddling exactly this moment).
+            if phase == .background {
+                let assertion = UIApplication.shared.beginBackgroundTask(withName: "store-suspend")
+                Task {
+                    await MessageStore.shared.suspend()
+                    if assertion != .invalid { UIApplication.shared.endBackgroundTask(assertion) }
+                }
+            }
         }
         // A push landing while we're open (see PushManager.inboxPing) refreshes live.
         .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
@@ -579,20 +590,27 @@ struct RootView: View {
     // is a no-op.
     private func routeNotificationTap() {
         guard let threadID = push.pendingThreadID else { return }
+        let stampedOrigin = push.pendingThreadOrigin
         push.pendingThreadID = nil
-        // The parked SharedThreadKeys entry is the fast path; a stale or
-        // missing park falls back to the spaces' thread snapshots, then to
-        // the only signed-in space (NotificationRoute) — a tap must never
-        // silently strand the member on the chat list.
+        push.pendingThreadOrigin = nil
+        // The NSE's delivery-time origin stamp is the fast path; an unstamped
+        // banner falls down the ladder — parked SharedThreadKeys entry, the
+        // spaces' thread snapshots, the only signed-in space, and finally the
+        // space this device was last in (NotificationRoute) — a tap must
+        // never silently strand the member on the chat list.
         let inst: SavedInstance
-        switch NotificationRoute.resolve(threadID: threadID, instances: app.instances) {
-        case .parkedKey(let i), .snapshot(let i), .onlySpace(let i):
+        switch NotificationRoute.resolve(threadID: threadID,
+                                         origin: stampedOrigin,
+                                         lastActiveID: UserDefaults.standard.string(forKey: "lastInstanceID"),
+                                         instances: app.instances) {
+        case .stamped(let i), .parkedKey(let i), .snapshot(let i),
+             .onlySpace(let i), .lastActive(let i):
             inst = i
         case .unresolved:
-            // Multi-space and the thread is in none of their records — no
-            // safe guess exists. Leave the member where the launch landed
-            // them, and say why in the log (the one place field reports of
-            // "the tap did nothing" can be diagnosed from).
+            // Nothing to even guess with (no spaces, or multi-space with no
+            // record of ever opening one). Leave the member where the launch
+            // landed them, and say why in the log (the one place field reports
+            // of "the tap did nothing" can be diagnosed from).
             NSLog("notification tap: thread not resolvable to a space, dropped")
             return
         }
