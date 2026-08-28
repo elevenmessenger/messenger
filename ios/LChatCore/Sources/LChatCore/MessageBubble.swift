@@ -66,6 +66,12 @@ public extension EnvironmentValues {
 public struct MessageActions {
     public var canEdit: Bool
     public var onReply: (() -> Void)?
+    /// "Reply in thread" (thread-pane spec §3.5): open the message's reply
+    /// thread — resolved to its ROOT, so replying to a reply joins the
+    /// existing thread — with the caret in the thread's composer, rather
+    /// than staging a reply on the channel bar. Same gating as onReply; nil
+    /// on surfaces where it's redundant (the docked pane's own bubbles).
+    public var onReplyInThread: (() -> Void)?
     public var onEdit: (() -> Void)?
     public var onDelete: (() -> Void)?
     public var onCopy: (() -> Void)?
@@ -84,7 +90,9 @@ public struct MessageActions {
     public var onReport: (() -> Void)?
 
     public init(canEdit: Bool = false,
-                onReply: (() -> Void)? = nil, onEdit: (() -> Void)? = nil,
+                onReply: (() -> Void)? = nil,
+                onReplyInThread: (() -> Void)? = nil,
+                onEdit: (() -> Void)? = nil,
                 onDelete: (() -> Void)? = nil, onCopy: (() -> Void)? = nil,
                 onReact: ((String) -> Void)? = nil,
                 timesShown: Bool = false, onToggleTimes: (() -> Void)? = nil,
@@ -93,6 +101,7 @@ public struct MessageActions {
                 onReport: (() -> Void)? = nil) {
         self.canEdit = canEdit
         self.onReply = onReply
+        self.onReplyInThread = onReplyInThread
         self.onEdit = onEdit
         self.onDelete = onDelete
         self.onCopy = onCopy
@@ -365,6 +374,10 @@ public struct MessageBubble: View {
         }
         if let reply = actions.onReply {
             Button("Reply…", action: reply)
+        }
+        // Right after Reply, as on the web — the label alone tells them apart.
+        if let inThread = actions.onReplyInThread {
+            Button("Reply in Thread…", action: inThread)
         }
         if let copy = actions.onCopy {
             Button("Copy", action: copy)

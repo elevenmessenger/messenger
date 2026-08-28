@@ -658,6 +658,16 @@ struct NativeFeedView: View {
                     startReply(m)
                 }
             }
+            // ⇧⌘R (Message ▸ Reply in Thread to Latest Message) — ⌘R's
+            // thread-pane twin, same gate and same "latest" read: the pane's
+            // messages while it's open (so it resolves to the open thread and
+            // just refocuses), the feed's otherwise (opens that message's
+            // thread, root-resolved like the menu verb).
+            .onChange(of: app.replyInThreadLatestTick) { _, _ in
+                guard isActive, !model.dmClosed,
+                      let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
+                replyInThread(m)
+            }
             .onChange(of: app.reactLatestTick) { _, _ in
                 guard isActive,
                       let m = ChatFeedModel.latestReactionTarget(in: hotkeyMessages) else { return }
@@ -1926,6 +1936,7 @@ struct NativeFeedView: View {
         var actions = MessageActions(
             canEdit: model.canEdit(m),
             onReply: { startReply(m) },
+            onReplyInThread: { replyInThread(m) },
             onEdit: { startEdit(m) },
             onDelete: { model.deleteMessage(m.id) },
             onCopy: {
@@ -1963,6 +1974,12 @@ struct NativeFeedView: View {
     private func paneMessageActions(_ m: ChatFeedModel.Message) -> MessageActions {
         var actions = messageActions(m, times: false)
         actions.onReply = { paneFocused = true }
+        // "Reply in Thread" from inside the pane would resolve to the thread
+        // already open and do exactly what Reply does here (put the caret in
+        // the pane's bar) — two rows for one act is noise, so the pane's
+        // menus omit it. (The web keeps it as a harmless refocus; the Mac
+        // NSMenu is denser, so it drops.)
+        actions.onReplyInThread = nil
         actions.onEdit = { startPaneEdit(m) }
         return actions
     }
@@ -2004,6 +2021,21 @@ struct NativeFeedView: View {
                           app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                     sourceFrame: frame)
                       })
+    }
+
+    // "Reply in Thread" (thread-pane spec §3.5; web openReplyThread): open
+    // the message's thread anchored on its resolved ROOT — replyTarget
+    // semantics, so replying to a reply joins the existing thread rather than
+    // forking one on the reply — with the caret in the pane's bar (openThread
+    // claims that focus). The thread already open on that root: just the
+    // caret, the same as Reply on one of the pane's own bubbles.
+    private func replyInThread(_ m: ChatFeedModel.Message) {
+        guard let rootID = model.replyTarget(for: m).id, rootID > 0 else { return }
+        if threadRootID == rootID {
+            if threadDocked { paneFocused = true } else { stageThreadReply() }
+        } else {
+            openThread(rootID)
+        }
     }
 
     private func openThread(_ rootID: Int64) {
