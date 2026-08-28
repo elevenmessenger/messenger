@@ -268,6 +268,17 @@ struct NativeChatView: View {
         .sheet(item: $renameSheetThread) { t in
             RenameGroupSheet(store: store, thread: t)
         }
+        .sheet(item: $mediaSheetThread) { t in
+            MediaLinksDocsSheet(instance: instance, thread: t, store: store,
+                                model: feedModel(t),
+                                onJump: { sid in
+                                    mediaSheetThread = nil
+                                    // Land the (already-selected or not) feed
+                                    // on the message — the search hit's path.
+                                    selectedID = t.id
+                                    app.nativeJump = .init(thread: t.id, message: sid)
+                                })
+        }
         .sheet(item: $appsSheetThread) { t in
             GroupAppsSheet(model: feedModel(t))
         }
@@ -781,6 +792,8 @@ struct NativeChatView: View {
 
     @State private var membersSheetThread: ChatThread?
     @State private var renameSheetThread: ChatThread?
+    // The per-thread shared-content inventory (spec: media-links-docs).
+    @State private var mediaSheetThread: ChatThread?
     // A DM header's profile card (rename them for yourself there — #577).
     @State private var headerProfile: HeaderProfileTarget?
     struct HeaderProfileTarget: Identifiable { let id: String }
@@ -800,6 +813,12 @@ struct NativeChatView: View {
             Button("View Members…") { membersSheetThread = t }
             Button("Rename Group…") { renameSheetThread = t }
             Button("Manage Apps…") { appsSheetThread = t }
+            Divider()
+        }
+        // Media, Links & Docs — DMs and groups alike (NOT in the group
+        // block); app threads have no shared-content feed, so it hides there.
+        if !t.isApp {
+            Button("Media, Links & Docs…") { mediaSheetThread = t }
             Divider()
         }
         Button(t.pinned ? "Unpin" : "Pin") { store.setPinned(t, !t.pinned) }

@@ -211,6 +211,10 @@ struct NativeChatScreen: View {
     @State private var showMembers = false
     @State private var showRename = false
     @State private var showGroupApps = false
+    // The per-thread shared-content inventory (spec: media-links-docs) —
+    // DMs and groups alike, hidden on app threads (they have no chat feed
+    // of shared content to inventory).
+    @State private var showMediaView = false
     // End conversation (#578): the destructive confirm, and the closed
     // banner's in-flight / refusal state (inline copy, never an alert).
     @State private var showEndConfirm = false
@@ -478,6 +482,16 @@ struct NativeChatScreen: View {
                                 Label("Manage Apps", systemImage: "square.grid.2x2")
                             }
                         }
+                        // Media, Links & Docs — NOT group-gated (DMs too);
+                        // app threads have no shared-content feed, so it
+                        // hides there (the web's chatAppFor gate).
+                        if appView == nil, !thread.isApp {
+                            Button {
+                                showMediaView = true
+                            } label: {
+                                Label("Media, Links & Docs", systemImage: "photo.on.rectangle")
+                            }
+                        }
                         Button {
                             store.setPinned(thread, !isPinned)
                         } label: {
@@ -539,6 +553,18 @@ struct NativeChatScreen: View {
             }
             .sheet(isPresented: $showRename) { RenameGroupSheet(store: store, thread: thread) }
             .sheet(isPresented: $showGroupApps) { GroupAppsSheet(model: model) }
+            .sheet(isPresented: $showMediaView) {
+                MediaLinksDocsSheet(instance: instance, thread: thread, store: store,
+                                    model: model,
+                                    onJump: { sid in
+                                        showMediaView = false
+                                        // The feed may not hold the message —
+                                        // reuse the search hit's bounded
+                                        // page-back walk to land on it.
+                                        Self.pendingJump = (thread.id, sid)
+                                        runPendingJump()
+                                    })
+            }
             .onAppear {
                 model.start()
                 LastOpenedChat.note(origin: instance.origin, thread: thread.id,

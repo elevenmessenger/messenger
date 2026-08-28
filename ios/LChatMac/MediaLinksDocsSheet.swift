@@ -1,0 +1,441 @@
+import LChatCore
+import SwiftUI
+
+// 🤖 "Media, Links & Docs" on the Mac — the per-thread inventory of shared
+// photos/videos, links and files (spec: docs/superpowers/specs/
+// 2026-08-05-media-links-docs-design.md § Native; iOS twin
+// MediaLinksDocsSheet.swift, web twin mediaview.js). Same shared extraction
+// (ThreadMedia over MessageStore) and the same auto-run per-thread history
+// walk; presentation is the Mac's fixed-size sheet idiom (Discover's shape).
+// Viewing honours the Mac's deliberate anti-QuickLook stance (Lightbox.swift:
+// decrypted bytes never touch disk uninvited): photos open an in-sheet
+// viewer with ‹ › / arrow-key collection navigation, all in memory; a video
+// tile shows its poster there (playing rides "Show in chat", where the feed's
+// in-memory player lives); a doc tap saves to ~/Downloads — the feed's own
+// file behaviour.
+struct MediaLinksDocsSheet: View {
+    let instance: SavedInstance
+    let thread: ChatThread
+    @ObservedObject var store: ThreadStore
+    let model: ChatFeedModel
+    let onJump: (Int64) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var tabs = ThreadMedia.Tabs()
+    @State private var loaded = false
+    @State private var tab = "media"
+    @StateObject private var backfill = HistoryBackfill()
+    // The in-sheet photo viewer's position in the media tab (nil = closed).
+    @State private var viewerIndex: Int?
+    @State private var savedDocID: String? // brief "Saved to Downloads" state
+
+    private var hiddenUids: Set<String> { store.mutedPeople.union(store.blockedPeople) }
+
+    private var mediaEntries: [ThreadMedia.Entry] {
+        ThreadMedia.filtered(tabs.media, hiddenUids: hiddenUids)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Media, links and docs")
+                    .font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(12)
+            Picker("Kind", selection: $tab) {
+                Text(segLabel("Media", mediaEntries.count)).tag("media")
+                Text(segLabel("Links", ThreadMedia.filtered(tabs.links, hiddenUids: hiddenUids).count)).tag("links")
+                Text(segLabel("Docs", ThreadMedia.filtered(tabs.docs, hiddenUids: hiddenUids).count)).tag("docs")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            if backfill.running {
+                HStack(spacing: 8) {
+                    Text(backfill.progress ?? "Loading earlier messages…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button("Stop") { backfill.cancel() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .accessibilityElement(children: .combine)
+            }
+            content
+                .padding(.top, 6)
+        }
+        .frame(width: 640, height: 560)
+        .overlay {
+            if let i = viewerIndex, mediaEntries.indices.contains(i) {
+                MediaViewerOverlay(entries: mediaEntries, index: i,
+                                   source: { viewerSource($0) },
+                                   onStep: { viewerIndex = $0 },
+                                   onClose: { viewerIndex = nil })
+            }
+        }
+        .task(id: backfill.pageTick) { await reload() }
+        .onAppear { startWalkIfIncomplete() }
+        .onDisappear { backfill.cancel() }
+    }
+
+    private func segLabel(_ label: String, _ n: Int) -> String {
+        n > 0 ? "\(label) · \(n.formatted())" : label
+    }
+
+    @ViewBuilder private var content: some View {
+        let entries = ThreadMedia.filtered(
+            tab == "media" ? tabs.media : tab == "links" ? tabs.links : tabs.docs,
+            hiddenUids: hiddenUids)
+        if entries.isEmpty {
+            Spacer()
+            if loaded {
+                Text(tab == "media" ? "No photos or videos shared yet."
+                     : tab == "links" ? "No links shared yet." : "No files shared yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+            Spacer()
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(ThreadMedia.bucketByMonth(entries)) { bucket in
+                        Text(bucket.label)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 8)
+                        if tab == "media" {
+                            mediaGrid(bucket.items, all: entries)
+                        } else if tab == "links" {
+                            ForEach(bucket.items) { e in linkRow(e) }
+                        } else {
+                            ForEach(bucket.items) { e in docRow(e) }
+                        }
+                    }
+                }
+                .padding(.bottom, 12)
+            }
+        }
+    }
+
+    private func mediaGrid(_ items: [ThreadMedia.Entry], all: [ThreadMedia.Entry]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 2)], spacing: 2) {
+            ForEach(items) { e in
+                if let att = e.att {
+                    MediaGridTile(att: att, source: tileSource(att))
+                        .onTapGesture {
+                            viewerIndex = all.firstIndex { $0.id == e.id } ?? 0
+                        }
+                        .accessibilityLabel("\(att.isVideo ? "Video" : "Photo") from \(e.name.isEmpty ? "someone" : e.name), \(relTime(e.ts / 1000))")
+                        .accessibilityAddTraits(.isButton)
+                        .contextMenu {
+                            Button("Show in Chat") { onJump(e.sid) }
+                        }
+                }
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    // Video tiles (and the viewer) show the poster frame — whole videos never
+    // decrypt for a thumbnail.
+    private func tileSource(_ att: Attachment) -> AvatarSource? {
+        guard var source = model.blobSource(att) else { return nil }
+        if att.isVideo, let poster = att.poster { source.blobID = poster }
+        return source
+    }
+
+    private func viewerSource(_ e: ThreadMedia.Entry) -> AvatarSource? {
+        e.att.flatMap { tileSource($0) }
+    }
+
+    private func linkRow(_ e: ThreadMedia.Entry) -> some View {
+        LinkUnfurlRow(e: e, unfurl: { await model.unfurl($0) },
+                      peek: { model.cachedUnfurl($0) },
+                      open: { openURL($0) })
+            .contextMenu {
+                Button("Show in Chat") { onJump(e.sid) }
+            }
+    }
+
+    private func docRow(_ e: ThreadMedia.Entry) -> some View {
+        Button { if let att = e.att { saveDoc(att) } } label: {
+            HStack(spacing: 10) {
+                Text(fileIcon(e.att?.name))
+                    .font(.system(size: 18))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(e.att?.name ?? "file")
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                    Text(docSubline(e))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if savedDocID == e.att?.id {
+                    Text("Saved to Downloads")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Show in Chat") { onJump(e.sid) }
+        }
+    }
+
+    private func docSubline(_ e: ThreadMedia.Entry) -> String {
+        var parts: [String] = []
+        if let size = e.att?.size, size > 0 { parts.append(formatBytes(size)) }
+        parts.append("\(e.name.isEmpty ? "Someone" : e.name) · \(relTime(e.ts / 1000))")
+        return parts.joined(separator: " · ")
+    }
+
+    // A doc tap decrypts and saves to ~/Downloads — the Mac feed's file-chip
+    // behaviour (a deliberate save, never a silent temp file).
+    private func saveDoc(_ att: Attachment) {
+        Task {
+            guard let data = await model.blobData(att) else { return }
+            let name = AttachmentDownload.safeFilename(name: att.name, mime: att.type)
+            let downloads = FileManager.default.urls(for: .downloadsDirectory,
+                                                     in: .userDomainMask).first
+            guard var dest = downloads?.appendingPathComponent(name) else { return }
+            // Never overwrite: "name (2).ext", the Finder rule.
+            var n = 2
+            let base = dest.deletingPathExtension().lastPathComponent
+            let ext = dest.pathExtension
+            while FileManager.default.fileExists(atPath: dest.path) {
+                let numbered = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
+                dest = dest.deletingLastPathComponent().appendingPathComponent(numbered)
+                n += 1
+            }
+            try? data.write(to: dest)
+            savedDocID = att.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                if savedDocID == att.id { savedDocID = nil }
+            }
+        }
+    }
+
+    // First load sweeps the whole store; each backfill page then folds ONLY
+    // the newly-filed (strictly older) rows — the web overlay's incremental
+    // onPage fold, not a full re-extract per tick.
+    @State private var oldestSID: Int64 = 0
+    private func reload() async {
+        if oldestSID == 0 {
+            let rows = await MessageStore.shared.allMessages(instance: instance.id,
+                                                             thread: thread.id)
+            tabs = ThreadMedia.extractAll(rows)
+            oldestSID = rows.last?.id ?? 0 // newest-first, so last = oldest
+        } else {
+            let older = await MessageStore.shared.page(instance: instance.id,
+                                                       thread: thread.id,
+                                                       before: oldestSID, limit: 50_000)
+            guard let first = older.first else { loaded = true; return }
+            // Strictly older rows: appending keeps each tab's newest-first order.
+            let ex = ThreadMedia.extractAll(older)
+            tabs.media.append(contentsOf: ex.media)
+            tabs.links.append(contentsOf: ex.links)
+            tabs.docs.append(contentsOf: ex.docs)
+            oldestSID = first.id // page() returns ascending, so first = oldest
+        }
+        loaded = true
+    }
+
+    private func startWalkIfIncomplete() {
+        Task {
+            let mark = await MessageStore.shared.backfillMark(instance: instance.id,
+                                                              thread: thread.id)
+            guard !mark.complete else { return }
+            backfill.start(instance: instance, threadID: thread.id,
+                           threadKind: thread.kind, threadKeyB64: thread.threadKeyB64)
+        }
+    }
+}
+
+// One grid tile: BlurHash ghost immediately, decrypted thumbnail when loaded.
+// LazyVGrid materialises only visible tiles, so decryption stays proportional
+// to what's viewed.
+private struct MediaGridTile: View {
+    let att: Attachment
+    let source: AvatarSource?
+
+    @State private var image: NSImage?
+    @State private var blur: NSImage?
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .bottomTrailing) {
+                Rectangle().fill(Color(nsColor: .quaternarySystemFill))
+                if let shown = image ?? blur {
+                    Image(nsImage: shown)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                }
+                if att.isVideo, let dur = att.dur, dur > 0 {
+                    Text(formatDuration(dur))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.black.opacity(0.65), in: Capsule())
+                        .padding(4)
+                }
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .task(id: att.id) {
+            if image == nil, let bh = att.bh, blur == nil,
+               let cg = await Task.detached(operation: { Blurhash.decode(bh) }).value {
+                blur = NSImage(cgImage: cg, size: .zero)
+            }
+            guard image == nil, let source else { return }
+            image = await BlobImageLoader.shared.image(source, maxPixel: 320)
+        }
+    }
+}
+
+private struct LinkUnfurlRow: View {
+    let e: ThreadMedia.Entry
+    let unfurl: (URL) async -> LinkPreview?
+    let peek: (URL) -> LinkPreview??
+    let open: (URL) -> Void
+
+    @State private var title: String?
+
+    var body: some View {
+        Button { if let url = e.url { open(url) } } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                if let title, !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(2)
+                }
+                Text(e.url?.absoluteString ?? "")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text("\(e.name.isEmpty ? "Someone" : e.name) · \(relTime(e.ts / 1000))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
+        .task(id: e.id) {
+            guard let url = e.url else { return }
+            if case .some(let hit) = peek(url) { title = hit?.title; return }
+            title = await unfurl(url)?.title
+        }
+    }
+}
+
+// 🤖 The in-sheet collection viewer: the current photo (or a video's poster)
+// over a scrim, ‹ › buttons + ←/→ arrow keys stepping through the whole tab,
+// clamped at the ends (no wrap — the web lightbox's stepIndex rule). All in
+// memory via BlobImageLoader; Escape (or a scrim click) closes the viewer
+// without closing the sheet.
+private struct MediaViewerOverlay: View {
+    let entries: [ThreadMedia.Entry]
+    let index: Int
+    let source: (ThreadMedia.Entry) -> AvatarSource?
+    let onStep: (Int) -> Void
+    let onClose: () -> Void
+
+    @State private var image: NSImage?
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.82)
+                .onTapGesture { onClose() }
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .padding(36)
+            } else {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+            }
+            HStack {
+                stepButton("chevron.left", "Previous photo", enabled: index > 0) {
+                    onStep(index - 1)
+                }
+                Spacer()
+                stepButton("chevron.right", "Next photo", enabled: index < entries.count - 1) {
+                    onStep(index + 1)
+                }
+            }
+            .padding(.horizontal, 8)
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        onClose()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("Close viewer")
+                    .arrowCursor()
+                }
+                Spacer()
+            }
+            .padding(10)
+            // Hidden arrow-key handlers — ← / → step the collection.
+            Button("") { if index > 0 { onStep(index - 1) } }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                .opacity(0).frame(width: 0, height: 0)
+            Button("") { if index < entries.count - 1 { onStep(index + 1) } }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .opacity(0).frame(width: 0, height: 0)
+        }
+        .task(id: entries[index].id) {
+            image = nil
+            guard let src = source(entries[index]) else { return }
+            image = await BlobImageLoader.shared.image(src, maxPixel: nil)
+        }
+        .accessibilityLabel("Photo \((index + 1).formatted()) of \(entries.count.formatted())")
+    }
+
+    private func stepButton(_ symbol: String, _ label: String, enabled: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(.black.opacity(0.45), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .arrowCursor()
+        .accessibilityLabel(label)
+        .opacity(enabled ? 1 : 0)
+        .disabled(!enabled)
+    }
+}

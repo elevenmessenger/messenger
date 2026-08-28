@@ -219,6 +219,23 @@ public func firstLink(_ text: String) -> URL? {
     return nil
 }
 
+/// Every URL in a message, in order, skipping code fences — firstLink's loop
+/// without the early return. The Links tab is an inventory (the web extractor
+/// in threadmedia.js extracts every href the same way), so the same URL
+/// posted twice is two entries.
+public func allLinks(_ text: String) -> [URL] {
+    var out: [URL] = []
+    for block in blockTokens(text) {
+        switch block {
+        case .code:
+            continue
+        case .p(let body), .quote(let body):
+            out.append(contentsOf: tokenizeText(body).compactMap { $0.href })
+        }
+    }
+    return out
+}
+
 // Compiled once — youtubeId runs from every link-bearing bubble's body, and
 // NSRegularExpression construction is the expensive half.
 private let ytStartRE = try! NSRegularExpression(pattern: "^(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?$")
