@@ -28,7 +28,7 @@
     "places": [
       "chat"
     ],
-    "listed": false,
+    "listed": true,
     "quiet": false,
     "member": false,
     "symbol": "terminal",

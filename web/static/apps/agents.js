@@ -82,10 +82,6 @@ export const app = defineApp({
   // bridge member. One shared instance; every member sees the same board.
   places: ["chat"],
   placeNote: "Agent sessions are steered together — the board lives in a group chat.",
-  // Dark until the bridge ships: not user-instantiable yet, so the catalogue
-  // doesn't offer an app with nothing behind it. The bridge PR flips this to
-  // listed (the default) and carries the changelog entry.
-  listed: false,
   initialState: () => ({ sessions: [] }),
   events: {
     // session.spawn — a new session exists. Emitted by the bridge; idempotent
