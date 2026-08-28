@@ -155,6 +155,12 @@ if (notesPath) {
 // what puts the build in front of Apple's beta review.
 for (const name of external ? ["Internal", "External Testers"] : ["Internal"]) {
   const group = await groupNamed(name);
+  // A group with access to all builds (our "Internal") already has this one —
+  // ASC refuses an explicit assignment with a 422.
+  if (group.attributes.hasAccessToAllBuilds) {
+    console.log(`✓ "${name}" has access to all builds — nothing to add`);
+    continue;
+  }
   await api(`/v1/betaGroups/${group.id}/relationships/builds`, {
     method: "POST",
     body: { data: [{ type: "builds", id: built.id }] },
