@@ -15,6 +15,9 @@ import { app as vaultApp } from "../web/static/apps/vault.js";
 // dispatch gate, with the shipped webhooks app loaded (it must claim nothing).
 import { isAppType, foldEvent } from "../web/static/apps.js";
 import "../web/static/apps/webhooks.js";
+// 🤖 Agents fold against the REAL reducer too — the session.* vocabulary is
+// the contract the workstation bridge (`lchat agents run`) builds against.
+import { app as agentsApp } from "../web/static/apps/agents.js";
 
 // Import chat.js fold handlers — the ones we're testing.
 // The app.hostEvents from web/static/apps/chat.js.
@@ -705,6 +708,42 @@ allVectors.vault.forEach((vector) => {
     }
     assert.deepStrictEqual(canonVault(state), canonVault(vector.expected_state), "vault state should match the vector exactly");
   });
+});
+
+// 🤖 Agents vectors (docs/superpowers/specs/2026-08-05-eleven-claude-agents-design.md)
+// — folded by the REAL reducer: the fleet-board fold's whole job is clamping
+// what an unsigned group-thread payload claims, so a reconstruction would test
+// the wrong thing. The bridge (`lchat agents run`) builds against this file.
+allVectors.agents.forEach((vector) => {
+  test(`agents: ${vector.name} — folds to the expected state`, () => {
+    let state;
+    if (vector.event_sequence) {
+      for (const event of vector.event_sequence) state = agentsApp.reduce(state, event);
+      assert.deepStrictEqual(state.sessions, vector.expected_state.sessions, "agents state should match the vector exactly");
+    } else {
+      state = { sessions: (vector.initial_state && vector.initial_state.sessions) || [] };
+      const fold = agentsApp.events[vector.event.type];
+      assert.strictEqual(typeof fold, "function", `agents app owns ${vector.event.type}`);
+      const result = fold(state, vector.event);
+      assert.deepStrictEqual(result.sessions, vector.expected_state_update.sessions, "agents state should match the vector exactly");
+    }
+  });
+
+  if ("expected_group_chat_projection" in vector) {
+    test(`agents: ${vector.name} — group feed projection matches`, () => {
+      const event = vector.expected_group_chat_projection_of || vector.event;
+      const line = agentsApp.groupFeedMessage(event);
+      const expected = vector.expected_group_chat_projection;
+      if (expected === null) {
+        assert.strictEqual(line, null, "projection should be silent");
+        return;
+      }
+      const text = typeof line === "string" ? line : line && line.text;
+      const action = typeof line === "object" && line !== null && !!line.action;
+      assert.strictEqual(text, expected.text, "projection text should match");
+      assert.strictEqual(action, !!expected.action, "action-vs-bubble should match");
+    });
+  }
 });
 
 if (fails) process.exit(1);

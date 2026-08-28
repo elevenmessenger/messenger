@@ -95,6 +95,7 @@ import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app 
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
 import { app as diceApp, parseSides } from "../web/static/disabled-apps/dice.js"; // DISABLED quiet-app POC (issue #227) — not wired into shell.js
+import { app as agentsApp } from "../web/static/apps/agents.js"; // the agents fleet board (session.* — remote Claude Code sessions)
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -2876,6 +2877,22 @@ await test("newlyDirtyMentionSids: matches, cap, and the already-dirty gate (the
   assert.equal(marked.length, 100);
   assert.equal(marked[0], 151); // the cap keeps the newest, drops the oldest
   assert.equal(marked[99], 250);
+});
+
+await test("agents: the session cap evicts oldest ended sessions first, then oldest of all", () => {
+  // Vectors (test/event-vectors/agents.json) pin the per-event folds; the cap
+  // is a cross-event property so it lives here. 50 live sessions + one more:
+  // with an ended one present, the ended one goes; with none, the oldest goes.
+  let s;
+  for (let i = 0; i < 50; i++) s = agentsApp.reduce(s, { type: "session.spawn", id: "s" + i, session: "s" + i, ts: i });
+  s = agentsApp.reduce(s, { type: "session.end", id: "s7", ts: 100 });
+  s = agentsApp.reduce(s, { type: "session.spawn", id: "fresh", session: "fresh", ts: 200 });
+  assert.equal(s.sessions.length, 50);
+  assert.ok(!s.sessions.some((x) => x.id === "s7"), "the ended session is the one evicted");
+  assert.ok(s.sessions.some((x) => x.id === "fresh"));
+  s = agentsApp.reduce(s, { type: "session.spawn", id: "fresh2", session: "fresh2", ts: 300 });
+  assert.equal(s.sessions.length, 50);
+  assert.ok(!s.sessions.some((x) => x.id === "s0"), "with no ended sessions, the oldest goes");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
