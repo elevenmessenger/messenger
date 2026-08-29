@@ -47,15 +47,6 @@ export default {
           goto: "name",
         },
         {
-          // Native, signed OUT: nothing was pushed anywhere. Record where the
-          // access actually lives (accessBackedUp stays false, so the finish
-          // line keeps its honest reminder) rather than claiming an account
-          // that isn't there.
-          if: "native",
-          recordIfNew: { label: "Your access lives on this device", value: "device" },
-          goto: "name",
-        },
-        {
           if: { any: ["bridge.enrolled", "done"] },
           recordIfNew: { label: "Signed in — your access is safe", value: "passkey" },
           // Just back from the sign-in ceremony: acknowledge it worked, then
@@ -66,27 +57,36 @@ export default {
           sayIfNew: "Great — you're signed in, so your access is safe. 🔒 Let's continue.",
           goto: "name",
         },
-        // No home server to sign in with (self-hosted): the ask would be a
-        // dead-end chip — record the honest state and carry on (#1377).
+        // Nowhere to sign in: a self-hosted space with no home server (#1377),
+        // or a native host that wired no sign-in. The ask would be a dead-end
+        // chip — record where the access actually lives and carry on.
         {
           if: "!bridge.canEnrol",
-          recordIfNew: { label: "Your access lives in this browser", value: "local" },
+          recordIfNew: {
+            label: { if: "native", then: "Your access lives on this device", else: "Your access lives in this browser" },
+            value: "local",
+          },
           goto: "name",
         },
       ],
-      // The sign-in ceremony returns asynchronously (a redirect back, or tabbing
-      // back from a system browser); auto-detect that return and carry on without
-      // a manual "Continue" tap.
-      settle: { when: "bridge.enrolled" },
+      // The sign-in returns asynchronously (a redirect back, tabbing back from
+      // a system browser, or a native sheet closing); auto-detect it on either
+      // signal and carry on without a manual "Continue" tap.
+      settle: { when: { any: ["bridge.enrolled", "bridge.homeSignedIn"] } },
       // One bubble, chips attached — context and ask together, so the opening
       // run is two messages (intro + this), not three. The member-facing word
       // is "sign in" — never the mechanism (passkeys, backups).
       bubbles: [
         {
-          text:
-            "Before anything else, let's make sure you can't lose your way in. 🔑\n\n" +
-            "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n" +
-            "Sign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on.",
+          // Segments, so only the noun changes between surfaces (see the
+          // setup flow's keys step).
+          text: [
+            "Before anything else, let's make sure you can't lose your way in. 🔑\n\n",
+            { if: "native", text: "Your access to this space lives in a key that exists only on this device — there's no username or password, and nobody can reset it for you. If you lose the device, your access goes with it.\n\n" },
+            { if: "!native", text: "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n" },
+            { if: "native", text: "Sign in with Eleven and your access is safe — it's saved to your account, and every device you sign in on can open this space." },
+            { if: "!native", text: "Sign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on." },
+          ],
         },
       ],
       chips: [
@@ -94,7 +94,7 @@ export default {
           label: "Sign in (recommended)",
           advancing: false,
           effect: { verb: "savePasskey" },
-          probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "access-waiting" },
+          probe: { afterMs: 1500, unless: { any: ["bridge.enrolled", "bridge.homeSignedIn"] }, goto: "access-waiting" },
         },
         {
           label: "Not now",
@@ -120,7 +120,7 @@ export default {
       id: "access-waiting",
       // The ceremony may confirm while we sit here (the completion poll flips
       // the flag) — re-enter access so its entry records + acks, no tap needed.
-      settle: { when: "bridge.enrolled", goto: "access" },
+      settle: { when: { any: ["bridge.enrolled", "bridge.homeSignedIn"] }, goto: "access" },
       bubbles: [{ text: "I'll wait here while you finish signing in. When you're done, tap Continue." }],
       chips: [
         {
@@ -128,7 +128,7 @@ export default {
           record: {
             step: "access",
             label: {
-              if: "bridge.enrolled",
+              if: { any: ["bridge.enrolled", "bridge.homeSignedIn"] },
               then: "Signed in — your access is safe",
               else: "Signed in (in this browser)",
             },

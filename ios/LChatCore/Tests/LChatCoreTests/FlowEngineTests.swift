@@ -178,8 +178,9 @@ final class FlowEngineTests: XCTestCase {
         let io = Harness()
         io.verbResults["setGroupName"] = .string("ok")
         let env = nativeEnv(name: "Paul", homeSignedIn: false)
-        // Mirrors ElevenConversationModel: a sign-in can't be run from inside
-        // a native conversation, so the flows must not offer one.
+        // A host that wired NO signInToEleven (an iOS 17 device, say): the
+        // model reports canEnrol false and the flow must record where the key
+        // is rather than pitch something that goes nowhere.
         env.live["bridge.canEnrol"] = { .bool(false) }
         let engine = FlowEngine(flow: flow, env: env, io: io)
         engine.start()
@@ -195,10 +196,56 @@ final class FlowEngineTests: XCTestCase {
 
         let keys = io.records.first { $0.step == "keys" }
         XCTAssertEqual(keys?.label, "This device holds this space's key")
-        XCTAssertEqual(keys?.value, "device")
+        XCTAssertEqual(keys?.value, "local")
         XCTAssertFalse(io.verbLog.contains { $0.0 == "savePasskey" }, "no dead sign-in chip")
         XCTAssertFalse(io.transcript.flatMap { $0.chips ?? [] }.map(\.label).contains("Sign in"))
         XCTAssertTrue(io.verbLog.contains { $0.0 == "markSetupComplete" }, "still reaches finish")
+    }
+
+    // A native host that CAN sign in (signInToEleven wired → canEnrol true)
+    // pitches it in the app's own words, and settles the moment the session
+    // lands — no "Continue" tap. Twin of "setup: native signed out — pitched
+    // in device words, settles on the sign-in".
+    func testNativeSignedOutIsPitchedAndSettles() async throws {
+        let flow = try moduleFlow("setup")
+        let io = Harness()
+        io.verbResults["setGroupName"] = .string("ok")
+        var signedIn = false
+        let env = nativeEnv(name: "Paul", space: "")
+        env.live["bridge.homeSignedIn"] = { .bool(signedIn) }
+        env.live["accessBackedUp"] = { .bool(signedIn) }
+        env.live["bridge.canEnrol"] = { .bool(true) }
+        let engine = FlowEngine(flow: flow, env: env, io: io)
+        engine.start()
+        await io.settle()
+        defer { withExtendedLifetime(engine) {} }
+
+        await io.answer("Team Awesome")
+        env.space["name"] = .string("Team Awesome")
+        await io.tap("Skip for now")
+        await io.tap("Members can invite people")
+        await io.tap("Keep both on")
+        await io.tap("Not now")
+
+        let pitch = io.transcript.first { $0.text.contains("Now the most important thing of all") }
+        XCTAssertNotNil(pitch, "the key pitch runs")
+        XCTAssertTrue(pitch?.text.contains("this device holds the only key") ?? false,
+                      "device words, not browser words")
+
+        await io.tap("Sign in")
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "savePasskey" },
+                      "the host is asked to open its sign-in")
+
+        // The app signs in; the step's settle poll notices on its own.
+        signedIn = true
+        let poll = io.pendingDelays.last { $0.0 == 700 }
+        XCTAssertNotNil(poll, "the keys step arms a settle poll")
+        poll?.1()
+        await io.settle()
+        let keys = io.records.first { $0.step == "keys" }
+        XCTAssertEqual(keys?.label, "Your space's key is saved with your Eleven account")
+        XCTAssertEqual(keys?.value, "native")
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "markSetupComplete" }, "carried on to finish")
     }
 
     // MARK: input.confirm — an email answered as a name

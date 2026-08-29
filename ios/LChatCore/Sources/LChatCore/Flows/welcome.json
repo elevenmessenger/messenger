@@ -67,14 +67,6 @@
           "goto": "name"
         },
         {
-          "if": "native",
-          "recordIfNew": {
-            "label": "Your access lives on this device",
-            "value": "device"
-          },
-          "goto": "name"
-        },
-        {
           "if": {
             "any": [
               "bridge.enrolled",
@@ -91,18 +83,45 @@
         {
           "if": "!bridge.canEnrol",
           "recordIfNew": {
-            "label": "Your access lives in this browser",
+            "label": {
+              "if": "native",
+              "then": "Your access lives on this device",
+              "else": "Your access lives in this browser"
+            },
             "value": "local"
           },
           "goto": "name"
         }
       ],
       "settle": {
-        "when": "bridge.enrolled"
+        "when": {
+          "any": [
+            "bridge.enrolled",
+            "bridge.homeSignedIn"
+          ]
+        }
       },
       "bubbles": [
         {
-          "text": "Before anything else, let's make sure you can't lose your way in. 🔑\n\nYour access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\nSign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on."
+          "text": [
+            "Before anything else, let's make sure you can't lose your way in. 🔑\n\n",
+            {
+              "if": "native",
+              "text": "Your access to this space lives in a key that exists only on this device — there's no username or password, and nobody can reset it for you. If you lose the device, your access goes with it.\n\n"
+            },
+            {
+              "if": "!native",
+              "text": "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n"
+            },
+            {
+              "if": "native",
+              "text": "Sign in with Eleven and your access is safe — it's saved to your account, and every device you sign in on can open this space."
+            },
+            {
+              "if": "!native",
+              "text": "Sign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on."
+            }
+          ]
         }
       ],
       "chips": [
@@ -114,7 +133,12 @@
           },
           "probe": {
             "afterMs": 1500,
-            "unless": "bridge.enrolled",
+            "unless": {
+              "any": [
+                "bridge.enrolled",
+                "bridge.homeSignedIn"
+              ]
+            },
             "goto": "access-waiting"
           }
         },
@@ -144,7 +168,12 @@
     {
       "id": "access-waiting",
       "settle": {
-        "when": "bridge.enrolled",
+        "when": {
+          "any": [
+            "bridge.enrolled",
+            "bridge.homeSignedIn"
+          ]
+        },
         "goto": "access"
       },
       "bubbles": [
@@ -158,7 +187,12 @@
           "record": {
             "step": "access",
             "label": {
-              "if": "bridge.enrolled",
+              "if": {
+                "any": [
+                  "bridge.enrolled",
+                  "bridge.homeSignedIn"
+                ]
+              },
               "then": "Signed in — your access is safe",
               "else": "Signed in (in this browser)"
             },
