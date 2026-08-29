@@ -39,10 +39,20 @@ export default {
       id: "access",
       entries: [
         {
-          // Native shells (iOS/Mac): access is already secured by Sign in
-          // with Eleven — no browser key to lose, so the passkey ask is moot.
-          if: "native",
+          // Native shells (iOS/Mac) WITH a live Eleven session: access is
+          // already secured by that sign-in — the app pushed this space into
+          // its vault as it joined — so the ask is moot.
+          if: { all: ["native", "bridge.homeSignedIn"] },
           recordIfNew: { label: "Your access is already secured by your Eleven sign-in", value: "native" },
+          goto: "name",
+        },
+        {
+          // Native, signed OUT: nothing was pushed anywhere. Record where the
+          // access actually lives (accessBackedUp stays false, so the finish
+          // line keeps its honest reminder) rather than claiming an account
+          // that isn't there.
+          if: "native",
+          recordIfNew: { label: "Your access lives on this device", value: "device" },
           goto: "name",
         },
         {
