@@ -430,22 +430,21 @@ public struct MessageBubble: View {
     // style.css .reply-quote: bordered, 14pt corners, muted name + one-line
     // ellipsized snippet; tapping jumps to the quoted message.
     //
-    // A quoted reply that renders inline in the feed (a quote reply, and all
-    // the history from before thread-only replies existed) has always opened
-    // its WHOLE thread on tap — but nothing on the card said so, so the thread
-    // was undiscoverable from there. When the thread holds more than this one
-    // reply, the card wears the same link-coloured "N Replies" the root wears
-    // (web: .reply-quote-thread) — inside the card, so the whole thing reads as
-    // one way in rather than a quote with a badge stuck on. A lone quote-reply
-    // is untouched.
+    // Two verbs, two cards. A THREAD reply is only ever rendered inline
+    // because its root is paged out, so its card is the way back into its
+    // thread: when that thread holds more than this one reply the card wears
+    // the same link-coloured "N Replies" the root wears (web:
+    // .reply-quote-thread) — inside the card, so the whole thing reads as one
+    // way in rather than a quote with a badge stuck on.
     private func replyQuote(_ reply: ReplyRef) -> some View {
         let threadLink = ChatFeedModel.threadLinkCount(message)
         return Button {
-            // A quote tap opens the whole thread, anchored on its resolved
-            // ROOT (the quoted ref may name a mid-chain parent on a legacy
-            // reply — threadRootID already chased the chain). Jump-to-parent
-            // stays the belt for a container without a thread view.
-            if let open = onOpenThread, let root = message.threadRootID ?? reply.id, root > 0 {
+            // A THREAD reply's card opens its thread on the root it points at.
+            // A PLAIN reply's card is a quote, and tapping a quote jumps to the
+            // message it quotes — the behaviour that predates threads, and the
+            // one a reader expects when nothing here said "thread". The jump is
+            // also the belt for a container with no thread view.
+            if let root = ChatFeedModel.threadRootID(of: message), let open = onOpenThread {
                 open(root)
             } else if let id = reply.id, id > 0 {
                 onJump?(id)

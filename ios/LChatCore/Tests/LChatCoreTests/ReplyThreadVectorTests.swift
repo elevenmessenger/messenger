@@ -2,40 +2,52 @@ import XCTest
 @testable import LChatCore
 
 // 🤖 Cross-platform contract tests for reply-thread grouping — the native side
-// of test/event-vectors/chat.json's `reply_thread_grouping` +
-// `reply_in_thread_targets_root` vectors (web twin: test/event-vectors.test.mjs
-// against chat.js's viewItems/replyTarget).
+// of test/event-vectors/chat.json's `reply_thread_grouping`,
+// `inline_reply_chain_is_not_a_thread` + `reply_in_thread_continues_the_thread`
+// vectors (web twin: test/event-vectors.test.mjs against chat.js's
+// viewItems/quoteTarget/threadTarget/threadItems).
 //
-// The contract: reply threads group on the resolved ROOT message. New replies
-// point straight at the root; a legacy chain (a reply quoting another reply)
-// resolves transitively through loaded messages. Replying to ANY message in a
-// thread stages the root — never the tapped reply.
+// The contract: inline replies and threads are SEPARATE. A thread is its root
+// plus the replies FLAGGED into it (replyTo.thread, pointing straight at the
+// root) — nothing else. Plain quote replies, including a chain of them, stay
+// inline in the feed, belong to no thread, and move no tally. A thread exists
+// only because someone chose "Reply in Thread".
 final class ReplyThreadVectorTests: XCTestCase {
   typealias Message = ChatFeedModel.Message
 
-  // The reply_thread_grouping vector's message_sequence, folded.
+  // The reply_thread_grouping vector's message_sequence, folded. 101 and 103
+  // are ordinary quote replies to root 100; 102 quotes reply 101 (a chain of
+  // inline quotes); only 104 was made IN the thread.
   private func vectorMessages() -> [Message] {
-    let alice = MessagePayload(type: nil, uid: "user-alice-1", name: "Alice",
-                               text: "Hello everyone", ts: 1_700_000_000_000,
-                               action: nil, attachments: nil, replyTo: nil)
+    func raw(_ name: String, _ text: String) -> MessagePayload {
+      var p = MessagePayload()
+      p.name = name
+      p.text = text
+      return p
+    }
     return [
       Message(id: 100, name: "Alice", text: "Hello everyone", mine: false,
-              at: 1_700_000_000, edited: false, raw: alice),
+              at: 1_700_000_000, edited: false, raw: raw("Alice", "Hello everyone")),
       Message(id: 101, name: "Bob", text: "Hi Alice", mine: false,
               at: 1_700_000_001, edited: false,
-              reply: ReplyRef(id: 100, name: "Alice", snippet: "Hello everyone")),
-      // Legacy chain: quotes reply 101, not the root — must still resolve to 100.
+              reply: ReplyRef(id: 100, name: "Alice", snippet: "Hello everyone"),
+              raw: raw("Bob", "Hi Alice")),
+      // A chain of inline quotes: this one quotes reply 101, not the root. It
+      // is NOT in 100's thread — it isn't in any thread.
       Message(id: 102, name: "Charlie", text: "Welcome!", mine: false,
               at: 1_700_000_002, edited: false,
-              reply: ReplyRef(id: 101, name: "Bob", snippet: "Hi Alice")),
+              reply: ReplyRef(id: 101, name: "Bob", snippet: "Hi Alice"),
+              raw: raw("Charlie", "Welcome!")),
       Message(id: 103, name: "Dana", text: "Good to be here", mine: false,
               at: 1_700_000_003, edited: false,
-              reply: ReplyRef(id: 100, name: "Alice", snippet: "Hello everyone")),
-      // Sent IN the thread (replyTo.thread): tallies like any reply, but the
-      // main feed leaves it out — see testMainFeedVisibilityFromVector.
+              reply: ReplyRef(id: 100, name: "Alice", snippet: "Hello everyone"),
+              raw: raw("Dana", "Good to be here")),
+      // Sent IN the thread (replyTo.thread): the only member of 100's thread —
+      // it alone tallies, and the main feed leaves it out.
       Message(id: 104, name: "Erin", text: "Replying from inside the thread", mine: false,
               at: 1_700_000_004, edited: false,
-              reply: ReplyRef(id: 100, name: "Alice", snippet: "Hello everyone", thread: true)),
+              reply: ReplyRef(id: 100, name: "Alice", snippet: "Hello everyone", thread: true),
+              raw: raw("Erin", "Replying from inside the thread")),
     ]
   }
 
@@ -43,35 +55,38 @@ final class ReplyThreadVectorTests: XCTestCase {
     var list = vectorMessages()
     ChatFeedModel.refreshReplyCounts(&list)
 
-    // expected_threads.roots: every reply resolves to root 100.
-    XCTAssertEqual(list.first { $0.id == 101 }?.threadRootID, 100)
-    XCTAssertEqual(list.first { $0.id == 102 }?.threadRootID, 100, "legacy chain resolves transitively")
-    XCTAssertEqual(list.first { $0.id == 103 }?.threadRootID, 100)
-    XCTAssertEqual(list.first { $0.id == 104 }?.threadRootID, 100, "a thread-only reply groups like any other")
+    // expected_threads.roots: only the flagged reply belongs to a thread.
+    XCTAssertNil(list.first { $0.id == 101 }?.threadRootID, "a quote reply is in no thread")
+    XCTAssertNil(list.first { $0.id == 102 }?.threadRootID, "a chain of quote replies is still no thread")
+    XCTAssertNil(list.first { $0.id == 103 }?.threadRootID)
+    XCTAssertEqual(list.first { $0.id == 104 }?.threadRootID, 100, "the flagged reply names its root directly")
     XCTAssertNil(list.first { $0.id == 100 }?.threadRootID, "the root is not itself a reply")
 
-    // expected_threads.reply_counts + first_reply.
-    XCTAssertEqual(list.first { $0.id == 100 }?.replyCount, 4, "the root tallies its whole thread, thread-only replies included")
-    XCTAssertEqual(list.first { $0.id == 100 }?.firstReplyID, 101)
-    XCTAssertEqual(list.first { $0.id == 101 }?.replyCount, 0, "a mid-thread reply never tallies")
+    // expected_threads.reply_counts + first_reply: the tally counts thread
+    // replies ONLY — the three inline replies add nothing.
+    XCTAssertEqual(list.first { $0.id == 100 }?.replyCount, 1, "the root tallies its one thread reply")
+    XCTAssertEqual(list.first { $0.id == 100 }?.firstReplyID, 104)
+    XCTAssertEqual(list.first { $0.id == 101 }?.replyCount, 0, "an inline reply quoted by another wears no tally")
   }
 
   // ---- the quote card's thread link (web twin: chat.js threadLinkCount) ----
-  // A reply that renders INLINE in the feed (a quote reply, and all the history
-  // from before thread-only replies existed) has always opened its whole thread
-  // on tap; its card now says so — but only when the thread holds more than
-  // that one reply, and always with the SAME number the root's tally shows.
+  // Only a THREAD reply's card ever links into a thread — and it only renders
+  // in the feed at all when its root is paged out (thread_reply_root_unloaded).
+  // A plain quote reply's card is a quote and a jump, nothing more.
 
-  func testQuoteCardThreadLinkIsTheRootsOwnTally() {
+  func testOnlyThreadRepliesWearAThreadLink() {
     var list = vectorMessages()
     ChatFeedModel.refreshReplyCounts(&list)
     let root = list.first { $0.id == 100 }!
-    for id: Int64 in [101, 102, 103, 104] {
+    for id: Int64 in [101, 102, 103] {
       let m = list.first { $0.id == id }!
-      XCTAssertEqual(m.threadReplyCount, root.replyCount,
-                     "reply \(id) reads its root's tally — legacy chains and thread-only replies included")
-      XCTAssertEqual(ChatFeedModel.threadLinkCount(m), 4, "…so its card links into the thread")
+      XCTAssertEqual(m.threadReplyCount, 0, "inline reply \(id) is in no thread, so there is no size to read")
+      XCTAssertEqual(ChatFeedModel.threadLinkCount(m), 0, "…and its card stays a plain quote")
     }
+    let inThread = list.first { $0.id == 104 }!
+    XCTAssertEqual(inThread.threadReplyCount, root.replyCount, "a thread reply reads its root's tally")
+    XCTAssertEqual(ChatFeedModel.threadLinkCount(inThread), 0,
+                   "a thread of one is not a conversation to go and see")
     XCTAssertEqual(ChatFeedModel.threadLinkCount(root), 0,
                    "a root never wears one — it has the tally itself")
     XCTAssertEqual(ChatFeedModel.threadLinkCount(Message(id: 1, name: "Al", text: "hi", mine: false,
@@ -79,23 +94,21 @@ final class ReplyThreadVectorTests: XCTestCase {
                    "and a plain message has no thread to link to")
   }
 
-  func testLoneQuoteReplyKeepsAPlainCardUntilASecondReplyLands() {
-    let root = Message(id: 200, name: "Alice", text: "root", mine: false, at: 100, edited: false)
-    let quote = Message(id: 201, name: "Bob", text: "quote reply", mine: false, at: 101, edited: false,
-                        reply: ReplyRef(id: 200, name: "Alice", snippet: "root"))
-    var list = [root, quote]
+  func testAThreadReplyShownInlineKeepsItsWayBack() {
+    // The one case a thread link renders in the transcript: the root is paged
+    // out, so both replies degrade to inline bubbles and each card is the way
+    // back into the thread they belong to.
+    var list = [
+      Message(id: 51, name: "Cy", text: "in an old thread", mine: false, at: 101, edited: false,
+              reply: ReplyRef(id: 7, name: "Al", snippet: "old root", thread: true)),
+      Message(id: 52, name: "Al", text: "also in it", mine: false, at: 102, edited: false,
+              reply: ReplyRef(id: 7, name: "Al", snippet: "old root", thread: true)),
+    ]
     ChatFeedModel.refreshReplyCounts(&list)
-    XCTAssertEqual(list[1].threadReplyCount, 1, "the thread holds exactly this one reply")
-    XCTAssertEqual(ChatFeedModel.threadLinkCount(list[1]), 0,
-                   "one reply is not a conversation to go and see — the card stays a plain quote")
-
-    // A second reply lands in the thread (hidden from the transcript): there is
-    // something through the card now, so it becomes a thread link.
-    list.append(Message(id: 202, name: "Cy", text: "in thread", mine: false, at: 102, edited: false,
-                        reply: ReplyRef(id: 200, name: "Alice", snippet: "root", thread: true)))
-    ChatFeedModel.refreshReplyCounts(&list)
-    XCTAssertEqual(ChatFeedModel.threadLinkCount(list[1]), 2)
-    XCTAssertEqual(list[0].replyCount, 2, "the same number the root's own tally shows")
+    XCTAssertEqual(ChatFeedModel.mainFeedItems(list).map(\.id), [51, 52],
+                   "no loaded root to carry the tally — both show inline")
+    XCTAssertEqual(list.map { ChatFeedModel.threadLinkCount($0) }, [2, 2],
+                   "and each card reads the whole thread's size")
   }
 
   func testReplyCountLabelPluralisesAndLocalises() {
@@ -107,52 +120,83 @@ final class ReplyThreadVectorTests: XCTestCase {
 
   // ---- thread-only replies vs the main feed (expected_main_feed) ------------
   // Driven straight from test/event-vectors/chat.json so the Swift side runs
-  // the SAME sequence the web suite runs. Strict: expected_main_feed must be
+  // the SAME sequences the web suite runs. Strict: expected_main_feed must be
   // present and name every message in the sequence — the keys are the
   // contract, a lagging JSON fails here rather than skipping.
 
-  func testMainFeedVisibilityFromVector() throws {
-    let v = try ChatVectors.vector("reply_thread_grouping")
-    let sequence = try XCTUnwrap(v["message_sequence"] as? [[String: Any]])
-    var list = try sequence.map(ChatVectors.message)
-    ChatFeedModel.refreshReplyCounts(&list)
+  /// Every sequence vector that carries thread expectations, checked against
+  /// the pure selectors: grouping, tallies, feed visibility, thread lists and
+  /// the two compose verbs. `inline_reply_chain_is_not_a_thread` is the one
+  /// that proves an inline chain produces NO thread and NO tally.
+  func testSequenceVectorsPinTheThreadContract() throws {
+    for name in ["reply_thread_grouping", "inline_reply_chain_is_not_a_thread"] {
+      let v = try ChatVectors.vector(name)
+      let sequence = try XCTUnwrap(v["message_sequence"] as? [[String: Any]], "\(name) message_sequence")
+      var list = try sequence.map(ChatVectors.message)
+      ChatFeedModel.refreshReplyCounts(&list)
 
-    // expected_threads, from the JSON this time (the hand-built twin above
-    // pins the same numbers): roots, tallies, first reply.
-    let threads = try XCTUnwrap(v["expected_threads"] as? [String: Any])
-    let roots = try XCTUnwrap(threads["roots"] as? [String: NSNumber])
-    for (sid, root) in roots {
-      XCTAssertEqual(list.first { $0.id == Int64(sid) }?.threadRootID, root.int64Value, "root of \(sid)")
-    }
-    let counts = try XCTUnwrap(threads["reply_counts"] as? [String: NSNumber])
-    for (sid, n) in counts {
-      XCTAssertEqual(list.first { $0.id == Int64(sid) }?.replyCount, n.intValue, "reply count of \(sid)")
-    }
-    let first = try XCTUnwrap(threads["first_reply"] as? [String: NSNumber])
-    for (sid, id) in first {
-      XCTAssertEqual(list.first { $0.id == Int64(sid) }?.firstReplyID, id.int64Value, "first reply of \(sid)")
-    }
+      // expected_threads: which messages are in a thread (0 = none), the
+      // tallies, and the first thread reply.
+      let threads = try XCTUnwrap(v["expected_threads"] as? [String: Any], "\(name) expected_threads")
+      let roots = try XCTUnwrap(threads["roots"] as? [String: NSNumber])
+      for (sid, root) in roots {
+        // The web reads replyRoot, where "no thread" is 0; native leaves the
+        // optional nil. Compare through the same zero so the JSON is one spec.
+        XCTAssertEqual(list.first { $0.id == Int64(sid) }?.threadRootID ?? 0, root.int64Value,
+                       "\(name): thread root of \(sid)")
+      }
+      let counts = try XCTUnwrap(threads["reply_counts"] as? [String: NSNumber])
+      for (sid, n) in counts {
+        XCTAssertEqual(list.first { $0.id == Int64(sid) }?.replyCount, n.intValue,
+                       "\(name): reply count of \(sid)")
+      }
+      let first = try XCTUnwrap(threads["first_reply"] as? [String: NSNumber])
+      for (sid, id) in first {
+        XCTAssertEqual(list.first { $0.id == Int64(sid) }?.firstReplyID, id.int64Value,
+                       "\(name): first reply of \(sid)")
+      }
 
-    // expected_main_feed: every message's main-feed visibility, through the
-    // pure filter — thread-only replies hidden, everything else (roots,
-    // inline replies, legacy chains) shown, in order.
-    let feed = try XCTUnwrap(v["expected_main_feed"] as? [String: Bool],
-                             "reply_thread_grouping must carry expected_main_feed")
-    let visible = ChatFeedModel.mainFeedItems(list)
-    for m in list {
-      let want = try XCTUnwrap(feed[String(m.id)], "expected_main_feed must name message \(m.id)")
-      XCTAssertEqual(visible.contains { $0.id == m.id }, want, "main-feed visibility of \(m.id)")
-    }
-    XCTAssertEqual(visible.map(\.id), list.filter { feed[String($0.id)] == true }.map(\.id),
-                   "the feed keeps server order")
+      // expected_thread_items: the thread view's list, root first.
+      let items = try XCTUnwrap(v["expected_thread_items"] as? [String: Any], "\(name) expected_thread_items")
+      for (key, want) in items {
+        guard let root = Int64(key), let ids = want as? [NSNumber] else { continue } // "note" isn't a root
+        XCTAssertEqual(ChatFeedModel.threadItems(in: list, root: root).map(\.id),
+                       ids.map(\.int64Value), "\(name): threadItems(\(key))")
+      }
 
-    // The thread view still shows the whole thread, hidden replies included.
-    let hidden = list.filter { feed[String($0.id)] == false }.map(\.id)
-    XCTAssertFalse(hidden.isEmpty, "the vector must carry at least one thread-only reply")
-    let thread = ChatFeedModel.threadItems(in: list, root: 100).map(\.id)
-    for id in hidden {
-      XCTAssertTrue(thread.contains(id), "thread-only reply \(id) folds into its thread")
+      // expected_main_feed: every message's main-feed visibility, through the
+      // pure filter — thread replies hidden, everything else (roots, inline
+      // replies, inline chains) shown, in order.
+      let feed = try XCTUnwrap(v["expected_main_feed"] as? [String: Bool],
+                               "\(name) must carry expected_main_feed")
+      let visible = ChatFeedModel.mainFeedItems(list)
+      for m in list {
+        let want = try XCTUnwrap(feed[String(m.id)], "expected_main_feed must name message \(m.id)")
+        XCTAssertEqual(visible.contains { $0.id == m.id }, want, "\(name): main-feed visibility of \(m.id)")
+      }
+      XCTAssertEqual(visible.map(\.id), list.filter { feed[String($0.id)] == true }.map(\.id),
+                     "\(name): the feed keeps server order")
+
+      // expected_reply_targets: the two compose verbs, against the same state.
+      let targets = try XCTUnwrap(v["expected_reply_targets"] as? [String: Any],
+                                  "\(name) must carry expected_reply_targets")
+      for (sid, want) in (targets["quote"] as? [String: [String: Any]]) ?? [:] {
+        let m = try XCTUnwrap(list.first { $0.id == Int64(sid) })
+        assertRef(ChatFeedModel.quoteTarget(for: m), want,
+                  "\(name): quoteTarget(\(sid)) — plain Reply targets the exact message clicked")
+      }
+      for (sid, want) in (targets["thread"] as? [String: [String: Any]]) ?? [:] {
+        let m = try XCTUnwrap(list.first { $0.id == Int64(sid) })
+        assertRef(ChatFeedModel.threadTarget(in: list, for: m), want,
+                  "\(name): threadTarget(\(sid)) — Reply in Thread targets the thread's root")
+      }
     }
+  }
+
+  private func assertRef(_ got: ReplyRef, _ want: [String: Any], _ label: String) {
+    XCTAssertEqual(got.id, (want["id"] as? NSNumber)?.int64Value, "\(label) — id")
+    XCTAssertEqual(got.name, want["name"] as? String, "\(label) — name")
+    XCTAssertEqual(got.snippet, want["snippet"] as? String, "\(label) — snippet")
   }
 
   func testThreadReplyWithUnloadedRootStaysInFeed() throws {
@@ -276,15 +320,14 @@ final class ReplyThreadVectorTests: XCTestCase {
     // Root-aware: the same thread reply with its root NOT loaded stays inline.
     XCTAssertEqual(ChatFeedModel.mainFeedItems([inThread, b, inline]).map(\.id), [2, 3, 4],
                    "no loaded root to carry the tally — the reply shows inline")
-    // A legacy chain resolves to its root through a loaded mid-chain parent:
-    // a flagged reply quoting a REPLY hides only when the resolved root is
-    // loaded, not merely the quoted parent.
+    // The root is the one the flag POINTS AT — no walking. A flagged reply
+    // quoting an inline reply is hidden by THAT message being loaded.
     let chained = Message(id: 5, name: "Di", text: "chain", mine: false, at: 5, edited: false,
                           reply: ReplyRef(id: 4, name: "Cy", snippet: "quote reply", thread: true))
     XCTAssertEqual(ChatFeedModel.mainFeedItems([a, inline, chained]).map(\.id), [1, 4],
-                   "resolved root 1 loaded — hidden")
-    XCTAssertEqual(ChatFeedModel.mainFeedItems([inline, chained]).map(\.id), [4, 5],
-                   "quoted parent loaded but the resolved root 1 is not — shown")
+                   "its root 4 is loaded — hidden, tallying on 4")
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([a, chained]).map(\.id), [1, 5],
+                   "root 4 not loaded — shown inline, whatever else is")
   }
 
   #if DEBUG
@@ -304,71 +347,124 @@ final class ReplyThreadVectorTests: XCTestCase {
     XCTAssertEqual(model.messages.map(\.id), [100, 101, 102, 103, 104])
     XCTAssertEqual(model.feedMessages.map(\.id), [100, 101, 102, 103],
                    "the feed list is the fold minus thread-only replies")
-    XCTAssertEqual(model.feedMessages.first { $0.id == 100 }?.replyCount, 4,
-                   "the root's tally still counts the hidden reply")
+    XCTAssertEqual(model.feedMessages.first { $0.id == 100 }?.replyCount, 1,
+                   "the root's tally counts the hidden thread reply — and only it")
   }
   #endif
 
-  func testReplyTargetStagesRoot() {
+  // ---- the two compose verbs, hand-built (the JSON twin is above) ----------
+
+  func testQuoteTargetIsAlwaysTheExactMessage() {
     let list = vectorMessages()
 
-    // expected_reply_target: replying to the legacy chain reply 102 stages the
-    // root's id with a fresh snapshot of the root's name/text.
-    let target = ChatFeedModel.replyTarget(in: list, for: list.first { $0.id == 102 }!)
-    XCTAssertEqual(target.id, 100)
-    XCTAssertEqual(target.name, "Alice")
-    XCTAssertEqual(target.snippet, "Hello everyone")
+    // Plain Reply on a chain reply quotes THAT reply — no root walk. This is
+    // the change: it used to stage root 100 and silently join a thread.
+    let onChain = ChatFeedModel.quoteTarget(for: list.first { $0.id == 102 }!)
+    XCTAssertEqual(onChain.id, 102)
+    XCTAssertEqual(onChain.name, "Charlie")
+    XCTAssertEqual(onChain.snippet, "Welcome!")
 
-    // Replying to a direct reply also stages the root.
-    let fromDirect = ChatFeedModel.replyTarget(in: list, for: list.first { $0.id == 103 }!)
-    XCTAssertEqual(fromDirect.id, 100)
+    // Even inside a thread the plain verb quotes the bubble it was tapped on.
+    XCTAssertEqual(ChatFeedModel.quoteTarget(for: list.first { $0.id == 104 }!).id, 104)
 
-    // Replying to a non-reply targets that message itself (it becomes the root).
-    let fresh = ChatFeedModel.replyTarget(in: list, for: list.first { $0.id == 100 }!)
+    // A non-reply quotes itself, as it always did.
+    let fresh = ChatFeedModel.quoteTarget(for: list.first { $0.id == 100 }!)
     XCTAssertEqual(fresh.id, 100)
     XCTAssertEqual(fresh.name, "Alice")
     XCTAssertEqual(fresh.snippet, "Hello everyone")
   }
 
-  func testUnloadedRootFallsBackToQuotedRef() {
-    // The parent scrolled out of the loaded window: keep the deepest pointer we
-    // can see (the quoted ref's frozen snapshot) rather than inventing one.
-    let orphan = Message(id: 200, name: "Eve", text: "Late reply", mine: false,
-                         at: 1_700_000_010, edited: false,
-                         reply: ReplyRef(id: 42, name: "Old Root", snippet: "long ago"))
-    var list = [orphan]
-    ChatFeedModel.refreshReplyCounts(&list)
-    XCTAssertEqual(list[0].threadRootID, 42, "an unloaded parent is still the best-known root")
+  func testThreadTargetContinuesAThreadOrStartsOne() {
+    let list = vectorMessages()
 
-    let target = ChatFeedModel.replyTarget(in: list, for: list[0])
+    // Already in a thread → its ROOT, snapshotted fresh.
+    let inThread = ChatFeedModel.threadTarget(in: list, for: list.first { $0.id == 104 }!)
+    XCTAssertEqual(inThread.id, 100)
+    XCTAssertEqual(inThread.name, "Alice")
+    XCTAssertEqual(inThread.snippet, "Hello everyone")
+
+    // In no thread → the message itself becomes the new thread's root, whether
+    // it's a plain message, a quote reply, or the deep end of a quote chain.
+    for id: Int64 in [100, 101, 102, 103] {
+      XCTAssertEqual(ChatFeedModel.threadTarget(in: list, for: list.first { $0.id == id }!).id, id,
+                     "\(id) is in no thread, so Reply in Thread roots a new one on it")
+    }
+  }
+
+  func testUnloadedThreadRootFallsBackToQuotedRef() {
+    // The root scrolled out of the loaded window: keep the frozen snapshot the
+    // reply carries, so a reply staged from here still lands in the thread.
+    var list = [
+      Message(id: 200, name: "Eve", text: "Late reply", mine: false,
+              at: 1_700_000_010, edited: false,
+              reply: ReplyRef(id: 42, name: "Old Root", snippet: "long ago", thread: true)),
+    ]
+    ChatFeedModel.refreshReplyCounts(&list)
+    XCTAssertEqual(list[0].threadRootID, 42, "an unloaded root is still the thread it points at")
+
+    let target = ChatFeedModel.threadTarget(in: list, for: list[0])
     XCTAssertEqual(target.id, 42)
     XCTAssertEqual(target.name, "Old Root")
     XCTAssertEqual(target.snippet, "long ago")
+
+    // The SAME message with no flag is in no thread at all: Reply in Thread
+    // roots one on it, and it never tallies on 42.
+    var inline = [list[0]]
+    inline[0].reply = ReplyRef(id: 42, name: "Old Root", snippet: "long ago")
+    ChatFeedModel.refreshReplyCounts(&inline)
+    XCTAssertNil(inline[0].threadRootID, "an inline reply belongs to no thread, loaded root or not")
+    XCTAssertEqual(ChatFeedModel.threadTarget(in: inline, for: inline[0]).id, 200)
   }
 
   // threadItems — the thread view's selector; web twin: test/apps.test.mjs
-  // "threadItems selects a root's whole thread — legacy chains resolve into it".
+  // "threadItems selects a root's thread — the flagged replies and nothing else".
   private func threadItemsFixture() -> [Message] {
     [
       Message(id: 1, name: "Al", text: "root", mine: false, at: 1, edited: false),
       Message(id: 2, name: "Bo", text: "aside", mine: false, at: 2, edited: false),
       Message(id: 3, name: "Cy", text: "re", mine: false, at: 3, edited: false,
-              reply: ReplyRef(id: 1, name: "Al", snippet: "root")),
-      // A legacy chain: this reply quotes the REPLY (3), not the root — it
-      // must still resolve transitively into 1's thread.
+              reply: ReplyRef(id: 1, name: "Al", snippet: "root", thread: true)),
       Message(id: 4, name: "Al", text: "re-re", mine: false, at: 4, edited: false,
-              reply: ReplyRef(id: 3, name: "Cy", snippet: "re")),
+              reply: ReplyRef(id: 1, name: "Al", snippet: "root", thread: true)),
       Message(id: 5, name: "Bo", text: "other thread", mine: false, at: 5, edited: false,
-              reply: ReplyRef(id: 2, name: "Bo", snippet: "aside")),
+              reply: ReplyRef(id: 2, name: "Bo", snippet: "aside", thread: true)),
+      // A plain quote reply to the SAME root: it stacks inline in the feed and
+      // is not in the thread — nobody chose to put it there.
+      Message(id: 6, name: "Di", text: "inline quote", mine: false, at: 6, edited: false,
+              reply: ReplyRef(id: 1, name: "Al", snippet: "root")),
     ]
   }
 
-  func testThreadItemsSelectsWholeThread() {
+  func testThreadItemsSelectsTheFlaggedRepliesOnly() {
     let msgs = threadItemsFixture()
     XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 1).map(\.id), [1, 3, 4],
-                   "root first, then its thread in server order; the reply-to-a-reply resolves in; asides and other threads stay out")
+                   "root first, then its thread in server order; asides, other threads and the inline quote reply stay out")
     XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 2).map(\.id), [2, 5],
                    "the other thread folds on its own root")
+    XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 0).map(\.id), [],
+                   "id 0 is never a thread root")
+  }
+
+  func testAnInlineReplyChainIsNotAThread() {
+    // The regression the two-verb split exists to prevent: replying to a reply
+    // used to root-resolve and silently join (or invent) a thread.
+    var chain = [
+      Message(id: 1, name: "Al", text: "root", mine: false, at: 1, edited: false),
+      Message(id: 2, name: "Bo", text: "re", mine: false, at: 2, edited: false,
+              reply: ReplyRef(id: 1, name: "Al", snippet: "root")),
+      Message(id: 3, name: "Cy", text: "re-re", mine: false, at: 3, edited: false,
+              reply: ReplyRef(id: 2, name: "Bo", snippet: "re")),
+    ]
+    ChatFeedModel.refreshReplyCounts(&chain)
+    XCTAssertEqual(ChatFeedModel.threadItems(in: chain, root: 1).map(\.id), [1],
+                   "the root's thread is just the root — the chain isn't in it")
+    XCTAssertEqual(ChatFeedModel.threadItems(in: chain, root: 2).map(\.id), [2],
+                   "and the middle reply has no thread of its own either")
+    XCTAssertEqual(ChatFeedModel.mainFeedItems(chain).map(\.id), [1, 2, 3],
+                   "all three stack inline in the feed")
+    XCTAssertEqual(chain.map(\.replyCount), [0, 0, 0], "and NOTHING wears a tally")
+    XCTAssertEqual(chain.map { ChatFeedModel.threadLinkCount($0) }, [0, 0, 0],
+                   "no quote card doubles as a thread link")
   }
 
   func testThreadItemsSortPendingCopiesLast() {
@@ -399,7 +495,7 @@ final class ReplyThreadVectorTests: XCTestCase {
     // replies we can see (the view renders the quoted snapshot as its header).
     let msgs = Array(threadItemsFixture().dropFirst(2))
     XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 1).map(\.id), [3, 4],
-                   "unloaded root — replies only, chain intact")
+                   "unloaded root — replies only")
     XCTAssertEqual(ChatFeedModel.threadItems(in: threadItemsFixture(), root: 99).map(\.id), [],
                    "an unknown root has no thread")
   }
@@ -418,8 +514,8 @@ final class ReplyThreadVectorTests: XCTestCase {
     XCTAssertEqual(staged.name, "Al")
     XCTAssertEqual(staged.snippet, "root")
 
-    // Unloaded root: the deepest quoted ref a loaded thread member carries
-    // stands in (the web's threadFallback via replyTarget).
+    // Unloaded root: the quoted snapshot a loaded thread member carries stands
+    // in (the web's threadFallback via threadTarget).
     let partial = Array(msgs.dropFirst(2))
     let fallback = ChatFeedModel.threadReplyRef(in: partial, root: 1)
     XCTAssertEqual(fallback.id, 1)
@@ -432,15 +528,19 @@ final class ReplyThreadVectorTests: XCTestCase {
     XCTAssertEqual(bare.id, 7)
   }
 
-  func testReplyCycleIsHopCapped() {
-    // A hostile payload could quote in a cycle — the walk must terminate.
+  func testHostileReplyPayloadsTerminate() {
+    // Two flagged replies quoting each other: with membership read straight
+    // off the flag there is no walk to cycle, but the rollup must still be
+    // sane — each is in the OTHER's "thread", neither is its own root.
     var list = [
       Message(id: 1, name: "A", text: "a", mine: false, at: 1, edited: false,
-              reply: ReplyRef(id: 2, name: "B", snippet: "b")),
+              reply: ReplyRef(id: 2, name: "B", snippet: "b", thread: true)),
       Message(id: 2, name: "B", text: "b", mine: false, at: 2, edited: false,
-              reply: ReplyRef(id: 1, name: "A", snippet: "a")),
+              reply: ReplyRef(id: 1, name: "A", snippet: "a", thread: true)),
     ]
     ChatFeedModel.refreshReplyCounts(&list) // must not hang
-    XCTAssertNotNil(list[0].threadRootID)
+    XCTAssertEqual(list[0].threadRootID, 2)
+    XCTAssertEqual(list[1].threadRootID, 1)
+    XCTAssertEqual(list.map(\.replyCount), [1, 1])
   }
 }

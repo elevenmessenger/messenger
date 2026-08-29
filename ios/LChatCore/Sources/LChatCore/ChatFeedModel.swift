@@ -1722,48 +1722,64 @@ public final class ChatFeedModel: ObservableObject {
         slowTimers[cid] = nil
     }
 
-    // Resolve every reply's thread ROOT (message id → root id). New replies
-    // point straight at the top message, so this is one hop; legacy chains (a
-    // reply quoting another reply) are chased through the loaded window,
-    // stopping at the deepest pointer we can see. Hop-capped so a hostile
-    // payload can't cycle forever. Mirrors chat.js's rootRef — pinned by the
-    // reply_thread_grouping vector (test/event-vectors/chat.json).
+    /// The id of the thread a message BELONGS to, or nil for a message in no
+    /// thread. A thread exists only because someone chose "Reply in thread",
+    /// so membership is exactly the wire flag: a reply carrying
+    /// `replyTo.thread` points DIRECTLY at its thread's root (every thread
+    /// send derives its target from the root — threadReplyRef), so this is a
+    /// straight read, never a walk. Plain quote replies — the ordinary Reply
+    /// verb, and every reply in the history from before the two verbs split —
+    /// belong to no thread: an inline chain is conversation in the feed, not
+    /// a thread nobody opened. Mirrors chat.js's threadRootOf.
+    nonisolated public static func threadRootID(of m: Message) -> Int64? {
+        guard isThreadOnly(m), let id = m.reply?.id, id > 0 else { return nil }
+        return id
+    }
+
+    // Every thread reply's root (message id → root id). Mirrors chat.js's
+    // threadRootOf fold — pinned by the reply_thread_grouping and
+    // inline_reply_chain_is_not_a_thread vectors (test/event-vectors/chat.json).
     nonisolated static func threadRoots(_ list: [Message]) -> [Int64: Int64] {
-        var byID: [Int64: Message] = [:]
-        for m in list { byID[m.id] = m }
         var roots: [Int64: Int64] = [:]
         for m in list {
-            guard var ref = m.reply, let refID = ref.id, refID > 0 else { continue }
-            var hops = 0
-            while hops < 100, let id = ref.id,
-                  let parent = byID[id], let up = parent.reply, (up.id ?? 0) > 0 {
-                ref = up
-                hops += 1
-            }
-            if let rootID = ref.id { roots[m.id] = rootID }
+            if let root = threadRootID(of: m) { roots[m.id] = root }
         }
         return roots
     }
 
-    /// The ReplyRef a reply to `m` should carry: replying to any message in a
-    /// thread continues that thread, so the ref always names the thread's TOP
-    /// message — never the tapped reply. When the root is loaded its
-    /// name/snippet are snapshotted fresh; an unloaded root falls back to the
-    /// deepest quoted ref we can see. Mirrors chat.js's replyTarget.
-    nonisolated static func replyTarget(in list: [Message], for m: Message) -> ReplyRef {
-        guard let reply = m.reply, (reply.id ?? 0) > 0 else {
-            return ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
-        }
-        let rootID = threadRoots(list)[m.id] ?? reply.id
-        if let id = rootID, let root = list.first(where: { $0.id == id }) {
-            return ReplyRef(id: root.id, name: root.name, snippet: replySnippet(root.raw))
-        }
-        return ReplyRef(id: rootID, name: reply.name, snippet: reply.snippet)
+    /// The ReplyRef a PLAIN reply to `m` carries — the exact message tapped,
+    /// nothing resolved. Replying to a reply quotes that reply; the chain
+    /// stacks inline in the feed and starts no thread. Mirrors chat.js's
+    /// quoteTarget — pinned by reply_thread_grouping's
+    /// expected_reply_targets.quote.
+    nonisolated static func quoteTarget(for m: Message) -> ReplyRef {
+        ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
     }
 
     /// Composer entry point for both platforms' startReply.
-    public func replyTarget(for m: Message) -> ReplyRef {
-        Self.replyTarget(in: messages, for: m)
+    public func quoteTarget(for m: Message) -> ReplyRef {
+        Self.quoteTarget(for: m)
+    }
+
+    /// The ReplyRef a "Reply in Thread" on `m` carries — the ROOT of the
+    /// thread the reply belongs in. A message already IN a thread continues
+    /// that thread (its root, snapshotted fresh when loaded, the quoted
+    /// snapshot until then); anything else — a plain message, a quote reply,
+    /// a whole inline chain — roots a NEW thread on ITSELF, because until
+    /// someone chose this verb there was no thread to join. Mirrors chat.js's
+    /// threadTarget. The `thread: true` wire flag is added at the compose
+    /// seam (.inThread()), never here.
+    nonisolated static func threadTarget(in list: [Message], for m: Message) -> ReplyRef {
+        guard let rootID = threadRootID(of: m) else { return quoteTarget(for: m) }
+        if let root = list.first(where: { $0.id == rootID }) {
+            return ReplyRef(id: root.id, name: root.name, snippet: replySnippet(root.raw))
+        }
+        return ReplyRef(id: rootID, name: m.reply?.name, snippet: m.reply?.snippet)
+    }
+
+    /// Composer entry point for both platforms' "Reply in Thread".
+    public func threadTarget(for m: Message) -> ReplyRef {
+        Self.threadTarget(in: messages, for: m)
     }
 
     /// What ⌘R replies to: the newest real message, yours or anyone else's
@@ -1785,19 +1801,20 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     /// The reply thread rooted at `rootID`: the root message (when loaded)
-    /// first, then every message whose RESOLVED thread root is that id, in
-    /// server order. Legacy chains (a reply quoting another reply) resolve
-    /// transitively via threadRoots, so they land in the same thread as their
-    /// ancestors; when the root itself has scrolled out of the loaded window
-    /// the replies still fold (the view renders the quoted snapshot as its
-    /// header instead). Mirrors chat.js's threadItems — the thread view
-    /// re-derives this from current state on every publish, never a cached
-    /// list. Pinned by the web twin in test/apps.test.mjs.
+    /// first, then every message whose thread root is that id, in server
+    /// order. Membership is the flag and a direct pointer (threadRootID(of:)):
+    /// an inline quote chain hanging off the same root is NOT part of the
+    /// thread, it's ordinary feed conversation. When the root itself has
+    /// scrolled out of the loaded window the replies still fold (the view
+    /// renders the quoted snapshot as its header instead). Mirrors chat.js's
+    /// threadItems — the thread view re-derives this from current state on
+    /// every publish, never a cached list. Pinned by the web twin in
+    /// test/apps.test.mjs and by expected_thread_items in chat.json.
     nonisolated public static func threadItems(in list: [Message], root rootID: Int64) -> [Message] {
-        let roots = threadRoots(list)
+        guard rootID > 0 else { return [] }
         var out: [Message] = []
         if let root = list.first(where: { $0.id == rootID }) { out.append(root) }
-        out.append(contentsOf: list.filter { roots[$0.id] == rootID })
+        out.append(contentsOf: list.filter { threadRootID(of: $0) == rootID })
         // Pending (optimistic) copies sort LAST, never ahead of the root or a
         // confirmed reply — the web's bySidPendingLast rule, and the cause of
         // its thread-view "blink" when a just-sent reply sorted above the
@@ -1812,17 +1829,16 @@ public final class ChatFeedModel: ObservableObject {
     /// The ReplyRef the open thread view stages on the composer (always the
     /// thread's root) — doubling as the header stand-in while the root isn't
     /// loaded. A loaded root snapshots its name/snippet fresh; otherwise fall
-    /// back to the deepest quoted ref any loaded member of the thread carries
-    /// (the web hands openThread the tapped message's replyTarget as this
+    /// back to the quoted snapshot a loaded member of the thread carries (the
+    /// web hands openThread the tapped message's threadTarget as this
     /// fallback; natively the tap only carries the root id, so it's re-derived
     /// from state).
     nonisolated public static func threadReplyRef(in list: [Message], root rootID: Int64) -> ReplyRef {
         if let root = list.first(where: { $0.id == rootID }) {
             return ReplyRef(id: root.id, name: root.name, snippet: replySnippet(root.raw))
         }
-        let roots = threadRoots(list)
-        if let m = list.first(where: { roots[$0.id] == rootID }) {
-            return replyTarget(in: list, for: m)
+        if let m = list.first(where: { threadRootID(of: $0) == rootID }) {
+            return threadTarget(in: list, for: m)
         }
         return ReplyRef(id: rootID)
     }
@@ -1834,16 +1850,16 @@ public final class ChatFeedModel: ObservableObject {
 
     /// A reply made IN a thread (its payload's replyTo carries thread:true —
     /// ReplyRef): it belongs to the thread view, not the main feed (see
-    /// mainFeedItems for the one exception). Everything else about it is
-    /// unchanged — it still tallies on its root (refreshReplyCounts), folds
-    /// into threadItems, and counts as an arrival for unread/notification
-    /// purposes.
+    /// mainFeedItems for the one exception). The flag is also what makes it a
+    /// thread reply at all — it tallies on its root (refreshReplyCounts) and
+    /// folds into threadItems where a plain quote reply does neither — and it
+    /// counts as an arrival for unread/notification purposes either way.
     nonisolated public static func isThreadOnly(_ m: Message) -> Bool {
         m.reply?.thread == true
     }
 
     /// The main feed's item list from the full fold: every message except
-    /// the thread-only replies whose resolved ROOT is loaded (Slack's model —
+    /// the thread-only replies whose ROOT is loaded (Slack's model —
     /// the feed shows a threaded root with its "N replies" tally; the replies
     /// themselves live in the thread view). ROOT-AWARE, deliberately: the
     /// tally only exists on a loaded root (refreshReplyCounts), so a thread
@@ -1898,8 +1914,11 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     // Re-derive each message's reply-thread tally (chat.js's replyCounts fold):
-    // every reply counts toward its resolved ROOT, so a legacy chain tallies on
-    // the thread's top message. Runs once per batch, before the list publishes.
+    // the "N Replies" on a root counts its THREAD — only the replies someone
+    // deliberately made in it (threadRootID(of:)). An ordinary inline reply
+    // contributes nothing: it's already visible right there in the feed, so a
+    // tally on top of it would count the same conversation twice and read as a
+    // thread nobody started. Runs once per batch, before the list publishes.
     // Static so the reply_thread_grouping vector test can drive it directly.
     nonisolated static func refreshReplyCounts(_ list: inout [Message]) {
         let roots = Self.threadRoots(list)
@@ -1928,9 +1947,11 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     /// Does this reply's quote card double as a link into its thread, and with
-    /// what count? A reply whose thread holds MORE than just it has
-    /// conversation to go and see, so the card says so; a lone quote-reply's
-    /// card stays exactly as it was. The number is the thread's WHOLE tally
+    /// what count? Only a THREAD reply ever wears one (an inline reply's
+    /// threadReplyCount is 0 — its card quotes and jumps, nothing more), and
+    /// only while its thread holds more than just it: rendered inline because
+    /// its root is paged out, its card is the one way back into the
+    /// conversation it belongs to. The number is the thread's WHOLE tally
     /// (the same one the root wears), never "the others besides me". Returns 0
     /// for "no thread link". Mirrors chat.js's `threadLinkCount`.
     nonisolated public static func threadLinkCount(_ m: Message) -> Int {
