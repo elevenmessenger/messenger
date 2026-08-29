@@ -795,18 +795,22 @@ struct NativeChatScreen: View {
     // routes at THREAD granularity (no message id), the feed's unread anchor
     // (performInitialAnchor) searches its own rows and never sees the hidden
     // reply, and the open chat marks itself read on arrival — so the reader
-    // tapped a banner and saw an unchanged transcript. When the newest unread
-    // message in the FULL fold is one of those, open its thread and land on
-    // it (jumpAndWave → jumpIntoThread). Same trigger as the unread anchor
-    // (the tap's cutoff), same one-shot-per-open; the feed's own anchor still
-    // runs underneath for the inline unreads. Routing stays where it is
-    // (NotificationRoute / LChatApp) — this only reads the cutoff it left.
+    // tapped a banner and saw an unchanged transcript. When EVERY unread is
+    // one of those, open the newest one's thread and land on it (jumpAndWave
+    // → jumpIntoThread). The all-or-nothing gate lives in the pure
+    // unreadThreadJump: with even one unread visible in the transcript the
+    // feed's own anchor is already right (it lands on the OLDEST unread), and
+    // opening a thread over it would cover the unreads the reader came for.
+    // Same trigger as that anchor (the tap's cutoff — set only on a push
+    // tap), same one-shot per open. Routing stays where it is
+    // (NotificationRoute / LChatApp): this only reads the cutoff it left.
     private func landOnUnreadThreadReply() {
         guard !unreadThreadChecked, let cutoff = unreadCutoff, model.ready else { return }
         unreadThreadChecked = true
-        guard let newest = model.messages.last(where: { $0.at > cutoff && !$0.mine }),
-              !model.feedMessages.contains(where: { $0.id == newest.id }) else { return }
-        jumpAndWave(newest.id)
+        guard let id = ChatFeedModel.unreadThreadJump(in: model.messages,
+                                                      feed: model.feedMessages,
+                                                      since: cutoff) else { return }
+        jumpAndWave(id)
     }
 
     // Everything a feed row needs from this screen, resolved at cell-configure
