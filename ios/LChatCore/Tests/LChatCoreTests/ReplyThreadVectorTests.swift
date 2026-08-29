@@ -56,6 +56,55 @@ final class ReplyThreadVectorTests: XCTestCase {
     XCTAssertEqual(list.first { $0.id == 101 }?.replyCount, 0, "a mid-thread reply never tallies")
   }
 
+  // ---- the quote card's thread link (web twin: chat.js threadLinkCount) ----
+  // A reply that renders INLINE in the feed (a quote reply, and all the history
+  // from before thread-only replies existed) has always opened its whole thread
+  // on tap; its card now says so — but only when the thread holds more than
+  // that one reply, and always with the SAME number the root's tally shows.
+
+  func testQuoteCardThreadLinkIsTheRootsOwnTally() {
+    var list = vectorMessages()
+    ChatFeedModel.refreshReplyCounts(&list)
+    let root = list.first { $0.id == 100 }!
+    for id: Int64 in [101, 102, 103, 104] {
+      let m = list.first { $0.id == id }!
+      XCTAssertEqual(m.threadReplyCount, root.replyCount,
+                     "reply \(id) reads its root's tally — legacy chains and thread-only replies included")
+      XCTAssertEqual(ChatFeedModel.threadLinkCount(m), 4, "…so its card links into the thread")
+    }
+    XCTAssertEqual(ChatFeedModel.threadLinkCount(root), 0,
+                   "a root never wears one — it has the tally itself")
+    XCTAssertEqual(ChatFeedModel.threadLinkCount(Message(id: 1, name: "Al", text: "hi", mine: false,
+                                                         at: 1, edited: false)), 0,
+                   "and a plain message has no thread to link to")
+  }
+
+  func testLoneQuoteReplyKeepsAPlainCardUntilASecondReplyLands() {
+    let root = Message(id: 200, name: "Alice", text: "root", mine: false, at: 100, edited: false)
+    let quote = Message(id: 201, name: "Bob", text: "quote reply", mine: false, at: 101, edited: false,
+                        reply: ReplyRef(id: 200, name: "Alice", snippet: "root"))
+    var list = [root, quote]
+    ChatFeedModel.refreshReplyCounts(&list)
+    XCTAssertEqual(list[1].threadReplyCount, 1, "the thread holds exactly this one reply")
+    XCTAssertEqual(ChatFeedModel.threadLinkCount(list[1]), 0,
+                   "one reply is not a conversation to go and see — the card stays a plain quote")
+
+    // A second reply lands in the thread (hidden from the transcript): there is
+    // something through the card now, so it becomes a thread link.
+    list.append(Message(id: 202, name: "Cy", text: "in thread", mine: false, at: 102, edited: false,
+                        reply: ReplyRef(id: 200, name: "Alice", snippet: "root", thread: true)))
+    ChatFeedModel.refreshReplyCounts(&list)
+    XCTAssertEqual(ChatFeedModel.threadLinkCount(list[1]), 2)
+    XCTAssertEqual(list[0].replyCount, 2, "the same number the root's own tally shows")
+  }
+
+  func testReplyCountLabelPluralisesAndLocalises() {
+    XCTAssertEqual(ChatFeedModel.replyCountLabel(1), "1 Reply", "never '1 Replies'")
+    XCTAssertEqual(ChatFeedModel.replyCountLabel(2), "2 Replies")
+    XCTAssertEqual(ChatFeedModel.replyCountLabel(1204), "\(1204.formatted(.number)) Replies",
+                   "digits are locale-grouped")
+  }
+
   // ---- thread-only replies vs the main feed (expected_main_feed) ------------
   // Driven straight from test/event-vectors/chat.json so the Swift side runs
   // the SAME sequence the web suite runs. Strict: expected_main_feed must be
