@@ -37,16 +37,26 @@ public final class ChatFeedModel: ObservableObject {
         public var reactionEvents: [ReactionEvent] = []
         // Folded from the other direction: how many messages are in the reply
         // thread THIS message tops, and where that thread starts (the web's
-        // "N Replies" tag). Tallies group on the resolved ROOT message.
+        // "N Replies" tag). The tally counts THREAD replies only — replies
+        // someone deliberately made in the thread (replyTo.thread); an
+        // ordinary inline quote reply is already visible in the feed and adds
+        // nothing here.
         public var replyCount: Int = 0
         public var firstReplyID: Int64?
-        // For a reply: the resolved sid of its thread's TOP message (the web's
-        // `replyRoot`) — one hop for new replies, chased for legacy chains.
+        // For a THREAD reply: the id of the thread it's in — the id its
+        // `replyTo` points straight at (the web's `replyRoot`). nil for
+        // everything else, inline quote replies included: they're in no
+        // thread. No container reads this today — they call the static
+        // `threadRootID(of:)` — but it stays as the native twin of the web's
+        // viewItems `replyRoot` (which IS read, for `data-reply-to`), and
+        // it's what the vectors' expected_threads.roots is asserted against on
+        // this side. Drop it only when the web drops `replyRoot`.
         public var threadRootID: Int64?
-        // For a reply: its own view of that thread's tally — the SAME number
-        // its root's `replyCount` shows (the web's viewItems `threadCount`), so
-        // a quote card that doubles as a thread link can never disagree with
-        // the root it points at. 0 for anything that isn't a reply.
+        // For a THREAD reply: its own view of that thread's tally — the SAME
+        // number its root's `replyCount` shows (the web's viewItems
+        // `threadCount`), so a quote card that doubles as a thread link can
+        // never disagree with the root it points at. 0 for anything that isn't
+        // a thread reply.
         public var threadReplyCount: Int = 0
         // The decrypted payload as sent — an edit re-encrypts {…raw, text}, so
         // attachments/reply metadata survive the rewrite (chat.js does the same).
@@ -1036,6 +1046,58 @@ public final class ChatFeedModel: ObservableObject {
         folded = rows.count
         await foldPageDetached(rows)
         status = "\(messages.count) messages"
+    }
+
+    /// What a jump found when it went looking for its target — three genuinely
+    /// different answers, because "gone" is final and "capped" means keep
+    /// scrolling. Mirrors the web's pageBackTo return.
+    public enum JumpReach: Sendable { case found, gone, capped }
+
+    /// How many history pages ONE jump walks back looking for its target. A
+    /// message thousands back is a scroll, not a jump — and an unbounded walk
+    /// would pull an entire history into memory on a stray tap.
+    private static let jumpPageCap = 8
+
+    /// Page history backward until message `id` is in the loaded window.
+    ///
+    /// The native twin of the web's `pageBackTo`, and the fix for a jump whose
+    /// target simply isn't loaded — a quote card above a plain reply whose
+    /// parent is older than the loaded page (the DEFAULT for every reply in
+    /// existing history, none of which carries the thread flag), a search hit,
+    /// a notification. Without it those taps did nothing at all.
+    ///
+    /// **Terminates, always.** At most `jumpPageCap` iterations, and each one
+    /// either returns or must make progress: the target turning up returns
+    /// `.found`; a loaded window that starts BELOW the target without holding
+    /// it returns `.gone` (pages are contiguous, so the message was deleted);
+    /// `exhausted` (an empty page — the start of history) returns `.gone`; and
+    /// a pass that leaves the oldest loaded id unmoved gives up rather than
+    /// spinning. `loadOlder()` no-ops while its own half-second cooldown runs,
+    /// so one retry waits that out before the no-progress exit.
+    public func pageBack(to id: Int64) async -> JumpReach {
+        guard id > 0 else { return .gone }
+        for _ in 0..<Self.jumpPageCap {
+            if messages.contains(where: { $0.id == id }) { return .found }
+            guard let oldest = messages.first?.id else { return .gone }
+            if oldest < id || exhausted { return .gone }
+            await loadOlder()
+            if messages.first?.id == oldest, !exhausted {
+                try? await Task.sleep(nanoseconds: 550_000_000) // loadOlder's cooldown
+                await loadOlder()
+            }
+            if messages.first?.id == oldest { return exhausted ? .gone : .capped }
+        }
+        return messages.contains(where: { $0.id == id }) ? .found : .capped
+    }
+
+    /// The inline wording for a jump that couldn't land — one string, so web,
+    /// Mac and iOS say the same thing. nil for `.found` (nothing to say).
+    nonisolated public static func jumpReachNote(_ reach: JumpReach) -> String? {
+        switch reach {
+        case .found: return nil
+        case .capped: return "That message is further back than this jump reaches — keep scrolling up for it."
+        case .gone: return "That message isn't available any more."
+        }
     }
 
     // A 200-message page is 200 AES-GCM opens + JSON

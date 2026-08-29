@@ -90,7 +90,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems, threadItems, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget, jumpReachNote } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
@@ -1401,6 +1401,18 @@ await test("chat: threadLinkCount — only a THREAD reply's card links into a th
   const orphans = viewItems(page, { mainFeed: true });
   assert.deepEqual(orphans.map((m) => m.sid), [50, 51, 52], "root paged out — both thread replies degrade to inline bubbles");
   assert.deepEqual(orphans.map((m) => threadLinkCount(m)), [0, 2, 2], "and each card reads the whole thread's size");
+});
+
+await test("chat: jumpReachNote — a jump that can't land always says why, and says WHICH kind of can't", () => {
+  assert.equal(jumpReachNote("found"), "", "a landing has nothing to say");
+  assert.ok(jumpReachNote("gone"), "a deleted target is answered, never a silent no-op");
+  assert.ok(jumpReachNote("capped"), "a target further back than one jump walks is answered too");
+  assert.notEqual(jumpReachNote("gone"), jumpReachNote("capped"), "'gone' is final; 'capped' means keep scrolling — never the same sentence");
+  assert.equal(jumpReachNote("anything else"), "", "an unknown outcome says nothing rather than inventing an answer");
+  // Byte-identical to the Swift twin (ChatFeedModel.jumpReachNote) — the two
+  // are pinned here so web, Mac and iOS can't drift into different wording.
+  assert.equal(jumpReachNote("gone"), "That message isn't available any more.");
+  assert.equal(jumpReachNote("capped"), "That message is further back than this jump reaches — keep scrolling up for it.");
 });
 
 await test("chat: replyCountLabel pluralises and localises — one wording for the tally and the quote card's thread link", () => {

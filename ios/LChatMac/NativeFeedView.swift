@@ -230,6 +230,13 @@ struct NativeFeedView: View {
     @State private var routeNotice: String?
     @State private var routeNoticeGen = 0
     @State private var dcRouting = false
+    // The feed's inline status line (FeedNoteBar, above the transcript): a
+    // jump that has to page history back for its target says so, and says why
+    // when it can't reach it. `revealing` is the target of the walk in flight
+    // — one at a time, so a second tap can't stack walks.
+    @State private var feedNote: String?
+    @State private var feedNoteGen = 0
+    @State private var revealing: Int64?
     // The thread's COMMAND HOST — the hidden per-thread webview that runs
     // mini-app slash commands (/emoji) and shows their panels; the panel
     // reveals the webview above the composer (see CommandPanelWebView.swift).
@@ -863,6 +870,11 @@ struct NativeFeedView: View {
                 // removed).
                 composer
             }
+        }
+        // The feed's inline status line — in flow above the transcript, never
+        // floating (see FeedNoteBar). Nothing to say renders nothing.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            FeedNoteBar(feedNote)
         }
         // Tamper-evidence failure banner (docs/tamper-evidence.md) — only when
         // this space fails an integrity check; "What's this?" fills the report
@@ -2264,13 +2276,14 @@ struct NativeFeedView: View {
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
-        // Under the OVERLAY the channel bar IS the open thread's reply box, so
-        // a Reply tapped on a bubble inside the view (the root, or one of its
-        // thread replies — threadTarget resolves both to this thread) stages
-        // the root WITH the thread flag, the same staging the view's open
-        // uses. Without it the plain verb would quote that bubble and land the
-        // reply in the transcript, out of the thread the reader is standing in.
-        // Docked, pane bubbles route to the pane's own bar (paneMessageActions).
+        // Belt for the parked overlay path. Mac v1 always docks
+        // (`threadDocked` is a constant true), and docked pane bubbles route
+        // to the pane's own bar (paneMessageActions), so this branch is
+        // unreachable today — it exists so the overlay layout, if it's ever
+        // switched back on here, can't regress the way it would without it:
+        // under the overlay the channel bar IS the open thread's reply box, so
+        // a Reply on one of the view's bubbles must stage the root WITH the
+        // thread flag rather than quote that bubble into the transcript.
         if let rootID = threadRootID, !threadDocked, model.threadTarget(for: m).id == rootID {
             stageThreadReply()
             return
@@ -2533,7 +2546,13 @@ struct NativeFeedView: View {
     }
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {
-        guard let target = model.messages.first(where: { $0.id == id }) else { return }
+        guard let target = model.messages.first(where: { $0.id == id }) else {
+            // Not loaded at all — older than the page we hold. Page back for
+            // it rather than doing nothing: this is the ordinary case for the
+            // quote card above a plain reply on a cold-opened chat.
+            reveal(id, proxy: proxy)
+            return
+        }
         // Loaded but not in the transcript = a thread-only reply whose root
         // is loaded (mainFeedItems): its bubble is in the pane, so land
         // there. (With the root unloaded it degrades to an inline bubble and
@@ -2556,6 +2575,46 @@ struct NativeFeedView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             danceID = id
             danceTick += 1
+        }
+    }
+
+    // Page history back for a jump target that isn't loaded, then land on it —
+    // the web's revealMessage. Never a silent no-op: the wait says so inline,
+    // and a walk that can't reach the message says which kind of can't
+    // (deleted vs. further back than one jump goes). One walk at a time.
+    //
+    // Cannot recurse: model.pageBack returning .found means the message IS in
+    // model.messages, so the jump below takes its loaded path and can't come
+    // back here.
+    private func reveal(_ id: Int64, proxy: ScrollViewProxy) {
+        guard revealing == nil, id > 0 else { return }
+        revealing = id
+        showFeedNote("Looking for that message…", sticky: true) // the outcome replaces it
+        Task {
+            let reach = await model.pageBack(to: id)
+            revealing = nil
+            showFeedNote(ChatFeedModel.jumpReachNote(reach))
+            guard reach == .found, model.messages.contains(where: { $0.id == id }) else { return }
+            try? await Task.sleep(nanoseconds: 150_000_000) // let the prepended rows land
+            jump(to: id, proxy: proxy)
+        }
+    }
+
+    // The note answers something the reader just did, so it clears itself
+    // rather than going stale behind a thread switch — the transient-status
+    // convention busyText/routeNotice already use here. A note that's still
+    // true while work is in flight ("Looking for that message…") is `sticky`:
+    // it's replaced by the outcome, never timed out from under a walk that
+    // runs long. The generation counter keeps every clear cancel-safe, like
+    // routeNoticeGen.
+    private static let feedNoteSeconds: TimeInterval = 6
+    private func showFeedNote(_ text: String?, sticky: Bool = false) {
+        feedNote = text
+        feedNoteGen += 1
+        guard text != nil, !sticky else { return }
+        let gen = feedNoteGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.feedNoteSeconds) {
+            if feedNoteGen == gen { feedNote = nil }
         }
     }
 

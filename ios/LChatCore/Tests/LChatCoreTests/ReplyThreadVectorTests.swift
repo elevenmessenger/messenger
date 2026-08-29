@@ -2,10 +2,15 @@ import XCTest
 @testable import LChatCore
 
 // 🤖 Cross-platform contract tests for reply-thread grouping — the native side
-// of test/event-vectors/chat.json's `reply_thread_grouping`,
-// `inline_reply_chain_is_not_a_thread` + `reply_in_thread_continues_the_thread`
-// vectors (web twin: test/event-vectors.test.mjs against chat.js's
-// viewItems/quoteTarget/threadTarget/threadItems).
+// of EVERY sequence vector in test/event-vectors/chat.json that carries
+// `expected_threads` (today: `reply_thread_grouping` and
+// `inline_reply_chain_is_not_a_thread`), plus `thread_reply_root_unloaded`.
+// Web twin: test/event-vectors.test.mjs against chat.js's
+// viewItems/quoteTarget/threadTarget/threadItems.
+//
+// The vector list is DERIVED, never hardcoded: a new vector with thread
+// expectations must be checked on this side too, and a hardcoded list would
+// let it pass on web while silently skipping natively.
 //
 // The contract: inline replies and threads are SEPARATE. A thread is its root
 // plus the replies FLAGGED into it (replyTo.thread, pointing straight at the
@@ -111,6 +116,18 @@ final class ReplyThreadVectorTests: XCTestCase {
                    "and each card reads the whole thread's size")
   }
 
+  // The web twin is test/apps.test.mjs's "jumpReachNote" test, which pins the
+  // same two sentences — a jump that can't land must read identically on
+  // every platform, and must never be a silent no-op.
+  func testJumpReachNoteAnswersEveryOutcome() {
+    XCTAssertNil(ChatFeedModel.jumpReachNote(.found), "a landing has nothing to say")
+    XCTAssertEqual(ChatFeedModel.jumpReachNote(.gone), "That message isn't available any more.")
+    XCTAssertEqual(ChatFeedModel.jumpReachNote(.capped),
+                   "That message is further back than this jump reaches — keep scrolling up for it.")
+    XCTAssertNotEqual(ChatFeedModel.jumpReachNote(.gone), ChatFeedModel.jumpReachNote(.capped),
+                      "'gone' is final; 'capped' means keep scrolling — never the same sentence")
+  }
+
   func testReplyCountLabelPluralisesAndLocalises() {
     XCTAssertEqual(ChatFeedModel.replyCountLabel(1), "1 Reply", "never '1 Replies'")
     XCTAssertEqual(ChatFeedModel.replyCountLabel(2), "2 Replies")
@@ -128,9 +145,16 @@ final class ReplyThreadVectorTests: XCTestCase {
   /// the pure selectors: grouping, tallies, feed visibility, thread lists and
   /// the two compose verbs. `inline_reply_chain_is_not_a_thread` is the one
   /// that proves an inline chain produces NO thread and NO tally.
+  ///
+  /// The list comes from the JSON — every vector with `expected_threads` — so
+  /// a vector added for the web can't quietly skip this side.
   func testSequenceVectorsPinTheThreadContract() throws {
-    for name in ["reply_thread_grouping", "inline_reply_chain_is_not_a_thread"] {
-      let v = try ChatVectors.vector(name)
+    let all = try ChatVectors.all().filter {
+      $0["expected_threads"] != nil && $0["message_sequence"] != nil
+    }
+    XCTAssertFalse(all.isEmpty, "chat.json must carry sequence vectors with expected_threads")
+    for v in all {
+      let name = (v["name"] as? String) ?? "?"
       let sequence = try XCTUnwrap(v["message_sequence"] as? [[String: Any]], "\(name) message_sequence")
       var list = try sequence.map(ChatVectors.message)
       ChatFeedModel.refreshReplyCounts(&list)

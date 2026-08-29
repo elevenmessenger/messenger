@@ -275,7 +275,7 @@ const composers = new Map(); // threadId → { refreshSend(), startReply(item), 
 // paneComposer() hands out the docked pane's composer api while one is mounted
 // (null otherwise) — how setConnected and bubble actions reach the second
 // composer without a second registry.
-const threads = new Map(); // threadId → { open(rootSid, ref, opener), close(), isOpen(), paneComposer(), openForMessage(sid) }
+const threads = new Map(); // threadId → { open(rootSid, ref, opener), close(), isOpen(), paneComposer(), openForMessage(sid), reveal(sid) }
 
 // composerFor: the composer a bubble action (Reply, Edit, swipe-reply) lands
 // in — the docked thread pane's own when the acting bubble lives inside that
@@ -567,6 +567,18 @@ export function viewItems(msgs, { mainFeed = false } = {}) {
   return out;
 }
 
+// The inline wording for a jump that couldn't land, by how the backward walk
+// ended (pageBackTo's outcome). "" for "found" — nothing to say. Three
+// genuinely different answers, because "gone" is final and "capped" means
+// keep scrolling; the reader is never left tapping a control that does
+// nothing. Pure + exported so the Node suite pins it against its Swift twin,
+// ChatFeedModel.jumpReachNote — web, Mac and iOS must say the same thing.
+export function jumpReachNote(reach) {
+  if (reach === "capped") return "That message is further back than this jump reaches — keep scrolling up for it.";
+  if (reach === "gone") return "That message isn't available any more.";
+  return "";
+}
+
 // The one wording for a thread's size, wherever it's shown: the root's tally
 // and the quote-card thread link read as the same thing because they ARE the
 // same string. Pluralised, and grouped for the locale (1,204 Replies).
@@ -802,6 +814,17 @@ export const app = defineApp({
   flex: 1 1 auto; min-height: 0; min-width: 0; position: relative;
   display: flex; flex-direction: column;
 }
+/* The feed's inline status line — the transcript's twin of the thread view's
+   .chatapp-thread-note, and deliberately NOT a floating toast: it sits in
+   flow above the feed and takes real layout space (CLAUDE.md's no-toast
+   rule). Today it answers a jump that has to page history back for its
+   target, so a tap is never a silent no-op. */
+.chatapp-feed-note {
+  flex: 0 0 auto; padding: 8px 18px;
+  font-size: 12px; color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.chatapp-feed-note.hidden { display: none; }
 /* Jump-to-latest: bottom-right of the feed, shown once the reader has
    scrolled a moderate distance up (see JUMP_BUTTON_GAP). Sits below the
    reply-thread overlay's z-index (30) so that view still covers it. */
@@ -1512,15 +1535,16 @@ function buildReactionsRow(m, ctx) {
   return row.childElementCount ? row : null;
 }
 
-// A reply that renders inline in the main feed (a quote reply, and all the
-// history from before thread-only replies existed) has always opened its whole
-// thread when you tap its quote card — but nothing on the card said so, so the
-// thread was undiscoverable from there. When the thread holds more than this
-// one reply, the card wears the SAME "N Replies" the root wears: the vocabulary
-// members already read as "there's a conversation through here", in the card
-// rather than beside it, so it reads as one control. A lone quote-reply's card
-// is untouched. Create / update / remove in one place — buildMessageEl calls it
-// as the card is built, patchBubble when a sibling reply lands or is deleted.
+// The "N Replies" line inside a quote card, marking it as a way INTO a thread
+// rather than just a quote. Only a thread reply rendered inline (its root
+// paged out) ever wears one — see threadLinkCount, which is the whole gate —
+// and then only while its thread holds more than it: the card carries the
+// SAME wording the root wears, the vocabulary members already read as
+// "there's a conversation through here", inside the card so the whole thing
+// reads as one control. A plain quote reply's card never gets one; tapping it
+// jumps to the message it quotes. Create / update / remove in one place —
+// buildMessageEl calls it as the card is built, patchBubble when a sibling
+// reply lands or is deleted.
 function paintQuoteThreadLink(q, m) {
   const n = threadLinkCount(m);
   let line = q.querySelector(":scope > .reply-quote-thread");
@@ -1658,28 +1682,41 @@ function agentTag(kind) {
   return t;
 }
 
-// Exported for the shell's search-result jump (#586): `near` is any node
-// inside the target feed (the feed itself works).
-export function scrollToMessage(near, sid) {
-  const feed = near.closest(".chatapp-feed");
-  let target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
-  if (!target) {
-    // Not in the transcript. A reply made in a thread lives only in that
-    // thread (its root shows just the tally — inMainFeed), so a jump to one
-    // (search, a permalink) opens the thread on its root and lands on the
-    // bubble inside the view rather than scrolling to nothing. The mount's
-    // thread controls resolve the root from state; the view renders
-    // synchronously on open, so its body already holds the bubble.
-    const root = near.closest(".chatapp-root");
-    const t = root && threads.get(root.dataset.thread);
-    if (!t || !t.openForMessage(Number(sid))) return;
-    target = root.querySelector(`.chatapp-thread-msgs .msg[data-id="${sid}"]`);
-    if (!target) return;
-  }
+// The landing itself: bring a rendered bubble into view and wave it. Shared
+// so every route to a message (the transcript, the thread view, the paged-in
+// one) ends the same way.
+function flashMessage(target) {
   target.scrollIntoView({ behavior: "smooth", block: "center" });
   target.classList.remove("flash");
   void target.offsetWidth; // restart the animation if it's still mid-flash
   target.classList.add("flash");
+}
+
+// Exported for the shell's search-result jump (#586): `near` is any node
+// inside the target feed (the feed itself works).
+export function scrollToMessage(near, sid) {
+  const feed = near.closest(".chatapp-feed");
+  const target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
+  if (target) return flashMessage(target);
+  const root = near.closest(".chatapp-root");
+  const t = root && threads.get(root.dataset.thread);
+  if (!t) return;
+  // Not in the transcript, for one of two reasons.
+  //
+  // It's loaded but lives only in a thread (a reply made there — inMainFeed
+  // false): open the thread on its root and land on the bubble inside the
+  // view. The view renders synchronously on open, so its body already holds
+  // the bubble.
+  if (t.openForMessage(Number(sid))) {
+    const inThread = root.querySelector(`.chatapp-thread-msgs .msg[data-id="${sid}"]`);
+    if (inThread) flashMessage(inThread);
+    return;
+  }
+  // Or it simply isn't loaded — older than the page we hold. Page history
+  // back for it (revealMessage), which lands on it or says why it can't.
+  // Doing nothing here is what made a plain reply's quote card a dead control
+  // on a cold-opened chat.
+  t.reveal(Number(sid));
 }
 
 // "Copy link" (issue #893): mint the permalink through the host (it holds
@@ -3545,7 +3582,27 @@ function buildSkeleton(el, ctx) {
   // the extra level is invisible to the rest of the shell + native probes.
   const feedWrap = document.createElement("div");
   feedWrap.className = "chatapp-feedwrap";
-  feedWrap.appendChild(feed);
+  // The feed's inline status line, above the transcript and in flow (never a
+  // floating toast). role="status" so a screen reader hears it politely when
+  // it changes — a jump that has to page history back announces itself, and
+  // one that can't reach its target says so instead of doing nothing.
+  const feedNote = document.createElement("div");
+  feedNote.className = "chatapp-feed-note hidden";
+  feedNote.setAttribute("role", "status");
+  // The note answers something the reader just did, so it clears itself
+  // rather than going stale across thread switches — the same transient-status
+  // convention the native busy captions use (FEED_NOTE_MS). A note that's
+  // still true while work is in flight ("Looking for that message…") passes
+  // `sticky`: it's replaced by the outcome, never timed out from under it.
+  const FEED_NOTE_MS = 6000;
+  let feedNoteTimer = 0;
+  const setFeedNote = (text, sticky) => {
+    feedNote.textContent = text || "";
+    feedNote.classList.toggle("hidden", !text);
+    clearTimeout(feedNoteTimer);
+    if (text && !sticky) feedNoteTimer = setTimeout(() => setFeedNote(""), FEED_NOTE_MS);
+  };
+  feedWrap.append(feedNote, feed);
 
   // Jump-to-latest: the classic chat affordance for getting back to the
   // newest message without hunting for it — shown/hidden by the feed's
@@ -4203,23 +4260,34 @@ function buildSkeleton(el, ctx) {
   };
   root._refreshThread = refreshThread;
 
-  // Page history backward until the thread's root is loaded — bounded, so a
-  // reply deep in a huge history can't spin the loader forever. Shares the
-  // scroll-back path's loadingOlder/exhausted guards and keeps the dimmed
-  // transcript's scroll anchored across each prepend, like scroll-back does.
-  const THREAD_PAGE_CAP = 5;
-  const pageInRoot = async () => {
-    if (threadPaging || loadingOlder) return;
-    const sid = threadSid;
-    threadPaging = true;
-    refreshThread(); // show the inline loading note straight away
-    for (let i = 0; i < THREAD_PAGE_CAP && threadSid === sid && !exhausted; i++) {
+  // Page history backward until message `sid` is in the loaded window. Two
+  // callers want exactly this walk: the thread view fetching its root, and a
+  // jump whose target is older than the loaded page (revealMessage). Bounded
+  // by PAGE_BACK_CAP so a target deep in a huge history can't spin the loader
+  // forever, and it shares the scroll-back path's loadingOlder/exhausted
+  // guards while keeping the feed's scroll anchored across each prepend, like
+  // scroll-back does. `stillWanted()` lets a caller abandon the walk (the
+  // thread closed, another jump started).
+  //
+  // Terminates, always: every iteration either returns, breaks, or performs
+  // exactly one loadOlder, and `i` climbs unconditionally to the cap. Three
+  // more exits sit inside it — the target turning up, paging PAST the target
+  // (pages are contiguous, so a loaded window that starts below `sid` without
+  // holding it means the message was deleted), and a page coming back empty
+  // (the start of history, latched in `exhausted` for the whole mount).
+  //
+  // Returns "found" | "gone" (deleted / history exhausted) | "capped" (still
+  // more history, just further back than one jump will walk).
+  const PAGE_BACK_CAP = 5;
+  const loaded = (sid) => (((ctx.getState() || {}).msgs) || []).some((m) => m.sid === sid);
+  const pageBackTo = async (sid, stillWanted) => {
+    for (let i = 0; i < PAGE_BACK_CAP; i++) {
+      if (!stillWanted()) return "capped"; // abandoned — the caller decides what that means
       const msgs = ((ctx.getState() || {}).msgs) || [];
-      if (msgs.some((m) => m.sid === sid)) break;
+      if (msgs.some((m) => m.sid === sid)) return "found";
       const oldest = msgs.length ? msgs[0].sid : 0;
-      // Pages are contiguous: once we've loaded past the root's sid without
-      // finding it, the root was deleted — more paging can't surface it.
-      if (!oldest || oldest < sid || !host || !host.loadOlder) break;
+      if (exhausted || !oldest || oldest < sid) return "gone";
+      if (!host || !host.loadOlder) return "capped";
       loadingOlder = true; // keep the feed's own scroll-back handler out
       const prevHeight = feed.scrollHeight;
       const n = await host.loadOlder(ctx.threadId, oldest);
@@ -4227,9 +4295,18 @@ function buildSkeleton(el, ctx) {
       loadingOlder = false;
       if (n === 0) {
         exhausted = true;
-        break;
+        return loaded(sid) ? "found" : "gone";
       }
     }
+    return loaded(sid) ? "found" : "capped";
+  };
+
+  const pageInRoot = async () => {
+    if (threadPaging || loadingOlder) return;
+    const sid = threadSid;
+    threadPaging = true;
+    refreshThread(); // show the inline loading note straight away
+    await pageBackTo(sid, () => threadSid === sid);
     threadPaging = false;
     if (threadSid !== sid) return; // closed / re-opened elsewhere while paging
     refreshThread();
@@ -4237,6 +4314,60 @@ function buildSkeleton(el, ctx) {
     // but only while the staged reply is still this thread's (not an edit).
     const staged = api.stagedReply();
     if (!api.editing() && staged && staged.id === sid) stageThreadReply();
+  };
+
+  // revealMessage(sid): a jump whose target isn't rendered anywhere — the
+  // quote card above a plain reply whose parent is older than the loaded page
+  // (the DEFAULT for every reply in existing history, since none of it
+  // carries the thread flag), a search hit, a permalink. It used to be a
+  // silent no-op: tap the card on a cold-opened chat and nothing happened at
+  // all. Now the walk pages back for it and lands on it — and when it can't,
+  // the reader is told, inline in the feed, rather than left tapping a dead
+  // control.
+  let revealSid = 0; // the target of the walk in flight (0 = none)
+  const revealMessage = async (sid) => {
+    if (!sid || revealSid) return; // one walk at a time; a repeat tap rides the first
+    revealSid = sid;
+    setFeedNote("Looking for that message…", true); // sticky: the outcome replaces it
+    // The reader may already have been scroll-loading history when they
+    // tapped. Both paths drive host.loadOlder and each re-anchors scrollTop
+    // against its OWN pre-prepend height, so overlapping them would jerk the
+    // feed — wait the in-flight page out instead, bounded so a wedged fetch
+    // can't hold the walk open. Still busy after that reads as "couldn't get
+    // there from here", which is what the capped note already says.
+    for (let i = 0; i < 20 && loadingOlder && revealSid === sid; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (revealSid !== sid) return;
+    if (loadingOlder) {
+      revealSid = 0;
+      setFeedNote(jumpReachNote("capped"));
+      return;
+    }
+    const outcome = await pageBackTo(sid, () => revealSid === sid);
+    if (revealSid !== sid) return; // abandoned; whoever took over owns the note
+    revealSid = 0;
+    // Found and rendered: land on it. The page folded through host.loadOlder,
+    // which repaints before it resolves, so the bubble exists by now. A hit
+    // that folded but still isn't in the transcript (it turned out to live in
+    // a thread) hands off to the thread view, the same as a loaded one.
+    const target = outcome === "found" && feed.querySelector(`.msg[data-id="${sid}"]`);
+    if (target) {
+      setFeedNote("");
+      flashMessage(target);
+      return;
+    }
+    const t = threads.get(ctx.threadId);
+    if (outcome === "found" && t && t.openForMessage(sid)) {
+      setFeedNote("");
+      const inThread = root.querySelector(`.chatapp-thread-msgs .msg[data-id="${sid}"]`);
+      if (inThread) flashMessage(inThread);
+      return;
+    }
+    // Never silent. A "found" that still has nothing to land on reads the
+    // same as gone from where the reader sits; "capped" is the one answer
+    // that isn't final, so it says so.
+    setFeedNote(jumpReachNote(outcome === "capped" ? "capped" : "gone"));
   };
 
   const openThread = (rootSid, ref, opener) => {
@@ -4316,6 +4447,12 @@ function buildSkeleton(el, ctx) {
       openThread(ref.id, ref, null);
       return true;
     },
+    // reveal(sid): the other half of the same jump — a target that isn't
+    // loaded at all. Pages history back for it and lands on it, or says
+    // inline why it can't (revealMessage). Mount-scoped like openForMessage,
+    // which is why it rides this registry rather than being a feed concern of
+    // its own.
+    reveal: revealMessage,
   });
 
   // Keyboard shortcuts, mirroring the original feed: with an empty composer,
