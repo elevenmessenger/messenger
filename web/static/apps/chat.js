@@ -275,7 +275,7 @@ const composers = new Map(); // threadId → { refreshSend(), startReply(item), 
 // paneComposer() hands out the docked pane's composer api while one is mounted
 // (null otherwise) — how setConnected and bubble actions reach the second
 // composer without a second registry.
-const threads = new Map(); // threadId → { open(rootSid, ref, opener), close(), isOpen(), paneComposer() }
+const threads = new Map(); // threadId → { open(rootSid, ref, opener), close(), isOpen(), paneComposer(), openForMessage(sid) }
 
 // composerFor: the composer a bubble action (Reply, Edit, swipe-reply) lands
 // in — the docked thread pane's own when the acting bubble lives inside that
@@ -438,7 +438,48 @@ export function threadItems(msgs, rootSid) {
   for (const m of msgs) {
     if (m.reply && m.reply.id && rootRef(bySid, m.reply).id === rootSid) out.push(m);
   }
-  return out.sort((a, b) => a.sid - b.sid);
+  // Same order as the feed: confirmed by sid, a still-pending optimistic reply
+  // (sid 0) LAST. A plain by-sid sort put the pending copy first, ahead of the
+  // root — and for the whole server round-trip the thread view read "root not
+  // loaded", swapped its pinned root for the snapshot fallback, listed the
+  // root as a body bubble, then snapped back on the echo: the blink on every
+  // reply sent from the thread.
+  return out.sort(bySidPendingLast);
+}
+
+// bySidIndex: the loaded window keyed by sid — what rootRef walks and what
+// inMainFeed checks a thread reply's root against. Exported so callers
+// outside viewItems (jump fallback, hotkeys, ↑-to-edit, tests) build the
+// same index rather than each re-deriving "is the root loaded".
+export function bySidIndex(msgs) {
+  return new Map(msgs.map((m) => [m.sid, m]));
+}
+
+// inMainFeed: whether a message renders in the main transcript. A reply
+// composed IN a thread (`reply.thread` — the pane's or overlay's composer, the
+// "Reply in thread" verb) lives only in that thread, Slack-style: the
+// transcript shows just its root's "N Replies" tally. Plain quote replies
+// (the flag absent — every message from before the flag, and the ordinary
+// Reply verb) stay inline exactly as they always did.
+//
+// ROOT-AWARE: the hide only holds while the reply's resolved root is in the
+// loaded window (`bySid` — the index viewItems already builds). The tally
+// lives on the root's bubble, so with the root paged out (a fresh reply to an
+// old message, cold-opening a busy chat) hiding the reply would leave it
+// rendered NOWHERE until the reader blind-scrolled back past the root. So it
+// degrades to an ordinary inline bubble — quote card and all — and collapses
+// into the tally the moment the root pages in. Pure and exported: the feed
+// filter, the jump fallbacks and the event vectors all read this one
+// predicate (native mirrors it — pinned by message_in_thread and
+// thread_reply_root_unloaded).
+export function inMainFeed(m, bySid) {
+  // Flagged but pointing nowhere resolvable is a feed bubble, same as
+  // unflagged: id 0 is the pending-copy key, so without this guard a
+  // ref-less thread reply would hide itself behind any in-flight send —
+  // and no root tally would carry it. (Native's threadRoots skips id 0
+  // for the same reason; the two predicates must agree.)
+  if (!(m.reply && m.reply.thread && m.reply.id)) return true;
+  return !bySid.has(rootRef(bySid, m.reply).id);
 }
 
 // Message order: confirmed messages by server id (the stable identity), with any
@@ -450,11 +491,18 @@ function bySidPendingLast(a, b) {
   return a.sid ? -1 : 1;
 }
 
-export function viewItems(msgs) {
+// `mainFeed: true` is the transcript's call: replies that live only in their
+// thread (inMainFeed false — root loaded) drop out of the list — they still
+// tally on their root, and the separators + sender runs are derived over
+// what's actually shown, so a hidden reply never breaks a run or strands a
+// day separator. The thread view calls it plain (every reply shows there).
+export function viewItems(msgs, { mainFeed = false } = {}) {
   // Reply threads group on the resolved ROOT message: every reply tallies on
   // its thread's top message (legacy chains resolve transitively), and each
   // reply carries its root sid (`replyRoot`) so taps/jumps land on the thread.
-  const bySid = new Map(msgs.map((m) => [m.sid, m]));
+  // Tallies run over EVERY message — a thread-only reply counts even though
+  // the transcript never lists it (the tally is its only trace there).
+  const bySid = bySidIndex(msgs);
   const replyCounts = new Map(); // thread root sid → messages in its thread
   const roots = new Map(); // reply sid → its thread's root sid
   for (const m of msgs) {
@@ -467,6 +515,7 @@ export function viewItems(msgs) {
   const out = [];
   let prev = null;
   for (const m of msgs) {
+    if (mainFeed && !inMainFeed(m, bySid)) continue; // lives in its (loaded) thread; `prev` stays the last VISIBLE message
     let timeSep = null;
     if (!prev) timeSep = { withDay: true }; // the oldest message opens with a dated separator
     else {
@@ -572,7 +621,10 @@ export const app = defineApp({
           uid: e.uid || "",
           ts: raw.ts,
           attachments: raw.attachments || [],
-          reply: e.replyTo ? { id: e.replyTo.id || 0, name: e.replyTo.name || "", snippet: e.replyTo.snippet || "" } : null,
+          // `thread` (additive, cross-platform — see inMainFeed): the reply was
+          // composed IN its thread, so it lives only there. Absent/false is a
+          // quote reply that renders inline — old clients, existing history.
+          reply: e.replyTo ? { id: e.replyTo.id || 0, name: e.replyTo.name || "", snippet: e.replyTo.snippet || "", thread: !!e.replyTo.thread } : null,
           actions: raw.actions || [],
           card: raw.card || null,
           action: !!e.action, // an app-thread /me-style action line, not a bubble
@@ -814,7 +866,9 @@ export const app = defineApp({
       if (tm) tm.delete(last.name);
     }
     const firstBuild = !feed.childElementCount;
-    const items = viewItems(msgs);
+    // The transcript: thread-only replies fold away into their root's tally
+    // (an open thread view lists them — root._refreshThread below).
+    const items = viewItems(msgs, { mainFeed: true });
     // Client-only command replies ("only visible to you") ride in the feed as keyed
     // rows, interleaved by their creation-time seq (see addLocalNotice) so they
     // stack like bubbles and stay put as the conversation continues. Merge + sort
@@ -1507,8 +1561,20 @@ function agentTag(kind) {
 // inside the target feed (the feed itself works).
 export function scrollToMessage(near, sid) {
   const feed = near.closest(".chatapp-feed");
-  const target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
-  if (!target) return;
+  let target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
+  if (!target) {
+    // Not in the transcript. A reply made in a thread lives only in that
+    // thread (its root shows just the tally — inMainFeed), so a jump to one
+    // (search, a permalink) opens the thread on its root and lands on the
+    // bubble inside the view rather than scrolling to nothing. The mount's
+    // thread controls resolve the root from state; the view renders
+    // synchronously on open, so its body already holds the bubble.
+    const root = near.closest(".chatapp-root");
+    const t = root && threads.get(root.dataset.thread);
+    if (!t || !t.openForMessage(Number(sid))) return;
+    target = root.querySelector(`.chatapp-thread-msgs .msg[data-id="${sid}"]`);
+    if (!target) return;
+  }
   target.scrollIntoView({ behavior: "smooth", block: "center" });
   target.classList.remove("flash");
   void target.offsetWidth; // restart the animation if it's still mid-flash
@@ -3150,8 +3216,10 @@ function buildComposerBlock(ctx, host, cfg) {
     // ↑ on an empty composer edits your latest still-editable message.
     if (e.key === "ArrowUp" && !composer.getText() && !editing && !cfg.fixedReply) {
       const state = ctx.getState();
-      const mine = ((state && state.msgs) || [])
-        .filter((m) => ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName) && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS)
+      const msgs = (state && state.msgs) || [];
+      const bySid = bySidIndex(msgs);
+      const mine = msgs
+        .filter((m) => inMainFeed(m, bySid) && ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName) && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) // main feed only — never an invisible thread reply
         .pop();
       if (mine) {
         e.preventDefault();
@@ -3458,8 +3526,11 @@ function buildSkeleton(el, ctx) {
     // OVERLAY thread view's reply staged — sending from it continues the same
     // thread, like iMessage — else the armed reply is spent. Docked, the pane
     // owns the thread's composer, so the main one always just spends its reply.
-    onSent: () => {
-      pinNext.add(ctx.threadId);
+    // A thread reply (the overlay's staged root) never pins: it lands in the
+    // thread view, not the transcript, and snapping the transcript would only
+    // yank a reader who'd scrolled it for nothing they can see.
+    onSent: (payload) => {
+      if (!(payload.replyTo && payload.replyTo.thread)) pinNext.add(ctx.threadId);
       if (threadSid && !threadDocked) stageThreadReply();
       else block.api.cancelReply();
     },
@@ -3515,7 +3586,22 @@ function buildSkeleton(el, ctx) {
   // off the block's api (tickTyping rides along for render()'s beat ticker).
   composers.set(ctx.threadId, {
     refreshSend: api.refreshSend,
-    startReply: api.startReply,
+    // Under the OVERLAY the main composer IS the open thread's reply box, so a
+    // Reply tapped on a bubble inside the view (every bubble there is in the
+    // thread) stages the root WITH the thread flag — the same staging the
+    // view's open uses — not a plain quote reply to the root, which would
+    // render inline in the transcript. Docked, pane bubbles route to the
+    // pane's own composer (composerFor), so this only ever sees the
+    // transcript's replies. Closures over consts declared further down, run
+    // on user input only — the hoisted-handlers pattern buildSkeleton uses.
+    startReply: (m) => {
+      if (threadSid && !threadDocked && replyTarget(((ctx.getState() || {}).msgs) || [], m).id === threadSid) {
+        stageThreadReply();
+        if (!inEmbed) composer.focus(); // a deliberate Reply tap wants the caret, touch included (startReply's rule)
+        return;
+      }
+      api.startReply(m);
+    },
     startEdit: api.startEdit,
     tickTyping: api.tickTyping,
   });
@@ -3804,19 +3890,27 @@ function buildSkeleton(el, ctx) {
   let threadOpener = null; // the element that opened the view — focus returns there on close
   let paneBlock = null; // the docked pane's composer block (buildComposerBlock), docked only
 
+  // The reply target for a message composed IN this thread: the root (a
+  // fresh snapshot when loaded, the quoted fallback until then) plus the
+  // thread flag — the wire marker that keeps the reply out of the transcript
+  // (inMainFeed). replyTarget itself stays pure and flag-free; the flag is
+  // added here, at the one seam every thread-view send passes through.
+  const threadReplyTarget = () => {
+    const msgs = ((ctx.getState() || {}).msgs) || [];
+    const rootMsg = msgs.find((m) => m.sid === threadSid);
+    const target = rootMsg
+      ? replyTarget(msgs, rootMsg)
+      : { id: threadSid, name: (threadFallback && threadFallback.name) || "", snippet: (threadFallback && threadFallback.snippet) || "" };
+    return { ...target, thread: true };
+  };
+
   // Stage the composer's reply on the thread's root — the whole point of the
   // view's composer contract ("Replying to <root author>"). api.stageReply
   // mirrors startReply (a reply displaces an in-flight edit; native shells
   // mirror the banner); the focus is skipped on touch, where popping the
   // keyboard would cover the thread the reader just opened.
   const stageThreadReply = () => {
-    const msgs = ((ctx.getState() || {}).msgs) || [];
-    const rootMsg = msgs.find((m) => m.sid === threadSid);
-    api.stageReply(
-      rootMsg
-        ? replyTarget(msgs, rootMsg)
-        : { id: threadSid, name: (threadFallback && threadFallback.name) || "", snippet: (threadFallback && threadFallback.snippet) || "" }
-    );
+    api.stageReply(threadReplyTarget());
     if (!inEmbed && !coarse) composer.focus();
   };
 
@@ -3890,9 +3984,12 @@ function buildSkeleton(el, ctx) {
     if (docked) {
       // The pane's own composer, pinned to the thread root: a SECOND
       // buildComposerBlock instance. fixedReply derives the target fresh per
-      // send (the root may load mid-thread — same derivation stageThreadReply
-      // uses), so no banner ever shows and nothing is staged on the main
-      // composer. commands off: "/" text sends verbatim, Slack-style (v1 —
+      // send (the root may load mid-thread — the same threadReplyTarget the
+      // overlay stages, thread flag included), so no banner ever shows and
+      // nothing is staged on the main composer. Every pane send passes
+      // through it — a Reply/swipe on a pane bubble only stages the block's
+      // (ignored) replyTo, the send still derives from here — so no pane
+      // reply can land in the transcript. commands off: "/" text sends verbatim, Slack-style (v1 —
       // a pane-summoned command panel has nowhere to dock; see the spec's
       // follow-ups). The whole 4-node fragment mounts INSIDE the wrapper —
       // including the block's float, which carries the attachment staging
@@ -3904,13 +4001,7 @@ function buildSkeleton(el, ctx) {
       const composerWrap = document.createElement("div");
       composerWrap.className = "chatapp-thread-composer";
       paneBlock = buildComposerBlock(ctx, host, {
-        fixedReply: () => {
-          const msgs = ((ctx.getState() || {}).msgs) || [];
-          const rootMsg = msgs.find((m) => m.sid === threadSid);
-          return rootMsg
-            ? replyTarget(msgs, rootMsg)
-            : { id: threadSid, name: (threadFallback && threadFallback.name) || "", snippet: (threadFallback && threadFallback.snippet) || "" };
-        },
+        fixedReply: threadReplyTarget,
         commands: false,
         // Escape in the pane's box: an in-flight edit cancels first (return
         // false — the block's own cancel path runs, then a second Escape
@@ -4101,16 +4192,37 @@ function buildSkeleton(el, ctx) {
     // The docked pane's composer api, while one is mounted — how setConnected
     // (and PR 3's composerFor routing) reach the second composer.
     paneComposer: () => (threadDocked && paneBlock ? paneBlock.api : null),
+    // openForMessage(sid): a message that lives only in its thread (a reply
+    // made there — inMainFeed false) has no transcript bubble to scroll to,
+    // so a jump to it opens the thread on the resolved root instead
+    // (scrollToMessage's fallback). False when the message isn't loaded or
+    // belongs in the transcript — then it's a plain scroll miss, not ours.
+    // (A thread reply whose root is paged out renders inline, so the
+    // scroll finds it directly and never gets here.)
+    openForMessage: (sid) => {
+      const msgs = ((ctx.getState() || {}).msgs) || [];
+      const m = msgs.find((x) => x.sid === sid);
+      if (!m || inMainFeed(m, bySidIndex(msgs))) return false;
+      const ref = replyTarget(msgs, m);
+      if (!ref.id) return false;
+      openThread(ref.id, ref, null);
+      return true;
+    },
   });
 
   // Keyboard shortcuts, mirroring the original feed: with an empty composer,
   // cmd/ctrl-T opens the message menu on the latest message from someone else
   // (number keys then toggle reactions, Escape dismisses — openMessagePicker)
   // and cmd/ctrl-R starts a reply to the latest message. Escape also cancels
-  // an armed reply/edit even when the composer isn't focused.
+  // an armed reply/edit even when the composer isn't focused. "Latest" means
+  // the latest in the TRANSCRIPT: a reply that lives only in its thread has
+  // no bubble here to anchor a picker on, and the shortcuts act on the main
+  // feed by definition.
   const latest = (othersOnly) => {
     const msgs = (ctx.getState() || {}).msgs || [];
+    const bySid = bySidIndex(msgs);
     for (let i = msgs.length - 1; i >= 0; i--) {
+      if (!inMainFeed(msgs[i], bySid)) continue;
       if (othersOnly && msgs[i].uid && msgs[i].uid === ctx.me) continue;
       return msgs[i];
     }
