@@ -144,7 +144,19 @@ public final class ElevenConversationModel: ObservableObject {
         env.live["bridge.myName"] = { [instance] in .string(instance.screenName) }
         env.live["bridge.enrolled"] = { .bool(false) }
         env.live["bridge.fromHome"] = { .bool(false) }
-        env.live["accessBackedUp"] = { .bool(true) } // native: secured by the sign-in
+        // Is this device actually signed in to Eleven? Read LIVE, per lookup:
+        // claiming a space pushes it (key and all) into the account's vault
+        // via HomeSync.pushSoon, which returns SILENTLY when there's no
+        // session — so a signed-out device used to be told its key was "saved
+        // with your Eleven account" when nothing had been pushed anywhere.
+        // The flows branch on this now; both halves are honest.
+        env.live["bridge.homeSignedIn"] = { .bool(HomeSessionStore.load() != nil) }
+        // Nothing in a native conversation can run a sign-in: Eleven sign-in
+        // lives in the app's own surfaces, so a "Sign in" chip here would be
+        // dead. Stated rather than left undefined — the flows' finish nag and
+        // its chip both gate on it, and an accident is not a decision.
+        env.live["bridge.canEnrol"] = { .bool(false) }
+        env.live["accessBackedUp"] = { .bool(HomeSessionStore.load() != nil) }
         let hop = pendingThreadId
         pendingHop = hop
         self.env = env

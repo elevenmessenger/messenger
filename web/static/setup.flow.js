@@ -471,12 +471,22 @@ export default {
       id: "keys",
       entries: [
         {
-          // Native shells (iOS/Mac): the space was created from a signed-in
-          // Eleven account — its key is already saved to the creator's vault,
-          // so the whole passkey pitch is moot.
-          if: "native",
+          // Native shells (iOS/Mac) WITH a live Eleven session: claiming a
+          // space pushes it — key included — straight into that account's
+          // vault (addInstance → HomeSync.pushSoon), so the pitch is moot.
+          if: { all: ["native", "bridge.homeSignedIn"] },
           set: { "vars.backedUp": true },
           recordIfNew: { label: "Your space's key is saved with your Eleven account", value: "native" },
+          goto: "finish",
+        },
+        {
+          // Native, signed OUT: the push above no-ops silently, so claiming
+          // "saved with your Eleven account" would be a lie about the one
+          // thing this step exists to be honest about. Say where the key
+          // actually is. No pitch: signing in to Eleven lives in the app's
+          // own surfaces, not in this conversation.
+          if: "native",
+          recordIfNew: { label: "This device holds this space's key", value: "device" },
           goto: "finish",
         },
         {

@@ -13,7 +13,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 // A fake io that mirrors the real engine surface: say dedupes by key||text
 // (like eleven.js) but always re-arms chips; verbs return scripted results.
-function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, canEnrol = true, myName = "", planBook = null, envExtra = {} } = {}) {
+function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, canEnrol = true, myName = "", homeSignedIn = true, planBook = null, envExtra = {} } = {}) {
   const h = {
     transcript: [], // { text, chips: [labels], extra }
     verbLog: [],
@@ -27,6 +27,7 @@ function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, ca
     fromHome,
     canEnrol,
     myName,
+    homeSignedIn,
   };
   h.env = {
     threadId: "T",
@@ -37,6 +38,9 @@ function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, ca
       myName: () => h.myName,
       enrolled: () => h.enrolled,
       fromHome: () => h.fromHome,
+      // Native only: whether this device holds a live Eleven session, which
+      // decides whether claiming a space really did push its key anywhere.
+      homeSignedIn: () => h.homeSignedIn,
       // Whether signing in is possible at all (#1377) — false on self-hosted
       // spaces with no home server; the flows skip the un-actionable pitch.
       canEnrol: () => h.canEnrol,
@@ -682,6 +686,44 @@ await test("welcome: the joiner's name step confirms an email the same way", asy
   await h.tap("Use it anyway");
   assert.deepEqual(h.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "paul@rslw.com"]);
   assert.equal(h.records.filter((r) => r.step === "name").length, 1);
+});
+
+// Native, signed OUT of Eleven: claiming a space pushes nothing (HomeSync
+// no-ops without a session), so the conversation must not claim an account
+// that isn't there (Paul, 2026-08-29).
+await test("setup: native without an Eleven session says where the key really is", async () => {
+  // canEnrol false mirrors the native bridge: a sign-in can't be run from
+  // inside the conversation, so the flows must not offer one.
+  const h = harness({ myName: "Paul", homeSignedIn: false, canEnrol: false,
+                      verbs: { setGroupName: () => "ok", setContactEmail: () => "ok" } });
+  h.env.native = true;
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Team Awesome");
+  await h.tap("Skip for now");
+  await h.tap("Members can invite people");
+  await h.tap("Keep both on");
+  await h.tap("Not now");
+
+  assert.deepEqual(h.records.find((r) => r.step === "keys"),
+    { step: "keys", label: "This device holds this space's key", value: "device" });
+  // Still no pitch and no dead chip — signing in lives in the app's own
+  // surfaces, not in this conversation.
+  assert.equal(h.transcript.some((t) => /Now the most important thing of all/.test(t.text)), false);
+  assert.equal(h.verbLog.some((v) => v[0] === "savePasskey"), false);
+  assert.equal(h.transcript.flatMap((t) => t.chips).includes("Sign in"), false);
+  assert.ok(h.verbLog.some((v) => v[0] === "markSetupComplete"), "still reaches finish");
+});
+
+await test("welcome: native without an Eleven session records the device, not an account", async () => {
+  const h = harness({ homeSignedIn: false, canEnrol: false, envExtra: welcomeEnv() });
+  h.env.native = true;
+  h.env.accessBackedUp = () => false;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  assert.deepEqual(h.records.find((r) => r.step === "access"),
+    { step: "access", label: "Your access lives on this device", value: "device" });
+  assert.equal(h.transcript.some((t) => /Before anything else/.test(t.text)), false, "no pitch");
 });
 
 // The quick-form fast path: both conversations' FIRST interactive step offers

@@ -74,7 +74,8 @@ final class FlowEngineTests: XCTestCase {
         try XCTUnwrap(AppFlows.flow(name), "bundled flow \(name).json")
     }
 
-    func nativeEnv(name: String = "", space: String = "Test Space") -> FlowEnv {
+    func nativeEnv(name: String = "", space: String = "Test Space",
+                   homeSignedIn: Bool = true) -> FlowEnv {
         let env = FlowEnv()
         env.flags["native"] = .bool(true)
         env.flags["suggested"] = .string("")
@@ -91,7 +92,9 @@ final class FlowEngineTests: XCTestCase {
         // this browser" and skipped past its chips, quietly rotting
         // testQuickFormTrailingChip (red on main since the #1377 gate landed).
         env.live["bridge.canEnrol"] = { .bool(true) }
-        env.live["accessBackedUp"] = { .bool(true) } // native: secured by the sign-in
+        // Mirrors ElevenConversationModel: both read the live home session.
+        env.live["bridge.homeSignedIn"] = { .bool(homeSignedIn) }
+        env.live["accessBackedUp"] = { .bool(homeSignedIn) }
         return env
     }
 
@@ -162,6 +165,40 @@ final class FlowEngineTests: XCTestCase {
         let allChips = io.transcript.flatMap { $0.chips ?? [] }.map(\.label)
         XCTAssertFalse(allChips.contains("Take the tour"))
         XCTAssertTrue(allChips.contains("Open admin"))
+    }
+
+    // MARK: native without an Eleven session
+
+    // Twin of "setup: native without an Eleven session says where the key
+    // really is". Claiming a space pushes it into the account's vault through
+    // HomeSync, which no-ops silently when signed out — so the conversation
+    // must say where the key actually is instead of naming an account.
+    func testNativeWithoutHomeSessionIsHonest() async throws {
+        let flow = try moduleFlow("setup")
+        let io = Harness()
+        io.verbResults["setGroupName"] = .string("ok")
+        let env = nativeEnv(name: "Paul", homeSignedIn: false)
+        // Mirrors ElevenConversationModel: a sign-in can't be run from inside
+        // a native conversation, so the flows must not offer one.
+        env.live["bridge.canEnrol"] = { .bool(false) }
+        let engine = FlowEngine(flow: flow, env: env, io: io)
+        engine.start()
+        await io.settle()
+        defer { withExtendedLifetime(engine) {} }
+
+        await io.answer("Team Awesome")
+        env.space["name"] = .string("Team Awesome")
+        await io.tap("Skip for now")
+        await io.tap("Members can invite people")
+        await io.tap("Keep both on")
+        await io.tap("Not now")
+
+        let keys = io.records.first { $0.step == "keys" }
+        XCTAssertEqual(keys?.label, "This device holds this space's key")
+        XCTAssertEqual(keys?.value, "device")
+        XCTAssertFalse(io.verbLog.contains { $0.0 == "savePasskey" }, "no dead sign-in chip")
+        XCTAssertFalse(io.transcript.flatMap { $0.chips ?? [] }.map(\.label).contains("Sign in"))
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "markSetupComplete" }, "still reaches finish")
     }
 
     // MARK: input.confirm — an email answered as a name

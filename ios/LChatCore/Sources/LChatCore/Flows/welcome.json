@@ -54,10 +54,23 @@
       "id": "access",
       "entries": [
         {
-          "if": "native",
+          "if": {
+            "all": [
+              "native",
+              "bridge.homeSignedIn"
+            ]
+          },
           "recordIfNew": {
             "label": "Your access is already secured by your Eleven sign-in",
             "value": "native"
+          },
+          "goto": "name"
+        },
+        {
+          "if": "native",
+          "recordIfNew": {
+            "label": "Your access lives on this device",
+            "value": "device"
           },
           "goto": "name"
         },
