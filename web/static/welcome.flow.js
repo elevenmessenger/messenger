@@ -140,6 +140,7 @@ export default {
     {
       id: "name",
       skipIf: ["done", "bridge.myName"],
+      skipTo: "photo", // past name-email, the confirm step (see setup.flow.js)
       bubbles: [
         {
           text: "{ack?}First things first — what should folks here call you? Reply with your name.",
@@ -159,7 +160,9 @@ export default {
           goto: "photo",
         },
       ],
-      input: { kind: "text", required: true, maxLen: 32, clean: "name" },
+      // Same guard as setup's name step: an email typed here would become the
+      // name everyone in the space sees (flow.js input.confirm).
+      input: { kind: "text", required: true, maxLen: 32, clean: "name", confirm: { when: "email", goto: "name-email" } },
       effect: { verb: "setMyName", args: ["$answer"] },
       on: {
         ok: {
@@ -168,6 +171,26 @@ export default {
           goto: "photo",
         },
       },
+    },
+    {
+      id: "name-email",
+      bubbles: [
+        {
+          text: "That's an email address — is that what you'd like to be called here? It's the name everyone in this space sees.",
+          key: "q-name-email",
+        },
+      ],
+      chips: [
+        {
+          label: "Use it anyway",
+          spent: "Kept",
+          effect: { verb: "setMyName", args: ["$answer"] },
+          record: { step: "name", label: "noted: you're {vars.answer}", value: "$answer" },
+          ack: "Righto — {vars.answer} it is. 🤝",
+          goto: "photo",
+        },
+        { label: "Type a different name", spent: "Changed", goto: "name" },
+      ],
     },
     {
       id: "photo",
