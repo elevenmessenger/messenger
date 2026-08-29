@@ -43,6 +43,11 @@ public final class ChatFeedModel: ObservableObject {
         // For a reply: the resolved sid of its thread's TOP message (the web's
         // `replyRoot`) — one hop for new replies, chased for legacy chains.
         public var threadRootID: Int64?
+        // For a reply: its own view of that thread's tally — the SAME number
+        // its root's `replyCount` shows (the web's viewItems `threadCount`), so
+        // a quote card that doubles as a thread link can never disagree with
+        // the root it points at. 0 for anything that isn't a reply.
+        public var threadReplyCount: Int = 0
         // The decrypted payload as sent — an edit re-encrypts {…raw, text}, so
         // attachments/reply metadata survive the rewrite (chat.js does the same).
         public var raw = MessagePayload()
@@ -1909,6 +1914,26 @@ public final class ChatFeedModel: ObservableObject {
             list[i].replyCount = counts[list[i].id] ?? 0
             list[i].firstReplyID = first[list[i].id]
             list[i].threadRootID = roots[list[i].id]
+            // A reply reads its thread's size off the same tally its root wears.
+            list[i].threadReplyCount = roots[list[i].id].flatMap { counts[$0] } ?? 0
         }
+    }
+
+    /// The one wording for a thread's size, wherever it's shown: the root's
+    /// tally and a quoted reply's thread link read as the same thing because
+    /// they ARE the same string. Pluralised, and grouped for the locale
+    /// (1,204 Replies). Mirrors chat.js's `replyCountLabel`.
+    nonisolated public static func replyCountLabel(_ n: Int) -> String {
+        n == 1 ? "1 Reply" : "\(n.formatted(.number)) Replies"
+    }
+
+    /// Does this reply's quote card double as a link into its thread, and with
+    /// what count? A reply whose thread holds MORE than just it has
+    /// conversation to go and see, so the card says so; a lone quote-reply's
+    /// card stays exactly as it was. The number is the thread's WHOLE tally
+    /// (the same one the root wears), never "the others besides me". Returns 0
+    /// for "no thread link". Mirrors chat.js's `threadLinkCount`.
+    nonisolated public static func threadLinkCount(_ m: Message) -> Int {
+        m.threadReplyCount > 1 ? m.threadReplyCount : 0
     }
 }

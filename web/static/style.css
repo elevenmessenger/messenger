@@ -1290,6 +1290,21 @@ select:disabled { opacity: 0.5; cursor: default; }
   white-space: nowrap;
 }
 .msg.me .reply-quote-text { margin-left: auto; }
+/* The card's thread link: when the thread behind a quoted reply holds more than
+   that one reply, the card wears the same link-coloured "N Replies" the root
+   wears — appended inside the card (not a trailing chip, which would fight the
+   name line and the ellipsized snippet for the card's one narrow row), so the
+   whole card reads as one way in rather than a quote with a badge stuck on. */
+.reply-quote-thread {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--link);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+/* The card has always been the thread's other opener — give it the same visible
+   focus ring the tally has, so keyboard travel through the feed shows it. */
+.reply-quote:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* "N Replies" tag under a message that's been replied to (opens the thread view).
    A <button> like the quote card — keyboard-reachable, and the opener the view
    hands focus back to — so the base pill chrome is reset to the old tag look. */

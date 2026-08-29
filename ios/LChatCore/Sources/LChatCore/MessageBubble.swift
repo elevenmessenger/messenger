@@ -429,8 +429,18 @@ public struct MessageBubble: View {
     // The tappable quote of the parent, above the bubble (à la Messages) —
     // style.css .reply-quote: bordered, 14pt corners, muted name + one-line
     // ellipsized snippet; tapping jumps to the quoted message.
+    //
+    // A quoted reply that renders inline in the feed (a quote reply, and all
+    // the history from before thread-only replies existed) has always opened
+    // its WHOLE thread on tap — but nothing on the card said so, so the thread
+    // was undiscoverable from there. When the thread holds more than this one
+    // reply, the card wears the same link-coloured "N Replies" the root wears
+    // (web: .reply-quote-thread) — inside the card, so the whole thing reads as
+    // one way in rather than a quote with a badge stuck on. A lone quote-reply
+    // is untouched.
     private func replyQuote(_ reply: ReplyRef) -> some View {
-        Button {
+        let threadLink = ChatFeedModel.threadLinkCount(message)
+        return Button {
             // A quote tap opens the whole thread, anchored on its resolved
             // ROOT (the quoted ref may name a mid-chain parent on a legacy
             // reply — threadRootID already chased the chain). Jump-to-parent
@@ -452,6 +462,13 @@ public struct MessageBubble: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(maxWidth: 220, alignment: message.mine ? .trailing : .leading)
+                if threadLink > 0 {
+                    Text(ChatFeedModel.replyCountLabel(threadLink))
+                        .font(.system(size: 11, weight: .semibold)) // the tally's own type
+                        .foregroundStyle(theme.accent.resolved(scheme))
+                        .monospacedDigit()
+                        .padding(.top, 1)
+                }
             }
             .padding(EdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -459,6 +476,32 @@ public struct MessageBubble: View {
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        // The card's own name says what tapping it does — "4 Replies" alone is
+        // a number read aloud. It keeps the visible label inside the spoken one
+        // (WCAG 2.5.3) and carries the quote it replaced.
+        .modifier(QuoteLabel(text: threadLink > 0
+            ? quoteThreadAccessibilityLabel(reply, count: threadLink) : nil))
+    }
+
+    // Applied only when there's something to say: an unconditional
+    // .accessibilityLabel would replace the plain card's default reading
+    // (its name + snippet) with whatever we handed it.
+    private struct QuoteLabel: ViewModifier {
+        let text: String?
+        func body(content: Content) -> some View {
+            if let text {
+                content.accessibilityLabel(Text(text))
+            } else {
+                content
+            }
+        }
+    }
+
+    // "Open thread, 4 Replies — quoting Al: see you at six".
+    private func quoteThreadAccessibilityLabel(_ reply: ReplyRef, count: Int) -> String {
+        let opener = "Open thread, \(ChatFeedModel.replyCountLabel(count))"
+        let quoted = [reply.name, reply.snippet].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
+        return quoted.isEmpty ? opener : "\(opener) — quoting \(quoted)"
     }
 
     // "N Replies" under a message that's been replied to — jumps to the first
@@ -474,7 +517,7 @@ public struct MessageBubble: View {
                 onJump?(id)
             }
         } label: {
-            Text(message.replyCount == 1 ? "1 Reply" : "\(message.replyCount) Replies")
+            Text(ChatFeedModel.replyCountLabel(message.replyCount))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(theme.accent.resolved(scheme))
                 .padding(.horizontal, 6)
