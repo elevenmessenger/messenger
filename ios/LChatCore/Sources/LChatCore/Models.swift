@@ -211,11 +211,31 @@ public struct ReplyRef: Codable, Hashable, Sendable {
     public var id: Int64?
     public var name: String?
     public var snippet: String?
+    // A reply made IN a thread (the docked pane / the thread view's composer,
+    // "Reply in thread"): it lives only in the thread, Slack-style — the main
+    // feed shows the root with its "N replies" tally, never the reply itself.
+    // Absent/false = an ordinary inline quote reply (the pre-thread wire
+    // shape). The flag rides INSIDE replyTo, in the ciphertext; optional so
+    // history without it round-trips byte-identically (nil encodes as absent,
+    // like every other optional payload field). Vector: message_in_thread in
+    // test/event-vectors/chat.json.
+    public var thread: Bool?
 
-    public init(id: Int64? = nil, name: String? = nil, snippet: String? = nil) {
+    public init(id: Int64? = nil, name: String? = nil, snippet: String? = nil,
+                thread: Bool? = nil) {
         self.id = id
         self.name = name
         self.snippet = snippet
+        self.thread = thread
+    }
+
+    /// This ref flagged as a thread-only reply — what every thread-originated
+    /// send stages. Only ever writes `true`: an unflagged ref stays nil, so the
+    /// key never appears on the wire for plain replies.
+    public func inThread() -> ReplyRef {
+        var r = self
+        r.thread = true
+        return r
     }
 }
 

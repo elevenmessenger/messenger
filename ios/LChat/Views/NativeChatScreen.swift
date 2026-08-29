@@ -118,6 +118,17 @@ struct NativeChatScreen: View {
     // threadFallback (chat.js openThread's ref argument).
     @State private var threadRootID: Int64?
     @State private var threadFallback: ReplyRef?
+    // A jump whose target lives only in its thread (search hit, media-sheet
+    // jump, a notification's newest unread): the view's row to land on + its
+    // wave — the feed's danceID/danceTick twins for the thread surface
+    // (jumpIntoThread).
+    @State private var threadJump: Int64?
+    @State private var threadJumpTick = 0
+    @State private var threadDanceID: Int64?
+    @State private var threadDanceTick = 0
+    // The notification-tap thread-reply check ran for this open (one-shot,
+    // like the unread anchor it complements — landOnUnreadThreadReply).
+    @State private var unreadThreadChecked = false
     @State private var pickerItem: PhotosPickerItem?
     @State private var showFilePicker = false
     @State private var staged: [StagedUpload] = []
@@ -756,7 +767,10 @@ struct NativeChatScreen: View {
         }
         // A search hit can arrive before or after history folds — cover both.
         .onChange(of: model.ready) { _, ready in
-            if ready { runPendingJump() }
+            if ready {
+                runPendingJump()
+                landOnUnreadThreadReply()
+            }
         }
         // Foregrounding with this chat on screen: merge whatever the NSE
         // filed while we were suspended straight from disk — the pushed
@@ -773,7 +787,30 @@ struct NativeChatScreen: View {
                 mountSpan = Perf.begin("feed.mount", slowMs: 500)
             }
             runPendingJump()
+            landOnUnreadThreadReply()
         }
+    }
+
+    // A notification tap for a reply that lives only in its thread: the tap
+    // routes at THREAD granularity (no message id), the feed's unread anchor
+    // (performInitialAnchor) searches its own rows and never sees the hidden
+    // reply, and the open chat marks itself read on arrival — so the reader
+    // tapped a banner and saw an unchanged transcript. When EVERY unread is
+    // one of those, open the newest one's thread and land on it (jumpAndWave
+    // → jumpIntoThread). The all-or-nothing gate lives in the pure
+    // unreadThreadJump: with even one unread visible in the transcript the
+    // feed's own anchor is already right (it lands on the OLDEST unread), and
+    // opening a thread over it would cover the unreads the reader came for.
+    // Same trigger as that anchor (the tap's cutoff — set only on a push
+    // tap), same one-shot per open. Routing stays where it is
+    // (NotificationRoute / LChatApp): this only reads the cutoff it left.
+    private func landOnUnreadThreadReply() {
+        guard !unreadThreadChecked, let cutoff = unreadCutoff, model.ready else { return }
+        unreadThreadChecked = true
+        guard let id = ChatFeedModel.unreadThreadJump(in: model.messages,
+                                                      feed: model.feedMessages,
+                                                      since: cutoff) else { return }
+        jumpAndWave(id)
     }
 
     // Everything a feed row needs from this screen, resolved at cell-configure
@@ -813,6 +850,7 @@ struct NativeChatScreen: View {
         ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
                         theme: .named(themeName), isGroup: isGroup,
                         swipeDownCloses: true,
+                        jumpTarget: threadJump, jumpTick: threadJumpTick,
                         onClose: closeThread,
                         onRootPaged: {
                             // The root just paged in — refresh the banner to its
@@ -847,7 +885,7 @@ struct NativeChatScreen: View {
                           onFileTap: { openFile($0) },
                           onVideoTap: { att, frame in playVideo(att, from: frame) },
                           downloading: inter.blobDownload,
-                          actions: messageActions(m),
+                          actions: threadMessageActions(m),
                           unfurl: { await model.unfurl($0) })
                 .environment(\.chatFontSize, chatFontSize)
                 .environment(\.mentionIndex, model.mentionIndex)
@@ -856,6 +894,26 @@ struct NativeChatScreen: View {
                     headerProfile = HeaderProfileTarget(id: uid)
                     return .handled
                 })
+                // The jump wave, on the thread surface (jumpIntoThread's target).
+                .jumpWave(on: m.id == threadDanceID, tick: threadDanceTick)
+        }
+    }
+
+    // A jump whose target lives only in its thread — loaded, but absent from
+    // the transcript (mainFeedItems: a thread reply with its root on screen):
+    // open the thread view on the root (a no-op when already open there),
+    // then land on THAT reply inside it and wave it — the feed jump's two
+    // beats, on the view. The web lands inside .chatapp-thread-msgs the same
+    // way, so a search hit or notification never dead-ends on "the newest
+    // reply" instead of the one asked for.
+    private func jumpIntoThread(_ target: ChatFeedModel.Message) {
+        guard let root = target.threadRootID ?? target.reply?.id, root > 0 else { return }
+        openThread(root)
+        threadJump = target.id
+        threadJumpTick += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            threadDanceID = target.id
+            threadDanceTick += 1
         }
     }
 
@@ -886,11 +944,31 @@ struct NativeChatScreen: View {
         return actions
     }
 
+    // Reply/Edit on a bubble INSIDE the open thread view (the Mac pane's
+    // routing, paneMessageActions): Reply re-arms the thread's root reply on
+    // the composer — flagged thread-only, like every send from the view — and
+    // pops the keyboard (a reply intent, unlike a tally tap); "Reply in
+    // thread" would resolve to the thread already open and do exactly that,
+    // so the view's menus omit it. Edit stays the plain startEdit — cancelEdit
+    // hands the composer back to the thread (stageThreadReply).
+    private func threadMessageActions(_ m: ChatFeedModel.Message) -> MessageActions {
+        var actions = messageActions(m)
+        actions.onReply = {
+            stageThreadReply()
+            composerFocused = true
+        }
+        actions.onReplyInThread = nil
+        return actions
+    }
+
     private func openThread(_ rootID: Int64) {
         guard rootID > 0, threadRootID != rootID else { return }
         // Freeze the header stand-in NOW (web threadFallback) — the deepest
         // quoted snapshot in loaded state, in case the root never pages in.
         threadFallback = model.threadReplyRef(root: rootID)
+        // A fresh open lands at the newest reply — never on a stale jump
+        // target from an earlier one (jumpIntoThread re-aims right after).
+        threadJump = nil
         withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
         stageThreadReply()
     }
@@ -915,16 +993,22 @@ struct NativeChatScreen: View {
     // contract ("Replying to <root author>"). A reply displaces an in-flight
     // edit, but the keyboard is deliberately NOT popped: it would cover the
     // thread the reader just opened (the web skips focus on touch too).
+    // Flagged thread-only (ReplyRef.thread): a send from the open thread
+    // view lives in the thread, Slack-style — the main feed shows only the
+    // root's "N replies" tally. The compact analogue of the Mac/web pane
+    // composer's send; a plain Reply/swipe/quote reply from the feed itself
+    // never carries the flag.
     private func stageThreadReply() {
         guard let rootID = threadRootID else { return }
         editingID = nil
-        replyTo = model.threadReplyRef(root: rootID)
+        replyTo = model.threadReplyRef(root: rootID).inThread()
     }
 
     private func closeThread() {
         guard let rootID = threadRootID else { return }
         withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
         threadFallback = nil
+        threadJump = nil
         // Leaving the thread drops its staged reply — never an unrelated one
         // staged since (an edit clears replyTo itself, so that survives).
         if replyTo?.id == rootID { replyTo = nil }
@@ -933,6 +1017,15 @@ struct NativeChatScreen: View {
     // Scroll to a message and wave it — quote-taps and search hits share this.
     // The near/far animation split lives in the container's scrollTo.
     private func jumpAndWave(_ id: Int64) {
+        // Loaded but not in the transcript = a thread-only reply whose root
+        // is loaded (mainFeedItems): its bubble is in the thread view, so
+        // land there. (With the root unloaded it degrades to an inline bubble
+        // and the ordinary scroll below finds it.)
+        if let target = model.messages.first(where: { $0.id == id }),
+           !model.feedMessages.contains(where: { $0.id == id }) {
+            jumpIntoThread(target)
+            return
+        }
         feedController.scrollTo(id: id)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             interaction.danceID = id
@@ -1133,7 +1226,15 @@ struct NativeChatScreen: View {
                               onSend: sendDraft,
                               onPasteImage: { if defaultCommand == nil { stageImageData($0) } },
                               onEditLast: {
-                                  if let last = model.messages.last(where: { $0.mine && !$0.action }) {
+                                  // ↑ edits the latest own message on the
+                                  // surface in front of the reader: the open
+                                  // thread's (root included) while the view
+                                  // is up, else the FEED's — a thread-only
+                                  // reply of mine isn't in the transcript.
+                                  let pool = threadRootID.map {
+                                      ChatFeedModel.threadItems(in: model.messages, root: $0)
+                                  } ?? model.feedMessages
+                                  if let last = pool.last(where: { $0.mine && !$0.action }) {
                                       startEdit(last)
                                   }
                               })

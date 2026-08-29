@@ -103,7 +103,22 @@ public final class ChatFeedModel: ObservableObject {
         return !a.name.isEmpty && a.name == b.name
     }
 
-    @Published public private(set) var messages: [Message] = []
+    /// EVERY loaded message, in server order — the fold's single source of
+    /// truth: reply tallies, the thread views (threadItems), jump targets and
+    /// unread/notification state all read this. The main feed does NOT: it
+    /// renders `feedMessages` below.
+    @Published public private(set) var messages: [Message] = [] {
+        didSet { feedMessages = Self.mainFeedItems(messages) }
+    }
+    /// The MAIN FEED's list: `messages` minus the replies made in a thread
+    /// (replyTo.thread — see ReplyRef), the Slack model: those live only in
+    /// the thread view, and the feed shows their root's "N replies" tally
+    /// instead. Kept in step with `messages` by its didSet so every fold path
+    /// (history, live frames, edits, deletes, optimistic sends) publishes both
+    /// without knowing; the feed containers subscribe to THIS one, so a
+    /// thread reply arriving never scrolls, pins or regroups the transcript.
+    /// The rule itself is the pure mainFeedItems(_:), vector-pinned.
+    @Published public private(set) var feedMessages: [Message] = []
     @Published public private(set) var status = "loading…"
     /// The roster's current decrypted names by uid, seeded and refreshed by
     /// NativeFeedModelCache from each ThreadStore fold — the bubble-header
@@ -1778,7 +1793,15 @@ public final class ChatFeedModel: ObservableObject {
         var out: [Message] = []
         if let root = list.first(where: { $0.id == rootID }) { out.append(root) }
         out.append(contentsOf: list.filter { roots[$0.id] == rootID })
-        return out.sorted { $0.id < $1.id }
+        // Pending (optimistic) copies sort LAST, never ahead of the root or a
+        // confirmed reply — the web's bySidPendingLast rule, and the cause of
+        // its thread-view "blink" when a just-sent reply sorted above the
+        // root. Native pending ids already sit above every real id (1<<62,
+        // foldOptimisticSend), so this is the explicit form of that order.
+        return out.sorted { a, b in
+            if a.pending != b.pending { return !a.pending }
+            return a.id < b.id
+        }
     }
 
     /// The ReplyRef the open thread view stages on the composer (always the
@@ -1802,6 +1825,71 @@ public final class ChatFeedModel: ObservableObject {
     /// Live convenience for the containers' openThread/stageThreadReply.
     public func threadReplyRef(root rootID: Int64) -> ReplyRef {
         Self.threadReplyRef(in: messages, root: rootID)
+    }
+
+    /// A reply made IN a thread (its payload's replyTo carries thread:true —
+    /// ReplyRef): it belongs to the thread view, not the main feed (see
+    /// mainFeedItems for the one exception). Everything else about it is
+    /// unchanged — it still tallies on its root (refreshReplyCounts), folds
+    /// into threadItems, and counts as an arrival for unread/notification
+    /// purposes.
+    nonisolated public static func isThreadOnly(_ m: Message) -> Bool {
+        m.reply?.thread == true
+    }
+
+    /// The main feed's item list from the full fold: every message except
+    /// the thread-only replies whose resolved ROOT is loaded (Slack's model —
+    /// the feed shows a threaded root with its "N replies" tally; the replies
+    /// themselves live in the thread view). ROOT-AWARE, deliberately: the
+    /// tally only exists on a loaded root (refreshReplyCounts), so a thread
+    /// reply whose root is older than the loaded history page would
+    /// otherwise render NOWHERE — invisible on every surface until the reader
+    /// blind-scrolled past the root. Such a reply degrades to an inline
+    /// bubble until its root pages in, then collapses into the tally. Inline
+    /// quote replies (no flag) stay in the feed as before. Order is
+    /// preserved, so bubble grouping (same-sender runs) and day separators
+    /// computed over THIS list treat two feed messages as neighbours even
+    /// when a hidden reply sits between them in the fold. Mirrors the web's
+    /// inMainFeed/viewItems; pinned by the message_in_thread,
+    /// reply_thread_grouping + thread_reply_root_unloaded vectors
+    /// (test/event-vectors/chat.json).
+    nonisolated public static func mainFeedItems(_ list: [Message]) -> [Message] {
+        let roots = threadRoots(list)
+        var loaded = Set<Int64>()
+        loaded.reserveCapacity(list.count)
+        for m in list { loaded.insert(m.id) }
+        return list.filter { m in
+            // Unflagged, or flagged but pointing nowhere resolvable: a feed bubble.
+            guard isThreadOnly(m), let root = roots[m.id] else { return true }
+            // Hidden only while its root is on screen to carry the tally.
+            return !loaded.contains(root)
+        }
+    }
+
+    /// A notification tap landed on this chat and every unread message is a
+    /// reply living in its thread: the id to open that thread on and land
+    /// upon (the newest of them), else nil.
+    ///
+    /// A push for a thread-only reply routes at THREAD granularity — no
+    /// message id — and the feed's own unread anchor searches the VISIBLE
+    /// rows, so it can't see the reply the reader was sent to: they tap the
+    /// banner and find an unchanged transcript. This is the containers'
+    /// answer, and it is deliberately all-or-nothing: it fires only when NO
+    /// unread message is in the feed. With even one visible unread, the
+    /// feed's anchor is doing the right thing (it lands on the OLDEST unread
+    /// — reading continues where it left off), and auto-opening a thread
+    /// would cover those unreads with a view the reader never asked for,
+    /// composer armed on someone else's root.
+    ///
+    /// `cutoff` is the pre-tap read watermark; `feed` is mainFeedItems of the
+    /// same fold. Own messages never count as unread.
+    nonisolated public static func unreadThreadJump(in list: [Message], feed: [Message],
+                                                    since cutoff: Int64) -> Int64? {
+        let unread = list.filter { $0.at > cutoff && !$0.mine }
+        guard !unread.isEmpty else { return nil }
+        let visible = Set(feed.map(\.id))
+        guard !unread.contains(where: { visible.contains($0.id) }) else { return nil }
+        return unread.last?.id
     }
 
     // Re-derive each message's reply-thread tally (chat.js's replyCounts fold):

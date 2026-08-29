@@ -249,6 +249,13 @@ struct NativeFeedView: View {
     // threadFallback (chat.js openThread's ref argument).
     @State private var threadRootID: Int64?
     @State private var threadFallback: ReplyRef?
+    // A jump whose target lives only in its thread (search hit, media-sheet
+    // jump): the pane's row to land on + its wave — the feed's danceID/
+    // danceTick twins for the thread surface (jumpIntoThread).
+    @State private var threadJump: Int64?
+    @State private var threadJumpTick = 0
+    @State private var threadDanceID: Int64?
+    @State private var threadDanceTick = 0
     // Mac v1: the reply thread always DOCKS (thread-pane spec §6) — a flush
     // right-hand pane inside the chat surface, Slack-style, with its own
     // composer. The lifted-overlay path is kept intact below (it's iOS's
@@ -432,7 +439,7 @@ struct NativeFeedView: View {
             // children can overdraw their row freely.
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if let appIntro, model.ready, model.exhausted || model.messages.isEmpty {
+                    if let appIntro, model.ready, model.exhausted || model.feedMessages.isEmpty {
                         Text(appIntro)
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
@@ -442,8 +449,14 @@ struct NativeFeedView: View {
                             .padding(.horizontal, 16)
                             .frame(maxWidth: .infinity)
                     }
-                    ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
-                        let previous = i > 0 ? model.messages[i - 1] : nil
+                    // The MAIN FEED list (model.feedMessages): the fold minus
+                    // thread-only replies — they live in the docked pane.
+                    // `previous` is read off this same list, so sender-run
+                    // grouping and day separators are computed over what's
+                    // visible: two feed bubbles with a hidden reply between
+                    // them in the fold still read as neighbours.
+                    ForEach(Array(model.feedMessages.enumerated()), id: \.element.id) { i, m in
+                        let previous = i > 0 ? model.feedMessages[i - 1] : nil
                         FeedRow(key: rowKey(m, previous: previous),
                                 content: { AnyView(row(m, previous: previous, proxy: proxy)) })
                             .equatable()
@@ -497,7 +510,7 @@ struct NativeFeedView: View {
                                     .min { abs($0.value.midY - mid) < abs($1.value.midY - mid) }
                                 Task {
                                     await model.loadOlder()
-                                    guard model.messages.first?.id != anchorID else { return }
+                                    guard model.feedMessages.first?.id != anchorID else { return }
                                     DispatchQueue.main.async {
                                         if let ref, frames.viewport.height > ref.value.height {
                                             let f = max(0, min(1, ref.value.minY /
@@ -584,10 +597,12 @@ struct NativeFeedView: View {
             // send). The previous last row still being materialised near the
             // viewport is the "at bottom" signal; yanking someone out of
             // scroll-back for every incoming message made busy groups
-            // unreadable.
-            .onChange(of: model.messages.last?.id) { old, id in
+            // unreadable. Keyed on the FEED's newest row, not the fold's: a
+            // thread-only reply arriving (hidden here, shown in the pane)
+            // must neither scroll nor pin the transcript.
+            .onChange(of: model.feedMessages.last?.id) { old, id in
                 guard id != nil else { return }
-                let mine = model.messages.last?.mine == true
+                let mine = model.feedMessages.last?.mine == true
                 // Near-bottom only when the previous last row is MATERIALISED
                 // near the viewport. Defaulting the unknown case to true
                 // treated a reader deep in history (old row destroyed, no
@@ -597,7 +612,7 @@ struct NativeFeedView: View {
                 // No materialised rows at all while messages exist = the feed
                 // is showing blank space (the offset outlived a content
                 // shrink) — always re-pin our way out of that.
-                let wedged = frames.rows.isEmpty && !model.messages.isEmpty
+                let wedged = frames.rows.isEmpty && !model.feedMessages.isEmpty
                 // A VERIFIED pin, not a one-shot scrollTo: the send shrinks
                 // the composer inset (draft clearing) mid-jump and rows
                 // materialise with real heights, so the content can resize
@@ -609,7 +624,7 @@ struct NativeFeedView: View {
             // The typing bubble appearing at the bottom should scroll into
             // view when the reader is already there.
             .onChange(of: model.typing.isEmpty) { _, empty in
-                if !empty, let last = model.messages.last?.id,
+                if !empty, let last = model.feedMessages.last?.id,
                    let f = frames.rows[last], f.minY < frames.viewport.height + 150 {
                     proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                 }
@@ -618,7 +633,7 @@ struct NativeFeedView: View {
             // unstaging resize the composer inset — keep the newest message
             // pinned through it when the reader was at the bottom.
             .onChange(of: staged.isEmpty) { _, _ in
-                if let last = model.messages.last?.id,
+                if let last = model.feedMessages.last?.id,
                    let f = frames.rows[last], f.minY < frames.viewport.height + 150 {
                     pinUntilSettled(proxy)
                 }
@@ -697,14 +712,14 @@ struct NativeFeedView: View {
             // beat and rescue only if the viewport actually came up empty, so
             // a scrolled-back reader isn't yanked to the newest message.
             .onChange(of: chatFontSize) { _, _ in
-                let nearBottom = model.messages.last.flatMap { frames.rows[$0.id]?.minY }
+                let nearBottom = model.feedMessages.last.flatMap { frames.rows[$0.id]?.minY }
                     .map { $0 < frames.viewport.height + 150 } ?? false
                 if nearBottom {
                     pinUntilSettled(proxy)
                     return
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    if frames.rows.isEmpty && !model.messages.isEmpty { pinUntilSettled(proxy) }
+                    if frames.rows.isEmpty && !model.feedMessages.isEmpty { pinUntilSettled(proxy) }
                 }
             }
             .onAppear {
@@ -881,7 +896,7 @@ struct NativeFeedView: View {
     // "restored" away from arriving messages next time.
     private func captureAnchor() {
         guard instance != nil, frames.viewport.height > 0, !frames.rows.isEmpty else { return }
-        if let last = model.messages.last?.id, let f = frames.rows[last],
+        if let last = model.feedMessages.last?.id, let f = frames.rows[last],
            f.maxY <= frames.viewport.height + 150 {
             storeAnchor(nil)
             return
@@ -914,7 +929,7 @@ struct NativeFeedView: View {
                                      _ anchor: NativeFeedModelCache.FeedScrollAnchor,
                                      attempts: Int = 12) {
         guard model.ready else { return }
-        guard model.messages.contains(where: { $0.id == anchor.rowID }) else {
+        guard model.feedMessages.contains(where: { $0.id == anchor.rowID }) else {
             storeAnchor(nil)
             pinUntilSettled(proxy)
             return
@@ -959,15 +974,18 @@ struct NativeFeedView: View {
     // composer — means a pinned maxY lands SHORT of viewport.height, so we
     // can't require maxY ≈ height; "in the lower half and not below the bottom
     // edge" is the robust band for a tall chat.)
+    // Reads the FEED's rows (feedMessages): a thread-only reply is the fold's
+    // newest message but has no row here — keying the verify on it would
+    // never settle, and the feed would stay hidden.
     private func lastRowFlush() -> Bool {
-        guard let id = model.messages.last?.id, let f = frames.rows[id] else { return false }
+        guard let id = model.feedMessages.last?.id, let f = frames.rows[id] else { return false }
         let vh = frames.viewport.height
         guard vh > 0 else { return false }
         // Short chat: the whole log fits (content height = last.maxY -
         // first.minY, independent of the offset), top-aligned — flush means the
         // first row starts at/after the top and the last row's bottom isn't
         // shoved past the viewport bottom.
-        if let firstID = model.messages.first?.id, let ff = frames.rows[firstID],
+        if let firstID = model.feedMessages.first?.id, let ff = frames.rows[firstID],
            f.maxY - ff.minY <= vh {
             return ff.minY >= -2 && f.maxY <= vh + 2
         }
@@ -994,7 +1012,7 @@ struct NativeFeedView: View {
     private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12,
                                  rescues: Int = 4) {
         guard model.ready else { return } // the ready flip re-enters
-        guard let id = model.messages.last?.id else {
+        guard let id = model.feedMessages.last?.id else {
             settled = true // nothing to pin (empty chat)
             return
         }
@@ -1005,8 +1023,8 @@ struct NativeFeedView: View {
             // below the viewport, or none materialised) — jolt to a valid
             // anchor and retry on a slower cadence (bounded by `rescues`)
             // rather than revealing a blank pane.
-            if rescues > 0, !lastRowFlush(), !model.messages.isEmpty {
-                if let first = model.messages.first?.id {
+            if rescues > 0, !lastRowFlush(), !model.feedMessages.isEmpty {
+                if let first = model.feedMessages.first?.id {
                     proxy.scrollTo(first, anchor: .top)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -1018,7 +1036,7 @@ struct NativeFeedView: View {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            guard model.messages.last?.id == id else {
+            guard model.feedMessages.last?.id == id else {
                 settled = true
                 return
             }
@@ -1036,7 +1054,7 @@ struct NativeFeedView: View {
                 // Confirm the pin HELD; if it slipped either way (pushed below
                 // OR stranded above), keep pinning.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    guard model.messages.last?.id == id, !lastRowFlush() else { return }
+                    guard model.feedMessages.last?.id == id, !lastRowFlush() else { return }
                     pinUntilSettled(proxy, attempts: max(attempts - 1, 2), rescues: rescues)
                 }
                 return
@@ -1052,7 +1070,7 @@ struct NativeFeedView: View {
             // the stranded open sit blank for ~a second before the slow rescue
             // path finally landed it. (Previously gated on frames.rows.isEmpty,
             // so a stranded-but-materialised feed never recovered at all.)
-            if let first = model.messages.first?.id {
+            if let first = model.feedMessages.first?.id {
                 proxy.scrollTo(first, anchor: .top)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
@@ -1265,7 +1283,7 @@ struct NativeFeedView: View {
                               // is the last row and the reader is at the
                               // bottom, re-pin so the posted link stays
                               // visible (verified, like every other pin).
-                              if card != nil, m.id == model.messages.last?.id,
+                              if card != nil, m.id == model.feedMessages.last?.id,
                                  let f = frames.rows[m.id],
                                  f.minY < frames.viewport.height + 150 {
                                   DispatchQueue.main.async { pinUntilSettled(proxy) }
@@ -1305,9 +1323,11 @@ struct NativeFeedView: View {
         .jumpWave(on: m.id == danceID, tick: danceTick)
     }
 
-    // The list ⌘R / ⌘T read — see the tick handlers above.
+    // The list ⌘R / ⌘T read — see the tick handlers above. The feed's
+    // VISIBLE list when no thread is open: a thread-only reply is never the
+    // "latest message" in front of the reader.
     private var hotkeyMessages: [ChatFeedModel.Message] {
-        guard let rootID = threadRootID else { return model.messages }
+        guard let rootID = threadRootID else { return model.feedMessages }
         return ChatFeedModel.threadItems(in: model.messages, root: rootID)
     }
 
@@ -1440,7 +1460,9 @@ struct NativeFeedView: View {
             },
             ownsCancelKey: !paneFocused,
             onEditLatest: {
-                guard let last = model.messages.last(where: { $0.mine && !$0.action })
+                // ↑ edits the latest own message IN THE FEED — a thread
+                // reply of mine is edited from the pane (its own ↑).
+                guard let last = model.feedMessages.last(where: { $0.mine && !$0.action })
                 else { return false }
                 startEdit(last)
                 return true
@@ -1729,6 +1751,7 @@ struct NativeFeedView: View {
     private func threadOverlay(_ rootID: Int64) -> some View {
         ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
                         theme: theme, isGroup: isGroup,
+                        jumpTarget: threadJump, jumpTick: threadJumpTick,
                         onClose: closeThread,
                         onRootPaged: {
                             // The root just paged in — refresh the banner to its
@@ -1750,6 +1773,7 @@ struct NativeFeedView: View {
         VStack(spacing: 0) {
             ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
                             theme: theme, isGroup: isGroup, docked: true,
+                            jumpTarget: threadJump, jumpTick: threadJumpTick,
                             onClose: closeThread,
                             row: { m, showSender in
                                 threadBubble(m, showSender: showSender, pane: true)
@@ -1863,11 +1887,12 @@ struct NativeFeedView: View {
         return wire.isEmpty ? paneDraft : wire
     }
 
-    // The pane's send: an ORDINARY replyTo reply — no command routing, no
-    // default-command detour (matching the web pane composer). The reply
-    // target derives FRESH here (ChatFeedModel.replyTarget semantics): the
-    // root may have paged in, or the chain's deepest snapshot improved,
-    // since the pane opened.
+    // The pane's send: a replyTo reply flagged thread-only (ReplyRef.thread
+    // — it lives in the thread, never as a main-feed bubble; Slack's model)
+    // — no command routing, no default-command detour (matching the web pane
+    // composer). The reply target derives FRESH here (ChatFeedModel
+    // .replyTarget semantics): the root may have paged in, or the chain's
+    // deepest snapshot improved, since the pane opened.
     private func sendPaneDraft() {
         // An edit replaces the message in place — same rule as the channel bar.
         if let id = paneEditingID {
@@ -1883,7 +1908,7 @@ struct NativeFeedView: View {
         // Only clear once the send reaches the socket — a down socket keeps
         // the draft to resend, never silently drops it (the web's rule).
         if model.send(paneWireDraft, attachments: paneStaged.compactMap(\.attachment),
-                      replyTo: model.threadReplyRef(root: rootID)) {
+                      replyTo: model.threadReplyRef(root: rootID).inThread()) {
             paneDraft = ""
             paneStaged = []
             paneSendQueued = false
@@ -2021,6 +2046,26 @@ struct NativeFeedView: View {
                           app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                     sourceFrame: frame)
                       })
+        // The jump wave, on the thread surface (jumpIntoThread's target).
+        .jumpWave(on: m.id == threadDanceID, tick: threadDanceTick)
+    }
+
+    // A jump whose target lives only in its thread — loaded, but absent from
+    // the transcript (mainFeedItems: a thread reply with its root on screen):
+    // open the docked pane on the root (a no-op when already open there),
+    // then land on THAT reply inside it and wave it — the feed jump's two
+    // beats, on the pane. The web lands inside .chatapp-thread-msgs the same
+    // way, so a search hit or media-sheet jump never dead-ends on "the
+    // newest reply" instead of the one asked for.
+    private func jumpIntoThread(_ target: ChatFeedModel.Message) {
+        guard let root = target.threadRootID ?? target.reply?.id, root > 0 else { return }
+        openThread(root)
+        threadJump = target.id
+        threadJumpTick += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            threadDanceID = target.id
+            threadDanceTick += 1
+        }
     }
 
     // "Reply in Thread" (thread-pane spec §3.5; web openReplyThread): open
@@ -2043,6 +2088,9 @@ struct NativeFeedView: View {
         // Freeze the header stand-in NOW (web threadFallback) — the deepest
         // quoted snapshot in loaded state, in case the root never pages in.
         threadFallback = model.threadReplyRef(root: rootID)
+        // A fresh open lands at the newest reply — never on a stale jump
+        // target from an earlier one (jumpIntoThread re-aims right after).
+        threadJump = nil
         // Switching roots with the pane open: the old thread's half-typed
         // draft or in-flight edit must not leak into the new one.
         if threadDocked, threadRootID != nil { resetPaneComposer() }
@@ -2061,11 +2109,13 @@ struct NativeFeedView: View {
 
     // Stage the composer's reply on the thread's root — the view's composer
     // contract ("Replying to <root author>"). A reply displaces an in-flight
-    // edit; desktop focuses the composer, like the web.
+    // edit; desktop focuses the composer, like the web. Flagged thread-only:
+    // a send from an open thread view lives in the thread (the same flag the
+    // docked pane's bar sets), never as a main-feed bubble.
     private func stageThreadReply() {
         guard let rootID = threadRootID else { return }
         editingID = nil
-        replyTo = model.threadReplyRef(root: rootID)
+        replyTo = model.threadReplyRef(root: rootID).inThread()
         composerFocused = true
     }
 
@@ -2073,6 +2123,7 @@ struct NativeFeedView: View {
         guard let rootID = threadRootID else { return }
         withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
         threadFallback = nil
+        threadJump = nil
         if threadDocked {
             // The pane's composer dies with the pane (the web's docked pane
             // block is destroyed on close); focus returns to the channel bar
@@ -2362,7 +2413,15 @@ struct NativeFeedView: View {
     }
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {
-        guard model.messages.contains(where: { $0.id == id }) else { return }
+        guard let target = model.messages.first(where: { $0.id == id }) else { return }
+        // Loaded but not in the transcript = a thread-only reply whose root
+        // is loaded (mainFeedItems): its bubble is in the pane, so land
+        // there. (With the root unloaded it degrades to an inline bubble and
+        // the ordinary scroll below finds it.)
+        if !model.feedMessages.contains(where: { $0.id == id }) {
+            jumpIntoThread(target)
+            return
+        }
         // Already fully in view (with a little headroom for the wave)? Don't
         // yank the feed around — just wave where it stands.
         if let f = frames.rows[id], f.minY >= 12, f.maxY <= frames.viewport.height - 4 {
