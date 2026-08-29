@@ -451,9 +451,16 @@ struct StockChatFeed: UIViewControllerRepresentable {
             // so persisted keys silently never matched across real launches.
             var textHash: UInt64 = 0xcbf29ce484222325
             for b in m.text.utf8 { textHash = (textHash ^ UInt64(b)) &* 0x100000001b3 }
+            // Both counts are in the key because both DRAW: replyCount is the
+            // root's "N Replies" tally, threadReplyCount the same line on a
+            // quoted reply's card. A row whose thread grows 1 -> 2 gains ~15pt
+            // it never had, and this cache outlives the reconfigure that
+            // noticed the change (process-global, and persisted), so without
+            // them the row keeps its pre-link frame and lays out clipped.
             return "\(id)|\(m.at)|\(m.edited)|\(textHash)|" +
                 "\(m.reactions.count)|\(m.attachments.count)|" +
                 "\(m.reply != nil)|\(m.action)|\(hooks.foldsAsMuted(m))|" +
+                "\(m.replyCount)|\(m.threadReplyCount)|" +
                 "\(sep)|\(startsRun)|\(width)|\(hooks.chatFontSize)|" +
                 "\(hooks.themeName)|\(hooks.isGroup)"
         }
