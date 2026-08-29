@@ -526,6 +526,7 @@ private struct MediaCollectionPreview: UIViewControllerRepresentable {
         private let onClose: () -> Void
         private let dir: URL
         private var staged: [Int: URL] = [:]
+        private var placeholders: [Int: URL] = [:] // BlurHash ghosts, shown while decrypting
         private var staging: Set<Int> = []
         private var indexWatch: NSKeyValueObservation?
         private weak var controller: QLPreviewController?
@@ -599,9 +600,39 @@ private struct MediaCollectionPreview: UIViewControllerRepresentable {
         func previewController(_ controller: QLPreviewController,
                                previewItemAt index: Int) -> QLPreviewItem {
             ensure(index)
-            // A nil URL renders Quick Look's own loading placeholder until
-            // refreshCurrentPreviewItem swaps the staged file in.
-            return LazyItem(url: staged[index])
+            // Quick Look has no loading state: handed a nil URL it flashes
+            // "Unsupported file format". So an item that hasn't finished
+            // decrypting previews its BlurHash ghost — the same blur the grid
+            // tile shows — and refreshCurrentPreviewItem swaps in the real
+            // file the moment the bytes land.
+            return LazyItem(url: staged[index] ?? placeholder(index))
+        }
+
+        // The ghost file for an item, written once: its BlurHash at a size
+        // Quick Look can scale up, or a plain dark tile when the payload
+        // carries no hash. Same temp dir, so it burns with everything else.
+        private func placeholder(_ i: Int) -> URL? {
+            if let hit = placeholders[i] { return hit }
+            guard entries.indices.contains(i) else { return nil }
+            let att = entries[i].stillAttachment ?? entries[i].att
+            let url = dir.appendingPathComponent("\(i)-loading.jpg")
+            // Match the photo's aspect so the blur doesn't jump on swap.
+            let w = 48
+            let h = max(1, Int((Double(att?.h ?? 3) / Double(max(att?.w ?? 4, 1)) * Double(w)).rounded()))
+            var image: UIImage?
+            if let bh = att?.bh, let cg = Blurhash.decode(bh, width: w, height: h) {
+                image = UIImage(cgImage: cg)
+            } else {
+                let renderer = UIGraphicsImageRenderer(size: CGSize(width: w, height: h))
+                image = renderer.image { ctx in
+                    UIColor.secondarySystemBackground.setFill()
+                    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                }
+            }
+            guard let data = image?.jpegData(compressionQuality: 0.8),
+                  (try? data.write(to: url, options: .completeFileProtection)) != nil else { return nil }
+            placeholders[i] = url
+            return url
         }
 
         @objc func done() { onClose() }
