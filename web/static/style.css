@@ -636,10 +636,22 @@ select:disabled { opacity: 0.5; cursor: default; }
 }
 .msg.them .msg-actions { left: 100%; padding-left: 4px; } /* just right of the bubble */
 .msg.me .msg-actions { right: 100%; padding-right: 4px; flex-direction: row-reverse; } /* just left */
+/* Padding shaved from 6px to 5px when Reply-in-thread joined the strip — four
+   icons plus the time now, on a bubble's shoulder. Not shaved further: an 18px
+   glyph in 10px of padding keeps every button 28x26, clear of the 24x24
+   target-size floor (WCAG 2.2 AA 2.5.8), and the 2px gap keeps neighbours
+   distinct. The strip is flex-nowrap and shrink-to-fit, so it can never wrap
+   or squash — where room runs out it simply runs past the feed's edge and
+   overflow-x clips it (the gutter floor below keeps that off the main feed;
+   the thread pane's own narrow column is where it still bites). The time is
+   last at BOTH alignments (.me reverses the row), so the graceful casualty is
+   a timestamp, never an action — which is why the gutter is left alone: a
+   fourth icon is not worth reshaping every bubble in every chat to widen it,
+   and own-messages already clipped this way before the icon existed. */
 .msg-actions button {
   background: transparent;
   color: var(--muted);
-  padding: 4px 6px;
+  padding: 4px 5px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -651,7 +663,7 @@ select:disabled { opacity: 0.5; cursor: default; }
   font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
-  margin: 0 4px;
+  margin: 0 3px;
 }
 @media (hover: hover) {
   .msg:hover .msg-actions { opacity: 1; pointer-events: auto; }
@@ -1458,10 +1470,14 @@ select:disabled { opacity: 0.5; cursor: default; }
   flex-direction: column;
   gap: 4px;
 }
-/* inside the view, every row is already the thread — a per-row quote card or
-   tally would only point back at where you're standing */
+/* inside the view, every row is already the thread — a per-row quote card, a
+   tally, or a "Reply in thread" icon would only point back at where you're
+   standing (the verb resolves to this same root, so the button is a no-op that
+   still costs a slot in a four-icon strip). display:none also drops it from
+   the tab order, so keyboard users don't hit a dead control either. */
 .chatapp-thread .reply-quote,
-.chatapp-thread .reply-count { display: none; }
+.chatapp-thread .reply-count,
+.chatapp-thread .thread-hover { display: none; }
 /* ---- docked presentation (apps/chat.js): at desktop widths the thread parks
    as a flush right column beside the transcript instead of lifting over it —
    the command panel's side-dock technique (apps.js .cmd-panel--side) under
@@ -1475,7 +1491,8 @@ select:disabled { opacity: 0.5; cursor: default; }
    band, the same accepted trade-off as .cmd-panel--side (width is decided at
    open time; no live resize listeners anywhere). */
 .chatapp-thread-panel--docked .reply-quote,
-.chatapp-thread-panel--docked .reply-count { display: none; } /* same self-pointing-row rule as the overlay (no .chatapp-thread wrapper here) */
+.chatapp-thread-panel--docked .reply-count,
+.chatapp-thread-panel--docked .thread-hover { display: none; } /* same self-pointing-row rule as the overlay (no .chatapp-thread wrapper here) */
 @media (min-width: 721px) {
   .chatapp-root.has-thread-pane { padding-right: min(340px, 40%); }
   .chatapp-thread-panel--docked {

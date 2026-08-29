@@ -72,6 +72,16 @@ export const ICON_COPY =
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<rect x="9" y="9" width="12" height="12" rx="2"></rect>' +
   '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+// Two speech bubbles, the second budding out from behind the first — "Reply in
+// thread". Deliberately NOT a second reply arrow: it sits immediately beside
+// Reply in the desktop hover strip, and two arrows a few pixels apart read as
+// one control drawn twice. Bubble-begets-bubble says "a conversation branching
+// off this message" before the tooltip has to. (Lucide: messages-square)
+export const ICON_THREAD =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>' +
+  '<path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"></path></svg>';
 // Chain link, for the "Copy link" message-permalink action (issue #893).
 export const ICON_LINK =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
