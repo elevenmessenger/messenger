@@ -847,7 +847,7 @@ struct NativeChatScreen: View {
                           onFileTap: { openFile($0) },
                           onVideoTap: { att, frame in playVideo(att, from: frame) },
                           downloading: inter.blobDownload,
-                          actions: messageActions(m),
+                          actions: threadMessageActions(m),
                           unfurl: { await model.unfurl($0) })
                 .environment(\.chatFontSize, chatFontSize)
                 .environment(\.mentionIndex, model.mentionIndex)
@@ -886,6 +886,23 @@ struct NativeChatScreen: View {
         return actions
     }
 
+    // Reply/Edit on a bubble INSIDE the open thread view (the Mac pane's
+    // routing, paneMessageActions): Reply re-arms the thread's root reply on
+    // the composer — flagged thread-only, like every send from the view — and
+    // pops the keyboard (a reply intent, unlike a tally tap); "Reply in
+    // thread" would resolve to the thread already open and do exactly that,
+    // so the view's menus omit it. Edit stays the plain startEdit — cancelEdit
+    // hands the composer back to the thread (stageThreadReply).
+    private func threadMessageActions(_ m: ChatFeedModel.Message) -> MessageActions {
+        var actions = messageActions(m)
+        actions.onReply = {
+            stageThreadReply()
+            composerFocused = true
+        }
+        actions.onReplyInThread = nil
+        return actions
+    }
+
     private func openThread(_ rootID: Int64) {
         guard rootID > 0, threadRootID != rootID else { return }
         // Freeze the header stand-in NOW (web threadFallback) — the deepest
@@ -915,10 +932,15 @@ struct NativeChatScreen: View {
     // contract ("Replying to <root author>"). A reply displaces an in-flight
     // edit, but the keyboard is deliberately NOT popped: it would cover the
     // thread the reader just opened (the web skips focus on touch too).
+    // Flagged thread-only (ReplyRef.thread): a send from the open thread
+    // view lives in the thread, Slack-style — the main feed shows only the
+    // root's "N replies" tally. The compact analogue of the Mac/web pane
+    // composer's send; a plain Reply/swipe/quote reply from the feed itself
+    // never carries the flag.
     private func stageThreadReply() {
         guard let rootID = threadRootID else { return }
         editingID = nil
-        replyTo = model.threadReplyRef(root: rootID)
+        replyTo = model.threadReplyRef(root: rootID).inThread()
     }
 
     private func closeThread() {
@@ -933,6 +955,14 @@ struct NativeChatScreen: View {
     // Scroll to a message and wave it — quote-taps and search hits share this.
     // The near/far animation split lives in the container's scrollTo.
     private func jumpAndWave(_ id: Int64) {
+        // A thread-only reply has no bubble in the feed to land on — the
+        // jump's destination is its THREAD: open the view on the root (it
+        // opens at the newest reply). openThread no-ops on the open root.
+        if let target = model.messages.first(where: { $0.id == id }),
+           ChatFeedModel.isThreadOnly(target) {
+            if let root = target.threadRootID ?? target.reply?.id, root > 0 { openThread(root) }
+            return
+        }
         feedController.scrollTo(id: id)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             interaction.danceID = id
@@ -1133,7 +1163,15 @@ struct NativeChatScreen: View {
                               onSend: sendDraft,
                               onPasteImage: { if defaultCommand == nil { stageImageData($0) } },
                               onEditLast: {
-                                  if let last = model.messages.last(where: { $0.mine && !$0.action }) {
+                                  // ↑ edits the latest own message on the
+                                  // surface in front of the reader: the open
+                                  // thread's (root included) while the view
+                                  // is up, else the FEED's — a thread-only
+                                  // reply of mine isn't in the transcript.
+                                  let pool = threadRootID.map {
+                                      ChatFeedModel.threadItems(in: model.messages, root: $0)
+                                  } ?? model.feedMessages
+                                  if let last = pool.last(where: { $0.mine && !$0.action }) {
                                       startEdit(last)
                                   }
                               })
