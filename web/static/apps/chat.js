@@ -335,6 +335,21 @@ export function activeThreadPane(threadId) {
   return t && t.isOpen() ? t : null;
 }
 
+// threadListCount / openThreadList: the ▤ Threads row's two questions — is
+// there anything to list in this chat (0 hides the row, and with it the whole
+// menu when nothing else offers a view), and open the list. Kept as plain
+// exports beside activeThreadPane so the shell asks chat.js rather than
+// re-deriving threads from state it doesn't own.
+export function threadListCount(threadId) {
+  const t = threads.get(threadId);
+  return t && t.listCount ? t.listCount() : 0;
+}
+
+export function openThreadList(threadId) {
+  const t = threads.get(threadId);
+  return !!(t && t.openList && t.openList());
+}
+
 // Threads whose next render should snap to the newest message even if the reader
 // had scrolled up — set when you send from the composer (a reply included), since
 // there's no optimistic echo: your message only lands on the server round-trip's
@@ -471,6 +486,63 @@ export function threadItems(msgs, rootSid) {
   // flashed, the root sat below the reply answering it, then all snapped back
   // on the echo — the blink on every reply sent from the thread.
   return out.sort(bySidPendingLast);
+}
+
+// threadListItems: every thread in the loaded window, newest activity first —
+// what the ▤ Threads list shows. One row per thread ROOT: the root's author +
+// snippet (the line you recognise it by), how many replies it holds, and the
+// message that last landed in it.
+//
+// Membership is threadRootOf — the same read the "N Replies" tally makes, so
+// the count on a row and the count on its root can never disagree. Plain
+// quote replies therefore never appear: an inline chain is a conversation
+// already visible in the feed, not a thread anyone opened, and it has no
+// thread to come back to.
+//
+// Ordering is by LAST REPLY, not root age: the list answers "where is the
+// conversation", so this morning's root that nobody answered sits below a
+// week-old one someone replied to a minute ago. `last` is picked (and the
+// rows sorted) with the feed's own comparator, so a still-pending optimistic
+// reply counts as the newest thing in its thread — as it visibly is.
+//
+// A thread whose root has scrolled out of the loaded window keeps its row,
+// headed by the quoted snapshot its replies carry — exactly the fallback the
+// thread view's own header uses (`rootLoaded` says which one a row is).
+// Pure and exported for tests.
+export function threadListItems(msgs) {
+  const bySid = bySidIndex(msgs);
+  const byRoot = new Map(); // root sid → row
+  for (const m of msgs) {
+    const rootSid = threadRootOf(m);
+    if (!rootSid) continue;
+    let row = byRoot.get(rootSid);
+    if (!row) {
+      const root = bySid.get(rootSid);
+      row = {
+        rootSid,
+        rootLoaded: !!root,
+        name: root ? root.name || "" : m.reply.name || "",
+        snippet: root ? replySnippet(root.raw) : m.reply.snippet || "",
+        count: 0,
+        last: m,
+      };
+      byRoot.set(rootSid, row);
+    }
+    row.count++;
+    if (bySidPendingLast(row.last, m) < 0) row.last = m;
+  }
+  return [...byRoot.values()].sort((a, b) => bySidPendingLast(b.last, a.last));
+}
+
+// threadListSignature: everything the rendered list actually shows — order,
+// each row's identity, its tally, and the line it's headed by (which changes
+// when an unloaded root pages in, or when someone edits it). The open panel
+// compares this before repainting, so a fold that leaves the list looking
+// identical never rebuilds its buttons under a keyboard user. Exported for
+// tests: "a repaint happens exactly when the list changed" is a rule worth
+// pinning, not a coincidence of string building.
+export function threadListSignature(rows) {
+  return rows.map((r) => `${r.rootSid}:${r.count}:${r.name}:${r.snippet}`).join("|");
 }
 
 // bySidIndex: the loaded window keyed by sid — what inMainFeed checks a thread
@@ -1046,6 +1118,11 @@ export const app = defineApp({
     // closed; stashed on the root like _hotkeys so the instant-restore path
     // (which skips buildSkeleton) keeps the live mount's view current.
     if (root._refreshThread) root._refreshThread();
+    // The ▤ Threads list folds from that same state: a new reply re-sorts it
+    // and moves a count. Repaints only when what it shows actually changed
+    // (its own signature check) — the rows are buttons, and a reader tabbing
+    // them must not lose their place to someone else's message.
+    if (root._refreshThreadList) root._refreshThreadList();
 
     // The in-feed typing row, exactly like the original feed: a .typing element
     // kept as the feed's last child (below the newest message). keyedList only
@@ -4531,10 +4608,140 @@ function buildSkeleton(el, ctx) {
     });
     document.dispatchEvent(new CustomEvent("lchat:views-changed"));
   };
+
+  // ---- the ▤ Threads list: this chat's threads, newest activity first ----
+  // The gap the pane left: "there's no way to see a list of threads — it's
+  // hard to find a thread if I miss clicking the notification." A thread only
+  // exists where someone chose it, so a chat has a handful, and they're
+  // findable — if there's somewhere to look. This is that somewhere.
+  //
+  // It rides the SIDE COMMAND PANEL (the docked column Memory and bot views
+  // already use) rather than inventing a surface. That reuse carries one
+  // deliberate consequence: there is a single right dock, so a docked thread
+  // and this list can't both be up. Tapping a row therefore closes the list
+  // as the thread arrives — which is the behaviour we'd want anyway: you came
+  // to find a thread, you found it. We close it here explicitly rather than
+  // leaning on openThread's own hidePanel(), because that one is gated on the
+  // DOCKED presentation — on a narrow screen the thread lifts as an overlay
+  // and would otherwise leave the list's bottom band stranded beneath it.
+  //
+  // NO UNREAD DOT, deliberately. Read state in this product is per CHAT and
+  // nothing else: one `read_marks(user_id, thread_id, last_read_at)` watermark
+  // server-side, `readMarks` in shell.js, `ReadState.lastSeen` natively. Opening
+  // the chat advances it past every thread reply in it — thread replies are
+  // ordinary messages, so they move the chat's `last_at` even though the
+  // transcript never shows them. A dot derived from that would read "all
+  // caught up" the instant you glanced at the chat, which is exactly the lie
+  // Paul is complaining about. Per-thread read state is a real feature (a
+  // watermark per root, synced like the chat one); half-inventing it here
+  // would put a wrong dot in front of members. Rows carry activity order
+  // instead — the freshest thread is simply top.
+  let threadListBody = null; // the open panel's body element (null = closed)
+  let threadListSig = ""; // what that body last painted — see the fold hook
+
+  const paintThreadList = (el) => {
+    const rows = threadListItems(((ctx.getState() || {}).msgs) || []);
+    threadListSig = threadListSignature(rows);
+    el.replaceChildren();
+    if (!rows.length) {
+      // Only reachable with the list already open (the ▤ row hides at zero) —
+      // every thread's replies were deleted while you were looking at them.
+      const p = document.createElement("p");
+      p.className = "thread-list-empty";
+      p.textContent = "No threads in this chat. Choose “Reply in thread” on a message to start one.";
+      el.appendChild(p);
+      return;
+    }
+    const list = document.createElement("div");
+    list.className = "thread-list";
+    for (const r of rows) {
+      const label = replyCountLabel(r.count); // the same string the root's tally wears
+      const who = r.name ? r.name + ": " : "";
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "thread-list-row";
+      b.dataset.root = String(r.rootSid); // how a repaint puts focus back on your row
+      const line = document.createElement("span");
+      line.className = "thread-list-line";
+      const nameEl = document.createElement("span");
+      nameEl.className = "thread-list-who";
+      nameEl.textContent = who;
+      const snip = document.createElement("span");
+      snip.className = "thread-list-snippet";
+      snip.textContent = r.snippet || "";
+      line.append(nameEl, snip);
+      const count = document.createElement("span");
+      count.className = "thread-list-count";
+      count.textContent = label;
+      b.append(line, count);
+      // The accessible name says what the row DOES ("Open thread") before the
+      // size and the line, so a screen reader announces a destination rather
+      // than a fragment of someone's sentence. Both visible strings are
+      // carried through verbatim, so voice control still matches on the words
+      // a sighted user can see (WCAG 2.5.3).
+      b.setAttribute("aria-label", `Open thread, ${label}, ${who}${r.snippet || ""}`);
+      b.onclick = () => {
+        hidePanel(); // one right dock — see the note above
+        // No opener worth recording: the row dies with the list, so focus
+        // return falls to closeThread's main-composer fallback.
+        openThread(r.rootSid, { id: r.rootSid, name: r.name, snippet: r.snippet }, null);
+      };
+      list.appendChild(b);
+    }
+    el.appendChild(list);
+  };
+
+  // Two things follow the fold. (1) The ▤ menu's Threads row appears the
+  // moment this chat gets its first thread and goes when its last one does —
+  // so a thread someone else starts while you're reading surfaces the row
+  // without a reload. That's the same repaint signal the pane's own row uses,
+  // fired only on a real count change (a menu repaint per message would be
+  // silly). (2) The open list itself repaints — a new reply re-sorts the rows
+  // and moves a count — but only when what it SHOWS changed, because the rows
+  // are BUTTONS: rebuilding them on every fold would yank focus out from under
+  // someone tabbing the list. When a real change does land, focus goes back on
+  // the row it was on (same root), so a live thread can't steal the keyboard.
+  // Starts at 0 — the state the menu is already painted in when a chat opens,
+  // so a chat with no threads never fires a pointless repaint on first render.
+  let threadListSeen = 0; // last count the ▤ menu was told about
+  root._refreshThreadList = () => {
+    const rows = threadListItems(((ctx.getState() || {}).msgs) || []);
+    if (rows.length !== threadListSeen) {
+      threadListSeen = rows.length;
+      document.dispatchEvent(new CustomEvent("lchat:views-changed"));
+    }
+    if (!threadListBody || !threadListBody.isConnected) return;
+    if (threadListSignature(rows) === threadListSig) return;
+    const active = document.activeElement;
+    const keep = active && threadListBody.contains(active) ? active.dataset.root : "";
+    paintThreadList(threadListBody);
+    if (keep) {
+      const back = threadListBody.querySelector(`.thread-list-row[data-root="${CSS.escape(keep)}"]`);
+      if (back) back.focus();
+    }
+  };
+
   threads.set(ctx.threadId, {
     open: openThread,
     close: closeThread,
     isOpen: () => !!threadSid,
+    // How many threads this chat has right now — the ▤ row's gate.
+    listCount: () => threadListItems(((ctx.getState() || {}).msgs) || []).length,
+    openList: () => {
+      showPanel({
+        title: "Threads",
+        position: "side",
+        render: (el) => {
+          threadListBody = el;
+          paintThreadList(el);
+        },
+        onClose: () => {
+          threadListBody = null;
+          threadListSig = "";
+        },
+      });
+      return true;
+    },
     // The docked pane's composer api, while one is mounted — how setConnected
     // (and PR 3's composerFor routing) reach the second composer.
     paneComposer: () => (threadDocked && paneBlock ? paneBlock.api : null),

@@ -19,7 +19,10 @@ Threads now open beside the chat on a desktop-sized screen instead of over it.
 Tap a message's "N Replies" tally and the thread docks as a column on the
 right, with its own reply box at the bottom — so you can follow the main
 conversation and the thread at the same time. While a thread is open you'll
-find it under the ▤ Views button in the header. On a phone the thread still
+find it under the ▤ Views button in the header — and that same menu now has a
+"Threads" row listing every thread in the chat, most recently active first, so
+a thread you missed the notification for is one tap away instead of a scroll
+back through the conversation. On a phone the thread still
 lifts over the chat the way it always has. Tapping the quote card above a
 plain reply jumps you to the message it's quoting; a search hit or link to a
 reply made in a thread opens that thread for you.

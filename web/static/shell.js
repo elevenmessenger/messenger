@@ -146,7 +146,7 @@ import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admi
 import "/static/apps/webhooks.js"; // incoming-webhooks management (admin-only; /webhooks — docs/webhooks.md)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf, activeThreadPane } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf, activeThreadPane, threadListCount, openThreadList } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 import { INVITER_HINT_KEY, readInviterHint, inviterHintTarget } from "/static/invitehint.js";
@@ -3770,6 +3770,12 @@ function viewsMenuEntries(id) {
       },
     });
   }
+  // …then the list of this chat's OTHER threads (chat.js's threadListItems,
+  // rendered as a side panel there): the view you're in comes before the
+  // index of the rest. Absent when the chat has no threads, so a chat where
+  // nobody has ever used "Reply in thread" is exactly as it was — and the ▤
+  // button stays hidden unless something else offers a view.
+  if (threadListCount(id)) entries.push({ svg: ICON_THREAD, label: "Threads", open: () => openThreadList(id) });
   if (threadHasAIPeer(id)) entries.push({ svg: ICON_BRAIN, label: "Memory", open: () => openMemoryPanel(id) });
   const st = appStateFor(id, "views");
   const views = st && Array.isArray(st.views) ? st.views : [];

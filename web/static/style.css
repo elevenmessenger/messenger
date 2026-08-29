@@ -1505,6 +1505,30 @@ select:disabled { opacity: 0.5; cursor: default; }
   .chatapp-thread-panel--docked .bubble { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 }
 
+/* ---- the ▤ Threads list (apps/chat.js threadListItems): one row per thread
+   in this chat, rendered into an ordinary side command panel. Rows are real
+   buttons — keyboard-reachable, with a visible ring — and the tally sits in
+   its own column so the numbers line up down the list rather than trailing
+   ragged after snippets of every length. */
+.thread-list { display: flex; flex-direction: column; gap: 2px; }
+.thread-list-empty { margin: 4px 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
+.thread-list-row {
+  display: flex; align-items: baseline; gap: 10px; width: 100%;
+  min-height: 34px; padding: 7px 10px;
+  border: none; border-radius: 10px; background: none;
+  color: var(--ink); font: inherit; text-align: left; cursor: pointer;
+}
+.thread-list-row:hover { background: var(--bubble-them); }
+.thread-list-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--bubble-them); }
+/* One line per row: the author's name leads, the snippet trails off. */
+.thread-list-line {
+  flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.thread-list-who { font-weight: 600; }
+.thread-list-snippet { color: var(--muted); }
+.thread-list-count { flex: 0 0 auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
 /* composer "Replying to …" / "Editing message" banners, above the composer
    (and any attachment preview). They share the .reply-bar inner markup. */
 .composer-reply,
