@@ -461,6 +461,11 @@
           "effect": {
             "verb": "startTour"
           }
+        },
+        {
+          "label": "Done for now",
+          "spent": "Done",
+          "say": "You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do."
         }
       ],
       "end": true

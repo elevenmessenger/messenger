@@ -840,9 +840,27 @@ await test("welcome: skip everything — nudge acks, photo skip disarms, nag on 
   const fin = h.transcript.find((t) => t.extra.key === "q-finish");
   assert.match(fin.text, /^No problem — you can add one anytime from your profile\./);
   assert.match(fin.text, /One more reminder before you go/);
-  assert.deepEqual(h.lastChips.map((c) => c.label), ["Sign in", "Take the tour"], "the parting sign-in chip rides the finish");
+  assert.deepEqual(h.lastChips.map((c) => c.label), ["Sign in", "Take the tour", "Done for now"],
+    "the parting sign-in chip rides the finish, and every finish offers a way to just be done");
   // No open groups in this env — the mention and its chip stay hidden.
   assert.equal(/open groups/.test(fin.text), false);
+});
+
+// "Where would you like to start?" used to offer only destinations, so being
+// finished had no answer (Paul, 2026-08-29).
+await test("both finishes offer 'Done for now', which says you're set", async () => {
+  for (const [flow, label] of [[SETUP_FLOW, "setup"], [WELCOME_FLOW, "welcome"]]) {
+    const h = harness({ done: { name: true, group: true, email: true, photo: true, invites: true,
+                                extras: true, "ai-optin": true, plan: true, keys: true,
+                                access: true, nudge: true, tour: true },
+                        enrolled: true, envExtra: label === "welcome" ? welcomeEnv() : {} });
+    if (label === "welcome") h.env.accessBackedUp = () => true;
+    runFlow(flow, h.env, h.io);
+    await tick();
+    assert.ok(h.lastChips.map((c) => c.label).includes("Done for now"), `${label} offers it`);
+    await h.tap("Done for now");
+    assert.match(h.lastText(), /^You're all set\. 👍/, `${label} acknowledges it`);
+  }
 });
 
 await test("welcome: open groups get a finish mention + a Browse chip", async () => {

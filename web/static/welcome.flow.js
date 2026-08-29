@@ -327,6 +327,12 @@ export default {
         { if: "openGroups", label: "Browse open groups", advancing: false, effect: { verb: "openDiscover" } },
         // The tour is the web's guided overlay — web-only for now.
         { if: "!native", label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
+        // "Where would you like to start?" needs an answer that ISN'T a
+        // destination: most people are finished, and every chip pointing
+        // somewhere else made leaving feel like the one thing on offer.
+        // Advancing (so it spends itself), and it says the thing out loud —
+        // you're set up, nothing is outstanding, Eleven is here if you want it.
+        { label: "Done for now", spent: "Done", say: "You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do." },
       ],
       end: true,
     },
