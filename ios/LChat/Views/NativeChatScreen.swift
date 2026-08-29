@@ -1014,7 +1014,7 @@ struct NativeChatScreen: View {
     // way, so a search hit or notification never dead-ends on "the newest
     // reply" instead of the one asked for.
     private func jumpIntoThread(_ target: ChatFeedModel.Message) {
-        guard let root = target.threadRootID ?? target.reply?.id, root > 0 else { return }
+        guard let root = ChatFeedModel.threadRootID(of: target) else { return }
         openThread(root)
         threadJump = target.id
         threadJumpTick += 1
@@ -1109,16 +1109,18 @@ struct NativeChatScreen: View {
         }
     }
 
-    // "Reply in thread" (thread-pane spec §3.5): resolve the tapped message
-    // to its thread's ROOT (replyTarget — replying to a reply continues its
-    // thread), open the thread view pinned to it (a re-tap inside the open
-    // thread just re-arms the root reply), then put the caret in the reply
-    // box — the pane's bar when docked, the channel bar staged to the root
-    // under the overlay. Unlike a tally/quote tap this IS a reply intent, so
-    // the keyboard pops even on the overlay path, which otherwise never
-    // focuses on touch.
+    // "Reply in thread" (thread-pane spec §3.5): resolve the tapped message to
+    // its thread's ROOT (threadTarget — a message already IN a thread
+    // continues it, anything else roots a NEW thread on itself), open the
+    // thread view pinned to it (a re-tap inside the open thread just re-arms
+    // the root reply), then put the caret in the reply box — the pane's bar
+    // when docked, the channel bar staged to the root under the overlay.
+    // Unlike a tally/quote tap this IS a reply intent, so the keyboard pops
+    // even on the overlay path, which otherwise never focuses on touch. This
+    // verb is the ONLY way a thread ever begins; nothing is absorbed into one
+    // by replying.
     private func replyInThread(_ m: ChatFeedModel.Message) {
-        guard let rootID = model.replyTarget(for: m).id, rootID > 0 else { return }
+        guard let rootID = model.threadTarget(for: m).id, rootID > 0 else { return }
         if threadRootID != rootID {
             openThread(rootID)
         } else if !threadDocked {
@@ -1288,9 +1290,9 @@ struct NativeChatScreen: View {
 
     // The pane's send: an ORDINARY replyTo reply — no command routing, no
     // default-command detour (matching the web pane composer). The reply
-    // target derives FRESH here (ChatFeedModel.replyTarget semantics): the
-    // root may have paged in, or the chain's deepest snapshot improved,
-    // since the pane opened.
+    // target derives FRESH here (ChatFeedModel.threadReplyRef): the root may
+    // have paged in since the pane opened, and a loaded root snapshots better
+    // than the frozen quote.
     private func sendPaneDraft() {
         // An edit replaces the message in place — same rule as the channel bar.
         if let id = paneEditingID {
@@ -1818,8 +1820,22 @@ struct NativeChatScreen: View {
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
-        // Replying to a reply continues its thread: target the TOP message.
-        replyTo = model.replyTarget(for: m)
+        // A Reply tapped on a bubble inside the open OVERLAY stages the
+        // thread's root, flagged (threadMessageActions already routes there;
+        // this is the belt for any other path into startReply while the
+        // overlay owns the composer) — without it the plain verb would quote
+        // that bubble and land the reply in the transcript, out of the thread
+        // the reader is standing in.
+        if let rootID = threadRootID, !threadDocked, model.threadTarget(for: m).id == rootID {
+            stageThreadReply()
+            composerFocused = true
+            return
+        }
+        // Plain Reply quotes the EXACT message tapped — never a root walk.
+        // Replying to a reply stacks another quote in the feed; joining a
+        // thread is the other verb's job ("Reply in thread"), and only that
+        // verb's.
+        replyTo = model.quoteTarget(for: m)
         composerFocused = true
     }
 

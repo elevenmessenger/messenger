@@ -1996,8 +1996,8 @@ struct NativeFeedView: View {
     // — it lives in the thread, never as a main-feed bubble; Slack's model)
     // — no command routing, no default-command detour (matching the web pane
     // composer). The reply target derives FRESH here (ChatFeedModel
-    // .replyTarget semantics): the root may have paged in, or the chain's
-    // deepest snapshot improved, since the pane opened.
+    // .threadReplyRef): the root may have paged in since the pane opened, and
+    // a loaded root snapshots better than the frozen quote.
     private func sendPaneDraft() {
         // An edit replaces the message in place — same rule as the channel bar.
         if let id = paneEditingID {
@@ -2163,7 +2163,7 @@ struct NativeFeedView: View {
     // way, so a search hit or media-sheet jump never dead-ends on "the
     // newest reply" instead of the one asked for.
     private func jumpIntoThread(_ target: ChatFeedModel.Message) {
-        guard let root = target.threadRootID ?? target.reply?.id, root > 0 else { return }
+        guard let root = ChatFeedModel.threadRootID(of: target) else { return }
         openThread(root)
         threadJump = target.id
         threadJumpTick += 1
@@ -2173,14 +2173,15 @@ struct NativeFeedView: View {
         }
     }
 
-    // "Reply in Thread" (thread-pane spec §3.5; web openReplyThread): open
-    // the message's thread anchored on its resolved ROOT — replyTarget
-    // semantics, so replying to a reply joins the existing thread rather than
-    // forking one on the reply — with the caret in the pane's bar (openThread
-    // claims that focus). The thread already open on that root: just the
-    // caret, the same as Reply on one of the pane's own bubbles.
+    // "Reply in Thread" (thread-pane spec §3.5; web openReplyThread): open the
+    // message's thread — threadTarget semantics, so a message already IN a
+    // thread continues it while anything else roots a NEW thread on itself —
+    // with the caret in the pane's bar (openThread claims that focus). The
+    // thread already open on that root: just the caret, the same as Reply on
+    // one of the pane's own bubbles. This verb is the ONLY way a thread ever
+    // begins; nothing is absorbed into one by replying.
     private func replyInThread(_ m: ChatFeedModel.Message) {
-        guard let rootID = model.replyTarget(for: m).id, rootID > 0 else { return }
+        guard let rootID = model.threadTarget(for: m).id, rootID > 0 else { return }
         if threadRootID == rootID {
             if threadDocked { paneFocused = true } else { stageThreadReply() }
         } else {
@@ -2263,8 +2264,22 @@ struct NativeFeedView: View {
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
-        // Replying to a reply continues its thread: target the TOP message.
-        replyTo = model.replyTarget(for: m)
+        // Under the OVERLAY the channel bar IS the open thread's reply box, so
+        // a Reply tapped on a bubble inside the view (the root, or one of its
+        // thread replies — threadTarget resolves both to this thread) stages
+        // the root WITH the thread flag, the same staging the view's open
+        // uses. Without it the plain verb would quote that bubble and land the
+        // reply in the transcript, out of the thread the reader is standing in.
+        // Docked, pane bubbles route to the pane's own bar (paneMessageActions).
+        if let rootID = threadRootID, !threadDocked, model.threadTarget(for: m).id == rootID {
+            stageThreadReply()
+            return
+        }
+        // Plain Reply quotes the EXACT message tapped — never a root walk.
+        // Replying to a reply stacks another quote in the feed; joining a
+        // thread is the other verb's job ("Reply in Thread"), and only that
+        // verb's.
+        replyTo = model.quoteTarget(for: m)
         composerFocused = true
     }
 
