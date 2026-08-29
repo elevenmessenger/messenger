@@ -480,16 +480,6 @@ export default {
           goto: "finish",
         },
         {
-          // Native, signed OUT: the push above no-ops silently, so claiming
-          // "saved with your Eleven account" would be a lie about the one
-          // thing this step exists to be honest about. Say where the key
-          // actually is. No pitch: signing in to Eleven lives in the app's
-          // own surfaces, not in this conversation.
-          if: "native",
-          recordIfNew: { label: "This device holds this space's key", value: "device" },
-          goto: "finish",
-        },
-        {
           if: "bridge.enrolled",
           set: { "vars.backedUp": true },
           recordIfNew: { label: "Signed in — your space's key is safe", value: "passkey" },
@@ -503,11 +493,15 @@ export default {
         // markSetupComplete never ran (#1377). backedUp stays false, so the
         // finish line still carries the honest reminder.
         { if: "done", goto: "finish" },
-        // No home server to sign in with (self-hosted): the pitch would be a
-        // dead-end chip — record the honest state and move on (#1377).
+        // Nowhere to sign in: a self-hosted space with no home server (#1377),
+        // or a native host that wired no sign-in. The pitch would be a
+        // dead-end chip — record where the key actually is and move on.
         {
           if: "!bridge.canEnrol",
-          recordIfNew: { label: "This browser holds this space's key", value: "local" },
+          recordIfNew: {
+            label: { if: "native", then: "This device holds this space's key", else: "This browser holds this space's key" },
+            value: "local",
+          },
           goto: "finish",
         },
         // Someone who created this space from their Eleven sign-in page already
@@ -515,26 +509,39 @@ export default {
         // this space's key to it (keys-home).
         { if: "bridge.fromHome", goto: "keys-home" },
       ],
-      // The sign-in ceremony returns asynchronously (a redirect back from the
-      // home server); auto-detect that return and advance without a manual tap.
-      settle: { when: "bridge.enrolled" },
+      // The sign-in returns asynchronously — a redirect back from the home
+      // server on web, a sheet or Settings window on native — so watch both
+      // signals and advance without a manual tap.
+      settle: { when: { any: ["bridge.enrolled", "bridge.homeSignedIn"] } },
       // Member-facing language is "sign in" — never the mechanism (passkeys,
       // backups). The lock-and-key framing carries the stakes instead.
       bubbles: [
         {
-          text:
-            "Now the most important thing of all. 🔑\n\n" +
-            "Everything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\n" +
-            "But it means: right now, this browser holds the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back.",
+          // Segments, so only the noun changes between surfaces: a native app
+          // holds the key on the DEVICE, a browser in the browser.
+          text: [
+            "Now the most important thing of all. 🔑\n\n",
+            "Everything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\n",
+            "But it means: right now, ",
+            { if: "native", text: "this device holds" },
+            { if: "!native", text: "this browser holds" },
+            " the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back.",
+          ],
         },
-        { text: "Sign in with Eleven and your key stays safe — one tap, your face or fingerprint, and you'll be brought straight back." },
+        {
+          text: {
+            if: "native",
+            then: "Sign in with Eleven and your key stays safe — it's saved to your account, and every device you sign in on can open this space.",
+            else: "Sign in with Eleven and your key stays safe — one tap, your face or fingerprint, and you'll be brought straight back.",
+          },
+        },
       ],
       chips: [
         {
           label: "Sign in",
           advancing: false,
           effect: { verb: "savePasskey" },
-          probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "keys-waiting" },
+          probe: { afterMs: 1500, unless: { any: ["bridge.enrolled", "bridge.homeSignedIn"] }, goto: "keys-waiting" },
         },
         { label: "Not now", spent: "Skipped", goto: "keys-confirm" },
       ],
@@ -570,7 +577,7 @@ export default {
           label: "Sign in",
           advancing: false,
           effect: { verb: "savePasskey" },
-          probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "keys-waiting" },
+          probe: { afterMs: 1500, unless: { any: ["bridge.enrolled", "bridge.homeSignedIn"] }, goto: "keys-waiting" },
         },
         { label: "Not now", spent: "Skipped", goto: "keys-confirm" },
       ],
@@ -579,7 +586,7 @@ export default {
       id: "keys-waiting",
       // The ceremony may confirm while we sit here (the completion poll flips
       // the flag) — re-enter keys so its entry records + acks, no tap needed.
-      settle: { when: "bridge.enrolled", goto: "keys" },
+      settle: { when: { any: ["bridge.enrolled", "bridge.homeSignedIn"] }, goto: "keys" },
       bubbles: [{ text: "I'll wait here while you finish signing in. When you're done, tap Continue." }],
       chips: [
         {
@@ -587,7 +594,7 @@ export default {
           record: {
             step: "keys",
             label: {
-              if: "bridge.enrolled",
+              if: { any: ["bridge.enrolled", "bridge.homeSignedIn"] },
               then: "Signed in — your space's key is safe",
               else: "Signed in (in this browser)",
             },
@@ -609,7 +616,7 @@ export default {
       id: "keys-confirm",
       // Same late-confirmation catch as keys-waiting: a ceremony finished in
       // another context can land while the warning is up — advance over it.
-      settle: { when: "bridge.enrolled", goto: "keys" },
+      settle: { when: { any: ["bridge.enrolled", "bridge.homeSignedIn"] }, goto: "keys" },
       bubbles: [
         {
           text: "I have to be straight with you: if you don't sign in, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so.",
@@ -620,7 +627,7 @@ export default {
           label: "Go back and sign in",
           advancing: false,
           effect: { verb: "savePasskey" },
-          probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "keys-waiting" },
+          probe: { afterMs: 1500, unless: { any: ["bridge.enrolled", "bridge.homeSignedIn"] }, goto: "keys-waiting" },
         },
         {
           label: "I understand the risk",

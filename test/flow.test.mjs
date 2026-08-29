@@ -13,7 +13,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 // A fake io that mirrors the real engine surface: say dedupes by key||text
 // (like eleven.js) but always re-arms chips; verbs return scripted results.
-function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, canEnrol = true, myName = "", homeSignedIn = true, planBook = null, envExtra = {} } = {}) {
+function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, canEnrol = true, myName = "", homeSignedIn = false, planBook = null, envExtra = {} } = {}) {
   const h = {
     transcript: [], // { text, chips: [labels], extra }
     verbLog: [],
@@ -40,6 +40,9 @@ function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, ca
       fromHome: () => h.fromHome,
       // Native only: whether this device holds a live Eleven session, which
       // decides whether claiming a space really did push its key anywhere.
+      // The web never defines it (undefined reads false), which is why the
+      // harness default is false — a web-shaped run must behave as the web
+      // does, or every settle that watches this fact fires on the wrong side.
       homeSignedIn: () => h.homeSignedIn,
       // Whether signing in is possible at all (#1377) — false on self-hosted
       // spaces with no home server; the flows skip the un-actionable pitch.
@@ -478,7 +481,8 @@ await test("setup: from-home key step + settle auto-detects the enrolment return
 await test("setup: native creator — greeting shows, name pre-set, passkey never pitched, no admin hop", async () => {
   // The native create-space landing: screen name typed in the create UI, the
   // conversation runs in the app-thread's embedded webview with env.native.
-  const h = harness({ myName: "Paul", verbs: { setGroupName: () => "ok", setContactEmail: () => "ok" } });
+  const h = harness({ myName: "Paul", homeSignedIn: true,
+                      verbs: { setGroupName: () => "ok", setContactEmail: () => "ok" } });
   h.env.native = true;
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
@@ -691,6 +695,42 @@ await test("welcome: the joiner's name step confirms an email the same way", asy
 // Native, signed OUT of Eleven: claiming a space pushes nothing (HomeSync
 // no-ops without a session), so the conversation must not claim an account
 // that isn't there (Paul, 2026-08-29).
+// A native shell that CAN offer a sign-in (the app wired signInToEleven, so
+// canEnrol is true) pitches it like the web does — in the app's own words —
+// and settles on the session landing, with no "Continue" tap.
+await test("setup: native signed out — pitched in device words, settles on the sign-in", async () => {
+  const h = harness({ myName: "Paul", homeSignedIn: false, canEnrol: true,
+                      verbs: { setGroupName: () => "ok", setContactEmail: () => "ok" } });
+  h.env.native = true;
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Team Awesome");
+  await h.tap("Skip for now");
+  await h.tap("Members can invite people");
+  await h.tap("Keep both on");
+  await h.tap("Not now"); // AI opt-in
+
+  const pitch = h.transcript.find((t) => /Now the most important thing of all/.test(t.text));
+  assert.ok(pitch, "the key pitch runs");
+  assert.match(pitch.text, /this device holds the only key/, "device words, not browser words");
+  assert.ok(h.transcript.some((t) => /every device you sign in on can open this space/.test(t.text)));
+
+  await h.tap("Sign in");
+  assert.ok(h.verbLog.some((v) => v[0] === "savePasskey"), "the host is asked to open its sign-in");
+
+  // The app signs in; the step's settle poll notices without a tap.
+  h.homeSignedIn = true;
+  const settle = h.pendingDelays.filter((d) => d.ms === 700).at(-1);
+  assert.ok(settle, "the keys step arms a settle poll");
+  settle.fn();
+  await tick();
+  await tick();
+  assert.deepEqual(h.records.find((r) => r.step === "keys"),
+    { step: "keys", label: "Your space's key is saved with your Eleven account", value: "native" });
+  assert.ok(h.verbLog.some((v) => v[0] === "markSetupComplete"), "carried on to finish");
+  assert.equal(h.transcript.some((t) => /One more reminder/.test(t.text)), false, "no nag — it's saved");
+});
+
 await test("setup: native without an Eleven session says where the key really is", async () => {
   // canEnrol false mirrors the native bridge: a sign-in can't be run from
   // inside the conversation, so the flows must not offer one.
@@ -706,7 +746,7 @@ await test("setup: native without an Eleven session says where the key really is
   await h.tap("Not now");
 
   assert.deepEqual(h.records.find((r) => r.step === "keys"),
-    { step: "keys", label: "This device holds this space's key", value: "device" });
+    { step: "keys", label: "This device holds this space's key", value: "local" });
   // Still no pitch and no dead chip — signing in lives in the app's own
   // surfaces, not in this conversation.
   assert.equal(h.transcript.some((t) => /Now the most important thing of all/.test(t.text)), false);
@@ -722,7 +762,7 @@ await test("welcome: native without an Eleven session records the device, not an
   runFlow(WELCOME_FLOW, h.env, h.io);
   await tick();
   assert.deepEqual(h.records.find((r) => r.step === "access"),
-    { step: "access", label: "Your access lives on this device", value: "device" });
+    { step: "access", label: "Your access lives on this device", value: "local" });
   assert.equal(h.transcript.some((t) => /Before anything else/.test(t.text)), false, "no pitch");
 });
 
@@ -877,8 +917,10 @@ await test("welcome: open groups get a finish mention + a Browse chip", async ()
 });
 
 await test("welcome: native embed — passkey step skipped, access secured by the sign-in, finish records completion", async () => {
-  const h = harness({ envExtra: welcomeEnv({ native: true, inviterName: "Ciara" }) });
-  h.env.accessBackedUp = () => true; // native: secured by Sign in with Eleven
+  // A native shell WITH an Eleven session — what "secured by the sign-in"
+  // actually rests on (a signed-out one gets the ask, see below).
+  const h = harness({ homeSignedIn: true, envExtra: welcomeEnv({ native: true, inviterName: "Ciara" }) });
+  h.env.accessBackedUp = () => true; // native + signed in: secured by that sign-in
   runFlow(WELCOME_FLOW, h.env, h.io);
   await tick();
 
