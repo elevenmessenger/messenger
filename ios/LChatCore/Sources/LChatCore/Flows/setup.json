@@ -48,6 +48,7 @@
       "skipIf": [
         "done"
       ],
+      "skipTo": "group",
       "bubbles": [
         {
           "text": "First — what should everyone here call you? Reply with your name.",
@@ -69,7 +70,11 @@
         "kind": "text",
         "required": true,
         "maxLen": 32,
-        "clean": "name"
+        "clean": "name",
+        "confirm": {
+          "when": "email",
+          "goto": "name-email"
+        }
       },
       "effect": {
         "verb": "setMyName",
@@ -87,6 +92,39 @@
           "goto": "group"
         }
       }
+    },
+    {
+      "id": "name-email",
+      "bubbles": [
+        {
+          "text": "That's an email address — is that what you'd like to be called here? It's the name everyone in this space sees.",
+          "key": "q-name-email"
+        }
+      ],
+      "chips": [
+        {
+          "label": "Use it anyway",
+          "spent": "Kept",
+          "effect": {
+            "verb": "setMyName",
+            "args": [
+              "$answer"
+            ]
+          },
+          "record": {
+            "step": "name",
+            "label": "noted: you're {vars.answer}",
+            "value": "$answer"
+          },
+          "ack": "Righto — {vars.answer} it is. 🤝",
+          "goto": "group"
+        },
+        {
+          "label": "Type a different name",
+          "spent": "Changed",
+          "goto": "name"
+        }
+      ]
     },
     {
       "id": "group",

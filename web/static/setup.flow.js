@@ -46,6 +46,11 @@ export default {
         },
       ],
       skipIf: ["done"],
+      // Explicit, because the confirm step (name-email) now sits between this
+      // one and "group": a skip falls through in ARRAY order, and landing a
+      // resumed client on a confirmation for an answer it never gave would
+      // park the whole conversation there.
+      skipTo: "group",
       bubbles: [
         { text: "First — what should everyone here call you? Reply with your name.", label: "Your name:", hint: "e.g. Finn Wolfhard" },
       ],
@@ -60,7 +65,10 @@ export default {
           effect: { verb: "openQuickForm" },
         },
       ],
-      input: { kind: "text", required: true, maxLen: 32, clean: "name" },
+      // An email address typed here would become the name the whole space
+      // sees, silently. Confirm it first (flow.js input.confirm) — everything
+      // else is accepted as typed, because people are called all sorts.
+      input: { kind: "text", required: true, maxLen: 32, clean: "name", confirm: { when: "email", goto: "name-email" } },
       effect: { verb: "setMyName", args: ["$answer"] },
       on: {
         ok: {
@@ -69,6 +77,29 @@ export default {
           goto: "group",
         },
       },
+    },
+    {
+      // The confirm step for an email answered as a name. Nothing has been
+      // recorded yet, so both chips are live choices: keeping it runs the
+      // effect + record the name step would have, and changing it re-asks.
+      id: "name-email",
+      bubbles: [
+        {
+          text: "That's an email address — is that what you'd like to be called here? It's the name everyone in this space sees.",
+          key: "q-name-email",
+        },
+      ],
+      chips: [
+        {
+          label: "Use it anyway",
+          spent: "Kept",
+          effect: { verb: "setMyName", args: ["$answer"] },
+          record: { step: "name", label: "noted: you're {vars.answer}", value: "$answer" },
+          ack: "Righto — {vars.answer} it is. 🤝",
+          goto: "group",
+        },
+        { label: "Type a different name", spent: "Changed", goto: "name" },
+      ],
     },
     {
       id: "group",

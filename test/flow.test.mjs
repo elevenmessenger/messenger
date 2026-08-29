@@ -5,7 +5,7 @@
 // fixture discipline the Swift interpreter will inherit.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runFlow, renderText, evalCond, cleanNameAnswer } from "../web/static/flow.js";
+import { runFlow, renderText, evalCond, cleanNameAnswer, looksLikeEmail, confirmNeeded } from "../web/static/flow.js";
 import SETUP_FLOW from "../web/static/setup.flow.js";
 import WELCOME_FLOW from "../web/static/welcome.flow.js";
 
@@ -115,6 +115,61 @@ await test("cleanNameAnswer strips conversational replies down to the name", () 
   assert.equal(cleanNameAnswer("you can call me Dermo"), "Dermo");
   assert.equal(cleanNameAnswer("It's Maud"), "Maud");
   assert.equal(cleanNameAnswer("Im Dermot"), "Dermot"); // apostrophe skipped
+});
+
+await test("looksLikeEmail: whole-string only — a name with an @ in it is a name", () => {
+  for (const yes of ["paul@rslw.com", " Ada@example.co.uk ", "a.b+c@sub.domain.org"]) {
+    assert.equal(looksLikeEmail(yes), true, yes);
+  }
+  for (const no of ["Ada", "Ada @ the shop", "@ada", "ada@", "ada@localhost", "", null, "two@parts@here.com"]) {
+    assert.equal(looksLikeEmail(no), false, String(no));
+  }
+});
+
+await test("confirmNeeded: only a known rule fires, and only with a destination", () => {
+  assert.equal(confirmNeeded({ when: "email", goto: "x" }, "a@b.com"), true);
+  assert.equal(confirmNeeded({ when: "email", goto: "x" }, "Ada"), false);
+  assert.equal(confirmNeeded({ when: "email" }, "a@b.com"), false, "no goto, no jump");
+  // Forward compatibility: a rule this build doesn't know must behave as if
+  // absent rather than park the conversation on an unreachable step.
+  assert.equal(confirmNeeded({ when: "phone", goto: "x" }, "a@b.com"), false);
+  assert.equal(confirmNeeded(null, "a@b.com"), false);
+});
+
+// An email typed where a name was asked used to become the name the whole
+// space sees, silently (Paul, 2026-08-29). Now it is confirmed first — and
+// until it is, nothing is recorded and setMyName never runs.
+await test("setup: an email answered as a name is confirmed, not swallowed", async () => {
+  const h = harness({ verbs: { setMyName: "ok", setGroupName: "ok" } });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("paul@rslw.com");
+
+  assert.match(h.lastText(), /That's an email address/);
+  assert.equal(h.verbLog.some((v) => v[0] === "setMyName"), false, "nothing set yet");
+  assert.equal(h.records.some((r) => r.step === "name"), false, "nothing recorded yet");
+
+  // Changing your mind re-asks the name, still with nothing recorded.
+  await h.tap("Type a different name");
+  assert.equal(h.records.some((r) => r.step === "name"), false);
+  await h.answer("Paul");
+  assert.deepEqual(h.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "Paul"]);
+  assert.equal(h.records.find((r) => r.step === "name").value, "Paul");
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-group"), "carried on to the space name");
+});
+
+await test("setup: 'Use it anyway' keeps the email as the name, recorded once", async () => {
+  const h = harness({ verbs: { setMyName: "ok", setGroupName: "ok" } });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("paul@rslw.com");
+  await h.tap("Use it anyway");
+
+  assert.deepEqual(h.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "paul@rslw.com"]);
+  const rec = h.records.filter((r) => r.step === "name");
+  assert.equal(rec.length, 1, "the confirm records the NAME step, once");
+  assert.equal(rec[0].value, "paul@rslw.com");
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-group"), "carried on to the space name");
 });
 
 await test("cleanNameAnswer leaves plain names (and lookalikes) alone", () => {
@@ -613,6 +668,20 @@ const welcomeEnv = (over = {}) => ({
   hasPendingThread: false,
   space: { name: "Test Space", nameSet: true },
   ...over,
+});
+
+await test("welcome: the joiner's name step confirms an email the same way", async () => {
+  // Past the access step (already signed in) so the name question is up.
+  const h = harness({ verbs: { setMyName: "ok" }, enrolled: true,
+                      done: { access: true }, envExtra: welcomeEnv() });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("paul@rslw.com");
+  assert.match(h.lastText(), /That's an email address/);
+  await h.tap("Use it anyway");
+  assert.deepEqual(h.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "paul@rslw.com"]);
+  assert.equal(h.records.filter((r) => r.step === "name").length, 1);
 });
 
 // The quick-form fast path: both conversations' FIRST interactive step offers

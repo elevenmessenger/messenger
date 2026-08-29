@@ -85,6 +85,12 @@ final class FlowEngineTests: XCTestCase {
         env.live["bridge.myName"] = { .string(name) }
         env.live["bridge.enrolled"] = { .bool(false) }
         env.live["bridge.fromHome"] = { .bool(false) }
+        // Matches the JS harness default. Without it every flow read
+        // "!bridge.canEnrol" as TRUE — a self-hosted space with no sign-in to
+        // offer — so the welcome access step recorded "your access lives in
+        // this browser" and skipped past its chips, quietly rotting
+        // testQuickFormTrailingChip (red on main since the #1377 gate landed).
+        env.live["bridge.canEnrol"] = { .bool(true) }
         env.live["accessBackedUp"] = { .bool(true) } // native: secured by the sign-in
         return env
     }
@@ -156,6 +162,46 @@ final class FlowEngineTests: XCTestCase {
         let allChips = io.transcript.flatMap { $0.chips ?? [] }.map(\.label)
         XCTAssertFalse(allChips.contains("Take the tour"))
         XCTAssertTrue(allChips.contains("Open admin"))
+    }
+
+    // MARK: input.confirm — an email answered as a name
+
+    // Twin of "setup: an email answered as a name is confirmed, not swallowed"
+    // in test/flow.test.mjs. Both engines must hold the answer back until the
+    // person confirms it: nothing recorded, no setMyName, no move on.
+    func testEmailAnsweredAsNameIsConfirmed() async throws {
+        let flow = try moduleFlow("setup")
+        let io = Harness()
+        io.verbResults["setMyName"] = .string("ok")
+        io.verbResults["setGroupName"] = .string("ok")
+        let env = nativeEnv(name: "", space: "") // no name yet: the question is asked
+        let engine = FlowEngine(flow: flow, env: env, io: io)
+        engine.start()
+        await io.settle()
+        defer { withExtendedLifetime(engine) {} }
+
+        await io.answer("paul@rslw.com")
+        XCTAssertTrue(io.transcript.last?.text.contains("That's an email address") ?? false,
+                      "the confirm step must come up")
+        XCTAssertFalse(io.verbLog.contains { $0.0 == "setMyName" }, "nothing set yet")
+        XCTAssertFalse(io.records.contains { $0.step == "name" }, "nothing recorded yet")
+
+        await io.tap("Use it anyway")
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "setMyName" })
+        XCTAssertEqual(io.records.filter { $0.step == "name" }.count, 1,
+                       "the confirm records the NAME step, once")
+        XCTAssertTrue(io.transcript.contains { $0.extra.key == "q-group" },
+                      "carried on to the space name")
+    }
+
+    // Twin of the looksLikeEmail cases in test/flow.test.mjs.
+    func testLooksLikeEmail() {
+        for yes in ["paul@rslw.com", " Ada@example.co.uk ", "a.b+c@sub.domain.org"] {
+            XCTAssertTrue(looksLikeEmail(yes), yes)
+        }
+        for no in ["Ada", "Ada @ the shop", "@ada", "ada@", "ada@localhost", "", "two@parts@here.com"] {
+            XCTAssertFalse(looksLikeEmail(no), no)
+        }
     }
 
     // MARK: the native joiner welcome run
