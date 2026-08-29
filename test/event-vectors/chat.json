@@ -88,7 +88,8 @@
     },
     {
       "name": "message_with_reply",
-      "description": "A reply-to message with quoted context.",
+      "description": "A reply-to message with quoted context — a plain quote reply (no thread flag), which renders inline in the main feed exactly as it always has.",
+      "note": "replyTo.thread is ABSENT here: that is the wire form of every reply from before the flag existed and of the ordinary Reply verb. Clients fold it as thread:false and list the message in the main feed (expected_main_feed_visible). Contrast message_in_thread.",
       "decrypted_payload": {
         "name": "Charlie",
         "text": "I agree!",
@@ -117,7 +118,57 @@
           "snippet": "Hello everyone"
         },
         "attachments": []
-      }
+      },
+      "expected_main_feed_visible": true
+    },
+    {
+      "name": "message_in_thread",
+      "description": "A reply composed IN a thread (the docked pane's or mobile overlay's composer, or the 'Reply in thread' verb): replyTo carries thread:true, and the message lives only in its thread — the main feed shows just the root's 'N Replies' tally, never this bubble (Slack model).",
+      "note": "The thread flag is ADDITIVE and rides INSIDE replyTo ({ id, name, snippet, thread: true }) — the same shape old clients already decode, which ignore the extra key and show the reply inline (harmless degradation). Absent/false = an inline quote reply (message_with_reply). Web: chat.msg fold sets reply.thread (default false); inMainFeed(m) is the predicate, viewItems(msgs, { mainFeed: true }) the transcript filter — the reply still counts in its root's replyCount and still lists in threadItems. Native mirrors: MessagePayload.replyTo.thread, the feed filter, the tally, and the thread view. The flag is set at the compose seam (thread view / verb), never by replyTarget, and survives edits ({ ...raw, text }).",
+      "decrypted_payload": {
+        "name": "Bea",
+        "text": "In the thread",
+        "ts": 1700000006000,
+        "uid": "user-bea-1",
+        "replyTo": {
+          "id": 100,
+          "name": "Ann",
+          "snippet": "Root text",
+          "thread": true
+        }
+      },
+      "server_message": {
+        "id": 12351,
+        "created_at": 1700000006,
+        "blob": "encrypted(decrypted_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.msg",
+        "name": "Bea",
+        "text": "In the thread",
+        "ts": 1700000006000,
+        "uid": "user-bea-1",
+        "replyTo": {
+          "id": 100,
+          "name": "Ann",
+          "snippet": "Root text",
+          "thread": true
+        },
+        "attachments": []
+      },
+      "expected_native_fields": {
+        "name": "Bea",
+        "text": "In the thread",
+        "uid": "user-bea-1",
+        "replyTo": {
+          "id": 100,
+          "name": "Ann",
+          "snippet": "Root text",
+          "thread": true
+        },
+        "isRenderableChat": true
+      },
+      "expected_main_feed_visible": false
     },
     {
       "name": "reply_in_thread_targets_root",
@@ -155,8 +206,8 @@
     },
     {
       "name": "reply_thread_grouping",
-      "description": "Reply threads group on the resolved ROOT message: new replies point straight at the root; a legacy chain (a reply quoting another reply) resolves transitively through loaded messages. The root's tally counts every message in its thread, and the first reply is the tally's jump target.",
-      "note": "Multi-message vector: fold the sequence, then derive the thread rollup (web viewItems replyRoot/replyCount in chat.js; native ChatFeedModel.threadRoots/refreshReplyCounts). Message 102 is a LEGACY chain — it quotes reply 101, not the root — and must still resolve to root 100.",
+      "description": "Reply threads group on the resolved ROOT message: new replies point straight at the root; a legacy chain (a reply quoting another reply) resolves transitively through loaded messages. The root's tally counts every message in its thread — including a reply made IN the thread (replyTo.thread), which the main feed hides — and the first reply is the tally's jump target.",
+      "note": "Multi-message vector: fold the sequence, then derive the thread rollup (web viewItems replyRoot/replyCount in chat.js; native ChatFeedModel.threadRoots/refreshReplyCounts). Message 102 is a LEGACY chain — it quotes reply 101, not the root — and must still resolve to root 100. Message 104 carries replyTo.thread:true — it groups and tallies like any reply and lists in the thread view, but expected_main_feed says it is HIDDEN from the main feed (web inMainFeed / viewItems mainFeed; native's feed filter) while every other message shows. Separators and sender runs in the main feed derive over the shown messages only.",
       "message_sequence": [
         {
           "server_message": {
@@ -220,20 +271,46 @@
               "snippet": "Hello everyone"
             }
           }
+        },
+        {
+          "server_message": {
+            "id": 104,
+            "created_at": 1700000004
+          },
+          "decrypted_payload": {
+            "name": "Erin",
+            "text": "Replying from inside the thread",
+            "ts": 1700000004000,
+            "uid": "user-erin-1",
+            "replyTo": {
+              "id": 100,
+              "name": "Alice",
+              "snippet": "Hello everyone",
+              "thread": true
+            }
+          }
         }
       ],
       "expected_threads": {
         "roots": {
           "101": 100,
           "102": 100,
-          "103": 100
+          "103": 100,
+          "104": 100
         },
         "reply_counts": {
-          "100": 3
+          "100": 4
         },
         "first_reply": {
           "100": 101
         }
+      },
+      "expected_main_feed": {
+        "100": true,
+        "101": true,
+        "102": true,
+        "103": true,
+        "104": false
       },
       "expected_reply_target": {
         "note": "Replying to ANY message in the thread (here the legacy chain reply 102) stages the root's id with a fresh snapshot of the root's name/text.",

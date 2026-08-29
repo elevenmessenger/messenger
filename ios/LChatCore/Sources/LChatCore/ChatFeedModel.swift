@@ -103,7 +103,22 @@ public final class ChatFeedModel: ObservableObject {
         return !a.name.isEmpty && a.name == b.name
     }
 
-    @Published public private(set) var messages: [Message] = []
+    /// EVERY loaded message, in server order — the fold's single source of
+    /// truth: reply tallies, the thread views (threadItems), jump targets and
+    /// unread/notification state all read this. The main feed does NOT: it
+    /// renders `feedMessages` below.
+    @Published public private(set) var messages: [Message] = [] {
+        didSet { feedMessages = Self.mainFeedItems(messages) }
+    }
+    /// The MAIN FEED's list: `messages` minus the replies made in a thread
+    /// (replyTo.thread — see ReplyRef), the Slack model: those live only in
+    /// the thread view, and the feed shows their root's "N replies" tally
+    /// instead. Kept in step with `messages` by its didSet so every fold path
+    /// (history, live frames, edits, deletes, optimistic sends) publishes both
+    /// without knowing; the feed containers subscribe to THIS one, so a
+    /// thread reply arriving never scrolls, pins or regroups the transcript.
+    /// The rule itself is the pure mainFeedItems(_:), vector-pinned.
+    @Published public private(set) var feedMessages: [Message] = []
     @Published public private(set) var status = "loading…"
     /// The roster's current decrypted names by uid, seeded and refreshed by
     /// NativeFeedModelCache from each ThreadStore fold — the bubble-header
@@ -1778,7 +1793,15 @@ public final class ChatFeedModel: ObservableObject {
         var out: [Message] = []
         if let root = list.first(where: { $0.id == rootID }) { out.append(root) }
         out.append(contentsOf: list.filter { roots[$0.id] == rootID })
-        return out.sorted { $0.id < $1.id }
+        // Pending (optimistic) copies sort LAST, never ahead of the root or a
+        // confirmed reply — the web's bySidPendingLast rule, and the cause of
+        // its thread-view "blink" when a just-sent reply sorted above the
+        // root. Native pending ids already sit above every real id (1<<62,
+        // foldOptimisticSend), so this is the explicit form of that order.
+        return out.sorted { a, b in
+            if a.pending != b.pending { return !a.pending }
+            return a.id < b.id
+        }
     }
 
     /// The ReplyRef the open thread view stages on the composer (always the
@@ -1802,6 +1825,28 @@ public final class ChatFeedModel: ObservableObject {
     /// Live convenience for the containers' openThread/stageThreadReply.
     public func threadReplyRef(root rootID: Int64) -> ReplyRef {
         Self.threadReplyRef(in: messages, root: rootID)
+    }
+
+    /// A reply made IN a thread (its payload's replyTo carries thread:true —
+    /// ReplyRef): it renders only inside the thread view, never as a bubble
+    /// in the main feed. Everything else about it is unchanged — it still
+    /// tallies on its root (refreshReplyCounts), folds into threadItems, and
+    /// counts as an arrival for unread/notification purposes.
+    nonisolated public static func isThreadOnly(_ m: Message) -> Bool {
+        m.reply?.thread == true
+    }
+
+    /// The main feed's item list from the full fold: every message except
+    /// the thread-only replies (Slack's model — the feed shows a threaded
+    /// root with its "N replies" tally; the replies themselves live in the
+    /// thread view). Inline quote replies (no flag) stay in the feed as
+    /// before. Order is preserved, so bubble grouping (same-sender runs) and
+    /// day separators computed over THIS list treat two feed messages as
+    /// neighbours even when a hidden reply sits between them in the fold.
+    /// Mirrors the web's main-feed filter; pinned by the message_in_thread +
+    /// reply_thread_grouping vectors (test/event-vectors/chat.json).
+    nonisolated public static func mainFeedItems(_ list: [Message]) -> [Message] {
+        list.filter { !isThreadOnly($0) }
     }
 
     // Re-derive each message's reply-thread tally (chat.js's replyCounts fold):

@@ -31,6 +31,11 @@ final class ReplyThreadVectorTests: XCTestCase {
       Message(id: 103, name: "Dana", text: "Good to be here", mine: false,
               at: 1_700_000_003, edited: false,
               reply: ReplyRef(id: 100, name: "Alice", snippet: "Hello everyone")),
+      // Sent IN the thread (replyTo.thread): tallies like any reply, but the
+      // main feed leaves it out — see testMainFeedVisibilityFromVector.
+      Message(id: 104, name: "Erin", text: "Replying from inside the thread", mine: false,
+              at: 1_700_000_004, edited: false,
+              reply: ReplyRef(id: 100, name: "Alice", snippet: "Hello everyone", thread: true)),
     ]
   }
 
@@ -42,13 +47,108 @@ final class ReplyThreadVectorTests: XCTestCase {
     XCTAssertEqual(list.first { $0.id == 101 }?.threadRootID, 100)
     XCTAssertEqual(list.first { $0.id == 102 }?.threadRootID, 100, "legacy chain resolves transitively")
     XCTAssertEqual(list.first { $0.id == 103 }?.threadRootID, 100)
+    XCTAssertEqual(list.first { $0.id == 104 }?.threadRootID, 100, "a thread-only reply groups like any other")
     XCTAssertNil(list.first { $0.id == 100 }?.threadRootID, "the root is not itself a reply")
 
     // expected_threads.reply_counts + first_reply.
-    XCTAssertEqual(list.first { $0.id == 100 }?.replyCount, 3, "the root tallies its whole thread")
+    XCTAssertEqual(list.first { $0.id == 100 }?.replyCount, 4, "the root tallies its whole thread, thread-only replies included")
     XCTAssertEqual(list.first { $0.id == 100 }?.firstReplyID, 101)
     XCTAssertEqual(list.first { $0.id == 101 }?.replyCount, 0, "a mid-thread reply never tallies")
   }
+
+  // ---- thread-only replies vs the main feed (expected_main_feed) ------------
+  // Driven straight from test/event-vectors/chat.json so the Swift side runs
+  // the SAME sequence the web suite runs. Strict: expected_main_feed must be
+  // present and name every message in the sequence — the keys are the
+  // contract, a lagging JSON fails here rather than skipping.
+
+  func testMainFeedVisibilityFromVector() throws {
+    let v = try ChatVectors.vector("reply_thread_grouping")
+    let sequence = try XCTUnwrap(v["message_sequence"] as? [[String: Any]])
+    var list = try sequence.map(ChatVectors.message)
+    ChatFeedModel.refreshReplyCounts(&list)
+
+    // expected_threads, from the JSON this time (the hand-built twin above
+    // pins the same numbers): roots, tallies, first reply.
+    let threads = try XCTUnwrap(v["expected_threads"] as? [String: Any])
+    let roots = try XCTUnwrap(threads["roots"] as? [String: NSNumber])
+    for (sid, root) in roots {
+      XCTAssertEqual(list.first { $0.id == Int64(sid) }?.threadRootID, root.int64Value, "root of \(sid)")
+    }
+    let counts = try XCTUnwrap(threads["reply_counts"] as? [String: NSNumber])
+    for (sid, n) in counts {
+      XCTAssertEqual(list.first { $0.id == Int64(sid) }?.replyCount, n.intValue, "reply count of \(sid)")
+    }
+    let first = try XCTUnwrap(threads["first_reply"] as? [String: NSNumber])
+    for (sid, id) in first {
+      XCTAssertEqual(list.first { $0.id == Int64(sid) }?.firstReplyID, id.int64Value, "first reply of \(sid)")
+    }
+
+    // expected_main_feed: every message's main-feed visibility, through the
+    // pure filter — thread-only replies hidden, everything else (roots,
+    // inline replies, legacy chains) shown, in order.
+    let feed = try XCTUnwrap(v["expected_main_feed"] as? [String: Bool],
+                             "reply_thread_grouping must carry expected_main_feed")
+    let visible = ChatFeedModel.mainFeedItems(list)
+    for m in list {
+      let want = try XCTUnwrap(feed[String(m.id)], "expected_main_feed must name message \(m.id)")
+      XCTAssertEqual(visible.contains { $0.id == m.id }, want, "main-feed visibility of \(m.id)")
+      XCTAssertEqual(ChatFeedModel.isThreadOnly(m), !want, "isThreadOnly of \(m.id)")
+    }
+    XCTAssertEqual(visible.map(\.id), list.filter { feed[String($0.id)] == true }.map(\.id),
+                   "the feed keeps server order")
+
+    // The thread view still shows the whole thread, hidden replies included.
+    let hidden = list.filter { feed[String($0.id)] == false }.map(\.id)
+    XCTAssertFalse(hidden.isEmpty, "the vector must carry at least one thread-only reply")
+    let thread = ChatFeedModel.threadItems(in: list, root: 100).map(\.id)
+    for id in hidden {
+      XCTAssertTrue(thread.contains(id), "thread-only reply \(id) folds into its thread")
+    }
+  }
+
+  @MainActor
+  func testMainFeedItemsKeepsNeighboursAdjacent() {
+    // A hidden reply between two feed messages: the visible list has them
+    // side by side, so sender-run grouping and day separators computed over
+    // it (the containers read `previous` off the visible list) see them as
+    // neighbours — a thread reply never splits a run in the transcript.
+    var raw = MessagePayload()
+    raw.uid = "user-al-1"
+    let a = Message(id: 1, name: "Al", text: "one", mine: false, at: 1, edited: false, raw: raw)
+    let inThread = Message(id: 2, name: "Bo", text: "in thread", mine: false, at: 2, edited: false,
+                           reply: ReplyRef(id: 1, name: "Al", snippet: "one", thread: true))
+    let b = Message(id: 3, name: "Al", text: "two", mine: false, at: 3, edited: false, raw: raw)
+    let inline = Message(id: 4, name: "Cy", text: "quote reply", mine: false, at: 4, edited: false,
+                         reply: ReplyRef(id: 1, name: "Al", snippet: "one"))
+    let feed = ChatFeedModel.mainFeedItems([a, inThread, b, inline])
+    XCTAssertEqual(feed.map(\.id), [1, 3, 4], "thread-only hidden; roots and inline replies stay")
+    XCTAssertTrue(ChatFeedModel.sameSender(feed[0], feed[1]),
+                  "the two feed messages group as one run across the hidden reply")
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([]).map(\.id), [], "empty in, empty out")
+  }
+
+  #if DEBUG
+  @MainActor
+  func testFeedMessagesMirrorsTheFold() {
+    // The model's published main-feed list tracks every publish of the fold
+    // (didSet), so the containers never filter for themselves.
+    let inst = SavedInstance(origin: "https://example.invalid", deviceToken: "tok",
+                             screenName: "Paul", userPub: "", userPriv: "")
+    let thread = ChatThread(id: "t1", kind: "dm", title: "Eleven", preview: "",
+                            lastAt: 0, unread: false, pinned: false, hidden: false,
+                            members: [], threadKeyB64: "")
+    let model = ChatFeedModel(instance: inst, thread: thread, myUserId: "me")
+    var list = vectorMessages()
+    ChatFeedModel.refreshReplyCounts(&list)
+    model._testInject(messages: list)
+    XCTAssertEqual(model.messages.map(\.id), [100, 101, 102, 103, 104])
+    XCTAssertEqual(model.feedMessages.map(\.id), [100, 101, 102, 103],
+                   "the feed list is the fold minus thread-only replies")
+    XCTAssertEqual(model.feedMessages.first { $0.id == 100 }?.replyCount, 4,
+                   "the root's tally still counts the hidden reply")
+  }
+  #endif
 
   func testReplyTargetStagesRoot() {
     let list = vectorMessages()
@@ -110,6 +210,29 @@ final class ReplyThreadVectorTests: XCTestCase {
                    "root first, then its thread in server order; the reply-to-a-reply resolves in; asides and other threads stay out")
     XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 2).map(\.id), [2, 5],
                    "the other thread folds on its own root")
+  }
+
+  func testThreadItemsSortPendingCopiesLast() {
+    // A just-sent reply's optimistic copy sits at the BOTTOM of the thread
+    // until its echo confirms it — never ahead of the root or a confirmed
+    // reply (the web's bySidPendingLast; its thread-view "blink" came from a
+    // pending copy sorting above the root). Holds whatever id the copy
+    // carries: the native synthetic id (1<<62) and a web-style 0 alike.
+    var msgs = threadItemsFixture()
+    var synthetic = Message(id: 1 << 62, name: "Me", text: "sending", mine: true, at: 9,
+                            edited: false, reply: ReplyRef(id: 1, name: "Al", snippet: "root", thread: true))
+    synthetic.pending = true
+    synthetic.cid = "c1"
+    var zero = Message(id: 0, name: "Me", text: "also sending", mine: true, at: 9,
+                       edited: false, reply: ReplyRef(id: 1, name: "Al", snippet: "root", thread: true))
+    zero.pending = true
+    zero.cid = "c2"
+    msgs.insert(zero, at: 0)
+    msgs.append(synthetic)
+    XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 1).map(\.id), [1, 3, 4, 0, 1 << 62],
+                   "root, confirmed replies in server order, then the pending copies")
+    XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 1).first?.id, 1,
+                   "the root is always first, whatever a pending copy's id")
   }
 
   func testThreadItemsWithUnloadedRoot() {
