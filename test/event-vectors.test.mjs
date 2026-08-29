@@ -3,7 +3,7 @@ import { allVectors } from "./event-vectors/index.js";
 // The reply-thread rollup is tested against the REAL implementation (chat.js
 // exports both as pure functions), not a reconstruction — grouping rules are
 // too easy to fork silently.
-import { viewItems, replyTarget, inMainFeed, bySidIndex } from "../web/static/apps/chat.js";
+import { viewItems, quoteTarget, threadTarget, threadItems, inMainFeed, bySidIndex } from "../web/static/apps/chat.js";
 // Views fold against the REAL app (views.js exports it) — its whole job is
 // clamping hostile events, so a reconstruction would test the wrong thing.
 import { viewsApp } from "../web/static/apps/views.js";
@@ -346,17 +346,22 @@ allVectors.chat.forEach((vector) => {
       if (vector.expected_threads) {
         const mainBySid = new Map(main.map((i) => [i.sid, i]));
         for (const [root, count] of Object.entries(vector.expected_threads.reply_counts)) {
-          assert.strictEqual(mainBySid.get(Number(root))?.replyCount, count, `root ${root}'s transcript tally should still count hidden thread replies`);
+          // A message hidden in its own thread has no transcript bubble to
+          // carry a tally — the rollup itself is checked below, unfiltered.
+          const row = mainBySid.get(Number(root));
+          if (!row) continue;
+          assert.strictEqual(row.replyCount, count, `root ${root}'s transcript tally should count its thread replies (and only those)`);
         }
       }
     });
   }
 
   // Reply-thread grouping vectors: fold the whole sequence, then assert the
-  // thread rollup (every reply resolves to its ROOT — legacy chains included)
-  // and the compose-side contract (replying anywhere in a thread stages the root).
+  // thread rollup. A thread is its root plus the replies FLAGGED into it —
+  // an inline quote chain resolves to nothing and tallies nowhere — plus the
+  // two compose verbs (quoteTarget = the exact bubble, threadTarget = the root).
   if (vector.expected_threads) {
-    test(`chat threads: ${vector.name} — replies group on the resolved root`, () => {
+    test(`chat threads: ${vector.name} — only flagged replies join a thread`, () => {
       let state = { msgs: [] };
       for (const step of vector.message_sequence) {
         const event = { type: "chat.msg", ...step.decrypted_payload };
@@ -366,19 +371,33 @@ allVectors.chat.forEach((vector) => {
       const items = viewItems(state.msgs);
       const bySid = new Map(items.map((i) => [i.sid, i]));
       for (const [sid, root] of Object.entries(vector.expected_threads.roots)) {
-        assert.strictEqual(bySid.get(Number(sid))?.replyRoot, root, `message ${sid} should resolve to root ${root}`);
+        assert.strictEqual(bySid.get(Number(sid))?.replyRoot, root, root ? `message ${sid} should belong to thread ${root}` : `message ${sid} should belong to NO thread`);
       }
       for (const [root, count] of Object.entries(vector.expected_threads.reply_counts)) {
-        assert.strictEqual(bySid.get(Number(root))?.replyCount, count, `root ${root} should tally ${count} thread messages`);
+        assert.strictEqual(bySid.get(Number(root))?.replyCount, count, `${root} should tally ${count} thread replies`);
       }
       for (const [root, first] of Object.entries(vector.expected_threads.first_reply)) {
         const firstReply = items.find((i) => i.replyRoot === Number(root));
         assert.strictEqual(firstReply && firstReply.sid, first, `first reply in root ${root}'s thread should be ${first}`);
       }
-      const rt = vector.expected_reply_target;
-      if (rt) {
-        const m = state.msgs.find((x) => x.sid === rt.for_message);
-        assert.deepStrictEqual(replyTarget(state.msgs, m), rt.replyTo, "replyTarget should stage the thread's top message");
+      // The thread view's own list, straight off the pure selector.
+      for (const [root, ids] of Object.entries(vector.expected_thread_items || {})) {
+        if (root === "note") continue;
+        assert.deepStrictEqual(threadItems(state.msgs, Number(root)).map((m) => m.sid), ids, `threadItems(${root}) should be exactly ${JSON.stringify(ids)}`);
+      }
+      // The compose seam: plain Reply quotes the exact message, Reply in
+      // thread names the thread's root (or the message itself when it's in
+      // no thread — that message becomes the new root).
+      const targets = vector.expected_reply_targets;
+      if (targets) {
+        for (const [sid, want] of Object.entries(targets.quote || {})) {
+          const m = state.msgs.find((x) => x.sid === Number(sid));
+          assert.deepStrictEqual(quoteTarget(m), want, `quoteTarget(${sid}) — plain Reply targets the exact message clicked`);
+        }
+        for (const [sid, want] of Object.entries(targets.thread || {})) {
+          const m = state.msgs.find((x) => x.sid === Number(sid));
+          assert.deepStrictEqual(threadTarget(state.msgs, m), want, `threadTarget(${sid}) — Reply in thread targets the thread's root`);
+        }
       }
     });
   }

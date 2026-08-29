@@ -90,7 +90,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems, threadItems, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
@@ -1128,15 +1128,20 @@ await test("chat: folds original-shaped messages (text, attachments, replies), d
   s = reduce(s, { type: "chat.msg", text: "yes!", replyTo: { id: 10, name: "Al", snippet: "hi" } }, { id: 12 });
   // thread:false — the flag absent on the wire is an inline quote reply (inMainFeed).
   assert.deepEqual(s.msgs[2].reply, { id: 10, name: "Al", snippet: "hi", thread: false });
-  // The parent's viewItems row tallies it. The tally rides the SOFT rev (srev),
-  // so it patches the reply-count in place — it must NOT be in the hard vrev,
-  // which would rebuild the whole bubble (and reload a photo).
-  const v = viewItems(s.msgs);
-  assert.equal(v[0].replyCount, 1, "parent shows one reply");
+  // A plain quote reply tallies NOTHING — it's already visible in the feed.
+  // Only a thread reply (replyTo.thread) moves a root's "N Replies".
+  let v = viewItems(s.msgs);
+  assert.equal(v[0].replyCount, 0, "an inline quote reply leaves its parent tally-free");
+  s = reduce(s, { type: "chat.msg", text: "in thread", replyTo: { id: 10, name: "Al", snippet: "hi", thread: true } }, { id: 14 });
+  // The tally rides the SOFT rev (srev), so it patches the reply-count in
+  // place — it must NOT be in the hard vrev, which would rebuild the whole
+  // bubble (and reload a photo).
+  v = viewItems(s.msgs);
+  assert.equal(v[0].replyCount, 1, "the thread reply is what the parent counts");
   assert.ok(v[0].srev.endsWith("|1"), "the tally rides the soft rev (patched in place)");
   assert.equal(v[0].vrev, "0|D|0", "the tally is NOT in the hard rev — no bubble rebuild");
   s = reduce(s, { type: "chat.msg", text: "   " }, { id: 13 }); // nothing to say
-  assert.equal(s.msgs.length, 3);
+  assert.equal(s.msgs.length, 4);
 });
 
 await test("chat: a scroll-back page folded later still sorts before newer messages", () => {
@@ -1190,27 +1195,66 @@ await test("chat: viewItems groups runs by uid — a rename doesn't split, namel
   assert.equal(v[3].cont, false, "different uids never group, even both nameless");
 });
 
-await test("chat: threadItems selects a root's whole thread — legacy chains resolve into it", () => {
+await test("chat: threadItems selects a root's thread — the flagged replies and nothing else", () => {
   const msgs = [
     { id: "m1", sid: 1, name: "Al", text: "root", ts: 1, reply: null, rev: 0 },
     { id: "m2", sid: 2, name: "Bo", text: "aside", ts: 2, reply: null, rev: 0 },
-    { id: "m3", sid: 3, name: "Cy", text: "re", ts: 3, reply: { id: 1, name: "Al", snippet: "root" }, rev: 0 },
-    // A legacy chain: this reply quotes the REPLY (m3), not the root — it must
-    // still resolve transitively into m1's thread.
-    { id: "m4", sid: 4, name: "Al", text: "re-re", ts: 4, reply: { id: 3, name: "Cy", snippet: "re" }, rev: 0 },
-    { id: "m5", sid: 5, name: "Bo", text: "other thread", ts: 5, reply: { id: 2, name: "Bo", snippet: "aside" }, rev: 0 },
+    { id: "m3", sid: 3, name: "Cy", text: "re", ts: 3, reply: { id: 1, name: "Al", snippet: "root", thread: true }, rev: 0 },
+    { id: "m4", sid: 4, name: "Al", text: "re-re", ts: 4, reply: { id: 1, name: "Al", snippet: "root", thread: true }, rev: 0 },
+    { id: "m5", sid: 5, name: "Bo", text: "other thread", ts: 5, reply: { id: 2, name: "Bo", snippet: "aside", thread: true }, rev: 0 },
+    // A plain quote reply to the SAME root: it stacks inline in the feed and
+    // is not in the thread — nobody chose to put it there.
+    { id: "m6", sid: 6, name: "Di", text: "inline quote", ts: 6, reply: { id: 1, name: "Al", snippet: "root" }, rev: 0 },
   ];
   assert.deepEqual(
     threadItems(msgs, 1).map((m) => m.sid),
     [1, 3, 4],
-    "root first, then its thread in server order; the reply-to-a-reply resolves in; asides and other threads stay out",
+    "root first, then its thread in server order; asides, other threads and the inline quote reply stay out",
   );
   assert.deepEqual(threadItems(msgs, 2).map((m) => m.sid), [2, 5], "the other thread folds on its own root");
   // Root scrolled out of the loaded window: the thread still folds from the
-  // replies we can see (the view renders the quoted snapshot as its header —
-  // the chain resolves to the same unloaded sid either way).
-  assert.deepEqual(threadItems(msgs.slice(2), 1).map((m) => m.sid), [3, 4], "unloaded root — replies only, chain intact");
+  // replies we can see (the view renders the quoted snapshot as its header).
+  assert.deepEqual(threadItems(msgs.slice(2), 1).map((m) => m.sid), [3, 4], "unloaded root — replies only");
   assert.deepEqual(threadItems(msgs, 99), [], "an unknown root has no thread");
+  assert.deepEqual(threadItems(msgs, 0), [], "sid 0 is the pending-copy key, never a thread root");
+});
+
+await test("chat: an inline reply chain is NOT a thread — no absorption, no tally", () => {
+  // The regression the two-verb split exists to prevent: replying to a reply
+  // used to root-resolve and silently join (or invent) a thread.
+  const msgs = [
+    { id: "m1", sid: 1, name: "Al", text: "root", ts: 1, reply: null, rev: 0 },
+    { id: "m2", sid: 2, name: "Bo", text: "re", ts: 2, reply: { id: 1, name: "Al", snippet: "root" }, rev: 0 },
+    { id: "m3", sid: 3, name: "Cy", text: "re-re", ts: 3, reply: { id: 2, name: "Bo", snippet: "re" }, rev: 0 },
+  ];
+  assert.deepEqual(threadItems(msgs, 1).map((m) => m.sid), [1], "the root's thread is just the root — the chain isn't in it");
+  assert.deepEqual(threadItems(msgs, 2).map((m) => m.sid), [2], "and the middle reply has no thread of its own either");
+  const v = viewItems(msgs, { mainFeed: true });
+  assert.deepEqual(v.map((m) => m.sid), [1, 2, 3], "all three stack inline in the feed");
+  assert.deepEqual(v.map((m) => m.replyCount), [0, 0, 0], "and NOTHING wears a tally");
+  assert.deepEqual(v.map((m) => m.replyRoot), [0, 0, 0], "no message belongs to a thread");
+  assert.deepEqual(v.map((m) => threadLinkCount(m)), [0, 0, 0], "no quote card doubles as a thread link");
+});
+
+await test("chat: quoteTarget vs threadTarget — the two reply verbs", () => {
+  const msgs = [
+    { id: "m1", sid: 1, name: "Al", text: "root", ts: 1, reply: null, raw: { text: "root" }, rev: 0 },
+    { id: "m2", sid: 2, name: "Bo", text: "inline", ts: 2, reply: { id: 1, name: "Al", snippet: "root" }, raw: { text: "inline" }, rev: 0 },
+    { id: "m3", sid: 3, name: "Cy", text: "in thread", ts: 3, reply: { id: 1, name: "Al", snippet: "root", thread: true }, raw: { text: "in thread" }, rev: 0 },
+  ];
+  // Plain Reply: the EXACT bubble, every time — no msgs needed, nothing walked.
+  assert.deepEqual(quoteTarget(msgs[0]), { id: 1, name: "Al", snippet: "root" });
+  assert.deepEqual(quoteTarget(msgs[1]), { id: 2, name: "Bo", snippet: "inline" }, "replying to a reply quotes THAT reply, not its parent");
+  assert.deepEqual(quoteTarget(msgs[2]), { id: 3, name: "Cy", snippet: "in thread" }, "even inside a thread the plain verb quotes the bubble");
+  // Reply in thread: the root of the thread it's already in, else itself.
+  assert.deepEqual(threadTarget(msgs, msgs[0]), { id: 1, name: "Al", snippet: "root" }, "a plain message roots its own new thread");
+  assert.deepEqual(threadTarget(msgs, msgs[1]), { id: 2, name: "Bo", snippet: "inline" }, "an inline reply is in no thread — it roots one on itself");
+  assert.deepEqual(threadTarget(msgs, msgs[2]), { id: 1, name: "Al", snippet: "root" }, "a thread reply continues its thread: the ROOT, snapshotted fresh");
+  // Root paged out: keep the frozen snapshot the reply carries, so the reply
+  // still lands in the same thread.
+  assert.deepEqual(threadTarget(msgs.slice(2), msgs[2]), { id: 1, name: "Al", snippet: "root" }, "unloaded root — the quoted snapshot stands in");
+  // Flagged but ref-less (a thread reply mid-send): it can only quote itself.
+  assert.deepEqual(threadTarget(msgs, { sid: 9, name: "Di", raw: { text: "x" }, reply: { id: 0, thread: true } }), { id: 9, name: "Di", snippet: "x" });
 });
 
 await test("chat: threadItems keeps the root FIRST while an optimistic reply is still pending (the thread-view blink)", () => {
@@ -1220,7 +1264,7 @@ await test("chat: threadItems keeps the root FIRST while an optimistic reply is 
   // root listed as a body bubble, then all snapped back: the blink.
   const msgs = [
     { id: "m1", sid: 1, name: "Al", text: "root", ts: 1, reply: null, rev: 0 },
-    { id: "m3", sid: 3, name: "Cy", text: "re", ts: 3, reply: { id: 1, name: "Al", snippet: "root" }, rev: 0 },
+    { id: "m3", sid: 3, name: "Cy", text: "re", ts: 3, reply: { id: 1, name: "Al", snippet: "root", thread: true }, rev: 0 },
     { id: "cabc", sid: 0, cid: "abc", pending: true, name: "Me", text: "sending…", ts: 9, reply: { id: 1, name: "Al", snippet: "root", thread: true }, rev: 0 },
   ];
   const items = threadItems(msgs, 1);
@@ -1239,11 +1283,12 @@ await test("chat: inMainFeed — a reply made in a thread lives only there (whil
   // Root-aware: with the root paged out there is no bubble to carry a tally,
   // so hiding would render the reply NOWHERE — it degrades to an inline bubble.
   assert.equal(inMainFeed({ sid: 4, reply: { id: 1, name: "Al", snippet: "hi", thread: true } }, noRoot), true, "root not loaded — the thread reply shows inline until the root pages in");
-  // The root is the RESOLVED one: a flagged reply chained off a loaded reply
-  // whose own root is paged out is still rootless here.
+  // The root is the one the flag POINTS AT — no walking. A thread reply
+  // pointing at a loaded message is hidden by it; pointing at an unloaded one
+  // it shows, whatever else happens to be loaded.
   const mid = { sid: 3, name: "Cy", text: "re", reply: { id: 1, name: "Al", snippet: "hi" } };
-  assert.equal(inMainFeed({ sid: 5, reply: { id: 3, name: "Cy", snippet: "re", thread: true } }, bySidIndex([mid])), true, "chain parent loaded but the root isn't — shown");
-  assert.equal(inMainFeed({ sid: 5, reply: { id: 3, name: "Cy", snippet: "re", thread: true } }, bySidIndex([root, mid])), false, "chain resolves to a loaded root — hidden");
+  assert.equal(inMainFeed({ sid: 5, reply: { id: 3, name: "Cy", snippet: "re", thread: true } }, bySidIndex([mid])), false, "its root (3) is loaded — hidden, tallying on 3");
+  assert.equal(inMainFeed({ sid: 5, reply: { id: 3, name: "Cy", snippet: "re", thread: true } }, bySidIndex([root])), true, "root 3 not loaded — shown inline, whatever else is");
   // Flagged but ref-less: id 0 is the pending-copy key, so without the guard
   // this would hide itself behind any in-flight send, with no root tally to
   // carry it. Native's threadRoots skips id 0 the same way.
@@ -1261,25 +1306,25 @@ await test("chat: the chat.msg fold carries the thread flag (default false) and 
   assert.equal(s.msgs[2].raw.replyTo.thread, true, "raw keeps the flag, so an edit ({ ...raw, text }) re-sends it and the reply stays in its thread");
 });
 
-await test("chat: viewItems({ mainFeed: true }) hides thread replies but still tallies them on the root", () => {
+await test("chat: viewItems({ mainFeed: true }) hides thread replies and tallies ONLY them on the root", () => {
   const base = Date.UTC(2026, 6, 1, 12, 0, 0);
   const msgs = [
     { id: "m1", sid: 1, uid: "u1", name: "Al", text: "root", ts: base, reply: null, rev: 0 },
     { id: "m2", sid: 2, uid: "u2", name: "Bo", text: "quote reply", ts: base + 1000, reply: { id: 1, name: "Al", snippet: "root" }, rev: 0 },
     { id: "m3", sid: 3, uid: "u3", name: "Cy", text: "in thread", ts: base + 2000, reply: { id: 1, name: "Al", snippet: "root", thread: true }, rev: 0 },
-    // A legacy chain off the thread reply still resolves to root 1 — and,
-    // flagged, still hides.
-    { id: "m4", sid: 4, uid: "u1", name: "Al", text: "in thread too", ts: base + 3000, reply: { id: 3, name: "Cy", snippet: "in thread", thread: true }, rev: 0 },
+    { id: "m4", sid: 4, uid: "u1", name: "Al", text: "in thread too", ts: base + 3000, reply: { id: 1, name: "Al", snippet: "root", thread: true }, rev: 0 },
     { id: "m5", sid: 5, uid: "u2", name: "Bo", text: "aside", ts: base + 4000, reply: null, rev: 0 },
   ];
   const main = viewItems(msgs, { mainFeed: true });
   assert.deepEqual(main.map((m) => m.sid), [1, 2, 5], "thread replies drop out; the quote reply and the aside stay");
-  assert.equal(main[0].replyCount, 3, "the root tallies every reply in its thread, hidden ones included");
-  assert.ok(main[0].srev.endsWith("|3|ok|1"), "the tally still rides the soft rev — the root patches in place, never rebuilds");
+  assert.equal(main[0].replyCount, 2, "the root tallies its two THREAD replies — the inline quote reply is not one of them");
+  assert.equal(main[1].replyCount, 0, "and the inline reply, visible right there, wears no tally of its own");
+  assert.ok(main[0].srev.endsWith("|2|ok|1"), "the tally still rides the soft rev — the root patches in place, never rebuilds");
   const all = viewItems(msgs);
   assert.deepEqual(all.map((m) => m.sid), [1, 2, 3, 4, 5], "the plain call (the thread view) lists everything");
-  assert.equal(all[3].replyRoot, 1, "the chained thread reply resolves to the root either way");
-  assert.equal(all[0].replyCount, 3, "same tally either way");
+  assert.equal(all[3].replyRoot, 1, "a thread reply carries its root either way");
+  assert.equal(all[1].replyRoot, 0, "an inline reply carries none — it's in no thread");
+  assert.equal(all[0].replyCount, 2, "same tally either way");
 });
 
 await test("chat: viewItems({ mainFeed: true }) shows a thread reply inline while its root is paged out, then collapses it into the tally", () => {
@@ -1328,31 +1373,34 @@ await test("chat: viewItems({ mainFeed: true }) derives separators and sender ru
   assert.deepEqual(all[3].timeSep, { withDay: true }, "and the hidden reply itself opens the day there");
 });
 
-await test("chat: threadLinkCount — an inline reply's quote card becomes a thread link only when its thread holds more than it", () => {
+await test("chat: threadLinkCount — only a THREAD reply's card links into a thread, and only when the thread holds more than it", () => {
   const base = Date.UTC(2026, 6, 1, 12, 0, 0);
   const root = { id: "m1", sid: 1, uid: "u1", name: "Al", text: "root", ts: base, reply: null, rev: 0 };
-  // An ordinary quote reply — no thread flag, so it renders inline in the main
-  // feed (this is all of the history from before thread-only replies existed).
+  // An ordinary quote reply — no thread flag. Its card is a quote and a jump
+  // back to what it quotes, never a way into a thread it isn't in.
   const quote = { id: "m2", sid: 2, uid: "u2", name: "Bo", text: "quote reply", ts: base + 1000, reply: { id: 1, name: "Al", snippet: "root" }, rev: 0 };
   const lone = viewItems([root, quote], { mainFeed: true });
-  assert.equal(lone[1].threadCount, 1, "the thread holds exactly this one reply");
-  assert.equal(threadLinkCount(lone[1]), 0, "…so the card stays a plain quote — no chip, no noise");
+  assert.equal(lone[1].threadCount, 0, "an inline reply is in no thread, so there is no size to read");
+  assert.equal(threadLinkCount(lone[1]), 0, "…and its card stays a plain quote — no chip, no noise");
   assert.equal(threadLinkCount(lone[0]), 0, "a root never wears one either — it has the tally itself");
   assert.equal(threadLinkCount({}), 0, "a plain message has no thread to link to");
-  // A second reply lands in the thread (hidden from the transcript): there's
-  // now conversation to go and see, so the inline card says so.
+  // Thread replies land. The inline reply's card is STILL untouched — the
+  // thread is not its conversation.
   const inThread = { id: "m3", sid: 3, uid: "u3", name: "Cy", text: "in thread", ts: base + 2000, reply: { id: 1, name: "Al", snippet: "root", thread: true }, rev: 0 };
   const two = viewItems([root, quote, inThread], { mainFeed: true });
-  assert.equal(threadLinkCount(two[1]), 2, "two replies in the thread — the card links to it");
-  assert.equal(two[0].replyCount, 2, "and the number IS the root's own tally — the two can never disagree");
-  assert.ok(two[1].srev !== lone[1].srev, "the count rides the SOFT rev, so the card repaints in place (no bubble rebuild)");
-  assert.equal(two[1].vrev, lone[1].vrev, "and never the hard rev — a sibling reply must not reload the bubble's photo");
-  // A legacy chain (a reply quoting a reply) resolves to the same root, so
-  // every card in the thread reads the same size.
-  const chained = { id: "m4", sid: 4, uid: "u1", name: "Al", text: "chained", ts: base + 3000, reply: { id: 2, name: "Bo", snippet: "quote reply" }, rev: 0 };
-  const three = viewItems([root, quote, inThread, chained], { mainFeed: true });
-  assert.deepEqual(three.map((m) => threadLinkCount(m)), [0, 3, 3], "root has no link; both inline replies read the whole thread's size");
-  assert.equal(three[0].replyCount, 3, "still the root's tally");
+  assert.equal(threadLinkCount(two[1]), 0, "a sibling thread landing changes nothing about an inline quote card");
+  assert.equal(two[0].replyCount, 1, "the root's tally counts the thread reply only");
+  assert.equal(two[1].srev, lone[1].srev, "and the inline reply's soft rev is unmoved — nothing to repaint");
+  // Where the link DOES appear: a thread reply rendered inline because its
+  // root is paged out. Its card is the one way back into its thread.
+  const page = [
+    { id: "m50", sid: 50, uid: "u2", name: "Bo", text: "recent", ts: base, reply: null, rev: 0 },
+    { id: "m51", sid: 51, uid: "u3", name: "Cy", text: "in an old thread", ts: base + 1000, reply: { id: 7, name: "Al", snippet: "old root", thread: true }, rev: 0 },
+    { id: "m52", sid: 52, uid: "u1", name: "Al", text: "also in it", ts: base + 2000, reply: { id: 7, name: "Al", snippet: "old root", thread: true }, rev: 0 },
+  ];
+  const orphans = viewItems(page, { mainFeed: true });
+  assert.deepEqual(orphans.map((m) => m.sid), [50, 51, 52], "root paged out — both thread replies degrade to inline bubbles");
+  assert.deepEqual(orphans.map((m) => threadLinkCount(m)), [0, 2, 2], "and each card reads the whole thread's size");
 });
 
 await test("chat: replyCountLabel pluralises and localises — one wording for the tally and the quote card's thread link", () => {
