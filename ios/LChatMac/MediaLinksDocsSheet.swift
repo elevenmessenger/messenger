@@ -451,11 +451,17 @@ private struct RowHover: ViewModifier {
     }
 }
 
-// 🤖 The in-sheet collection viewer: the current photo (or a video's poster)
+// 🤖 The in-window collection viewer: the current photo (or a video's poster)
 // over a scrim, ‹ › buttons + ←/→ arrow keys stepping through the whole tab,
 // clamped at the ends (no wrap — the web lightbox's stepIndex rule). All in
 // memory via BlobImageLoader; Escape (or a scrim click) closes the viewer
-// without closing the sheet.
+// without closing the window.
+//
+// Pinch to zoom, drag to pan, double-click to toggle — iOS gets all three
+// from Quick Look, so the Mac hand-rolls them to keep the two in step (the
+// feed's own lightbox deliberately doesn't zoom; here it's the whole point,
+// since this is where you go to read the text in a screenshot). Zoom resets
+// when you step to another photo, so every arrival starts fitted.
 private struct MediaViewerOverlay: View {
     let entries: [ThreadMedia.Entry]
     let index: Int
@@ -465,21 +471,35 @@ private struct MediaViewerOverlay: View {
     let onClose: () -> Void
 
     @State private var image: NSImage?
+    // Live gesture values plus what they settle to, so a second pinch picks
+    // up where the last left off (the feed lightbox's steady/live split).
+    @State private var scale: CGFloat = 1
+    @State private var steadyScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var steadyOffset: CGSize = .zero
+
+    private let maxScale: CGFloat = 8
 
     var body: some View {
         ZStack {
             Color.black.opacity(0.82)
                 .onTapGesture { onClose() }
             if let image {
-                // Fills the (resizable) sheet, so a screenshot full of small
-                // text is readable by growing the window.
+                // Fills the (resizable) window, so a screenshot full of small
+                // text is readable by growing the window — then zooming in.
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
+                    .scaleEffect(scale)
+                    .offset(offset)
+                    .gesture(magnify.simultaneously(with: pan))
+                    .onTapGesture(count: 2) { toggleZoom() }
                     .padding(.horizontal, 12)
                     .padding(.top, 44)
                     .padding(.bottom, 12)
+                    .clipped() // a zoomed photo stays inside the viewer
+                    .accessibilityLabel("Photo \((index + 1).formatted()) of \(entries.count.formatted())")
             } else {
                 ProgressView()
                     .controlSize(.large)
@@ -535,10 +555,56 @@ private struct MediaViewerOverlay: View {
         }
         .task(id: entries[index].id) {
             image = nil
+            resetZoom()
             guard let src = source(entries[index]) else { return }
             image = await BlobImageLoader.shared.image(src, maxPixel: nil)
         }
-        .accessibilityLabel("Photo \((index + 1).formatted()) of \(entries.count.formatted())")
+    }
+
+    // Trackpad pinch. Clamped at 1 (fitted) so a photo can't shrink away.
+    private var magnify: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                scale = min(max(steadyScale * value.magnification, 1), maxScale)
+            }
+            .onEnded { _ in
+                steadyScale = scale
+                if scale <= 1 { resetPan() }
+            }
+    }
+
+    // Drag pans, but only while zoomed — at 1× a drag would just slide the
+    // fitted photo off its own scrim.
+    private var pan: some Gesture {
+        DragGesture()
+            .onChanged { value in
+                guard scale > 1 else { return }
+                offset = CGSize(width: steadyOffset.width + value.translation.width,
+                                height: steadyOffset.height + value.translation.height)
+            }
+            .onEnded { _ in steadyOffset = offset }
+    }
+
+    private func toggleZoom() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            if scale > 1 {
+                resetZoom()
+            } else {
+                scale = 2.5
+                steadyScale = 2.5
+            }
+        }
+    }
+
+    private func resetZoom() {
+        scale = 1
+        steadyScale = 1
+        resetPan()
+    }
+
+    private func resetPan() {
+        offset = .zero
+        steadyOffset = .zero
     }
 
     private func stepButton(_ symbol: String, _ label: String, enabled: Bool,
