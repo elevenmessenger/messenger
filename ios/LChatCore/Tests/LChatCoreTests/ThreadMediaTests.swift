@@ -157,7 +157,10 @@ final class ThreadMediaTests: XCTestCase {
         XCTAssertEqual(video.stillAttachment?.id, "v1-poster")
         XCTAssertEqual(video.stillAttachment?.type, "image/jpeg")
         XCTAssertEqual(ImageSearchIndex.normaliseLabel("Birthday_Cake"), "birthday cake")
-        XCTAssertEqual(ImageSearchIndex.progressLabel(done: 12, total: 1340), "Indexing photos… 12 of 1,340")
+        XCTAssertEqual(ImageSearchIndex.progressLabel(reading: false, done: 12, total: 1340),
+                       "Indexing photos… 12 of 1,340")
+        XCTAssertEqual(ImageSearchIndex.progressLabel(reading: true, done: 0, total: 3),
+                       "Reading text in photos… 0 of 3")
     }
 
     func testAllLinksMatchesFirstLinkSemantics() {

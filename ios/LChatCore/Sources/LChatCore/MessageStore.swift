@@ -441,9 +441,13 @@ public actor MessageStore {
     public struct ImageIndexRow: Sendable {
         public let labels: [String]
         public let text: String
-        public init(labels: [String], text: String) {
+        /// How far the indexer got with this photo (ImageSearchIndex's pass
+        /// versions): labels-only rows are usable and get their text later.
+        public let ver: Int
+        public init(labels: [String], text: String, ver: Int = 1) {
             self.labels = labels
             self.text = text
+            self.ver = ver
         }
     }
 
@@ -454,7 +458,7 @@ public actor MessageStore {
         var out: [String: ImageIndexRow] = [:]
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(handle,
-            "SELECT blob, labels, text FROM image_index WHERE instance=? AND ver>=?",
+            "SELECT blob, labels, text, ver FROM image_index WHERE instance=? AND ver>=?",
             -1, &stmt, nil) == SQLITE_OK else { return [:] }
         defer { sqlite3_finalize(stmt) }
         bind(stmt, 1, instance)
@@ -463,12 +467,13 @@ public actor MessageStore {
             guard let blob = sqlite3_column_text(stmt, 0).map({ String(cString: $0) }) else { continue }
             let labels = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
             let text = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
-            out[blob] = ImageIndexRow(labels: labels.split(separator: "\n").map(String.init), text: text)
+            out[blob] = ImageIndexRow(labels: labels.split(separator: "\n").map(String.init), text: text,
+                                      ver: Int(sqlite3_column_int64(stmt, 3)))
         }
         return out
     }
 
-    public func setImageIndex(instance: String, blob: String, row: ImageIndexRow, version: Int) {
+    public func setImageIndex(instance: String, blob: String, row: ImageIndexRow) {
         guard let handle = open() else { return }
         run(handle, """
             INSERT INTO image_index(instance, blob, labels, text, ver) VALUES(?,?,?,?,?)
@@ -476,7 +481,7 @@ public actor MessageStore {
             """) {
             bind($0, 1, instance); bind($0, 2, blob)
             bind($0, 3, row.labels.joined(separator: "\n")); bind($0, 4, row.text)
-            sqlite3_bind_int64($0, 5, Int64(version))
+            sqlite3_bind_int64($0, 5, Int64(row.ver))
         }
     }
 
