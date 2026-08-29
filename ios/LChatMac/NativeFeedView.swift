@@ -1519,8 +1519,11 @@ struct NativeFeedView: View {
             // The bar's isActive is its may-claim-first-responder gate; with
             // the docked thread pane open, the caret belongs to the PANE's
             // bar, so the channel bar stands down (closeThread hands focus
-            // back explicitly).
+            // back explicitly). Regaining the APP is the exception: the caret
+            // comes back HERE even with a thread open, so this bar owns
+            // focusOnActivate whenever its space is the one on screen.
             isActive: isActive && !(threadDocked && threadRootID != nil),
+            focusOnActivate: isActive,
             settled: settled,
             formatAsYouType: formatAsYouType,
             roster: roster,
@@ -1932,6 +1935,11 @@ struct NativeFeedView: View {
             allowCommands: false,
             placeholder: "Reply…",
             isActive: isActive,
+            // The pane never takes the caret on app activation — the channel
+            // bar does (see its focusOnActivate). Opening the thread, replying
+            // to a pane bubble and a notification landing all still focus here
+            // explicitly; this is only about coming back to the app.
+            focusOnActivate: false,
             settled: settled,
             formatAsYouType: formatAsYouType,
             roster: roster,
@@ -2527,11 +2535,12 @@ struct NativeFeedView: View {
         }
     }
 
-    // A pending open-on-message request (search): once this feed is the target
-    // and ready, land on the message — jump() pages back for it through
-    // reveal() when it isn't loaded, so a search hit that can't be reached is
-    // explained inline like every other jump instead of doing nothing. (This
-    // used to carry its own hand-rolled walk ending in a bare `return`.)
+    // A pending open-on-message request (search, or a notification tap's
+    // stamped message): once this feed is the target and ready, land on the
+    // message — jump() pages back for it through reveal() when it isn't
+    // loaded, so a target that can't be reached is explained inline like every
+    // other jump instead of doing nothing. (This used to carry its own
+    // hand-rolled walk ending in a bare `return`.)
     private func consumeJump(_ proxy: ScrollViewProxy) {
         guard let j = app.nativeJump, j.thread == threadID, model.ready else { return }
         app.nativeJump = nil
@@ -2728,6 +2737,12 @@ struct MessageComposerBar<Panel: View>: View {
     // off — every opened instance's pane stays mounted hidden (RootView's
     // ZStack), so only the on-screen bar may claim first responder.
     let isActive: Bool
+    // …and which bar takes the caret when the APP comes forward, which is not
+    // the same question: with a thread pane open the channel bar stands down
+    // from claiming on open/reveal (isActive false — the pane owns the caret
+    // there), yet regaining the app must still land in the CHANNEL's box, not
+    // the thread's (Paul, 2026-08-29). Exactly one bar per screen says true.
+    let focusOnActivate: Bool
     let settled: Bool
     let formatAsYouType: Bool
     // Typeahead inputs (the web shell.js typeaheadItems' arguments).
@@ -3074,11 +3089,14 @@ struct MessageComposerBar<Panel: View>: View {
                     // same courtesy the webview shell extends (focusComposer) —
                     // but ONLY from the pane actually on screen (every instance's
                     // pane stays mounted at opacity 0, and their writes were
-                    // stealing focus from the visible composer), and never over
-                    // an open ⌘K palette (its own handler re-asserts its field).
+                    // stealing focus from the visible composer), never over an
+                    // open ⌘K palette (its own handler re-asserts its field), and
+                    // from the CHANNEL's bar rather than an open thread's
+                    // (focusOnActivate — you come back to the conversation, not
+                    // to the reply you were parked in).
                     .onReceive(NotificationCenter.default.publisher(
                         for: NSApplication.didBecomeActiveNotification)) { _ in
-                        guard isActive, !app.showPalette else { return }
+                        guard focusOnActivate, !app.showPalette else { return }
                         DispatchQueue.main.async {
                             if !app.showPalette { composerFocused = true }
                         }

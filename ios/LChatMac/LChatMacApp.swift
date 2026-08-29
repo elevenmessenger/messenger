@@ -257,14 +257,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         completionHandler([.banner, .sound])
     }
 
-    // Tapping a notification brings Eleven forward and selects the message's instance.
+    // Tapping a notification brings Eleven forward and lands on the message it
+    // was about: its space, its chat, and the bubble itself (waved, its thread
+    // opened when the reply lives only there). The banner carries all three —
+    // notifyIfBackgrounded stamps instance/thread/message into userInfo — so
+    // this only has to hand them to the surfaces that own each step.
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        let id = response.notification.request.content.userInfo["instance"] as? String
+        let info = response.notification.request.content.userInfo
+        let id = info["instance"] as? String
+        let thread = info["thread"] as? String
+        let message = (info["message"] as? NSNumber)?.int64Value
         DispatchQueue.main.async {
             NSApp.activate(ignoringOtherApps: true)
             if let id { self.appState?.selection = id }
+            guard let thread else { return }
+            // Both requests PARK until the surface that owns them can act — the
+            // jump until its feed is the one on screen (consumeJump leaves a
+            // target that isn't this thread's alone), the chat until its space
+            // is active with threads in hand (consumeOpenThread) — so a tap into
+            // a space this session never opened lands just as well as one into
+            // the chat already in front of you. A turn after the space switch
+            // simply lets the common case land on the first pass.
+            DispatchQueue.main.async {
+                if let message, message > 0 {
+                    self.appState?.nativeJump = .init(thread: thread, message: message)
+                }
+                self.appState?.nativeOpenThread = thread
+            }
         }
         completionHandler()
     }
