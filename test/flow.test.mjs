@@ -5,7 +5,7 @@
 // fixture discipline the Swift interpreter will inherit.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runFlow, renderText, evalCond, cleanNameAnswer } from "../web/static/flow.js";
+import { runFlow, renderText, evalCond, cleanNameAnswer, looksLikeEmail, confirmNeeded } from "../web/static/flow.js";
 import SETUP_FLOW from "../web/static/setup.flow.js";
 import WELCOME_FLOW from "../web/static/welcome.flow.js";
 
@@ -13,7 +13,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 // A fake io that mirrors the real engine surface: say dedupes by key||text
 // (like eleven.js) but always re-arms chips; verbs return scripted results.
-function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, canEnrol = true, myName = "", planBook = null, envExtra = {} } = {}) {
+function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, canEnrol = true, myName = "", homeSignedIn = false, planBook = null, envExtra = {} } = {}) {
   const h = {
     transcript: [], // { text, chips: [labels], extra }
     verbLog: [],
@@ -27,6 +27,7 @@ function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, ca
     fromHome,
     canEnrol,
     myName,
+    homeSignedIn,
   };
   h.env = {
     threadId: "T",
@@ -37,6 +38,12 @@ function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, ca
       myName: () => h.myName,
       enrolled: () => h.enrolled,
       fromHome: () => h.fromHome,
+      // Native only: whether this device holds a live Eleven session, which
+      // decides whether claiming a space really did push its key anywhere.
+      // The web never defines it (undefined reads false), which is why the
+      // harness default is false — a web-shaped run must behave as the web
+      // does, or every settle that watches this fact fires on the wrong side.
+      homeSignedIn: () => h.homeSignedIn,
       // Whether signing in is possible at all (#1377) — false on self-hosted
       // spaces with no home server; the flows skip the un-actionable pitch.
       canEnrol: () => h.canEnrol,
@@ -115,6 +122,61 @@ await test("cleanNameAnswer strips conversational replies down to the name", () 
   assert.equal(cleanNameAnswer("you can call me Dermo"), "Dermo");
   assert.equal(cleanNameAnswer("It's Maud"), "Maud");
   assert.equal(cleanNameAnswer("Im Dermot"), "Dermot"); // apostrophe skipped
+});
+
+await test("looksLikeEmail: whole-string only — a name with an @ in it is a name", () => {
+  for (const yes of ["paul@rslw.com", " Ada@example.co.uk ", "a.b+c@sub.domain.org"]) {
+    assert.equal(looksLikeEmail(yes), true, yes);
+  }
+  for (const no of ["Ada", "Ada @ the shop", "@ada", "ada@", "ada@localhost", "", null, "two@parts@here.com"]) {
+    assert.equal(looksLikeEmail(no), false, String(no));
+  }
+});
+
+await test("confirmNeeded: only a known rule fires, and only with a destination", () => {
+  assert.equal(confirmNeeded({ when: "email", goto: "x" }, "a@b.com"), true);
+  assert.equal(confirmNeeded({ when: "email", goto: "x" }, "Ada"), false);
+  assert.equal(confirmNeeded({ when: "email" }, "a@b.com"), false, "no goto, no jump");
+  // Forward compatibility: a rule this build doesn't know must behave as if
+  // absent rather than park the conversation on an unreachable step.
+  assert.equal(confirmNeeded({ when: "phone", goto: "x" }, "a@b.com"), false);
+  assert.equal(confirmNeeded(null, "a@b.com"), false);
+});
+
+// An email typed where a name was asked used to become the name the whole
+// space sees, silently (Paul, 2026-08-29). Now it is confirmed first — and
+// until it is, nothing is recorded and setMyName never runs.
+await test("setup: an email answered as a name is confirmed, not swallowed", async () => {
+  const h = harness({ verbs: { setMyName: "ok", setGroupName: "ok" } });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("paul@rslw.com");
+
+  assert.match(h.lastText(), /That's an email address/);
+  assert.equal(h.verbLog.some((v) => v[0] === "setMyName"), false, "nothing set yet");
+  assert.equal(h.records.some((r) => r.step === "name"), false, "nothing recorded yet");
+
+  // Changing your mind re-asks the name, still with nothing recorded.
+  await h.tap("Type a different name");
+  assert.equal(h.records.some((r) => r.step === "name"), false);
+  await h.answer("Paul");
+  assert.deepEqual(h.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "Paul"]);
+  assert.equal(h.records.find((r) => r.step === "name").value, "Paul");
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-group"), "carried on to the space name");
+});
+
+await test("setup: 'Use it anyway' keeps the email as the name, recorded once", async () => {
+  const h = harness({ verbs: { setMyName: "ok", setGroupName: "ok" } });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("paul@rslw.com");
+  await h.tap("Use it anyway");
+
+  assert.deepEqual(h.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "paul@rslw.com"]);
+  const rec = h.records.filter((r) => r.step === "name");
+  assert.equal(rec.length, 1, "the confirm records the NAME step, once");
+  assert.equal(rec[0].value, "paul@rslw.com");
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-group"), "carried on to the space name");
 });
 
 await test("cleanNameAnswer leaves plain names (and lookalikes) alone", () => {
@@ -419,7 +481,8 @@ await test("setup: from-home key step + settle auto-detects the enrolment return
 await test("setup: native creator — greeting shows, name pre-set, passkey never pitched, no admin hop", async () => {
   // The native create-space landing: screen name typed in the create UI, the
   // conversation runs in the app-thread's embedded webview with env.native.
-  const h = harness({ myName: "Paul", verbs: { setGroupName: () => "ok", setContactEmail: () => "ok" } });
+  const h = harness({ myName: "Paul", homeSignedIn: true,
+                      verbs: { setGroupName: () => "ok", setContactEmail: () => "ok" } });
   h.env.native = true;
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
@@ -615,6 +678,94 @@ const welcomeEnv = (over = {}) => ({
   ...over,
 });
 
+await test("welcome: the joiner's name step confirms an email the same way", async () => {
+  // Past the access step (already signed in) so the name question is up.
+  const h = harness({ verbs: { setMyName: "ok" }, enrolled: true,
+                      done: { access: true }, envExtra: welcomeEnv() });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("paul@rslw.com");
+  assert.match(h.lastText(), /That's an email address/);
+  await h.tap("Use it anyway");
+  assert.deepEqual(h.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "paul@rslw.com"]);
+  assert.equal(h.records.filter((r) => r.step === "name").length, 1);
+});
+
+// Native, signed OUT of Eleven: claiming a space pushes nothing (HomeSync
+// no-ops without a session), so the conversation must not claim an account
+// that isn't there (Paul, 2026-08-29).
+// A native shell that CAN offer a sign-in (the app wired signInToEleven, so
+// canEnrol is true) pitches it like the web does — in the app's own words —
+// and settles on the session landing, with no "Continue" tap.
+await test("setup: native signed out — pitched in device words, settles on the sign-in", async () => {
+  const h = harness({ myName: "Paul", homeSignedIn: false, canEnrol: true,
+                      verbs: { setGroupName: () => "ok", setContactEmail: () => "ok" } });
+  h.env.native = true;
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Team Awesome");
+  await h.tap("Skip for now");
+  await h.tap("Members can invite people");
+  await h.tap("Keep both on");
+  await h.tap("Not now"); // AI opt-in
+
+  const pitch = h.transcript.find((t) => /Now the most important thing of all/.test(t.text));
+  assert.ok(pitch, "the key pitch runs");
+  assert.match(pitch.text, /this device holds the only key/, "device words, not browser words");
+  assert.ok(h.transcript.some((t) => /every device you sign in on can open this space/.test(t.text)));
+
+  await h.tap("Sign in");
+  assert.ok(h.verbLog.some((v) => v[0] === "savePasskey"), "the host is asked to open its sign-in");
+
+  // The app signs in; the step's settle poll notices without a tap.
+  h.homeSignedIn = true;
+  const settle = h.pendingDelays.filter((d) => d.ms === 700).at(-1);
+  assert.ok(settle, "the keys step arms a settle poll");
+  settle.fn();
+  await tick();
+  await tick();
+  assert.deepEqual(h.records.find((r) => r.step === "keys"),
+    { step: "keys", label: "Your space's key is saved with your Eleven account", value: "native" });
+  assert.ok(h.verbLog.some((v) => v[0] === "markSetupComplete"), "carried on to finish");
+  assert.equal(h.transcript.some((t) => /One more reminder/.test(t.text)), false, "no nag — it's saved");
+});
+
+await test("setup: native without an Eleven session says where the key really is", async () => {
+  // canEnrol false mirrors the native bridge: a sign-in can't be run from
+  // inside the conversation, so the flows must not offer one.
+  const h = harness({ myName: "Paul", homeSignedIn: false, canEnrol: false,
+                      verbs: { setGroupName: () => "ok", setContactEmail: () => "ok" } });
+  h.env.native = true;
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Team Awesome");
+  await h.tap("Skip for now");
+  await h.tap("Members can invite people");
+  await h.tap("Keep both on");
+  await h.tap("Not now");
+
+  assert.deepEqual(h.records.find((r) => r.step === "keys"),
+    { step: "keys", label: "This device holds this space's key", value: "local" });
+  // Still no pitch and no dead chip — signing in lives in the app's own
+  // surfaces, not in this conversation.
+  assert.equal(h.transcript.some((t) => /Now the most important thing of all/.test(t.text)), false);
+  assert.equal(h.verbLog.some((v) => v[0] === "savePasskey"), false);
+  assert.equal(h.transcript.flatMap((t) => t.chips).includes("Sign in"), false);
+  assert.ok(h.verbLog.some((v) => v[0] === "markSetupComplete"), "still reaches finish");
+});
+
+await test("welcome: native without an Eleven session records the device, not an account", async () => {
+  const h = harness({ homeSignedIn: false, canEnrol: false, envExtra: welcomeEnv() });
+  h.env.native = true;
+  h.env.accessBackedUp = () => false;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  assert.deepEqual(h.records.find((r) => r.step === "access"),
+    { step: "access", label: "Your access lives on this device", value: "local" });
+  assert.equal(h.transcript.some((t) => /Before anything else/.test(t.text)), false, "no pitch");
+});
+
 // The quick-form fast path: both conversations' FIRST interactive step offers
 // a right-aligned "Fill in a form instead" chip whose tap opens the host form
 // (the openQuickForm verb) WITHOUT consuming the step — the conversation stays
@@ -729,9 +880,27 @@ await test("welcome: skip everything — nudge acks, photo skip disarms, nag on 
   const fin = h.transcript.find((t) => t.extra.key === "q-finish");
   assert.match(fin.text, /^No problem — you can add one anytime from your profile\./);
   assert.match(fin.text, /One more reminder before you go/);
-  assert.deepEqual(h.lastChips.map((c) => c.label), ["Sign in", "Take the tour"], "the parting sign-in chip rides the finish");
+  assert.deepEqual(h.lastChips.map((c) => c.label), ["Sign in", "Take the tour", "Done for now"],
+    "the parting sign-in chip rides the finish, and every finish offers a way to just be done");
   // No open groups in this env — the mention and its chip stay hidden.
   assert.equal(/open groups/.test(fin.text), false);
+});
+
+// "Where would you like to start?" used to offer only destinations, so being
+// finished had no answer (Paul, 2026-08-29).
+await test("both finishes offer 'Done for now', which says you're set", async () => {
+  for (const [flow, label] of [[SETUP_FLOW, "setup"], [WELCOME_FLOW, "welcome"]]) {
+    const h = harness({ done: { name: true, group: true, email: true, photo: true, invites: true,
+                                extras: true, "ai-optin": true, plan: true, keys: true,
+                                access: true, nudge: true, tour: true },
+                        enrolled: true, envExtra: label === "welcome" ? welcomeEnv() : {} });
+    if (label === "welcome") h.env.accessBackedUp = () => true;
+    runFlow(flow, h.env, h.io);
+    await tick();
+    assert.ok(h.lastChips.map((c) => c.label).includes("Done for now"), `${label} offers it`);
+    await h.tap("Done for now");
+    assert.match(h.lastText(), /^You're all set\. 👍/, `${label} acknowledges it`);
+  }
 });
 
 await test("welcome: open groups get a finish mention + a Browse chip", async () => {
@@ -748,8 +917,10 @@ await test("welcome: open groups get a finish mention + a Browse chip", async ()
 });
 
 await test("welcome: native embed — passkey step skipped, access secured by the sign-in, finish records completion", async () => {
-  const h = harness({ envExtra: welcomeEnv({ native: true, inviterName: "Ciara" }) });
-  h.env.accessBackedUp = () => true; // native: secured by Sign in with Eleven
+  // A native shell WITH an Eleven session — what "secured by the sign-in"
+  // actually rests on (a signed-out one gets the ask, see below).
+  const h = harness({ homeSignedIn: true, envExtra: welcomeEnv({ native: true, inviterName: "Ciara" }) });
+  h.env.accessBackedUp = () => true; // native + signed in: secured by that sign-in
   runFlow(WELCOME_FLOW, h.env, h.io);
   await tick();
 

@@ -409,8 +409,10 @@ export async function jumpToMessage(tid, sid) {
   // Move focus with the navigation (the result button may now be hidden —
   // mobile swaps the sidebar for the thread — and focus must never strand on
   // an offscreen control). The bubble itself takes it; a deleted/never-found
-  // target falls back to the composer.
-  const target = feed.querySelector(`.msg[data-id="${sid}"]`);
+  // target falls back to the composer. Looked up across the whole pane, not
+  // just the feed: a reply made in a thread has no transcript bubble —
+  // scrollToMessage opened its thread view, and the bubble is in there.
+  const target = pane.querySelector(`.msg[data-id="${sid}"]`);
   const focusEl = target || document.querySelector(".chatapp-root .composer .composer-input");
   if (focusEl) {
     if (target) target.tabIndex = -1;

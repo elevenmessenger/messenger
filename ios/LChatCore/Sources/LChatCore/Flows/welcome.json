@@ -54,7 +54,12 @@
       "id": "access",
       "entries": [
         {
-          "if": "native",
+          "if": {
+            "all": [
+              "native",
+              "bridge.homeSignedIn"
+            ]
+          },
           "recordIfNew": {
             "label": "Your access is already secured by your Eleven sign-in",
             "value": "native"
@@ -78,18 +83,45 @@
         {
           "if": "!bridge.canEnrol",
           "recordIfNew": {
-            "label": "Your access lives in this browser",
+            "label": {
+              "if": "native",
+              "then": "Your access lives on this device",
+              "else": "Your access lives in this browser"
+            },
             "value": "local"
           },
           "goto": "name"
         }
       ],
       "settle": {
-        "when": "bridge.enrolled"
+        "when": {
+          "any": [
+            "bridge.enrolled",
+            "bridge.homeSignedIn"
+          ]
+        }
       },
       "bubbles": [
         {
-          "text": "Before anything else, let's make sure you can't lose your way in. 🔑\n\nYour access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\nSign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on."
+          "text": [
+            "Before anything else, let's make sure you can't lose your way in. 🔑\n\n",
+            {
+              "if": "native",
+              "text": "Your access to this space lives in a key that exists only on this device — there's no username or password, and nobody can reset it for you. If you lose the device, your access goes with it.\n\n"
+            },
+            {
+              "if": "!native",
+              "text": "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n"
+            },
+            {
+              "if": "native",
+              "text": "Sign in with Eleven and your access is safe — it's saved to your account, and every device you sign in on can open this space."
+            },
+            {
+              "if": "!native",
+              "text": "Sign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on."
+            }
+          ]
         }
       ],
       "chips": [
@@ -101,7 +133,12 @@
           },
           "probe": {
             "afterMs": 1500,
-            "unless": "bridge.enrolled",
+            "unless": {
+              "any": [
+                "bridge.enrolled",
+                "bridge.homeSignedIn"
+              ]
+            },
             "goto": "access-waiting"
           }
         },
@@ -131,7 +168,12 @@
     {
       "id": "access-waiting",
       "settle": {
-        "when": "bridge.enrolled",
+        "when": {
+          "any": [
+            "bridge.enrolled",
+            "bridge.homeSignedIn"
+          ]
+        },
         "goto": "access"
       },
       "bubbles": [
@@ -145,7 +187,12 @@
           "record": {
             "step": "access",
             "label": {
-              "if": "bridge.enrolled",
+              "if": {
+                "any": [
+                  "bridge.enrolled",
+                  "bridge.homeSignedIn"
+                ]
+              },
               "then": "Signed in — your access is safe",
               "else": "Signed in (in this browser)"
             },
@@ -176,6 +223,7 @@
         "done",
         "bridge.myName"
       ],
+      "skipTo": "photo",
       "bubbles": [
         {
           "text": "{ack?}First things first — what should folks here call you? Reply with your name.",
@@ -209,7 +257,11 @@
         "kind": "text",
         "required": true,
         "maxLen": 32,
-        "clean": "name"
+        "clean": "name",
+        "confirm": {
+          "when": "email",
+          "goto": "name-email"
+        }
       },
       "effect": {
         "verb": "setMyName",
@@ -227,6 +279,39 @@
           "goto": "photo"
         }
       }
+    },
+    {
+      "id": "name-email",
+      "bubbles": [
+        {
+          "text": "That's an email address — is that what you'd like to be called here? It's the name everyone in this space sees.",
+          "key": "q-name-email"
+        }
+      ],
+      "chips": [
+        {
+          "label": "Use it anyway",
+          "spent": "Kept",
+          "effect": {
+            "verb": "setMyName",
+            "args": [
+              "$answer"
+            ]
+          },
+          "record": {
+            "step": "name",
+            "label": "noted: you're {vars.answer}",
+            "value": "$answer"
+          },
+          "ack": "Righto — {vars.answer} it is. 🤝",
+          "goto": "photo"
+        },
+        {
+          "label": "Type a different name",
+          "spent": "Changed",
+          "goto": "name"
+        }
+      ]
     },
     {
       "id": "photo",
@@ -410,6 +495,11 @@
           "effect": {
             "verb": "startTour"
           }
+        },
+        {
+          "label": "Done for now",
+          "spent": "Done",
+          "say": "You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do."
         }
       ],
       "end": true

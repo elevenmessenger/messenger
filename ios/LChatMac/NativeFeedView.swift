@@ -230,26 +230,13 @@ struct NativeFeedView: View {
     @State private var integrityReport: String?   // /integrity read-out (tamper evidence)
     // Plain @State: MacComposerField drives first responder from it directly.
     @State private var composerFocused = false
-    // The caret as a UTF-16 offset into `draft` — real caret tracking for the
-    // typeahead (the old TextField could only assume caret-at-end).
-    @State private var composerCaret = 0
-    // The field's measured height (1–9 lines), pushed by the field on every
-    // content/width/font change — SwiftUI never re-asks a representable.
-    @State private var composerHeight: CGFloat = 22
     // Programmatic edits (typeahead splice, panel inserts) act on the view via
     // the controller, so the caret survives them.
     @State private var composerController = MacComposerController()
     @AppStorage("formatAsYouType") private var formatAsYouType = true
-    // Attachments staged on the draft: picked → uploading (spinner) → ready.
-    // Several can ride one message, like the web's pending list.
-    private struct Staged: Identifiable {
-        let id = UUID()
-        let name: String
-        let isImage: Bool
-        var preview: PlatformImage? // image picks show a real thumbnail (web-style)
-        var progress = 0.0          // request-body bytes sent, 0…1
-        var attachment: Attachment? // nil while the encrypt+upload is in flight
-    }
+    // Attachments staged on the draft (Staged is file-scope, shared with
+    // MessageComposerBar, which renders the chips; the upload pipeline that
+    // fills them stays here — the window drop zone feeds it).
     @State private var staged: [Staged] = []
     // Send pressed mid-upload (the web's PR #269): the button swaps its arrow
     // for a spinner and the message goes out the moment the uploads finish.
@@ -262,6 +249,30 @@ struct NativeFeedView: View {
     // threadFallback (chat.js openThread's ref argument).
     @State private var threadRootID: Int64?
     @State private var threadFallback: ReplyRef?
+    // A jump whose target lives only in its thread (search hit, media-sheet
+    // jump): the pane's row to land on + its wave — the feed's danceID/
+    // danceTick twins for the thread surface (jumpIntoThread).
+    @State private var threadJump: Int64?
+    @State private var threadJumpTick = 0
+    @State private var threadDanceID: Int64?
+    @State private var threadDanceTick = 0
+    // Mac v1: the reply thread always DOCKS (thread-pane spec §6) — a flush
+    // right-hand pane inside the chat surface, Slack-style, with its own
+    // composer. The lifted-overlay path is kept intact below (it's iOS's
+    // presentation, and the escape hatch if docking ever grows a width
+    // fallback) but is unreachable while this stays constant true.
+    private let threadDocked = true
+    // The docked pane's OWN composer state — a second container state set,
+    // exactly what the MessageComposerBar extraction (slice 4) was for. No
+    // replyTo twin: the pane's reply target is fixed (the thread root,
+    // derived fresh at send), so nothing user-armed lives here.
+    @State private var paneDraft = ""
+    @State private var paneFocused = false
+    @State private var paneController = MacComposerController()
+    @State private var paneStaged: [Staged] = []
+    @State private var paneSendQueued = false
+    @State private var paneEditingID: Int64?
+    @State private var paneBusyText: String?
     // This surface's message menus, keyed by message id, so ⌘T can pop the one
     // belonging to the right bubble (issue #392). A plain reference handed down
     // the Environment: the catchers register themselves as they mount, and
@@ -337,13 +348,98 @@ struct NativeFeedView: View {
     }
 
     var body: some View {
+        HStack(spacing: 0) {
+            feedAndComposer
+            // The docked thread pane (thread-pane spec §6): a flush right
+            // column INSIDE the chat surface, beside the feed — never over
+            // it. Insertion/removal animates with openThread/closeThread's
+            // withAnimation; the lifted-overlay presentation is the kept
+            // !threadDocked path inside feedAndComposer.
+            if let rootID = threadRootID, threadDocked {
+                Divider()
+                threadPane(rootID)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .alert("Integrity check", isPresented: .init(
+            get: { integrityReport != nil }, set: { if !$0 { integrityReport = nil } })
+        ) {
+            Button("OK", role: .cancel) { integrityReport = nil }
+        } message: {
+            Text(integrityReport ?? "")
+        }
+        .task(id: instance?.id) {
+            if let instance { await NativeFeedModelCache.shared.pollIntegrity(for: instance) }
+        }
+        .onAppear {
+            model.start() // idempotent — a parked model is already live
+            frames.isActive = isActive
+            installSwipeMonitor()
+            registerForDrops()
+            installProjector()
+        }
+        .onChange(of: isActive) { _, active in
+            frames.isActive = active
+            // Release or claim the composer with the pane: a hidden pane's
+            // stale focused=true would keep async-stealing first responder
+            // from the visible pane's field (the old @FocusState dropped
+            // itself automatically; the representable's @State cannot).
+            // With a docked thread open, the claim goes to ITS bar — the
+            // surface the reader was working in.
+            let paneOpen = threadDocked && threadRootID != nil
+            composerFocused = active && !paneOpen
+            paneFocused = active && paneOpen
+        }
+        .onDisappear {
+            // Deliberately NOT model.stop(): parked models keep their socket
+            // (the FeedWebCache rule); the cache's eviction stops them.
+            if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
+            swipeMonitor = nil
+            // One last capture at teardown, belt to the throttle's braces —
+            // captureAnchor no-ops if the row frames have already been
+            // cleared by the children's own teardown (order isn't
+            // guaranteed), in which case the throttled capture stands.
+            frames.anchorDebounce?.cancel()
+            frames.anchorDebounce = nil
+            captureAnchor()
+            if let key = instance?.origin {
+                PaneDropRouter.shared.unregister(key, token: dropToken)
+            }
+        }
+        // Drop-to-attach is NOT a per-feed .onDrop: every visited space stays
+        // alive in RootView's ZStack, and drop-region resolution picks the
+        // topmost region regardless of opacity/allowsHitTesting — a hidden
+        // pane's region either stole the drop (staging into the wrong space's
+        // composer) or, gated, dead-ended the drag with no + badge at all.
+        // Instead RootView owns the ONE drop surface for the whole window
+        // and PaneDropRouter (top of file) hands each drop to whichever
+        // registered feed belongs to the pane selected at drag time.
+        // @mentions: the roster index bubbles style "@Name" runs against
+        // (feed rows and the reply-thread view alike), and the chip-tap
+        // interception — a MentionLink URL opens the member's profile card;
+        // every real link keeps the system route.
+        .environment(\.mentionIndex, model.mentionIndex)
+        .environment(\.openURL, OpenURLAction { url in
+            guard let uid = MentionLink.uid(from: url), let onMemberProfile
+            else { return .systemAction }
+            onMemberProfile(uid)
+            return .handled
+        })
+    }
+
+    // The feed column — the scrolling transcript, the channel composer inset
+    // and the top integrity banner — split out of body so the docked thread
+    // pane can sit BESIDE it (spec §6). The paneFrame tracking stays on this
+    // column: the times-gutter swipe must never claim scrolls made over the
+    // docked pane's own lists.
+    private var feedAndComposer: some View {
         ScrollViewReader { proxy in
             // A ScrollView + LazyVStack, NOT a List: List's NSTableView-backed
             // rows clip their bounds, which beheaded the wave animation — stack
             // children can overdraw their row freely.
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if let appIntro, model.ready, model.exhausted || model.messages.isEmpty {
+                    if let appIntro, model.ready, model.exhausted || model.feedMessages.isEmpty {
                         Text(appIntro)
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
@@ -353,8 +449,14 @@ struct NativeFeedView: View {
                             .padding(.horizontal, 16)
                             .frame(maxWidth: .infinity)
                     }
-                    ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
-                        let previous = i > 0 ? model.messages[i - 1] : nil
+                    // The MAIN FEED list (model.feedMessages): the fold minus
+                    // thread-only replies — they live in the docked pane.
+                    // `previous` is read off this same list, so sender-run
+                    // grouping and day separators are computed over what's
+                    // visible: two feed bubbles with a hidden reply between
+                    // them in the fold still read as neighbours.
+                    ForEach(Array(model.feedMessages.enumerated()), id: \.element.id) { i, m in
+                        let previous = i > 0 ? model.feedMessages[i - 1] : nil
                         FeedRow(key: rowKey(m, previous: previous),
                                 content: { AnyView(row(m, previous: previous, proxy: proxy)) })
                             .equatable()
@@ -408,7 +510,7 @@ struct NativeFeedView: View {
                                     .min { abs($0.value.midY - mid) < abs($1.value.midY - mid) }
                                 Task {
                                     await model.loadOlder()
-                                    guard model.messages.first?.id != anchorID else { return }
+                                    guard model.feedMessages.first?.id != anchorID else { return }
                                     DispatchQueue.main.async {
                                         if let ref, frames.viewport.height > ref.value.height {
                                             let f = max(0, min(1, ref.value.minY /
@@ -495,10 +597,12 @@ struct NativeFeedView: View {
             // send). The previous last row still being materialised near the
             // viewport is the "at bottom" signal; yanking someone out of
             // scroll-back for every incoming message made busy groups
-            // unreadable.
-            .onChange(of: model.messages.last?.id) { old, id in
+            // unreadable. Keyed on the FEED's newest row, not the fold's: a
+            // thread-only reply arriving (hidden here, shown in the pane)
+            // must neither scroll nor pin the transcript.
+            .onChange(of: model.feedMessages.last?.id) { old, id in
                 guard id != nil else { return }
-                let mine = model.messages.last?.mine == true
+                let mine = model.feedMessages.last?.mine == true
                 // Near-bottom only when the previous last row is MATERIALISED
                 // near the viewport. Defaulting the unknown case to true
                 // treated a reader deep in history (old row destroyed, no
@@ -508,7 +612,7 @@ struct NativeFeedView: View {
                 // No materialised rows at all while messages exist = the feed
                 // is showing blank space (the offset outlived a content
                 // shrink) — always re-pin our way out of that.
-                let wedged = frames.rows.isEmpty && !model.messages.isEmpty
+                let wedged = frames.rows.isEmpty && !model.feedMessages.isEmpty
                 // A VERIFIED pin, not a one-shot scrollTo: the send shrinks
                 // the composer inset (draft clearing) mid-jump and rows
                 // materialise with real heights, so the content can resize
@@ -520,7 +624,7 @@ struct NativeFeedView: View {
             // The typing bubble appearing at the bottom should scroll into
             // view when the reader is already there.
             .onChange(of: model.typing.isEmpty) { _, empty in
-                if !empty, let last = model.messages.last?.id,
+                if !empty, let last = model.feedMessages.last?.id,
                    let f = frames.rows[last], f.minY < frames.viewport.height + 150 {
                     proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                 }
@@ -529,7 +633,7 @@ struct NativeFeedView: View {
             // unstaging resize the composer inset — keep the newest message
             // pinned through it when the reader was at the bottom.
             .onChange(of: staged.isEmpty) { _, _ in
-                if let last = model.messages.last?.id,
+                if let last = model.feedMessages.last?.id,
                    let f = frames.rows[last], f.minY < frames.viewport.height + 150 {
                     pinUntilSettled(proxy)
                 }
@@ -559,7 +663,25 @@ struct NativeFeedView: View {
             .onChange(of: app.replyLatestTick) { _, _ in
                 guard isActive, !model.dmClosed,
                       let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
-                startReply(m)
+                // With the docked pane open the thread's composer IS the
+                // pane's bar — ⌘R just puts the caret there (its fixed reply
+                // already targets the root); the overlay path stages on the
+                // channel bar as before.
+                if threadDocked, threadRootID != nil {
+                    paneFocused = true
+                } else {
+                    startReply(m)
+                }
+            }
+            // ⇧⌘R (Message ▸ Reply in Thread to Latest Message) — ⌘R's
+            // thread-pane twin, same gate and same "latest" read: the pane's
+            // messages while it's open (so it resolves to the open thread and
+            // just refocuses), the feed's otherwise (opens that message's
+            // thread, root-resolved like the menu verb).
+            .onChange(of: app.replyInThreadLatestTick) { _, _ in
+                guard isActive, !model.dmClosed,
+                      let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
+                replyInThread(m)
             }
             .onChange(of: app.reactLatestTick) { _, _ in
                 guard isActive,
@@ -590,14 +712,14 @@ struct NativeFeedView: View {
             // beat and rescue only if the viewport actually came up empty, so
             // a scrolled-back reader isn't yanked to the newest message.
             .onChange(of: chatFontSize) { _, _ in
-                let nearBottom = model.messages.last.flatMap { frames.rows[$0.id]?.minY }
+                let nearBottom = model.feedMessages.last.flatMap { frames.rows[$0.id]?.minY }
                     .map { $0 < frames.viewport.height + 150 } ?? false
                 if nearBottom {
                     pinUntilSettled(proxy)
                     return
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    if frames.rows.isEmpty && !model.messages.isEmpty { pinUntilSettled(proxy) }
+                    if frames.rows.isEmpty && !model.feedMessages.isEmpty { pinUntilSettled(proxy) }
                 }
             }
             .onAppear {
@@ -684,8 +806,9 @@ struct NativeFeedView: View {
         // The thread view lifts over the FEED pane only (the web's
         // .chatapp-feedwrap overlay) — applied before the composer inset, so
         // the real composer below stays live, staged to the thread's root.
+        // Kept as the !threadDocked path only: Mac v1 always docks (§6).
         .overlay {
-            if let rootID = threadRootID {
+            if let rootID = threadRootID, !threadDocked {
                 threadOverlay(rootID)
                     .environment(\.messageMenuScope, threadMenuScope)
                     .transition(.opacity.combined(with: .offset(y: 12)))
@@ -720,69 +843,9 @@ struct NativeFeedView: View {
                 }
             }
         }
-        .alert("Integrity check", isPresented: .init(
-            get: { integrityReport != nil }, set: { if !$0 { integrityReport = nil } })
-        ) {
-            Button("OK", role: .cancel) { integrityReport = nil }
-        } message: {
-            Text(integrityReport ?? "")
-        }
-        .task(id: instance?.id) {
-            if let instance { await NativeFeedModelCache.shared.pollIntegrity(for: instance) }
-        }
         // Track the feed's window frame so the swipe monitor only claims
         // scroll events that happen over it (read lazily — see paneFrame).
         .trackingFrame(into: paneFrame)
-        .onAppear {
-            model.start() // idempotent — a parked model is already live
-            frames.isActive = isActive
-            installSwipeMonitor()
-            registerForDrops()
-            installProjector()
-        }
-        .onChange(of: isActive) { _, active in
-            frames.isActive = active
-            // Release or claim the composer with the pane: a hidden pane's
-            // stale focused=true would keep async-stealing first responder
-            // from the visible pane's field (the old @FocusState dropped
-            // itself automatically; the representable's @State cannot).
-            composerFocused = active
-        }
-        .onDisappear {
-            // Deliberately NOT model.stop(): parked models keep their socket
-            // (the FeedWebCache rule); the cache's eviction stops them.
-            if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
-            swipeMonitor = nil
-            // One last capture at teardown, belt to the throttle's braces —
-            // captureAnchor no-ops if the row frames have already been
-            // cleared by the children's own teardown (order isn't
-            // guaranteed), in which case the throttled capture stands.
-            frames.anchorDebounce?.cancel()
-            frames.anchorDebounce = nil
-            captureAnchor()
-            if let key = instance?.origin {
-                PaneDropRouter.shared.unregister(key, token: dropToken)
-            }
-        }
-        // Drop-to-attach is NOT a per-feed .onDrop: every visited space stays
-        // alive in RootView's ZStack, and drop-region resolution picks the
-        // topmost region regardless of opacity/allowsHitTesting — a hidden
-        // pane's region either stole the drop (staging into the wrong space's
-        // composer) or, gated, dead-ended the drag with no + badge at all.
-        // Instead RootView owns the ONE drop surface for the whole window
-        // and PaneDropRouter (top of file) hands each drop to whichever
-        // registered feed belongs to the pane selected at drag time.
-        // @mentions: the roster index bubbles style "@Name" runs against
-        // (feed rows and the reply-thread view alike), and the chip-tap
-        // interception — a MentionLink URL opens the member's profile card;
-        // every real link keeps the system route.
-        .environment(\.mentionIndex, model.mentionIndex)
-        .environment(\.openURL, OpenURLAction { url in
-            guard let uid = MentionLink.uid(from: url), let onMemberProfile
-            else { return .systemAction }
-            onMemberProfile(uid)
-            return .handled
-        })
     }
 
     private func updateJumpButtonVisible(gap: CGFloat) {
@@ -797,7 +860,15 @@ struct NativeFeedView: View {
     // there — same behaviour the per-feed type-list gate used to give.
     private func registerForDrops() {
         guard defaultCommand == nil, let key = instance?.origin else { return }
-        PaneDropRouter.shared.register(key, token: dropToken) { stageDrop($0) }
+        // Registered once per mount, so the target is decided AT DROP TIME
+        // from live state (the closure's @State reads go through SwiftUI's
+        // storage, not a snapshot): the window zone pre-empts the fields'
+        // own onStageDrop backstops, so a drop meant for the docked pane's
+        // composer must follow the caret — the pane bar when its field has
+        // focus, the channel bar otherwise.
+        PaneDropRouter.shared.register(key, token: dropToken) { pb in
+            stageDrop(pb, into: threadRootID != nil && paneFocused ? .pane : .main)
+        }
     }
 
     static let bottomSentinel = "bottom-sentinel"
@@ -825,7 +896,7 @@ struct NativeFeedView: View {
     // "restored" away from arriving messages next time.
     private func captureAnchor() {
         guard instance != nil, frames.viewport.height > 0, !frames.rows.isEmpty else { return }
-        if let last = model.messages.last?.id, let f = frames.rows[last],
+        if let last = model.feedMessages.last?.id, let f = frames.rows[last],
            f.maxY <= frames.viewport.height + 150 {
             storeAnchor(nil)
             return
@@ -858,7 +929,7 @@ struct NativeFeedView: View {
                                      _ anchor: NativeFeedModelCache.FeedScrollAnchor,
                                      attempts: Int = 12) {
         guard model.ready else { return }
-        guard model.messages.contains(where: { $0.id == anchor.rowID }) else {
+        guard model.feedMessages.contains(where: { $0.id == anchor.rowID }) else {
             storeAnchor(nil)
             pinUntilSettled(proxy)
             return
@@ -903,15 +974,18 @@ struct NativeFeedView: View {
     // composer — means a pinned maxY lands SHORT of viewport.height, so we
     // can't require maxY ≈ height; "in the lower half and not below the bottom
     // edge" is the robust band for a tall chat.)
+    // Reads the FEED's rows (feedMessages): a thread-only reply is the fold's
+    // newest message but has no row here — keying the verify on it would
+    // never settle, and the feed would stay hidden.
     private func lastRowFlush() -> Bool {
-        guard let id = model.messages.last?.id, let f = frames.rows[id] else { return false }
+        guard let id = model.feedMessages.last?.id, let f = frames.rows[id] else { return false }
         let vh = frames.viewport.height
         guard vh > 0 else { return false }
         // Short chat: the whole log fits (content height = last.maxY -
         // first.minY, independent of the offset), top-aligned — flush means the
         // first row starts at/after the top and the last row's bottom isn't
         // shoved past the viewport bottom.
-        if let firstID = model.messages.first?.id, let ff = frames.rows[firstID],
+        if let firstID = model.feedMessages.first?.id, let ff = frames.rows[firstID],
            f.maxY - ff.minY <= vh {
             return ff.minY >= -2 && f.maxY <= vh + 2
         }
@@ -938,7 +1012,7 @@ struct NativeFeedView: View {
     private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12,
                                  rescues: Int = 4) {
         guard model.ready else { return } // the ready flip re-enters
-        guard let id = model.messages.last?.id else {
+        guard let id = model.feedMessages.last?.id else {
             settled = true // nothing to pin (empty chat)
             return
         }
@@ -949,8 +1023,8 @@ struct NativeFeedView: View {
             // below the viewport, or none materialised) — jolt to a valid
             // anchor and retry on a slower cadence (bounded by `rescues`)
             // rather than revealing a blank pane.
-            if rescues > 0, !lastRowFlush(), !model.messages.isEmpty {
-                if let first = model.messages.first?.id {
+            if rescues > 0, !lastRowFlush(), !model.feedMessages.isEmpty {
+                if let first = model.feedMessages.first?.id {
                     proxy.scrollTo(first, anchor: .top)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -962,7 +1036,7 @@ struct NativeFeedView: View {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            guard model.messages.last?.id == id else {
+            guard model.feedMessages.last?.id == id else {
                 settled = true
                 return
             }
@@ -980,7 +1054,7 @@ struct NativeFeedView: View {
                 // Confirm the pin HELD; if it slipped either way (pushed below
                 // OR stranded above), keep pinning.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    guard model.messages.last?.id == id, !lastRowFlush() else { return }
+                    guard model.feedMessages.last?.id == id, !lastRowFlush() else { return }
                     pinUntilSettled(proxy, attempts: max(attempts - 1, 2), rescues: rescues)
                 }
                 return
@@ -996,7 +1070,7 @@ struct NativeFeedView: View {
             // the stranded open sit blank for ~a second before the slow rescue
             // path finally landed it. (Previously gated on frames.rows.isEmpty,
             // so a stranded-but-materialised feed never recovered at all.)
-            if let first = model.messages.first?.id {
+            if let first = model.feedMessages.first?.id {
                 proxy.scrollTo(first, anchor: .top)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
@@ -1209,7 +1283,7 @@ struct NativeFeedView: View {
                               // is the last row and the reader is at the
                               // bottom, re-pin so the posted link stays
                               // visible (verified, like every other pin).
-                              if card != nil, m.id == model.messages.last?.id,
+                              if card != nil, m.id == model.feedMessages.last?.id,
                                  let f = frames.rows[m.id],
                                  f.minY < frames.viewport.height + 150 {
                                   DispatchQueue.main.async { pinUntilSettled(proxy) }
@@ -1249,9 +1323,11 @@ struct NativeFeedView: View {
         .jumpWave(on: m.id == danceID, tick: danceTick)
     }
 
-    // The list ⌘R / ⌘T read — see the tick handlers above.
+    // The list ⌘R / ⌘T read — see the tick handlers above. The feed's
+    // VISIBLE list when no thread is open: a thread-only reply is never the
+    // "latest message" in front of the reader.
     private var hotkeyMessages: [ChatFeedModel.Message] {
-        guard let rootID = threadRootID else { return model.messages }
+        guard let rootID = threadRootID else { return model.feedMessages }
         return ChatFeedModel.threadItems(in: model.messages, root: rootID)
     }
 
@@ -1262,14 +1338,6 @@ struct NativeFeedView: View {
         guard let f = frames.rows[id] else { return false }
         return f.minY >= 0 && f.maxY <= frames.viewport.height
     }
-
-    // The native composer — the first native SEND path: the message is
-    // encrypted in Swift (ChatFeedModel.send) and framed straight onto the
-    // native WebSocket. Return sends (desktop shouldSend), ⌥Return newlines.
-    // The active typeahead: the token under the caret + its ranked candidates.
-    @State private var taToken: ComposerToken?
-    @State private var taItems: [TypeaheadItem] = []
-    @State private var taIndex = 0
 
     // The ended-DM banner that takes the composer's place (#578): inline in
     // the composer's layout slot — never floating over the feed. A refused
@@ -1309,372 +1377,133 @@ struct NativeFeedView: View {
         .background(FrostedBand())
     }
 
+    // The native composer — the first native SEND path: the message is
+    // encrypted in Swift (ChatFeedModel.send) and framed straight onto the
+    // native WebSocket. Return sends (desktop shouldSend), ⌥Return newlines.
+    // The bar itself is MessageComposerBar (file scope, below) — one
+    // instantiable view, so the docked thread pane can mount a second one
+    // with its own draft. This is the MAIN mount: user-armed reply/edit
+    // banners (fixedReply nil), commands on, the command-host panel in the
+    // slot, and the send/staging/host machinery below supplied as closures.
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if !taItems.isEmpty, let token = taToken {
-                TypeaheadStrip(items: taItems, selected: taIndex,
-                               mentionAvatar: mentionAvatar) { pick($0, token: token) }
-                    .padding(.horizontal, 10)
-            }
-            // A command's results panel (the command-host webview — the page
-            // draws its own header + ✕): in-flow above the banners, occupying
-            // layout like the web's .cmd-panel, sized by the page's measure.
-            // Mounted PERMANENTLY at height 0 once the host exists, for three
-            // reasons: revealing by height (not insertion) animates as a real
-            // ease-up instead of SwiftUI's insertion fade; the page always has
-            // the pane's true width, so its height measure is right the first
-            // time (no post-reveal jump); and an attached webview keeps its
-            // rendering callbacks live.
-            if let host = commandHost {
-                // The command-host page suppresses its own border/shadow (the
-                // webview is edge-to-edge there) — this frame is the panel's
-                // chrome: a hairline and a subtle lift, matching the web's
-                // .cmd-panel. Both fade with visibility so the parked 0-height
-                // frame leaves no ghost line above the composer.
-                CommandPanelWebView(host: host)
-                    .frame(height: panelVisible ? panelHeight : 0)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(.primary.opacity(panelVisible ? 0.08 : 0), lineWidth: 1)
-                    )
-                    .shadow(color: .black.opacity(panelVisible ? 0.10 : 0), radius: 7, y: 2)
-                    .padding(.horizontal, 8)
-                    .allowsHitTesting(panelVisible)
-                    .accessibilityHidden(!panelVisible)
-            }
-            if let replyTo {
-                composerBanner("Replying to \(replyTo.name ?? "")",
-                               detail: replyTo.snippet) { cancelReply() }
-            }
-            if editingID != nil {
-                composerBanner("Editing message", detail: nil) { cancelEdit() }
-            }
-            VStack(spacing: 0) {
-                // A default command's push-back ("when should I remind you?")
-                // — inline above the composer, occupying layout, never floating.
-                if let routeNotice {
-                    Text(routeNotice)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
+        MessageComposerBar(
+            model: model,
+            theme: theme,
+            fixedReply: nil,
+            allowCommands: true,
+            placeholder: defaultCommand?.placeholder ?? "Message",
+            // The bar's isActive is its may-claim-first-responder gate; with
+            // the docked thread pane open, the caret belongs to the PANE's
+            // bar, so the channel bar stands down (closeThread hands focus
+            // back explicitly).
+            isActive: isActive && !(threadDocked && threadRootID != nil),
+            settled: settled,
+            formatAsYouType: formatAsYouType,
+            roster: roster,
+            myUserId: myUserId,
+            hasBot: hasBot,
+            appCommands: appCommands,
+            hostRows: hostRows,
+            mentionAvatar: mentionAvatar,
+            draft: $draft,
+            composerFocused: $composerFocused,
+            controller: composerController,
+            staged: staged,
+            sendQueued: sendQueued,
+            replyTo: replyTo,
+            editingID: editingID,
+            routeNotice: routeNotice,
+            busyText: busyText,
+            onSend: sendDraft,
+            // The "+" and paste/drop staging are gone in a default-command
+            // thread (To-do) — text-only surface, matching the web and iOS.
+            onPickFiles: defaultCommand == nil ? { pickFiles(into: .main) } : nil,
+            onUnstage: { s in
+                staged.removeAll { $0.id == s.id }
+                fireQueuedSend() // cancels or releases a queued send
+            },
+            onCancelReply: cancelReply,
+            onCancelEdit: cancelEdit,
+            onDraftChanged: { text in
+                // The typing beats: alive while there's a draft, an immediate
+                // clear when it empties (edits don't announce themselves).
+                model.typingBeat(active: !text.isEmpty && editingID == nil)
+                // A "/" draft pre-warms the command host, so the page has booted
+                // by the time Enter runs the command (a cold page queues it).
+                if text.first == "/", commandHost == nil { ensureCommandHost() }
+            },
+            onEscapeFallback: {
+                // An open command panel is the most recently summoned layer —
+                // Escape peels it (after the bar's own typeahead) before
+                // reply/edit below (the page posts {panel: null} back, which
+                // collapses the frame, so the panel's onClose hook always runs).
+                if panelVisible {
+                    commandHost?.dismissPanel()
+                    return true
                 }
-                composerRow
-                // Transient feedback only (downloads, upload errors) — no
-                // permanent status line.
-                if let busyText {
-                    Text(busyText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(4)
+                // This bar's OWN armed layer next — exactly what its banner
+                // ✕ does. Handled here as well as by the ✕'s cancelAction so
+                // the result doesn't hinge on AppKit's key-equivalent-vs-
+                // keyDown order (whichever fires first consumes the key).
+                if editingID != nil {
+                    cancelEdit()
+                    return true
                 }
-            }
-            .frame(maxWidth: .infinity)
-            // iMessage-style: a within-window frost (FrostedBand) — matches the
-            // chat stream's surface exactly at rest (blurring the same window
-            // background it sits on) while messages scrolling underneath ghost
-            // through the glass. Only the input row wears it — the typeahead/
-            // banners above stay transparent floaters.
-            .background(FrostedBand())
-        }
-        .onChange(of: draft) { _, text in
-            refreshTypeahead()
-            // The typing beats: alive while there's a draft, an immediate
-            // clear when it empties (edits don't announce themselves).
-            model.typingBeat(active: !text.isEmpty && editingID == nil)
-            // A "/" draft pre-warms the command host, so the page has booted
-            // by the time Enter runs the command (a cold page queues it).
-            if text.first == "/", commandHost == nil { ensureCommandHost() }
-        }
-        // Caret moves (clicks / arrows) can enter or leave a token with the
-        // text unchanged — re-check, like the web composer's keyup handler.
-        .onChange(of: composerCaret) { _, _ in refreshTypeahead() }
-    }
-
-    // The token under the REAL caret (MacComposerField tracks it). The field
-    // reports UTF-16, the tokenizer speaks Characters — convert at the
-    // boundary, exactly as the iOS screens do.
-    private func refreshTypeahead() {
-        let utf16 = min(max(composerCaret, 0), draft.utf16.count)
-        let idx = String.Index(utf16Offset: utf16, in: draft)
-        let charCaret = draft.distance(from: draft.startIndex, to: idx)
-        taToken = composerToken(draft, caret: charCaret)
-        taItems = taToken.map {
-            typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
-                           appCommands: appCommands, displayNames: model.senderNames,
-                           rows: hostRows)
-        } ?? []
-        taIndex = 0
-    }
-
-    // Accept a candidate: splice it over the token (trigger → caret), exactly
-    // like the web's acceptTypeahead.
-    private func pick(_ item: TypeaheadItem, token: ComposerToken) {
-        // Splice trigger → caret, PRESERVING the tail after the caret (the old
-        // TextField assumed caret-at-end and dropped it). Characters → UTF-16
-        // at the boundary; the field edits itself via the controller, so the
-        // caret lands right after the insert.
-        let chars = Array(draft)
-        let utf16 = min(max(composerCaret, 0), draft.utf16.count)
-        let idx = String.Index(utf16Offset: utf16, in: draft)
-        let charCaret = draft.distance(from: draft.startIndex, to: idx)
-        let start = min(token.start, chars.count)
-        let end = min(max(charCaret, start), chars.count)
-        let head = String(chars[0..<start])
-        let span = String(chars[start..<end])
-        composerController.insert(item.insert, replacingUTF16: NSRange(
-            location: (head as NSString).length, length: (span as NSString).length))
-        taToken = nil
-        taItems = []
-        composerFocused = true
-    }
-
-    // The staged attachments, Messages-style: INSIDE the input pill, above
-    // the text, so the attachment and its caption visibly travel as one
-    // message. Images show a real rounded thumbnail with the ✕ overlapping
-    // its corner and the upload ring over the middle; files keep a pill.
-    private var stagedChips: some View {
-        HStack(alignment: .top, spacing: 8) {
-            ForEach(staged) { s in
-                if let preview = s.preview {
-                    imageChip(s, preview: preview)
-                } else {
-                    pillChip(s)
+                if replyTo != nil {
+                    cancelReply()
+                    return true
                 }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
+                // Nothing armed: a no-op, as before. The channel bar never
+                // closes the docked pane — that's the pane bar's Escape, or
+                // its ✕ — so a reflex Escape here can't take the thread away.
+                return false
+            },
+            ownsCancelKey: !paneFocused,
+            onEditLatest: {
+                // ↑ edits the latest own message IN THE FEED — a thread
+                // reply of mine is edited from the pane (its own ↑).
+                guard let last = model.feedMessages.last(where: { $0.mine && !$0.action })
+                else { return false }
+                startEdit(last)
+                return true
+            },
+            // Paste an image (or a copied file) straight onto the draft — it
+            // stages as an upload, like the web composer's paste; a file DRAG
+            // landing on the field stages too. Absent in a default-command
+            // thread (text-only surface), so a text paste stays a plain paste.
+            onStagePaste: defaultCommand == nil ? { stagePasteboard($0) } : nil,
+            onStageDrop: defaultCommand == nil ? { stageDrop($0) } : nil,
+            panel: commandPanel
+        )
     }
 
-    private func imageChip(_ s: Staged, preview: PlatformImage) -> some View {
-        ZStack {
-            Image(platform: preview)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 96, height: 96)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            if s.attachment == nil {
-                uploadRing(s.progress)
-                    .frame(width: 26, height: 26)
-            }
-        }
-        // Video thumbs wear a small play badge so they read as clips.
-        .overlay(alignment: .bottomLeading) {
-            if !s.isImage {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.white)
-                    .padding(4)
-                    .background(Circle().fill(.black.opacity(0.55)))
-                    .padding(4)
-            }
-        }
-        .overlay(alignment: .topTrailing) { unstageButton(s).offset(x: 7, y: -7) }
-        .padding(.top, 7) // room for the overlapping ✕
-        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
-    }
-
-    private func pillChip(_ s: Staged) -> some View {
-        HStack(spacing: 6) {
-            if s.attachment == nil {
-                uploadRing(s.progress).frame(width: 15, height: 15)
-            } else {
-                Text(fileIcon(s.name)).font(.system(size: 15))
-            }
-            Text(s.name).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
-            unstageButton(s)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(.primary.opacity(0.06)))
-        .frame(maxWidth: 200)
-    }
-
-    private func uploadRing(_ progress: Double) -> some View {
-        ZStack {
-            Circle().stroke(.white.opacity(0.45), lineWidth: 3)
-            Circle()
-                .trim(from: 0, to: max(0.03, progress))
-                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .animation(.linear(duration: 0.1), value: progress)
-        }
-        .shadow(color: .black.opacity(0.4), radius: 2)
-    }
-
-    private func unstageButton(_ s: Staged) -> some View {
-        Button {
-            staged.removeAll { $0.id == s.id }
-            fireQueuedSend() // cancels or releases a queued send
-        } label: {
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 15))
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, .gray)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var composerRow: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            // The web composer's "+": stage photos and allowlisted documents.
-            // Gone in a default-command thread (To-do) — text-only surface,
-            // matching the web and iOS composers.
-            if defaultCommand == nil {
-                Button(action: pickFiles) {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 28)) // same weight as the send button
-                        // Messages.app: a real glyph on the disc — white in
-                        // dark mode, dark grey in light — not the knocked-out
-                        // transparent plus the monochrome fill gave.
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(scheme == .dark ? Color.white : Color(white: 0.3),
-                                         .tertiary)
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, 4)
-            }
-            // ONE pill around attachments and text, the Messages read: what's
-            // staged and what's typed are visibly the same message.
-            VStack(alignment: .leading, spacing: 0) {
-                if !staged.isEmpty {
-                    stagedChips
-                }
-                // The NSTextView-backed field (MacComposerField): a real caret —
-                // mid-text typeahead, Shift/⌥+Return newlines AT the caret (#819),
-                // caret-preserving splices — and the base the rich stages of #890
-                // build on. Plain text at this stage. Typeahead keys route through
-                // the handlers: ↑↓ move, Tab/Return accept, Esc dismisses — Return
-                // falls through to send when no menu is up; ↑ on an empty draft
-                // edits the last message.
-                MacComposerField(
-                    text: $draft,
-                    focused: $composerFocused,
-                    height: $composerHeight,
-                    caret: $composerCaret,
-                    placeholder: defaultCommand?.placeholder ?? "Message",
-                    fontSize: chatFontSize, // the feed's reading size, like the web composer
-                    // Queued behind an upload = the message is committed; editing
-                    // what's about to auto-send would race it.
-                    isDisabled: sendQueued,
-                    formatAsYouType: formatAsYouType,
-                    controller: composerController,
-                    onSend: sendDraft,
-                    onMoveUp: {
-                        if !taItems.isEmpty {
-                            taIndex = (taIndex + taItems.count - 1) % taItems.count
-                            return true
-                        }
-                        if draft.isEmpty, editingID == nil,
-                           let last = model.messages.last(where: { $0.mine && !$0.action }) {
-                            startEdit(last)
-                            return true
-                        }
-                        return false
-                    },
-                    onMoveDown: {
-                        guard !taItems.isEmpty else { return false }
-                        taIndex = (taIndex + 1) % taItems.count
-                        return true
-                    },
-                    onAccept: {
-                        guard !taItems.isEmpty, let token = taToken else { return false }
-                        pick(taItems[taIndex], token: token)
-                        return true
-                    },
-                    onEscape: {
-                        if !taItems.isEmpty {
-                            taToken = nil
-                            taItems = []
-                            return true
-                        }
-                        // An open command panel is the most recently summoned
-                        // layer — Escape peels it before reply/edit below (the
-                        // page posts {panel: null} back, which collapses the
-                        // frame, so the panel's onClose hook always runs).
-                        if panelVisible {
-                            commandHost?.dismissPanel()
-                            return true
-                        }
-                        return false
-                    },
-                    // Paste an image (or a copied file) straight onto the draft —
-                    // it stages as an upload, like the web composer's paste.
-                    // Absent in a default-command thread (text-only surface), so a
-                    // text paste there stays a plain text paste.
-                    onStagePaste: defaultCommand == nil ? { stagePasteboard($0) } : nil,
-                    // A file DRAG landing on the field stages too — the backstop
-                    // behind the window-wide drop zone, so NSTextView's default
-                    // (paste the file's PATH as text) is never the outcome.
-                    onStageDrop: defaultCommand == nil ? { stageDrop($0) } : nil
+    // A command's results panel (the command-host webview — the page draws its
+    // own header + ✕): in-flow above the composer's banners (the bar's panel
+    // slot), occupying layout like the web's .cmd-panel, sized by the page's
+    // measure. Mounted PERMANENTLY at height 0 once the host exists, for three
+    // reasons: revealing by height (not insertion) animates as a real ease-up
+    // instead of SwiftUI's insertion fade; the page always has the pane's true
+    // width, so its height measure is right the first time (no post-reveal
+    // jump); and an attached webview keeps its rendering callbacks live.
+    @ViewBuilder private var commandPanel: some View {
+        if let host = commandHost {
+            // The command-host page suppresses its own border/shadow (the
+            // webview is edge-to-edge there) — this frame is the panel's
+            // chrome: a hairline and a subtle lift, matching the web's
+            // .cmd-panel. Both fade with visibility so the parked 0-height
+            // frame leaves no ghost line above the composer.
+            CommandPanelWebView(host: host)
+                .frame(height: panelVisible ? panelHeight : 0)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(.primary.opacity(panelVisible ? 0.08 : 0), lineWidth: 1)
                 )
-                    // The field's height is pushed by the field itself (measured
-                    // 1–9 lines) — SwiftUI never re-asks a representable when only
-                    // its content changes.
-                    .frame(height: composerHeight)
-                    // Claim the row's full width (the + and send buttons keep
-                    // their fixed sizes) — without this the HStack centres a
-                    // short pill around the representable's measured width.
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    // Regaining the app drops the caret into the message box, the
-                    // same courtesy the webview shell extends (focusComposer) —
-                    // but ONLY from the pane actually on screen (every instance's
-                    // pane stays mounted at opacity 0, and their writes were
-                    // stealing focus from the visible composer), and never over
-                    // an open ⌘K palette (its own handler re-asserts its field).
-                    .onReceive(NotificationCenter.default.publisher(
-                        for: NSApplication.didBecomeActiveNotification)) { _ in
-                        guard isActive, !app.showPalette else { return }
-                        DispatchQueue.main.async {
-                            if !app.showPalette { composerFocused = true }
-                        }
-                    }
-                    // Focus on open — asserted again a beat later AND when the
-                    // feed reveals: a FocusState write in onAppear races the
-                    // freshly-inserted (still invisible) field and loses.
-                    .onAppear {
-                        guard isActive else { return }
-                        composerFocused = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                            if isActive { composerFocused = true }
-                        }
-                    }
-                    .onChange(of: settled) { _, isSettled in
-                        if isSettled, isActive { composerFocused = true }
-                    }
-            }
-            // The web composer: a bordered pill on the panel background,
-            // not a filled grey field.
-            .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
-                .fill(.background))
-            .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
-                .strokeBorder(.quaternary, lineWidth: 1))
-            Button(action: sendDraft) {
-                if sendQueued {
-                    // Queued behind an in-flight upload — the web's .send-waiting.
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 28, height: 28)
-                } else {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(hasContent ? AnyShapeStyle(Color.accentColor)
-                                                    : AnyShapeStyle(.tertiary))
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(!hasContent)
-            .padding(.bottom, 4)
+                .shadow(color: .black.opacity(panelVisible ? 0.10 : 0), radius: 7, y: 2)
+                .padding(.horizontal, 8)
+                .allowsHitTesting(panelVisible)
+                .accessibilityHidden(!panelVisible)
         }
-        // Messages.app gives the input pill real breathing room below — the
-        // old 6pt read as cramped against the window edge.
-        .padding(EdgeInsets(top: 8, leading: 10, bottom: 12, trailing: 10))
     }
 
     private var hasContent: Bool {
@@ -1702,7 +1531,6 @@ struct NativeFeedView: View {
     // moment a draft turns into a "/" — see onChange(of: draft)). Re-points
     // `sink` at THIS mount every call, like the model-cache re-point pattern,
     // so a revisited thread's cached host talks to the pane on screen.
-    @discardableResult
     // The app-host projection queries (docs/native-apps.md phase 5): the
     // model asks the thread's command host to project app events it has no
     // built-in projection for. Lazy — the host webview only spins up when a
@@ -1717,6 +1545,7 @@ struct NativeFeedView: View {
         }
     }
 
+    @discardableResult // the "/" pre-warm wants the side effect, not the host
     private func ensureCommandHost() -> CommandHost? {
         guard let instance else { return nil }
         let host = commandHost ?? CommandHostCache.shared.host(
@@ -1755,10 +1584,10 @@ struct NativeFeedView: View {
                 // inline slot the default-command push-back uses.
                 setRouteNotice(from.isEmpty ? text : "\(from) — \(text)")
             case .commands(let rows):
-                // The thread's live command catalogue landed — the typeahead
-                // and the forwarding decision follow it from here.
+                // The thread's live command catalogue landed — the forwarding
+                // decision follows it from here, and the composer bar re-ranks
+                // its typeahead on the rows change (onChange(of: hostRows)).
                 hostRows = rows
-                refreshTypeahead()
             }
         }
         // Cross-thread command routing (docs/native-apps.md phase 3): the page
@@ -1892,10 +1721,11 @@ struct NativeFeedView: View {
         if model.send(wireDraft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
             staged = []
-            // Sending from an open thread view keeps it open and re-stages the
-            // reply to its root — the new reply folds in live and the next
-            // send continues the same thread, like iMessage (web parity).
-            if threadRootID != nil { stageThreadReply() } else { replyTo = nil }
+            // Overlay model only: sending from an open thread view keeps it
+            // open and re-stages the reply to its root, like iMessage (web
+            // parity). Docked, the channel bar stays on the channel — the
+            // pane's own composer carries the thread (sendPaneDraft).
+            if threadRootID != nil, !threadDocked { stageThreadReply() } else { replyTo = nil }
             sendQueued = false
         }
     }
@@ -1921,6 +1751,7 @@ struct NativeFeedView: View {
     private func threadOverlay(_ rootID: Int64) -> some View {
         ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
                         theme: theme, isGroup: isGroup,
+                        jumpTarget: threadJump, jumpTick: threadJumpTick,
                         onClose: closeThread,
                         onRootPaged: {
                             // The root just paged in — refresh the banner to its
@@ -1928,6 +1759,184 @@ struct NativeFeedView: View {
                             if editingID == nil, replyTo?.id == rootID { stageThreadReply() }
                         },
                         row: { m, showSender in threadBubble(m, showSender: showSender) })
+    }
+
+    // The DOCKED thread pane (spec §6): ReplyThreadView's panel content —
+    // header/✕, pinned root, paging note, reply rows — as a flush right-hand
+    // column with its OWN composer at the bottom, the web's
+    // .chatapp-thread-panel--docked. Root-paging and the empty-thread
+    // auto-close live in ReplyThreadView and ride along unchanged. No
+    // onRootPaged: there's no staged banner to refresh — the pane's reply
+    // target derives fresh at send. Its own menu scope, like the overlay, so
+    // ⌘T pops the catcher on the surface in front of the reader.
+    private func threadPane(_ rootID: Int64) -> some View {
+        VStack(spacing: 0) {
+            ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
+                            theme: theme, isGroup: isGroup, docked: true,
+                            jumpTarget: threadJump, jumpTick: threadJumpTick,
+                            onClose: closeThread,
+                            row: { m, showSender in
+                                threadBubble(m, showSender: showSender, pane: true)
+                            })
+            // An ended DM refuses new messages — the pane goes composer-less,
+            // like the channel bar giving way to the closed banner.
+            if !model.dmClosed {
+                Divider()
+                paneComposer
+            }
+        }
+        .frame(width: 340)
+        // The web dock's background: var(--panel), not the overlay's frosted
+        // material — a flush column sits on the window, not over the feed.
+        .background(theme.panel.resolved(scheme))
+        .environment(\.messageMenuScope, threadMenuScope)
+        // The web dock is a complementary landmark ("Reply thread"); the
+        // panel content inside carries the header/controls.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Reply thread")
+    }
+
+    // The pane's composer — a SECOND MessageComposerBar over its own state
+    // set. fixedReply marks it a pane bar (no reply banner, no ✕ — the
+    // target is the thread's root, derived fresh at send in sendPaneDraft);
+    // commands stay off, so "/" text sends verbatim (spec risk 3). The edit
+    // banner DOES render here (§10.5): editing a thread reply from the pane
+    // is legitimate, with its ✕ cancelling back to the plain reply state.
+    private var paneComposer: some View {
+        MessageComposerBar(
+            model: model,
+            theme: theme,
+            fixedReply: { threadRootID.map { model.threadReplyRef(root: $0) } },
+            allowCommands: false,
+            placeholder: "Reply…",
+            isActive: isActive,
+            settled: settled,
+            formatAsYouType: formatAsYouType,
+            roster: roster,
+            myUserId: myUserId,
+            hasBot: hasBot,
+            appCommands: [],
+            hostRows: [],
+            mentionAvatar: mentionAvatar,
+            draft: $paneDraft,
+            composerFocused: $paneFocused,
+            controller: paneController,
+            staged: paneStaged,
+            sendQueued: paneSendQueued,
+            replyTo: nil,
+            editingID: paneEditingID,
+            routeNotice: nil,
+            busyText: paneBusyText,
+            onSend: sendPaneDraft,
+            onPickFiles: defaultCommand == nil ? { pickFiles(into: .pane) } : nil,
+            onUnstage: { s in
+                paneStaged.removeAll { $0.id == s.id }
+                firePaneQueuedSend() // cancels or releases a queued send
+            },
+            onCancelReply: {}, // never rendered — fixedReply is non-nil
+            onCancelEdit: cancelPaneEdit,
+            onDraftChanged: { text in
+                // Same thread, same typing beats; no "/" host pre-warm — the
+                // pane runs no commands.
+                model.typingBeat(active: !text.isEmpty && paneEditingID == nil)
+            },
+            onEscapeFallback: {
+                // The pane's ladder, innermost first (after the bar's own
+                // typeahead): an armed edit cancels — the same peel as its
+                // banner ✕, handled here too so it doesn't hinge on AppKit's
+                // key-equivalent-vs-keyDown order — then typed content makes
+                // Escape a no-op (keyboard Escape is never destructive of a
+                // draft or staged files, the channel bar's rule; a deliberate
+                // close with content is the ✕), and only an EMPTY pane
+                // composer closes the thread — the overlay's contract.
+                if paneEditingID != nil {
+                    cancelPaneEdit()
+                    return true
+                }
+                if paneHasContent { return false }
+                closeThread()
+                return true
+            },
+            ownsCancelKey: paneFocused,
+            onEditLatest: {
+                // ↑ edits the latest own message IN THIS THREAD (root
+                // included — it's pinned right here), not the channel's.
+                guard let rootID = threadRootID,
+                      let last = ChatFeedModel.threadItems(in: model.messages, root: rootID)
+                          .last(where: { $0.mine && !$0.action })
+                else { return false }
+                startPaneEdit(last)
+                return true
+            },
+            onStagePaste: defaultCommand == nil ? { stagePasteboard($0, into: .pane) } : nil,
+            onStageDrop: defaultCommand == nil ? { stageDrop($0, into: .pane) } : nil,
+            panel: EmptyView()
+        )
+    }
+
+    private var paneHasContent: Bool {
+        !paneDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !paneStaged.isEmpty
+    }
+
+    private var paneUploadsInFlight: Bool {
+        paneStaged.contains { $0.attachment == nil }
+    }
+
+    private var paneWireDraft: String {
+        let wire = paneController.serializedMarkdown(escapeLiterals: !formatAsYouType)
+        return wire.isEmpty ? paneDraft : wire
+    }
+
+    // The pane's send: a replyTo reply flagged thread-only (ReplyRef.thread
+    // — it lives in the thread, never as a main-feed bubble; Slack's model)
+    // — no command routing, no default-command detour (matching the web pane
+    // composer). The reply target derives FRESH here (ChatFeedModel
+    // .replyTarget semantics): the root may have paged in, or the chain's
+    // deepest snapshot improved, since the pane opened.
+    private func sendPaneDraft() {
+        // An edit replaces the message in place — same rule as the channel bar.
+        if let id = paneEditingID {
+            if model.edit(id, text: paneWireDraft) { cancelPaneEdit() }
+            return
+        }
+        guard paneHasContent, let rootID = threadRootID else { return }
+        // Mid-upload, the send queues instead of blocking (web PR #269).
+        guard !paneUploadsInFlight else {
+            paneSendQueued = true
+            return
+        }
+        // Only clear once the send reaches the socket — a down socket keeps
+        // the draft to resend, never silently drops it (the web's rule).
+        if model.send(paneWireDraft, attachments: paneStaged.compactMap(\.attachment),
+                      replyTo: model.threadReplyRef(root: rootID).inThread()) {
+            paneDraft = ""
+            paneStaged = []
+            paneSendQueued = false
+            paneFocused = true // the next reply continues the thread (web parity)
+        }
+    }
+
+    private func firePaneQueuedSend() {
+        guard paneSendQueued else { return }
+        guard paneHasContent else {
+            paneSendQueued = false
+            return
+        }
+        if !paneUploadsInFlight {
+            paneSendQueued = false
+            sendPaneDraft()
+        }
+    }
+
+    private func startPaneEdit(_ m: ChatFeedModel.Message) {
+        paneEditingID = m.id
+        paneDraft = m.raw.text ?? m.text
+        paneFocused = true
+    }
+
+    private func cancelPaneEdit() {
+        paneEditingID = nil
+        paneDraft = ""
     }
 
     // The feed hands the lightbox its downsampled thumbnail so the zoom opens
@@ -1952,6 +1961,7 @@ struct NativeFeedView: View {
         var actions = MessageActions(
             canEdit: model.canEdit(m),
             onReply: { startReply(m) },
+            onReplyInThread: { replyInThread(m) },
             onEdit: { startEdit(m) },
             onDelete: { model.deleteMessage(m.id) },
             onCopy: {
@@ -1982,17 +1992,36 @@ struct NativeFeedView: View {
         return actions
     }
 
+    // Routing (spec §10.5): Reply/Edit on a bubble rendered INSIDE the docked
+    // pane target the PANE's bar — Reply just puts the caret there (its fixed
+    // reply already targets this thread's root), Edit stages on it. Main-feed
+    // bubbles keep the channel bar (messageActions above), unchanged.
+    private func paneMessageActions(_ m: ChatFeedModel.Message) -> MessageActions {
+        var actions = messageActions(m, times: false)
+        actions.onReply = { paneFocused = true }
+        // "Reply in Thread" from inside the pane would resolve to the thread
+        // already open and do exactly what Reply does here (put the caret in
+        // the pane's bar) — two rows for one act is noise, so the pane's
+        // menus omit it. (The web keeps it as a harmless refocus; the Mac
+        // NSMenu is denser, so it drops.)
+        actions.onReplyInThread = nil
+        actions.onEdit = { startPaneEdit(m) }
+        return actions
+    }
+
     @ViewBuilder
-    private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
+    private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool,
+                              pane: Bool = false) -> some View {
         // The muted fold holds inside the thread view too (#578).
         if model.foldsAsMuted(m) {
             MutedMessageStub { model.revealMuted(m.id) }
         } else {
-            threadMessageBubble(m, showSender: showSender)
+            threadMessageBubble(m, showSender: showSender, pane: pane)
         }
     }
 
-    private func threadMessageBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
+    private func threadMessageBubble(_ m: ChatFeedModel.Message, showSender: Bool,
+                                     pane: Bool = false) -> some View {
         MessageBubble(message: m, showSender: showSender,
                       senderName: model.senderName(m),
                       theme: theme,
@@ -2005,7 +2034,7 @@ struct NativeFeedView: View {
                       onFileTap: { att in download(att) },
                       onVideoTap: { att, frame in playVideo(att, from: frame) },
                       downloading: videoDownload,
-                      actions: messageActions(m, times: false),
+                      actions: pane ? paneMessageActions(m) : messageActions(m, times: false),
                       dragItem: { att in
                           guard att.isImage || att.isVideo else { return nil }
                           return AttachmentDragItem(filename: att.name ?? (att.isImage ? "photo.jpg" : "video.mp4"),
@@ -2017,6 +2046,41 @@ struct NativeFeedView: View {
                           app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                     sourceFrame: frame)
                       })
+        // The jump wave, on the thread surface (jumpIntoThread's target).
+        .jumpWave(on: m.id == threadDanceID, tick: threadDanceTick)
+    }
+
+    // A jump whose target lives only in its thread — loaded, but absent from
+    // the transcript (mainFeedItems: a thread reply with its root on screen):
+    // open the docked pane on the root (a no-op when already open there),
+    // then land on THAT reply inside it and wave it — the feed jump's two
+    // beats, on the pane. The web lands inside .chatapp-thread-msgs the same
+    // way, so a search hit or media-sheet jump never dead-ends on "the
+    // newest reply" instead of the one asked for.
+    private func jumpIntoThread(_ target: ChatFeedModel.Message) {
+        guard let root = target.threadRootID ?? target.reply?.id, root > 0 else { return }
+        openThread(root)
+        threadJump = target.id
+        threadJumpTick += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            threadDanceID = target.id
+            threadDanceTick += 1
+        }
+    }
+
+    // "Reply in Thread" (thread-pane spec §3.5; web openReplyThread): open
+    // the message's thread anchored on its resolved ROOT — replyTarget
+    // semantics, so replying to a reply joins the existing thread rather than
+    // forking one on the reply — with the caret in the pane's bar (openThread
+    // claims that focus). The thread already open on that root: just the
+    // caret, the same as Reply on one of the pane's own bubbles.
+    private func replyInThread(_ m: ChatFeedModel.Message) {
+        guard let rootID = model.replyTarget(for: m).id, rootID > 0 else { return }
+        if threadRootID == rootID {
+            if threadDocked { paneFocused = true } else { stageThreadReply() }
+        } else {
+            openThread(rootID)
+        }
     }
 
     private func openThread(_ rootID: Int64) {
@@ -2024,17 +2088,34 @@ struct NativeFeedView: View {
         // Freeze the header stand-in NOW (web threadFallback) — the deepest
         // quoted snapshot in loaded state, in case the root never pages in.
         threadFallback = model.threadReplyRef(root: rootID)
+        // A fresh open lands at the newest reply — never on a stale jump
+        // target from an earlier one (jumpIntoThread re-aims right after).
+        threadJump = nil
+        // Switching roots with the pane open: the old thread's half-typed
+        // draft or in-flight edit must not leak into the new one.
+        if threadDocked, threadRootID != nil { resetPaneComposer() }
         withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
-        stageThreadReply()
+        if threadDocked {
+            // The channel bar stays on the channel — no staging; the pane's
+            // composer derives its reply fresh at send. Opening puts the
+            // caret in the pane's bar (its onAppear claims focus on first
+            // mount; this write covers a root SWITCH, when the bar is
+            // already mounted — the channel field resigns via onFocusChange).
+            paneFocused = true
+        } else {
+            stageThreadReply()
+        }
     }
 
     // Stage the composer's reply on the thread's root — the view's composer
     // contract ("Replying to <root author>"). A reply displaces an in-flight
-    // edit; desktop focuses the composer, like the web.
+    // edit; desktop focuses the composer, like the web. Flagged thread-only:
+    // a send from an open thread view lives in the thread (the same flag the
+    // docked pane's bar sets), never as a main-feed bubble.
     private func stageThreadReply() {
         guard let rootID = threadRootID else { return }
         editingID = nil
-        replyTo = model.threadReplyRef(root: rootID)
+        replyTo = model.threadReplyRef(root: rootID).inThread()
         composerFocused = true
     }
 
@@ -2042,9 +2123,35 @@ struct NativeFeedView: View {
         guard let rootID = threadRootID else { return }
         withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
         threadFallback = nil
-        // Leaving the thread drops its staged reply — never an unrelated one
-        // staged since (an edit clears replyTo itself, so that survives).
-        if replyTo?.id == rootID { replyTo = nil }
+        threadJump = nil
+        if threadDocked {
+            // The pane's composer dies with the pane (the web's docked pane
+            // block is destroyed on close); focus returns to the channel bar
+            // — but only on the pane actually on screen: every visited space
+            // stays mounted hidden, and the empty-thread auto-close fires on
+            // parked views too, which must never steal first responder from
+            // the visible space (the same isActive gate every focus claim
+            // in this file wears).
+            resetPaneComposer()
+            paneFocused = false
+            if isActive { composerFocused = true }
+        } else {
+            // Leaving the overlay drops its staged reply — never an unrelated
+            // one staged since (an edit clears replyTo itself, so that
+            // survives). Docked, a reply armed on the root from the MAIN feed
+            // is the reader's own staging — leave it alone.
+            if replyTo?.id == rootID { replyTo = nil }
+        }
+    }
+
+    // ---- the docked pane's composer state (thread-pane spec §6) ------------
+
+    private func resetPaneComposer() {
+        paneDraft = ""
+        paneStaged = []
+        paneEditingID = nil
+        paneSendQueued = false
+        paneBusyText = nil
     }
 
     // ---- reply / edit staging (the composer banners) ----------------------
@@ -2056,11 +2163,13 @@ struct NativeFeedView: View {
         composerFocused = true
     }
 
-    // While the thread view is open its staged reply IS the view's composer
-    // state — cancelling it (the banner's ✕, or Escape via .cancelAction)
-    // means leaving the thread, web parity.
+    // While the OVERLAY thread view is open its staged reply IS the view's
+    // composer state — cancelling it (the banner's ✕, or Escape via
+    // .cancelAction) means leaving the thread, web parity. Docked, the
+    // channel bar's banner is always the reader's own staging: cancel just
+    // cancels, and the pane closes through its own Escape/✕.
     private func cancelReply() {
-        if threadRootID != nil { closeThread() } else { replyTo = nil }
+        if threadRootID != nil, !threadDocked { closeThread() } else { replyTo = nil }
     }
 
     private func startEdit(_ m: ChatFeedModel.Message) {
@@ -2073,42 +2182,11 @@ struct NativeFeedView: View {
     private func cancelEdit() {
         editingID = nil
         draft = ""
-        // An edit inside an open thread view borrowed the composer (startEdit
-        // clears replyTo); hand it back so the next send still continues the
-        // thread (web cancelEdit).
-        if threadRootID != nil { stageThreadReply() }
-    }
-
-    private func composerBanner(_ title: String, detail: String?,
-                                onCancel: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 12, weight: .semibold))
-                if let detail, !detail.isEmpty {
-                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer()
-            Button(action: onCancel) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.tertiary)
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        // Opaque panel card: the banner floats over the feed since the inset
-        // lost its .bar slab, and messages/typing showed straight through it.
-        // A stroked edge, NOT a shadow — a shadow inside safeAreaInset made
-        // the hosted scroll content vanish entirely on macOS.
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(theme.panel.resolved(scheme)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(.primary.opacity(0.10)))
-        .padding(.horizontal, 10)
-        .padding(.top, 6)
+        // Overlay model: an edit inside an open thread view borrowed the
+        // composer (startEdit clears replyTo); hand it back so the next send
+        // still continues the thread (web cancelEdit). Docked edits ride the
+        // pane's own bar (cancelPaneEdit), so nothing to hand back.
+        if threadRootID != nil, !threadDocked { stageThreadReply() }
     }
 
     // A queued send resolves whenever the staged set changes: nothing left to
@@ -2125,17 +2203,36 @@ struct NativeFeedView: View {
         }
     }
 
+    // Which composer a staged file lands on: the channel bar or the docked
+    // thread pane's. Threaded through the one staging/upload pipeline below
+    // so both bars share it — each keeps its own chip list and busy line.
+    private enum ComposerTarget { case main, pane }
+
+    private func stagedBinding(_ target: ComposerTarget) -> Binding<[Staged]> {
+        target == .main ? $staged : $paneStaged
+    }
+
+    private func setStageBusy(_ text: String?, _ target: ComposerTarget) {
+        switch target {
+        case .main: busyText = text
+        case .pane: paneBusyText = text
+        }
+    }
+
     // Stage photos / allowlisted documents: read, downscale+re-encode (images),
     // encrypt, upload — all native (ChatFeedModel.uploadImage/uploadFile); the
     // chip flips from spinner to icon when its blob id comes back.
-    private func pickFiles() {
+    private func pickFiles(into target: ComposerTarget = .main) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = true
         panel.begin { response in
             guard response == .OK else { return }
-            for url in panel.urls { stage(url) }
-            composerFocused = true
+            for url in panel.urls { stage(url, into: target) }
+            switch target {
+            case .main: composerFocused = true
+            case .pane: paneFocused = true
+            }
         }
     }
 
@@ -2144,17 +2241,18 @@ struct NativeFeedView: View {
     // paste-to-upload). Returns whether anything staged, so the field knows
     // the paste was (partly) consumed. Drops ride their own pipeline
     // (stageDrop) — a drag can also carry file PROMISES, which a paste never does.
-    private func stagePasteboard(_ pb: NSPasteboard) -> Bool {
+    private func stagePasteboard(_ pb: NSPasteboard, into target: ComposerTarget = .main) -> Bool {
         if let urls = pb.readObjects(forClasses: [NSURL.self]) as? [URL] {
             let files = urls.filter(\.isFileURL)
             if !files.isEmpty {
-                files.forEach { stage($0) }
+                files.forEach { stage($0, into: target) }
                 return true
             }
         }
         for type in [NSPasteboard.PasteboardType.png, .tiff] {
             guard let data = pb.data(forType: type) else { continue }
-            stage(data: data, name: "pasted.png", type: type == .png ? .png : .tiff)
+            stage(data: data, name: "pasted.png", type: type == .png ? .png : .tiff,
+                  into: target)
             return true
         }
         return false
@@ -2167,7 +2265,7 @@ struct NativeFeedView: View {
     // URLs win over promises when a drag carries both, so one item never
     // stages twice.
     @discardableResult
-    private func stageDrop(_ pb: NSPasteboard) -> Bool {
+    private func stageDrop(_ pb: NSPasteboard, into target: ComposerTarget = .main) -> Bool {
         // Verification tap (types, never content) — drags arrive in wildly
         // different shapes per source app; this is how the next "my drag
         // doesn't work" gets diagnosed without an instrumented build.
@@ -2175,7 +2273,7 @@ struct NativeFeedView: View {
         if let urls = pb.readObjects(forClasses: [NSURL.self],
                                      options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
-            urls.forEach { stage($0) }
+            urls.forEach { stage($0, into: target) }
             return true
         }
         if let receivers = pb.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver],
@@ -2190,7 +2288,7 @@ struct NativeFeedView: View {
                         Logger.identity.error("drop promise failed: \(String(describing: error), privacy: .public)")
                         return
                     }
-                    DispatchQueue.main.async { stage(url) }
+                    DispatchQueue.main.async { stage(url, into: target) }
                 }
             }
             return true
@@ -2198,7 +2296,7 @@ struct NativeFeedView: View {
         for type in [NSPasteboard.PasteboardType.png, .tiff] {
             guard let data = pb.data(forType: type) else { continue }
             stage(data: data, name: type == .png ? "dropped.png" : "dropped.tiff",
-                  type: type == .png ? .png : .tiff)
+                  type: type == .png ? .png : .tiff, into: target)
             return true
         }
         return false
@@ -2212,7 +2310,7 @@ struct NativeFeedView: View {
         return q
     }()
 
-    private func stage(_ url: URL) {
+    private func stage(_ url: URL, into target: ComposerTarget = .main) {
         // A dropped/picked file can be tens of MB — the read happens off main
         // (Data(contentsOf:) is a synchronous disk read on the staging frame,
         // #465's Mac twin).
@@ -2221,21 +2319,25 @@ struct NativeFeedView: View {
                                                  operation: { try? Data(contentsOf: url) }).value
             else { return }
             stage(data: data, name: url.lastPathComponent,
-                  type: UTType(filenameExtension: url.pathExtension))
+                  type: UTType(filenameExtension: url.pathExtension), into: target)
         }
     }
 
-    private func stage(data: Data, name: String, type: UTType?) {
+    private func stage(data: Data, name: String, type: UTType?,
+                       into target: ComposerTarget = .main) {
+        // The target bar's chip list (main or the docked pane's) — the whole
+        // pipeline below reads/writes through this one binding.
+        let staged = stagedBinding(target)
         let isImage = type?.conforms(to: .image) ?? false
         let isVideo = type?.conforms(to: .movie) ?? false
         // Any file type stages — size is the only gate (matching the web).
         if isVideo, data.count > maxVideoUploadBytes {
-            busyText = "\(name): videos are capped at 50 MB"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
+            setStageBusy("\(name): videos are capped at 50 MB", target)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { setStageBusy(nil, target) }
             return
         }
         let entry = Staged(name: name, isImage: isImage)
-        staged.append(entry)
+        staged.wrappedValue.append(entry)
         if isImage {
             // The chip's thumbnail is a full image decode + downscale — off
             // main like the upload's own processing; the chip upgrades from
@@ -2244,8 +2346,8 @@ struct NativeFeedView: View {
             Task {
                 if let thumb = await Task.detached(priority: .userInitiated,
                                                    operation: { processImage(data, maxDim: 288) }).value,
-                   let i = staged.firstIndex(where: { $0.id == entryID }) {
-                    staged[i].preview = PlatformImage(data: thumb.bytes)
+                   let i = staged.wrappedValue.firstIndex(where: { $0.id == entryID }) {
+                    staged.wrappedValue[i].preview = PlatformImage(data: thumb.bytes)
                 }
             }
         }
@@ -2255,14 +2357,14 @@ struct NativeFeedView: View {
             let entryID = entry.id
             Task {
                 if let poster = await videoPosterImage(data: data, mimeType: type?.preferredMIMEType),
-                   let i = staged.firstIndex(where: { $0.id == entryID }) {
-                    staged[i].preview = poster
+                   let i = staged.wrappedValue.firstIndex(where: { $0.id == entryID }) {
+                    staged.wrappedValue[i].preview = poster
                 }
             }
         }
         let onProgress: @MainActor (Double) -> Void = { p in
-            if let i = staged.firstIndex(where: { $0.id == entry.id }) {
-                staged[i].progress = p
+            if let i = staged.wrappedValue.firstIndex(where: { $0.id == entry.id }) {
+                staged.wrappedValue[i].progress = p
             }
         }
         Task {
@@ -2276,14 +2378,18 @@ struct NativeFeedView: View {
                 att = await model.uploadFile(data, name: name, mimeType: type?.preferredMIMEType,
                                              onProgress: onProgress)
             }
-            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
-                staged[i].attachment = att
+            if let att, let i = staged.wrappedValue.firstIndex(where: { $0.id == entry.id }) {
+                staged.wrappedValue[i].attachment = att
             } else {
-                staged.removeAll { $0.id == entry.id }
-                if att == nil { busyText = "couldn't upload \(name)" }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
+                staged.wrappedValue.removeAll { $0.id == entry.id }
+                if att == nil { setStageBusy("couldn't upload \(name)", target) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { setStageBusy(nil, target) }
             }
-            fireQueuedSend() // the batch resolving may release a queued send
+            // The batch resolving may release a queued send — on ITS bar.
+            switch target {
+            case .main: fireQueuedSend()
+            case .pane: firePaneQueuedSend()
+            }
         }
     }
 
@@ -2307,7 +2413,15 @@ struct NativeFeedView: View {
     }
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {
-        guard model.messages.contains(where: { $0.id == id }) else { return }
+        guard let target = model.messages.first(where: { $0.id == id }) else { return }
+        // Loaded but not in the transcript = a thread-only reply whose root
+        // is loaded (mainFeedItems): its bubble is in the pane, so land
+        // there. (With the root unloaded it degrades to an inline bubble and
+        // the ordinary scroll below finds it.)
+        if !model.feedMessages.contains(where: { $0.id == id }) {
+            jumpIntoThread(target)
+            return
+        }
         // Already fully in view (with a little headroom for the wave)? Don't
         // yank the feed around — just wave where it stands.
         if let f = frames.rows[id], f.minY >= 12, f.maxY <= frames.viewport.height - 4 {
@@ -2399,6 +2513,484 @@ struct NativeFeedView: View {
             n += 1
         } while fm.fileExists(atPath: candidate.path)
         return candidate
+    }
+}
+
+// Attachments staged on the draft: picked → uploading (spinner) → ready.
+// Several can ride one message, like the web's pending list. File scope:
+// NativeFeedView owns the upload pipeline that fills these; MessageComposerBar
+// renders them as chips.
+struct Staged: Identifiable {
+    let id = UUID()
+    let name: String
+    let isImage: Bool
+    var preview: PlatformImage? // image picks show a real thumbnail (web-style)
+    var progress = 0.0          // request-body bytes sent, 0…1
+    var attachment: Attachment? // nil while the encrypt+upload is in flight
+}
+
+// The chat composer as ONE instantiable view — extracted from NativeFeedView
+// so the docked reply-thread pane can mount a SECOND composer, with its own
+// draft and typeahead, beside the main bar. The bar owns only what is
+// genuinely composer-internal (caret, measured field height, the typeahead);
+// everything code outside the composer reaches — the draft (startEdit writes
+// it), focus (pane switches claim/release it), reply/edit staging (thread
+// open/close, ⌘R), the staged uploads (the window drop zone feeds them), the
+// command host — stays with the container and arrives as bindings/values/
+// closures, so a second instance is just a second container state set.
+//
+// The two presentation knobs (the thread-pane spec §6):
+// - fixedReply: nil = the MAIN bar — user-armed reply/edit banners. Non-nil =
+//   a pane bar: the reply target derives fresh at send time (inside the
+//   container's onSend), so no reply banner and no cancel-✕ render here.
+// - allowCommands: false = no slash-command typeahead — "/" text sends
+//   verbatim (the container's onSend skips command routing and passes no
+//   panel). @mention and :emoji: completion still work.
+struct MessageComposerBar<Panel: View>: View {
+    let model: ChatFeedModel
+    let theme: ChatTheme
+    let fixedReply: (() -> ReplyRef?)?
+    let allowCommands: Bool
+    let placeholder: String
+    // The container's pane-visibility + reveal gates the focus handlers key
+    // off — every opened instance's pane stays mounted hidden (RootView's
+    // ZStack), so only the on-screen bar may claim first responder.
+    let isActive: Bool
+    let settled: Bool
+    let formatAsYouType: Bool
+    // Typeahead inputs (the web shell.js typeaheadItems' arguments).
+    let roster: [RosterEntry]
+    let myUserId: String
+    let hasBot: Bool
+    let appCommands: [(name: String, desc: String)]
+    let hostRows: [CommandRow]
+    let mentionAvatar: (String) -> AvatarSource?
+    // Container-owned composer state (written from outside the bar — see the
+    // header comment).
+    @Binding var draft: String
+    @Binding var composerFocused: Bool
+    // Programmatic edits (typeahead splice, panel inserts) act on the view via
+    // the controller, so the caret survives them. Container-held: the command
+    // host's sink inserts through it.
+    let controller: MacComposerController
+    let staged: [Staged]
+    let sendQueued: Bool
+    let replyTo: ReplyRef?
+    let editingID: Int64?
+    let routeNotice: String?
+    let busyText: String?
+    // Actions the container supplies — the send path, the staging pipeline
+    // and the command host stay with it (they reach thread/instance state).
+    let onSend: () -> Void
+    let onPickFiles: (() -> Void)?      // nil hides the "+" (default-command threads)
+    let onUnstage: (Staged) -> Void
+    let onCancelReply: () -> Void
+    let onCancelEdit: () -> Void
+    let onDraftChanged: (String) -> Void // typing beat + "/" host pre-warm
+    let onEscapeFallback: () -> Bool     // the container's next Escape layer (command panel)
+    // Whether THIS bar's banner ✕ carries the Escape key equivalent
+    // (.cancelAction). Two bars can show banners at once (channel + docked
+    // pane), and two cancelAction buttons would race on AppKit's
+    // key-equivalent walk — so the container hands the key to exactly one:
+    // the bar whose field has focus, the channel bar when focus is in
+    // neither (today's single-bar behaviour).
+    let ownsCancelKey: Bool
+    // ↑ on an empty draft edits the latest editable message in THIS bar's
+    // SCOPE — the channel feed, or the docked pane's thread — so the
+    // container finds it and stages the edit; returns whether it did.
+    let onEditLatest: () -> Bool
+    let onStagePaste: ((NSPasteboard) -> Bool)?
+    let onStageDrop: ((NSPasteboard) -> Bool)?
+    // The container's command-panel slot, between the typeahead and the
+    // banners (the main bar mounts the command-host webview here; a
+    // commands-off bar passes an EmptyView).
+    let panel: Panel
+
+    // ---- bar-owned state ----------------------------------------------------
+    // The caret as a UTF-16 offset into `draft` — real caret tracking for the
+    // typeahead (the old TextField could only assume caret-at-end).
+    @State private var composerCaret = 0
+    // The field's measured height (1–9 lines), pushed by the field on every
+    // content/width/font change — SwiftUI never re-asks a representable.
+    @State private var composerHeight: CGFloat = 22
+    // The active typeahead: the token under the caret + its ranked candidates.
+    @State private var taToken: ComposerToken?
+    @State private var taItems: [TypeaheadItem] = []
+    @State private var taIndex = 0
+
+    @EnvironmentObject private var app: MacAppState
+    @Environment(\.chatFontSize) private var chatFontSize
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !taItems.isEmpty, let token = taToken {
+                TypeaheadStrip(items: taItems, selected: taIndex,
+                               mentionAvatar: mentionAvatar) { pick($0, token: token) }
+                    .padding(.horizontal, 10)
+            }
+            panel
+            if fixedReply == nil, let replyTo {
+                composerBanner("Replying to \(replyTo.name ?? "")",
+                               detail: replyTo.snippet,
+                               cancelLabel: "Cancel reply") { onCancelReply() }
+            }
+            if editingID != nil {
+                composerBanner("Editing message", detail: nil,
+                               cancelLabel: "Cancel edit") { onCancelEdit() }
+            }
+            VStack(spacing: 0) {
+                // A default command's push-back ("when should I remind you?")
+                // — inline above the composer, occupying layout, never floating.
+                if let routeNotice {
+                    Text(routeNotice)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                }
+                composerRow
+                // Transient feedback only (downloads, upload errors) — no
+                // permanent status line.
+                if let busyText {
+                    Text(busyText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(4)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            // iMessage-style: a within-window frost (FrostedBand) — matches the
+            // chat stream's surface exactly at rest (blurring the same window
+            // background it sits on) while messages scrolling underneath ghost
+            // through the glass. Only the input row wears it — the typeahead/
+            // banners above stay transparent floaters.
+            .background(FrostedBand())
+        }
+        .onChange(of: draft) { _, text in
+            refreshTypeahead()
+            onDraftChanged(text)
+        }
+        // Caret moves (clicks / arrows) can enter or leave a token with the
+        // text unchanged — re-check, like the web composer's keyup handler.
+        .onChange(of: composerCaret) { _, _ in refreshTypeahead() }
+        // The thread's live command rows landing re-ranks an open "/" menu —
+        // this stands in for the direct refreshTypeahead() the container's
+        // command-host sink used to make when the state all lived together.
+        .onChange(of: hostRows) { _, _ in refreshTypeahead() }
+    }
+
+    // The token under the REAL caret (MacComposerField tracks it). The field
+    // reports UTF-16, the tokenizer speaks Characters — convert at the
+    // boundary, exactly as the iOS screens do.
+    private func refreshTypeahead() {
+        let utf16 = min(max(composerCaret, 0), draft.utf16.count)
+        let idx = String.Index(utf16Offset: utf16, in: draft)
+        let charCaret = draft.distance(from: draft.startIndex, to: idx)
+        taToken = composerToken(draft, caret: charCaret)
+        // A commands-off bar never menus a "/" draft — the text sends
+        // verbatim, matching the web pane composer (cfg.commands:false).
+        if !allowCommands, taToken?.kind == .command { taToken = nil }
+        taItems = taToken.map {
+            typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
+                           appCommands: appCommands, displayNames: model.senderNames,
+                           rows: hostRows)
+        } ?? []
+        taIndex = 0
+    }
+
+    // Accept a candidate: splice it over the token (trigger → caret), exactly
+    // like the web's acceptTypeahead.
+    private func pick(_ item: TypeaheadItem, token: ComposerToken) {
+        // Splice trigger → caret, PRESERVING the tail after the caret (the old
+        // TextField assumed caret-at-end and dropped it). Characters → UTF-16
+        // at the boundary; the field edits itself via the controller, so the
+        // caret lands right after the insert.
+        let chars = Array(draft)
+        let utf16 = min(max(composerCaret, 0), draft.utf16.count)
+        let idx = String.Index(utf16Offset: utf16, in: draft)
+        let charCaret = draft.distance(from: draft.startIndex, to: idx)
+        let start = min(token.start, chars.count)
+        let end = min(max(charCaret, start), chars.count)
+        let head = String(chars[0..<start])
+        let span = String(chars[start..<end])
+        controller.insert(item.insert, replacingUTF16: NSRange(
+            location: (head as NSString).length, length: (span as NSString).length))
+        taToken = nil
+        taItems = []
+        composerFocused = true
+    }
+
+    // The staged attachments, Messages-style: INSIDE the input pill, above
+    // the text, so the attachment and its caption visibly travel as one
+    // message. Images show a real rounded thumbnail with the ✕ overlapping
+    // its corner and the upload ring over the middle; files keep a pill.
+    private var stagedChips: some View {
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(staged) { s in
+                if let preview = s.preview {
+                    imageChip(s, preview: preview)
+                } else {
+                    pillChip(s)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+    }
+
+    private func imageChip(_ s: Staged, preview: PlatformImage) -> some View {
+        ZStack {
+            Image(platform: preview)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 96, height: 96)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if s.attachment == nil {
+                uploadRing(s.progress)
+                    .frame(width: 26, height: 26)
+            }
+        }
+        // Video thumbs wear a small play badge so they read as clips.
+        .overlay(alignment: .bottomLeading) {
+            if !s.isImage {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.white)
+                    .padding(4)
+                    .background(Circle().fill(.black.opacity(0.55)))
+                    .padding(4)
+            }
+        }
+        .overlay(alignment: .topTrailing) { unstageButton(s).offset(x: 7, y: -7) }
+        .padding(.top, 7) // room for the overlapping ✕
+        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+    }
+
+    private func pillChip(_ s: Staged) -> some View {
+        HStack(spacing: 6) {
+            if s.attachment == nil {
+                uploadRing(s.progress).frame(width: 15, height: 15)
+            } else {
+                Text(fileIcon(s.name)).font(.system(size: 15))
+            }
+            Text(s.name).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+            unstageButton(s)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(.primary.opacity(0.06)))
+        .frame(maxWidth: 200)
+    }
+
+    private func uploadRing(_ progress: Double) -> some View {
+        ZStack {
+            Circle().stroke(.white.opacity(0.45), lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: max(0.03, progress))
+                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.1), value: progress)
+        }
+        .shadow(color: .black.opacity(0.4), radius: 2)
+    }
+
+    private func unstageButton(_ s: Staged) -> some View {
+        Button {
+            onUnstage(s)
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 15))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .gray)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Remove \(s.name)")
+    }
+
+    private var composerRow: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            // The web composer's "+": stage photos and allowlisted documents.
+            // The container passes nil in a default-command thread (To-do) —
+            // text-only surface, matching the web and iOS composers.
+            if let onPickFiles {
+                Button(action: onPickFiles) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 28)) // same weight as the send button
+                        // Messages.app: a real glyph on the disc — white in
+                        // dark mode, dark grey in light — not the knocked-out
+                        // transparent plus the monochrome fill gave.
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(scheme == .dark ? Color.white : Color(white: 0.3),
+                                         .tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Attach files")
+                .padding(.bottom, 4)
+            }
+            // ONE pill around attachments and text, the Messages read: what's
+            // staged and what's typed are visibly the same message.
+            VStack(alignment: .leading, spacing: 0) {
+                if !staged.isEmpty {
+                    stagedChips
+                }
+                // The NSTextView-backed field (MacComposerField): a real caret —
+                // mid-text typeahead, Shift/⌥+Return newlines AT the caret (#819),
+                // caret-preserving splices — and the base the rich stages of #890
+                // build on. Plain text at this stage. Typeahead keys route through
+                // the handlers: ↑↓ move, Tab/Return accept, Esc dismisses — Return
+                // falls through to send when no menu is up; ↑ on an empty draft
+                // edits the last message.
+                MacComposerField(
+                    text: $draft,
+                    focused: $composerFocused,
+                    height: $composerHeight,
+                    caret: $composerCaret,
+                    placeholder: placeholder,
+                    fontSize: chatFontSize, // the feed's reading size, like the web composer
+                    // Queued behind an upload = the message is committed; editing
+                    // what's about to auto-send would race it.
+                    isDisabled: sendQueued,
+                    formatAsYouType: formatAsYouType,
+                    controller: controller,
+                    onSend: onSend,
+                    onMoveUp: {
+                        if !taItems.isEmpty {
+                            taIndex = (taIndex + taItems.count - 1) % taItems.count
+                            return true
+                        }
+                        if draft.isEmpty, editingID == nil { return onEditLatest() }
+                        return false
+                    },
+                    onMoveDown: {
+                        guard !taItems.isEmpty else { return false }
+                        taIndex = (taIndex + 1) % taItems.count
+                        return true
+                    },
+                    onAccept: {
+                        guard !taItems.isEmpty, let token = taToken else { return false }
+                        pick(taItems[taIndex], token: token)
+                        return true
+                    },
+                    onEscape: {
+                        if !taItems.isEmpty {
+                            taToken = nil
+                            taItems = []
+                            return true
+                        }
+                        // Deeper Escape layers belong to the container (the
+                        // main bar peels an open command panel here, before
+                        // its reply/edit banners).
+                        return onEscapeFallback()
+                    },
+                    onStagePaste: onStagePaste,
+                    onStageDrop: onStageDrop
+                )
+                    // The field's height is pushed by the field itself (measured
+                    // 1–9 lines) — SwiftUI never re-asks a representable when only
+                    // its content changes.
+                    .frame(height: composerHeight)
+                    // Claim the row's full width (the + and send buttons keep
+                    // their fixed sizes) — without this the HStack centres a
+                    // short pill around the representable's measured width.
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    // Regaining the app drops the caret into the message box, the
+                    // same courtesy the webview shell extends (focusComposer) —
+                    // but ONLY from the pane actually on screen (every instance's
+                    // pane stays mounted at opacity 0, and their writes were
+                    // stealing focus from the visible composer), and never over
+                    // an open ⌘K palette (its own handler re-asserts its field).
+                    .onReceive(NotificationCenter.default.publisher(
+                        for: NSApplication.didBecomeActiveNotification)) { _ in
+                        guard isActive, !app.showPalette else { return }
+                        DispatchQueue.main.async {
+                            if !app.showPalette { composerFocused = true }
+                        }
+                    }
+                    // Focus on open — asserted again a beat later AND when the
+                    // feed reveals: a FocusState write in onAppear races the
+                    // freshly-inserted (still invisible) field and loses.
+                    .onAppear {
+                        guard isActive else { return }
+                        composerFocused = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                            if isActive { composerFocused = true }
+                        }
+                    }
+                    .onChange(of: settled) { _, isSettled in
+                        if isSettled, isActive { composerFocused = true }
+                    }
+            }
+            // The web composer: a bordered pill on the panel background,
+            // not a filled grey field.
+            .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                .fill(.background))
+            .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                .strokeBorder(.quaternary, lineWidth: 1))
+            Button(action: onSend) {
+                if sendQueued {
+                    // Queued behind an in-flight upload — the web's .send-waiting.
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 28, height: 28)
+                } else {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(hasContent ? AnyShapeStyle(Color.accentColor)
+                                                    : AnyShapeStyle(.tertiary))
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasContent)
+            .accessibilityLabel("Send")
+            .padding(.bottom, 4)
+        }
+        // Messages.app gives the input pill real breathing room below — the
+        // old 6pt read as cramped against the window edge.
+        .padding(EdgeInsets(top: 8, leading: 10, bottom: 12, trailing: 10))
+    }
+
+    // The container's send path keeps its own twin (fireQueuedSend) — both
+    // read the same draft + staged, so they can't disagree.
+    private var hasContent: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !staged.isEmpty
+    }
+
+    private func composerBanner(_ title: String, detail: String?, cancelLabel: String,
+                                onCancel: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            Button(action: onCancel) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(ownsCancelKey ? .cancelAction : nil)
+            .accessibilityLabel(cancelLabel)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        // Opaque panel card: the banner floats over the feed since the inset
+        // lost its .bar slab, and messages/typing showed straight through it.
+        // A stroked edge, NOT a shadow — a shadow inside safeAreaInset made
+        // the hosted scroll content vanish entirely on macOS.
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(theme.panel.resolved(scheme)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(.primary.opacity(0.10)))
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
     }
 }
 

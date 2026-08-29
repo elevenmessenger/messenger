@@ -272,7 +272,50 @@ const composers = new Map(); // threadId → { refreshSend(), startReply(item), 
 // The reply-thread view controller for each mounted thread, so bubble taps (a
 // quote card, a "N Replies" tally) can lift that thread over the pane they live
 // in. Built alongside the composer in buildSkeleton, overwritten per mount.
-const threads = new Map(); // threadId → { open(rootSid, ref), close(), isOpen() }
+// paneComposer() hands out the docked pane's composer api while one is mounted
+// (null otherwise) — how setConnected and bubble actions reach the second
+// composer without a second registry.
+const threads = new Map(); // threadId → { open(rootSid, ref, opener), close(), isOpen(), paneComposer(), openForMessage(sid) }
+
+// composerFor: the composer a bubble action (Reply, Edit, swipe-reply) lands
+// in — the docked thread pane's own when the acting bubble lives inside that
+// pane, else the thread's main composer. Decided on the DOM (is the anchor
+// inside `.chatapp-thread-panel--docked`?), not on state: the pane's rows come
+// from the same renderItem as the transcript's, so WHERE the bubble is is the
+// only thing that tells the two apart. The overlay has no pane composer
+// (paneComposer() is null), so it resolves to the main one — as before.
+function composerFor(anchor, ctx) {
+  const t = threads.get(ctx.threadId);
+  const pane = t && t.paneComposer && t.paneComposer();
+  if (pane && anchor && anchor.closest && anchor.closest(".chatapp-thread-panel--docked")) return pane;
+  return composers.get(ctx.threadId);
+}
+
+// openReplyThread: the "Reply in thread" verb — open the thread `m` belongs
+// to, anchored on its resolved ROOT (replyTarget: a reply's thread is its
+// root's, never the tapped reply's own), docked or lifted per openThread's
+// width check. From a bubble inside the pane itself this is harmless: same
+// root, so openThread's already-open branch just refocuses. The opener is
+// where focus returns on close, so only a node that can take focus is worth
+// recording: press-and-hold and the cmd/ctrl-T hotkey anchor the picker on
+// the bubble (a plain div), and handing closeThread an unfocusable node would
+// swallow its main-composer fallback.
+function openReplyThread(m, ctx, anchor) {
+  const t = threads.get(ctx.threadId);
+  if (!t) return;
+  const target = replyTarget(((ctx.getState() || {}).msgs) || [], m);
+  if (!target.id) return;
+  t.open(target.id, target, anchor && anchor.tabIndex >= 0 ? anchor : null);
+}
+
+// activeThreadPane: the open reply-thread controller for a mounted thread
+// (null when none is open) — how the shell's ▤ Views menu lists an open
+// thread as a view and puts focus back in it. openThread/closeThread dispatch
+// lchat:views-changed, so that menu repaints as the pane comes and goes.
+export function activeThreadPane(threadId) {
+  const t = threads.get(threadId);
+  return t && t.isOpen() ? t : null;
+}
 
 // Threads whose next render should snap to the newest message even if the reader
 // had scrolled up — set when you send from the composer (a reply included), since
@@ -289,6 +332,13 @@ let connected = true;
 export function setConnected(v) {
   connected = v;
   for (const c of composers.values()) c.refreshSend();
+  // The docked thread pane's composer isn't in `composers` (one entry per
+  // thread, the main block's) — reach it through the threads registry so its
+  // send button greys with the socket too.
+  for (const t of threads.values()) {
+    const pane = t.paneComposer && t.paneComposer();
+    if (pane) pane.refreshSend();
+  }
 }
 
 // Successful unfurl results cached by URL so a bubble re-render doesn't
@@ -388,7 +438,48 @@ export function threadItems(msgs, rootSid) {
   for (const m of msgs) {
     if (m.reply && m.reply.id && rootRef(bySid, m.reply).id === rootSid) out.push(m);
   }
-  return out.sort((a, b) => a.sid - b.sid);
+  // Same order as the feed: confirmed by sid, a still-pending optimistic reply
+  // (sid 0) LAST. A plain by-sid sort put the pending copy first, ahead of the
+  // root — and for the whole server round-trip the thread view read "root not
+  // loaded", swapped its pinned root for the snapshot fallback, listed the
+  // root as a body bubble, then snapped back on the echo: the blink on every
+  // reply sent from the thread.
+  return out.sort(bySidPendingLast);
+}
+
+// bySidIndex: the loaded window keyed by sid — what rootRef walks and what
+// inMainFeed checks a thread reply's root against. Exported so callers
+// outside viewItems (jump fallback, hotkeys, ↑-to-edit, tests) build the
+// same index rather than each re-deriving "is the root loaded".
+export function bySidIndex(msgs) {
+  return new Map(msgs.map((m) => [m.sid, m]));
+}
+
+// inMainFeed: whether a message renders in the main transcript. A reply
+// composed IN a thread (`reply.thread` — the pane's or overlay's composer, the
+// "Reply in thread" verb) lives only in that thread, Slack-style: the
+// transcript shows just its root's "N Replies" tally. Plain quote replies
+// (the flag absent — every message from before the flag, and the ordinary
+// Reply verb) stay inline exactly as they always did.
+//
+// ROOT-AWARE: the hide only holds while the reply's resolved root is in the
+// loaded window (`bySid` — the index viewItems already builds). The tally
+// lives on the root's bubble, so with the root paged out (a fresh reply to an
+// old message, cold-opening a busy chat) hiding the reply would leave it
+// rendered NOWHERE until the reader blind-scrolled back past the root. So it
+// degrades to an ordinary inline bubble — quote card and all — and collapses
+// into the tally the moment the root pages in. Pure and exported: the feed
+// filter, the jump fallbacks and the event vectors all read this one
+// predicate (native mirrors it — pinned by message_in_thread and
+// thread_reply_root_unloaded).
+export function inMainFeed(m, bySid) {
+  // Flagged but pointing nowhere resolvable is a feed bubble, same as
+  // unflagged: id 0 is the pending-copy key, so without this guard a
+  // ref-less thread reply would hide itself behind any in-flight send —
+  // and no root tally would carry it. (Native's threadRoots skips id 0
+  // for the same reason; the two predicates must agree.)
+  if (!(m.reply && m.reply.thread && m.reply.id)) return true;
+  return !bySid.has(rootRef(bySid, m.reply).id);
 }
 
 // Message order: confirmed messages by server id (the stable identity), with any
@@ -400,11 +491,18 @@ function bySidPendingLast(a, b) {
   return a.sid ? -1 : 1;
 }
 
-export function viewItems(msgs) {
+// `mainFeed: true` is the transcript's call: replies that live only in their
+// thread (inMainFeed false — root loaded) drop out of the list — they still
+// tally on their root, and the separators + sender runs are derived over
+// what's actually shown, so a hidden reply never breaks a run or strands a
+// day separator. The thread view calls it plain (every reply shows there).
+export function viewItems(msgs, { mainFeed = false } = {}) {
   // Reply threads group on the resolved ROOT message: every reply tallies on
   // its thread's top message (legacy chains resolve transitively), and each
   // reply carries its root sid (`replyRoot`) so taps/jumps land on the thread.
-  const bySid = new Map(msgs.map((m) => [m.sid, m]));
+  // Tallies run over EVERY message — a thread-only reply counts even though
+  // the transcript never lists it (the tally is its only trace there).
+  const bySid = bySidIndex(msgs);
   const replyCounts = new Map(); // thread root sid → messages in its thread
   const roots = new Map(); // reply sid → its thread's root sid
   for (const m of msgs) {
@@ -417,6 +515,7 @@ export function viewItems(msgs) {
   const out = [];
   let prev = null;
   for (const m of msgs) {
+    if (mainFeed && !inMainFeed(m, bySid)) continue; // lives in its (loaded) thread; `prev` stays the last VISIBLE message
     let timeSep = null;
     if (!prev) timeSep = { withDay: true }; // the oldest message opens with a dated separator
     else {
@@ -522,7 +621,10 @@ export const app = defineApp({
           uid: e.uid || "",
           ts: raw.ts,
           attachments: raw.attachments || [],
-          reply: e.replyTo ? { id: e.replyTo.id || 0, name: e.replyTo.name || "", snippet: e.replyTo.snippet || "" } : null,
+          // `thread` (additive, cross-platform — see inMainFeed): the reply was
+          // composed IN its thread, so it lives only there. Absent/false is a
+          // quote reply that renders inline — old clients, existing history.
+          reply: e.replyTo ? { id: e.replyTo.id || 0, name: e.replyTo.name || "", snippet: e.replyTo.snippet || "", thread: !!e.replyTo.thread } : null,
           actions: raw.actions || [],
           card: raw.card || null,
           action: !!e.action, // an app-thread /me-style action line, not a bubble
@@ -633,6 +735,11 @@ export const app = defineApp({
 .chatapp-root.readonly .typeahead,
 .chatapp-root.readonly > .composer-reply,
 .chatapp-root.readonly > .composer-edit { display: none; }
+/* The docked thread pane's composer is nested (not a root child), so the two
+   child-combinator sweeps above miss it — same rule, same reasons: embedded,
+   the shell draws the composer; read-only, nobody replies. */
+.chatapp-root.embed .chatapp-thread-composer,
+.chatapp-root.readonly .chatapp-thread-composer { display: none; }
 /* Embedded: keep the attachment preview visible (a staged photo shows just above
    the native composer) and give the feed the native safe-area insets — mirrors
    the original feed's .native-embed rules. */
@@ -759,7 +866,9 @@ export const app = defineApp({
       if (tm) tm.delete(last.name);
     }
     const firstBuild = !feed.childElementCount;
-    const items = viewItems(msgs);
+    // The transcript: thread-only replies fold away into their root's tally
+    // (an open thread view lists them — root._refreshThread below).
+    const items = viewItems(msgs, { mainFeed: true });
     // Client-only command replies ("only visible to you") ride in the feed as keyed
     // rows, interleaved by their creation-time seq (see addLocalNotice) so they
     // stack like bubbles and stay put as the conversation continues. Merge + sort
@@ -877,6 +986,15 @@ export const app = defineApp({
     // composer, so re-registering the timer each draw is harmless).
     const composer = composers.get(ctx.threadId);
     if (composer && composer.tickTyping) ctx.interval(composer.tickTyping, 1000);
+    // The docked thread pane's composer beats typing too. Resolved lazily on
+    // each tick, not captured: the pane opens and closes between renders (no
+    // re-render marks either), so a captured handle would go stale — and with
+    // no pane this is a 1s no-op, the same cost as the ticker above.
+    ctx.interval(() => {
+      const t = threads.get(ctx.threadId);
+      const pane = t && t.paneComposer && t.paneComposer();
+      if (pane && pane.tickTyping) pane.tickTyping();
+    }, 1000);
   },
 });
 
@@ -950,17 +1068,22 @@ export function repaintMentionsOf(names) {
 // slot — inline, never floating over the feed.
 function paintClosedState(root, ctx) {
   const closed = !!(host && host.dmClosed && host.dmClosed(ctx.threadId));
-  const compose = root.querySelector(".composer");
-  const float = root.querySelector(".composer-float");
+  // Direct children only: a docked thread pane nests its own ".composer",
+  // and this paint must never grab that one by first match.
+  const compose = root.querySelector(":scope > .composer");
+  const float = root.querySelector(":scope > .composer-float");
+  const paneCompose = root.querySelector(".chatapp-thread-composer");
   let bar = root.querySelector(":scope > .dm-closed-bar");
   if (!closed) {
     if (bar) bar.remove();
     if (compose) compose.classList.remove("hidden");
     if (float) float.classList.remove("hidden");
+    if (paneCompose) paneCompose.classList.remove("hidden");
     return;
   }
   if (compose) compose.classList.add("hidden");
   if (float) float.classList.add("hidden");
+  if (paneCompose) paneCompose.classList.add("hidden");
   if (bar) return; // already painted; keep any inline error it shows
   bar = document.createElement("div");
   bar.className = "dm-closed-bar";
@@ -1121,11 +1244,12 @@ function renderItem(m, ctx) {
       // A quote tap opens the whole thread, anchored on its resolved ROOT (the
       // quoted ref may name a mid-chain parent on a legacy reply). replyTarget
       // also hands us the root's name/snippet — the header fallback if the root
-      // has scrolled out of the loaded window. Old scroll-jump kept as a belt
+      // has scrolled out of the loaded window. The card is the opener — focus
+      // returns to it when the view closes. Old scroll-jump kept as a belt
       // for a mount without thread controls.
       const t = threads.get(ctx.threadId);
       const ref = replyTarget(((ctx.getState() || {}).msgs) || [], m);
-      if (t && ref.id) t.open(ref.id, ref);
+      if (t && ref.id) t.open(ref.id, ref, q);
       else scrollToMessage(wrap, m.reply.id);
     };
     content.appendChild(q);
@@ -1259,14 +1383,14 @@ function attachActions(wrap, content, m, ctx) {
   actions.appendChild(hoverBtn("react-hover", "React", icon("react"), (e) => openMessagePicker(m, ctx, e.currentTarget)));
   actions.appendChild(
     hoverBtn("reply-hover", "Reply", icon("reply"), () => {
-      const ctl = composers.get(ctx.threadId);
+      const ctl = composerFor(wrap, ctx);
       if (ctl) ctl.startReply(m);
     }),
   );
   const remaining = m.ts + EDIT_WINDOW_MS - Date.now();
   if (mine && m.text.trim() && remaining > 0) {
     const editBtn = hoverBtn("edit-hover", "Edit", icon("edit"), () => {
-      const ctl = composers.get(ctx.threadId);
+      const ctl = composerFor(wrap, ctx);
       if (ctl) ctl.startEdit(m);
     });
     actions.appendChild(editBtn);
@@ -1331,15 +1455,18 @@ function buildReactionsRow(m, ctx) {
 // The "N Replies" tally below a bubble, tappable to open the thread view. The
 // tally only ever renders under a loaded root (it IS this message), so no
 // paging is needed on this path. Old jump-to-first-reply kept as a belt for a
-// mount without thread controls.
+// mount without thread controls. A real <button> (style.css resets the pill
+// chrome), like the quote card: the thread is keyboard-reachable, and it's
+// the opener the view hands focus back to on close.
 function buildReplyCount(m, wrap, ctx) {
-  const rc = document.createElement("div");
+  const rc = document.createElement("button");
+  rc.type = "button";
   rc.className = "reply-count";
   rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
   rc.onclick = () => {
     const t = threads.get(ctx.threadId);
     if (t) {
-      t.open(m.sid, { id: m.sid, name: m.name, snippet: replySnippet(m.raw) });
+      t.open(m.sid, { id: m.sid, name: m.name, snippet: replySnippet(m.raw) }, rc);
       return;
     }
     const feed = wrap.closest(".chatapp-feed");
@@ -1434,8 +1561,20 @@ function agentTag(kind) {
 // inside the target feed (the feed itself works).
 export function scrollToMessage(near, sid) {
   const feed = near.closest(".chatapp-feed");
-  const target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
-  if (!target) return;
+  let target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
+  if (!target) {
+    // Not in the transcript. A reply made in a thread lives only in that
+    // thread (its root shows just the tally — inMainFeed), so a jump to one
+    // (search, a permalink) opens the thread on its root and lands on the
+    // bubble inside the view rather than scrolling to nothing. The mount's
+    // thread controls resolve the root from state; the view renders
+    // synchronously on open, so its body already holds the bubble.
+    const root = near.closest(".chatapp-root");
+    const t = root && threads.get(root.dataset.thread);
+    if (!t || !t.openForMessage(Number(sid))) return;
+    target = root.querySelector(`.chatapp-thread-msgs .msg[data-id="${sid}"]`);
+    if (!target) return;
+  }
   target.scrollIntoView({ behavior: "smooth", block: "center" });
   target.classList.remove("flash");
   void target.offsetWidth; // restart the animation if it's still mid-flash
@@ -1501,10 +1640,14 @@ function openMessagePicker(m, ctx, anchor) {
     b.textContent = emoji;
     b.onclick = () => {
       toggleReaction(m, emoji, ctx);
-      pop.remove();
+      teardown();
     };
     pop.appendChild(b);
   }
+  // Every button dismisses via teardown (below), never a bare pop.remove():
+  // the picker's document listeners must go with it, or the digit/Escape
+  // handler outlives the menu and a "1" typed into the composer the action
+  // just focused toggles a reaction instead.
   const action = (svg, label, run) => {
     const b = document.createElement("button");
     b.className = "picker-action";
@@ -1513,14 +1656,20 @@ function openMessagePicker(m, ctx, anchor) {
     b.title = label;
     b.onclick = () => {
       run();
-      pop.remove();
+      teardown();
     };
     pop.appendChild(b);
   };
   action(icon("reply"), "Reply", () => {
-    const ctl = composers.get(ctx.threadId);
+    const ctl = composerFor(anchor, ctx);
     if (ctl) ctl.startReply(m);
   });
+  // Reply in thread — the same glyph as Reply, the label tells them apart:
+  // opens the message's thread (docked beside the chat at desktop widths,
+  // lifted over it on narrow ones) rather than staging a reply below. The
+  // anchor is the opener: the hover strip's button on that path, else the
+  // bubble itself (unfocusable — openReplyThread drops it).
+  action(icon("reply"), "Reply in thread", () => openReplyThread(m, ctx, anchor));
   // Copy — the original touch sheet's action; native selection is suppressed on
   // bubbles (long-press opens this menu), so Copy must live here.
   if (m.text.trim()) {
@@ -1543,7 +1692,7 @@ function openMessagePicker(m, ctx, anchor) {
   const mine = ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName);
   if (mine && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) {
     action(icon("edit"), "Edit", () => {
-      const ctl = composers.get(ctx.threadId);
+      const ctl = composerFor(anchor, ctx);
       if (ctl) ctl.startEdit(m);
     });
   }
@@ -1574,7 +1723,7 @@ function openMessagePicker(m, ctx, anchor) {
     b.title = act.label;
     b.onclick = () => {
       act.run();
-      pop.remove();
+      teardown();
     };
     pop.appendChild(b);
   }
@@ -1611,19 +1760,24 @@ function openMessagePicker(m, ctx, anchor) {
 }
 
 // The actions in the touch long-press sheet, in the original feed's order: Reply,
-// Copy, Copy link, then app-contributed actions (Save link…), then your-own Edit (in-window)
-// and Delete. Each is { label, icon | glyph, danger?, run } — mirrors messageActions
-// in the original chat.js.
-function sheetActions(m, ctx) {
+// Reply in thread, Copy, Copy link, then app-contributed actions (Save link…),
+// then your-own Edit (in-window) and Delete. Each is { label, icon | glyph,
+// danger?, run } — mirrors messageActions in the original chat.js. `wrap` is
+// the pressed bubble: Reply/Edit route to the composer it shares a pane with
+// (the docked thread pane's own when it lives there), and it's the thread
+// verb's opener.
+function sheetActions(m, ctx, wrap) {
   const acts = [];
   acts.push({
     label: "Reply",
     icon: icon("reply"),
     run: () => {
-      const ctl = composers.get(ctx.threadId);
+      const ctl = composerFor(wrap, ctx);
       if (ctl) ctl.startReply(m);
     },
   });
+  // Same glyph as Reply; the label tells them apart (see the desktop picker).
+  acts.push({ label: "Reply in thread", icon: icon("reply"), run: () => openReplyThread(m, ctx, wrap) });
   // Native selection is suppressed on bubbles (long-press opens this sheet), so
   // Copy must live here.
   if (m.text.trim()) {
@@ -1655,7 +1809,7 @@ function sheetActions(m, ctx) {
       label: "Edit",
       icon: icon("edit"),
       run: () => {
-        const ctl = composers.get(ctx.threadId);
+        const ctl = composerFor(wrap, ctx);
         if (ctl) ctl.startEdit(m);
       },
     });
@@ -1730,7 +1884,7 @@ function openMessageSheet(m, ctx, wrap) {
 
   const menu = document.createElement("div");
   menu.className = "msg-sheet-menu";
-  for (const a of sheetActions(m, ctx)) {
+  for (const a of sheetActions(m, ctx, wrap)) {
     const item = document.createElement("button");
     item.className = "msg-sheet-item" + (a.danger ? " danger" : "");
     const label = document.createElement("span");
@@ -2006,7 +2160,7 @@ function attachSwipeReply(wrap, m, ctx) {
     cleanup();
     mode = "";
     if (trigger) {
-      const ctl = composers.get(ctx.threadId);
+      const ctl = composerFor(wrap, ctx);
       if (ctl) ctl.startReply(m);
     }
   };
@@ -2389,43 +2543,53 @@ function addLinkPreview(content, url) {
   });
 }
 
-// ---- skeleton: feed, banners, staging, composer (original markup) -----------
+// ---- composer block: banners, staging, typeahead, input, send ---------------
 
-// buildSkeleton constructs the once-per-mount frame with the original composer
-// structure and class names — .composer-reply / .composer-edit banners, the
-// floating .composer-preview staging strip, and the .composer form — so
-// style.css styles them identically to the original ones (which are hidden in
-// app-mode). Send emits the original untyped payload; editing re-sends the full
-// original payload with new text through the host bridge.
-function buildSkeleton(el, ctx) {
-  const root = document.createElement("div");
-  root.className = "chatapp-root";
-
-
-  const feed = document.createElement("div");
-  feed.className = "feed chatapp-feed"; // .feed for original descendant rules; .chatapp-feed mirrors #feed's layout
-  // The wrapper bounds the reply-thread overlay to exactly the feed's box (it
-  // dims the transcript, never the composer). Feed selectors everywhere are
-  // depth-independent (.chatapp-feed querySelectors, no child combinators), so
-  // the extra level is invisible to the rest of the shell + native probes.
-  const feedWrap = document.createElement("div");
-  feedWrap.className = "chatapp-feedwrap";
-  feedWrap.appendChild(feed);
-
-  // Jump-to-latest: the classic chat affordance for getting back to the
-  // newest message without hunting for it — shown/hidden by the feed's
-  // "scroll" listener below (and re-checked after each render, since new
-  // messages can widen the gap without a scroll event).
-  const jumpBtn = document.createElement("button");
-  jumpBtn.type = "button";
-  jumpBtn.className = "feed-jump-btn hidden";
-  // aria-label carries the accessible name; title mirrors it as a mouse-hover
-  // tooltip (icon-only button — see docs/accessibility.md's icon-label rule).
-  jumpBtn.setAttribute("aria-label", "Jump to latest");
-  jumpBtn.title = "Jump to latest";
-  jumpBtn.innerHTML = icon("chevronDown");
-  jumpBtn.onclick = () => feedGlideToBottom(feed, false);
-  feedWrap.appendChild(jumpBtn);
+// buildComposerBlock builds one complete composer — the reply/edit banners,
+// the floating preview/typeahead anchor, attach + upload staging, the
+// plain/rich input facade, and send — as an instantiable unit. It exists so
+// the docked reply-thread pane (next PR) can mount a SECOND composer beside
+// the main one; today buildSkeleton is its only caller, and the extraction
+// changes no behaviour. The block owns its own reply/edit/staging state;
+// everything per-PANE — the command panel, the thread view, the feed and its
+// follow behaviour, the composers registry, hotkeys, and the native bridge —
+// stays with the caller, wired through the cfg hooks and the returned api.
+//
+// cfg:
+//   fixedReply   null = the main composer: replies stage freely and banners
+//                show. Or () => {id,name,snippet}: the block is pinned to a
+//                thread root — the target derives fresh per send, no reply
+//                banner or cancel ever shows, and the block stands down from
+//                the primary-surface machinery (labelled asks, composer
+//                hints, deliverAnswer), which targets the main composer only.
+//   inEmbed      the native shell draws the visible composer (host.native
+//                mirrors banners/staging; this block is hidden by CSS).
+//   commands     false = no command routing at all (slash, /me, @app
+//                mentions, default commands) — text sends verbatim.
+//   onSent(payload)    a send reached the server (the caller's scroll pin +
+//                      thread re-stage — see compose.onsubmit).
+//   onEscape(hasEdit)  pane-owned Escape layers; return true when consumed.
+//   onReplyCancel()    the reply banner's ✕; return true when the pane
+//                      consumed it (closing an open thread view) — otherwise
+//                      the block just drops its staged reply.
+//   onEditCancelled()  an edit ended — the pane may re-stage a thread reply.
+//   onFieldGrow()      the input grew this keystroke (caller re-pins its feed).
+//   onStripChange()    the staging strip appeared/changed (caller keeps the
+//                      feed's newest content in view).
+//
+// Returns { el, float, composer, api }. `el` is a fragment of the block's
+// four top-level nodes — kept as SIBLINGS under the caller's root, never
+// wrapped, because the .embed/.readonly rules hide composer surfaces with
+// `.chatapp-root > .composer` child combinators. `float` is the zero-height
+// anchor command panels insert before; `composer` is the input facade; `api`
+// carries the verbs the caller wires outward (the composers registry, the
+// thread view, hotkeys, the native bridge).
+function buildComposerBlock(ctx, host, cfg) {
+  const inEmbed = !!cfg.inEmbed;
+  // The primary (main) composer is the one surface the labelled-ask/hint
+  // machinery and scripted answers (deliverAnswer) target; a root-pinned
+  // block never is.
+  const primary = !cfg.fixedReply;
 
   const float = document.createElement("div");
   float.className = "composer-float";
@@ -2488,7 +2652,7 @@ function buildSkeleton(el, ctx) {
   };
   labelDismiss.addEventListener("click", dismissComposerAsk);
   const refreshLabelDismiss = () => {
-    labelDismiss.hidden = !(composerLabels.get(ctx.threadId) || "") || !send.hidden;
+    labelDismiss.hidden = !primary || !(composerLabels.get(ctx.threadId) || "") || !send.hidden;
   };
   // When plain text runs the app's default command (typing into To-do adds a
   // to-do — see defaultCommandFor), the placeholder must SAY so: the implicit
@@ -2503,16 +2667,15 @@ function buildSkeleton(el, ctx) {
   // can slot in behind the same handle. The handler bodies are function
   // declarations further down (hoisted; they run long after the skeleton is
   // fully built, so the consts they close over are all live by then).
-  const inEmbed = !!(host && host.embed);
   const composerOpts = {
-    placeholder: composerHints.get(ctx.threadId) || basePlaceholder(),
+    placeholder: primary ? composerHints.get(ctx.threadId) || basePlaceholder() : "Reply…",
     formatAsYouType: formatAsYouTypePref(),
     onInput: () => onComposerInput(),
     onKeydown: (e) => {
       // Escape dismisses an active labelled ask (#1375) — the keyboard twin
       // of the X. Only while the pill shows; otherwise Escape keeps its
       // usual meanings (close typeahead, cancel edit…) downstream.
-      if (e.key === "Escape" && (composerLabels.get(ctx.threadId) || "")) {
+      if (e.key === "Escape" && primary && (composerLabels.get(ctx.threadId) || "")) {
         e.preventDefault();
         dismissComposerAsk();
         return;
@@ -2541,6 +2704,7 @@ function buildSkeleton(el, ctx) {
     pmModule && !inEmbed && !appChatReadOnly(ctx.threadId) && !classicComposerPref()
       ? adoptComposer(pmModule.createRichComposer(composerOpts))
       : createComposer(composerOpts);
+
   const applyFieldLabel = () => {
     const label = composerLabels.get(ctx.threadId) || "";
     fieldLabel.textContent = label;
@@ -2556,11 +2720,17 @@ function buildSkeleton(el, ctx) {
       if (!fieldLabel.hidden) composer.setIndent(fieldLabel.offsetWidth + 12 + 8);
     });
   };
-  refreshComposerHint.set(ctx.threadId, () => {
-    const attach = pending.length ? composerAttachHints.get(ctx.threadId) : "";
-    composer.setPlaceholder(attach || composerHints.get(ctx.threadId) || basePlaceholder());
-    applyFieldLabel();
-  });
+  // The labelled-ask / composer-hint machinery targets the PRIMARY surface
+  // only — a second (root-pinned) block never registers, so a scripted
+  // question can't relabel a thread pane's box.
+  if (primary) {
+    refreshComposerHint.set(ctx.threadId, () => {
+      const attach = pending.length ? composerAttachHints.get(ctx.threadId) : "";
+      composer.setPlaceholder(attach || composerHints.get(ctx.threadId) || basePlaceholder());
+      applyFieldLabel();
+    });
+  }
+
   const send = document.createElement("button");
   send.type = "submit";
   send.className = "send-btn";
@@ -2575,59 +2745,22 @@ function buildSkeleton(el, ctx) {
   // drop the same way).
   attach.hidden = !!defaultCmd();
 
-
-  root.append(feedWrap, float, replyBanner, editBanner, compose);
-  el.appendChild(root);
-
-  // Keep the feed pinned to the newest message when the composer, its staged
-  // reply/edit banner, or the preview strip grows and steals vertical space —
-  // they're in-flow siblings, so the flex feed shrinks and this observer fires.
-  // (The original re-pins the same way; render() alone can't, since a resize
-  // isn't a state change.) Track "at bottom" from real scrolls so the decision
-  // reflects the state *before* the feed shrank — reading the gap inside the
-  // callback would already show it past the threshold and wrongly bail. The
-  // `< 60` matches render()'s pin check.
-  let feedAtBottom = true;
-  const updateFeedScrollState = () => {
-    const gap = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
-    feedAtBottom = gap < 60;
-    jumpBtn.classList.toggle("hidden", gap < JUMP_BUTTON_GAP);
-  };
-  feed.addEventListener("scroll", updateFeedScrollState, { passive: true });
-  // render() re-checks after every message-list update too — new messages
-  // widen the gap (or a glide-to-bottom closes it) without firing "scroll".
-  root._updateJumpBtn = updateFeedScrollState;
-  new ResizeObserver(() => {
-    if (!feedAtBottom) return;
-    // WebKit restores the pre-resize scrollTop at *layout* time — which lands
-    // after this callback AND after a single rAF — so one re-assert loses the
-    // race and strands the feed the growth-delta (~one composer line) above the
-    // bottom (Chrome doesn't do this). Re-pin across a few frames so a
-    // correction always lands after the restoration, whenever it happens. The
-    // scroll listener keeps feedAtBottom true through the restoration (its gap
-    // stays under the 60px threshold), so this bails only if the reader
-    // genuinely scrolls up mid-window.
-    let frame = 0;
-    const pin = () => {
-      if (!feedAtBottom) return; // reader scrolled away — stop fighting them
-      feed.scrollTop = feed.scrollHeight;
-      if (++frame < 4) requestAnimationFrame(pin);
-    };
-    pin();
-  }).observe(feed);
-
-  // ---- composer state (per mount; a fresh open rebuilds it clean) ----
+  // ---- composer state (per block; a fresh open rebuilds it clean) ----
   let replyTo = null; // { id, name, snippet } — the original payload shape
   let editing = null; // the item being edited
   let editBaseline = ""; // getMarkdown() right after edit-load (the ↓-undo comparator)
   let pending = []; // staged attachments: { att | null (uploading), name, isImage }
   let sendQueued = false; // Enter landed mid-upload — auto-send once the uploads finish
   let staging = 0; // stageFiles batches in flight — a queued send waits for the whole batch
-  // A remount mid-conversation must restore the inset label; it needs layout
-  // (the width measure) and `pending` above, so it runs here, post-append.
-  applyComposerHint(ctx.threadId);
+  // A remount mid-conversation must restore the inset label. The caller
+  // appends the block in the same tick, and the one part that needs layout
+  // (the width measure in applyFieldLabel) is rAF-deferred past that insert.
+  if (primary) applyComposerHint(ctx.threadId);
 
   const refreshBanners = () => {
+    // A root-pinned block derives its reply per send — no reply banner. The
+    // EDIT banner still renders: entering edit mode without saying so would
+    // let Enter silently overwrite an earlier message.
     replyBanner.textContent = "";
     replyBanner.classList.add("hidden");
     editBanner.textContent = "";
@@ -2641,7 +2774,7 @@ function buildSkeleton(el, ctx) {
       x.onclick = cancelEdit;
       editBanner.appendChild(x);
       editBanner.classList.remove("hidden");
-    } else if (replyTo) {
+    } else if (replyTo && !cfg.fixedReply) {
       const bar = document.createElement("div");
       bar.className = "reply-bar";
       const ic = document.createElement("span");
@@ -2661,21 +2794,20 @@ function buildSkeleton(el, ctx) {
       x.className = "reply-bar-cancel";
       x.innerHTML = icon("x");
       x.setAttribute("aria-label", "Cancel reply");
-      // While the thread view is open its staged reply IS the view's composer
-      // state — cancelling it means leaving the thread, so close the whole view
-      // (which clears the reply) rather than stranding an open thread whose
-      // sends would land outside it.
-      x.onclick = () => (threadSid ? closeThread() : cancelReply());
+      // The pane may own this gesture (an open thread view treats its staged
+      // reply as the view's own state — see buildSkeleton's onReplyCancel);
+      // otherwise it just drops the staged reply.
+      x.onclick = () => {
+        if (!(cfg.onReplyCancel && cfg.onReplyCancel())) cancelReply();
+      };
       bar.append(ic, body, x);
       replyBanner.appendChild(bar);
       replyBanner.classList.remove("hidden");
     }
   };
-  if (inEmbed) root.classList.add("embed"); // the native shell draws the composer
-  // The owning app declared its chat a read-only stream — no composer to draw.
-  if (appChatReadOnly(ctx.threadId)) root.classList.add("readonly");
 
   const cancelReply = () => {
+    if (cfg.fixedReply) return; // nothing staged to cancel — the reply derives per send
     replyTo = null;
     refreshBanners();
     if (inEmbed) host.native({ replying: null });
@@ -2684,19 +2816,19 @@ function buildSkeleton(el, ctx) {
     editing = null;
     refreshBanners();
     if (inEmbed) host.native({ editing: null });
-    // An edit inside an open thread view borrowed the composer (startEdit clears
-    // replyTo); hand it back so the next send still continues the thread.
-    if (threadSid) stageThreadReply();
+    // The pane may need to re-arm state the edit displaced (an open thread
+    // view's staged reply — see buildSkeleton's onEditCancelled).
+    if (cfg.onEditCancelled) cfg.onEditCancelled();
   };
 
   // Staged attachments as original .preview-chip tiles: a spinner while
   // uploading, then a thumbnail (image) or a file chip, each with its remove.
   const refreshStaged = () => {
     if (inEmbed) host.native({ staged: pending.length > 0 }); // enables the native send button
-    applyComposerHint(ctx.threadId); // an attach-gated hint appears/disappears with the staged files
-    // The strip takes real layout space, so the feed shrinks when it appears —
-    // keep the newest messages (and any action chips) in view, not under the fold.
-    if (feedNearBottom(feed, 160)) requestAnimationFrame(() => feedGlideToBottom(feed, true));
+    if (primary) applyComposerHint(ctx.threadId); // an attach-gated hint appears/disappears with the staged files
+    // The strip takes real layout space — the caller keeps its feed pinned
+    // (see buildSkeleton's onStripChange).
+    if (cfg.onStripChange) cfg.onStripChange();
     preview.textContent = "";
     preview.classList.toggle("hidden", pending.length === 0);
     for (const p of pending) {
@@ -2795,29 +2927,6 @@ function buildSkeleton(el, ctx) {
     compose.requestSubmit();
   };
 
-  composers.set(ctx.threadId, {
-    refreshSend,
-    startReply(m) {
-      editing = null;
-      // Replying to a reply continues its thread: target the TOP message.
-      replyTo = replyTarget(((ctx.getState() || {}).msgs) || [], m);
-      refreshBanners();
-      // Embedded: the native shell draws the reply banner and focuses its own
-      // composer (this one is hidden).
-      if (inEmbed) host.native({ replying: { name: replyTo.name || "", snippet: replyTo.snippet || "" } });
-      else composer.focus();
-    },
-    startEdit(m) {
-      replyTo = null;
-      editing = m;
-      composer.setMarkdown(m.text, { notify: true }); // resize + reveal send
-      editBaseline = composer.getMarkdown(); // ↓-undo compares against this, not raw bytes
-      refreshBanners();
-      if (inEmbed) host.native({ editing: { text: m.text } });
-      if (!inEmbed) composer.focus();
-    },
-  });
-
   // Matches maxUploadBytes (main.go) / the original composer's MAX_UPLOAD — used
   // only to word the "too big" message; the host bridge does the real limiting.
   const MAX_UPLOAD = 25 * 1024 * 1024;
@@ -2889,6 +2998,614 @@ function buildSkeleton(el, ctx) {
     stageFiles(files);
   };
 
+  function onComposerPaste(e) {
+    const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+    if (files.length) {
+      e.preventDefault();
+      stageFiles(files);
+    }
+    // Blockquote continuation: pasting multi-line text onto a bare "> " line
+    // prefixes every line after the first with "> " so the whole quote stays a
+    // quote — matches the original composer's paste behaviour.
+    if (!files.length && composer.kind === "plain") {
+      const textItem = [...(e.clipboardData?.items || [])].find((i) => i.type === "text/plain");
+      if (textItem) {
+        const start = composer.getCaret();
+        const beforeCursor = composer.getText().substring(0, start);
+        const currentLine = beforeCursor.split("\n").pop();
+        if (/^>\s*$/.test(currentLine)) {
+          e.preventDefault();
+          textItem.getAsString((pastedText) => {
+            const blockquoted = pastedText.split("\n").map((line, i) => i === 0 ? line : "> " + line).join("\n");
+            composer.replaceRange(start, composer.getSelectionEnd(), blockquoted);
+          });
+        }
+      }
+    }
+  }
+
+  // ---- :emoji / @mention typeahead — the original menu, verbatim ----
+  // composerToken (pure) detects the in-progress token at the caret; the host
+  // ranks the candidates (host.typeaheadItems — the same function that feeds
+  // the original menu and the native strip, so all three rank identically).
+  let typeahead = null; // { kind, start, items, index } or null
+  const closeTypeahead = () => {
+    typeahead = null;
+    taBox.classList.add("hidden");
+    taBox.innerHTML = "";
+  };
+  const acceptTypeahead = () => {
+    if (!typeahead) return;
+    const it = typeahead.items[typeahead.index];
+    const caret = composer.getCaret();
+    const start = typeahead.start;
+    closeTypeahead();
+    // replaceRange notifies (resize + send-visibility + token re-check) and
+    // restores focus — the original splice, behind the facade.
+    composer.replaceRange(start, caret, it.insert);
+  };
+  const renderTa = () => {
+    if (!typeahead) return;
+    taBox.innerHTML = "";
+    typeahead.items.forEach((it, i) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "ta-item" + (i === typeahead.index ? " active" : "");
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(i === typeahead.index));
+      if (typeahead.kind === "command") {
+        const n = document.createElement("span");
+        n.className = "ta-name";
+        n.textContent = it.command + (it.args ? " " + it.args : "");
+        row.appendChild(n);
+        if (it.desc) {
+          const d = document.createElement("span");
+          d.className = "ta-desc";
+          d.textContent = it.desc;
+          row.appendChild(d);
+        }
+      } else if (typeahead.kind === "emoji") {
+        const g = document.createElement("span");
+        g.className = "ta-emoji";
+        g.textContent = it.glyph;
+        const c = document.createElement("span");
+        c.className = "ta-code";
+        c.textContent = ":" + it.code + ":";
+        row.append(g, c);
+      } else {
+        // A group-added app in the @ typeahead wears its glyph avatar (there's
+        // no roster photo to load); people keep the original avatar element.
+        if (it.glyph) {
+          const g = document.createElement("span");
+          g.className = "avatar app-avatar";
+          g.textContent = it.glyph;
+          row.appendChild(g);
+        } else if (host && host.taAvatar) row.appendChild(host.taAvatar(it.name, it.userId));
+        const n = document.createElement("span");
+        n.className = "ta-name";
+        n.textContent = it.name;
+        row.appendChild(n);
+      }
+      // pointerdown fires before the textarea blurs, so the tap isn't lost.
+      row.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        typeahead.index = i;
+        acceptTypeahead();
+      });
+      taBox.appendChild(row);
+    });
+    taBox.classList.remove("hidden");
+  };
+  const moveTypeahead = (dir) => {
+    if (!typeahead) return;
+    const n = typeahead.items.length;
+    typeahead.index = (typeahead.index + dir + n) % n;
+    renderTa();
+    taBox.children[typeahead.index]?.scrollIntoView({ block: "nearest" });
+  };
+  const updateTypeahead = () => {
+    const tok = composerToken(composer.getText(), composer.getCaret());
+    if (!tok || !host || !host.typeaheadItems) return closeTypeahead();
+    // No command routing (cfg.commands off) means no command typeahead either:
+    // a leading "/" in this block is ordinary text that sends verbatim (the
+    // thread pane's composer), so offering completions would be a lie.
+    if (tok.kind === "command" && !cfg.commands) return closeTypeahead();
+    const items = host.typeaheadItems(tok);
+    if (!items.length) return closeTypeahead();
+    typeahead = { kind: tok.kind, start: tok.start, items, index: 0 };
+    renderTa();
+  };
+
+  // Auto-grow + send-button reveal + typing beats. Emitting only on keystrokes
+  // let the receiver's indicator lapse during a mid-message pause, so we mirror
+  // the original composer: `lastBeat` tracks the last keystroke (while there's
+  // text), and tickTyping — driven by a render-scoped interval (see render) —
+  // re-emits a beat every TYPING_INTERVAL_MS through a pause and issues the idle
+  // stop once the keystrokes dry up. Each beat carries TYPING_EXPIRY_S, so a
+  // single one outlives the interval. An explicit expiry-0 beat clears the
+  // indicator now on empty / send / idle.
+  let lastBeat = 0; // ms timestamp of the last keystroke while text was present (0 = not typing)
+  let lastEmit = 0; // ms timestamp of the last beat we actually sent
+  let beating = false; // a beat receivers are currently showing
+  const sendBeat = (expiry) => {
+    lastEmit = Date.now();
+    ctx.emitEphemeral({ type: N.ev("typing"), expiry });
+  };
+  const beatTyping = () => {
+    lastBeat = Date.now();
+    // First keystroke of a burst beats now (once per burst, not per keystroke —
+    // the old 4s throttle's intent); the ticker sustains it through the pause.
+    if (!beating) {
+      beating = true;
+      sendBeat(TYPING_EXPIRY_S);
+    }
+  };
+  const stopTypingBeat = () => {
+    lastBeat = 0;
+    if (!beating) return; // nothing in flight — don't emit a spurious expiry-0
+    beating = false;
+    sendBeat(0);
+  };
+  // Keyed off absolute timestamps (not fire-count), so render() re-registering
+  // this interval every draw can't break it — it just has to fire once past the
+  // threshold to re-beat, or to stop once the keystrokes have gone idle.
+  const tickTyping = () => {
+    if (!beating) return;
+    const now = Date.now();
+    if (now - lastBeat >= TYPING_INTERVAL_MS) stopTypingBeat(); // idle since the last keystroke
+    else if (now - lastEmit >= TYPING_INTERVAL_MS) sendBeat(TYPING_EXPIRY_S); // sustain the indicator
+  };
+
+  function onComposerInput() {
+    // (Auto-grow already ran inside the facade.) The composer just grew,
+    // shrinking the caller's flex feed — let it re-pin synchronously in this
+    // same layout (see buildSkeleton's onFieldGrow for the WebKit why).
+    if (cfg.onFieldGrow) cfg.onFieldGrow();
+    if (sendQueued) setSendQueued(false); // still composing — don't auto-send under them
+    refreshSend();
+    updateTypeahead();
+    // A "/command" in progress is private — never announce typing for it (and
+    // clear any beat already sent if the text just became a command).
+    const v = composer.getText();
+    if (v && v[0] !== "/") beatTyping();
+    else if (lastBeat) stopTypingBeat();
+  }
+  function onComposerKeydown(e) {
+    // The typeahead grabs the nav keys first when it's open (original order).
+    if (typeahead) {
+      if (e.key === "ArrowDown") return e.preventDefault(), moveTypeahead(1);
+      if (e.key === "ArrowUp") return e.preventDefault(), moveTypeahead(-1);
+      if (e.key === "Enter" || e.key === "Tab") return e.preventDefault(), acceptTypeahead();
+      if (e.key === "Escape") return e.preventDefault(), closeTypeahead();
+    }
+    // Desktop Enter sends (Shift+Enter newlines); touch Enter newlines. A
+    // code fence is the one context that explicitly means "multi-line
+    // content", so Enter newlines there too. The isComposing guard stops a
+    // Japanese/Korean composition-confirm from sending early (a pre-existing
+    // textarea quirk, fixed while we're here).
+    if (shouldSend(e, coarse) && !composer.inCodeBlock() && !e.isComposing) {
+      e.preventDefault();
+      compose.requestSubmit();
+      return;
+    }
+    if (e.key === "Escape" && sendQueued) {
+      setSendQueued(false); // un-queue first; a second Escape cancels reply/edit
+      e.preventDefault(); // handled — the document dispatcher must not also peel a layer
+      return;
+    }
+    // Pane-owned layers (the command panel, the thread view) peel before the
+    // block's own reply/edit below — the caller supplies the order and the
+    // edit-in-flight exception (see buildSkeleton's onEscape). A consumed
+    // Escape is marked handled: with two composer blocks live (the docked
+    // thread pane), the document dispatcher can't tell "this block dealt with
+    // it" from focus alone, and one Escape must peel exactly one layer.
+    if (e.key === "Escape" && cfg.onEscape && cfg.onEscape(!!editing)) {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Escape" && (editing || replyTo)) {
+      e.preventDefault(); // same one-layer rule as above
+      const wasEditing = !!editing;
+      cancelReply();
+      cancelEdit();
+      if (wasEditing) {
+        composer.setText("");
+        refreshSend();
+      }
+    }
+    // ↑ on an empty composer edits your latest still-editable message.
+    if (e.key === "ArrowUp" && !composer.getText() && !editing && !cfg.fixedReply) {
+      const state = ctx.getState();
+      const msgs = (state && state.msgs) || [];
+      const bySid = bySidIndex(msgs);
+      const mine = msgs
+        .filter((m) => inMainFeed(m, bySid) && ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName) && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) // main feed only — never an invisible thread reply
+        .pop();
+      if (mine) {
+        e.preventDefault();
+        // This block's own verb — the registry entry is the same function for
+        // the main composer, and a second block must edit in ITS box, not the
+        // registered one's.
+        api.startEdit(mine);
+      }
+    }
+    // ↓ undoes an accidental ↑-to-edit: only while unchanged and with no line
+    // below the cursor to navigate to (the original rule).
+    if (e.key === "ArrowDown" && editing) {
+      const afterCursor = composer.getText().slice(composer.getSelectionEnd());
+      if (composer.getMarkdown() === editBaseline && !afterCursor.includes("\n")) {
+        e.preventDefault();
+        composer.setText("");
+        cancelEdit();
+        refreshSend();
+      }
+    }
+  }
+
+  compose.onsubmit = (ev) => {
+    ev.preventDefault();
+    if (pending.some((p) => !p.att)) {
+      setSendQueued(true); // still uploading — send as soon as it lands
+      return;
+    }
+    // Two readings of the composer: commands parse the PLAIN text (a command
+    // is not prose), the wire carries the serialized markdown. On the plain
+    // backend the two are identical bytes, exactly as before.
+    const plain = emojify(composer.getText().trim());
+    const text = emojify(composer.getMarkdown().trim()); // :tada: → 🎉, like the original composer
+    const resetInput = () => {
+      composer.clear();
+      refreshSend();
+      stopTypingBeat(); // command / edit / send all clear the field — end the beat now
+      if (primary) clearComposerHint(ctx.threadId); // the question was answered — back to "Message" now, not at the reply
+    };
+    // Command routing below is gated on cfg.commands — a block with commands
+    // off sends every line verbatim, "/" text included (the pane composer).
+    // /me is the one command that BROADCASTS a real message — an action-style
+    // line ("Alice waves"), not a bubble — instead of answering privately, so
+    // it's handled here rather than through runCommand (see parseMeCommand).
+    if (cfg.commands && !editing) {
+      const action = parseMeCommand(plain);
+      if (action !== null) {
+        if (!action) return resetInput(); // bare "/me" — nothing to say
+        ctx.emit({ text: `${ctx.meName || "Someone"} ${action}`, action: true }).then((sent) => {
+          if (!sent) return;
+          pinNext.add(ctx.threadId);
+          resetInput();
+        });
+        return;
+      }
+    }
+    // A slash command (mini-app command, /help, or an unknown "/foo") is handled
+    // instead of sending — it answers in place with a private "only visible to you"
+    // reply that stacks in the feed and persists (addLocalNotice). Skipped while
+    // editing, like the original composer.
+    if (cfg.commands && !editing && runCommand(plain, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
+      resetInput();
+      return;
+    }
+    // "@To-do buy milk" in a chat with apps added: the mention addresses the
+    // app, the text runs its default command — an EVENT into this thread (shown
+    // as an action line), not a message. Leading-@ only; a mention mid-text is
+    // ordinary conversation. See runAppMention.
+    if (cfg.commands && !editing && !replyTo && !pending.length && plain && plain[0] === "@" && runAppMention(plain, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
+      resetInput();
+      return;
+    }
+    // Plain text in a default-command thread runs the app's default command
+    // instead of sending a message nobody reads — typing "buy milk" into To-do
+    // just adds it (defaultCommandFor gates this to app-threads with no bot;
+    // slash text never falls through here, a "/" always means command).
+    if (cfg.commands && !editing && !replyTo && plain && plain[0] !== "/" && !pending.length) {
+      const dc = defaultCmd();
+      if (dc) {
+        const typed = plain;
+        runCommand(dc.name + " " + typed, ctx.threadId, (r) => {
+          addLocalNotice(ctx, r);
+          // A reply with no `short` is the command PUSHING BACK ("when should
+          // I remind you?"), not a confirmation — put the typed text back so
+          // it can be fixed, not retyped (matches the native .rejected path).
+          if (r && !r.short && !composer.getText()) {
+            composer.setText(typed);
+            refreshSend();
+          }
+        });
+        resetInput();
+        return;
+      }
+    }
+    if (editing) {
+      // An empty edit just cancels; otherwise only clear once the edit actually
+      // reaches the server — host.edit resolves false on a down socket, so the
+      // typed changes survive to be resent after reconnecting.
+      if (!text || !host || !host.edit) {
+        resetInput();
+        cancelEdit();
+        return;
+      }
+      Promise.resolve(host.edit(ctx.threadId, editing.sid, { ...editing.raw, text })).then((sent) => {
+        if (!sent) return;
+        resetInput();
+        cancelEdit();
+      });
+      return;
+    }
+    if (!text && !pending.length) return;
+    const payload = { text };
+    if (pending.length) payload.attachments = pending.map((p) => p.att);
+    // A root-pinned block derives its reply target fresh at send time (the
+    // root may have loaded since); the main composer sends what's staged.
+    if (cfg.fixedReply) {
+      const target = cfg.fixedReply();
+      if (target) payload.replyTo = target;
+    } else if (replyTo) payload.replyTo = replyTo;
+    // Only clear the composer once the send actually reaches the server: ctx.emit
+    // resolves false when the socket is down/reconnecting, so keep the text, staged
+    // files, and reply target intact to resend — never silently drop what was typed.
+    ctx.emit(payload).then((sent) => {
+      if (!sent) return;
+      resetInput();
+      pending = [];
+      // The caller's post-send policy runs here — arming the next render's
+      // scroll pin, re-staging an open thread view's reply — exactly where
+      // the staged-reply/thread handoff always sat (before the strip repaint
+      // and the refocus below).
+      if (cfg.onSent) cfg.onSent(payload);
+      refreshStaged();
+      composer.focus();
+      // A scripted conversation awaiting an answer in this thread is told what
+      // was sent — text AND attachments (the setup photo step takes a picture as
+      // its answer). The message itself already sent normally; it's in the
+      // transcript either way. Primary-surface machinery, like the asks it
+      // answers.
+      if (primary) deliverAnswer(ctx.threadId, payload, (r) => addLocalNotice(ctx, r));
+    });
+  };
+
+  // The block's outward face. startReply/startEdit/refreshSend/tickTyping are
+  // the registry verbs (buildSkeleton publishes them in `composers`); the
+  // rest are the narrow seams the pane chrome — thread view, hotkeys, native
+  // bridge, command panel, drop targets — needs to drive this composer
+  // without owning its state.
+  const api = {
+    refreshSend,
+    startReply(m) {
+      editing = null;
+      // Replying to a reply continues its thread: target the TOP message.
+      replyTo = replyTarget(((ctx.getState() || {}).msgs) || [], m);
+      refreshBanners();
+      // Embedded: the native shell draws the reply banner and focuses its own
+      // composer (this one is hidden).
+      if (inEmbed) host.native({ replying: { name: replyTo.name || "", snippet: replyTo.snippet || "" } });
+      else composer.focus();
+    },
+    startEdit(m) {
+      replyTo = null;
+      editing = m;
+      composer.setMarkdown(m.text, { notify: true }); // resize + reveal send
+      editBaseline = composer.getMarkdown(); // ↓-undo compares against this, not raw bytes
+      refreshBanners();
+      if (inEmbed) host.native({ editing: { text: m.text } });
+      if (!inEmbed) composer.focus();
+    },
+    // stageReply arms a reply target the caller derived itself (the thread
+    // view's root, quoted-snapshot fallback included) — startReply's
+    // resolve-and-focus stays for bubble actions; focus is the caller's call.
+    stageReply(target) {
+      editing = null;
+      replyTo = target;
+      refreshBanners();
+      if (inEmbed) host.native({ replying: { name: replyTo.name || "", snippet: replyTo.snippet || "" } });
+    },
+    cancelReply,
+    cancelEdit,
+    stagedReply: () => replyTo,
+    editing: () => !!editing,
+    focus: () => composer.focus(),
+    submit: () => compose.requestSubmit(),
+    stageFiles,
+    uploading: () => pending.some((p) => !p.att), // an upload still in flight
+    staged: () => pending.length > 0,
+    typing: (hasText) => (hasText ? beatTyping() : stopTypingBeat()),
+    tickTyping, // render() re-arms the outbound-beat ticker each draw
+  };
+  // Four sibling nodes, not a wrapper: the .embed/.readonly rules hide the
+  // composer surfaces with `.chatapp-root > .composer` child combinators, so
+  // the block must land as direct children of the caller's root.
+  const el = document.createDocumentFragment();
+  el.append(float, replyBanner, editBanner, compose);
+  return { el, float, composer, api };
+}
+
+// ---- skeleton: feed, panels, thread view, composer (original markup) --------
+
+// buildSkeleton constructs the once-per-mount frame — the feed, the command
+// panel, the reply-thread view, and (via buildComposerBlock above) the main
+// composer with the original structure and class names: .composer-reply /
+// .composer-edit banners, the floating .composer-preview staging strip, the
+// .composer form — so style.css styles them identically to the original ones
+// (which are hidden in app-mode). Send emits the original untyped payload;
+// editing re-sends the full original payload with new text through the host
+// bridge.
+function buildSkeleton(el, ctx) {
+  const root = document.createElement("div");
+  root.className = "chatapp-root";
+
+
+  const feed = document.createElement("div");
+  feed.className = "feed chatapp-feed"; // .feed for original descendant rules; .chatapp-feed mirrors #feed's layout
+  // The wrapper bounds the reply-thread overlay to exactly the feed's box (it
+  // dims the transcript, never the composer). Feed selectors everywhere are
+  // depth-independent (.chatapp-feed querySelectors, no child combinators), so
+  // the extra level is invisible to the rest of the shell + native probes.
+  const feedWrap = document.createElement("div");
+  feedWrap.className = "chatapp-feedwrap";
+  feedWrap.appendChild(feed);
+
+  // Jump-to-latest: the classic chat affordance for getting back to the
+  // newest message without hunting for it — shown/hidden by the feed's
+  // "scroll" listener below (and re-checked after each render, since new
+  // messages can widen the gap without a scroll event).
+  const jumpBtn = document.createElement("button");
+  jumpBtn.type = "button";
+  jumpBtn.className = "feed-jump-btn hidden";
+  // aria-label carries the accessible name; title mirrors it as a mouse-hover
+  // tooltip (icon-only button — see docs/accessibility.md's icon-label rule).
+  jumpBtn.setAttribute("aria-label", "Jump to latest");
+  jumpBtn.title = "Jump to latest";
+  jumpBtn.innerHTML = icon("chevronDown");
+  jumpBtn.onclick = () => feedGlideToBottom(feed, false);
+  feedWrap.appendChild(jumpBtn);
+
+  // The composer is built by buildComposerBlock so the docked thread pane
+  // (next PR) can instantiate a second, root-pinned composer beside this one.
+  // The cfg hooks below wire the block back into pane-owned chrome — the
+  // command panel, the reply-thread view, the feed's follow behaviour — which
+  // stays out here (per-pane, not per-composer). Hook closures reference
+  // consts declared further down (panelOpen, closeThread, …): they only run
+  // on user input, long after buildSkeleton completes, so every binding is
+  // live by then (the same hoisted-handlers pattern the block itself uses).
+  const inEmbed = !!(host && host.embed);
+  const block = buildComposerBlock(ctx, host, {
+    fixedReply: null, // the main composer stages replies freely (and owns the labelled-ask surface)
+    inEmbed,
+    commands: true,
+    // Escape peels pane layers before the composer cancels its own reply/edit:
+    // an open command panel is the most recently summoned layer, then the
+    // thread view — unless an edit is in flight, which Escape must cancel
+    // first (cancelEdit re-stages the thread reply, so a second Escape then
+    // closes the view).
+    onEscape: (hasEdit) => {
+      if (panelOpen()) {
+        hidePanel();
+        return true;
+      }
+      // Docked, the main composer's staged reply is its OWN state (never the
+      // thread's) — let the block cancel it below before an Escape reaches
+      // for the pane; the next Escape then closes the pane. Overlay, the
+      // staged reply IS the thread's, so closing the view clears it in one.
+      if (threadSid && !hasEdit && !(threadDocked && block.api.stagedReply())) {
+        closeThread();
+        return true;
+      }
+      return false;
+    },
+    // While the thread view is open its staged reply IS the view's composer
+    // state — cancelling it means leaving the thread, so close the whole view
+    // (which clears the reply) rather than stranding an open thread whose
+    // sends would land outside it. Docked, the pane carries its own composer
+    // and the main composer's staged reply is unrelated — just drop it.
+    onReplyCancel: () => {
+      if (!threadSid || threadDocked) return false;
+      closeThread();
+      return true;
+    },
+    // An edit inside an open thread view borrowed the composer (startEdit
+    // clears the staged reply); hand it back so the next send still continues
+    // the thread. Docked, the main composer was never staged to the thread.
+    onEditCancelled: () => {
+      if (threadSid && !threadDocked) stageThreadReply();
+    },
+    // The composer just grew, shrinking the flex feed. Re-pin to the newest
+    // message synchronously in the same layout — the ResizeObserver below also
+    // re-pins, but only on a later frame, which leaves one painted frame
+    // stranded a line short of the bottom (the visible "jump" on WebKit / the
+    // Mac app). Guard on feedAtBottom so typing never yanks a reader who
+    // scrolled up.
+    onFieldGrow: () => {
+      if (feedAtBottom) feed.scrollTop = feed.scrollHeight;
+    },
+    // The staging strip takes real layout space, so the feed shrinks when it
+    // appears — keep the newest messages (and any action chips) in view, not
+    // under the fold.
+    onStripChange: () => {
+      if (feedNearBottom(feed, 160)) requestAnimationFrame(() => feedGlideToBottom(feed, true));
+    },
+    // Post-send: snap the echo's re-render to the newest message (set now,
+    // well before the server round-trip; render() clears it), and keep an open
+    // OVERLAY thread view's reply staged — sending from it continues the same
+    // thread, like iMessage — else the armed reply is spent. Docked, the pane
+    // owns the thread's composer, so the main one always just spends its reply.
+    // A thread reply (the overlay's staged root) never pins: it lands in the
+    // thread view, not the transcript, and snapping the transcript would only
+    // yank a reader who'd scrolled it for nothing they can see.
+    onSent: (payload) => {
+      if (!(payload.replyTo && payload.replyTo.thread)) pinNext.add(ctx.threadId);
+      if (threadSid && !threadDocked) stageThreadReply();
+      else block.api.cancelReply();
+    },
+  });
+  const { composer, api } = block;
+
+  root.append(feedWrap, block.el);
+  el.appendChild(root);
+
+  // Keep the feed pinned to the newest message when the composer, its staged
+  // reply/edit banner, or the preview strip grows and steals vertical space —
+  // they're in-flow siblings, so the flex feed shrinks and this observer fires.
+  // (The original re-pins the same way; render() alone can't, since a resize
+  // isn't a state change.) Track "at bottom" from real scrolls so the decision
+  // reflects the state *before* the feed shrank — reading the gap inside the
+  // callback would already show it past the threshold and wrongly bail. The
+  // `< 60` matches render()'s pin check.
+  let feedAtBottom = true;
+  const updateFeedScrollState = () => {
+    const gap = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+    feedAtBottom = gap < 60;
+    jumpBtn.classList.toggle("hidden", gap < JUMP_BUTTON_GAP);
+  };
+  feed.addEventListener("scroll", updateFeedScrollState, { passive: true });
+  // render() re-checks after every message-list update too — new messages
+  // widen the gap (or a glide-to-bottom closes it) without firing "scroll".
+  root._updateJumpBtn = updateFeedScrollState;
+  new ResizeObserver(() => {
+    if (!feedAtBottom) return;
+    // WebKit restores the pre-resize scrollTop at *layout* time — which lands
+    // after this callback AND after a single rAF — so one re-assert loses the
+    // race and strands the feed the growth-delta (~one composer line) above the
+    // bottom (Chrome doesn't do this). Re-pin across a few frames so a
+    // correction always lands after the restoration, whenever it happens. The
+    // scroll listener keeps feedAtBottom true through the restoration (its gap
+    // stays under the 60px threshold), so this bails only if the reader
+    // genuinely scrolls up mid-window.
+    let frame = 0;
+    const pin = () => {
+      if (!feedAtBottom) return; // reader scrolled away — stop fighting them
+      feed.scrollTop = feed.scrollHeight;
+      if (++frame < 4) requestAnimationFrame(pin);
+    };
+    pin();
+  }).observe(feed);
+
+  if (inEmbed) root.classList.add("embed"); // the native shell draws the composer
+  // The owning app declared its chat a read-only stream — no composer to draw.
+  if (appChatReadOnly(ctx.threadId)) root.classList.add("readonly");
+
+  // Bubble actions (Reply, Edit) resolve their composer through this registry
+  // — still exactly one entry per thread: the main composer's verbs, straight
+  // off the block's api (tickTyping rides along for render()'s beat ticker).
+  composers.set(ctx.threadId, {
+    refreshSend: api.refreshSend,
+    // Under the OVERLAY the main composer IS the open thread's reply box, so a
+    // Reply tapped on a bubble inside the view (every bubble there is in the
+    // thread) stages the root WITH the thread flag — the same staging the
+    // view's open uses — not a plain quote reply to the root, which would
+    // render inline in the transcript. Docked, pane bubbles route to the
+    // pane's own composer (composerFor), so this only ever sees the
+    // transcript's replies. Closures over consts declared further down, run
+    // on user input only — the hoisted-handlers pattern buildSkeleton uses.
+    startReply: (m) => {
+      if (threadSid && !threadDocked && replyTarget(((ctx.getState() || {}).msgs) || [], m).id === threadSid) {
+        stageThreadReply();
+        if (!inEmbed) composer.focus(); // a deliberate Reply tap wants the caret, touch included (startReply's rule)
+        return;
+      }
+      api.startReply(m);
+    },
+    startEdit: api.startEdit,
+    tickTyping: api.tickTyping,
+  });
+
   // ---- command panel: the transient results surface a command opens ----
   // (ctx.panel — see the command-panels section of apps.js.) In-flow, never
   // floating: it sits above the composer stack by default, or pinned above the
@@ -2919,7 +3636,7 @@ function buildSkeleton(el, ctx) {
         if (inEmbed) return host.native({ composerInsert: text });
         composer.insertAtCaret(text);
       },
-      attachFiles: (files) => stageFiles([...(files || [])]),
+      attachFiles: (files) => api.stageFiles([...(files || [])]),
     };
     try {
       spec.render(body, panel);
@@ -2947,6 +3664,18 @@ function buildSkeleton(el, ctx) {
     panelBox.style.removeProperty("transition");
   };
   const showPanel = (spec) => {
+    // A docked thread and a command panel can't share the right dock (and a
+    // bottom band under an open thread reads as the thread's) — opening a
+    // panel closes the thread, the mirror of openThread's hidePanel(). Gated
+    // on `spec`: hidePanel's eased teardown lands here as showPanel(null),
+    // possibly AFTER openThread already re-set threadSid (the 200ms roll-up),
+    // and that must never close the thread it was cleared for.
+    if (spec && threadSid && threadDocked) {
+      // Never silently drop what was typed: a pane edit in flight keeps its
+      // pane, and this panel takes the top band instead of the dock.
+      if (paneBlock && paneBlock.api.editing()) spec = { ...spec, position: "top" };
+      else closeThread();
+    }
     const prev = panelSpec;
     panelSpec = spec && typeof spec.render === "function" ? spec : null;
     clearPanelEase(); // a mid-animation replace starts clean
@@ -2975,7 +3704,7 @@ function buildSkeleton(el, ctx) {
     // short band; on narrow screens its CSS falls back to the bottom band);
     // the default sits at the bottom of the pane, above the composer stack
     // (before the zero-height .composer-float anchor).
-    root.insertBefore(panelBox, panelSpec.position === "top" ? feedWrap : float);
+    root.insertBefore(panelBox, panelSpec.position === "top" ? feedWrap : block.float);
     const head = document.createElement("div");
     head.className = "cmd-panel-head";
     const s = panelSpec.sender || {};
@@ -3060,31 +3789,7 @@ function buildSkeleton(el, ctx) {
   };
   // Programmatic closes (ctx.closePanel) take the same eased path as ✕/Escape.
   cmdPanels.set(ctx.threadId, (spec) => (spec ? showPanel(spec) : hidePanel()));
-  function onComposerPaste(e) {
-    const files = [...((e.clipboardData && e.clipboardData.files) || [])];
-    if (files.length) {
-      e.preventDefault();
-      stageFiles(files);
-    }
-    // Blockquote continuation: pasting multi-line text onto a bare "> " line
-    // prefixes every line after the first with "> " so the whole quote stays a
-    // quote — matches the original composer's paste behaviour.
-    if (!files.length && composer.kind === "plain") {
-      const textItem = [...(e.clipboardData?.items || [])].find((i) => i.type === "text/plain");
-      if (textItem) {
-        const start = composer.getCaret();
-        const beforeCursor = composer.getText().substring(0, start);
-        const currentLine = beforeCursor.split("\n").pop();
-        if (/^>\s*$/.test(currentLine)) {
-          e.preventDefault();
-          textItem.getAsString((pastedText) => {
-            const blockquoted = pastedText.split("\n").map((line, i) => i === 0 ? line : "> " + line).join("\n");
-            composer.replaceRange(start, composer.getSelectionEnd(), blockquoted);
-          });
-        }
-      }
-    }
-  }
+
   // Drag-drop overlay affordance (.drop-overlay — the same class the original
   // pane uses, so it looks identical). The overlay element exists in *both* modes;
   // only the web drop *listeners* are web-only (see below).
@@ -3129,7 +3834,7 @@ function buildSkeleton(el, ctx) {
       const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
       if (files.length) {
         e.preventDefault();
-        stageFiles(files);
+        api.stageFiles(files);
       }
     });
   }
@@ -3146,337 +3851,7 @@ function buildSkeleton(el, ctx) {
     if (!el) return;
     const files = [...(el.files || [])];
     el.value = "";
-    if (files.length) stageFiles(files);
-  };
-
-  // ---- :emoji / @mention typeahead — the original menu, verbatim ----
-  // composerToken (pure) detects the in-progress token at the caret; the host
-  // ranks the candidates (host.typeaheadItems — the same function that feeds
-  // the original menu and the native strip, so all three rank identically).
-  let typeahead = null; // { kind, start, items, index } or null
-  const closeTypeahead = () => {
-    typeahead = null;
-    taBox.classList.add("hidden");
-    taBox.innerHTML = "";
-  };
-  const acceptTypeahead = () => {
-    if (!typeahead) return;
-    const it = typeahead.items[typeahead.index];
-    const caret = composer.getCaret();
-    const start = typeahead.start;
-    closeTypeahead();
-    // replaceRange notifies (resize + send-visibility + token re-check) and
-    // restores focus — the original splice, behind the facade.
-    composer.replaceRange(start, caret, it.insert);
-  };
-  const renderTa = () => {
-    if (!typeahead) return;
-    taBox.innerHTML = "";
-    typeahead.items.forEach((it, i) => {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "ta-item" + (i === typeahead.index ? " active" : "");
-      row.setAttribute("role", "option");
-      row.setAttribute("aria-selected", String(i === typeahead.index));
-      if (typeahead.kind === "command") {
-        const n = document.createElement("span");
-        n.className = "ta-name";
-        n.textContent = it.command + (it.args ? " " + it.args : "");
-        row.appendChild(n);
-        if (it.desc) {
-          const d = document.createElement("span");
-          d.className = "ta-desc";
-          d.textContent = it.desc;
-          row.appendChild(d);
-        }
-      } else if (typeahead.kind === "emoji") {
-        const g = document.createElement("span");
-        g.className = "ta-emoji";
-        g.textContent = it.glyph;
-        const c = document.createElement("span");
-        c.className = "ta-code";
-        c.textContent = ":" + it.code + ":";
-        row.append(g, c);
-      } else {
-        // A group-added app in the @ typeahead wears its glyph avatar (there's
-        // no roster photo to load); people keep the original avatar element.
-        if (it.glyph) {
-          const g = document.createElement("span");
-          g.className = "avatar app-avatar";
-          g.textContent = it.glyph;
-          row.appendChild(g);
-        } else if (host && host.taAvatar) row.appendChild(host.taAvatar(it.name, it.userId));
-        const n = document.createElement("span");
-        n.className = "ta-name";
-        n.textContent = it.name;
-        row.appendChild(n);
-      }
-      // pointerdown fires before the textarea blurs, so the tap isn't lost.
-      row.addEventListener("pointerdown", (e) => {
-        e.preventDefault();
-        typeahead.index = i;
-        acceptTypeahead();
-      });
-      taBox.appendChild(row);
-    });
-    taBox.classList.remove("hidden");
-  };
-  const moveTypeahead = (dir) => {
-    if (!typeahead) return;
-    const n = typeahead.items.length;
-    typeahead.index = (typeahead.index + dir + n) % n;
-    renderTa();
-    taBox.children[typeahead.index]?.scrollIntoView({ block: "nearest" });
-  };
-  const updateTypeahead = () => {
-    const tok = composerToken(composer.getText(), composer.getCaret());
-    if (!tok || !host || !host.typeaheadItems) return closeTypeahead();
-    const items = host.typeaheadItems(tok);
-    if (!items.length) return closeTypeahead();
-    typeahead = { kind: tok.kind, start: tok.start, items, index: 0 };
-    renderTa();
-  };
-
-  // Auto-grow + send-button reveal + typing beats. Emitting only on keystrokes
-  // let the receiver's indicator lapse during a mid-message pause, so we mirror
-  // the original composer: `lastBeat` tracks the last keystroke (while there's
-  // text), and tickTyping — driven by a render-scoped interval (see render) —
-  // re-emits a beat every TYPING_INTERVAL_MS through a pause and issues the idle
-  // stop once the keystrokes dry up. Each beat carries TYPING_EXPIRY_S, so a
-  // single one outlives the interval. An explicit expiry-0 beat clears the
-  // indicator now on empty / send / idle.
-  let lastBeat = 0; // ms timestamp of the last keystroke while text was present (0 = not typing)
-  let lastEmit = 0; // ms timestamp of the last beat we actually sent
-  let beating = false; // a beat receivers are currently showing
-  const sendBeat = (expiry) => {
-    lastEmit = Date.now();
-    ctx.emitEphemeral({ type: N.ev("typing"), expiry });
-  };
-  const beatTyping = () => {
-    lastBeat = Date.now();
-    // First keystroke of a burst beats now (once per burst, not per keystroke —
-    // the old 4s throttle's intent); the ticker sustains it through the pause.
-    if (!beating) {
-      beating = true;
-      sendBeat(TYPING_EXPIRY_S);
-    }
-  };
-  const stopTypingBeat = () => {
-    lastBeat = 0;
-    if (!beating) return; // nothing in flight — don't emit a spurious expiry-0
-    beating = false;
-    sendBeat(0);
-  };
-  // Keyed off absolute timestamps (not fire-count), so render() re-registering
-  // this interval every draw can't break it — it just has to fire once past the
-  // threshold to re-beat, or to stop once the keystrokes have gone idle.
-  const tickTyping = () => {
-    if (!beating) return;
-    const now = Date.now();
-    if (now - lastBeat >= TYPING_INTERVAL_MS) stopTypingBeat(); // idle since the last keystroke
-    else if (now - lastEmit >= TYPING_INTERVAL_MS) sendBeat(TYPING_EXPIRY_S); // sustain the indicator
-  };
-  composers.get(ctx.threadId).tickTyping = tickTyping; // render() re-arms the ticker each draw
-  function onComposerInput() {
-    // (Auto-grow already ran inside the facade.) The composer just grew,
-    // shrinking the flex feed. Re-pin to the newest message *here*,
-    // synchronously in the same layout — the ResizeObserver below also
-    // re-pins, but only on a later frame, which leaves one painted frame
-    // stranded a line short of the bottom (the visible "jump" on WebKit / the
-    // Mac app). Guard on feedAtBottom so typing never yanks a reader who
-    // scrolled up.
-    if (feedAtBottom) feed.scrollTop = feed.scrollHeight;
-    if (sendQueued) setSendQueued(false); // still composing — don't auto-send under them
-    refreshSend();
-    updateTypeahead();
-    // A "/command" in progress is private — never announce typing for it (and
-    // clear any beat already sent if the text just became a command).
-    const v = composer.getText();
-    if (v && v[0] !== "/") beatTyping();
-    else if (lastBeat) stopTypingBeat();
-  }
-  function onComposerKeydown(e) {
-    // The typeahead grabs the nav keys first when it's open (original order).
-    if (typeahead) {
-      if (e.key === "ArrowDown") return e.preventDefault(), moveTypeahead(1);
-      if (e.key === "ArrowUp") return e.preventDefault(), moveTypeahead(-1);
-      if (e.key === "Enter" || e.key === "Tab") return e.preventDefault(), acceptTypeahead();
-      if (e.key === "Escape") return e.preventDefault(), closeTypeahead();
-    }
-    // Desktop Enter sends (Shift+Enter newlines); touch Enter newlines. A
-    // code fence is the one context that explicitly means "multi-line
-    // content", so Enter newlines there too. The isComposing guard stops a
-    // Japanese/Korean composition-confirm from sending early (a pre-existing
-    // textarea quirk, fixed while we're here).
-    if (shouldSend(e, coarse) && !composer.inCodeBlock() && !e.isComposing) {
-      e.preventDefault();
-      compose.requestSubmit();
-      return;
-    }
-    if (e.key === "Escape" && sendQueued) {
-      setSendQueued(false); // un-queue first; a second Escape cancels reply/edit
-      return;
-    }
-    // An open command panel is the most recently summoned layer — Escape peels
-    // it before the thread view / reply / edit below.
-    if (e.key === "Escape" && panelOpen()) {
-      hidePanel();
-      return;
-    }
-    // An open thread view closes on Escape (dropping its staged reply) — unless
-    // an edit is in flight, which the branch below cancels first (cancelEdit
-    // re-stages the thread reply, so a second Escape then closes the view).
-    if (e.key === "Escape" && threadSid && !editing) {
-      closeThread();
-      return;
-    }
-    if (e.key === "Escape" && (editing || replyTo)) {
-      const wasEditing = !!editing;
-      cancelReply();
-      cancelEdit();
-      if (wasEditing) {
-        composer.setText("");
-        refreshSend();
-      }
-    }
-    // ↑ on an empty composer edits your latest still-editable message.
-    if (e.key === "ArrowUp" && !composer.getText() && !editing) {
-      const state = ctx.getState();
-      const mine = ((state && state.msgs) || [])
-        .filter((m) => ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName) && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS)
-        .pop();
-      if (mine) {
-        e.preventDefault();
-        composers.get(ctx.threadId).startEdit(mine);
-      }
-    }
-    // ↓ undoes an accidental ↑-to-edit: only while unchanged and with no line
-    // below the cursor to navigate to (the original rule).
-    if (e.key === "ArrowDown" && editing) {
-      const afterCursor = composer.getText().slice(composer.getSelectionEnd());
-      if (composer.getMarkdown() === editBaseline && !afterCursor.includes("\n")) {
-        e.preventDefault();
-        composer.setText("");
-        cancelEdit();
-        refreshSend();
-      }
-    }
-  }
-
-  compose.onsubmit = (ev) => {
-    ev.preventDefault();
-    if (pending.some((p) => !p.att)) {
-      setSendQueued(true); // still uploading — send as soon as it lands
-      return;
-    }
-    // Two readings of the composer: commands parse the PLAIN text (a command
-    // is not prose), the wire carries the serialized markdown. On the plain
-    // backend the two are identical bytes, exactly as before.
-    const plain = emojify(composer.getText().trim());
-    const text = emojify(composer.getMarkdown().trim()); // :tada: → 🎉, like the original composer
-    const resetInput = () => {
-      composer.clear();
-      refreshSend();
-      stopTypingBeat(); // command / edit / send all clear the field — end the beat now
-      clearComposerHint(ctx.threadId); // the question was answered — back to "Message" now, not at the reply
-    };
-    // /me is the one command that BROADCASTS a real message — an action-style
-    // line ("Alice waves"), not a bubble — instead of answering privately, so
-    // it's handled here rather than through runCommand (see parseMeCommand).
-    if (!editing) {
-      const action = parseMeCommand(plain);
-      if (action !== null) {
-        if (!action) return resetInput(); // bare "/me" — nothing to say
-        ctx.emit({ text: `${ctx.meName || "Someone"} ${action}`, action: true }).then((sent) => {
-          if (!sent) return;
-          pinNext.add(ctx.threadId);
-          resetInput();
-        });
-        return;
-      }
-    }
-    // A slash command (mini-app command, /help, or an unknown "/foo") is handled
-    // instead of sending — it answers in place with a private "only visible to you"
-    // reply that stacks in the feed and persists (addLocalNotice). Skipped while
-    // editing, like the original composer.
-    if (!editing && runCommand(plain, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
-      resetInput();
-      return;
-    }
-    // "@To-do buy milk" in a chat with apps added: the mention addresses the
-    // app, the text runs its default command — an EVENT into this thread (shown
-    // as an action line), not a message. Leading-@ only; a mention mid-text is
-    // ordinary conversation. See runAppMention.
-    if (!editing && !replyTo && !pending.length && plain && plain[0] === "@" && runAppMention(plain, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
-      resetInput();
-      return;
-    }
-    // Plain text in a default-command thread runs the app's default command
-    // instead of sending a message nobody reads — typing "buy milk" into To-do
-    // just adds it (defaultCommandFor gates this to app-threads with no bot;
-    // slash text never falls through here, a "/" always means command).
-    if (!editing && !replyTo && plain && plain[0] !== "/" && !pending.length) {
-      const dc = defaultCmd();
-      if (dc) {
-        const typed = plain;
-        runCommand(dc.name + " " + typed, ctx.threadId, (r) => {
-          addLocalNotice(ctx, r);
-          // A reply with no `short` is the command PUSHING BACK ("when should
-          // I remind you?"), not a confirmation — put the typed text back so
-          // it can be fixed, not retyped (matches the native .rejected path).
-          if (r && !r.short && !composer.getText()) {
-            composer.setText(typed);
-            refreshSend();
-          }
-        });
-        resetInput();
-        return;
-      }
-    }
-    if (editing) {
-      // An empty edit just cancels; otherwise only clear once the edit actually
-      // reaches the server — host.edit resolves false on a down socket, so the
-      // typed changes survive to be resent after reconnecting.
-      if (!text || !host || !host.edit) {
-        resetInput();
-        cancelEdit();
-        return;
-      }
-      Promise.resolve(host.edit(ctx.threadId, editing.sid, { ...editing.raw, text })).then((sent) => {
-        if (!sent) return;
-        resetInput();
-        cancelEdit();
-      });
-      return;
-    }
-    if (!text && !pending.length) return;
-    const payload = { text };
-    if (pending.length) payload.attachments = pending.map((p) => p.att);
-    if (replyTo) payload.replyTo = replyTo;
-    // Only clear the composer once the send actually reaches the server: ctx.emit
-    // resolves false when the socket is down/reconnecting, so keep the text, staged
-    // files, and reply target intact to resend — never silently drop what was typed.
-    ctx.emit(payload).then((sent) => {
-      if (!sent) return;
-      // Snap to the newest on the echo's re-render — your message should land in
-      // view even if you'd scrolled up to reply. Set now (well before the server
-      // round-trip); render() clears it.
-      pinNext.add(ctx.threadId);
-      resetInput();
-      pending = [];
-      // Sending from an open thread view keeps it open and re-stages the reply
-      // to its root — the new reply folds in live and the next send continues
-      // the same thread, like iMessage.
-      if (threadSid) stageThreadReply();
-      else cancelReply();
-      refreshStaged();
-      composer.focus();
-      // A scripted conversation awaiting an answer in this thread is told what
-      // was sent — text AND attachments (the setup photo step takes a picture as
-      // its answer). The message itself already sent normally; it's in the
-      // transcript either way.
-      deliverAnswer(ctx.threadId, payload, (r) => addLocalNotice(ctx, r));
-    });
+    if (files.length) api.stageFiles(files);
   };
 
   // Scroll-back pagination: nearing the top folds the previous history page
@@ -3498,57 +3873,92 @@ function buildSkeleton(el, ctx) {
   });
 
   // ---- reply-thread view: tap a quote or a "N Replies" tally to lift that
-  // thread over the transcript, iMessage-style ----
-  // The overlay occupies the feed's box only (see .chatapp-feedwrap), so the
+  // thread over the transcript (narrow), or dock it as a right-hand column
+  // beside it (desktop widths), Slack-style ----
+  // Overlay: occupies the feed's box only (see .chatapp-feedwrap), so the
   // real composer below stays live with its reply state staged to the thread's
-  // root — sending from it continues the thread, and the new reply folds into
-  // the open view (render() → root._refreshThread re-derives from current
-  // state each fold; the view never caches its list).
+  // root — sending from it continues the thread. Docked: the panel parks in
+  // the root's right gutter (the command panel's side-dock technique) and
+  // carries its OWN root-pinned composer, leaving the main one alone. Either
+  // way the new reply folds into the open view (render() → root._refreshThread
+  // re-derives from current state each fold; the view never caches its list).
   let threadSid = 0; // the open thread's root sid (0 = closed)
   let threadFallback = null; // { id, name, snippet } — header stand-in while the root isn't loaded
-  let threadEl = null; // { ov, count, rootBox, note, body } while open
+  let threadEl = null; // { ov, panel, count, rootBox, note, body } while open (ov null when docked)
   let threadPaging = false; // paging history backward looking for the root
+  let threadDocked = false; // this open used the docked presentation (decided at open time, like every width check)
+  let threadOpener = null; // the element that opened the view — focus returns there on close
+  let paneBlock = null; // the docked pane's composer block (buildComposerBlock), docked only
 
-  // Stage the composer's reply on the thread's root — the whole point of the
-  // view's composer contract ("Replying to <root author>"). Mirrors startReply
-  // (a reply displaces an in-flight edit; native shells mirror the banner) but
-  // skips the focus on touch, where popping the keyboard would cover the
-  // thread the reader just opened.
-  const stageThreadReply = () => {
-    editing = null;
+  // The reply target for a message composed IN this thread: the root (a
+  // fresh snapshot when loaded, the quoted fallback until then) plus the
+  // thread flag — the wire marker that keeps the reply out of the transcript
+  // (inMainFeed). replyTarget itself stays pure and flag-free; the flag is
+  // added here, at the one seam every thread-view send passes through.
+  const threadReplyTarget = () => {
     const msgs = ((ctx.getState() || {}).msgs) || [];
     const rootMsg = msgs.find((m) => m.sid === threadSid);
-    replyTo = rootMsg
+    const target = rootMsg
       ? replyTarget(msgs, rootMsg)
       : { id: threadSid, name: (threadFallback && threadFallback.name) || "", snippet: (threadFallback && threadFallback.snippet) || "" };
-    refreshBanners();
-    if (inEmbed) host.native({ replying: { name: replyTo.name || "", snippet: replyTo.snippet || "" } });
-    else if (!coarse) composer.focus();
+    return { ...target, thread: true };
+  };
+
+  // Stage the composer's reply on the thread's root — the whole point of the
+  // view's composer contract ("Replying to <root author>"). api.stageReply
+  // mirrors startReply (a reply displaces an in-flight edit; native shells
+  // mirror the banner); the focus is skipped on touch, where popping the
+  // keyboard would cover the thread the reader just opened.
+  const stageThreadReply = () => {
+    api.stageReply(threadReplyTarget());
+    if (!inEmbed && !coarse) composer.focus();
   };
 
   const closeThread = () => {
     const sid = threadSid;
     if (!sid && !threadEl) return;
+    const docked = threadDocked;
+    const opener = threadOpener;
     threadSid = 0;
     threadFallback = null;
+    threadDocked = false;
+    threadOpener = null;
     if (threadEl) {
-      threadEl.ov.remove();
+      if (docked) {
+        threadEl.panel.remove();
+        root.classList.remove("has-thread-pane");
+      } else threadEl.ov.remove();
       threadEl = null;
     }
-    // Leaving the thread drops its staged reply — never an unrelated one staged
-    // since (an edit clears replyTo itself, so that survives untouched).
-    if (sid && replyTo && replyTo.id === sid) cancelReply();
+    paneBlock = null; // the pane composer dies with its panel — a re-open builds fresh
+    // Overlay only: leaving the thread drops its staged reply — never an
+    // unrelated one staged since (an edit clears the staged reply itself, so
+    // that survives untouched). Docked, the main composer was never staged to
+    // the thread, so a same-id reply the user armed themselves is theirs to keep.
+    if (!docked) {
+      const staged = api.stagedReply();
+      if (sid && staged && staged.id === sid) api.cancelReply();
+    }
+    // Hand focus back where the view came from (the tally/quote that opened
+    // it), the standard dialog return — but never to a node a re-render has
+    // since replaced. Docked with no usable opener, fall back to the main
+    // composer: closing removed the focused pane, and keyboard/AT users must
+    // not be dropped onto <body>.
+    if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+    else if (docked && !inEmbed && !coarse) composer.focus();
+    // The ▤ Views menu lists an open thread as a view (PR 3) — same repaint
+    // signal the bot views use.
+    document.dispatchEvent(new CustomEvent("lchat:views-changed"));
   };
 
-  const buildThread = () => {
-    const ov = document.createElement("div");
-    ov.className = "chatapp-thread";
-    const dim = document.createElement("div");
-    dim.className = "chatapp-thread-dim";
-    dim.onclick = () => closeThread(); // tapping the dimmed transcript leaves the thread
+  const buildThread = (docked) => {
     const panel = document.createElement("div");
-    panel.className = "chatapp-thread-panel";
-    panel.setAttribute("role", "dialog");
+    panel.className = "chatapp-thread-panel" + (docked ? " chatapp-thread-panel--docked" : "");
+    // Docked it's an ordinary non-modal region beside the chat (a landmark,
+    // no focus trap); the overlay presents as a dialog over the transcript.
+    // No aria-modal on the overlay: its reply surface is the MAIN composer
+    // below the dialog, and aria-modal would tell AT to ignore it.
+    panel.setAttribute("role", docked ? "complementary" : "dialog");
     panel.setAttribute("aria-label", "Reply thread");
     const head = document.createElement("div");
     head.className = "chatapp-thread-head";
@@ -3571,8 +3981,57 @@ function buildSkeleton(el, ctx) {
     const body = document.createElement("div");
     body.className = "chatapp-thread-msgs";
     panel.append(head, rootBox, note, body);
+    if (docked) {
+      // The pane's own composer, pinned to the thread root: a SECOND
+      // buildComposerBlock instance. fixedReply derives the target fresh per
+      // send (the root may load mid-thread — the same threadReplyTarget the
+      // overlay stages, thread flag included), so no banner ever shows and
+      // nothing is staged on the main composer. Every pane send passes
+      // through it — a Reply/swipe on a pane bubble only stages the block's
+      // (ignored) replyTo, the send still derives from here — so no pane
+      // reply can land in the transcript. commands off: "/" text sends verbatim, Slack-style (v1 —
+      // a pane-summoned command panel has nowhere to dock; see the spec's
+      // follow-ups). The whole 4-node fragment mounts INSIDE the wrapper —
+      // including the block's float, which carries the attachment staging
+      // strip and the emoji/@ typeahead drop-up (without it the typeahead
+      // would arm invisibly and swallow Enter). That float is harmless here:
+      // command panels anchor on the MAIN block's float captured in showPanel,
+      // never this one — and nesting keeps the `.chatapp-root >` child
+      // combinators (embed/readonly sweeps) deliberately blind to the pane.
+      const composerWrap = document.createElement("div");
+      composerWrap.className = "chatapp-thread-composer";
+      paneBlock = buildComposerBlock(ctx, host, {
+        fixedReply: threadReplyTarget,
+        commands: false,
+        // Escape in the pane's box: an in-flight edit cancels first (return
+        // false — the block's own cancel path runs, then a second Escape
+        // lands back here); otherwise the pane is the layer, so close it.
+        onEscape: (hasEdit) => {
+          if (hasEdit) return false;
+          closeThread();
+          return true;
+        },
+        // Refocus the pane's box so the next reply types straight away (the
+        // factory's own post-send focus covers the common path; this keeps
+        // the contract explicit). Deliberately NO pinNext: the reply shows in
+        // the pane (whose body follows), and snapping the main transcript
+        // would yank a reader who scrolled it while working the thread —
+        // the overlay never had that problem because the dim covers the feed.
+        onSent: () => {
+          if (paneBlock) paneBlock.api.focus();
+        },
+      });
+      composerWrap.appendChild(paneBlock.el);
+      panel.appendChild(composerWrap);
+      return { ov: null, panel, count, rootBox, note, body };
+    }
+    const ov = document.createElement("div");
+    ov.className = "chatapp-thread";
+    const dim = document.createElement("div");
+    dim.className = "chatapp-thread-dim";
+    dim.onclick = () => closeThread(); // tapping the dimmed transcript leaves the thread
     ov.append(dim, panel);
-    return { ov, count, rootBox, note, body };
+    return { ov, panel, count, rootBox, note, body };
   };
 
   // Thread rows reuse the feed's exact bubble machinery — renderItem +
@@ -3668,35 +4127,102 @@ function buildSkeleton(el, ctx) {
     refreshThread();
     // The root may have just loaded — refresh the banner to its live snapshot,
     // but only while the staged reply is still this thread's (not an edit).
-    if (!editing && replyTo && replyTo.id === sid) stageThreadReply();
+    const staged = api.stagedReply();
+    if (!api.editing() && staged && staged.id === sid) stageThreadReply();
   };
 
-  const openThread = (rootSid, ref) => {
+  const openThread = (rootSid, ref, opener) => {
     if (!rootSid) return;
-    if (threadSid === rootSid && threadEl) return; // already open on this root
+    if (threadSid === rootSid && threadEl) {
+      // Already open on this root — just put the caret back in the acting
+      // composer (the pane's when docked, the main one under the overlay).
+      if (threadDocked && paneBlock) paneBlock.api.focus();
+      else if (!inEmbed && !coarse) composer.focus();
+      return;
+    }
     closeThread();
+    // Presentation is decided per open, at open time — the codebase's width
+    // idiom (point-in-time matchMedia, no live resize listeners). 721px is
+    // the command panel side-dock's breakpoint; below it the overlay is
+    // byte-for-byte today's.
+    threadDocked = matchMedia("(min-width: 721px)").matches;
+    // One right dock: an open command panel yields to a DOCKED thread
+    // (showPanel does the mirror). The overlay never shared a dock with the
+    // panel, so narrow widths keep both — exactly as before.
+    if (threadDocked) hidePanel();
     threadSid = rootSid;
     threadFallback = ref || null;
-    threadEl = buildThread();
-    feedWrap.appendChild(threadEl.ov);
-    stageThreadReply();
+    threadOpener = opener || null;
+    threadEl = buildThread(threadDocked);
+    if (threadDocked) {
+      // The side-dock technique: the root reserves the gutter with padding
+      // (real layout space), the panel parks absolutely in it — same slot the
+      // command panel's side column uses. Appended LAST deliberately: the
+      // pane carries its own ".composer", and every first-match query in the
+      // tree (closed-DM paint, shell/search/onboarding focus hops) must keep
+      // finding the MAIN composer first; last also puts the pane after the
+      // transcript and composer in Tab order.
+      root.classList.add("has-thread-pane");
+      root.appendChild(threadEl.panel);
+    } else {
+      feedWrap.appendChild(threadEl.ov);
+      // Overlay only: the main composer below IS the thread's reply box, so
+      // stage it to the root. The docked pane's composer needs no staging —
+      // it derives its fixedReply target per send.
+      stageThreadReply();
+    }
     // Render before any paging: the view must show what's loaded even when
     // pageInRoot bails (e.g. a scroll-back already in flight). When paging does
     // run, its own refresh follows synchronously, so no wrong-note flash.
     refreshThread();
     const msgs = ((ctx.getState() || {}).msgs) || [];
     if (!msgs.some((m) => m.sid === rootSid)) pageInRoot();
+    // Move focus into the pane once it's laid out (the rAF lets the insert
+    // paint first). Same touch guard as stageThreadReply's focus: popping the
+    // keyboard over a just-opened pane helps nobody on coarse pointers.
+    if (threadDocked && !inEmbed && !coarse) requestAnimationFrame(() => {
+      if (paneBlock) paneBlock.api.focus();
+    });
+    document.dispatchEvent(new CustomEvent("lchat:views-changed"));
   };
-  threads.set(ctx.threadId, { open: openThread, close: closeThread, isOpen: () => !!threadSid });
+  threads.set(ctx.threadId, {
+    open: openThread,
+    close: closeThread,
+    isOpen: () => !!threadSid,
+    // The docked pane's composer api, while one is mounted — how setConnected
+    // (and PR 3's composerFor routing) reach the second composer.
+    paneComposer: () => (threadDocked && paneBlock ? paneBlock.api : null),
+    // openForMessage(sid): a message that lives only in its thread (a reply
+    // made there — inMainFeed false) has no transcript bubble to scroll to,
+    // so a jump to it opens the thread on the resolved root instead
+    // (scrollToMessage's fallback). False when the message isn't loaded or
+    // belongs in the transcript — then it's a plain scroll miss, not ours.
+    // (A thread reply whose root is paged out renders inline, so the
+    // scroll finds it directly and never gets here.)
+    openForMessage: (sid) => {
+      const msgs = ((ctx.getState() || {}).msgs) || [];
+      const m = msgs.find((x) => x.sid === sid);
+      if (!m || inMainFeed(m, bySidIndex(msgs))) return false;
+      const ref = replyTarget(msgs, m);
+      if (!ref.id) return false;
+      openThread(ref.id, ref, null);
+      return true;
+    },
+  });
 
   // Keyboard shortcuts, mirroring the original feed: with an empty composer,
   // cmd/ctrl-T opens the message menu on the latest message from someone else
   // (number keys then toggle reactions, Escape dismisses — openMessagePicker)
   // and cmd/ctrl-R starts a reply to the latest message. Escape also cancels
-  // an armed reply/edit even when the composer isn't focused.
+  // an armed reply/edit even when the composer isn't focused. "Latest" means
+  // the latest in the TRANSCRIPT: a reply that lives only in its thread has
+  // no bubble here to anchor a picker on, and the shortcuts act on the main
+  // feed by definition.
   const latest = (othersOnly) => {
     const msgs = (ctx.getState() || {}).msgs || [];
+    const bySid = bySidIndex(msgs);
     for (let i = msgs.length - 1; i >= 0; i--) {
+      if (!inMainFeed(msgs[i], bySid)) continue;
       if (othersOnly && msgs[i].uid && msgs[i].uid === ctx.me) continue;
       return msgs[i];
     }
@@ -3726,23 +4252,39 @@ function buildSkeleton(el, ctx) {
       return;
     }
     // Escape closes an open thread view when the composer isn't focused (the
-    // focused case is handled in onComposerKeydown). Skipped when a layer that
-    // owns Escape is up — the picker preventDefaults before us (capture phase),
-    // the sheet/lightbox are still in the DOM when we run — so one Escape peels
-    // one layer, never two.
-    if (e.key === "Escape" && threadSid && !editing && !e.defaultPrevented && !composer.hasFocus() && !document.querySelector(".emoji-picker, .msg-sheet, .lightbox")) {
+    // focused cases — main box and the docked pane's — are handled in each
+    // block's onComposerKeydown, which marks a consumed Escape handled).
+    // Skipped when a layer that owns Escape is up — the picker preventDefaults
+    // before us (capture phase), the sheet/lightbox are still in the DOM when
+    // we run — so one Escape peels one layer, never two. Docked, a staged
+    // reply the user armed on the main composer is the newer layer: cancel it
+    // (the branch below) before an Escape reaches the pane.
+    // A pane edit in flight is the innermost layer of all: focus in neither
+    // field, Escape cancels THAT — never the pane around it, which would
+    // drop the typed edit (the pane's own field handles it when focused).
+    const paneEditing = !!(threadDocked && paneBlock && paneBlock.api.editing());
+    if (e.key === "Escape" && paneEditing && !e.defaultPrevented && !document.querySelector(".emoji-picker, .msg-sheet, .lightbox")) {
+      e.preventDefault();
+      paneBlock.api.cancelEdit();
+      return;
+    }
+    // Keyboard Escape is never destructive (the Mac rule too): a docked pane
+    // holding a typed draft or staged files stays put — the ✕ is the
+    // deliberate close-with-content gesture.
+    const paneHasContent = !!(threadDocked && paneBlock && (!paneBlock.composer.isEmpty() || paneBlock.api.staged()));
+    if (e.key === "Escape" && threadSid && !paneHasContent && !api.editing() && !(threadDocked && api.stagedReply()) && !e.defaultPrevented && !composer.hasFocus() && !document.querySelector(".emoji-picker, .msg-sheet, .lightbox")) {
       e.preventDefault();
       closeThread();
       return;
     }
-    if (e.key === "Escape" && !composer.hasFocus() && (replyTo || editing) && !document.querySelector(".emoji-picker")) {
+    if (e.key === "Escape" && !e.defaultPrevented && !composer.hasFocus() && (api.stagedReply() || api.editing()) && !document.querySelector(".emoji-picker")) {
       e.preventDefault();
-      const wasEditing = !!editing;
-      cancelReply();
-      cancelEdit();
+      const wasEditing = api.editing();
+      api.cancelReply();
+      api.cancelEdit();
       if (wasEditing) {
         composer.setText("");
-        refreshSend();
+        api.refreshSend();
       }
     }
   };
@@ -3762,28 +4304,27 @@ function buildSkeleton(el, ctx) {
   if (inEmbed && host.registerNative) {
     root._native = {
       sendText(text) {
-        if (pending.some((p) => !p.att)) return false; // still uploading
+        if (api.uploading()) return false; // still uploading
         composer.setText(text || "");
-        if (composer.isEmpty() && !pending.length) return false;
-        compose.requestSubmit();
-        stopTypingBeat();
+        if (composer.isEmpty() && !api.staged()) return false;
+        api.submit();
+        api.typing(false);
         return true;
       },
       typing(hasText) {
-        if (hasText) beatTyping();
-        else stopTypingBeat();
+        api.typing(hasText);
       },
       stage(file) {
-        stageFiles([file]);
+        api.stageFiles([file]);
       },
       cancelReply() {
         // The native banner's ✕ means the same as the web one: leaving an open
         // thread view, not just dropping its staged reply.
         if (threadSid) closeThread();
-        else cancelReply();
+        else api.cancelReply();
       },
       cancelEdit() {
-        cancelEdit();
+        api.cancelEdit();
       },
       didAttach(force) {
         const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;

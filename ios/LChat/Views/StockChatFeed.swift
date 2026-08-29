@@ -485,7 +485,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
         }
 
         func subscribe() {
-            model.$messages
+            // The MAIN FEED's list (feedMessages): the fold minus thread-only
+            // replies, which live in the reply-thread view. Everything
+            // downstream — items, `current`, the prev-neighbour grouping and
+            // separators, newestChanged/pin decisions — runs over this list,
+            // so a thread reply arriving never scrolls or regroups the feed.
+            model.$feedMessages
                 .removeDuplicates()
                 .sink { [weak self] in self?.setMessages($0) }
                 .store(in: &cancellables)
@@ -1052,6 +1057,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
             if let reply = actions.onReply {
                 items.append(.init(title: "Reply…",
                                    icon: "arrowshape.turn.up.left", handler: reply))
+            }
+            // Right after Reply, same gating (thread-pane spec §3.5): the
+            // same reply glyph, the label differentiates.
+            if let inThread = actions.onReplyInThread {
+                items.append(.init(title: "Reply in thread…",
+                                   icon: "arrowshape.turn.up.left", handler: inThread))
             }
             if let copy = actions.onCopy {
                 items.append(.init(title: "Copy", icon: "doc.on.doc", handler: copy))

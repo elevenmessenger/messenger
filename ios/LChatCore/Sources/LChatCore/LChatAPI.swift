@@ -347,20 +347,33 @@ public struct LChatAPI {
     /// saveGroupSettings does the same GET+merge). Admin: the device token's
     /// user holds the role.
     public func setGroupSettings(name: String? = nil, adminEmail: String? = nil) async -> Bool {
-        var current: [String: Any] = [:]
-        if let url = URL(string: "/api/admin/group", relativeTo: baseURL) {
-            var req = URLRequest(url: url)
-            req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            if let (data, resp) = try? await session.data(for: req),
-               (resp as? HTTPURLResponse)?.statusCode == 200,
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                current = obj
-            }
+        // setGroup clears any field it isn't sent, so a change to ONE field
+        // must carry the current other two — which means the read has to work.
+        // It didn't: there is no GET /api/admin/group (main.go registers POST
+        // only), so `current` was always empty and every write went out with
+        // an empty name, which the server rejects outright ("name must be
+        // 1-60 characters"). Two bugs in one: setting the contact email could
+        // never succeed on native (Eleven's setup conversation answered every
+        // address with "Something went wrong saving that"), and a name change
+        // silently cleared any email already stored.
+        //
+        // The trio lives on the MEMBER read instead — /api/group?token=…,
+        // where the admin fields are member-gated (getGroup) — which is
+        // exactly what the web bridge reads (shell.js groupInfo).
+        struct Trio: Codable {
+            let name: String?; let name_set: Bool?
+            let admin_name: String?; let admin_email: String?
         }
+        let current = try? await getJSON("/api/group", Trio.self)
+        // chosenName, not the raw field: an unnamed space reports the
+        // compiled-in default, and carrying that would silently adopt "lchat"
+        // as this space's chosen name. Empty fails the write instead — honest,
+        // and unreachable from the setup conversation, which names the space
+        // before it asks anything else.
         let body: [String: Any] = [
-            "name": name ?? (current["name"] as? String ?? ""),
-            "admin_name": current["admin_name"] as? String ?? "",
-            "admin_email": adminEmail ?? (current["admin_email"] as? String ?? ""),
+            "name": name ?? Self.chosenName(current?.name, nameSet: current?.name_set),
+            "admin_name": current?.admin_name ?? "",
+            "admin_email": adminEmail ?? (current?.admin_email ?? ""),
         ]
         return await postAdmin("/api/admin/group", body)
     }

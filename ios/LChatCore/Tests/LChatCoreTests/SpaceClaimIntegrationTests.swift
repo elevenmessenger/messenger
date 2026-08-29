@@ -69,6 +69,30 @@ final class SpaceClaimIntegrationTests: XCTestCase {
         let groupName = await api.groupName()
         XCTAssertEqual(groupName, "Goes To Eleven")
 
+        // The setup conversation's contact-email step (setGroupSettings), which
+        // could never succeed: the trio write carried an empty name — rejected
+        // by setGroup — because it read a GET /api/admin/group that does not
+        // exist. So: the email lands, AND the name it had to carry survives.
+        let emailOK = await api.setGroupSettings(adminEmail: "admin@example.com")
+        XCTAssertTrue(emailOK, "the contact email must save")
+        let nameAfterEmail = await api.groupName()
+        XCTAssertEqual(nameAfterEmail, "Goes To Eleven",
+                       "writing the email must not clear the space's name")
+
+        // And the mirror: a later name change must not silently clear the
+        // email that is already stored (the same read, the other direction).
+        let renamed = await api.setGroupSettings(name: "Renamed Space")
+        XCTAssertTrue(renamed)
+        let nameAfterRename = await api.groupName()
+        XCTAssertEqual(nameAfterRename, "Renamed Space")
+        struct GroupRead: Codable { let admin_email: String? }
+        let after = try await api.getJSON("/api/group", GroupRead.self)
+        XCTAssertEqual(after.admin_email, "admin@example.com",
+                       "renaming the space must not clear the contact email")
+        // Put the name back for the assertions further down.
+        let restored = await api.setGroupSettings(name: "Goes To Eleven")
+        XCTAssertTrue(restored)
+
         // A second claim of the same (single-use) invite must fail.
         do {
             _ = try await SpaceClaim.claim(setupLink: origin + "/join/setup#" + t,

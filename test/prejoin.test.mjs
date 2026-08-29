@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   PREJOIN_STASH_KEY, offerPrejoin, prejoinStash, readPrejoinReturn, homeSigninURL,
+  autoEnrolOnClaim,
 } from "../web/static/prejoin.js";
 
 const HOME = "https://home.example.com";
@@ -31,6 +32,18 @@ test("offerPrejoin: a setup link from a signed-in home page never leads with sig
   assert.equal(offerPrejoin({ ...base, kind: "setup", fromHome: true }), false);
   assert.equal(offerPrejoin({ ...base, kind: "join", fromHome: true }), false);
   assert.equal(offerPrejoin({ ...base, kind: "setup", fromHome: false }), true);
+});
+
+// One sign-in per space: an arrival that already signed in on the way here
+// enrols itself at claim time, so nothing asks again later.
+test("autoEnrolOnClaim: the two already-signed-in arrivals, and nobody else", () => {
+  const at = { homeOrigin: HOME, embed: false };
+  assert.equal(autoEnrolOnClaim({ ...at, signedUp: true }), true);
+  assert.equal(autoEnrolOnClaim({ ...at, fromHome: true }), true);
+  assert.equal(autoEnrolOnClaim({ ...at }), false, "a cold joiner still meets the ask");
+  assert.equal(autoEnrolOnClaim({ ...at, fromHome: true, embed: true }), false);
+  assert.equal(autoEnrolOnClaim({ signedUp: true, fromHome: true, homeOrigin: "", embed: false }), false);
+  assert.equal(autoEnrolOnClaim({ signedUp: true, homeOrigin: "__HOME_ORIGIN__", embed: false }), false);
 });
 
 test("round trip: stash then read back on a genuine return", () => {

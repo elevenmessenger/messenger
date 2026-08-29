@@ -65,6 +65,11 @@ struct MessageRightClick: NSViewRepresentable {
         if let reply = actions.onReply {
             menu.addItem(ClosureMenuItem(title: "Reply…", handler: reply))
         }
+        // Right after Reply, as on the web — the label alone tells them apart
+        // (the Mac menu carries no glyphs, so there's nothing icon-only here).
+        if let inThread = actions.onReplyInThread {
+            menu.addItem(ClosureMenuItem(title: "Reply in Thread…", handler: inThread))
+        }
         if let copy = actions.onCopy {
             menu.addItem(ClosureMenuItem(title: "Copy", handler: copy))
         }

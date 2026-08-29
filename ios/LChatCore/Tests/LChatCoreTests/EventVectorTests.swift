@@ -460,4 +460,108 @@ final class EventVectorTests: XCTestCase {
     XCTAssertNil(payload.ts, "missing ts should be nil")
     XCTAssertNil(payload.attachments, "missing attachments should be nil")
   }
+
+  // ---- thread-only replies (replyTo.thread) — the message_in_thread vector ----
+  // A reply made IN a thread (the docked pane / thread view composer, "Reply
+  // in thread") carries replyTo.thread:true inside the ciphertext. Native
+  // decodes it as ReplyRef.thread, and the main feed's item list
+  // (ChatFeedModel.mainFeedItems) leaves it out — Slack's model: the feed
+  // shows the root's "N replies" tally, the reply lives in the thread view.
+  // Read straight from test/event-vectors/chat.json, strictly: the keys ARE
+  // the contract, so a missing vector or key fails here, never skips.
+
+  func testThreadReplyVectorDecodesFlagAndHidesFromFeed() throws {
+    let v = try ChatVectors.vector("message_in_thread")
+    let payload = try ChatVectors.payload(v)
+
+    // expected_native_fields.replyTo — every field, thread included.
+    let native = try XCTUnwrap(v["expected_native_fields"] as? [String: Any],
+                               "message_in_thread must carry expected_native_fields")
+    XCTAssertEqual(payload.name, native["name"] as? String)
+    XCTAssertEqual(payload.text, native["text"] as? String)
+    XCTAssertEqual(payload.uid, native["uid"] as? String)
+    XCTAssertEqual(payload.isRenderableChat, native["isRenderableChat"] as? Bool)
+    let ref = try XCTUnwrap(native["replyTo"] as? [String: Any],
+                            "expected_native_fields must carry replyTo")
+    XCTAssertEqual(payload.replyTo?.id, (ref["id"] as? NSNumber)?.int64Value)
+    XCTAssertEqual(payload.replyTo?.name, ref["name"] as? String)
+    XCTAssertEqual(payload.replyTo?.snippet, ref["snippet"] as? String)
+    let flag = try XCTUnwrap(ref["thread"] as? Bool,
+                             "expected_native_fields.replyTo.thread is the contract")
+    XCTAssertTrue(flag, "the vector is the flagged case")
+    XCTAssertEqual(payload.replyTo?.thread, flag, "ReplyRef.thread decodes the flag")
+
+    // expected_main_feed_visible, through the pure filter, with the ROOT
+    // loaded (the tally's home — a root the transcript shows): the folded
+    // reply is absent from the main feed's list. Nothing about the fold
+    // changes — it is still a renderable chat message.
+    let visible = try XCTUnwrap(v["expected_main_feed_visible"] as? Bool,
+                                "message_in_thread must carry expected_main_feed_visible")
+    let msg = try ChatVectors.message(v)
+    let rootID = try XCTUnwrap(payload.replyTo?.id)
+    let root = ChatFeedModel.Message(id: rootID, name: payload.replyTo?.name ?? "",
+                                     text: payload.replyTo?.snippet ?? "", mine: false,
+                                     at: msg.at - 1, edited: false)
+    XCTAssertTrue(payload.isRenderableChat)
+    XCTAssertTrue(ChatFeedModel.isThreadOnly(msg))
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([root, msg]).contains { $0.id == msg.id }, visible,
+                   "mainFeedItems must agree with expected_main_feed_visible")
+    XCTAssertFalse(visible, "the vector pins the hidden case")
+    // Root NOT loaded (older than the loaded page): the reply degrades to an
+    // inline bubble rather than rendering nowhere — thread_reply_root_unloaded
+    // pins the sequence form of this in ReplyThreadVectorTests.
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([msg]).map(\.id), [msg.id],
+                   "a thread reply with no loaded root stays in the feed")
+  }
+
+  func testInlineReplyVectorStaysInFeed() throws {
+    // The pre-thread wire shape — replyTo with no flag — is an inline quote
+    // reply: it decodes thread == nil (never a false positive) and stays a
+    // main-feed bubble.
+    let v = try ChatVectors.vector("message_with_reply")
+    let visible = try XCTUnwrap(v["expected_main_feed_visible"] as? Bool,
+                                "message_with_reply must carry expected_main_feed_visible")
+    let payload = try ChatVectors.payload(v)
+    XCTAssertNotNil(payload.replyTo)
+    XCTAssertNil(payload.replyTo?.thread, "no flag on the wire decodes nil")
+    let msg = try ChatVectors.message(v)
+    XCTAssertFalse(ChatFeedModel.isThreadOnly(msg))
+    // Evaluated the way every single-message vector is: with the quoted
+    // root seeded into the loaded window — and, unflagged, just as visible
+    // without it.
+    let rootID = try XCTUnwrap(payload.replyTo?.id)
+    let root = ChatFeedModel.Message(id: rootID, name: payload.replyTo?.name ?? "",
+                                     text: payload.replyTo?.snippet ?? "", mine: false,
+                                     at: msg.at - 1, edited: false)
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([root, msg]).contains { $0.id == msg.id }, visible)
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([msg]).contains { $0.id == msg.id }, visible)
+    XCTAssertTrue(visible, "the vector pins the visible case")
+  }
+
+  func testThreadFlagRoundTripsByteIdentically() throws {
+    // History without the key re-encodes without it (an edit re-encrypts the
+    // raw payload — the shape old clients wrote must come back unchanged);
+    // a flagged ref keeps its true through a decode/encode/decode cycle.
+    let plain = try JSONDecoder().decode(
+      ReplyRef.self, from: #"{"id":1,"name":"A","snippet":"s"}"#.data(using: .utf8)!)
+    XCTAssertNil(plain.thread)
+    let plainOut = String(decoding: try JSONEncoder().encode(plain), as: UTF8.self)
+    XCTAssertFalse(plainOut.contains("thread"), "nil never appears on the wire: \(plainOut)")
+
+    let flagged = plain.inThread()
+    XCTAssertEqual(flagged.thread, true)
+    XCTAssertEqual(flagged.id, plain.id)
+    XCTAssertEqual(flagged.snippet, plain.snippet)
+    let flaggedOut = String(decoding: try JSONEncoder().encode(flagged), as: UTF8.self)
+    XCTAssertTrue(flaggedOut.contains(#""thread":true"#), "the flag rides inside replyTo: \(flaggedOut)")
+    XCTAssertEqual(try JSONDecoder().decode(ReplyRef.self, from: Data(flaggedOut.utf8)).thread, true)
+
+    // The whole payload survives an edit's re-encode (chat.js's {…raw, text}).
+    let v = try ChatVectors.vector("message_in_thread")
+    var payload = try ChatVectors.payload(v)
+    payload.text = "In the thread (edited)"
+    let again = try JSONDecoder().decode(MessagePayload.self, from: try JSONEncoder().encode(payload))
+    XCTAssertEqual(again.replyTo?.thread, true, "an edit keeps the reply in its thread")
+    XCTAssertEqual(again.replyTo?.id, payload.replyTo?.id)
+  }
 }
