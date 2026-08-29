@@ -27,6 +27,13 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     // always reads a matched pair; plain var — the id's change is the signal.
     var pendingThreadOrigin: String?
 
+    // The NSE-stamped MESSAGE the banner was about, riding beside the origin on
+    // the same terms: a tap must land on that message, not merely open its chat.
+    // Nil when the extension couldn't decrypt, when the push predates the stamp,
+    // or for a reaction (no bubble of its own) — the route then falls back to
+    // opening the chat, as it always did.
+    var pendingMessageID: Int64?
+
     // Bumped whenever a push lands while the app is open, for a thread other than
     // the one on-screen. RootView watches it and re-fetches the active thread list,
     // so a chat someone *just* started with us (or a message in another chat) shows
@@ -205,7 +212,9 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
             // route to the right instance + chat. (UN delegate callbacks are on the
             // main thread, so touching @Published / this static here is safe.)
             Self.forceScrollThreadID = thread
-            pendingThreadOrigin = response.notification.request.content.userInfo["origin"] as? String
+            let info = response.notification.request.content.userInfo
+            pendingThreadOrigin = info["origin"] as? String
+            pendingMessageID = (info["message"] as? NSNumber)?.int64Value
             pendingThreadID = thread
         } else if response.notification.request.content.userInfo["changelog"] != nil {
             // "What's new" (the release-notes banner): route to the Admin app.
@@ -213,4 +222,14 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
         }
         completionHandler()
     }
+}
+
+extension Notification.Name {
+    /// A notification tap parked a message to land on (NativeChatScreen's
+    /// pendingJump) for a chat that may ALREADY be on screen — the common tap:
+    /// you were reading that chat when the app went to the background. Nothing
+    /// re-appears in that case, so the route posts this and the open screen
+    /// consumes the pending jump. A screen opening fresh picks the jump up
+    /// through its own appear/ready pass and ignores the post.
+    static let lchatJumpToMessage = Notification.Name("lchatJumpToMessage")
 }
