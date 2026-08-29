@@ -8,4 +8,7 @@ still lifts over the chat the way it always has. Replies you make in a thread
 now stay in the thread: the chat itself shows just the "N Replies" tally under
 the original message (tap it to read them), so a busy thread no longer crowds
 the conversation. A plain Reply still lands in the chat as before, and a
-search hit or link to a thread reply opens the thread for you.
+search hit or link to a thread reply opens the thread for you. And where a
+reply in the chat quotes a message whose thread has grown, its quote card now
+shows that thread's reply count — the same number the original message shows —
+so you can see there's more to read and tap straight through to it.

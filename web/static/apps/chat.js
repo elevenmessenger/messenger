@@ -524,6 +524,11 @@ export function viewItems(msgs, { mainFeed = false } = {}) {
     }
     const cont = !timeSep && sameSender(prev, m);
     const replyCount = replyCounts.get(m.sid) || 0;
+    // A reply's own view of its thread's tally: the SAME number the root's
+    // "N Replies" shows, so a quote card that doubles as a thread link can
+    // never disagree with the root it points at (threadLinkCount decides
+    // whether it wears one). 0 for anything that isn't a reply.
+    const threadCount = replyCounts.get(roots.get(m.sid)) || 0;
     // The soft rev is derived purely from reactions + tally (never myReactions —
     // viewItems stays pure/exported/tested); a chip's count moves on every
     // react/unreact, so this signature captures mine-flips too.
@@ -533,16 +538,40 @@ export function viewItems(msgs, { mainFeed = false } = {}) {
       timeSep,
       cont,
       replyCount,
+      threadCount,
       replyRoot: roots.get(m.sid) || 0,
       vrev: `${m.rev}|${timeSep ? (timeSep.withDay ? "D" : "t") : ""}|${cont ? 1 : 0}`,
       // Delivery state rides the SOFT rev: the pending→slow→confirmed transitions
       // patch the bubble in place (data-id, the "sending…" chip, action affordances)
       // without rebuilding it — so an optimistic photo never flashes on confirm.
-      srev: `${reactSig}|${replyCount}|${m.pending ? (m.slow ? "slow" : "send") : "ok"}|${m.sid ? 1 : 0}`,
+      // The quote card's thread link is soft too (patchBubble repaints it in
+      // place), and only a reply ever carries one — so the segment stays absent
+      // on everything else and a root's signature is unchanged.
+      srev: `${reactSig}|${replyCount}|${m.pending ? (m.slow ? "slow" : "send") : "ok"}|${m.sid ? 1 : 0}` +
+        (threadCount ? `|t${threadCount}` : ""),
     });
     prev = m;
   }
   return out;
+}
+
+// The one wording for a thread's size, wherever it's shown: the root's tally
+// and the quote-card thread link read as the same thing because they ARE the
+// same string. Pluralised, and grouped for the locale (1,204 Replies).
+export function replyCountLabel(n) {
+  return n === 1 ? "1 Reply" : `${n.toLocaleString()} Replies`;
+}
+
+// Does this reply's quote card double as a link into its thread, and with what
+// count? A reply whose thread holds MORE than just it has conversation to go
+// and see, so the card says so; a lone quote-reply's card stays exactly as it
+// was — a quote, no chip, no noise. The number is the thread's WHOLE tally
+// (the same one the root wears), never "the others besides me": two people
+// looking at the same thread from different bubbles must read the same size.
+// Returns 0 for "no thread link".
+export function threadLinkCount(m) {
+  const n = (m && m.threadCount) || 0;
+  return n > 1 ? n : 0;
 }
 
 export const app = defineApp({
@@ -1240,6 +1269,7 @@ function renderItem(m, ctx) {
     txt.className = "reply-quote-text";
     txt.textContent = m.reply.snippet;
     q.append(who, txt);
+    paintQuoteThreadLink(q, m);
     q.onclick = () => {
       // A quote tap opens the whole thread, anchored on its resolved ROOT (the
       // quoted ref may name a mid-chain parent on a legacy reply). replyTarget
@@ -1452,6 +1482,37 @@ function buildReactionsRow(m, ctx) {
   return row.childElementCount ? row : null;
 }
 
+// A reply that renders inline in the main feed (a quote reply, and all the
+// history from before thread-only replies existed) has always opened its whole
+// thread when you tap its quote card — but nothing on the card said so, so the
+// thread was undiscoverable from there. When the thread holds more than this
+// one reply, the card wears the SAME "N Replies" the root wears: the vocabulary
+// members already read as "there's a conversation through here", in the card
+// rather than beside it, so it reads as one control. A lone quote-reply's card
+// is untouched. Create / update / remove in one place — buildMessageEl calls it
+// as the card is built, patchBubble when a sibling reply lands or is deleted.
+function paintQuoteThreadLink(q, m) {
+  const n = threadLinkCount(m);
+  let line = q.querySelector(":scope > .reply-quote-thread");
+  if (!n) {
+    if (line) line.remove();
+    q.removeAttribute("aria-label");
+    return;
+  }
+  const label = replyCountLabel(n);
+  if (!line) {
+    line = document.createElement("div");
+    line.className = "reply-quote-thread";
+    q.appendChild(line);
+  }
+  line.textContent = label;
+  // The card's own name says what tapping it does — "4 Replies" alone is a
+  // number read aloud. It keeps the visible label inside the spoken one
+  // (WCAG 2.5.3) and carries the quote it replaced.
+  const quoted = [m.reply && m.reply.name, m.reply && m.reply.snippet].filter(Boolean).join(": ");
+  q.setAttribute("aria-label", quoted ? `Open thread, ${label} — quoting ${quoted}` : `Open thread, ${label}`);
+}
+
 // The "N Replies" tally below a bubble, tappable to open the thread view. The
 // tally only ever renders under a loaded root (it IS this message), so no
 // paging is needed on this path. Old jump-to-first-reply kept as a belt for a
@@ -1462,7 +1523,7 @@ function buildReplyCount(m, wrap, ctx) {
   const rc = document.createElement("button");
   rc.type = "button";
   rc.className = "reply-count";
-  rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
+  rc.textContent = replyCountLabel(m.replyCount);
   rc.onclick = () => {
     const t = threads.get(ctx.threadId);
     if (t) {
@@ -1503,6 +1564,12 @@ function patchBubble(node, m, ctx) {
       attachActions(wrap, content, m, ctx);
     }
   }
+  // The quote card's thread link: a sibling reply landing (or being deleted)
+  // moves this reply's thread size, so repaint it. Surgical by design — the
+  // card's own text node, nothing else in .content is read or replaced, so the
+  // photo/embed rule above still holds.
+  const quote = content && content.querySelector(":scope > .reply-quote");
+  if (quote) paintQuoteThreadLink(quote, m);
   // Reactions: rebuild the row and reinsert it right after .content, so it stays
   // above the reply/edited tags regardless of which of them are present.
   const oldRow = wrap.querySelector(":scope > .reactions");
@@ -1513,7 +1580,7 @@ function patchBubble(node, m, ctx) {
   // deleted, dropping the parent's tally on the next viewItems).
   let rc = wrap.querySelector(":scope > .reply-count");
   if (m.replyCount) {
-    if (rc) rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
+    if (rc) rc.textContent = replyCountLabel(m.replyCount);
     else {
       rc = buildReplyCount(m, wrap, ctx);
       const edited = wrap.querySelector(":scope > .edited-tag");

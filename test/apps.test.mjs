@@ -90,7 +90,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems, threadItems, inMainFeed, bySidIndex, newlyDirtyMentionSids } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
@@ -1326,6 +1326,40 @@ await test("chat: viewItems({ mainFeed: true }) derives separators and sender ru
   const all = viewItems(msgs);
   assert.equal(all[2].cont, false, "with the reply shown, Bo's bubble splits Al's run");
   assert.deepEqual(all[3].timeSep, { withDay: true }, "and the hidden reply itself opens the day there");
+});
+
+await test("chat: threadLinkCount — an inline reply's quote card becomes a thread link only when its thread holds more than it", () => {
+  const base = Date.UTC(2026, 6, 1, 12, 0, 0);
+  const root = { id: "m1", sid: 1, uid: "u1", name: "Al", text: "root", ts: base, reply: null, rev: 0 };
+  // An ordinary quote reply — no thread flag, so it renders inline in the main
+  // feed (this is all of the history from before thread-only replies existed).
+  const quote = { id: "m2", sid: 2, uid: "u2", name: "Bo", text: "quote reply", ts: base + 1000, reply: { id: 1, name: "Al", snippet: "root" }, rev: 0 };
+  const lone = viewItems([root, quote], { mainFeed: true });
+  assert.equal(lone[1].threadCount, 1, "the thread holds exactly this one reply");
+  assert.equal(threadLinkCount(lone[1]), 0, "…so the card stays a plain quote — no chip, no noise");
+  assert.equal(threadLinkCount(lone[0]), 0, "a root never wears one either — it has the tally itself");
+  assert.equal(threadLinkCount({}), 0, "a plain message has no thread to link to");
+  // A second reply lands in the thread (hidden from the transcript): there's
+  // now conversation to go and see, so the inline card says so.
+  const inThread = { id: "m3", sid: 3, uid: "u3", name: "Cy", text: "in thread", ts: base + 2000, reply: { id: 1, name: "Al", snippet: "root", thread: true }, rev: 0 };
+  const two = viewItems([root, quote, inThread], { mainFeed: true });
+  assert.equal(threadLinkCount(two[1]), 2, "two replies in the thread — the card links to it");
+  assert.equal(two[0].replyCount, 2, "and the number IS the root's own tally — the two can never disagree");
+  assert.ok(two[1].srev !== lone[1].srev, "the count rides the SOFT rev, so the card repaints in place (no bubble rebuild)");
+  assert.equal(two[1].vrev, lone[1].vrev, "and never the hard rev — a sibling reply must not reload the bubble's photo");
+  // A legacy chain (a reply quoting a reply) resolves to the same root, so
+  // every card in the thread reads the same size.
+  const chained = { id: "m4", sid: 4, uid: "u1", name: "Al", text: "chained", ts: base + 3000, reply: { id: 2, name: "Bo", snippet: "quote reply" }, rev: 0 };
+  const three = viewItems([root, quote, inThread, chained], { mainFeed: true });
+  assert.deepEqual(three.map((m) => threadLinkCount(m)), [0, 3, 3], "root has no link; both inline replies read the whole thread's size");
+  assert.equal(three[0].replyCount, 3, "still the root's tally");
+});
+
+await test("chat: replyCountLabel pluralises and localises — one wording for the tally and the quote card's thread link", () => {
+  assert.equal(replyCountLabel(1), "1 Reply", "never '1 Replies'");
+  assert.equal(replyCountLabel(2), "2 Replies");
+  assert.equal(replyCountLabel(0), "0 Replies", "the zero case reads as a plural too (never rendered — the tally hides)");
+  assert.equal(replyCountLabel(1204), (1204).toLocaleString() + " Replies", "digits are locale-grouped");
 });
 
 await test("chat: reactions, edits, deletes fold as host translations of server frames", () => {
