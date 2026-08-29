@@ -6,13 +6,13 @@ import SwiftUI
 // 2026-08-05-media-links-docs-design.md § Native; iOS twin
 // MediaLinksDocsSheet.swift, web twin mediaview.js). Same shared extraction
 // (ThreadMedia over MessageStore) and the same auto-run per-thread history
-// walk; presentation is the Mac's fixed-size sheet idiom (Discover's shape).
-// Viewing honours the Mac's deliberate anti-QuickLook stance (Lightbox.swift:
-// decrypted bytes never touch disk uninvited): photos open an in-sheet
-// viewer with ‹ › / arrow-key collection navigation, all in memory; a video
-// tile shows its poster there (playing rides "Show in chat", where the feed's
-// in-memory player lives); a doc tap saves to ~/Downloads — the feed's own
-// file behaviour.
+// walk. It lives in its own RESIZABLE window (MediaWindows) rather than a
+// sheet — see that file for why. Viewing honours the Mac's deliberate
+// anti-QuickLook stance (Lightbox.swift: decrypted bytes never touch disk
+// uninvited): photos open an in-window viewer with ‹ › / arrow-key
+// collection navigation, all in memory; a video tile shows its poster there
+// (playing rides "Show in chat", where the feed's in-memory player lives); a
+// doc tap saves to ~/Downloads — the feed's own file behaviour.
 struct MediaLinksDocsSheet: View {
     let instance: SavedInstance
     let thread: ChatThread
@@ -20,32 +20,39 @@ struct MediaLinksDocsSheet: View {
     let model: ChatFeedModel
     let onJump: (Int64) -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var tabs = ThreadMedia.Tabs()
     @State private var loaded = false
     @State private var tab = "media"
     @StateObject private var backfill = HistoryBackfill()
+    // What's IN each photo (Vision, on device) — search matches "dog" or the
+    // text on a whiteboard. Indexes the thread's stills on open, resumably.
+    @StateObject private var imageIndex = ImageSearchIndex()
     // The in-sheet photo viewer's position in the media tab (nil = closed).
     @State private var viewerIndex: Int?
-    @State private var savedDocID: String? // brief "Saved to Downloads" state
+    @State private var query = ""
+    // Unfurl titles the Links tab has fetched so far, so search matches a
+    // link by title too (a title only exists once its row was on screen —
+    // search never triggers fetches of its own).
+    @State private var linkTitles: [URL: String] = [:]
+    @State private var savingID: String? // one save at a time (blob id)
 
     private var hiddenUids: Set<String> { store.mutedPeople.union(store.blockedPeople) }
 
-    private var mediaEntries: [ThreadMedia.Entry] {
-        ThreadMedia.filtered(tabs.media, hiddenUids: hiddenUids)
+    // Moderation applies always; the query narrows the open tab (and the
+    // viewer's collection with it, so ‹ › walk the search results).
+    private func visible(_ entries: [ThreadMedia.Entry]) -> [ThreadMedia.Entry] {
+        // `_ = imageIndex.tick` isn't needed: the @StateObject's @Published
+        // tick re-renders the body, which re-runs this filter.
+        ThreadMedia.filtered(ThreadMedia.filtered(entries, hiddenUids: hiddenUids),
+                             query: query, titleFor: { linkTitles[$0] },
+                             imageTextFor: { imageIndex.textFor($0) })
     }
+
+    private var mediaEntries: [ThreadMedia.Entry] { visible(tabs.media) }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Media, links and docs")
-                    .font(.headline)
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(12)
             Picker("Kind", selection: $tab) {
                 Text(segLabel("Media", mediaEntries.count)).tag("media")
                 Text(segLabel("Links", ThreadMedia.filtered(tabs.links, hiddenUids: hiddenUids).count)).tag("links")
@@ -54,53 +61,138 @@ struct MediaLinksDocsSheet: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .padding(.horizontal, 12)
-            if backfill.running {
-                HStack(spacing: 8) {
-                    Text(backfill.progress ?? "Loading earlier messages…")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    Button("Stop") { backfill.cancel() }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .semibold))
+            .padding(.top, 10)
+            // Search within the open tab — sender, URL/title, filename
+            // (ThreadMedia.filtered(query:)); the sidebar search's shape.
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                TextField("Search", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .accessibilityLabel("Search media, links and docs")
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-                .accessibilityElement(children: .combine)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(.primary.opacity(0.06)))
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            if backfill.running {
+                progressRow(backfill.progress ?? "Loading earlier messages…") { backfill.cancel() }
+            }
+            if imageIndex.running {
+                progressRow(imageIndex.progress ?? "Indexing photos…") { imageIndex.cancel() }
             }
             content
                 .padding(.top, 6)
         }
-        .frame(width: 640, height: 560)
+        // The window (MediaWindows) owns the size; the content just fills it,
+        // with a floor so the grid never collapses.
+        .frame(minWidth: 480, minHeight: 400)
         .overlay {
             if let i = viewerIndex, mediaEntries.indices.contains(i) {
                 MediaViewerOverlay(entries: mediaEntries, index: i,
                                    source: { viewerSource($0) },
                                    onStep: { viewerIndex = $0 },
+                                   onSave: { if let att = mediaEntries[i].att { saveToDownloads(att) } },
                                    onClose: { viewerIndex = nil })
             }
         }
         .task(id: backfill.pageTick) { await reload() }
         .onAppear { startWalkIfIncomplete() }
-        .onDisappear { backfill.cancel() }
+        .onDisappear {
+            backfill.cancel()
+            imageIndex.cancel()
+        }
     }
 
     private func segLabel(_ label: String, _ n: Int) -> String {
         n > 0 ? "\(label) · \(n.formatted())" : label
     }
 
+    // Inline, occupying layout (never a floating toast): a walk's narration
+    // plus its Stop — the history walk and the photo indexer share the shape.
+    private func progressRow(_ text: String, stop: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            // The spinner is the "still working" signal: a count that sits on
+            // "0 of 5" while a slow photo decrypts otherwise reads as stuck.
+            ProgressView()
+                .controlSize(.small)
+                .scaleEffect(0.7)
+                .frame(width: 12, height: 12)
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button("Stop", action: stop)
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .accessibilityElement(children: .combine)
+    }
+
+    // Save a photo/video/file to ~/Downloads and reveal it — the Mac feed's
+    // own file behaviour (a deliberate save, never a silent temp file).
+    private func saveToDownloads(_ att: Attachment) {
+        guard savingID == nil else { return }
+        savingID = att.id
+        Task {
+            defer { savingID = nil }
+            guard let data = await model.blobData(att) else { return }
+            let name = AttachmentDownload.safeFilename(name: att.name, mime: att.type)
+            let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            let dest = uniqueDestination(in: dir, filename: name)
+            guard (try? data.write(to: dest, options: .atomic)) != nil else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([dest])
+        }
+    }
+
+    // Never overwrite: "name 2.ext", the Finder rule (NativeFeedView's twin).
+    private func uniqueDestination(in dir: URL, filename: String) -> URL {
+        let fm = FileManager.default
+        let name = filename.isEmpty ? "download" : filename
+        var candidate = dir.appendingPathComponent(name)
+        guard fm.fileExists(atPath: candidate.path) else { return candidate }
+        let ext = (name as NSString).pathExtension
+        let base = (name as NSString).deletingPathExtension
+        var n = 2
+        repeat {
+            let next = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
+            candidate = dir.appendingPathComponent(next)
+            n += 1
+        } while fm.fileExists(atPath: candidate.path)
+        return candidate
+    }
+
     @ViewBuilder private var content: some View {
-        let entries = ThreadMedia.filtered(
-            tab == "media" ? tabs.media : tab == "links" ? tabs.links : tabs.docs,
-            hiddenUids: hiddenUids)
+        let all = tab == "media" ? tabs.media : tab == "links" ? tabs.links : tabs.docs
+        let entries = visible(all)
         if entries.isEmpty {
             Spacer()
-            if loaded {
+            if !loaded {
+                ProgressView()
+            } else if !ThreadMedia.filtered(all, hiddenUids: hiddenUids).isEmpty {
+                Text("Nothing matches.")
+                    .foregroundStyle(.secondary)
+            } else {
                 Text(tab == "media" ? "No photos or videos shared yet."
                      : tab == "links" ? "No links shared yet." : "No files shared yet.")
                     .foregroundStyle(.secondary)
-            } else {
-                ProgressView()
             }
             Spacer()
         } else {
@@ -137,6 +229,7 @@ struct MediaLinksDocsSheet: View {
                         .accessibilityLabel("\(att.isVideo ? "Video" : "Photo") from \(e.name.isEmpty ? "someone" : e.name), \(relTime(e.ts / 1000))")
                         .accessibilityAddTraits(.isButton)
                         .contextMenu {
+                            Button("Save to Downloads…") { saveToDownloads(att) }
                             Button("Show in Chat") { onJump(e.sid) }
                         }
                 }
@@ -160,14 +253,22 @@ struct MediaLinksDocsSheet: View {
     private func linkRow(_ e: ThreadMedia.Entry) -> some View {
         LinkUnfurlRow(e: e, unfurl: { await model.unfurl($0) },
                       peek: { model.cachedUnfurl($0) },
-                      open: { openURL($0) })
+                      open: { openURL($0) },
+                      onTitle: { url, title in linkTitles[url] = title })
             .contextMenu {
+                if let url = e.url {
+                    Button("Open in Browser") { openURL(url) }
+                    Button("Copy Link") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                    }
+                }
                 Button("Show in Chat") { onJump(e.sid) }
             }
     }
 
     private func docRow(_ e: ThreadMedia.Entry) -> some View {
-        Button { if let att = e.att { saveDoc(att) } } label: {
+        Button { if let att = e.att { saveToDownloads(att) } } label: {
             HStack(spacing: 10) {
                 Text(fileIcon(e.att?.name))
                     .font(.system(size: 18))
@@ -181,10 +282,13 @@ struct MediaLinksDocsSheet: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if savedDocID == e.att?.id {
-                    Text("Saved to Downloads")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                // The save is a fetch + decrypt; show it's running rather
+                // than leaving the row inert until Finder pops.
+                if savingID == e.att?.id {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.7)
+                        .frame(width: 12, height: 12)
                 }
             }
             .padding(.horizontal, 14)
@@ -192,7 +296,11 @@ struct MediaLinksDocsSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(RowHover())
         .contextMenu {
+            if let att = e.att {
+                Button("Save to Downloads…") { saveToDownloads(att) }
+            }
             Button("Show in Chat") { onJump(e.sid) }
         }
     }
@@ -202,32 +310,6 @@ struct MediaLinksDocsSheet: View {
         if let size = e.att?.size, size > 0 { parts.append(formatBytes(size)) }
         parts.append("\(e.name.isEmpty ? "Someone" : e.name) · \(relTime(e.ts / 1000))")
         return parts.joined(separator: " · ")
-    }
-
-    // A doc tap decrypts and saves to ~/Downloads — the Mac feed's file-chip
-    // behaviour (a deliberate save, never a silent temp file).
-    private func saveDoc(_ att: Attachment) {
-        Task {
-            guard let data = await model.blobData(att) else { return }
-            let name = AttachmentDownload.safeFilename(name: att.name, mime: att.type)
-            let downloads = FileManager.default.urls(for: .downloadsDirectory,
-                                                     in: .userDomainMask).first
-            guard var dest = downloads?.appendingPathComponent(name) else { return }
-            // Never overwrite: "name (2).ext", the Finder rule.
-            var n = 2
-            let base = dest.deletingPathExtension().lastPathComponent
-            let ext = dest.pathExtension
-            while FileManager.default.fileExists(atPath: dest.path) {
-                let numbered = ext.isEmpty ? "\(base) (\(n))" : "\(base) (\(n)).\(ext)"
-                dest = dest.deletingLastPathComponent().appendingPathComponent(numbered)
-                n += 1
-            }
-            try? data.write(to: dest)
-            savedDocID = att.id
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                if savedDocID == att.id { savedDocID = nil }
-            }
-        }
     }
 
     // First load sweeps the whole store; each backfill page then folds ONLY
@@ -253,6 +335,9 @@ struct MediaLinksDocsSheet: View {
             oldestSID = first.id // page() returns ascending, so first = oldest
         }
         loaded = true
+        // Every photo the thread now holds gets looked at once (on device).
+        imageIndex.ensure(instance: instance.id, entries: tabs.media,
+                          load: { await model.blobData($0) })
     }
 
     private func startWalkIfIncomplete() {
@@ -316,6 +401,7 @@ private struct LinkUnfurlRow: View {
     let unfurl: (URL) async -> LinkPreview?
     let peek: (URL) -> LinkPreview??
     let open: (URL) -> Void
+    let onTitle: (URL, String) -> Void // feeds the sheet's search-by-title memo
 
     @State private var title: String?
 
@@ -341,39 +427,79 @@ private struct LinkUnfurlRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(RowHover())
         .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
         .task(id: e.id) {
             guard let url = e.url else { return }
-            if case .some(let hit) = peek(url) { title = hit?.title; return }
-            title = await unfurl(url)?.title
+            if case .some(let hit) = peek(url) { title = hit?.title } else { title = await unfurl(url)?.title }
+            if let title, !title.isEmpty { onTitle(url, title) }
         }
     }
 }
 
-// 🤖 The in-sheet collection viewer: the current photo (or a video's poster)
+// Rows highlight under the pointer — the sidebar hover idiom
+// (NativeChatView's `.primary.opacity(0.08)` wash), inset a touch so the
+// wash doesn't kiss the sheet's edges.
+private struct RowHover: ViewModifier {
+    @State private var hovering = false
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.primary.opacity(hovering ? 0.07 : 0))
+                .padding(.horizontal, 6))
+            .onHover { hovering = $0 }
+    }
+}
+
+// 🤖 The in-window collection viewer: the current photo (or a video's poster)
 // over a scrim, ‹ › buttons + ←/→ arrow keys stepping through the whole tab,
 // clamped at the ends (no wrap — the web lightbox's stepIndex rule). All in
 // memory via BlobImageLoader; Escape (or a scrim click) closes the viewer
-// without closing the sheet.
+// without closing the window.
+//
+// Pinch to zoom, drag to pan, double-click to toggle — iOS gets all three
+// from Quick Look, so the Mac hand-rolls them to keep the two in step (the
+// feed's own lightbox deliberately doesn't zoom; here it's the whole point,
+// since this is where you go to read the text in a screenshot). Zoom resets
+// when you step to another photo, so every arrival starts fitted.
 private struct MediaViewerOverlay: View {
     let entries: [ThreadMedia.Entry]
     let index: Int
     let source: (ThreadMedia.Entry) -> AvatarSource?
     let onStep: (Int) -> Void
+    let onSave: () -> Void
     let onClose: () -> Void
 
     @State private var image: NSImage?
+    // Live gesture values plus what they settle to, so a second pinch picks
+    // up where the last left off (the feed lightbox's steady/live split).
+    @State private var scale: CGFloat = 1
+    @State private var steadyScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var steadyOffset: CGSize = .zero
+
+    private let maxScale: CGFloat = 8
 
     var body: some View {
         ZStack {
             Color.black.opacity(0.82)
                 .onTapGesture { onClose() }
             if let image {
+                // Fills the (resizable) window, so a screenshot full of small
+                // text is readable by growing the window — then zooming in.
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .padding(36)
+                    .scaleEffect(scale)
+                    .offset(offset)
+                    .gesture(magnify.simultaneously(with: pan))
+                    .onTapGesture(count: 2) { toggleZoom() }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 44)
+                    .padding(.bottom, 12)
+                    .clipped() // a zoomed photo stays inside the viewer
+                    .accessibilityLabel("Photo \((index + 1).formatted()) of \(entries.count.formatted())")
             } else {
                 ProgressView()
                     .controlSize(.large)
@@ -390,8 +516,20 @@ private struct MediaViewerOverlay: View {
             }
             .padding(.horizontal, 8)
             VStack {
-                HStack {
+                HStack(spacing: 10) {
                     Spacer()
+                    Button(action: onSave) {
+                        Label("Save", systemImage: "arrow.down.circle")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(.black.opacity(0.45), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("s", modifiers: .command)
+                    .accessibilityLabel("Save photo to Downloads")
+                    .arrowCursor()
                     Button {
                         onClose()
                     } label: {
@@ -417,10 +555,56 @@ private struct MediaViewerOverlay: View {
         }
         .task(id: entries[index].id) {
             image = nil
+            resetZoom()
             guard let src = source(entries[index]) else { return }
             image = await BlobImageLoader.shared.image(src, maxPixel: nil)
         }
-        .accessibilityLabel("Photo \((index + 1).formatted()) of \(entries.count.formatted())")
+    }
+
+    // Trackpad pinch. Clamped at 1 (fitted) so a photo can't shrink away.
+    private var magnify: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                scale = min(max(steadyScale * value.magnification, 1), maxScale)
+            }
+            .onEnded { _ in
+                steadyScale = scale
+                if scale <= 1 { resetPan() }
+            }
+    }
+
+    // Drag pans, but only while zoomed — at 1× a drag would just slide the
+    // fitted photo off its own scrim.
+    private var pan: some Gesture {
+        DragGesture()
+            .onChanged { value in
+                guard scale > 1 else { return }
+                offset = CGSize(width: steadyOffset.width + value.translation.width,
+                                height: steadyOffset.height + value.translation.height)
+            }
+            .onEnded { _ in steadyOffset = offset }
+    }
+
+    private func toggleZoom() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            if scale > 1 {
+                resetZoom()
+            } else {
+                scale = 2.5
+                steadyScale = 2.5
+            }
+        }
+    }
+
+    private func resetZoom() {
+        scale = 1
+        steadyScale = 1
+        resetPan()
+    }
+
+    private func resetPan() {
+        offset = .zero
+        steadyOffset = .zero
     }
 
     private func stepButton(_ symbol: String, _ label: String, enabled: Bool,

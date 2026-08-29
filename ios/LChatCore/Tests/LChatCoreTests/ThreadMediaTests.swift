@@ -107,6 +107,62 @@ final class ThreadMediaTests: XCTestCase {
         XCTAssertEqual(buckets[1].items.first?.sid, 1)
     }
 
+    func testQueryFilterMatchesSenderURLTitleAndFilename() {
+        // Mirrors test/threadmedia.test.mjs "filterEntries matches sender,
+        // URL, fetched unfurl title, and filename".
+        let mk = { (sid: Int64, name: String, url: String?, file: String?) -> ThreadMedia.Entry in
+            ThreadMedia.Entry(sid: sid, ts: 1, uid: "u", name: name,
+                              att: file.map { Attachment(id: "b\(sid)", name: $0, type: nil, w: nil, h: nil,
+                                                         size: nil, poster: nil, dur: nil, bh: nil) },
+                              url: url.flatMap { URL(string: $0) })
+        }
+        let entries = [
+            mk(1, "Ada", "https://example.com/Report", nil),
+            mk(2, "Bob", "https://news.example/x", nil),
+            mk(3, "Cy", nil, "Budget-2026.xlsx"),
+            mk(4, "Ada", nil, nil),
+        ]
+        let titles = ["https://news.example/x": "Rain expected Friday"]
+        let titleFor = { (u: URL) in titles[u.absoluteString] }
+        let ids = { (q: String) in ThreadMedia.filtered(entries, query: q, titleFor: titleFor).map { $0.sid } }
+        XCTAssertEqual(ids(""), [1, 2, 3, 4], "blank query = everything")
+        XCTAssertEqual(ids("  "), [1, 2, 3, 4])
+        XCTAssertEqual(ids("ada"), [1, 4], "sender name, any tab")
+        XCTAssertEqual(ids("REPORT"), [1], "URL substring, case-insensitive")
+        XCTAssertEqual(ids("friday"), [2], "an already-fetched unfurl title")
+        XCTAssertEqual(ids("budget"), [3], "doc filename")
+        XCTAssertEqual(ids("zzz"), [])
+        XCTAssertEqual(ThreadMedia.filtered(entries, query: "friday").map { $0.sid }, [],
+                       "no titleFor → titles don't match")
+    }
+
+    func testQueryFilterMatchesIndexedPhotoContent() {
+        // A photo matches by what's IN it (ImageSearchIndex haystack) — and a
+        // video by its poster still's index, never its own blob id.
+        let photo = ThreadMedia.Entry(sid: 1, ts: 1, uid: "u", name: "Ada",
+                                      att: Attachment(id: "p1", name: nil, type: "image/jpeg", w: nil, h: nil,
+                                                      size: nil, poster: nil, dur: nil, bh: nil), url: nil)
+        let video = ThreadMedia.Entry(sid: 2, ts: 1, uid: "u", name: "Bob",
+                                      att: Attachment(id: "v1", name: nil, type: "video/mp4", w: nil, h: nil,
+                                                      size: nil, poster: "v1-poster", dur: 3, bh: nil), url: nil)
+        let index = ["p1": ImageSearchIndex.haystack(labels: ["dog", "beach"], text: "Wi-Fi: seaside2026"),
+                     "v1-poster": ImageSearchIndex.haystack(labels: ["birthday cake"], text: "")]
+        let ids = { (q: String) in
+            ThreadMedia.filtered([photo, video], query: q, imageTextFor: { index[$0] }).map { $0.sid }
+        }
+        XCTAssertEqual(ids("dog"), [1], "a scene label")
+        XCTAssertEqual(ids("SEASIDE"), [1], "recognised text, case-insensitive")
+        XCTAssertEqual(ids("birthday cake"), [2], "the video's poster index, keyed by the poster blob")
+        XCTAssertEqual(ids("v1"), [], "blob ids are never searchable text")
+        XCTAssertEqual(video.stillAttachment?.id, "v1-poster")
+        XCTAssertEqual(video.stillAttachment?.type, "image/jpeg")
+        XCTAssertEqual(ImageSearchIndex.normaliseLabel("Birthday_Cake"), "birthday cake")
+        XCTAssertEqual(ImageSearchIndex.progressLabel(reading: false, done: 12, total: 1340),
+                       "Indexing photos… 12 of 1,340")
+        XCTAssertEqual(ImageSearchIndex.progressLabel(reading: true, done: 0, total: 3),
+                       "Reading text in photos… 0 of 3")
+    }
+
     func testAllLinksMatchesFirstLinkSemantics() {
         // allLinks (RichText) backs the extractor: every href, in order,
         // fenced code skipped, quote blocks included — firstLink's rules.

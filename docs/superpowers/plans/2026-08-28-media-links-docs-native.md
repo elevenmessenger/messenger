@@ -82,6 +82,25 @@ tested.
 - "Show in chat" selects the thread and sets `app.nativeJump` (the search
   hit's path).
 
+## Search (follow-up, same day)
+
+- **Search within a tab** — web, iOS, Mac: one pure `filterEntries` /
+  `ThreadMedia.filtered(query:)` (sender on every tab; URL + already-fetched
+  unfurl title on Links; filename on Docs), Node- and Swift-tested.
+- **Image search — native-only for v1 (Paul, 2026-08-28).** `ImageSearchIndex`
+  (LChatCore) runs Apple's Vision on device — `VNClassifyImageRequest` scene
+  labels at Apple's ≥90%-precision idiom, plus `VNRecognizeTextRequest` OCR
+  (the sleeper hit: screenshots, whiteboards, menus) — over each still once
+  (videos → poster), persisted per blob in MessageStore's `image_index`
+  (derived plaintext beside the decrypted payloads; never on a server;
+  `ver` column so a recipe bump re-indexes). Runs on sheet open, one image
+  at a time off the main actor, narrated inline with Stop, resumable. Search
+  then matches what's *in* a photo through the same `filtered(query:)` via
+  `imageTextFor`. **Why native-only:** the E2EE rule demands on-device
+  inference; web has no free classifier — parity there means shipping a
+  model (MobileNet/CLIP via CDN, 5–20 MB, against the no-build-step posture
+  and the CSP). Revisit when a light model earns its weight.
+
 ## Verification
 
 - `swift test` in `ios/LChatCore`: `ThreadMediaTests` (10) green; the one

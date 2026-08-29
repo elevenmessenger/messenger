@@ -1,7 +1,7 @@
 // Media, Links & Docs: the pure extractor + in-memory index
 // (web/static/threadmedia.js). Node-run: node test/threadmedia.test.mjs
 import assert from "node:assert/strict";
-import { extractEntries, bucketByMonth, monthLabel, ThreadMediaIndex } from "../web/static/threadmedia.js";
+import { extractEntries, bucketByMonth, monthLabel, ThreadMediaIndex, filterEntries } from "../web/static/threadmedia.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -98,6 +98,26 @@ await test("decrypt failure on one row doesn't poison the rest", async () => {
   });
   await idx.ensureThread("t1", [{ id: 1, created_at: 1, blob: "x" }, { id: 2, created_at: 2, blob: "y" }]);
   assert.equal(idx.tab("t1", "media", { hiddenUids: new Set() }).length, 1);
+});
+
+await test("filterEntries matches sender, URL, fetched unfurl title, and filename — case-insensitively", () => {
+  const entries = [
+    { sid: 1, name: "Ada", url: "https://example.com/Report" },
+    { sid: 2, name: "Bob", url: "https://news.example/x" },
+    { sid: 3, name: "Cy", att: { id: "d", name: "Budget-2026.xlsx" } },
+    { sid: 4, name: "Ada", att: { id: "p", type: "image/png" } },
+  ];
+  const titles = { "https://news.example/x": "Rain expected Friday" };
+  const titleFor = (u) => titles[u] || "";
+  const ids = (q) => filterEntries(entries, q, titleFor).map((e) => e.sid);
+  assert.deepEqual(ids(""), [1, 2, 3, 4], "blank query = everything");
+  assert.deepEqual(ids("  "), [1, 2, 3, 4]);
+  assert.deepEqual(ids("ada"), [1, 4], "sender name, any tab");
+  assert.deepEqual(ids("REPORT"), [1], "URL substring, case-insensitive");
+  assert.deepEqual(ids("friday"), [2], "an already-fetched unfurl title");
+  assert.deepEqual(ids("budget"), [3], "doc filename");
+  assert.deepEqual(ids("zzz"), []);
+  assert.deepEqual(filterEntries(entries, "friday").map((e) => e.sid), [], "no titleFor → titles don't match");
 });
 
 process.exit(failures ? 1 : 0);

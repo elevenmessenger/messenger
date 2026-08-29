@@ -3000,6 +3000,15 @@ body.command-host .cmd-panel-body { max-height: calc(100vh - 40px); }
 .media-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
 .media-title { font-weight: 600; }
 .media-tabs { display: flex; gap: 6px; padding: 0 12px 10px; }
+/* Search within the open tab — the sidebar's .chat-search field, one row down. */
+.media-search { display: flex; padding: 0 12px 8px; }
+.media-search input {
+  flex: 1; min-width: 0; box-sizing: border-box; font: inherit; font-size: 14px;
+  padding: 8px 12px; border: 1px solid transparent; border-radius: 12px;
+  background: var(--bubble-them); color: var(--ink); -webkit-appearance: none; appearance: none;
+}
+.media-search input::placeholder { color: var(--muted); }
+.media-search input:focus { background: var(--panel); }
 .media-tab {
   padding: 6px 12px;
   border-radius: 999px;

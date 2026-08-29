@@ -7,6 +7,9 @@
 //   ./tools/dev run mac            Launch the Mac app
 //   ./tools/dev alt [slug]         Build + launch a side-by-side dev alt of the Mac app
 //   ./tools/dev run ios            Run the iOS app on simulator (see instructions)
+//   ./tools/dev install ios [id]   Build + install + launch on a real iPhone (network,
+//                                  no cable); id defaults to the first paired device,
+//                                  or LCHAT_IOS_DEVICE
 //   ./tools/dev up [flags]         Start the local dev server (persistent, reusable config)
 //                                  + the webhook-ingest sidecar. Flags after the command
 //                                  pass straight to tools/lchat-dev-up.mjs: --clean,
@@ -49,6 +52,36 @@ function needsXcodegen() {
   } catch {
     return true;
   }
+}
+
+// The first physical iPhone devicectl reports as usable — what `install ios`
+// targets when no id is given. Simulators and the header row are skipped.
+function firstPairediPhone() {
+  try {
+    const out = execFileSync("xcrun", ["devicectl", "list", "devices"], { encoding: "utf8" });
+    for (const line of out.split("\n")) {
+      if (!/(available|connected)/i.test(line)) continue;
+      if (!/physical/i.test(line) || /simulated/i.test(line)) continue;
+      const id = line.match(/([A-F0-9]{8}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{12})/i);
+      if (id) return id[1];
+    }
+  } catch {
+    // devicectl unavailable / no devices — the caller prints the hint.
+  }
+  return null;
+}
+
+// The app's bundle id, read from project.yml's one knob (LCHAT_APP_BUNDLE_ID)
+// so an overridden id still launches the thing we just installed.
+function bundleIdFromProject() {
+  try {
+    const yml = readFileSync(path.join(IOS_DIR, "project.yml"), "utf8");
+    const hit = yml.match(/LCHAT_APP_BUNDLE_ID:\s*(\S+)/);
+    if (hit) return hit[1];
+  } catch {
+    // fall through to the shipped default
+  }
+  return "com.elevenmessenger.messenger";
 }
 
 // Check if build needs to be redone (source files changed since app was built)
@@ -135,6 +168,58 @@ const commands = {
       "build",
     ], { cwd: IOS_DIR });
     console.log("✓ iOS app built successfully");
+  },
+
+  // 🤖 Build + install + launch on a REAL iPhone, over the network tunnel
+  // devicectl opens (no cable: the phone just has to be unlocked, trusted and
+  // on the same Wi-Fi). Encoded here rather than living in an operator's
+  // private notes, so any machine can put a dev build on a device.
+  //   ./tools/dev install ios [device-id]     (or LCHAT_IOS_DEVICE=<id>)
+  // Signing is Automatic + -allowProvisioningUpdates: a new device must
+  // already be registered with the team before a profile can be minted.
+  // If xcodebuild says "iOS <v> is not installed", point DEVELOPER_DIR at an
+  // Xcode that carries that platform (see docs/native-chat.md).
+  "install ios": () => {
+    if (needsXcodegen()) {
+      console.log("Generating Xcode project...");
+      run("xcodegen", ["generate"], { cwd: IOS_DIR });
+    }
+    const device = cmdArgs[0] || process.env.LCHAT_IOS_DEVICE || firstPairediPhone();
+    if (!device) {
+      console.error("No paired iPhone found. Unlock it, trust this Mac, same Wi-Fi;");
+      console.error("`xcrun devicectl list devices` should show it as available.");
+      process.exit(1);
+    }
+    console.log(`Building LChat for device ${device}...`);
+    const derived = path.join(IOS_DIR, "build");
+    run("xcodebuild", [
+      "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
+      "-scheme", "LChat",
+      "-destination", "generic/platform=iOS",
+      "-derivedDataPath", derived,
+      "-allowProvisioningUpdates",
+      "CODE_SIGN_STYLE=Automatic",
+      "build",
+    ], { cwd: IOS_DIR });
+    const app = path.join(derived, "Build/Products/Debug-iphoneos/LChat.app");
+    // The first reach for a sleeping tunnel often comes back "Connection reset
+    // by peer"; the immediate retry lands. Only a second failure is real.
+    console.log("Installing...");
+    const install = () => spawnSync("xcrun",
+      ["devicectl", "device", "install", "app", "--device", device, app],
+      { cwd: REPO_ROOT, stdio: "inherit" });
+    if (install().status !== 0) {
+      console.log("Device tunnel didn't answer — retrying once...");
+      if (install().status !== 0) {
+        console.error("Install failed. Unlock the phone and make sure it's on this Wi-Fi;");
+        console.error("opening Xcode → Window → Devices and Simulators (⇧⌘2) kicks the tunnel.");
+        process.exit(1);
+      }
+    }
+    console.log("Launching...");
+    run("xcrun", ["devicectl", "device", "process", "launch", "--device", device,
+                  bundleIdFromProject()]);
+    console.log("✓ Installed and launched on the device");
   },
 
   "up": async () => {
@@ -616,6 +701,8 @@ if (!cmd || wantsHelp) {
   console.log("                                 (orange icon; --icon live = green, the");
   console.log("                                 convention for an alt aimed at prod home)");
   console.log("  ./tools/dev run ios            Run iOS app on simulator");
+  console.log("  ./tools/dev install ios [id]   Build + install + launch on a real iPhone");
+  console.log("                                 (over the network; LCHAT_IOS_DEVICE also sets it)");
   console.log("  ./tools/dev up [flags]         Start local dev server (flags go to");
   console.log("                                 lchat-dev-up: --clean, --onboarding,");
   console.log("                                 --no-hooks, --port N, --help)");
