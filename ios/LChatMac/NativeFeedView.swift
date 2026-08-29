@@ -249,6 +249,13 @@ struct NativeFeedView: View {
     // threadFallback (chat.js openThread's ref argument).
     @State private var threadRootID: Int64?
     @State private var threadFallback: ReplyRef?
+    // A jump whose target lives only in its thread (search hit, media-sheet
+    // jump): the pane's row to land on + its wave — the feed's danceID/
+    // danceTick twins for the thread surface (jumpIntoThread).
+    @State private var threadJump: Int64?
+    @State private var threadJumpTick = 0
+    @State private var threadDanceID: Int64?
+    @State private var threadDanceTick = 0
     // Mac v1: the reply thread always DOCKS (thread-pane spec §6) — a flush
     // right-hand pane inside the chat surface, Slack-style, with its own
     // composer. The lifted-overlay path is kept intact below (it's iOS's
@@ -1744,6 +1751,7 @@ struct NativeFeedView: View {
     private func threadOverlay(_ rootID: Int64) -> some View {
         ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
                         theme: theme, isGroup: isGroup,
+                        jumpTarget: threadJump, jumpTick: threadJumpTick,
                         onClose: closeThread,
                         onRootPaged: {
                             // The root just paged in — refresh the banner to its
@@ -1765,6 +1773,7 @@ struct NativeFeedView: View {
         VStack(spacing: 0) {
             ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
                             theme: theme, isGroup: isGroup, docked: true,
+                            jumpTarget: threadJump, jumpTick: threadJumpTick,
                             onClose: closeThread,
                             row: { m, showSender in
                                 threadBubble(m, showSender: showSender, pane: true)
@@ -2037,6 +2046,26 @@ struct NativeFeedView: View {
                           app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                     sourceFrame: frame)
                       })
+        // The jump wave, on the thread surface (jumpIntoThread's target).
+        .jumpWave(on: m.id == threadDanceID, tick: threadDanceTick)
+    }
+
+    // A jump whose target lives only in its thread — loaded, but absent from
+    // the transcript (mainFeedItems: a thread reply with its root on screen):
+    // open the docked pane on the root (a no-op when already open there),
+    // then land on THAT reply inside it and wave it — the feed jump's two
+    // beats, on the pane. The web lands inside .chatapp-thread-msgs the same
+    // way, so a search hit or media-sheet jump never dead-ends on "the
+    // newest reply" instead of the one asked for.
+    private func jumpIntoThread(_ target: ChatFeedModel.Message) {
+        guard let root = target.threadRootID ?? target.reply?.id, root > 0 else { return }
+        openThread(root)
+        threadJump = target.id
+        threadJumpTick += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            threadDanceID = target.id
+            threadDanceTick += 1
+        }
     }
 
     // "Reply in Thread" (thread-pane spec §3.5; web openReplyThread): open
@@ -2059,6 +2088,9 @@ struct NativeFeedView: View {
         // Freeze the header stand-in NOW (web threadFallback) — the deepest
         // quoted snapshot in loaded state, in case the root never pages in.
         threadFallback = model.threadReplyRef(root: rootID)
+        // A fresh open lands at the newest reply — never on a stale jump
+        // target from an earlier one (jumpIntoThread re-aims right after).
+        threadJump = nil
         // Switching roots with the pane open: the old thread's half-typed
         // draft or in-flight edit must not leak into the new one.
         if threadDocked, threadRootID != nil { resetPaneComposer() }
@@ -2091,6 +2123,7 @@ struct NativeFeedView: View {
         guard let rootID = threadRootID else { return }
         withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
         threadFallback = nil
+        threadJump = nil
         if threadDocked {
             // The pane's composer dies with the pane (the web's docked pane
             // block is destroyed on close); focus returns to the channel bar
@@ -2381,12 +2414,12 @@ struct NativeFeedView: View {
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {
         guard let target = model.messages.first(where: { $0.id == id }) else { return }
-        // A thread-only reply has no bubble in the feed to land on — the
-        // jump's destination is its THREAD: open the docked pane on the root
-        // (it opens at the newest reply). An already-open pane on that root
-        // is left as is (openThread's same-root guard).
-        if ChatFeedModel.isThreadOnly(target) {
-            if let root = target.threadRootID ?? target.reply?.id, root > 0 { openThread(root) }
+        // Loaded but not in the transcript = a thread-only reply whose root
+        // is loaded (mainFeedItems): its bubble is in the pane, so land
+        // there. (With the root unloaded it degrades to an inline bubble and
+        // the ordinary scroll below finds it.)
+        if !model.feedMessages.contains(where: { $0.id == id }) {
+            jumpIntoThread(target)
             return
         }
         // Already fully in view (with a little headroom for the wave)? Don't
