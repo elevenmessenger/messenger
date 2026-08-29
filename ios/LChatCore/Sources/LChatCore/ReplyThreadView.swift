@@ -38,6 +38,14 @@ public struct ReplyThreadView<Row: View>: View {
     /// The docked presentation (see the header note): panel content only,
     /// flush in the container's column — no dim, no card, no drag.
     private let docked: Bool
+    /// A reply to land ON (a jump to a reply that lives only in its thread —
+    /// a search hit, a quote tap, a notification's newest unread): once the
+    /// rows have laid out the list scrolls it to the centre; the container
+    /// waves it through its row closure. nil = open at the newest reply, as
+    /// always. Bumping `jumpTick` re-lands a target on an already-open view
+    /// (the web lands inside .chatapp-thread-msgs the same way).
+    private let jumpTarget: Int64?
+    private let jumpTick: Int
     private let onClose: () -> Void
     /// Paging just surfaced the root — the container refreshes its staged
     /// reply banner to the live snapshot (web pageInRoot's tail).
@@ -63,6 +71,7 @@ public struct ReplyThreadView<Row: View>: View {
     public init(model: ChatFeedModel, rootID: Int64, fallback: ReplyRef?,
                 theme: ChatTheme, isGroup: Bool, swipeDownCloses: Bool = false,
                 docked: Bool = false,
+                jumpTarget: Int64? = nil, jumpTick: Int = 0,
                 onClose: @escaping () -> Void, onRootPaged: (() -> Void)? = nil,
                 @ViewBuilder row: @escaping (ChatFeedModel.Message, _ showSender: Bool) -> Row) {
         self.model = model
@@ -72,6 +81,8 @@ public struct ReplyThreadView<Row: View>: View {
         self.isGroup = isGroup
         self.swipeDownCloses = swipeDownCloses
         self.docked = docked
+        self.jumpTarget = jumpTarget
+        self.jumpTick = jumpTick
         self.onClose = onClose
         self.onRootPaged = onRootPaged
         self.row = row
@@ -281,6 +292,20 @@ public struct ReplyThreadView<Row: View>: View {
                     }
                 }
             }
+            // The jump target: on the opening mount, and again whenever the
+            // container re-aims an open view (the tick).
+            .onAppear { landJump(proxy) }
+            .onChange(of: jumpTick) { _, _ in landJump(proxy) }
+        }
+    }
+
+    // Scroll the jump target into view. Rows are lazy and the view may still
+    // be sliding in, so give layout a beat first; a target not among the
+    // replies (paged out, deleted) is left alone — the bottom anchor stands.
+    private func landJump(_ proxy: ScrollViewProxy) {
+        guard let id = jumpTarget else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
         }
     }
 

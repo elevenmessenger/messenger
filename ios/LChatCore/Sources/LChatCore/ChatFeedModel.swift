@@ -1828,25 +1828,42 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     /// A reply made IN a thread (its payload's replyTo carries thread:true —
-    /// ReplyRef): it renders only inside the thread view, never as a bubble
-    /// in the main feed. Everything else about it is unchanged — it still
-    /// tallies on its root (refreshReplyCounts), folds into threadItems, and
-    /// counts as an arrival for unread/notification purposes.
+    /// ReplyRef): it belongs to the thread view, not the main feed (see
+    /// mainFeedItems for the one exception). Everything else about it is
+    /// unchanged — it still tallies on its root (refreshReplyCounts), folds
+    /// into threadItems, and counts as an arrival for unread/notification
+    /// purposes.
     nonisolated public static func isThreadOnly(_ m: Message) -> Bool {
         m.reply?.thread == true
     }
 
     /// The main feed's item list from the full fold: every message except
-    /// the thread-only replies (Slack's model — the feed shows a threaded
-    /// root with its "N replies" tally; the replies themselves live in the
-    /// thread view). Inline quote replies (no flag) stay in the feed as
-    /// before. Order is preserved, so bubble grouping (same-sender runs) and
-    /// day separators computed over THIS list treat two feed messages as
-    /// neighbours even when a hidden reply sits between them in the fold.
-    /// Mirrors the web's main-feed filter; pinned by the message_in_thread +
-    /// reply_thread_grouping vectors (test/event-vectors/chat.json).
+    /// the thread-only replies whose resolved ROOT is loaded (Slack's model —
+    /// the feed shows a threaded root with its "N replies" tally; the replies
+    /// themselves live in the thread view). ROOT-AWARE, deliberately: the
+    /// tally only exists on a loaded root (refreshReplyCounts), so a thread
+    /// reply whose root is older than the loaded history page would
+    /// otherwise render NOWHERE — invisible on every surface until the reader
+    /// blind-scrolled past the root. Such a reply degrades to an inline
+    /// bubble until its root pages in, then collapses into the tally. Inline
+    /// quote replies (no flag) stay in the feed as before. Order is
+    /// preserved, so bubble grouping (same-sender runs) and day separators
+    /// computed over THIS list treat two feed messages as neighbours even
+    /// when a hidden reply sits between them in the fold. Mirrors the web's
+    /// inMainFeed/viewItems; pinned by the message_in_thread,
+    /// reply_thread_grouping + thread_reply_root_unloaded vectors
+    /// (test/event-vectors/chat.json).
     nonisolated public static func mainFeedItems(_ list: [Message]) -> [Message] {
-        list.filter { !isThreadOnly($0) }
+        let roots = threadRoots(list)
+        var loaded = Set<Int64>()
+        loaded.reserveCapacity(list.count)
+        for m in list { loaded.insert(m.id) }
+        return list.filter { m in
+            // Unflagged, or flagged but pointing nowhere resolvable: a feed bubble.
+            guard isThreadOnly(m), let root = roots[m.id] else { return true }
+            // Hidden only while its root is on screen to carry the tally.
+            return !loaded.contains(root)
+        }
     }
 
     // Re-derive each message's reply-thread tally (chat.js's replyCounts fold):

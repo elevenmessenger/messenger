@@ -93,7 +93,6 @@ final class ReplyThreadVectorTests: XCTestCase {
     for m in list {
       let want = try XCTUnwrap(feed[String(m.id)], "expected_main_feed must name message \(m.id)")
       XCTAssertEqual(visible.contains { $0.id == m.id }, want, "main-feed visibility of \(m.id)")
-      XCTAssertEqual(ChatFeedModel.isThreadOnly(m), !want, "isThreadOnly of \(m.id)")
     }
     XCTAssertEqual(visible.map(\.id), list.filter { feed[String($0.id)] == true }.map(\.id),
                    "the feed keeps server order")
@@ -105,6 +104,41 @@ final class ReplyThreadVectorTests: XCTestCase {
     for id in hidden {
       XCTAssertTrue(thread.contains(id), "thread-only reply \(id) folds into its thread")
     }
+  }
+
+  func testThreadReplyWithUnloadedRootStaysInFeed() throws {
+    // thread_reply_root_unloaded: the hide is ROOT-AWARE. A thread reply
+    // whose root is older than the loaded page can't tally anywhere (the
+    // tally lives on a loaded root), so it degrades to an inline bubble
+    // rather than rendering nowhere — and collapses into the tally the
+    // moment its root pages in.
+    let v = try ChatVectors.vector("thread_reply_root_unloaded")
+    let sequence = try XCTUnwrap(v["message_sequence"] as? [[String: Any]])
+    var list = try sequence.map(ChatVectors.message)
+    ChatFeedModel.refreshReplyCounts(&list)
+    let feed = try XCTUnwrap(v["expected_main_feed"] as? [String: Bool],
+                             "thread_reply_root_unloaded must carry expected_main_feed")
+    let reply = try XCTUnwrap(list.first, "the vector holds the flagged reply")
+    let rootID = try XCTUnwrap(reply.reply?.id)
+    XCTAssertTrue(ChatFeedModel.isThreadOnly(reply), "the vector's premise: a flagged reply…")
+    XCTAssertFalse(list.contains { $0.id == rootID }, "…whose root is NOT loaded")
+
+    let visible = ChatFeedModel.mainFeedItems(list)
+    for m in list {
+      let want = try XCTUnwrap(feed[String(m.id)], "expected_main_feed must name message \(m.id)")
+      XCTAssertEqual(visible.contains { $0.id == m.id }, want, "main-feed visibility of \(m.id)")
+      XCTAssertTrue(want, "the vector pins the degrade-to-inline case")
+    }
+
+    // The root paging in flips it: hidden from the feed, tallied on the root.
+    var withRoot = list
+    withRoot.insert(Message(id: rootID, name: "Alice", text: "Hello everyone", mine: false,
+                            at: reply.at - 5, edited: false), at: 0)
+    ChatFeedModel.refreshReplyCounts(&withRoot)
+    XCTAssertEqual(ChatFeedModel.mainFeedItems(withRoot).map(\.id), [rootID],
+                   "with the root loaded the reply collapses into the tally")
+    XCTAssertEqual(withRoot.first { $0.id == rootID }?.replyCount, 1)
+    XCTAssertEqual(ChatFeedModel.threadItems(in: withRoot, root: rootID).map(\.id), [rootID, reply.id])
   }
 
   @MainActor
@@ -126,6 +160,18 @@ final class ReplyThreadVectorTests: XCTestCase {
     XCTAssertTrue(ChatFeedModel.sameSender(feed[0], feed[1]),
                   "the two feed messages group as one run across the hidden reply")
     XCTAssertEqual(ChatFeedModel.mainFeedItems([]).map(\.id), [], "empty in, empty out")
+    // Root-aware: the same thread reply with its root NOT loaded stays inline.
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([inThread, b, inline]).map(\.id), [2, 3, 4],
+                   "no loaded root to carry the tally — the reply shows inline")
+    // A legacy chain resolves to its root through a loaded mid-chain parent:
+    // a flagged reply quoting a REPLY hides only when the resolved root is
+    // loaded, not merely the quoted parent.
+    let chained = Message(id: 5, name: "Di", text: "chain", mine: false, at: 5, edited: false,
+                          reply: ReplyRef(id: 4, name: "Cy", snippet: "quote reply", thread: true))
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([a, inline, chained]).map(\.id), [1, 4],
+                   "resolved root 1 loaded — hidden")
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([inline, chained]).map(\.id), [4, 5],
+                   "quoted parent loaded but the resolved root 1 is not — shown")
   }
 
   #if DEBUG

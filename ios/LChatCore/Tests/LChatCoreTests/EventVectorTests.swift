@@ -491,17 +491,27 @@ final class EventVectorTests: XCTestCase {
     XCTAssertTrue(flag, "the vector is the flagged case")
     XCTAssertEqual(payload.replyTo?.thread, flag, "ReplyRef.thread decodes the flag")
 
-    // expected_main_feed_visible, through the pure filter: the folded
-    // message is absent from the main feed's list (still a renderable chat
-    // message — nothing about the fold changes).
+    // expected_main_feed_visible, through the pure filter, with the ROOT
+    // loaded (the tally's home — a root the transcript shows): the folded
+    // reply is absent from the main feed's list. Nothing about the fold
+    // changes — it is still a renderable chat message.
     let visible = try XCTUnwrap(v["expected_main_feed_visible"] as? Bool,
                                 "message_in_thread must carry expected_main_feed_visible")
     let msg = try ChatVectors.message(v)
+    let rootID = try XCTUnwrap(payload.replyTo?.id)
+    let root = ChatFeedModel.Message(id: rootID, name: payload.replyTo?.name ?? "",
+                                     text: payload.replyTo?.snippet ?? "", mine: false,
+                                     at: msg.at - 1, edited: false)
     XCTAssertTrue(payload.isRenderableChat)
     XCTAssertTrue(ChatFeedModel.isThreadOnly(msg))
-    XCTAssertEqual(!ChatFeedModel.mainFeedItems([msg]).isEmpty, visible,
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([root, msg]).contains { $0.id == msg.id }, visible,
                    "mainFeedItems must agree with expected_main_feed_visible")
     XCTAssertFalse(visible, "the vector pins the hidden case")
+    // Root NOT loaded (older than the loaded page): the reply degrades to an
+    // inline bubble rather than rendering nowhere — thread_reply_root_unloaded
+    // pins the sequence form of this in ReplyThreadVectorTests.
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([msg]).map(\.id), [msg.id],
+                   "a thread reply with no loaded root stays in the feed")
   }
 
   func testInlineReplyVectorStaysInFeed() throws {
@@ -516,7 +526,15 @@ final class EventVectorTests: XCTestCase {
     XCTAssertNil(payload.replyTo?.thread, "no flag on the wire decodes nil")
     let msg = try ChatVectors.message(v)
     XCTAssertFalse(ChatFeedModel.isThreadOnly(msg))
-    XCTAssertEqual(!ChatFeedModel.mainFeedItems([msg]).isEmpty, visible)
+    // Evaluated the way every single-message vector is: with the quoted
+    // root seeded into the loaded window — and, unflagged, just as visible
+    // without it.
+    let rootID = try XCTUnwrap(payload.replyTo?.id)
+    let root = ChatFeedModel.Message(id: rootID, name: payload.replyTo?.name ?? "",
+                                     text: payload.replyTo?.snippet ?? "", mine: false,
+                                     at: msg.at - 1, edited: false)
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([root, msg]).contains { $0.id == msg.id }, visible)
+    XCTAssertEqual(ChatFeedModel.mainFeedItems([msg]).contains { $0.id == msg.id }, visible)
     XCTAssertTrue(visible, "the vector pins the visible case")
   }
 
