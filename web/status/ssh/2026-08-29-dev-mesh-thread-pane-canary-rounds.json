@@ -1,0 +1,12 @@
+{
+  "date": "2026-08-29",
+  "operator": "Paul Campbell",
+  "window": "08:30–11:30 UTC",
+  "why": "dev mesh: re-deployed the thread-pane canary through each review round — thread-only replies, the thread-view blink fix, and the thread link on a quoted reply's card",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1474",
+    "https://github.com/elevenmessenger/messenger/pull/1475",
+    "https://github.com/elevenmessenger/messenger/pull/1479",
+    "https://github.com/elevenmessenger/messenger/pull/1481"
+  ]
+}
