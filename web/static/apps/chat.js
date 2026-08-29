@@ -1394,8 +1394,9 @@ function renderItem(m, ctx) {
   return item;
 }
 
-// The interactive message actions — desktop's hover strip (react / reply / edit /
-// copy-link) plus its press-and-hold, or touch's swipe-reply + long-press picker.
+// The interactive message actions — desktop's hover strip (react / reply /
+// reply-in-thread / edit / copy-link) plus its press-and-hold, or touch's
+// swipe-reply + long-press picker.
 // Split out of renderItem so patchBubble can attach them to a bubble that first
 // rendered while pending (actions withheld) the moment its echo confirms it — with
 // the now-real server id, and without rebuilding the bubble (no photo flash).
@@ -1416,6 +1417,19 @@ function attachActions(wrap, content, m, ctx) {
       const ctl = composerFor(wrap, ctx);
       if (ctl) ctl.startReply(m);
     }),
+  );
+  // Reply in thread, right beside Reply — the two are siblings, so they belong
+  // side by side. It was menu-only (the picker + the touch sheet, both of which
+  // keep it), and on desktop that menu opens from the *React* smiley: nobody
+  // hunting for threads had a reason to click a smiley, so threads read as a
+  // feature we hadn't built. The distinct glyph is what makes two neighbouring
+  // reply verbs legible — see ICON_THREAD. The button is its own opener, so
+  // closing the thread puts focus back on the icon that opened it. Inside the
+  // thread view this button is hidden (style.css), the same self-pointing-row
+  // rule as the quote card and the reply tally: the verb would resolve to the
+  // thread you're already standing in.
+  actions.appendChild(
+    hoverBtn("thread-hover", "Reply in thread", icon("thread"), (e) => openReplyThread(m, ctx, e.currentTarget)),
   );
   const remaining = m.ts + EDIT_WINDOW_MS - Date.now();
   if (mine && m.text.trim() && remaining > 0) {
@@ -1602,6 +1616,10 @@ function hoverBtn(className, label, svg, onclick) {
   b.className = className;
   b.innerHTML = svg; // static in-code SVG from the host (safe)
   b.setAttribute("aria-label", label);
+  // Same label as a native tooltip (the picker's actions already do this): an
+  // icon-only strip is only self-explanatory once you know the glyphs, and
+  // "Reply" vs "Reply in thread" is exactly the distinction hovering settles.
+  b.title = label;
   b.onclick = (e) => {
     e.stopPropagation();
     onclick(e);
@@ -1731,12 +1749,13 @@ function openMessagePicker(m, ctx, anchor) {
     const ctl = composerFor(anchor, ctx);
     if (ctl) ctl.startReply(m);
   });
-  // Reply in thread — the same glyph as Reply, the label tells them apart:
-  // opens the message's thread (docked beside the chat at desktop widths,
-  // lifted over it on narrow ones) rather than staging a reply below. The
-  // anchor is the opener: the hover strip's button on that path, else the
+  // Reply in thread — opens the message's thread (docked beside the chat at
+  // desktop widths, lifted over it on narrow ones) rather than staging a reply
+  // below. Its own glyph, not a second reply arrow: this menu's rows are
+  // icon-only, so twin arrows left the two verbs told apart by tooltip alone.
+  // The anchor is the opener: the hover strip's button on that path, else the
   // bubble itself (unfocusable — openReplyThread drops it).
-  action(icon("reply"), "Reply in thread", () => openReplyThread(m, ctx, anchor));
+  action(icon("thread"), "Reply in thread", () => openReplyThread(m, ctx, anchor));
   // Copy — the original touch sheet's action; native selection is suppressed on
   // bubbles (long-press opens this menu), so Copy must live here.
   if (m.text.trim()) {
@@ -1843,8 +1862,9 @@ function sheetActions(m, ctx, wrap) {
       if (ctl) ctl.startReply(m);
     },
   });
-  // Same glyph as Reply; the label tells them apart (see the desktop picker).
-  acts.push({ label: "Reply in thread", icon: icon("reply"), run: () => openReplyThread(m, ctx, wrap) });
+  // Its own glyph (see the desktop picker) — the sheet's rows are labelled, so
+  // this is about the two verbs looking as different as they behave.
+  acts.push({ label: "Reply in thread", icon: icon("thread"), run: () => openReplyThread(m, ctx, wrap) });
   // Native selection is suppressed on bubbles (long-press opens this sheet), so
   // Copy must live here.
   if (m.text.trim()) {
