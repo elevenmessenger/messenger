@@ -28,6 +28,22 @@ export function offerPrejoin({ kind, homeOrigin, embed, native, signedUp, fromHo
   return typeof homeOrigin === "string" && homeOrigin.startsWith("http");
 }
 
+// autoEnrolOnClaim: whether a just-claimed session should be pushed into the
+// person's Eleven account immediately, with no tap (launchEnrol's `auto`).
+// True for the two arrivals that already signed in on the way here — the
+// signup-first joiner, and the creator following ?src=home out of their own
+// Eleven page — because in both the home-tab session is minutes old and can
+// complete the save silently. Everyone else keeps the ordinary path, where
+// Eleven asks at the end of the conversation.
+//
+// Never in the native embed (the apps own their sign-in), and never without a
+// home server to save into (self-hosters).
+export function autoEnrolOnClaim({ signedUp, fromHome, homeOrigin, embed }) {
+  if (embed) return false;
+  if (!(typeof homeOrigin === "string" && homeOrigin.startsWith("http"))) return false;
+  return !!(signedUp || fromHome);
+}
+
 // prejoinStash packages what must survive the navigation away: the invite
 // fragment (the secret NEVER travels to the home origin — it waits here, on
 // the instance origin) and the nonce the return marker must echo.

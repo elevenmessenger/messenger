@@ -16,7 +16,7 @@ import {
 } from "/static/crypto.js";
 import { parseInviteFragment } from "/static/invite.js";
 import { appSchemeFrom } from "/static/ui.js";
-import { PREJOIN_STASH_KEY, offerPrejoin, prejoinStash, readPrejoinReturn, homeSigninURL } from "/static/prejoin.js";
+import { PREJOIN_STASH_KEY, offerPrejoin, prejoinStash, readPrejoinReturn, homeSigninURL, autoEnrolOnClaim } from "/static/prejoin.js";
 import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
 import { launchEnrol } from "/static/backup.js";
 
@@ -547,12 +547,27 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     } catch {}
     return;
   }
-  // Signed up before joining: save this brand-new session to the account NOW,
-  // via the /enroll round trip. The home-tab session from the sign-in moments
-  // ago is still live, so enrolment completes hands-free (payload.auto) and
-  // lands back at "/" with the standard nonce marker — the joiner arrives in
-  // the chat already backed up, and Eleven never has to ask.
-  if (prejoin.signedUp && (window.__homeOrigin || "").startsWith("http")) {
+  // Already signed in on the way here: save this brand-new session to the
+  // account NOW, via the /enroll round trip. Two arrivals qualify — the
+  // signup-first joiner (prejoin), and someone who created this space from
+  // their Eleven page (?src=home). Either way the home-tab session from
+  // minutes ago is still live, so enrolment completes hands-free
+  // (payload.auto) and lands back at "/" with the standard nonce marker.
+  //
+  // Doing it HERE is what makes signing in a once-per-space act. The
+  // from-home creator used to be asked again at the end of the setup
+  // conversation (keys-home) — and, until it was answered, home's list held
+  // only the address-only stub the create saved, with none of this space's
+  // key. One automatic enrolment at claim time settles both: the key is in
+  // the account before Eleven says hello, so the conversation's key step
+  // sees bridge.enrolled and simply confirms it.
+  //
+  // If the session has gone stale, /enroll's own card stands (enroll.js
+  // never runs a ceremony unprompted) — one honest ask, in one place.
+  if (autoEnrolOnClaim({
+    signedUp: prejoin.signedUp, fromHome,
+    homeOrigin: window.__homeOrigin || "", embed: !!window.__lchatEmbed,
+  })) {
     return launchEnrol({ token: claim.token, name, userPub: pub, userPriv: priv }, { auto: true });
   }
   await plugIn();
