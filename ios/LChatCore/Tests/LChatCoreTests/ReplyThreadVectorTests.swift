@@ -141,6 +141,70 @@ final class ReplyThreadVectorTests: XCTestCase {
     XCTAssertEqual(ChatFeedModel.threadItems(in: withRoot, root: rootID).map(\.id), [rootID, reply.id])
   }
 
+  // ---- the notification tap's thread landing (unreadThreadJump) ------------
+  // A push for a thread-only reply routes at thread granularity, so the
+  // container asks this: is EVERY unread hidden in a thread? Only then does
+  // it open one — a visible unread means the feed's own anchor (which lands
+  // on the OLDEST unread) is already right, and a thread opened over it
+  // would cover the messages the reader came for.
+
+  private func unreadFixture() -> (visible: Message, hiddenOld: Message, hiddenNew: Message, root: Message) {
+    let root = Message(id: 10, name: "Al", text: "root", mine: false, at: 100, edited: false)
+    let visible = Message(id: 11, name: "Bo", text: "inline unread", mine: false, at: 200, edited: false)
+    let hiddenOld = Message(id: 12, name: "Cy", text: "thread unread", mine: false, at: 210,
+                            edited: false, reply: ReplyRef(id: 10, name: "Al", snippet: "root", thread: true))
+    let hiddenNew = Message(id: 13, name: "Di", text: "newer thread unread", mine: false, at: 220,
+                            edited: false, reply: ReplyRef(id: 10, name: "Al", snippet: "root", thread: true))
+    return (visible, hiddenOld, hiddenNew, root)
+  }
+
+  func testUnreadThreadJumpOnlyWhenNothingVisibleIsUnread() {
+    let f = unreadFixture()
+    let cutoff: Int64 = 150 // the pre-tap watermark: the root is read, the rest aren't
+
+    // Every unread hidden in a thread → the newest of them is the landing.
+    let allHidden = [f.root, f.hiddenOld, f.hiddenNew]
+    XCTAssertEqual(ChatFeedModel.unreadThreadJump(in: allHidden,
+                                                  feed: ChatFeedModel.mainFeedItems(allHidden),
+                                                  since: cutoff), 13,
+                   "all unreads are in threads — open the newest one's")
+
+    // A visible unread among them → hands off to the feed's own anchor, even
+    // though the NEWEST unread is a thread reply (the reported bug).
+    let mixed = [f.root, f.visible, f.hiddenOld, f.hiddenNew]
+    XCTAssertNil(ChatFeedModel.unreadThreadJump(in: mixed,
+                                                feed: ChatFeedModel.mainFeedItems(mixed),
+                                                since: cutoff),
+                 "an unread in the transcript means the feed's anchor owns this open")
+
+    // Nothing unread at all → nothing to do.
+    XCTAssertNil(ChatFeedModel.unreadThreadJump(in: allHidden,
+                                                feed: ChatFeedModel.mainFeedItems(allHidden),
+                                                since: 999),
+                 "no unread above the cutoff")
+  }
+
+  func testUnreadThreadJumpIgnoresMineAndRootlessReplies() {
+    let f = unreadFixture()
+    // My own message above the cutoff is not an unread — it must neither
+    // trigger a landing nor block one.
+    var mine = f.visible
+    mine.mine = true
+    let withMine = [f.root, mine, f.hiddenNew]
+    XCTAssertEqual(ChatFeedModel.unreadThreadJump(in: withMine,
+                                                  feed: ChatFeedModel.mainFeedItems(withMine),
+                                                  since: 150), 13,
+                   "my own send doesn't count as a visible unread")
+
+    // A thread reply whose root ISN'T loaded renders inline (mainFeedItems)
+    // — so it's a visible unread, and no thread opens over it.
+    let rootless = [f.hiddenNew]
+    XCTAssertNil(ChatFeedModel.unreadThreadJump(in: rootless,
+                                                feed: ChatFeedModel.mainFeedItems(rootless),
+                                                since: 150),
+                 "root unloaded — the reply is an ordinary bubble in the feed")
+  }
+
   @MainActor
   func testMainFeedItemsKeepsNeighboursAdjacent() {
     // A hidden reply between two feed messages: the visible list has them

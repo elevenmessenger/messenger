@@ -1866,6 +1866,32 @@ public final class ChatFeedModel: ObservableObject {
         }
     }
 
+    /// A notification tap landed on this chat and every unread message is a
+    /// reply living in its thread: the id to open that thread on and land
+    /// upon (the newest of them), else nil.
+    ///
+    /// A push for a thread-only reply routes at THREAD granularity — no
+    /// message id — and the feed's own unread anchor searches the VISIBLE
+    /// rows, so it can't see the reply the reader was sent to: they tap the
+    /// banner and find an unchanged transcript. This is the containers'
+    /// answer, and it is deliberately all-or-nothing: it fires only when NO
+    /// unread message is in the feed. With even one visible unread, the
+    /// feed's anchor is doing the right thing (it lands on the OLDEST unread
+    /// — reading continues where it left off), and auto-opening a thread
+    /// would cover those unreads with a view the reader never asked for,
+    /// composer armed on someone else's root.
+    ///
+    /// `cutoff` is the pre-tap read watermark; `feed` is mainFeedItems of the
+    /// same fold. Own messages never count as unread.
+    nonisolated public static func unreadThreadJump(in list: [Message], feed: [Message],
+                                                    since cutoff: Int64) -> Int64? {
+        let unread = list.filter { $0.at > cutoff && !$0.mine }
+        guard !unread.isEmpty else { return nil }
+        let visible = Set(feed.map(\.id))
+        guard !unread.contains(where: { visible.contains($0.id) }) else { return nil }
+        return unread.last?.id
+    }
+
     // Re-derive each message's reply-thread tally (chat.js's replyCounts fold):
     // every reply counts toward its resolved ROOT, so a legacy chain tallies on
     // the thread's top message. Runs once per batch, before the list publishes.

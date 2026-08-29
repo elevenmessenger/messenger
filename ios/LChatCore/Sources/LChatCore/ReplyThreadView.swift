@@ -67,6 +67,12 @@ public struct ReplyThreadView<Row: View>: View {
     @State private var rootHeight: CGFloat = 0
     // Header-drag offset for the swipe-down close.
     @State private var dragOffset: CGFloat = 0
+    // The jump this view has already landed (id + the tick that asked for
+    // it): landing is ONE-SHOT, so a re-appear of the replies scroll —
+    // returning from the video player or a camera fullScreenCover — can't
+    // re-aim at a target the reader has since scrolled away from. A fresh
+    // tick (the container re-aiming) is a new request and lands again.
+    @State private var landedJump: (id: Int64, tick: Int)?
 
     public init(model: ChatFeedModel, rootID: Int64, fallback: ReplyRef?,
                 theme: ChatTheme, isGroup: Bool, swipeDownCloses: Bool = false,
@@ -299,11 +305,14 @@ public struct ReplyThreadView<Row: View>: View {
         }
     }
 
-    // Scroll the jump target into view. Rows are lazy and the view may still
-    // be sliding in, so give layout a beat first; a target not among the
-    // replies (paged out, deleted) is left alone — the bottom anchor stands.
+    // Scroll the jump target into view, ONCE per request (see landedJump).
+    // Rows are lazy and the view may still be sliding in, so give layout a
+    // beat first; a target not among the replies (paged out, deleted) is
+    // left alone — the bottom anchor stands.
     private func landJump(_ proxy: ScrollViewProxy) {
         guard let id = jumpTarget else { return }
+        if let landed = landedJump, landed.id == id, landed.tick == jumpTick { return }
+        landedJump = (id, jumpTick)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
             withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
         }
