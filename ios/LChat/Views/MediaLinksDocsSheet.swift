@@ -48,6 +48,15 @@ struct MediaLinksDocsSheet: View {
         let id = UUID()
         let url: URL
     }
+    // A "Save…" from the grid/rows: the staged file behind the system share
+    // sheet (Save to Photos / Files / AirDrop).
+    @State private var shareItem: ShareItem?
+    @State private var shareCleanupDir: URL?
+    @State private var sharingID: String?
+    struct ShareItem: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
 
     // Muted/blocked senders hide at query time (web hiddenUids) — un-muting
     // needs no re-extraction.
@@ -113,6 +122,9 @@ struct MediaLinksDocsSheet: View {
             QuickLookPreview(url: item.url) { docPreview = nil }
                 .ignoresSafeArea()
         }
+        .sheet(item: $shareItem, onDismiss: cleanupShare) { item in
+            ActivitySheet(url: item.url)
+        }
     }
 
     // "Media · 12" — counts pluralise implicitly (the label is the kind) and
@@ -125,6 +137,10 @@ struct MediaLinksDocsSheet: View {
     // plus its Stop — the history walk and the photo indexer share the shape.
     private func progressRow(_ text: String, stop: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
+            // The spinner is the "still working" signal: a count that sits on
+            // "0 of 5" while a slow photo decrypts otherwise reads as stuck.
+            ProgressView()
+                .controlSize(.mini)
             Text(text)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -135,6 +151,42 @@ struct MediaLinksDocsSheet: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
         .accessibilityElement(children: .combine)
+    }
+
+    // Hand a photo/video/file to the system share sheet — Save to Photos,
+    // Save to Files, AirDrop. (The tap path's Quick Look carries the same
+    // button; this is the shortcut from the grid.) Staged like every other
+    // preview: a temp dir burned when the sheet closes.
+    private func share(_ att: Attachment) {
+        guard shareItem == nil else { return }
+        sharingID = att.id
+        Task {
+            defer { sharingID = nil }
+            guard let data = await model.blobData(att),
+                  let url = stageShareFile(
+                    data, name: AttachmentDownload.safeFilename(name: att.name, mime: att.type))
+            else { return }
+            shareItem = ShareItem(url: url)
+        }
+    }
+
+    private func stageShareFile(_ data: Data, name: String) -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media-share-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(name)
+            try data.write(to: url, options: .completeFileProtection)
+            shareCleanupDir = dir
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    private func cleanupShare() {
+        if let dir = shareCleanupDir { try? FileManager.default.removeItem(at: dir) }
+        shareCleanupDir = nil
     }
 
     @ViewBuilder private var content: some View {
@@ -188,6 +240,9 @@ struct MediaLinksDocsSheet: View {
                         .accessibilityLabel("\(att.isVideo ? "Video" : "Photo") from \(e.name.isEmpty ? "someone" : e.name), \(relTime(e.ts / 1000))")
                         .accessibilityAddTraits(.isButton)
                         .contextMenu {
+                            Button { share(att) } label: {
+                                Label("Save…", systemImage: "square.and.arrow.down")
+                            }
                             Button { onJump(e.sid) } label: {
                                 Label("Show in chat", systemImage: "arrow.uturn.left")
                             }
@@ -211,6 +266,12 @@ struct MediaLinksDocsSheet: View {
                       peek: { model.cachedUnfurl($0) },
                       onTitle: { url, title in linkTitles[url] = title })
             .contextMenu {
+                if let url = e.url {
+                    Button { UIPasteboard.general.string = url.absoluteString } label: {
+                        Label("Copy Link", systemImage: "doc.on.doc")
+                    }
+                    ShareLink(item: url) { Label("Share…", systemImage: "square.and.arrow.up") }
+                }
                 Button { onJump(e.sid) } label: {
                     Label("Show in chat", systemImage: "arrow.uturn.left")
                 }
@@ -232,7 +293,9 @@ struct MediaLinksDocsSheet: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if docBusy == e.att?.id { ProgressView().controlSize(.small) }
+                if docBusy == e.att?.id || sharingID == e.att?.id {
+                    ProgressView().controlSize(.small)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
@@ -240,6 +303,11 @@ struct MediaLinksDocsSheet: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            if let att = e.att {
+                Button { share(att) } label: {
+                    Label("Save…", systemImage: "square.and.arrow.down")
+                }
+            }
             Button { onJump(e.sid) } label: {
                 Label("Show in chat", systemImage: "arrow.uturn.left")
             }
@@ -319,6 +387,19 @@ struct MediaLinksDocsSheet: View {
                            threadKind: thread.kind, threadKeyB64: thread.threadKeyB64)
         }
     }
+}
+
+// 🤖 The system share sheet over a staged file — Save to Photos, Save to
+// Files, AirDrop. SwiftUI's ShareLink needs its URL up front, and ours only
+// exists after an async decrypt, so the item drives a sheet instead.
+private struct ActivitySheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 // One grid tile: BlurHash ghost immediately (the payload carries it), the
