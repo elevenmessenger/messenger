@@ -773,25 +773,15 @@ struct NativeChatScreen: View {
     @State private var mountSpan: Perf.Span?
     @State private var mountEnded = false
 
-    // A search hit lands ON its message: page history until the target is
-    // loaded, then jump-and-wave. (The open still lands at the bottom first —
-    // the walk is bounded so a hit deeper than ~8 pages stays un-jumped
-    // rather than risking a watchdog-length stall.)
+    // A search hit lands ON its message: jumpAndWave pages history back for it
+    // through reveal() when it isn't loaded (the open still lands at the
+    // bottom first), and says so inline when the walk can't reach it — a hit
+    // deeper than the jump's reach is explained rather than silently ignored.
+    // (This used to carry its own hand-rolled walk ending in a bare `return`.)
     private func runPendingJump() {
         guard let j = Self.pendingJump, j.thread == thread.id, model.ready else { return }
         Self.pendingJump = nil
-        Task {
-            var tries = 0
-            while !model.messages.contains(where: { $0.id == j.message }),
-                  !model.exhausted, tries < 8 {
-                tries += 1
-                await model.loadOlder()
-                try? await Task.sleep(nanoseconds: 550_000_000)
-            }
-            guard model.messages.contains(where: { $0.id == j.message }) else { return }
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            jumpAndWave(j.message)
-        }
+        jumpAndWave(j.message)
     }
 
     // The feed column — the scrolling transcript, the lifted thread overlay

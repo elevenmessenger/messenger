@@ -90,7 +90,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems, threadItems, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget, jumpReachNote } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget, jumpReachNote, pageResult, feedNearBottom, feedGlideToBottom, feedCancelGlide } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
@@ -1401,6 +1401,52 @@ await test("chat: threadLinkCount — only a THREAD reply's card links into a th
   const orphans = viewItems(page, { mainFeed: true });
   assert.deepEqual(orphans.map((m) => m.sid), [50, 51, 52], "root paged out — both thread replies degrade to inline bubbles");
   assert.deepEqual(orphans.map((m) => threadLinkCount(m)), [0, 2, 2], "and each card reads the whole thread's size");
+});
+
+await test("chat: a running feed glide claims 'at bottom' — and feedCancelGlide is what releases it", () => {
+  // The bug this pins: a jump that pages history back re-renders the feed on
+  // every page, and render() decides "was at bottom" BEFORE the prepend — so
+  // from the bottom of a busy chat each page starts a follow glide. While that
+  // glide is registered, feedNearBottom reports "at bottom" REGARDLESS of
+  // geometry, so every later render re-arms the follow, and its rAF step keeps
+  // writing scrollTop — cancelling the smooth scrollIntoView the landing uses.
+  // Net: the note flashed and the feed never moved. (Only with Reduce Motion
+  // OFF: the reduced-motion path jumps instead of gliding, so it never armed.)
+  const frames = [];
+  const feed = { scrollTop: 0, scrollHeight: 10000, clientHeight: 500, addEventListener() {} };
+  const g = globalThis;
+  const priorMM = g.matchMedia, priorRAF = g.requestAnimationFrame;
+  g.matchMedia = () => ({ matches: false }); // Reduce Motion OFF — the failing case
+  g.requestAnimationFrame = (fn) => frames.push(fn); // hold the steps; never run a frame
+  try {
+    assert.equal(feedNearBottom(feed, 60), false, "geometry alone says nowhere near the bottom");
+    feedGlideToBottom(feed, false);
+    assert.equal(frames.length, 1, "Reduce Motion off arms a real rAF glide");
+    assert.equal(feedNearBottom(feed, 60), true, "…and while it runs the feed claims to be at the bottom, whatever the geometry — this is what re-arms the follow on every render");
+    feedCancelGlide(feed);
+    assert.equal(feedNearBottom(feed, 60), false, "cancelling releases the claim, so the next render won't re-arm it");
+    // The already-scheduled step must be inert too, or it writes scrollTop on
+    // the very next frame and kills an in-flight smooth scroll.
+    frames[0]();
+    assert.equal(feed.scrollTop, 0, "a cancelled glide's pending frame must not touch scrollTop");
+    assert.equal(frames.length, 1, "and must not schedule another");
+  } finally {
+    g.matchMedia = priorMM;
+    g.requestAnimationFrame = priorRAF;
+  }
+});
+
+await test("chat: pageResult — an EMPTY history page and a FAILED fetch are never the same thing", () => {
+  assert.equal(pageResult(100), "page", "rows folded — keep walking");
+  assert.equal(pageResult(1), "page");
+  // 0 is the server's answer: there is nothing older. This is the ONLY result
+  // that may latch `exhausted` or tell a reader a message is gone.
+  assert.equal(pageResult(0), "end");
+  // -1 is host.loadOlder saying the fetch failed (offline, 5xx mid-deploy,
+  // bad JSON). Latching on this would kill scroll-back for the whole mount
+  // AND report a perfectly-alive message as permanently deleted.
+  assert.equal(pageResult(-1), "error");
+  assert.notEqual(pageResult(-1), pageResult(0), "an errored page must never read as the start of history");
 });
 
 await test("chat: jumpReachNote — a jump that can't land always says why, and says WHICH kind of can't", () => {

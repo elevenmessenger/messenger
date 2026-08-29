@@ -1056,7 +1056,16 @@ public final class ChatFeedModel: ObservableObject {
     /// How many history pages ONE jump walks back looking for its target. A
     /// message thousands back is a scroll, not a jump — and an unbounded walk
     /// would pull an entire history into memory on a stray tap.
+    ///
+    /// PINNED to the web's PAGE_BACK_CAP (chat.js): both fetch the server's
+    /// 100-row default page — native by passing no `limit`, web by asking for
+    /// 100 — so one jump reaches ~800 messages on every platform and the same
+    /// message can't answer "capped" here and land there.
     private static let jumpPageCap = 8
+
+    /// How long loadOlder's own cooldown runs (see its guard). Waited out
+    /// deliberately in pageBack rather than discovered by burning a call.
+    private static let olderCooldown: UInt64 = 550_000_000
 
     /// Page history backward until message `id` is in the loaded window.
     ///
@@ -1072,17 +1081,25 @@ public final class ChatFeedModel: ObservableObject {
     /// it returns `.gone` (pages are contiguous, so the message was deleted);
     /// `exhausted` (an empty page — the start of history) returns `.gone`; and
     /// a pass that leaves the oldest loaded id unmoved gives up rather than
-    /// spinning. `loadOlder()` no-ops while its own half-second cooldown runs,
-    /// so one retry waits that out before the no-progress exit.
+    /// spinning.
+    ///
+    /// `loadOlder()` re-arms its own half-second cooldown in a `defer`, so a
+    /// call made straight after a successful page is a GUARANTEED no-op. The
+    /// wait is therefore taken up front on every pass but the first — burning
+    /// a call to discover it, then sleeping anyway, cost an 8-page walk about
+    /// four extra seconds. The first pass skips the wait (the cooldown is
+    /// usually idle) and retries once if it turns out not to be, which is the
+    /// case where the reader had just scroll-loaded.
     public func pageBack(to id: Int64) async -> JumpReach {
         guard id > 0 else { return .gone }
-        for _ in 0..<Self.jumpPageCap {
+        for pass in 0..<Self.jumpPageCap {
             if messages.contains(where: { $0.id == id }) { return .found }
             guard let oldest = messages.first?.id else { return .gone }
             if oldest < id || exhausted { return .gone }
+            if pass > 0 { try? await Task.sleep(nanoseconds: Self.olderCooldown) }
             await loadOlder()
-            if messages.first?.id == oldest, !exhausted {
-                try? await Task.sleep(nanoseconds: 550_000_000) // loadOlder's cooldown
+            if pass == 0, messages.first?.id == oldest, !exhausted {
+                try? await Task.sleep(nanoseconds: Self.olderCooldown)
                 await loadOlder()
             }
             if messages.first?.id == oldest { return exhausted ? .gone : .capped }

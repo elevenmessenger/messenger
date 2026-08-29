@@ -52,7 +52,10 @@ import { decodeBlurhash } from "../blurhash.js";
 //   loadBlob(threadId, att) → url        fetch + decrypt an attachment blob
 //   upload(threadId, file) → att | null  downscale/allow-list/encrypt/upload
 //   unfurl(url) → preview | null         the OpenGraph card data
-//   loadOlder(threadId, beforeSid) → n   fold an older history page
+//   loadOlder(threadId, beforeSid) → n   fold an older history page: rows
+//                                        folded, 0 = the server says history
+//                                        ends here, -1 = the FETCH FAILED
+//                                        (never latch `exhausted` on -1)
 //   mentionNames() / mention(label, el)  roster labels + the member menu
 //   isGroup(threadId) / agentKind(name)  sender-name + AI/BOT-badge rules
 //   icons                                the original in-code SVG icon strings
@@ -181,6 +184,11 @@ export function feedGlideToBottom(feed, jump) {
   }
   if (feedGlides.has(feed)) return; // the running glide chases new growth itself
   feedGlides.add(feed);
+  // NB for anyone adding a scroll of their own: while this set holds the feed,
+  // step() writes scrollTop EVERY frame and feedNearBottom reports "at bottom"
+  // regardless of geometry — so a smooth scrollIntoView elsewhere is cancelled
+  // on the next frame and each render re-arms the follow. Call feedCancelGlide
+  // first (see revealMessage).
   // Also detect intervention we DON'T get events for (scrollbar drag, PageUp,
   // arrow keys): if scrollTop is meaningfully below where we last placed it, the
   // user moved it — bail so we never fight them back down.
@@ -203,6 +211,16 @@ export function feedGlideToBottom(feed, jump) {
     requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
+}
+
+// Stop a running follow-the-bottom glide. The wheel/touchmove listeners above
+// do this when the reader intervenes; a scroll WE start has to do it
+// explicitly, because step() would otherwise overwrite scrollTop on its next
+// frame (an auto-behaviour write cancels an in-flight smooth scroll) and the
+// glide's presence keeps feedNearBottom true, re-arming the follow on every
+// subsequent render.
+export function feedCancelGlide(feed) {
+  feedGlides.delete(feed);
 }
 
 function addLocalNotice(ctx, spec) {
@@ -567,6 +585,22 @@ export function viewItems(msgs, { mainFeed = false } = {}) {
   return out;
 }
 
+// How one history page's result reads — the distinction every backward walk
+// turns on, pulled out pure so it's pinned by a test rather than re-decided at
+// each call site. `n` is host.loadOlder's return: rows folded, 0 = the SERVER
+// says history ends here, -1 = the FETCH FAILED.
+//
+// "end" and "error" must never be conflated. Only "end" may latch `exhausted`
+// (which kills scroll-back for the rest of the mount) or answer a jump with
+// "that message isn't available any more" — an offline blip or a 502 during a
+// deploy is neither the start of history nor a deletion, so it stays
+// retryable.
+export function pageResult(n) {
+  if (n < 0) return "error";
+  if (n === 0) return "end";
+  return "page";
+}
+
 // The inline wording for a jump that couldn't land, by how the backward walk
 // ended (pageBackTo's outcome). "" for "found" — nothing to say. Three
 // genuinely different answers, because "gone" is final and "capped" means
@@ -824,7 +858,13 @@ export const app = defineApp({
   font-size: 12px; color: var(--muted);
   border-bottom: 1px solid var(--border);
 }
-.chatapp-feed-note.hidden { display: none; }
+/* Empty = no layout, but deliberately NOT display:none. It's a role="status"
+   live region: display:none takes the node out of the accessibility tree, and
+   a region that is hidden when its text is written then revealed in the same
+   tick is announced unreliably (often not at all). Collapsing to nothing keeps
+   it in the tree, so the next update is announced from a node that was already
+   there. */
+.chatapp-feed-note:empty { padding: 0; border-bottom: 0; }
 /* Jump-to-latest: bottom-right of the feed, shown once the reader has
    scrolled a moderate distance up (see JUMP_BUTTON_GAP). Sits below the
    reply-thread overlay's z-index (30) so that view still covers it. */
@@ -3587,7 +3627,7 @@ function buildSkeleton(el, ctx) {
   // it changes — a jump that has to page history back announces itself, and
   // one that can't reach its target says so instead of doing nothing.
   const feedNote = document.createElement("div");
-  feedNote.className = "chatapp-feed-note hidden";
+  feedNote.className = "chatapp-feed-note";
   feedNote.setAttribute("role", "status");
   // The note answers something the reader just did, so it clears itself
   // rather than going stale across thread switches — the same transient-status
@@ -3597,8 +3637,9 @@ function buildSkeleton(el, ctx) {
   const FEED_NOTE_MS = 6000;
   let feedNoteTimer = 0;
   const setFeedNote = (text, sticky) => {
+    // Text only — the node stays put and stays in the accessibility tree; CSS
+    // collapses it when empty (.chatapp-feed-note:empty).
     feedNote.textContent = text || "";
-    feedNote.classList.toggle("hidden", !text);
     clearTimeout(feedNoteTimer);
     if (text && !sticky) feedNoteTimer = setTimeout(() => setFeedNote(""), FEED_NOTE_MS);
   };
@@ -4029,10 +4070,15 @@ function buildSkeleton(el, ctx) {
     if (!oldest || !host || !host.loadOlder) return;
     loadingOlder = true;
     const prevHeight = feed.scrollHeight;
-    const n = await host.loadOlder(ctx.threadId, oldest);
-    if (n === 0) exhausted = true;
-    feed.scrollTop += feed.scrollHeight - prevHeight;
-    loadingOlder = false;
+    try {
+      // ONLY an empty page is the start of history. A failed fetch must not
+      // latch `exhausted`, or one offline moment leaves scroll-back dead for
+      // the rest of this mount (see pageResult).
+      if (pageResult(await host.loadOlder(ctx.threadId, oldest)) === "end") exhausted = true;
+    } catch { /* errored page — retryable, like -1 */ } finally {
+      feed.scrollTop += feed.scrollHeight - prevHeight;
+      loadingOlder = false;
+    }
   });
 
   // ---- reply-thread view: tap a quote or a "N Replies" tally to lift that
@@ -4269,16 +4315,28 @@ function buildSkeleton(el, ctx) {
   // scroll-back does. `stillWanted()` lets a caller abandon the walk (the
   // thread closed, another jump started).
   //
-  // Terminates, always: every iteration either returns, breaks, or performs
-  // exactly one loadOlder, and `i` climbs unconditionally to the cap. Three
-  // more exits sit inside it — the target turning up, paging PAST the target
-  // (pages are contiguous, so a loaded window that starts below `sid` without
-  // holding it means the message was deleted), and a page coming back empty
-  // (the start of history, latched in `exhausted` for the whole mount).
+  // Terminates, always: every iteration either returns or performs exactly one
+  // loadOlder, and `i` climbs unconditionally to the cap. Four more exits sit
+  // inside it — the target turning up, paging PAST the target (pages are
+  // contiguous, so a loaded window that starts below `sid` without holding it
+  // means the message was deleted), a page coming back EMPTY (the start of
+  // history, latched in `exhausted` for the whole mount), and a page that
+  // FAILED to fetch.
+  //
+  // Empty and failed are deliberately different (see pageResult): an offline
+  // blip or a 502 mid-deploy is not the start of history, so it must neither
+  // latch `exhausted` — which would kill scroll-back for the rest of the mount
+  // — nor answer "gone", which tells the reader a message was deleted when it
+  // is merely unreachable this second. It answers "capped", the retryable one.
   //
   // Returns "found" | "gone" (deleted / history exhausted) | "capped" (still
-  // more history, just further back than one jump will walk).
-  const PAGE_BACK_CAP = 5;
+  // more history — further back than one jump walks, or a fetch that failed).
+  //
+  // PAGE_BACK_CAP × the server's 100-row page is the REACH of one jump, and
+  // it's pinned to the native walk's (ChatFeedModel.jumpPageCap) so the same
+  // message gets the same answer everywhere: native passes no `limit` and
+  // takes the same server default, so both sides walk ~800 messages.
+  const PAGE_BACK_CAP = 8;
   const loaded = (sid) => (((ctx.getState() || {}).msgs) || []).some((m) => m.sid === sid);
   const pageBackTo = async (sid, stillWanted) => {
     for (let i = 0; i < PAGE_BACK_CAP; i++) {
@@ -4290,10 +4348,20 @@ function buildSkeleton(el, ctx) {
       if (!host || !host.loadOlder) return "capped";
       loadingOlder = true; // keep the feed's own scroll-back handler out
       const prevHeight = feed.scrollHeight;
-      const n = await host.loadOlder(ctx.threadId, oldest);
-      feed.scrollTop += feed.scrollHeight - prevHeight;
-      loadingOlder = false;
-      if (n === 0) {
+      let n = -1;
+      try {
+        n = await host.loadOlder(ctx.threadId, oldest);
+      } catch {
+        n = -1; // a host that rejects is an errored page, not the end of history
+      } finally {
+        // Always re-anchor and release the flag: a throw here used to latch
+        // loadingOlder forever, killing scroll-back AND every later walk.
+        feed.scrollTop += feed.scrollHeight - prevHeight;
+        loadingOlder = false;
+      }
+      const page = pageResult(n);
+      if (page === "error") return loaded(sid) ? "found" : "capped"; // retryable — exhausted stays untouched
+      if (page === "end") {
         exhausted = true;
         return loaded(sid) ? "found" : "gone";
       }
@@ -4326,48 +4394,68 @@ function buildSkeleton(el, ctx) {
   // control.
   let revealSid = 0; // the target of the walk in flight (0 = none)
   const revealMessage = async (sid) => {
-    if (!sid || revealSid) return; // one walk at a time; a repeat tap rides the first
+    if (!sid || revealSid === sid) return; // already walking for this one
+    // A DIFFERENT target supersedes: the walk in flight sees stillWanted() go
+    // false, drops out, and leaves the note to us (its own `revealSid !== sid`
+    // check keeps it from writing one). Tapping a second card must not be
+    // answered by flashing the first one's target.
     revealSid = sid;
     setFeedNote("Looking for that message…", true); // sticky: the outcome replaces it
-    // The reader may already have been scroll-loading history when they
-    // tapped. Both paths drive host.loadOlder and each re-anchors scrollTop
-    // against its OWN pre-prepend height, so overlapping them would jerk the
-    // feed — wait the in-flight page out instead, bounded so a wedged fetch
-    // can't hold the walk open. Still busy after that reads as "couldn't get
-    // there from here", which is what the capped note already says.
-    for (let i = 0; i < 20 && loadingOlder && revealSid === sid; i++) {
-      await new Promise((r) => setTimeout(r, 100));
+    let outcome = "capped";
+    try {
+      // The reader may already have been scroll-loading history when they
+      // tapped (or the superseded walk may still be mid-fetch). Both paths
+      // drive host.loadOlder and each re-anchors scrollTop against its OWN
+      // pre-prepend height, so overlapping them would jerk the feed — wait the
+      // in-flight page out instead, bounded so a wedged fetch can't hold the
+      // walk open. Still busy after that reads as "couldn't get there from
+      // here", which is what the capped note already says.
+      for (let i = 0; i < 20 && loadingOlder && revealSid === sid; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if (revealSid !== sid) return;
+      if (!loadingOlder) outcome = await pageBackTo(sid, () => revealSid === sid);
+      if (revealSid !== sid) return; // superseded; whoever took over owns the note
+      // Found and rendered: land on it. The page folded through
+      // host.loadOlder, which repaints before it resolves, so the bubble
+      // exists by now. A hit that folded but still isn't in the transcript (it
+      // turned out to live in a thread) hands off to the thread view, the same
+      // as a loaded one.
+      const target = outcome === "found" && feed.querySelector(`.msg[data-id="${sid}"]`);
+      const t = threads.get(ctx.threadId);
+      const inThread = !target && outcome === "found" && t && t.openForMessage(sid)
+        ? root.querySelector(`.chatapp-thread-msgs .msg[data-id="${sid}"]`)
+        : null;
+      if (target || inThread) {
+        setFeedNote("");
+        // STOP THE FEED FOLLOWING BEFORE SCROLLING. Every page we just folded
+        // re-rendered the feed, and render() decides "was at bottom" BEFORE
+        // the prepend — so from the bottom of a busy chat each page started a
+        // glide, and a live glide both overwrites scrollTop every frame
+        // (cancelling the smooth scrollIntoView below on its very next frame)
+        // and reports "at bottom" to the next render, re-arming itself. The
+        // symptom was the note flashing and the feed never moving — and only
+        // with Reduce Motion OFF, since the reduced-motion path jumps instead
+        // of gliding. feedAtBottom goes with it so the ResizeObserver's
+        // re-pin bails too (the note's row vanishing is a resize).
+        feedCancelGlide(feed);
+        feedAtBottom = false;
+        flashMessage(target || inThread);
+        return;
+      }
+      // Never silent. A "found" that still has nothing to land on reads the
+      // same as gone from where the reader sits; "capped" is the one answer
+      // that isn't final (further back than one jump walks, or a fetch that
+      // failed), so it says so.
+      setFeedNote(jumpReachNote(outcome === "capped" ? "capped" : "gone"));
+    } finally {
+      // Never leave the walk (or its sticky note) latched: without this a
+      // throw anywhere above would block every future reveal for the mount.
+      if (revealSid === sid) {
+        revealSid = 0;
+        if (feedNote.textContent === "Looking for that message…") setFeedNote(jumpReachNote("capped"));
+      }
     }
-    if (revealSid !== sid) return;
-    if (loadingOlder) {
-      revealSid = 0;
-      setFeedNote(jumpReachNote("capped"));
-      return;
-    }
-    const outcome = await pageBackTo(sid, () => revealSid === sid);
-    if (revealSid !== sid) return; // abandoned; whoever took over owns the note
-    revealSid = 0;
-    // Found and rendered: land on it. The page folded through host.loadOlder,
-    // which repaints before it resolves, so the bubble exists by now. A hit
-    // that folded but still isn't in the transcript (it turned out to live in
-    // a thread) hands off to the thread view, the same as a loaded one.
-    const target = outcome === "found" && feed.querySelector(`.msg[data-id="${sid}"]`);
-    if (target) {
-      setFeedNote("");
-      flashMessage(target);
-      return;
-    }
-    const t = threads.get(ctx.threadId);
-    if (outcome === "found" && t && t.openForMessage(sid)) {
-      setFeedNote("");
-      const inThread = root.querySelector(`.chatapp-thread-msgs .msg[data-id="${sid}"]`);
-      if (inThread) flashMessage(inThread);
-      return;
-    }
-    // Never silent. A "found" that still has nothing to land on reads the
-    // same as gone from where the reader sits; "capped" is the one answer
-    // that isn't final, so it says so.
-    setFeedNote(jumpReachNote(outcome === "capped" ? "capped" : "gone"));
   };
 
   const openThread = (rootSid, ref, opener) => {

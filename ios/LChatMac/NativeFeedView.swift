@@ -2526,23 +2526,15 @@ struct NativeFeedView: View {
         }
     }
 
-    // A pending open-on-message request (search): once this feed is the
-    // target and ready, page back until the message is loaded, then wave.
+    // A pending open-on-message request (search): once this feed is the target
+    // and ready, land on the message — jump() pages back for it through
+    // reveal() when it isn't loaded, so a search hit that can't be reached is
+    // explained inline like every other jump instead of doing nothing. (This
+    // used to carry its own hand-rolled walk ending in a bare `return`.)
     private func consumeJump(_ proxy: ScrollViewProxy) {
         guard let j = app.nativeJump, j.thread == threadID, model.ready else { return }
         app.nativeJump = nil
-        Task {
-            var tries = 0
-            while !model.messages.contains(where: { $0.id == j.message }),
-                  !model.exhausted, tries < 8 {
-                tries += 1
-                await model.loadOlder()
-                try? await Task.sleep(nanoseconds: 550_000_000) // loadOlder's cooldown
-            }
-            guard model.messages.contains(where: { $0.id == j.message }) else { return }
-            try? await Task.sleep(nanoseconds: 150_000_000) // let rows land
-            jump(to: j.message, proxy: proxy)
-        }
+        jump(to: j.message, proxy: proxy)
     }
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {
