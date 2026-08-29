@@ -42,6 +42,10 @@ struct ComposerField: UIViewRepresentable {
     var onPasteImage: ((Data) -> Void)? = nil
     // Hardware-keyboard ↑ with an empty draft: edit your last message.
     var onEditLast: (() -> Void)? = nil
+    // Hardware-keyboard Escape (iPad): the composer's peel ladder — typeahead,
+    // command panel, an armed edit/reply, the docked thread pane. Returns
+    // whether the press was consumed; unconsumed falls through to UIKit.
+    var onEscape: (() -> Bool)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -49,6 +53,7 @@ struct ComposerField: UIViewRepresentable {
         let tv = GrowingTextView()
         tv.onPasteImage = onPasteImage
         tv.onEditLast = onEditLast
+        tv.onEscape = onEscape
         tv.delegate = context.coordinator
         tv.font = tv.baseBodyFont
         // Live-track the system Text Size (Dynamic Type) — preferredFont only
@@ -71,6 +76,12 @@ struct ComposerField: UIViewRepresentable {
         context.coordinator.parent = self
         controller?.view = tv
         tv.formatAsYouType = formatAsYouType
+        // The key/paste hooks follow the latest values — a bar whose
+        // attachment sources change (a bot joining flips a default-command
+        // thread) must not keep the closures it was made with.
+        tv.onPasteImage = onPasteImage
+        tv.onEditLast = onEditLast
+        tv.onEscape = onEscape
         // A plain string compare — user edits round-trip exactly, so only
         // EXTERNAL sets (edit-load, clear after send, pushback) land here,
         // and those are literal plain text by contract.
@@ -212,6 +223,8 @@ final class GrowingTextView: UITextView {
     var onPasteImage: ((Data) -> Void)?
     // Hardware-keyboard ↑ with an empty draft (the desktop edit convention).
     var onEditLast: (() -> Void)?
+    // Hardware-keyboard Escape — the container's peel ladder; true = consumed.
+    var onEscape: (() -> Bool)?
     // Format-as-you-type bookkeeping (see Coordinator + maybeApplyInlineRule).
     var pendingRuleCheck = false
     var editCounter: UInt64 = 0
@@ -463,6 +476,11 @@ final class GrowingTextView: UITextView {
         if let mods = presses.first?.key?.modifierFlags { shiftHeld = mods.contains(.shift) }
         if presses.first?.key?.keyCode == .keyboardUpArrow, text.isEmpty, let onEditLast {
             onEditLast()
+            return
+        }
+        // Escape peels the composer's innermost layer (typeahead → command
+        // panel → armed edit/reply → …); an unconsumed press stays UIKit's.
+        if presses.first?.key?.keyCode == .keyboardEscape, let onEscape, onEscape() {
             return
         }
         super.pressesBegan(presses, with: event)
