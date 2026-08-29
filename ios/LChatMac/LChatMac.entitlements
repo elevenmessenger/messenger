@@ -17,6 +17,15 @@
 	     downloads — both user-initiated through the powerbox. -->
 	<key>com.apple.security.files.user-selected.read-write</key>
 	<true/>
+	<!-- Saving an attachment writes to the REAL ~/Downloads. Without this,
+	     FileManager's .downloadsDirectory silently resolves to the sandbox
+	     container's own Downloads (~/Library/Containers/…/Data/Downloads), so
+	     every "save" lands somewhere the member never looks and the Finder
+	     reveal opens a folder that isn't theirs — the feed's file download
+	     (NativeFeedView.save) and the media view's Save both did exactly that
+	     until this line existed. -->
+	<key>com.apple.security.files.downloads.read-write</key>
+	<true/>
 	<!-- Same app-family group as iOS: the saved-instances store
 	     (LChatCore/Keychain.swift) writes here once the entitlement exists. -->
 	<key>keychain-access-groups</key>

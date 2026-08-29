@@ -6,13 +6,13 @@ import SwiftUI
 // 2026-08-05-media-links-docs-design.md § Native; iOS twin
 // MediaLinksDocsSheet.swift, web twin mediaview.js). Same shared extraction
 // (ThreadMedia over MessageStore) and the same auto-run per-thread history
-// walk; presentation is the Mac's fixed-size sheet idiom (Discover's shape).
-// Viewing honours the Mac's deliberate anti-QuickLook stance (Lightbox.swift:
-// decrypted bytes never touch disk uninvited): photos open an in-sheet
-// viewer with ‹ › / arrow-key collection navigation, all in memory; a video
-// tile shows its poster there (playing rides "Show in chat", where the feed's
-// in-memory player lives); a doc tap saves to ~/Downloads — the feed's own
-// file behaviour.
+// walk. It lives in its own RESIZABLE window (MediaWindows) rather than a
+// sheet — see that file for why. Viewing honours the Mac's deliberate
+// anti-QuickLook stance (Lightbox.swift: decrypted bytes never touch disk
+// uninvited): photos open an in-window viewer with ‹ › / arrow-key
+// collection navigation, all in memory; a video tile shows its poster there
+// (playing rides "Show in chat", where the feed's in-memory player lives); a
+// doc tap saves to ~/Downloads — the feed's own file behaviour.
 struct MediaLinksDocsSheet: View {
     let instance: SavedInstance
     let thread: ChatThread
@@ -20,7 +20,6 @@ struct MediaLinksDocsSheet: View {
     let model: ChatFeedModel
     let onJump: (Int64) -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var tabs = ThreadMedia.Tabs()
     @State private var loaded = false
@@ -54,14 +53,6 @@ struct MediaLinksDocsSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Media, links and docs")
-                    .font(.headline)
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(12)
             Picker("Kind", selection: $tab) {
                 Text(segLabel("Media", mediaEntries.count)).tag("media")
                 Text(segLabel("Links", ThreadMedia.filtered(tabs.links, hiddenUids: hiddenUids).count)).tag("links")
@@ -70,6 +61,7 @@ struct MediaLinksDocsSheet: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .padding(.horizontal, 12)
+            .padding(.top, 10)
             // Search within the open tab — sender, URL/title, filename
             // (ThreadMedia.filtered(query:)); the sidebar search's shape.
             HStack(spacing: 6) {
@@ -106,10 +98,9 @@ struct MediaLinksDocsSheet: View {
             content
                 .padding(.top, 6)
         }
-        // Resizable, not a fixed pane: a screenshot full of small text is
-        // unreadable at a hardcoded 640×560, and the viewer grows with it.
-        .frame(minWidth: 520, idealWidth: 720, maxWidth: .infinity,
-               minHeight: 420, idealHeight: 640, maxHeight: .infinity)
+        // The window (MediaWindows) owns the size; the content just fills it,
+        // with a floor so the grid never collapses.
+        .frame(minWidth: 480, minHeight: 400)
         .overlay {
             if let i = viewerIndex, mediaEntries.indices.contains(i) {
                 MediaViewerOverlay(entries: mediaEntries, index: i,
