@@ -371,37 +371,42 @@ const disc = document.createElement("button");
     // parity with native's NewGroupView, and the best teaching moment for
     // "added here, shared here". The picks land as ordinary groupapps.add
     // events in the fresh log, exactly like ⋮ → Apps afterwards.
+    //
+    // These rows render as a SECTION of the one picker list below, beside
+    // People and Helpers — never as a second .pick-list. The sheet is a
+    // clipped flex column whose lists are `flex: 0 1 auto`, so two of them
+    // fight over the same height and both end up squashed (Helpers sliced to
+    // one clipped row). One list, section separators, one scroll region.
     const birthApps = new Set();
-    if (mode === "group" && ENABLE_APPS && groupCapableApps().length) {
-      const alist = document.createElement("div");
-      alist.className = "pick-list";
-      alist.appendChild(pickerSection("Start with apps"));
-      for (const app of groupCapableApps()) {
-        const row = document.createElement("label");
-        row.className = "list-row";
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.onchange = () => (cb.checked ? birthApps.add(app.name) : birthApps.delete(app.name));
-        const body = document.createElement("span");
-        body.style.cssText = "flex:1;min-width:0;display:flex;align-items:center;gap:8px;";
-        const g = document.createElement("span");
-        g.className = "avatar app-avatar";
-        g.style.cssText = "width:26px;height:26px;font-size:14px;";
-        appGlyphInto(g, app);
-        const nm = document.createElement("span");
-        nm.textContent = app.title || app.name;
-        body.append(g, nm);
-        row.append(cb, body);
-        alist.appendChild(row);
-      }
-      card.appendChild(alist);
-    }
+    const birthAppsOn = mode === "group" && ENABLE_APPS && groupCapableApps().length > 0;
+    const birthAppRow = (app) => {
+      const row = document.createElement("label");
+      row.className = "list-row";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      // The list is rebuilt on every keystroke, so the tick is read back from
+      // the set rather than the DOM node that just went away.
+      cb.checked = birthApps.has(app.name);
+      cb.onchange = () => (cb.checked ? birthApps.add(app.name) : birthApps.delete(app.name));
+      const body = document.createElement("span");
+      body.style.cssText = "flex:1;min-width:0;display:flex;align-items:center;gap:8px;";
+      const g = document.createElement("span");
+      g.className = "avatar app-avatar";
+      g.style.cssText = "width:26px;height:26px;font-size:14px;";
+      appGlyphInto(g, app);
+      const nm = document.createElement("span");
+      nm.textContent = app.title || app.name;
+      body.append(g, nm);
+      row.append(cb, body);
+      return row;
+    };
 
+    // Search sits above everything it searches — apps included.
     const filter = document.createElement("input");
     filter.placeholder = "Search";
     filter.className = "sheet-input";
     // A search box over nobody (the solo open-group path) is just confusing.
-    if (!others.length) filter.style.display = "none";
+    if (!others.length && !birthAppsOn) filter.style.display = "none";
     card.appendChild(filter);
 
     const list = document.createElement("div");
@@ -461,7 +466,10 @@ const disc = document.createElement("button");
       const helpers = ENABLE_BOTS ? others.filter((e) => e.is_agent && rosterMatches(e, q)) : [];
       const apps = mode === "people" ? matchingApps(q) : [];
       const adminHits = mode === "people" ? adminMatching(q) : [];
-      if (!people.length && !helpers.length && !apps.length && !adminHits.length) {
+      const birthMatches = birthAppsOn
+        ? groupCapableApps().filter((a) => (a.title || a.name).toLowerCase().includes(q))
+        : [];
+      if (!people.length && !helpers.length && !apps.length && !adminHits.length && !birthMatches.length) {
         const p = document.createElement("p");
         p.className = "sub";
         p.style.padding = "12px 28px";
@@ -469,7 +477,11 @@ const disc = document.createElement("button");
         list.appendChild(p);
         return;
       }
-      if (people.length && (helpers.length || apps.length || adminHits.length)) list.appendChild(pickerSection("People"));
+      if (birthMatches.length) {
+        list.appendChild(pickerSection("Start with apps"));
+        for (const app of birthMatches) list.appendChild(birthAppRow(app));
+      }
+      if (people.length && (helpers.length || apps.length || adminHits.length || birthMatches.length)) list.appendChild(pickerSection("People"));
       for (const e of people) addRow(e);
       if (helpers.length) list.appendChild(pickerSection("Helpers"));
       for (const e of helpers) addRow(e);
