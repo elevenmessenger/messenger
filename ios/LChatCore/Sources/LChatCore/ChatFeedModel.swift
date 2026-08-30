@@ -1884,8 +1884,9 @@ public final class ChatFeedModel: ObservableObject {
     /// order. Membership is the flag and a direct pointer (threadRootID(of:)):
     /// an inline quote chain hanging off the same root is NOT part of the
     /// thread, it's ordinary feed conversation. When the root itself has
-    /// scrolled out of the loaded window the replies still fold (the view
-    /// renders the quoted snapshot as its header instead). Mirrors chat.js's
+    /// scrolled out of the loaded window the replies still fold — the list
+    /// just starts at the oldest loaded reply, under the view's note.
+    /// Mirrors chat.js's
     /// threadItems — the thread view re-derives this from current state on
     /// every publish, never a cached list. Pinned by the web twin in
     /// test/apps.test.mjs and by expected_thread_items in chat.json.
@@ -2018,11 +2019,23 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     /// The one wording for a thread's size, wherever it's shown: the root's
-    /// tally and a quoted reply's thread link read as the same thing because
-    /// they ARE the same string. Pluralised, and grouped for the locale
-    /// (1,204 Replies). Mirrors chat.js's `replyCountLabel`.
+    /// tally, a quoted reply's thread link and the thread view's own header
+    /// read as the same thing because they ARE the same string. Pluralised,
+    /// and grouped for the locale (1,204 Replies). Mirrors chat.js's
+    /// `replyCountLabel`.
     nonisolated public static func replyCountLabel(_ n: Int) -> String {
         n == 1 ? "1 Reply" : "\(n.formatted(.number)) Replies"
+    }
+
+    /// How many REPLIES a `threadItems` list holds — the list minus its root,
+    /// when the root is loaded (it's the first item). The thread view renders
+    /// root and replies as one list, so "how many rows" and "how many answers"
+    /// are no longer the same number: a thread nobody has answered yet is one
+    /// row and must still read "0 Replies", never "1 Reply".
+    /// Mirrors chat.js's `threadReplyCount`.
+    nonisolated public static func threadReplyCount(_ items: [Message], root rootID: Int64) -> Int {
+        guard let first = items.first else { return 0 }
+        return first.id == rootID ? items.count - 1 : items.count
     }
 
     /// Does this reply's quote card double as a link into its thread, and with

@@ -271,11 +271,8 @@ struct NativeFeedView: View {
     // Staged reply target / message being edited (the composer banners).
     @State private var replyTo: ReplyRef?
     @State private var editingID: Int64?
-    // The open reply-thread view's root id (nil = closed) and the header
-    // stand-in while that root isn't loaded — frozen at open, like the web's
-    // threadFallback (chat.js openThread's ref argument).
+    // The open reply-thread view's root id (nil = closed).
     @State private var threadRootID: Int64?
-    @State private var threadFallback: ReplyRef?
     // A jump whose target lives only in its thread (search hit, media-sheet
     // jump): the pane's row to land on + its wave — the feed's danceID/
     // danceTick twins for the thread surface (jumpIntoThread).
@@ -1876,8 +1873,7 @@ struct NativeFeedView: View {
     // here resolve to the thread's ROOT via the same startReply path. Escape
     // closes it through the reply banner's ✕ (.cancelAction → cancelReply).
     private func threadOverlay(_ rootID: Int64) -> some View {
-        ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
-                        theme: theme, isGroup: isGroup,
+        ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup,
                         jumpTarget: threadJump, jumpTick: threadJumpTick,
                         onClose: closeThread,
                         onRootPaged: {
@@ -1889,8 +1885,8 @@ struct NativeFeedView: View {
     }
 
     // The DOCKED thread pane (spec §6): ReplyThreadView's panel content —
-    // header/✕, pinned root, paging note, reply rows — as a flush right-hand
-    // column with its OWN composer at the bottom, the web's
+    // header/✕, paging note, the root and its replies as one list — as a
+    // flush right-hand column with its OWN composer at the bottom, the web's
     // .chatapp-thread-panel--docked. Root-paging and the empty-thread
     // auto-close live in ReplyThreadView and ride along unchanged. No
     // onRootPaged: there's no staged banner to refresh — the pane's reply
@@ -1898,8 +1894,7 @@ struct NativeFeedView: View {
     // ⌘T pops the catcher on the surface in front of the reader.
     private func threadPane(_ rootID: Int64) -> some View {
         VStack(spacing: 0) {
-            ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
-                            theme: theme, isGroup: isGroup, docked: true,
+            ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup, docked: true,
                             jumpTarget: threadJump, jumpTick: threadJumpTick,
                             onClose: closeThread,
                             row: { m, showSender in
@@ -2213,9 +2208,6 @@ struct NativeFeedView: View {
 
     private func openThread(_ rootID: Int64) {
         guard rootID > 0, threadRootID != rootID else { return }
-        // Freeze the header stand-in NOW (web threadFallback) — the deepest
-        // quoted snapshot in loaded state, in case the root never pages in.
-        threadFallback = model.threadReplyRef(root: rootID)
         // A fresh open lands at the newest reply — never on a stale jump
         // target from an earlier one (jumpIntoThread re-aims right after).
         threadJump = nil
@@ -2250,7 +2242,6 @@ struct NativeFeedView: View {
     private func closeThread() {
         guard let rootID = threadRootID else { return }
         withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
-        threadFallback = nil
         threadJump = nil
         if threadDocked {
             // The pane's composer dies with the pane (the web's docked pane
