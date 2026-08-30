@@ -84,7 +84,7 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 // sendReply posts the wire shape the web composer sends for a reply: an
 // ordinary chat message carrying a replyTo ref (id/name/snippet).
 func sendReply(c *lclient.Client, threadID, text, quotedName, quotedSnippet string) error {
-	return c.SendReply(threadID, text, &lclient.ReplyRef{ID: 1, Name: quotedName, Snippet: quotedSnippet})
+	return c.SendReply(threadID, text, &lclient.ReplyRef{ID: 1, Name: quotedName, Snippet: quotedSnippet, Thread: true})
 }
 
 func TestAgentsBridgeEndToEnd(t *testing.T) {
@@ -401,5 +401,10 @@ func TestAgentsBridgeSessionOwnsAThread(t *testing.T) {
 	}
 	if reply["name"] != "Agents" {
 		t.Errorf("reply ref should be attributed to the app: %+v", reply)
+	}
+	// The flag is what makes it a THREAD rather than an inline quote reply —
+	// Reply and "Reply in thread" are separate verbs (chat.js threadRootOf).
+	if thread, _ := reply["thread"].(bool); !thread {
+		t.Errorf("a session turn must be a thread member, not an inline quote: %+v", reply)
 	}
 }

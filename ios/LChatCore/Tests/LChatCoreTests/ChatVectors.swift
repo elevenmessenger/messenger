@@ -48,6 +48,34 @@ enum ChatVectors {
     return (id, at)
   }
 
+  /// A vector's whole message_sequence, folded the way a client folds it:
+  /// ordinary payloads become feed messages, "threadconvert" payloads become
+  /// claims in the conversion map — keyed on the CONVERT ROW's own server id,
+  /// which is the tie-break between two people converting overlapping chains.
+  /// `skipConverts` folds the same sequence the way a client too old to know
+  /// the payload type does: it drops the event and the chain stays inline.
+  static func sequence(_ v: [String: Any], skipConverts: Bool = false) throws
+      -> (messages: [ChatFeedModel.Message], converts: [Int64: ChatFeedModel.ThreadConvert]) {
+    let steps = try XCTUnwrap(v["message_sequence"] as? [[String: Any]],
+                              "vector has no message_sequence")
+    var list: [ChatFeedModel.Message] = []
+    var claims: [Int64: ChatFeedModel.ThreadConvert] = [:]
+    for step in steps {
+      let p = try payload(step)
+      if p.isThreadConvertEvent {
+        guard !skipConverts else { continue }
+        let meta = try serverMessage(step)
+        ChatFeedModel.claimConverts(&claims, root: p.root ?? 0, ids: p.ids ?? [], at: meta.id)
+        continue
+      }
+      list.append(try message(step))
+    }
+    // Server order, however the steps were delivered — the model sorts the
+    // same way, so an out-of-order vector folds to the same list.
+    list.sort { $0.id < $1.id }
+    return (list, claims)
+  }
+
   /// A vector folded into the feed's Message the way ChatFeedModel.fold does
   /// (reply = payload.replyTo; raw = the payload). `mine` is false — the
   /// vectors are everyone else's messages.

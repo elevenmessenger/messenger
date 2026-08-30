@@ -234,6 +234,13 @@ struct NativeFeedView: View {
     @State private var routeNotice: String?
     @State private var routeNoticeGen = 0
     @State private var dcRouting = false
+    // The feed's inline status line (FeedNoteBar, above the transcript): a
+    // jump that has to page history back for its target says so, and says why
+    // when it can't reach it. `revealing` is the target of the walk in flight
+    // — one at a time, so a second tap can't stack walks.
+    @State private var feedNote: String?
+    @State private var feedNoteGen = 0
+    @State private var revealing: Int64?
     // The thread's COMMAND HOST — the hidden per-thread webview that runs
     // mini-app slash commands (/emoji) and shows their panels; the panel
     // reveals the webview above the composer (see CommandPanelWebView.swift).
@@ -248,6 +255,15 @@ struct NativeFeedView: View {
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
     @State private var integrityReport: String?   // /integrity read-out (tamper evidence)
+    // A message's "Convert to thread" action: the chain to move, held while the
+    // confirm is up. The ids are snapshotted at the click, so what moves is what
+    // the person was looking at — not a set re-derived after the fact.
+    @State private var convertTarget: ConvertTarget?
+    struct ConvertTarget: Identifiable {
+        let root: Int64
+        let ids: [Int64]
+        var id: Int64 { root }
+    }
     // Plain @State: MacComposerField drives first responder from it directly.
     @State private var composerFocused = false
     // Programmatic edits (typeahead splice, panel inserts) act on the view via
@@ -264,11 +280,13 @@ struct NativeFeedView: View {
     // Staged reply target / message being edited (the composer banners).
     @State private var replyTo: ReplyRef?
     @State private var editingID: Int64?
-    // The open reply-thread view's root id (nil = closed) and the header
-    // stand-in while that root isn't loaded — frozen at open, like the web's
-    // threadFallback (chat.js openThread's ref argument).
+    // The open reply-thread view's root id (nil = closed).
     @State private var threadRootID: Int64?
-    @State private var threadFallback: ReplyRef?
+    // Is the Threads list showing in the right dock? (It and the thread pane
+    // share that one column — see the body.) It takes the caret while it's up,
+    // so Escape closes it rather than reaching the composer underneath.
+    @State private var showThreadList = false
+    @FocusState private var threadListFocused: Bool
     // A jump whose target lives only in its thread (search hit, media-sheet
     // jump): the pane's row to land on + its wave — the feed's danceID/
     // danceTick twins for the thread surface (jumpIntoThread).
@@ -379,10 +397,48 @@ struct NativeFeedView: View {
             // it. Insertion/removal animates with openThread/closeThread's
             // withAnimation; the lifted-overlay presentation is the kept
             // !threadDocked path inside feedAndComposer.
-            if let rootID = threadRootID, threadDocked {
+            // The Threads list takes the SAME dock: there is only one, so the
+            // list and a thread are never both readable (the web made exactly
+            // this trade). Opening a thread from a row therefore drops the
+            // list as the thread arrives — which is what you'd want anyway:
+            // you came to find a thread, you found it.
+            //
+            // The list only BORROWS the dock, though: it lays OVER the open
+            // pane rather than replacing it, so a thread you were mid-reply in
+            // keeps its half-typed text — bold runs, caret and undo included —
+            // while you look something up, and closing the list hands it
+            // straight back. (Replacing the pane looked equivalent because the
+            // draft string lives on THIS view, but the rich content lives in
+            // the composer's own text storage, which dies with the view: the
+            // reply would come back plain, with the caret at the end and the
+            // undo stack gone. The web's panel evicts the thread outright for
+            // the same reason — its pane composer dies with the DOM node.)
+            // ONE right column, whatever is standing in it. The list and the
+            // pane used to be separate branches, so opening a thread from a
+            // row removed one column and inserted another — and the feed
+            // reflowed wide and back in the gap between them. Kept as a single
+            // container, the column never leaves: only its contents cross-fade,
+            // and the transition below is just for the column itself arriving
+            // or leaving.
+            if threadRootID != nil || showThreadList {
                 Divider()
-                threadPane(rootID)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                ZStack {
+                    if let rootID = threadRootID, threadDocked {
+                        threadPane(rootID)
+                            .accessibilityHidden(showThreadList) // covered: not in the reading order
+                            // Explicitly a FADE, not the default. Inserted
+                            // inside a withAnimation, SwiftUI otherwise
+                            // animates the new subtree's own geometry — the
+                            // composer measuring its field, the scroll view
+                            // taking its size — and the pane visibly grows
+                            // into place. The column is already the right
+                            // size; only the contents should change.
+                            .transition(.opacity)
+                    }
+                    if showThreadList { threadListPane.transition(.opacity) }
+                }
+                .frame(width: 340)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .alert("Integrity check", isPresented: .init(
@@ -391,6 +447,28 @@ struct NativeFeedView: View {
             Button("OK", role: .cancel) { integrityReport = nil }
         } message: {
             Text(integrityReport ?? "")
+        }
+        // "Convert to thread" confirms, because it reorganises the chat for
+        // EVERYONE and, in v1, can't be undone. One wording for all three
+        // platforms (ChatFeedModel.convertConfirm).
+        .alert("Convert to Thread", isPresented: .init(
+            get: { convertTarget != nil }, set: { if !$0 { convertTarget = nil } }),
+            presenting: convertTarget
+        ) { target in
+            Button("Cancel", role: .cancel) { convertTarget = nil }
+            Button("Move") {
+                // A conversion that can't reach the server has to SAY so:
+                // nothing about a failed one is visible — the chain stays where
+                // it was, exactly as if nobody had converted anything — so
+                // after confirming a one-way act the reader would be left
+                // believing it happened. The inline note bar, never a toast.
+                if !model.convertToThread(root: target.root, ids: target.ids) {
+                    showFeedNote("Those replies didn't move — you're offline.")
+                }
+                convertTarget = nil
+            }
+        } message: { target in
+            Text(ChatFeedModel.convertConfirm(target.ids.count))
         }
         .task(id: instance?.id) {
             if let instance { await NativeFeedModelCache.shared.pollIntegrity(for: instance) }
@@ -707,6 +785,8 @@ struct NativeFeedView: View {
             // Search hits land on their message: page history until the
             // target is loaded, then jump-and-wave.
             .onChange(of: app.nativeJump) { _, _ in consumeJump(proxy) }
+            // The header kebab's Threads row (a view up — see MacAppState).
+            .onChange(of: app.nativeReplyThreadList) { _, _ in consumeThreadListRequest() }
             // ⌘R / ⌘T (Message ▸ Reply to / React to Latest Message, issue
             // #392) — the web feed's two keyboard message verbs, which the Mac
             // never had. Both act on the surface in FRONT of the reader: the
@@ -795,6 +875,9 @@ struct NativeFeedView: View {
                     pinUntilSettled(proxy)
                 }
                 consumeJump(proxy)
+                // A Threads click made while this feed wasn't mounted (the
+                // chat was showing an app's Interface) waits for this.
+                consumeThreadListRequest()
             }
             // Ends the mount span one turn after the reveal commits, so the
             // revealed frame's layout is measured — cold fetch, pin/restore
@@ -883,6 +966,11 @@ struct NativeFeedView: View {
                 // removed).
                 composer
             }
+        }
+        // The feed's inline status line — in flow above the transcript, never
+        // floating (see FeedNoteBar). Nothing to say renders nothing.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            FeedNoteBar(feedNote)
         }
         // Tamper-evidence failure banner (docs/tamper-evidence.md) — only when
         // this space fails an integrity check; "What's this?" fills the report
@@ -1510,8 +1598,11 @@ struct NativeFeedView: View {
             // The bar's isActive is its may-claim-first-responder gate; with
             // the docked thread pane open, the caret belongs to the PANE's
             // bar, so the channel bar stands down (closeThread hands focus
-            // back explicitly).
+            // back explicitly). Regaining the APP is the exception: the caret
+            // comes back HERE even with a thread open, so this bar owns
+            // focusOnActivate whenever its space is the one on screen.
             isActive: isActive && !(threadDocked && threadRootID != nil),
+            focusOnActivate: isActive,
             settled: settled,
             formatAsYouType: formatAsYouType,
             roster: roster,
@@ -1856,6 +1947,83 @@ struct NativeFeedView: View {
         }
     }
 
+    // ---- the Threads list (chat.js paintThreadList / the ▤ Threads row) -----
+
+    // This chat's threads as a right-hand column — the SAME 340pt dock the
+    // thread pane uses, with the same chrome, because it is the same slot.
+    // Rows open a thread, which swaps this column for that thread's pane.
+    private var threadListPane: some View {
+        // openThread drops the list itself (one dock), so the column swaps in
+        // one update rather than sliding out and back in.
+        ReplyThreadListView(model: model, theme: theme,
+                            onOpen: { root in openThread(root) },
+                            onClose: closeThreadList)
+            .frame(width: 340)
+            .background(theme.panel.resolved(scheme))
+            // The list OWNS the focus while it's up (openThreadList claims it),
+            // so Escape lands here rather than on the composer it covered —
+            // whose own Escape means "cancel the reply", not "close this".
+            // Never destructive: unlike a composer, an index holds nothing you
+            // could lose, so it needs no draft guard.
+            .focusable()
+            .focused($threadListFocused)
+            // …but it is not a tab stop, so it draws no ring: an index is not
+            // a control, and macOS would outline the whole 340pt column. The
+            // rows inside are real buttons and keep their own focus rings, so
+            // keyboard focus stays visible where it means something.
+            .focusEffectDisabled()
+            .onExitCommand { closeThreadList() }
+            // A complementary landmark beside the feed, never a modal — the
+            // same standing the thread pane has.
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Threads")
+    }
+
+    // The list borrows the dock from whatever is in it (see the body) — an
+    // open thread is left alone, composer and all, and comes back when the
+    // list closes. It does take the CARET, though: a column you can't dismiss
+    // from the keyboard is a trap, and the covered composer must not keep
+    // first responder under it.
+    private func openThreadList() {
+        withAnimation(.easeOut(duration: 0.18)) { showThreadList = true }
+        guard isActive else { return }
+        paneFocused = false
+        composerFocused = false
+        threadListFocused = true
+    }
+
+    private func closeThreadList() {
+        guard showThreadList else { return }
+        withAnimation(.easeOut(duration: 0.15)) { showThreadList = false }
+        // Closing a column must never leave the caret nowhere. Handing the
+        // dock back to a thread that was already open puts it in that pane's
+        // composer, where the reader left it; otherwise it goes to the channel
+        // bar. Both gated on the pane actually being on screen — every visited
+        // space stays mounted, and a parked one must never steal first
+        // responder from the visible space.
+        guard isActive else { return }
+        if threadRootID != nil, threadDocked {
+            paneFocused = true
+        } else {
+            composerFocused = true
+        }
+    }
+
+    // The header kebab's Threads row, arriving over MacAppState (the header is
+    // painted a view up). Consumed once, like a search hit's jump — and only
+    // by the feed the request names, since every visited space stays mounted.
+    //
+    // Also drained on appear, for the same reason consumeJump is: the header
+    // is drawn in states where this feed isn't mounted at all (a group in
+    // Interface mode, an app thread's pane), so a click there waits here and
+    // opens the list when the conversation comes back — rather than being
+    // silently dropped.
+    private func consumeThreadListRequest() {
+        guard isActive, app.nativeReplyThreadList?.thread == threadID else { return }
+        app.nativeReplyThreadList = nil
+        openThreadList()
+    }
+
     // ---- reply-thread view (chat.js openThread/closeThread/stageThreadReply) --
 
     // The lifted thread panel over the dimmed feed pane. Rows reuse the exact
@@ -1864,8 +2032,7 @@ struct NativeFeedView: View {
     // here resolve to the thread's ROOT via the same startReply path. Escape
     // closes it through the reply banner's ✕ (.cancelAction → cancelReply).
     private func threadOverlay(_ rootID: Int64) -> some View {
-        ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
-                        theme: theme, isGroup: isGroup,
+        ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup,
                         jumpTarget: threadJump, jumpTick: threadJumpTick,
                         onClose: closeThread,
                         onRootPaged: {
@@ -1877,8 +2044,8 @@ struct NativeFeedView: View {
     }
 
     // The DOCKED thread pane (spec §6): ReplyThreadView's panel content —
-    // header/✕, pinned root, paging note, reply rows — as a flush right-hand
-    // column with its OWN composer at the bottom, the web's
+    // header/✕, paging note, the root and its replies as one list — as a
+    // flush right-hand column with its OWN composer at the bottom, the web's
     // .chatapp-thread-panel--docked. Root-paging and the empty-thread
     // auto-close live in ReplyThreadView and ride along unchanged. No
     // onRootPaged: there's no staged banner to refresh — the pane's reply
@@ -1886,8 +2053,7 @@ struct NativeFeedView: View {
     // ⌘T pops the catcher on the surface in front of the reader.
     private func threadPane(_ rootID: Int64) -> some View {
         VStack(spacing: 0) {
-            ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
-                            theme: theme, isGroup: isGroup, docked: true,
+            ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup, docked: true,
                             jumpTarget: threadJump, jumpTick: threadJumpTick,
                             onClose: closeThread,
                             row: { m, showSender in
@@ -1925,6 +2091,11 @@ struct NativeFeedView: View {
             allowCommands: false,
             placeholder: "Reply…",
             isActive: isActive,
+            // The pane never takes the caret on app activation — the channel
+            // bar does (see its focusOnActivate). Opening the thread, replying
+            // to a pane bubble and a notification landing all still focus here
+            // explicitly; this is only about coming back to the app.
+            focusOnActivate: false,
             settled: settled,
             formatAsYouType: formatAsYouType,
             roster: roster,
@@ -2006,8 +2177,8 @@ struct NativeFeedView: View {
     // — it lives in the thread, never as a main-feed bubble; Slack's model)
     // — no command routing, no default-command detour (matching the web pane
     // composer). The reply target derives FRESH here (ChatFeedModel
-    // .replyTarget semantics): the root may have paged in, or the chain's
-    // deepest snapshot improved, since the pane opened.
+    // .threadReplyRef): the root may have paged in since the pane opened, and
+    // a loaded root snapshots better than the frozen quote.
     private func sendPaneDraft() {
         // An edit replaces the message in place — same rule as the channel bar.
         if let id = paneEditingID {
@@ -2084,6 +2255,19 @@ struct NativeFeedView: View {
                 NSPasteboard.general.setString(m.text, forType: .string)
             },
             onReact: { emoji in model.toggleReaction(m.id, emoji: emoji) })
+        // "Convert to thread" — only where there IS an inline chain under this
+        // message to move, which is also what keeps it off a message nobody
+        // answered and off the pane's bubbles (nothing inline hangs off one).
+        // Anyone in the chat may convert: it reorganises where messages render,
+        // it doesn't touch what anyone wrote. The gate is the folded flag (this
+        // runs for every row on screen); the chain itself is walked at the
+        // click, so what moves is what's on screen at that moment.
+        if m.hasInlineChain {
+            actions.onConvertToThread = {
+                let ids = ChatFeedModel.inlineChainIDs(in: model.messages, root: m.id)
+                if !ids.isEmpty { convertTarget = ConvertTarget(root: m.id, ids: ids) }
+            }
+        }
         if times {
             actions.timesShown = timesShown
             actions.onToggleTimes = {
@@ -2120,6 +2304,11 @@ struct NativeFeedView: View {
         // menus omit it. (The web keeps it as a harmless refocus; the Mac
         // NSMenu is denser, so it drops.)
         actions.onReplyInThread = nil
+        // Nor "Convert to thread": a bubble in the pane is already in a thread,
+        // so inlineChainIDs finds nothing under it anyway — except on the
+        // thread's own ROOT, which can still have inline replies out in the
+        // feed. Tidying those is a thing you do while looking at the feed.
+        actions.onConvertToThread = nil
         actions.onEdit = { startPaneEdit(m) }
         return actions
     }
@@ -2173,7 +2362,7 @@ struct NativeFeedView: View {
     // way, so a search hit or media-sheet jump never dead-ends on "the
     // newest reply" instead of the one asked for.
     private func jumpIntoThread(_ target: ChatFeedModel.Message) {
-        guard let root = target.threadRootID ?? target.reply?.id, root > 0 else { return }
+        guard let root = ChatFeedModel.threadRootID(of: target) else { return }
         openThread(root)
         threadJump = target.id
         threadJumpTick += 1
@@ -2183,14 +2372,15 @@ struct NativeFeedView: View {
         }
     }
 
-    // "Reply in Thread" (thread-pane spec §3.5; web openReplyThread): open
-    // the message's thread anchored on its resolved ROOT — replyTarget
-    // semantics, so replying to a reply joins the existing thread rather than
-    // forking one on the reply — with the caret in the pane's bar (openThread
-    // claims that focus). The thread already open on that root: just the
-    // caret, the same as Reply on one of the pane's own bubbles.
+    // "Reply in Thread" (thread-pane spec §3.5; web openReplyThread): open the
+    // message's thread — threadTarget semantics, so a message already IN a
+    // thread continues it while anything else roots a NEW thread on itself —
+    // with the caret in the pane's bar (openThread claims that focus). The
+    // thread already open on that root: just the caret, the same as Reply on
+    // one of the pane's own bubbles. This verb is the ONLY way a thread ever
+    // begins; nothing is absorbed into one by replying.
     private func replyInThread(_ m: ChatFeedModel.Message) {
-        guard let rootID = model.replyTarget(for: m).id, rootID > 0 else { return }
+        guard let rootID = model.threadTarget(for: m).id, rootID > 0 else { return }
         if threadRootID == rootID {
             if threadDocked { paneFocused = true } else { stageThreadReply() }
         } else {
@@ -2199,17 +2389,37 @@ struct NativeFeedView: View {
     }
 
     private func openThread(_ rootID: Int64) {
+        // Whether the right column is ALREADY standing, read before
+        // closeThreadList() below clears the flag it depends on.
+        let columnStanding = showThreadList || threadRootID != nil
+        // One right dock: a thread takes it back from the Threads list,
+        // however the thread was opened (a row, a tally, a jump) — the list is
+        // never left over the pane. Ahead of the guard, so a row for the
+        // thread ALREADY open still returns you to it, caret and all: the
+        // guard below leaves early, and nothing after it would run.
+        if showThreadList {
+            // Same transaction as the open below where one follows the other,
+            // so the column's contents cross-fade once instead of racing two
+            // animations against each other.
+            closeThreadList()
+            if threadRootID == rootID { return }
+        }
         guard rootID > 0, threadRootID != rootID else { return }
-        // Freeze the header stand-in NOW (web threadFallback) — the deepest
-        // quoted snapshot in loaded state, in case the root never pages in.
-        threadFallback = model.threadReplyRef(root: rootID)
         // A fresh open lands at the newest reply — never on a stale jump
         // target from an earlier one (jumpIntoThread re-aims right after).
         threadJump = nil
         // Switching roots with the pane open: the old thread's half-typed
         // draft or in-flight edit must not leak into the new one.
         if threadDocked, threadRootID != nil { resetPaneComposer() }
-        withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
+        // Animate the ARRIVAL of the column, not a swap inside one that is
+        // already standing: coming from the list, the cross-fade above is the
+        // whole transition, and animating the mount as well is what made a
+        // first-time pane grow into place.
+        if columnStanding {
+            threadRootID = rootID
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
+        }
         if threadDocked {
             // The channel bar stays on the channel — no staging; the pane's
             // composer derives its reply fresh at send. Opening puts the
@@ -2237,7 +2447,6 @@ struct NativeFeedView: View {
     private func closeThread() {
         guard let rootID = threadRootID else { return }
         withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
-        threadFallback = nil
         threadJump = nil
         if threadDocked {
             // The pane's composer dies with the pane (the web's docked pane
@@ -2273,8 +2482,23 @@ struct NativeFeedView: View {
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
-        // Replying to a reply continues its thread: target the TOP message.
-        replyTo = model.replyTarget(for: m)
+        // Belt for the parked overlay path. Mac v1 always docks
+        // (`threadDocked` is a constant true), and docked pane bubbles route
+        // to the pane's own bar (paneMessageActions), so this branch is
+        // unreachable today — it exists so the overlay layout, if it's ever
+        // switched back on here, can't regress the way it would without it:
+        // under the overlay the channel bar IS the open thread's reply box, so
+        // a Reply on one of the view's bubbles must stage the root WITH the
+        // thread flag rather than quote that bubble into the transcript.
+        if let rootID = threadRootID, !threadDocked, model.threadTarget(for: m).id == rootID {
+            stageThreadReply()
+            return
+        }
+        // Plain Reply quotes the EXACT message tapped — never a root walk.
+        // Replying to a reply stacks another quote in the feed; joining a
+        // thread is the other verb's job ("Reply in Thread"), and only that
+        // verb's.
+        replyTo = model.quoteTarget(for: m)
         composerFocused = true
     }
 
@@ -2508,27 +2732,26 @@ struct NativeFeedView: View {
         }
     }
 
-    // A pending open-on-message request (search): once this feed is the
-    // target and ready, page back until the message is loaded, then wave.
+    // A pending open-on-message request (search, or a notification tap's
+    // stamped message): once this feed is the target and ready, land on the
+    // message — jump() pages back for it through reveal() when it isn't
+    // loaded, so a target that can't be reached is explained inline like every
+    // other jump instead of doing nothing. (This used to carry its own
+    // hand-rolled walk ending in a bare `return`.)
     private func consumeJump(_ proxy: ScrollViewProxy) {
         guard let j = app.nativeJump, j.thread == threadID, model.ready else { return }
         app.nativeJump = nil
-        Task {
-            var tries = 0
-            while !model.messages.contains(where: { $0.id == j.message }),
-                  !model.exhausted, tries < 8 {
-                tries += 1
-                await model.loadOlder()
-                try? await Task.sleep(nanoseconds: 550_000_000) // loadOlder's cooldown
-            }
-            guard model.messages.contains(where: { $0.id == j.message }) else { return }
-            try? await Task.sleep(nanoseconds: 150_000_000) // let rows land
-            jump(to: j.message, proxy: proxy)
-        }
+        jump(to: j.message, proxy: proxy)
     }
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {
-        guard let target = model.messages.first(where: { $0.id == id }) else { return }
+        guard let target = model.messages.first(where: { $0.id == id }) else {
+            // Not loaded at all — older than the page we hold. Page back for
+            // it rather than doing nothing: this is the ordinary case for the
+            // quote card above a plain reply on a cold-opened chat.
+            reveal(id, proxy: proxy)
+            return
+        }
         // Loaded but not in the transcript = a thread-only reply whose root
         // is loaded (mainFeedItems): its bubble is in the pane, so land
         // there. (With the root unloaded it degrades to an inline bubble and
@@ -2551,6 +2774,46 @@ struct NativeFeedView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             danceID = id
             danceTick += 1
+        }
+    }
+
+    // Page history back for a jump target that isn't loaded, then land on it —
+    // the web's revealMessage. Never a silent no-op: the wait says so inline,
+    // and a walk that can't reach the message says which kind of can't
+    // (deleted vs. further back than one jump goes). One walk at a time.
+    //
+    // Cannot recurse: model.pageBack returning .found means the message IS in
+    // model.messages, so the jump below takes its loaded path and can't come
+    // back here.
+    private func reveal(_ id: Int64, proxy: ScrollViewProxy) {
+        guard revealing == nil, id > 0 else { return }
+        revealing = id
+        showFeedNote("Looking for that message…", sticky: true) // the outcome replaces it
+        Task {
+            let reach = await model.pageBack(to: id)
+            revealing = nil
+            showFeedNote(ChatFeedModel.jumpReachNote(reach))
+            guard reach == .found, model.messages.contains(where: { $0.id == id }) else { return }
+            try? await Task.sleep(nanoseconds: 150_000_000) // let the prepended rows land
+            jump(to: id, proxy: proxy)
+        }
+    }
+
+    // The note answers something the reader just did, so it clears itself
+    // rather than going stale behind a thread switch — the transient-status
+    // convention busyText/routeNotice already use here. A note that's still
+    // true while work is in flight ("Looking for that message…") is `sticky`:
+    // it's replaced by the outcome, never timed out from under a walk that
+    // runs long. The generation counter keeps every clear cancel-safe, like
+    // routeNoticeGen.
+    private static let feedNoteSeconds: TimeInterval = 6
+    private func showFeedNote(_ text: String?, sticky: Bool = false) {
+        feedNote = text
+        feedNoteGen += 1
+        guard text != nil, !sticky else { return }
+        let gen = feedNoteGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.feedNoteSeconds) {
+            if feedNoteGen == gen { feedNote = nil }
         }
     }
 
@@ -2671,6 +2934,12 @@ struct MessageComposerBar<Panel: View>: View {
     // off — every opened instance's pane stays mounted hidden (RootView's
     // ZStack), so only the on-screen bar may claim first responder.
     let isActive: Bool
+    // …and which bar takes the caret when the APP comes forward, which is not
+    // the same question: with a thread pane open the channel bar stands down
+    // from claiming on open/reveal (isActive false — the pane owns the caret
+    // there), yet regaining the app must still land in the CHANNEL's box, not
+    // the thread's (Paul, 2026-08-29). Exactly one bar per screen says true.
+    let focusOnActivate: Bool
     let settled: Bool
     let formatAsYouType: Bool
     // Typeahead inputs (the web shell.js typeaheadItems' arguments).
@@ -3017,11 +3286,14 @@ struct MessageComposerBar<Panel: View>: View {
                     // same courtesy the webview shell extends (focusComposer) —
                     // but ONLY from the pane actually on screen (every instance's
                     // pane stays mounted at opacity 0, and their writes were
-                    // stealing focus from the visible composer), and never over
-                    // an open ⌘K palette (its own handler re-asserts its field).
+                    // stealing focus from the visible composer), never over an
+                    // open ⌘K palette (its own handler re-asserts its field), and
+                    // from the CHANNEL's bar rather than an open thread's
+                    // (focusOnActivate — you come back to the conversation, not
+                    // to the reply you were parked in).
                     .onReceive(NotificationCenter.default.publisher(
                         for: NSApplication.didBecomeActiveNotification)) { _ in
-                        guard isActive, !app.showPalette else { return }
+                        guard focusOnActivate, !app.showPalette else { return }
                         DispatchQueue.main.async {
                             if !app.showPalette { composerFocused = true }
                         }

@@ -92,6 +92,11 @@ type ReplyRef struct {
 	ID      int64
 	Name    string
 	Snippet string
+	// Thread marks this as a message composed IN a thread, which is exactly
+	// what makes it a member of that thread (chat.js threadRootOf). Reply and
+	// "Reply in thread" are two separate verbs: a ref without this flag is an
+	// ordinary inline quote and joins no thread.
+	Thread bool
 }
 
 // Thread is one chat as a person sees it in the sidebar: display name
@@ -248,6 +253,7 @@ type chatPayload struct {
 		ID      int64  `json:"id"`
 		Name    string `json:"name"`
 		Snippet string `json:"snippet"`
+		Thread  bool   `json:"thread"`
 	} `json:"replyTo"`
 }
 
@@ -256,7 +262,7 @@ func (p chatPayload) reply() *ReplyRef {
 	if p.ReplyTo == nil {
 		return nil
 	}
-	return &ReplyRef{ID: p.ReplyTo.ID, Name: p.ReplyTo.Name, Snippet: p.ReplyTo.Snippet}
+	return &ReplyRef{ID: p.ReplyTo.ID, Name: p.ReplyTo.Name, Snippet: p.ReplyTo.Snippet, Thread: p.ReplyTo.Thread}
 }
 
 // deliver decrypts one message, advances the thread cursor, and hands it to
@@ -634,7 +640,7 @@ func (c *Client) SendReply(threadID, text string, reply *ReplyRef) error {
 	}
 	blob, err := e2ee.EncryptJSON(key, map[string]any{
 		"name": c.Session.Name, "text": text, "ts": time.Now().UnixMilli(),
-		"replyTo": map[string]any{"id": reply.ID, "name": reply.Name, "snippet": reply.Snippet},
+		"replyTo": map[string]any{"id": reply.ID, "name": reply.Name, "snippet": reply.Snippet, "thread": reply.Thread},
 	})
 	if err != nil {
 		return err

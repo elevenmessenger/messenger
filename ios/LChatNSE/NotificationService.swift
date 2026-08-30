@@ -108,6 +108,38 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
+        // "Convert to thread": nobody said anything — an inline reply chain
+        // moved into a thread. There is nothing to announce, but without
+        // Apple's notification-filtering entitlement the extension must ship
+        // SOMETHING, so it takes the same passive, silent shape a non-author
+        // reaction does: no sound, no banner, no lit screen, only a list entry.
+        // It is still ingested, so the app opens with the chain already tucked
+        // into its thread rather than inline until the next history pull.
+        if payload.isThreadConvertEvent {
+            content.title = entry.title
+            content.threadIdentifier = thread
+            content.body = convertLine(senderName(payload.uid, payload.name) ?? "Someone",
+                                       payload.ids?.count ?? 0)
+            content.sound = nil
+            content.interruptionLevel = .passive
+            let id = (info["id"] as? NSNumber)?.int64Value ?? 0
+            let at = (info["at"] as? NSNumber)?.int64Value ?? 0
+            guard id > 0, at > 0 else {
+                ship(content)
+                return
+            }
+            let final: UNNotificationContent = content
+            Task {
+                await MessageStore.shared.resume()
+                await MessageStore.shared.upsert(
+                    instance: entry.origin, thread: thread,
+                    [.init(id: id, at: at, edited: false, reactions: [], payload: payload)])
+                await MessageStore.shared.suspend()
+                ship(final)
+            }
+            return
+        }
+
         let sender = senderName(payload.uid, payload.name) ?? "Someone"
         // Plain projection, not raw text — a notification body shows the
         // composer's opt-out escapes and markdown marks otherwise (same rule
@@ -128,6 +160,22 @@ final class NotificationService: UNNotificationServiceExtension {
             content.sound = nil
             content.interruptionLevel = .passive
         }
+
+        // The row this banner is about, resolved BEFORE the restyle below
+        // because two things need it: the store ingest at the bottom, and the
+        // tap's landing stamp — which has to ride the content the restyle
+        // copies from. Older servers/relays send no id (`renderable` also
+        // rules out state-only app events); both simply mean no target.
+        let rowID = (info["id"] as? NSNumber)?.int64Value ?? 0
+        let rowAt = (info["at"] as? NSNumber)?.int64Value ?? 0
+        let stored = rowID > 0 ? ChatFeedModel.renderable(blob, key: key, group: entry.group) : nil
+        // Stamp the message beside the origin, for the same delivery-time-truth
+        // reason: only here is the banner known to be about a real feed row, so
+        // the tap can land on THAT message instead of merely opening the chat
+        // (PushManager → routeNotificationTap → NativeChatScreen.pendingJump).
+        // Reaction pushes returned above and are deliberately never stamped —
+        // a reaction event has no bubble of its own to land on.
+        if stored != nil { content.userInfo["message"] = rowID }
 
         // Restyle as a communication notification — the sender's photo (parked
         // in SharedAvatarCache by the app) as the banner icon, the app icon
@@ -150,10 +198,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // server id (older servers/relays don't — the banner still works, the
         // app just fetches on open as before). Stored via the same projection
         // the feed folds (renderable), so app events land as their chat lines.
-        guard let id = (info["id"] as? NSNumber)?.int64Value, id > 0,
-              let at = (info["at"] as? NSNumber)?.int64Value,
-              let stored = ChatFeedModel.renderable(blob, key: key, group: entry.group)
-        else {
+        guard let stored, rowAt > 0 else {
             ship(deliver)
             return
         }
@@ -164,7 +209,7 @@ final class NotificationService: UNNotificationServiceExtension {
             await MessageStore.shared.resume()
             await MessageStore.shared.upsert(
                 instance: entry.origin, thread: thread,
-                [.init(id: id, at: at, edited: false, reactions: [], payload: stored)])
+                [.init(id: rowID, at: rowAt, edited: false, reactions: [], payload: stored)])
             // Drop the connection before shipping: this process suspends the
             // moment the banner is handed over, and an app-group sqlite lock
             // held across suspension is the 0xdead10cc kill — for the NSE

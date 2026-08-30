@@ -162,6 +162,10 @@ struct NativeChatView: View {
                 selectedID = store.threads.first(where: { !$0.hidden })?.id
             }
             startLive()
+            // A chat parked before this space had any threads to match it
+            // against (a notification tap into a space this session hadn't
+            // opened yet) — the list is in hand now.
+            consumeOpenThread()
             // Prewarm the top chats so first taps land on already-folded
             // feeds — the web's prebuild, in miniature.
             NativeFeedModelCache.shared.warm(instance: instance,
@@ -212,6 +216,9 @@ struct NativeChatView: View {
             dragZones.isActive = active
             if active {
                 publishPaletteChats()
+                // A chat parked for THIS space while another was on screen (a
+                // notification tap switches space first): act on it now.
+                consumeOpenThread()
             } else if app.nativeChatsOwner == instance.id {
                 app.nativeChats = []
                 app.nativeChatsOwner = nil
@@ -296,37 +303,46 @@ struct NativeChatView: View {
             guard isActive, let name = note.userInfo?["app"] as? String, !name.isEmpty else { return }
             app.nativeOpenThread = "app:" + name
         }
-        .onChange(of: app.nativeOpenThread) { _, id in
-            guard isActive, let id else { return }
-            // "user:"/"app:" rows have no thread yet — create (the server
-            // dedupes DMs) and land in it.
-            if id.hasPrefix("user:") {
-                app.nativeOpenThread = nil
-                let uid = String(id.dropFirst(5))
-                Task {
-                    if let tid = await store.createChat(memberIDs: [uid], groupName: nil) {
-                        selectedID = tid
-                    }
-                }
-                return
-            }
-            if id.hasPrefix("app:") {
-                app.nativeOpenThread = nil
-                let appID = String(id.dropFirst(4))
-                let title = store.registry.title(appID)
-                Task {
-                    if let tid = await store.openOrCreateAppThread(app: appID, title: title) {
-                        selectedID = tid
-                    }
-                }
-                return
-            }
-            guard let thread = store.threads.first(where: { $0.id == id }) else { return }
+        .onChange(of: app.nativeOpenThread) { _, _ in consumeOpenThread() }
+    }
+
+    // A parked "open this chat" request (the ⌘K palette, App Studio's Open, a
+    // notification tap). Its own change is the usual trigger, but a request can
+    // also arrive for a space that isn't on screen — or isn't even mounted —
+    // yet: it stays parked until the space that owns it can act, so this is
+    // re-checked whenever this view becomes the active one and once its threads
+    // have loaded. Acting clears the request; a request for another space is
+    // simply left alone.
+    private func consumeOpenThread() {
+        guard isActive, let id = app.nativeOpenThread else { return }
+        // "user:"/"app:" rows have no thread yet — create (the server
+        // dedupes DMs) and land in it.
+        if id.hasPrefix("user:") {
             app.nativeOpenThread = nil
-            selectedID = id
-            store.markRead(thread)
-            store.reopenIfHidden(thread)
+            let uid = String(id.dropFirst(5))
+            Task {
+                if let tid = await store.createChat(memberIDs: [uid], groupName: nil) {
+                    selectedID = tid
+                }
+            }
+            return
         }
+        if id.hasPrefix("app:") {
+            app.nativeOpenThread = nil
+            let appID = String(id.dropFirst(4))
+            let title = store.registry.title(appID)
+            Task {
+                if let tid = await store.openOrCreateAppThread(app: appID, title: title) {
+                    selectedID = tid
+                }
+            }
+            return
+        }
+        guard let thread = store.threads.first(where: { $0.id == id }) else { return }
+        app.nativeOpenThread = nil
+        selectedID = id
+        store.markRead(thread)
+        store.reopenIfHidden(thread)
     }
 
     @EnvironmentObject private var app: MacAppState
@@ -759,6 +775,12 @@ struct NativeChatView: View {
                 }
             }
             Menu {
+                // The chat's VIEWS come first — the surfaces you switch into —
+                // then the management verbs, the same order the web's ▤ menu
+                // lists them in. Today that's one row (Threads); Memory and bot
+                // views, which the web already lists, have a home here when
+                // they land natively.
+                ThreadsMenuItem(model: feedModel(t)) { app.showReplyThreadList(t.id) }
                 threadMenu(t)
             } label: {
                 Image(systemName: "ellipsis")
@@ -1769,6 +1791,10 @@ struct NativeChatView: View {
         let myUserId = store.myUserId
         let instanceID = instance.id
         let origin = instance.origin
+        // The row this banner is about — a tap lands ON it, not merely in the
+        // chat (the tap route's nativeJump). Never stamped for a reaction
+        // below: a reaction event has no bubble of its own to land on.
+        let messageID = frame.id ?? 0
         let labels = store.senderLabels
         let mutedPeople = store.mutedPeople
         // The AES open runs detached — this fires for every message on the
@@ -1850,6 +1876,7 @@ struct NativeChatView: View {
             }
             content.sound = .default
             content.userInfo = ["instance": instanceID, "thread": tid]
+            if messageID > 0 { content.userInfo["message"] = messageID }
             // Sender's face on the banner where possible — same restyle the
             // iOS extension applies (CommunicationNotification); a build
             // without the communication entitlement just keeps the banner.
@@ -1913,6 +1940,24 @@ private struct GroupAppsHeaderControls: View {
     var body: some View {
         if !model.groupApps.isEmpty {
             content(model.groupApps)
+        }
+    }
+}
+
+// The kebab's Threads row, present exactly while this chat HAS a thread —
+// observing the chat's own model, so one someone else starts mid-conversation
+// surfaces the row without a reload, and the last one going takes it away
+// (the web's lchat:views-changed repaint). A chat where nobody has ever used
+// "Reply in Thread" is exactly as it was.
+private struct ThreadsMenuItem: View {
+    @ObservedObject var model: ChatFeedModel
+    let open: () -> Void
+
+    var body: some View {
+        if !model.threadListRows.isEmpty {
+            // Plain-text row: nothing else in this menu carries an icon.
+            Button("Threads…", action: open)
+            Divider()
         }
     }
 }

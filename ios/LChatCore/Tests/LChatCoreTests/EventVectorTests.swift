@@ -514,6 +514,34 @@ final class EventVectorTests: XCTestCase {
                    "a thread reply with no loaded root stays in the feed")
   }
 
+  func testThreadConvertPayloadDecodesAndIsNotChat() throws {
+    // The wire shape of "Convert to thread", straight off the vector file: a
+    // typed payload carrying {root, ids} and no text. It is neither renderable
+    // chat nor an app event, which is exactly what makes it SAFE for an older
+    // client — one that predates the type drops it and keeps showing the chain
+    // inline (the degradation expected_main_feed_unconverted pins).
+    let v = try ChatVectors.vector("convert_inline_chain_to_thread")
+    let steps = try XCTUnwrap(v["message_sequence"] as? [[String: Any]])
+    let step = try XCTUnwrap(steps.first { ($0["decrypted_payload"] as? [String: Any])?["type"] as? String == "threadconvert" },
+                             "the vector must carry a threadconvert step")
+    let p = try ChatVectors.payload(step)
+    XCTAssertTrue(p.isThreadConvertEvent, "type: threadconvert")
+    XCTAssertFalse(p.isRenderableChat, "never a bubble — an older client drops it")
+    XCTAssertFalse(p.isReactionEvent)
+    XCTAssertNil(p.text, "a conversion says nothing; it moves what was already said")
+    XCTAssertEqual(p.root, 400)
+    XCTAssertEqual(p.ids, [401, 402])
+    // Round-trips: the payload we'd SEND encodes to the same fields.
+    var sent = MessagePayload(type: "threadconvert", uid: p.uid, name: p.name, ts: p.ts)
+    sent.root = p.root
+    sent.ids = p.ids
+    let data = try JSONEncoder().encode(sent)
+    let back = try JSONDecoder().decode(MessagePayload.self, from: data)
+    XCTAssertEqual(back.root, 400)
+    XCTAssertEqual(back.ids, [401, 402])
+    XCTAssertTrue(back.isThreadConvertEvent)
+  }
+
   func testInlineReplyVectorStaysInFeed() throws {
     // The pre-thread wire shape — replyTo with no flag — is an inline quote
     // reply: it decodes thread == nil (never a false positive) and stays a

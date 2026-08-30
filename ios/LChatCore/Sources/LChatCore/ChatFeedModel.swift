@@ -37,17 +37,40 @@ public final class ChatFeedModel: ObservableObject {
         public var reactionEvents: [ReactionEvent] = []
         // Folded from the other direction: how many messages are in the reply
         // thread THIS message tops, and where that thread starts (the web's
-        // "N Replies" tag). Tallies group on the resolved ROOT message.
+        // "N Replies" tag). The tally counts THREAD replies only — replies
+        // someone deliberately made in the thread (replyTo.thread); an
+        // ordinary inline quote reply is already visible in the feed and adds
+        // nothing here.
         public var replyCount: Int = 0
         public var firstReplyID: Int64?
-        // For a reply: the resolved sid of its thread's TOP message (the web's
-        // `replyRoot`) — one hop for new replies, chased for legacy chains.
+        // For a THREAD reply: the id of the thread it's in — the id its
+        // `replyTo` points straight at (the web's `replyRoot`). nil for
+        // everything else, inline quote replies included: they're in no
+        // thread. No container reads this today — they call the static
+        // `threadRootID(of:)` — but it stays as the native twin of the web's
+        // viewItems `replyRoot` (which IS read, for `data-reply-to`), and
+        // it's what the vectors' expected_threads.roots is asserted against on
+        // this side. Drop it only when the web drops `replyRoot`.
         public var threadRootID: Int64?
-        // For a reply: its own view of that thread's tally — the SAME number
-        // its root's `replyCount` shows (the web's viewItems `threadCount`), so
-        // a quote card that doubles as a thread link can never disagree with
-        // the root it points at. 0 for anything that isn't a reply.
+        // For a THREAD reply: its own view of that thread's tally — the SAME
+        // number its root's `replyCount` shows (the web's viewItems
+        // `threadCount`), so a quote card that doubles as a thread link can
+        // never disagree with the root it points at. 0 for anything that isn't
+        // a thread reply.
         public var threadReplyCount: Int = 0
+        // "Convert to thread" (chat.js's `movedTo`): the thread a CONVERSION
+        // moved this message into, after the fact. Derived, never authoritative
+        // — the claim map on the model is the state, and applyConverts stamps
+        // this from it on every publish, so a message that arrives after its
+        // own conversion is stamped on arrival. nil for everything else.
+        public var movedTo: Int64?
+        // Whether an inline reply chain hangs under this message — the whole
+        // gate on offering "Convert to thread", and exactly
+        // `!inlineChainIDs(in:root:).isEmpty` (the vectors pin the two
+        // together). Folded once per publish rather than asked per bubble,
+        // because the containers build a MessageActions for every row on
+        // screen and the walk itself is O(list).
+        public var hasInlineChain: Bool = false
         // The decrypted payload as sent — an edit re-encrypts {…raw, text}, so
         // attachments/reply metadata survive the rewrite (chat.js does the same).
         public var raw = MessagePayload()
@@ -113,8 +136,22 @@ public final class ChatFeedModel: ObservableObject {
     /// unread/notification state all read this. The main feed does NOT: it
     /// renders `feedMessages` below.
     @Published public private(set) var messages: [Message] = [] {
-        didSet { feedMessages = Self.mainFeedItems(messages) }
+        didSet {
+            feedMessages = Self.mainFeedItems(messages)
+            // The Threads list is re-derived here rather than in a view body so
+            // the menu's row and the open list read one answer. Assigned only
+            // when it actually changed: a fold that leaves the list looking
+            // identical must not invalidate the header (the web guards the same
+            // repaint with threadListSignature).
+            let rows = Self.threadListItems(messages)
+            if rows != threadListRows { threadListRows = rows }
+        }
     }
+    /// This chat's threads, newest activity first — the Threads list's rows,
+    /// and (empty or not) the gate on offering the list at all. Kept in step
+    /// with `messages` by the didSet above; the rule itself is the pure
+    /// `threadListItems(_:)`, vector-pinned.
+    @Published public private(set) var threadListRows: [ThreadListRow] = []
     /// The MAIN FEED's list: `messages` minus the replies made in a thread
     /// (replyTo.thread — see ReplyRef), the Slack model: those live only in
     /// the thread view, and the feed shows their root's "N replies" tally
@@ -124,6 +161,12 @@ public final class ChatFeedModel: ObservableObject {
     /// thread reply arriving never scrolls, pins or regroups the transcript.
     /// The rule itself is the pure mainFeedItems(_:), vector-pinned.
     @Published public private(set) var feedMessages: [Message] = []
+    /// "Convert to thread": every conversion this chat has folded, as claims
+    /// (message id → the thread it moved into, plus the convert event's own id
+    /// as the tie-break). This is the STATE — `movedTo` on each message is its
+    /// projection, re-derived by refreshRollup on every publish, so a message
+    /// arriving after its own conversion still lands in the thread.
+    private var converts: [Int64: ThreadConvert] = [:]
     @Published public private(set) var status = "loading…"
     /// The roster's current decrypted names by uid, seeded and refreshed by
     /// NativeFeedModelCache from each ThreadStore fold — the bubble-header
@@ -879,6 +922,57 @@ public final class ChatFeedModel: ObservableObject {
         applyReactionEvent(payload)
     }
 
+    /// "Convert to thread": move the inline reply chain hanging under `root`
+    /// out of the transcript and into a thread rooted on it. Like a reaction
+    /// this is an end-to-end encrypted event sent as an ordinary message — the
+    /// server never sees the root, the ids, or that a thread exists at all;
+    /// every client folds the event and derives the same feed.
+    ///
+    /// `ids` is derived by the CALLER from inlineChainIDs, so what moved is
+    /// fixed at the moment of the tap rather than re-derived differently on
+    /// each device. No optimistic fold (the reaction path's local echo exists
+    /// because a tap must feel instant; a conversion is a confirmed, one-way
+    /// act and can wait for its own echo, which keeps the claim map keyed
+    /// purely on real server ids).
+    ///
+    /// Returns false on a down socket, and the caller MUST say so: nothing
+    /// about a failed conversion is visible — the chain simply stays where it
+    /// was, which is exactly what it looks like when nobody converted anything
+    /// — so after confirming a one-way act the reader would be left believing
+    /// it happened.
+    @discardableResult
+    public func convertToThread(root: Int64, ids: [Int64]) -> Bool {
+        guard root > 0, !ids.isEmpty, key != nil, let socket, socket.isLive else { return false }
+        var payload = MessagePayload(type: "threadconvert",
+                                     name: myScreenName,
+                                     ts: Int64(Date().timeIntervalSince1970 * 1000))
+        payload.root = root
+        payload.ids = Array(ids.prefix(Self.maxConvertIDs))
+        if !myUserId.isEmpty { payload.uid = myUserId }
+        // The guard above IS the check: the encrypt + write happen off-main and
+        // report nothing back, exactly as every other send here does.
+        encryptAndSend(payload, via: socket)
+        return true
+    }
+
+    /// Fold one convert event (live or from history). The claim map is the
+    /// state; where each message renders is derived from it on every publish,
+    /// so folds in any order — and repeated folds of the same event — settle on
+    /// the same feed. `at` is the convert MESSAGE's own server id, which is the
+    /// tie-break between two people converting overlapping chains.
+    func applyConvertEvent(_ p: MessagePayload, at: Int64) {
+        // Tamper-evidence, like every other live payload — and like the SAME
+        // event arriving in a history page, which gossips via `stored`. Before
+        // the guards below: a malformed conversion is still a message that
+        // reached us, and its chain head still counts.
+        noteGossip(p, own: p.uid == myUserId)
+        guard p.isThreadConvertEvent, let root = p.root, let ids = p.ids else { return }
+        guard Self.claimConverts(&converts, root: root, ids: ids, at: at) else { return }
+        var list = messages
+        refreshRollup(&list)
+        messages = list
+    }
+
     /// Delete your own message. The server verifies authorship; the "delete"
     /// broadcast removes it from every feed, ours included.
     public func deleteMessage(_ id: Int64) {
@@ -1038,6 +1132,102 @@ public final class ChatFeedModel: ObservableObject {
         status = "\(messages.count) messages"
     }
 
+    /// What a jump found when it went looking for its target — three genuinely
+    /// different answers, because "gone" is final and "capped" means keep
+    /// scrolling. Mirrors the web's pageBackTo return.
+    public enum JumpReach: Sendable { case found, gone, capped }
+
+    /// How many history pages ONE jump walks back looking for its target. A
+    /// message thousands back is a scroll, not a jump — and an unbounded walk
+    /// would pull an entire history into memory on a stray tap.
+    ///
+    /// PINNED to the web's PAGE_BACK_CAP (chat.js): both fetch the server's
+    /// 100-row default page — native by passing no `limit`, web by asking for
+    /// 100 — so one jump reaches ~800 messages on every platform and the same
+    /// message can't answer "capped" here and land there.
+    private static let jumpPageCap = 8
+
+    /// How long loadOlder's own cooldown runs (see its guard). Waited out
+    /// deliberately in pageBack rather than discovered by burning a call.
+    private static let olderCooldown: UInt64 = 550_000_000
+
+    /// How many of a walk's passes a target ABOVE the loaded window may spend
+    /// simply WAITING to arrive (see pageBack). Four cooldowns ≈ two seconds —
+    /// generous for a row the notification extension already filed to disk,
+    /// and short enough that a genuinely unreachable target still gets its
+    /// answer inside one walk.
+    private static let arrivalWaitPasses = 4
+
+    /// Page history backward until message `id` is in the loaded window.
+    ///
+    /// The native twin of the web's `pageBackTo`, and the fix for a jump whose
+    /// target simply isn't loaded — a quote card above a plain reply whose
+    /// parent is older than the loaded page (the DEFAULT for every reply in
+    /// existing history, none of which carries the thread flag), a search hit,
+    /// a notification. Without it those taps did nothing at all.
+    ///
+    /// **Terminates, always.** At most `jumpPageCap` iterations, and each one
+    /// either returns or must make progress: the target turning up returns
+    /// `.found`; a loaded window that starts BELOW the target without holding
+    /// it returns `.gone` (pages are contiguous, so the message was deleted);
+    /// `exhausted` (an empty page — the start of history) returns `.gone`; and
+    /// a pass that leaves the oldest loaded id unmoved gives up rather than
+    /// spinning.
+    ///
+    /// `loadOlder()` re-arms its own half-second cooldown in a `defer`, so a
+    /// call made straight after a successful page is a GUARANTEED no-op. The
+    /// wait is therefore taken up front on every pass but the first — burning
+    /// a call to discover it, then sleeping anyway, cost an 8-page walk about
+    /// four extra seconds. The first pass skips the wait (the cooldown is
+    /// usually idle) and retries once if it turns out not to be, which is the
+    /// case where the reader had just scroll-loaded.
+    ///
+    /// One kind of target is NOT a history question: a message ABOVE the
+    /// loaded window. A notification tap knows its message id from the banner
+    /// and can land before this model has folded the row — the store catch-up
+    /// (or the socket's re-pull) brings it in a beat later. Page contiguity
+    /// only reasons about messages BELOW the window, so the `.gone` verdict
+    /// would be a flat lie there: "that message isn't available any more"
+    /// about one that is arriving as we speak. Such a target waits instead,
+    /// for a few passes of the same budget.
+    public func pageBack(to id: Int64) async -> JumpReach {
+        guard id > 0 else { return .gone }
+        var waited = 0
+        for pass in 0..<Self.jumpPageCap {
+            if messages.contains(where: { $0.id == id }) { return .found }
+            // Above every real row = still arriving; wait rather than page.
+            // Measured against the newest SERVER row: our own unconfirmed
+            // sends carry synthetic ids above all of them (pendingIDBase) and
+            // would otherwise make every target look like settled history.
+            if id > (messages.last(where: { !$0.pending })?.id ?? 0),
+               waited < Self.arrivalWaitPasses {
+                waited += 1
+                try? await Task.sleep(nanoseconds: Self.olderCooldown)
+                continue
+            }
+            guard let oldest = messages.first?.id else { return .gone }
+            if oldest < id || exhausted { return .gone }
+            if pass > 0 { try? await Task.sleep(nanoseconds: Self.olderCooldown) }
+            await loadOlder()
+            if pass == 0, messages.first?.id == oldest, !exhausted {
+                try? await Task.sleep(nanoseconds: Self.olderCooldown)
+                await loadOlder()
+            }
+            if messages.first?.id == oldest { return exhausted ? .gone : .capped }
+        }
+        return messages.contains(where: { $0.id == id }) ? .found : .capped
+    }
+
+    /// The inline wording for a jump that couldn't land — one string, so web,
+    /// Mac and iOS say the same thing. nil for `.found` (nothing to say).
+    nonisolated public static func jumpReachNote(_ reach: JumpReach) -> String? {
+        switch reach {
+        case .found: return nil
+        case .capped: return "That message is further back than this jump reaches — keep scrolling up for it."
+        case .gone: return "That message isn't available any more."
+        }
+    }
+
     // A 200-message page is 200 AES-GCM opens + JSON
     // decodes + Message builds — done on the main actor (this class's home)
     // it froze the UI on open, worst on long chats and the prewarm burst.
@@ -1046,9 +1236,22 @@ public final class ChatFeedModel: ObservableObject {
     // the length-scaled stall).
     // Map a stored (already-decrypted) page into view messages and publish.
     private func publishStored(_ stored: [MessageStore.StoredMessage]) {
+        claimStoredConverts(stored)
         var list: [Message] = stored.compactMap(viewMessage)
-        Self.refreshReplyCounts(&list)
+        refreshRollup(&list)
         messages = list
+    }
+
+    // Conversions ("Convert to thread") reach the store like any other row —
+    // they're ordinary messages — but render as nothing, so viewMessage drops
+    // them. Fold their claims before the list publishes and a cold open from
+    // disk shows a converted chain already tucked into its thread, rather than
+    // inline for the moment before the network page re-folds it.
+    private func claimStoredConverts(_ stored: [MessageStore.StoredMessage]) {
+        for s in stored where s.payload.isThreadConvertEvent {
+            guard let root = s.payload.root, let ids = s.payload.ids else { continue }
+            Self.claimConverts(&converts, root: root, ids: ids, at: s.id)
+        }
     }
 
     // One stored row → one view message (nil for non-chat payloads).
@@ -1081,9 +1284,15 @@ public final class ChatFeedModel: ObservableObject {
             list.append(msg)
             changed = true
         }
+        // A conversion the NSE or a background sync stored while we were
+        // suspended counts as a change too, even when no new message came with
+        // it: it moves messages already on screen.
+        let before = converts
+        claimStoredConverts(stored)
+        if converts != before { changed = true }
         guard changed else { return }
         list.sort { $0.id < $1.id }
-        Self.refreshReplyCounts(&list)
+        refreshRollup(&list)
         messages = list
     }
 
@@ -1108,7 +1317,7 @@ public final class ChatFeedModel: ObservableObject {
             var pruned = messages
             pruned.removeAll { evict.contains($0.id) }
             if pruned.count != messages.count {
-                Self.refreshReplyCounts(&pruned)
+                refreshRollup(&pruned)
                 messages = pruned
             }
             var unfolded = false
@@ -1126,27 +1335,42 @@ public final class ChatFeedModel: ObservableObject {
         let screenName = self.myScreenName
         let wantGroupApps = threadKind == "group"
         let foldSpan = Perf.begin("feed.foldPage", slowMs: 250)
-        let (fresh, stored, appEvents, reactionRows, unprojectedRows):
+        let (fresh, stored, appEvents, reactionRows, convertRows, unprojectedRows):
             ([Message], [MessageStore.StoredMessage],
-             [(Int64, GroupApps.Event)], [MessagePayload],
+             [(Int64, GroupApps.Event)], [MessagePayload], [(Int64, MessagePayload)],
              [(Int64, Int64, AppChatProjection.UnprojectedAppEvent)]) =
             await Task.detached(priority: .userInitiated) {
             var out: [Message] = []
             var toStore: [MessageStore.StoredMessage] = []
             var events: [(Int64, GroupApps.Event)] = []
             var reacts: [MessagePayload] = []
+            var converted: [(Int64, MessagePayload)] = []
             var unproj: [(Int64, Int64, AppChatProjection.UnprojectedAppEvent)] = []
             for row in rows {
                 if (row.tombstone_of ?? 0) > 0 { continue } // evicted above; empty blob, nothing to fold
                 if wantGroupApps, let e = Self.groupAppsEvent(row.blob, key: key) {
                     events.append((row.id, e))
                 }
-                // Reaction events live in history as ordinary encrypted rows —
-                // collect them here (row order = chronological) and fold them
-                // after the page's messages have merged.
-                if let p = try? key.decryptJSON(MessagePayload.self, blob: row.blob),
-                   p.isReactionEvent {
+                // Reaction and conversion events live in history as ordinary
+                // encrypted rows. ONE decrypt for both questions (and the
+                // renderable projection below re-reads the blob only for rows
+                // that are neither) — this loop is the one Perf watches, and
+                // every extra decrypt here is paid per row of every page.
+                let event = try? key.decryptJSON(MessagePayload.self, blob: row.blob)
+                // Collected in row order (chronological) and folded after the
+                // page's messages have merged.
+                if let p = event, p.isReactionEvent {
                     reacts.append(p)
+                    continue
+                }
+                // A conversion renders as nothing, so it's kept for its claims —
+                // and mirrored to the store, so a cold open from disk shows a
+                // converted chain already in its thread instead of inline for
+                // the moment before the network page re-folds it.
+                if let p = event, p.isThreadConvertEvent {
+                    converted.append((row.id, p))
+                    toStore.append(.init(id: row.id, at: row.created_at, edited: false,
+                                         reactions: [], payload: p))
                     continue
                 }
                 guard let p = Self.renderable(row.blob, key: key, group: wantGroupApps,
@@ -1174,7 +1398,7 @@ public final class ChatFeedModel: ObservableObject {
                                    attachments: p.attachments ?? [], reply: p.replyTo,
                                    reactions: [], raw: p))
             }
-            return (out, toStore, events, reacts, unproj)
+            return (out, toStore, events, reacts, converted, unproj)
         }.value
         foldSpan.end("\(rows.count) rows")
         // Tamper-evidence (history): compare gossip from every message + reaction
@@ -1232,8 +1456,15 @@ public final class ChatFeedModel: ObservableObject {
                 }
             }
         }
+        // The page's conversions, before the rollup that projects them: the
+        // claim map is order-independent, so a page carrying a conversion whose
+        // members are still further back settles the same way when they land.
+        for (id, p) in convertRows {
+            guard let root = p.root, let ids = p.ids else { continue }
+            Self.claimConverts(&converts, root: root, ids: ids, at: id)
+        }
         list.sort { $0.id < $1.id }
-        Self.refreshReplyCounts(&list)
+        refreshRollup(&list)
         messages = list
         noteUnprojected(unprojectedRows)
     }
@@ -1252,14 +1483,13 @@ public final class ChatFeedModel: ObservableObject {
             let at = frame.created_at ?? 0
             let wantGroupApps = threadKind == "group"
             let myUserId = self.myUserId // captured — the decrypt closure runs off-main
-            // A stored frame is either an encrypted reaction event or a
+            // A stored frame is an encrypted reaction event, a conversion, or a
             // chat/app message (with an optional group-apps projection) —
             // decrypt off-main either way, then fold the right shape on main.
             decryptThenFold({ () -> InboundStored? in
-                if let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
-                   p.isReactionEvent {
-                    return .reaction(p)
-                }
+                let event = try? key.decryptJSON(MessagePayload.self, blob: blob)
+                if let p = event, p.isReactionEvent { return .reaction(p) }
+                if let p = event, p.isThreadConvertEvent { return .convert(p) }
                 let payload = Self.renderable(blob, key: key, group: wantGroupApps,
                                               myUserId: myUserId)
                 return .message(payload,
@@ -1269,6 +1499,13 @@ public final class ChatFeedModel: ObservableObject {
                 switch inbound {
                 case .reaction(let p):
                     model.applyReactionEvent(p)
+                case .convert(let p):
+                    // The frame's own id is the tie-break between overlapping
+                    // conversions — never the payload's, which anyone could
+                    // make up.
+                    model.applyConvertEvent(p, at: id)
+                    model.storeMirror(.init(id: id, at: at, edited: false,
+                                            reactions: [], payload: p))
                 case .message(let payload, let groupApps, let unprojected):
                     model.foldDecrypted(id: id, at: at, payload: payload,
                                         edited: false, reactions: [])
@@ -1300,7 +1537,7 @@ public final class ChatFeedModel: ObservableObject {
             if groupAppsEvents.removeValue(forKey: id) != nil { recomputeGroupApps() }
             var list = messages
             list.removeAll { $0.id == id }
-            Self.refreshReplyCounts(&list)
+            refreshRollup(&list)
             // The implosion: rows carry a scale+fade removal transition, and
             // deletes are the one mutation that publishes inside an animation
             // (arrivals/prepends stay unanimated by design).
@@ -1322,10 +1559,12 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     // What a stored "msg" frame decrypts to: a reaction event folds into its
-    // target's tally; anything else is a message (or app-event projection),
-    // possibly carrying a group-apps event alongside.
+    // target's tally, a conversion into the claim map that moves an inline
+    // chain into a thread; anything else is a message (or app-event
+    // projection), possibly carrying a group-apps event alongside.
     private enum InboundStored: Sendable {
         case reaction(MessagePayload)
+        case convert(MessagePayload)
         case message(MessagePayload?, GroupApps.Event?, AppChatProjection.UnprojectedAppEvent?)
     }
 
@@ -1494,7 +1733,7 @@ public final class ChatFeedModel: ObservableObject {
         var list = messages
         fold(id: id, at: at, payload: payload,
              edited: edited, reactions: reactions, into: &list)
-        Self.refreshReplyCounts(&list)
+        refreshRollup(&list)
         messages = list
         if let payload {
             storeMirror(.init(id: id, at: at, edited: edited,
@@ -1699,7 +1938,7 @@ public final class ChatFeedModel: ObservableObject {
         var list = messages
         fold(id: localID, at: ts / 1000, payload: p, edited: false, reactions: [],
              into: &list, cid: cid, pending: true)
-        Self.refreshReplyCounts(&list)
+        refreshRollup(&list)
         messages = list
         // Stay-pending on failure (web parity): we never remove the copy, only
         // surface a delay. After 5s unconfirmed, flip it to the slow state.
@@ -1722,48 +1961,241 @@ public final class ChatFeedModel: ObservableObject {
         slowTimers[cid] = nil
     }
 
-    // Resolve every reply's thread ROOT (message id → root id). New replies
-    // point straight at the top message, so this is one hop; legacy chains (a
-    // reply quoting another reply) are chased through the loaded window,
-    // stopping at the deepest pointer we can see. Hop-capped so a hostile
-    // payload can't cycle forever. Mirrors chat.js's rootRef — pinned by the
-    // reply_thread_grouping vector (test/event-vectors/chat.json).
+    /// The id of the thread a message BELONGS to, or nil for a message in no
+    /// thread. A thread exists only because someone chose "Reply in thread",
+    /// so membership is exactly the wire flag: a reply carrying
+    /// `replyTo.thread` points DIRECTLY at its thread's root (every thread
+    /// send derives its target from the root — threadReplyRef), so this is a
+    /// straight read, never a walk. Plain quote replies — the ordinary Reply
+    /// verb, and every reply in the history from before the two verbs split —
+    /// belong to no thread: an inline chain is conversation in the feed, not
+    /// a thread nobody opened. Mirrors chat.js's threadRootOf.
+    nonisolated public static func threadRootID(of m: Message) -> Int64? {
+        if isThreadOnly(m), let id = m.reply?.id, id > 0 { return id }
+        // …or the thread a CONVERSION moved it into (movedTo). The wire flag is
+        // read first on purpose: a reply someone composed in a thread belongs
+        // to that thread, and no conversion can pull it out of one.
+        if let moved = m.movedTo, moved > 0 { return moved }
+        return nil
+    }
+
+    // ---- converting an inline chain into a thread ---------------------------
+    //
+    // Reply and Reply in Thread are separate verbs, and every reply in the
+    // history from before that split is inline — so a long chain only ever
+    // becomes a thread after the fact. The messages can't be rewritten to say
+    // so (only their author may edit one, only for fifteen minutes, and it
+    // would churn N authorships to change a display rule), so a conversion is
+    // its own encrypted event that every client folds, exactly like a reaction.
+    // Web twin: chat.js's chat.convert fold. Pinned by the convert_* vectors in
+    // test/event-vectors/chat.json.
+
+    /// How many ids one conversion may claim (web twin: MAX_CONVERT_IDS).
+    static let maxConvertIDs = 2000
+
+    /// One conversion's claim on a message: the thread it moved into, and the
+    /// server id of the CONVERT EVENT that said so (the tie-break).
+    public struct ThreadConvert: Equatable, Sendable {
+        public let root: Int64
+        public let at: Int64
+        public init(root: Int64, at: Int64) {
+            self.root = root
+            self.at = at
+        }
+    }
+
+    /// Merge one convert event's claims into the map. Two people can convert
+    /// overlapping chains, and the same event folds twice routinely (a history
+    /// page and the live echo, a reconnect catch-up), so the merge is a pure
+    /// function of the SET of events and never of their arrival order: the
+    /// OLDEST conversion (lowest `at`) owns a message, and re-folding one
+    /// changes nothing. Ties are impossible — `at` is a server message id.
+    /// Returns false when nothing changed. Mirrors chat.js's claimConverts.
+    ///
+    /// `ids` is capped: a hostile client could name thousands in one payload
+    /// (the server caps a blob at 64KB and can't read it) and the claim map is
+    /// never pruned. The cap is far above any real chain — a conversation with
+    /// more than this many inline replies to one message doesn't exist.
+    @discardableResult
+    nonisolated static func claimConverts(_ claims: inout [Int64: ThreadConvert],
+                                          root: Int64, ids: [Int64], at: Int64) -> Bool {
+        guard root > 0, at > 0 else { return false }
+        var changed = false
+        for sid in ids.prefix(maxConvertIDs) {
+            guard sid > 0, sid != root else { continue } // a root is never inside its own thread
+            if let prev = claims[sid], prev.at <= at { continue } // an older conversion owns it
+            claims[sid] = ThreadConvert(root: root, at: at)
+            changed = true
+        }
+        return changed
+    }
+
+    /// The claims resolved to the thread each message actually lands in — a
+    /// pure function of the map, so every client and every arrival order
+    /// derives the same answer.
+    ///
+    /// Claims can nest: one conversion moves [b, c] under root a while another
+    /// moves [c] under root b. A claimed root is followed through to the thread
+    /// IT ended up in, so claim-rooted nesting flattens onto the outermost
+    /// root. (That is what's guaranteed — NOT "threads never nest". A reply
+    /// composed in a thread carries the wire flag, which is authoritative and
+    /// can't be re-pointed, so if a conversion moves the message that reply's
+    /// thread is rooted on, its thread ends up inside the converted one. Benign
+    /// and reachable — it renders from its root's bubble in the outer thread —
+    /// and only a race produces it: a "Reply in Thread" in flight while someone
+    /// converts the chain it lives in.)
+    ///
+    /// A cycle can only come from a malformed or hostile payload (a real
+    /// reply's id is always higher than the message it quotes) and resolves to
+    /// no conversion at all rather than hanging. Mirrors chat.js's
+    /// convertedRoots.
+    nonisolated static func convertedRoots(_ claims: [Int64: ThreadConvert]) -> [Int64: Int64] {
+        var out: [Int64: Int64] = [:]
+        for (sid, claim) in claims {
+            var cur = claim.root
+            var seen: Set<Int64> = [sid]
+            while let next = claims[cur], !seen.contains(cur) {
+                seen.insert(cur)
+                cur = next.root
+            }
+            if claims[cur] != nil { continue } // cycled — leave every message in it inline
+            if cur > 0, cur != sid { out[sid] = cur }
+        }
+        return out
+    }
+
+    /// Does a conversion's claim on `m` actually hold? The sender's id list is
+    /// a CLAIM, not a fact, and the receiver checks it against the message
+    /// itself: a conversion moves a reply CHAIN, so each message it names must
+    /// really hang off the thread it's being moved into — its own quote is
+    /// either the root, or another message the conversions claimed.
+    ///
+    /// Without this the shipped primitive would be "move any N messages under
+    /// any root", which is worse than it sounds: a conversion renders no bubble
+    /// (its only trace is a transient chat-list line), the oldest claim wins
+    /// forever so no later event can undo it, and deleting the convert row
+    /// isn't an undo either — so one crafted payload could quietly hide a
+    /// couple of hundred unrelated messages under some old root,
+    /// unattributably. Now such an id is ignored and the message stays put.
+    ///
+    /// Order-independent, and it needs no loaded window beyond the message
+    /// itself: a claimed message that hasn't arrived has no quote to check, so
+    /// it stays inline until it does — the same degradation as a thread reply
+    /// whose root is paged out. Mirrors chat.js's convertHolds.
+    nonisolated static func convertHolds(_ m: Message, _ claims: [Int64: ThreadConvert]) -> Bool {
+        guard let claim = claims[m.id] else { return false }
+        let quoted = m.reply?.id ?? 0
+        return quoted == claim.root || claims[quoted] != nil
+    }
+
+    /// Stamp each message with the thread a conversion moved it into. Derived,
+    /// never authoritative: the claim map is the state and this is its
+    /// projection onto the loaded window, re-run on every publish so a message
+    /// that arrives AFTER its own conversion (an older page paging in, an
+    /// out-of-order live frame) lands in the thread just the same.
+    /// Mirrors chat.js's applyConverts.
+    nonisolated static func applyConverts(_ list: inout [Message],
+                                          _ claims: [Int64: ThreadConvert]) {
+        guard !claims.isEmpty else { return }
+        let roots = convertedRoots(claims)
+        for i in list.indices {
+            list[i].movedTo = convertHolds(list[i], claims) ? roots[list[i].id] : nil
+        }
+    }
+
+    /// The inline reply chain hanging under `rootID` — every message that
+    /// quotes it, everything that quotes those, and so on — which is exactly
+    /// what "Convert to thread" moves. Empty when there's nothing to move,
+    /// which is also the whole gate on offering the verb.
+    ///
+    /// This is the transitive quote walk the two-verb split deleted, back in
+    /// the one narrow place that needs it: deciding what a conversion covers.
+    /// It is NOT a membership rule — nothing reads it to decide where a message
+    /// renders (that's threadRootID, still a straight read) — and it runs on
+    /// the converting client only, at menu time, to build the event's id list.
+    ///
+    /// One forward pass suffices because `list` is in server order and a
+    /// reply's id is always higher than the message it quotes. Messages already
+    /// living in a thread are skipped, so the chain is only ever inline
+    /// conversation — and a bubble inside a thread has no chain at all, which
+    /// is what keeps the verb off the thread view's menus.
+    /// Mirrors chat.js's inlineChainIds.
+    nonisolated public static func inlineChainIDs(in list: [Message], root rootID: Int64) -> [Int64] {
+        guard rootID > 0,
+              let root = list.first(where: { $0.id == rootID }),
+              threadRootID(of: root) == nil else { return [] } // unloaded, or already in a thread
+        var chain: Set<Int64> = [rootID]
+        var out: [Int64] = []
+        for m in list {
+            guard !m.pending, threadRootID(of: m) == nil,
+                  let quoted = m.reply?.id, chain.contains(quoted) else { continue }
+            chain.insert(m.id)
+            out.append(m.id)
+        }
+        return out
+    }
+
+    /// The one wording for the conversion's confirm, so web, Mac and iOS ask
+    /// the same question — pluralised and locale-grouped like every displayed
+    /// count. It says what everyone will see and that it's one-way, because it
+    /// is: v1 has no undo. Mirrors chat.js's convertConfirm.
+    nonisolated public static func convertConfirm(_ n: Int) -> String {
+        let what = n == 1 ? "this reply" : "these \(n.formatted(.number)) replies"
+        return "Move \(what) into a thread? Everyone will see the conversation there instead of in the chat, and this can't be undone."
+    }
+
+    // Every thread reply's root (message id → root id). Mirrors chat.js's
+    // threadRootOf fold — pinned by the reply_thread_grouping and
+    // inline_reply_chain_is_not_a_thread vectors (test/event-vectors/chat.json).
     nonisolated static func threadRoots(_ list: [Message]) -> [Int64: Int64] {
-        var byID: [Int64: Message] = [:]
-        for m in list { byID[m.id] = m }
         var roots: [Int64: Int64] = [:]
         for m in list {
-            guard var ref = m.reply, let refID = ref.id, refID > 0 else { continue }
-            var hops = 0
-            while hops < 100, let id = ref.id,
-                  let parent = byID[id], let up = parent.reply, (up.id ?? 0) > 0 {
-                ref = up
-                hops += 1
-            }
-            if let rootID = ref.id { roots[m.id] = rootID }
+            if let root = threadRootID(of: m) { roots[m.id] = root }
         }
         return roots
     }
 
-    /// The ReplyRef a reply to `m` should carry: replying to any message in a
-    /// thread continues that thread, so the ref always names the thread's TOP
-    /// message — never the tapped reply. When the root is loaded its
-    /// name/snippet are snapshotted fresh; an unloaded root falls back to the
-    /// deepest quoted ref we can see. Mirrors chat.js's replyTarget.
-    nonisolated static func replyTarget(in list: [Message], for m: Message) -> ReplyRef {
-        guard let reply = m.reply, (reply.id ?? 0) > 0 else {
-            return ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
-        }
-        let rootID = threadRoots(list)[m.id] ?? reply.id
-        if let id = rootID, let root = list.first(where: { $0.id == id }) {
-            return ReplyRef(id: root.id, name: root.name, snippet: replySnippet(root.raw))
-        }
-        return ReplyRef(id: rootID, name: reply.name, snippet: reply.snippet)
+    /// The ReplyRef a PLAIN reply to `m` carries — the exact message tapped,
+    /// nothing resolved. Replying to a reply quotes that reply; the chain
+    /// stacks inline in the feed and starts no thread. Mirrors chat.js's
+    /// quoteTarget — pinned by reply_thread_grouping's
+    /// expected_reply_targets.quote.
+    nonisolated static func quoteTarget(for m: Message) -> ReplyRef {
+        ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
     }
 
     /// Composer entry point for both platforms' startReply.
-    public func replyTarget(for m: Message) -> ReplyRef {
-        Self.replyTarget(in: messages, for: m)
+    public func quoteTarget(for m: Message) -> ReplyRef {
+        Self.quoteTarget(for: m)
+    }
+
+    /// The ReplyRef a "Reply in Thread" on `m` carries — the ROOT of the
+    /// thread the reply belongs in. A message already IN a thread continues
+    /// that thread (its root, snapshotted fresh when loaded, the quoted
+    /// snapshot until then); anything else — a plain message, a quote reply,
+    /// a whole inline chain — roots a NEW thread on ITSELF, because until
+    /// someone chose this verb there was no thread to join. Mirrors chat.js's
+    /// threadTarget. The `thread: true` wire flag is added at the compose
+    /// seam (.inThread()), never here.
+    nonisolated static func threadTarget(in list: [Message], for m: Message) -> ReplyRef {
+        guard let rootID = threadRootID(of: m) else { return quoteTarget(for: m) }
+        if let root = list.first(where: { $0.id == rootID }) {
+            return ReplyRef(id: root.id, name: root.name, snippet: replySnippet(root.raw))
+        }
+        // Root paged out. The frozen snapshot a FLAGGED reply carries is the
+        // root's own (every thread send derives its ref from the root), so it
+        // stands in. A CONVERTED message's ref is the message it quoted —
+        // which is not the root — so there is nothing truthful to fall back on
+        // and the id travels alone: the reply still lands in the right thread,
+        // and the view says the original isn't available rather than naming
+        // the wrong message.
+        guard isThreadOnly(m) else { return ReplyRef(id: rootID) }
+        return ReplyRef(id: rootID, name: m.reply?.name, snippet: m.reply?.snippet)
+    }
+
+    /// Composer entry point for both platforms' "Reply in Thread".
+    public func threadTarget(for m: Message) -> ReplyRef {
+        Self.threadTarget(in: messages, for: m)
     }
 
     /// What ⌘R replies to: the newest real message, yours or anyone else's
@@ -1785,44 +2217,146 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     /// The reply thread rooted at `rootID`: the root message (when loaded)
-    /// first, then every message whose RESOLVED thread root is that id, in
-    /// server order. Legacy chains (a reply quoting another reply) resolve
-    /// transitively via threadRoots, so they land in the same thread as their
-    /// ancestors; when the root itself has scrolled out of the loaded window
-    /// the replies still fold (the view renders the quoted snapshot as its
-    /// header instead). Mirrors chat.js's threadItems — the thread view
-    /// re-derives this from current state on every publish, never a cached
-    /// list. Pinned by the web twin in test/apps.test.mjs.
+    /// first, then every message whose thread root is that id, in server
+    /// order. Membership is the flag and a direct pointer (threadRootID(of:)):
+    /// an inline quote chain hanging off the same root is NOT part of the
+    /// thread, it's ordinary feed conversation. When the root itself has
+    /// scrolled out of the loaded window the replies still fold — the list
+    /// just starts at the oldest loaded reply, under the view's note.
+    /// Mirrors chat.js's
+    /// threadItems — the thread view re-derives this from current state on
+    /// every publish, never a cached list. Pinned by the web twin in
+    /// test/apps.test.mjs and by expected_thread_items in chat.json.
     nonisolated public static func threadItems(in list: [Message], root rootID: Int64) -> [Message] {
-        let roots = threadRoots(list)
+        guard rootID > 0 else { return [] }
         var out: [Message] = []
         if let root = list.first(where: { $0.id == rootID }) { out.append(root) }
-        out.append(contentsOf: list.filter { roots[$0.id] == rootID })
-        // Pending (optimistic) copies sort LAST, never ahead of the root or a
-        // confirmed reply — the web's bySidPendingLast rule, and the cause of
-        // its thread-view "blink" when a just-sent reply sorted above the
-        // root. Native pending ids already sit above every real id (1<<62,
-        // foldOptimisticSend), so this is the explicit form of that order.
-        return out.sorted { a, b in
-            if a.pending != b.pending { return !a.pending }
-            return a.id < b.id
+        out.append(contentsOf: list.filter { threadRootID(of: $0) == rootID })
+        return out.sorted(by: feedPrecedes)
+    }
+
+    /// Feed order between two messages: confirmed ones by server id (the stable
+    /// identity), with any still-pending optimistic copy LAST — never ahead of
+    /// the root or of a confirmed reply. That was the cause of the thread
+    /// view's "blink" when a just-sent reply sorted above the root. Native
+    /// pending ids already sit above every real id (1<<62, foldOptimisticSend),
+    /// so this is the explicit form of that order. Mirrors chat.js's
+    /// `bySidPendingLast`, and is shared by threadItems and threadListItems so
+    /// a thread's rows and the list's ordering can't fall out of step.
+    nonisolated static func feedPrecedes(_ a: Message, _ b: Message) -> Bool {
+        if a.pending != b.pending { return !a.pending }
+        return a.id < b.id
+    }
+
+    /// One row of the Threads list: a thread as its index shows it — the line
+    /// you recognise the thread by (its root's author + snippet), how many
+    /// replies it holds, and whether that root is actually loaded. Equatable so
+    /// SwiftUI repaints a row exactly when what it shows changed, which is what
+    /// the web achieves with `threadListSignature`.
+    ///
+    /// Not quite the same fields, though: the web's signature is
+    /// `rootSid:count:name:snippet` and omits `rootLoaded`, which IS shown —
+    /// an unheaded row (a converted chain whose root paged out, so both name
+    /// and snippet are empty) reads "The original message isn't available" off
+    /// that flag alone. So a root paging in as a nameless, textless message
+    /// changes the web's rendered line without changing its signature, and its
+    /// open panel skips a repaint native would make. A corner of a corner, and
+    /// a WEB-side fix (add rootLoaded to threadListSignature) — noted here
+    /// rather than fixed, because this change is scoped to native.
+    public struct ThreadListRow: Identifiable, Equatable, Sendable {
+        /// The thread's root message id — the row's identity, and what a tap opens.
+        public let rootID: Int64
+        /// Is that root in the loaded window? False = the row is headed by the
+        /// snapshot its replies carry, or by nothing at all (see below).
+        public let rootLoaded: Bool
+        public let name: String
+        public let snippet: String
+        /// Replies in the thread — the same number its root's tally wears.
+        public let count: Int
+        public var id: Int64 { rootID }
+
+        public init(rootID: Int64, rootLoaded: Bool, name: String, snippet: String, count: Int) {
+            self.rootID = rootID
+            self.rootLoaded = rootLoaded
+            self.name = name
+            self.snippet = snippet
+            self.count = count
         }
+    }
+
+    /// Every thread in the loaded window, newest activity first — what the
+    /// Threads list shows. One row per thread ROOT.
+    ///
+    /// Membership is threadRootID(of:) — the same read the "N Replies" tally
+    /// makes, so the count on a row and the count on its root can never
+    /// disagree. Plain quote replies therefore never appear: an inline chain is
+    /// a conversation already visible in the feed, not a thread anyone opened,
+    /// and it has no thread to come back to.
+    ///
+    /// Ordering is by LAST REPLY, not root age: the list answers "where is the
+    /// conversation", so this morning's root nobody answered sits below a
+    /// week-old one someone replied to a minute ago. The last message (and the
+    /// row order) is picked with the feed's own comparator, so a still-pending
+    /// optimistic reply counts as the newest thing in its thread — as it
+    /// visibly is.
+    ///
+    /// A thread whose root has scrolled out of the loaded window keeps its row,
+    /// headed by the quoted snapshot its replies carry — the same fallback the
+    /// thread view's own header uses (`rootLoaded` says which one a row is).
+    /// Mirrors chat.js's `threadListItems`; pinned for both platforms by
+    /// `expected_thread_list` in test/event-vectors/chat.json.
+    nonisolated public static func threadListItems(_ list: [Message]) -> [ThreadListRow] {
+        var order: [Int64] = []                // roots in first-seen order
+        var counts: [Int64: Int] = [:]
+        var last: [Int64: Message] = [:]       // newest message in each thread
+        var stand: [Int64: ReplyRef] = [:]     // the header a rootless row wears
+        for m in list {
+            guard let rootID = threadRootID(of: m) else { continue }
+            if counts[rootID] == nil {
+                order.append(rootID)
+                counts[rootID] = 0
+                last[rootID] = m
+                // Unloaded root: only a FLAGGED reply's ref is the root's own
+                // snapshot (see threadTarget) — a CONVERTED message quotes
+                // something else, so its row is headed by nothing rather than
+                // by the wrong message.
+                if isThreadOnly(m), let ref = m.reply { stand[rootID] = ref }
+            }
+            counts[rootID]! += 1
+            if feedPrecedes(last[rootID]!, m) { last[rootID] = m }
+        }
+        // The overwhelmingly common chat has no threads at all: leave without
+        // building an index of the window (this runs on every publish).
+        guard !order.isEmpty else { return [] }
+        var byID: [Int64: Message] = [:]
+        byID.reserveCapacity(list.count)
+        for m in list { byID[m.id] = m }
+        let rows = order.map { rootID -> ThreadListRow in
+            let root = byID[rootID]
+            return ThreadListRow(rootID: rootID,
+                                 rootLoaded: root != nil,
+                                 name: root?.name ?? stand[rootID]?.name ?? "",
+                                 snippet: root.map { replySnippet($0.raw) } ?? stand[rootID]?.snippet ?? "",
+                                 count: counts[rootID] ?? 0)
+        }
+        // Newest activity first. Every row's `last` is a different message, so
+        // the comparator is a strict total order and no two rows can tie.
+        return rows.sorted { feedPrecedes(last[$1.rootID]!, last[$0.rootID]!) }
     }
 
     /// The ReplyRef the open thread view stages on the composer (always the
     /// thread's root) — doubling as the header stand-in while the root isn't
     /// loaded. A loaded root snapshots its name/snippet fresh; otherwise fall
-    /// back to the deepest quoted ref any loaded member of the thread carries
-    /// (the web hands openThread the tapped message's replyTarget as this
+    /// back to the quoted snapshot a loaded member of the thread carries (the
+    /// web hands openThread the tapped message's threadTarget as this
     /// fallback; natively the tap only carries the root id, so it's re-derived
     /// from state).
     nonisolated public static func threadReplyRef(in list: [Message], root rootID: Int64) -> ReplyRef {
         if let root = list.first(where: { $0.id == rootID }) {
             return ReplyRef(id: root.id, name: root.name, snippet: replySnippet(root.raw))
         }
-        let roots = threadRoots(list)
-        if let m = list.first(where: { roots[$0.id] == rootID }) {
-            return replyTarget(in: list, for: m)
+        if let m = list.first(where: { threadRootID(of: $0) == rootID }) {
+            return threadTarget(in: list, for: m)
         }
         return ReplyRef(id: rootID)
     }
@@ -1834,16 +2368,16 @@ public final class ChatFeedModel: ObservableObject {
 
     /// A reply made IN a thread (its payload's replyTo carries thread:true —
     /// ReplyRef): it belongs to the thread view, not the main feed (see
-    /// mainFeedItems for the one exception). Everything else about it is
-    /// unchanged — it still tallies on its root (refreshReplyCounts), folds
-    /// into threadItems, and counts as an arrival for unread/notification
-    /// purposes.
+    /// mainFeedItems for the one exception). The flag is also what makes it a
+    /// thread reply at all — it tallies on its root (refreshReplyCounts) and
+    /// folds into threadItems where a plain quote reply does neither — and it
+    /// counts as an arrival for unread/notification purposes either way.
     nonisolated public static func isThreadOnly(_ m: Message) -> Bool {
         m.reply?.thread == true
     }
 
     /// The main feed's item list from the full fold: every message except
-    /// the thread-only replies whose resolved ROOT is loaded (Slack's model —
+    /// the thread-only replies whose ROOT is loaded (Slack's model —
     /// the feed shows a threaded root with its "N replies" tally; the replies
     /// themselves live in the thread view). ROOT-AWARE, deliberately: the
     /// tally only exists on a loaded root (refreshReplyCounts), so a thread
@@ -1865,7 +2399,11 @@ public final class ChatFeedModel: ObservableObject {
         for m in list { loaded.insert(m.id) }
         return list.filter { m in
             // Unflagged, or flagged but pointing nowhere resolvable: a feed bubble.
-            guard isThreadOnly(m), let root = roots[m.id] else { return true }
+            // In no thread — unflagged and unconverted, or flagged but pointing
+            // nowhere resolvable: a feed bubble. (`roots` is threadRootID's
+            // answer, which covers both ways in, so there's no second flag
+            // check here to fall out of step with it.)
+            guard let root = roots[m.id] else { return true }
             // Hidden only while its root is on screen to carry the tally.
             return !loaded.contains(root)
         }
@@ -1897,15 +2435,37 @@ public final class ChatFeedModel: ObservableObject {
         return unread.last?.id
     }
 
+    /// Every publish's rollup: apply the conversions this chat has folded, then
+    /// re-derive the thread tallies over the result. One seam for both, so no
+    /// fold path (history, live frame, edit, delete, optimistic send) can
+    /// publish a list that forgot a conversion. The static halves stay pure so
+    /// the vector tests can drive them directly.
+    private func refreshRollup(_ list: inout [Message]) {
+        Self.applyConverts(&list, converts)
+        Self.refreshReplyCounts(&list)
+    }
+
     // Re-derive each message's reply-thread tally (chat.js's replyCounts fold):
-    // every reply counts toward its resolved ROOT, so a legacy chain tallies on
-    // the thread's top message. Runs once per batch, before the list publishes.
+    // the "N Replies" on a root counts its THREAD — only the replies someone
+    // deliberately made in it (threadRootID(of:)). An ordinary inline reply
+    // contributes nothing: it's already visible right there in the feed, so a
+    // tally on top of it would count the same conversation twice and read as a
+    // thread nobody started. Runs once per batch, before the list publishes.
     // Static so the reply_thread_grouping vector test can drive it directly.
     nonisolated static func refreshReplyCounts(_ list: inout [Message]) {
         let roots = Self.threadRoots(list)
         var counts: [Int64: Int] = [:]
         var first: [Int64: Int64] = [:]
+        // Which messages have an INLINE reply hanging off them — "Convert to
+        // thread"'s gate. A direct inline reply is all it takes: the chain
+        // under a message is non-empty exactly when one exists (the walk from
+        // there finds at least it). Pending copies don't count — the server has
+        // never heard of their ids, so no other client could resolve one.
+        var answered = Set<Int64>()
         for m in list {
+            if roots[m.id] == nil, !m.pending, let quoted = m.reply?.id, quoted > 0 {
+                answered.insert(quoted)
+            }
             guard let root = roots[m.id], root > 0 else { continue }
             counts[root, default: 0] += 1
             if first[root] == nil { first[root] = m.id }
@@ -1916,21 +2476,38 @@ public final class ChatFeedModel: ObservableObject {
             list[i].threadRootID = roots[list[i].id]
             // A reply reads its thread's size off the same tally its root wears.
             list[i].threadReplyCount = roots[list[i].id].flatMap { counts[$0] } ?? 0
+            // A message already in a thread has no inline chain under it — its
+            // answers are in the thread, not the transcript.
+            list[i].hasInlineChain = roots[list[i].id] == nil && answered.contains(list[i].id)
         }
     }
 
     /// The one wording for a thread's size, wherever it's shown: the root's
-    /// tally and a quoted reply's thread link read as the same thing because
-    /// they ARE the same string. Pluralised, and grouped for the locale
-    /// (1,204 Replies). Mirrors chat.js's `replyCountLabel`.
+    /// tally, a quoted reply's thread link and the thread view's own header
+    /// read as the same thing because they ARE the same string. Pluralised,
+    /// and grouped for the locale (1,204 Replies). Mirrors chat.js's
+    /// `replyCountLabel`.
     nonisolated public static func replyCountLabel(_ n: Int) -> String {
         n == 1 ? "1 Reply" : "\(n.formatted(.number)) Replies"
     }
 
+    /// How many REPLIES a `threadItems` list holds — the list minus its root,
+    /// when the root is loaded (it's the first item). The thread view renders
+    /// root and replies as one list, so "how many rows" and "how many answers"
+    /// are no longer the same number: a thread nobody has answered yet is one
+    /// row and must still read "0 Replies", never "1 Reply".
+    /// Mirrors chat.js's `threadReplyCount`.
+    nonisolated public static func threadReplyCount(_ items: [Message], root rootID: Int64) -> Int {
+        guard let first = items.first else { return 0 }
+        return first.id == rootID ? items.count - 1 : items.count
+    }
+
     /// Does this reply's quote card double as a link into its thread, and with
-    /// what count? A reply whose thread holds MORE than just it has
-    /// conversation to go and see, so the card says so; a lone quote-reply's
-    /// card stays exactly as it was. The number is the thread's WHOLE tally
+    /// what count? Only a THREAD reply ever wears one (an inline reply's
+    /// threadReplyCount is 0 — its card quotes and jumps, nothing more), and
+    /// only while its thread holds more than just it: rendered inline because
+    /// its root is paged out, its card is the one way back into the
+    /// conversation it belongs to. The number is the thread's WHOLE tally
     /// (the same one the root wears), never "the others besides me". Returns 0
     /// for "no thread link". Mirrors chat.js's `threadLinkCount`.
     nonisolated public static func threadLinkCount(_ m: Message) -> Int {

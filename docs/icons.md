@@ -42,6 +42,8 @@ Three kinds of mark, three sources, one rule about emoji.
 |---|---|---|
 | Reply | `ICON_REPLY` (hand-drawn, pre-Lucide) | `arrowshape.turn.up.left` |
 | Reply in thread | `ICON_THREAD` (messages-square) | `bubble.left.and.bubble.right` |
+| Threads list | `ICON_THREAD` (messages-square) | `bubble.left.and.bubble.right` (iOS kebab; the Mac kebab's rows are text-only — see below) |
+| Convert to thread | `ICON_FOLD_IN` (fold-vertical) | `arrow.down.right.and.arrow.up.left` |
 | Close / dismiss | `ICON_X` | `xmark` |
 | Edit | `ICON_EDIT` | `pencil` |
 | React | `ICON_REACT` | `face.smiling` |
@@ -89,3 +91,13 @@ second `arrowshape.turn.up.left` (`StockChatFeed.swift`, `MessageBubble.swift`)
 — tolerable there because those rows carry text, whereas the web hover strip is
 icon-only and two arrows read as one control drawn twice. Swap them to
 `bubble.left.and.bubble.right` on the next native touch.
+
+The **Threads list** follows the same platform split as every other kebab
+row: the web's ▤ menu and the iOS ⋯ menu draw the icon (iOS menu rows are
+`Label`s on one icon grid), while the Mac header kebab is text-only rows by
+construction — nothing else in it carries a glyph either.
+
+**Convert to thread** carries a glyph on exactly two of its four surfaces: the
+web's picker (icon-only rows, so it needs one) and the iOS long-press sheet.
+The iOS context menu and the Mac `NSMenu` are text-only rows by construction,
+so there is nothing to map there.

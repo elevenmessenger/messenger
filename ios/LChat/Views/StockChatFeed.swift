@@ -1071,6 +1071,13 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 items.append(.init(title: "Reply in thread…",
                                    icon: "arrowshape.turn.up.left", handler: inThread))
             }
+            // Only where there's an inline chain under this message to move
+            // (ChatFeedModel.inlineChainIDs decides; the action is nil
+            // otherwise). Arrows folding toward a line — the web's ICON_FOLD_IN.
+            if let convert = actions.onConvertToThread {
+                items.append(.init(title: "Convert to thread…",
+                                   icon: "arrow.down.right.and.arrow.up.left", handler: convert))
+            }
             if let copy = actions.onCopy {
                 items.append(.init(title: "Copy", icon: "doc.on.doc", handler: copy))
             }

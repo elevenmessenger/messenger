@@ -52,7 +52,10 @@ import { decodeBlurhash } from "../blurhash.js";
 //   loadBlob(threadId, att) → url        fetch + decrypt an attachment blob
 //   upload(threadId, file) → att | null  downscale/allow-list/encrypt/upload
 //   unfurl(url) → preview | null         the OpenGraph card data
-//   loadOlder(threadId, beforeSid) → n   fold an older history page
+//   loadOlder(threadId, beforeSid) → n   fold an older history page: rows
+//                                        folded, 0 = the server says history
+//                                        ends here, -1 = the FETCH FAILED
+//                                        (never latch `exhausted` on -1)
 //   mentionNames() / mention(label, el)  roster labels + the member menu
 //   isGroup(threadId) / agentKind(name)  sender-name + AI/BOT-badge rules
 //   icons                                the original in-code SVG icon strings
@@ -181,6 +184,11 @@ export function feedGlideToBottom(feed, jump) {
   }
   if (feedGlides.has(feed)) return; // the running glide chases new growth itself
   feedGlides.add(feed);
+  // NB for anyone adding a scroll of their own: while this set holds the feed,
+  // step() writes scrollTop EVERY frame and feedNearBottom reports "at bottom"
+  // regardless of geometry — so a smooth scrollIntoView elsewhere is cancelled
+  // on the next frame and each render re-arms the follow. Call feedCancelGlide
+  // first (see revealMessage).
   // Also detect intervention we DON'T get events for (scrollbar drag, PageUp,
   // arrow keys): if scrollTop is meaningfully below where we last placed it, the
   // user moved it — bail so we never fight them back down.
@@ -203,6 +211,16 @@ export function feedGlideToBottom(feed, jump) {
     requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
+}
+
+// Stop a running follow-the-bottom glide. The wheel/touchmove listeners above
+// do this when the reader intervenes; a scroll WE start has to do it
+// explicitly, because step() would otherwise overwrite scrollTop on its next
+// frame (an auto-behaviour write cancels an in-flight smooth scroll) and the
+// glide's presence keeps feedNearBottom true, re-arming the follow on every
+// subsequent render.
+export function feedCancelGlide(feed) {
+  feedGlides.delete(feed);
 }
 
 function addLocalNotice(ctx, spec) {
@@ -275,7 +293,7 @@ const composers = new Map(); // threadId → { refreshSend(), startReply(item), 
 // paneComposer() hands out the docked pane's composer api while one is mounted
 // (null otherwise) — how setConnected and bubble actions reach the second
 // composer without a second registry.
-const threads = new Map(); // threadId → { open(rootSid, ref, opener), close(), isOpen(), paneComposer(), openForMessage(sid) }
+const threads = new Map(); // threadId → { open(rootSid, ref, opener), close(), isOpen(), paneComposer(), openForMessage(sid), reveal(sid) }
 
 // composerFor: the composer a bubble action (Reply, Edit, swipe-reply) lands
 // in — the docked thread pane's own when the acting bubble lives inside that
@@ -292,8 +310,8 @@ function composerFor(anchor, ctx) {
 }
 
 // openReplyThread: the "Reply in thread" verb — open the thread `m` belongs
-// to, anchored on its resolved ROOT (replyTarget: a reply's thread is its
-// root's, never the tapped reply's own), docked or lifted per openThread's
+// to (threadTarget: a message already in a thread continues it; anything else
+// roots a new thread on itself), docked or lifted per openThread's
 // width check. From a bubble inside the pane itself this is harmless: same
 // root, so openThread's already-open branch just refocuses. The opener is
 // where focus returns on close, so only a node that can take focus is worth
@@ -303,9 +321,48 @@ function composerFor(anchor, ctx) {
 function openReplyThread(m, ctx, anchor) {
   const t = threads.get(ctx.threadId);
   if (!t) return;
-  const target = replyTarget(((ctx.getState() || {}).msgs) || [], m);
+  const target = threadTarget(((ctx.getState() || {}).msgs) || [], m);
   if (!target.id) return;
   t.open(target.id, target, anchor && anchor.tabIndex >= 0 ? anchor : null);
+}
+
+// convertChain / convertToThread: the "Convert to thread" verb — take the
+// inline reply chain hanging under `m` out of the transcript and into a thread
+// rooted on `m`. The chain is derived here, on the converting client, and
+// shipped as an explicit id list (see the chat.convert fold): the list is what
+// everyone folds, so no two clients can disagree about what moved.
+//
+// convertChain is the same question the menus ask to decide whether to offer
+// the verb at all — a message with nothing under it never shows it, and neither
+// does a bubble inside a thread (nothing inline hangs off one).
+//
+// `anchor` is the bubble the menu opened on, and it settles the one case the
+// chain can't: a thread's ROOT is rendered inside the thread view too, and it
+// CAN still have inline replies out in the feed. Tidying those is something
+// you do while looking at the feed, so the verb stays out of the thread's own
+// menus — the same call the native containers make.
+function convertChain(m, ctx, anchor) {
+  if (!m || !m.sid || !host || !host.convert) return [];
+  if (anchor && anchor.closest && anchor.closest(".chatapp-thread-panel")) return [];
+  return inlineChainIds(((ctx.getState() || {}).msgs) || [], m.sid);
+}
+
+// The confirm is deliberate, not ceremony: this reorganises the chat for
+// EVERYONE and, in v1, can't be undone (see convertConfirm).
+//
+// A conversion that can't reach the server has to SAY so. Nothing about a
+// failed one is visible — the chain simply stays where it was, which is
+// exactly what it looks like when nobody converted anything — so after
+// confirming a one-way act the reader would be left believing it happened. The
+// answer is an ordinary private notice in the feed (inline, "only visible to
+// you"), never a floating toast.
+function convertToThread(m, ctx, anchor) {
+  const ids = convertChain(m, ctx, anchor);
+  if (!ids.length) return;
+  if (!confirm(convertConfirm(ids.length))) return;
+  Promise.resolve(host.convert(ctx.threadId, m.sid, ids)).then((sent) => {
+    if (!sent) addLocalNotice(ctx, { text: "Those replies didn't move — the connection dropped. Try again once you're back online.", short: "Couldn't move those replies" });
+  });
 }
 
 // activeThreadPane: the open reply-thread controller for a mounted thread
@@ -315,6 +372,36 @@ function openReplyThread(m, ctx, anchor) {
 export function activeThreadPane(threadId) {
   const t = threads.get(threadId);
   return t && t.isOpen() ? t : null;
+}
+
+// threadListCount / openThreadList: the ▤ Threads row's two questions — is
+// there anything to list in this chat (0 hides the row, and with it the whole
+// menu when nothing else offers a view), and open the list. Kept as plain
+// exports beside activeThreadPane so the shell asks chat.js rather than
+// re-deriving threads from state it doesn't own.
+export function threadListCount(threadId) {
+  const t = threads.get(threadId);
+  return t && t.listCount ? t.listCount() : 0;
+}
+
+export function openThreadList(threadId) {
+  const t = threads.get(threadId);
+  return !!(t && t.openList && t.openList());
+}
+
+// openThreadAt: open the thread rooted at `rootSid` — the same pane "Reply in
+// thread" opens, addressed by root instead of by a tapped message. It's how a
+// surface OUTSIDE the feed (the Agents board drilling into a session) reaches
+// a transcript without owning a second one. Returns false when the thread
+// isn't reachable (the chat isn't mounted, or the root hasn't loaded yet).
+export function openThreadAt(threadId, rootSid) {
+  const t = threads.get(threadId);
+  if (!t || !rootSid) return false;
+  const msgs = (t.messages && t.messages()) || [];
+  const root = msgs.find((m) => m.sid === rootSid);
+  if (!root) return false;
+  t.open(rootSid, { id: rootSid, name: root.name, snippet: replySnippet(root.raw) }, null);
+  return true;
 }
 
 // Threads whose next render should snap to the newest message even if the reader
@@ -390,67 +477,334 @@ function dayLabel(ms) {
 // reactions and the reply tally — and a change to it patches only those rows in
 // place (see patchBubble), never rebuilding, so a decrypted photo's <img> and a
 // playing YouTube embed survive a reaction or an incoming reply landing on it.
-// rootRef walks a reply pointer to its thread's TOP message: new replies point
-// straight at the root, so this is one hop; legacy chains (a reply quoting
-// another reply) are chased through the loaded window. Returns the deepest ref
-// reachable — its .id is the root's sid when the chain resolves, or the last
-// known pointer when the parent scrolled out of the loaded window. Hop-capped
-// so a hostile payload can't cycle forever.
-function rootRef(bySid, reply) {
-  let ref = reply;
-  for (let hops = 0; hops < 100; hops++) {
-    const parent = bySid.get(ref.id);
-    if (!parent || !parent.reply || !parent.reply.id) return ref;
-    ref = parent.reply;
-  }
-  return ref;
+// threadRootOf: the sid of the thread a message BELONGS to, or 0 for a message
+// that's in no thread. A thread exists only because someone chose "Reply in
+// thread", so membership is exactly the wire flag: a reply carrying
+// `reply.thread` points DIRECTLY at its thread's root (every thread send
+// derives its target from the root — see threadReplyTarget), so this is a
+// straight read, never a walk. Plain quote replies — the ordinary Reply verb,
+// and every reply in the history from before the two verbs split — belong to
+// no thread at all: an inline chain is a conversation in the feed, not a
+// thread nobody opened.
+function threadRootOf(m) {
+  if (m.reply && m.reply.thread && m.reply.id) return m.reply.id;
+  // …or the thread a CONVERSION moved it into after the fact (see
+  // claimConverts). The wire flag is read first on purpose: a reply someone
+  // composed in a thread belongs to that thread, and no conversion can pull it
+  // out of one.
+  return m.movedTo || 0;
 }
 
-// replyTarget: the replyTo a reply to `m` should carry. Replying to any message
-// in a thread continues that thread, so the ref always names the thread's TOP
-// message — never the tapped reply. When the root is loaded, its name/snippet
-// are snapshotted fresh; an unloaded root falls back to the deepest quoted ref
-// we can see. Pure and exported for tests (mirrored natively by
-// ChatFeedModel.replyTarget — pinned by the reply_thread_grouping vector).
-export function replyTarget(msgs, m) {
-  if (!m.reply || !m.reply.id) return { id: m.sid, name: m.name, snippet: replySnippet(m.raw) };
-  const bySid = new Map(msgs.map((x) => [x.sid, x]));
-  const ref = rootRef(bySid, m.reply);
-  const root = bySid.get(ref.id);
-  return root
-    ? { id: root.sid, name: root.name, snippet: replySnippet(root.raw) }
-    : { id: ref.id || 0, name: ref.name || "", snippet: ref.snippet || "" };
+// ---- converting an inline chain into a thread (the chat.convert fold) -------
+//
+// Reply and Reply-in-thread are separate verbs, and EVERY reply in the history
+// from before that split is inline — so the way a long chain becomes a thread
+// is always after the fact. The messages themselves can't be rewritten to say
+// so: only their author may edit one, only for fifteen minutes, and rewriting N
+// messages would churn N authorships and timestamps to change a display rule.
+//
+// So a conversion is its own encrypted event — one message-shaped payload
+// saying "these ids now live in the thread rooted at R" — that every client
+// folds client-side, exactly as a reaction does. The server stores one more
+// opaque blob and learns nothing; a client too old to know the payload type
+// drops it and goes on showing the chain inline.
+
+// A server message id as the wire may carry it: a positive whole number, and
+// NOTHING a coercion would rescue. Deliberately not `Number(x) || 0` — Swift's
+// MessagePayload types root/ids as Int64, so `"400"` or `400.5` fails to decode
+// and native drops the whole payload. Coercing here would convert on web and do
+// nothing on native: the same messages, a different transcript per platform,
+// which the cross-platform contract calls a hard error.
+function isSid(n) {
+  return Number.isSafeInteger(n) && n > 0;
+}
+
+// claimConverts: merge one convert event's claims into the map (sid →
+// { root, at }, where `at` is the CONVERT EVENT's own server id).
+//
+// Two people can convert overlapping chains, and the same event folds twice
+// routinely (history page + live echo, or a reconnect catch-up), so the merge
+// must be a pure function of the SET of events, never of their arrival order:
+// the OLDEST conversion (lowest `at`) owns a message, and re-folding one
+// changes nothing. Ties are impossible — `at` is a server message id. Returns
+// null when nothing changed, so the fold can hand back the same state.
+// Exported for tests: "the oldest conversion wins, and a repeat is a no-op" is
+// the rule that makes the fold order-independent, so it's pinned directly.
+//
+// The guards mirror Swift's exactly (see isSid): a payload native would drop is
+// dropped here too, whole or per id.
+export function claimConverts(claims, root, ids, at) {
+  if (!isSid(root) || !isSid(at)) return null;
+  let out = null;
+  for (const sid of ids.slice(0, MAX_CONVERT_IDS)) {
+    if (!isSid(sid) || sid === root) continue; // a root is never inside its own thread
+    const prev = (out || claims)[sid];
+    if (prev && prev.at <= at) continue; // an older conversion already owns it
+    if (!out) out = { ...claims };
+    out[sid] = { root, at };
+  }
+  return out;
+}
+
+// convertedRoots: the claims resolved to the thread each message actually
+// lands in — a pure function of the claim map, so every client and every
+// arrival order derives the same answer. Exported for tests.
+//
+// Claims can nest: one conversion moves [b, c] under root a while another moves
+// [c] under root b. A claimed root is followed through to the thread IT ended
+// up in, so claim-rooted nesting flattens onto the outermost root. (That is
+// what's guaranteed — NOT "threads never nest". A reply someone composed in a
+// thread carries the wire flag, which is authoritative and can't be
+// re-pointed, so if a conversion moves the message that reply's thread is
+// rooted on, its thread ends up inside the converted one. Benign and reachable
+// — it renders from its root's bubble in the outer thread, exactly like any
+// thread — and only a race can produce it: a "Reply in thread" in flight while
+// someone converts the chain it lives in.)
+//
+// A cycle can only come from a malformed or hostile payload (a real reply's sid
+// is always higher than the message it quotes, so real chains can't loop) and
+// resolves to no conversion at all rather than hanging.
+export function convertedRoots(claims) {
+  const out = new Map();
+  for (const key of Object.keys(claims || {})) {
+    const sid = Number(key);
+    let cur = claims[key].root;
+    const seen = new Set([sid]);
+    while (claims[cur] && !seen.has(cur)) {
+      seen.add(cur);
+      cur = claims[cur].root;
+    }
+    if (claims[cur]) continue; // cycled — leave every message in it inline
+    if (cur && cur !== sid) out.set(sid, cur);
+  }
+  return out;
+}
+
+// convertHolds: does a conversion's claim on `m` actually hold? The sender's
+// id list is a CLAIM, not a fact, and the receiver checks it against the
+// message itself: a conversion moves a reply CHAIN, so each message it names
+// must really hang off the thread it's being moved into — its own quote is
+// either the root, or another message the conversions claimed.
+//
+// Without this the shipped primitive would be "move any N messages under any
+// root", which is a great deal worse than it sounds: a conversion renders no
+// bubble (its only trace is a transient chat-list line), the oldest claim wins
+// forever so no later event can undo it, and deleting the convert row isn't an
+// undo either — so one crafted payload could quietly hide a couple of hundred
+// unrelated messages under some old root, unattributably. Now such an id is
+// simply ignored and the message stays exactly where it is.
+//
+// Order-independent, and it needs no loaded window beyond the message itself: a
+// claimed message that hasn't arrived yet has no quote to check, so it stays
+// inline until it does — the same degradation as a thread reply whose root is
+// paged out.
+function convertHolds(m, claims) {
+  const claim = claims[m.sid];
+  if (!claim) return false;
+  const quoted = (m.reply && m.reply.id) || 0;
+  return quoted === claim.root || !!claims[quoted];
+}
+
+// applyConverts: stamp each message with the thread a conversion moved it into
+// (`movedTo` — the one field threadRootOf reads besides the wire flag).
+// Derived, never authoritative: the claim map is the state and this is its
+// projection onto the loaded window, re-run on every fold so a message that
+// arrives AFTER its own conversion (an older page paging in, an out-of-order
+// live frame) lands in the thread just the same. Messages it doesn't move keep
+// their identity, so nothing else re-renders.
+export function applyConverts(msgs, claims) {
+  const roots = convertedRoots(claims);
+  let changed = false;
+  const out = msgs.map((m) => {
+    const to = (m.sid && convertHolds(m, claims) && roots.get(m.sid)) || 0;
+    if ((m.movedTo || 0) === to) return m;
+    changed = true;
+    return { ...m, movedTo: to };
+  });
+  return changed ? out : msgs;
+}
+
+// inlineChainIds: the inline reply chain hanging under `rootSid` — every
+// message that quotes it, everything that quotes those, and so on — which is
+// exactly what "Convert to thread" moves. Empty when there's nothing to move,
+// which is also the whole gate on offering the verb.
+//
+// This is the transitive quote walk the two-verb split deleted, back in the
+// one narrow place that needs it: deciding what a conversion covers. It is NOT
+// a membership rule — nothing here reads it to decide where a message renders
+// (that's threadRootOf, still a straight read) — and it runs on the CONVERTING
+// client only, at menu time, to build the event's id list.
+//
+// One forward pass suffices because `msgs` is in server order and a reply's sid
+// is always higher than the message it quotes: by the time the walk reaches a
+// reply, whatever it quotes has already been seen. Messages already living in a
+// thread are skipped, so the chain is only ever inline conversation — and a
+// bubble inside a thread pane has no chain at all, which is what keeps the verb
+// off the menus in there.
+export function inlineChainIds(msgs, rootSid) {
+  if (!rootSid) return [];
+  const root = msgs.find((m) => m.sid === rootSid);
+  if (!root || threadRootOf(root)) return []; // unloaded, or already in a thread
+  const chain = new Set([rootSid]);
+  const out = [];
+  for (const m of msgs) {
+    if (!m.sid || threadRootOf(m)) continue; // pending copy, or already in a thread
+    const quoted = (m.reply && m.reply.id) || 0;
+    if (!quoted || !chain.has(quoted)) continue;
+    chain.add(m.sid);
+    out.push(m.sid);
+  }
+  return out;
+}
+
+// Does a conversion name this sid? The O(1) question the message fold asks
+// before paying for a re-stamp — cheap enough to ask on every arrival, and
+// false for every message in the overwhelming case of a chat where nobody has
+// converted anything.
+function converted(s, sid) {
+  return !!(sid && s.converts && s.converts[sid]);
+}
+
+// A hostile client could name thousands of ids in one payload (the server caps
+// a blob at 64KB and can't read it), and the claim map is never pruned — so the
+// fold takes a generous slice rather than however many arrived. Far above any
+// real chain: a conversation with more than this many inline replies to one
+// message doesn't exist. Exported so the chat-list line counts what the fold
+// actually took, never what the payload asked for.
+export const MAX_CONVERT_IDS = 2000;
+
+// The one wording for the conversion's confirm, so web, Mac and iOS ask the
+// same question — pluralised and locale-grouped like every displayed count.
+// It says what everyone will see and that it's one-way, because it is: v1 has
+// no undo.
+export function convertConfirm(n) {
+  const what = n === 1 ? "this reply" : `these ${n.toLocaleString()} replies`;
+  return `Move ${what} into a thread? Everyone will see the conversation there instead of in the chat, and this can't be undone.`;
+}
+
+// quoteTarget: the replyTo a PLAIN reply to `m` carries — the exact message
+// clicked, nothing resolved. Replying to a reply quotes that reply; the chain
+// stacks inline in the feed and starts no thread. Pure and exported for tests
+// (mirrored natively by ChatFeedModel.quoteTarget — pinned by the
+// reply_thread_grouping vector's expected_reply_targets.quote).
+export function quoteTarget(m) {
+  return { id: m.sid, name: m.name, snippet: replySnippet(m.raw) };
+}
+
+// threadTarget: the replyTo a "Reply in thread" on `m` carries — the ROOT of
+// the thread the reply belongs in. A message already IN a thread continues
+// that thread (its root, snapshotted fresh when loaded, the quoted snapshot
+// until then); anything else — a plain message, a quote reply, a whole inline
+// chain — roots a NEW thread on ITSELF, because until someone chose this verb
+// there was no thread to join. Pure and exported for tests (mirrored natively
+// by ChatFeedModel.threadTarget). The `thread: true` wire flag is added at the
+// compose seam (threadReplyTarget), never here.
+export function threadTarget(msgs, m) {
+  const rootSid = threadRootOf(m);
+  if (!rootSid) return quoteTarget(m);
+  const root = msgs.find((x) => x.sid === rootSid);
+  if (root) return { id: root.sid, name: root.name, snippet: replySnippet(root.raw) };
+  // Root paged out. The frozen snapshot a FLAGGED reply carries is the root's
+  // own (every thread send derives its ref from the root), so it stands in. A
+  // CONVERTED message's ref is the message it quoted — which is not the root —
+  // so there's nothing truthful to fall back on and the id travels alone: the
+  // reply still lands in the right thread, and the view says the original
+  // isn't available rather than naming the wrong message.
+  const flagged = !!(m.reply && m.reply.thread);
+  return { id: rootSid, name: (flagged && m.reply.name) || "", snippet: (flagged && m.reply.snippet) || "" };
 }
 
 // threadItems: the reply thread rooted at `rootSid` — the root message (when
-// loaded) followed by every message whose RESOLVED thread root is that sid, in
-// server order. Legacy chains (a reply quoting another reply) resolve
-// transitively via rootRef, so they land in the same thread as their ancestors;
-// when the root itself has scrolled out of the loaded window the replies still
-// fold (the view renders the quoted snapshot as its header instead). Pure and
-// exported for tests — the thread view re-derives this from current state on
-// every fold, never a cached list.
+// loaded) followed by every message whose thread root is that sid, in server
+// order. Thread membership is the flag and a direct pointer (threadRootOf):
+// an inline quote chain hanging off the same root is NOT part of the thread,
+// it's ordinary feed conversation. When the root itself has scrolled out of
+// the loaded window the replies still fold — the view's list simply starts at
+// the oldest loaded reply, under its note. Pure and exported for tests — the
+// thread view re-derives this from current state on every fold, never a
+// cached list.
 export function threadItems(msgs, rootSid) {
-  const bySid = new Map(msgs.map((m) => [m.sid, m]));
+  if (!rootSid) return []; // 0 is the pending-copy key, never a thread root
   const out = [];
-  const root = bySid.get(rootSid);
+  const root = msgs.find((m) => m.sid === rootSid);
   if (root) out.push(root);
   for (const m of msgs) {
-    if (m.reply && m.reply.id && rootRef(bySid, m.reply).id === rootSid) out.push(m);
+    if (threadRootOf(m) === rootSid) out.push(m);
   }
   // Same order as the feed: confirmed by sid, a still-pending optimistic reply
   // (sid 0) LAST. A plain by-sid sort put the pending copy first, ahead of the
   // root — and for the whole server round-trip the thread view read "root not
-  // loaded", swapped its pinned root for the snapshot fallback, listed the
-  // root as a body bubble, then snapped back on the echo: the blink on every
-  // reply sent from the thread.
+  // loaded": the count jumped, the "original message isn't available" note
+  // flashed, the root sat below the reply answering it, then all snapped back
+  // on the echo — the blink on every reply sent from the thread.
   return out.sort(bySidPendingLast);
 }
 
-// bySidIndex: the loaded window keyed by sid — what rootRef walks and what
-// inMainFeed checks a thread reply's root against. Exported so callers
-// outside viewItems (jump fallback, hotkeys, ↑-to-edit, tests) build the
-// same index rather than each re-deriving "is the root loaded".
+// threadListItems: every thread in the loaded window, newest activity first —
+// what the ▤ Threads list shows. One row per thread ROOT: the root's author +
+// snippet (the line you recognise it by), how many replies it holds, and the
+// message that last landed in it.
+//
+// Membership is threadRootOf — the same read the "N Replies" tally makes, so
+// the count on a row and the count on its root can never disagree. Plain
+// quote replies therefore never appear: an inline chain is a conversation
+// already visible in the feed, not a thread anyone opened, and it has no
+// thread to come back to.
+//
+// Ordering is by LAST REPLY, not root age: the list answers "where is the
+// conversation", so this morning's root that nobody answered sits below a
+// week-old one someone replied to a minute ago. `last` is picked (and the
+// rows sorted) with the feed's own comparator, so a still-pending optimistic
+// reply counts as the newest thing in its thread — as it visibly is.
+//
+// A thread whose root has scrolled out of the loaded window keeps its row,
+// headed by the quoted snapshot its replies carry — exactly the fallback the
+// thread view's own header uses (`rootLoaded` says which one a row is).
+// Pure and exported for tests.
+export function threadListItems(msgs) {
+  const bySid = bySidIndex(msgs);
+  const byRoot = new Map(); // root sid → row
+  for (const m of msgs) {
+    const rootSid = threadRootOf(m);
+    if (!rootSid) continue;
+    let row = byRoot.get(rootSid);
+    if (!row) {
+      const root = bySid.get(rootSid);
+      // Unloaded root: only a FLAGGED reply's ref is the root's own snapshot
+      // (see threadTarget) — a converted message quotes something else, so its
+      // row is headed by nothing rather than by the wrong message.
+      const stand = m.reply && m.reply.thread ? m.reply : {};
+      row = {
+        rootSid,
+        rootLoaded: !!root,
+        name: root ? root.name || "" : stand.name || "",
+        snippet: root ? replySnippet(root.raw) : stand.snippet || "",
+        count: 0,
+        last: m,
+      };
+      byRoot.set(rootSid, row);
+    }
+    row.count++;
+    if (bySidPendingLast(row.last, m) < 0) row.last = m;
+  }
+  return [...byRoot.values()].sort((a, b) => bySidPendingLast(b.last, a.last));
+}
+
+// threadListSignature: everything the rendered list actually shows — order,
+// each row's identity, its tally, and the line it's headed by (which changes
+// when an unloaded root pages in, or when someone edits it). The open panel
+// compares this before repainting, so a fold that leaves the list looking
+// identical never rebuilds its buttons under a keyboard user. Exported for
+// tests: "a repaint happens exactly when the list changed" is a rule worth
+// pinning, not a coincidence of string building.
+export function threadListSignature(rows) {
+  return rows.map((r) => `${r.rootSid}:${r.count}:${r.name}:${r.snippet}`).join("|");
+}
+
+// bySidIndex: the loaded window keyed by sid — what inMainFeed checks a thread
+// reply's root against. Exported so callers outside viewItems (jump fallback,
+// hotkeys, ↑-to-edit, tests) build the same index rather than each re-deriving
+// "is the root loaded".
 export function bySidIndex(msgs) {
   return new Map(msgs.map((m) => [m.sid, m]));
 }
@@ -462,9 +816,9 @@ export function bySidIndex(msgs) {
 // (the flag absent — every message from before the flag, and the ordinary
 // Reply verb) stay inline exactly as they always did.
 //
-// ROOT-AWARE: the hide only holds while the reply's resolved root is in the
-// loaded window (`bySid` — the index viewItems already builds). The tally
-// lives on the root's bubble, so with the root paged out (a fresh reply to an
+// ROOT-AWARE: the hide only holds while the reply's root is in the loaded
+// window (`bySid` — the index viewItems already builds). The tally lives on
+// the root's bubble, so with the root paged out (a fresh reply to an
 // old message, cold-opening a busy chat) hiding the reply would leave it
 // rendered NOWHERE until the reader blind-scrolled back past the root. So it
 // degrades to an ordinary inline bubble — quote card and all — and collapses
@@ -474,12 +828,13 @@ export function bySidIndex(msgs) {
 // thread_reply_root_unloaded).
 export function inMainFeed(m, bySid) {
   // Flagged but pointing nowhere resolvable is a feed bubble, same as
-  // unflagged: id 0 is the pending-copy key, so without this guard a
-  // ref-less thread reply would hide itself behind any in-flight send —
+  // unflagged: id 0 is the pending-copy key, so without threadRootOf's guard
+  // a ref-less thread reply would hide itself behind any in-flight send —
   // and no root tally would carry it. (Native's threadRoots skips id 0
   // for the same reason; the two predicates must agree.)
-  if (!(m.reply && m.reply.thread && m.reply.id)) return true;
-  return !bySid.has(rootRef(bySid, m.reply).id);
+  const root = threadRootOf(m);
+  if (!root) return true;
+  return !bySid.has(root);
 }
 
 // Message order: confirmed messages by server id (the stable identity), with any
@@ -497,17 +852,20 @@ function bySidPendingLast(a, b) {
 // what's actually shown, so a hidden reply never breaks a run or strands a
 // day separator. The thread view calls it plain (every reply shows there).
 export function viewItems(msgs, { mainFeed = false } = {}) {
-  // Reply threads group on the resolved ROOT message: every reply tallies on
-  // its thread's top message (legacy chains resolve transitively), and each
-  // reply carries its root sid (`replyRoot`) so taps/jumps land on the thread.
-  // Tallies run over EVERY message — a thread-only reply counts even though
+  // The "N Replies" tally counts a root's THREAD — only the replies someone
+  // deliberately made in it (threadRootOf: the `reply.thread` flag). An
+  // ordinary inline reply contributes nothing: it's already visible right
+  // there in the feed, so a tally on top of it would be counting the same
+  // conversation twice and would read as a thread nobody started. Each thread
+  // reply carries its root sid (`replyRoot`) so taps/jumps land on the thread;
+  // tallies run over EVERY message, because a thread reply counts even though
   // the transcript never lists it (the tally is its only trace there).
   const bySid = bySidIndex(msgs);
   const replyCounts = new Map(); // thread root sid → messages in its thread
-  const roots = new Map(); // reply sid → its thread's root sid
+  const roots = new Map(); // thread reply sid → its thread's root sid
   for (const m of msgs) {
-    if (m.reply && m.reply.id) {
-      const root = rootRef(bySid, m.reply).id;
+    const root = threadRootOf(m);
+    if (root) {
       roots.set(m.sid, root);
       replyCounts.set(root, (replyCounts.get(root) || 0) + 1);
     }
@@ -524,10 +882,11 @@ export function viewItems(msgs, { mainFeed = false } = {}) {
     }
     const cont = !timeSep && sameSender(prev, m);
     const replyCount = replyCounts.get(m.sid) || 0;
-    // A reply's own view of its thread's tally: the SAME number the root's
-    // "N Replies" shows, so a quote card that doubles as a thread link can
-    // never disagree with the root it points at (threadLinkCount decides
-    // whether it wears one). 0 for anything that isn't a reply.
+    // A THREAD reply's own view of its thread's tally: the SAME number the
+    // root's "N Replies" shows, so a quote card that doubles as a thread link
+    // can never disagree with the root it points at (threadLinkCount decides
+    // whether it wears one). 0 for a plain inline reply — its card is a quote
+    // and a jump, never a way into a thread.
     const threadCount = replyCounts.get(roots.get(m.sid)) || 0;
     // The soft rev is derived purely from reactions + tally (never myReactions —
     // viewItems stays pure/exported/tested); a chip's count moves on every
@@ -555,20 +914,62 @@ export function viewItems(msgs, { mainFeed = false } = {}) {
   return out;
 }
 
-// The one wording for a thread's size, wherever it's shown: the root's tally
-// and the quote-card thread link read as the same thing because they ARE the
-// same string. Pluralised, and grouped for the locale (1,204 Replies).
+// How one history page's result reads — the distinction every backward walk
+// turns on, pulled out pure so it's pinned by a test rather than re-decided at
+// each call site. `n` is host.loadOlder's return: rows folded, 0 = the SERVER
+// says history ends here, -1 = the FETCH FAILED.
+//
+// "end" and "error" must never be conflated. Only "end" may latch `exhausted`
+// (which kills scroll-back for the rest of the mount) or answer a jump with
+// "that message isn't available any more" — an offline blip or a 502 during a
+// deploy is neither the start of history nor a deletion, so it stays
+// retryable.
+export function pageResult(n) {
+  if (n < 0) return "error";
+  if (n === 0) return "end";
+  return "page";
+}
+
+// The inline wording for a jump that couldn't land, by how the backward walk
+// ended (pageBackTo's outcome). "" for "found" — nothing to say. Three
+// genuinely different answers, because "gone" is final and "capped" means
+// keep scrolling; the reader is never left tapping a control that does
+// nothing. Pure + exported so the Node suite pins it against its Swift twin,
+// ChatFeedModel.jumpReachNote — web, Mac and iOS must say the same thing.
+export function jumpReachNote(reach) {
+  if (reach === "capped") return "That message is further back than this jump reaches — keep scrolling up for it.";
+  if (reach === "gone") return "That message isn't available any more.";
+  return "";
+}
+
+// The one wording for a thread's size, wherever it's shown: the root's tally,
+// the quote-card thread link and the thread view's own header read as the same
+// thing because they ARE the same string. Pluralised, and grouped for the
+// locale (1,204 Replies).
 export function replyCountLabel(n) {
   return n === 1 ? "1 Reply" : `${n.toLocaleString()} Replies`;
 }
 
+// How many REPLIES a threadItems list holds — the list minus its root, when
+// the root is loaded (it's the first item; see threadItems). The thread view
+// renders root and replies as one list now, so "how many rows" and "how many
+// answers" are no longer the same number: a thread nobody has answered yet is
+// one row and must still read "0 Replies", never "1 Reply". Pure and exported
+// so that invariant is pinned by a test rather than re-derived at each render
+// site — native's twin is ChatFeedModel.threadReplyCount.
+export function threadReplyCount(items, rootSid) {
+  if (!items.length) return 0;
+  return items[0].sid === rootSid ? items.length - 1 : items.length;
+}
+
 // Does this reply's quote card double as a link into its thread, and with what
-// count? A reply whose thread holds MORE than just it has conversation to go
-// and see, so the card says so; a lone quote-reply's card stays exactly as it
-// was — a quote, no chip, no noise. The number is the thread's WHOLE tally
-// (the same one the root wears), never "the others besides me": two people
-// looking at the same thread from different bubbles must read the same size.
-// Returns 0 for "no thread link".
+// count? Only a THREAD reply ever wears one (an inline reply's threadCount is
+// 0 — its card quotes and jumps, nothing more), and only while its thread
+// holds more than just it: rendered inline because its root is paged out, its
+// card is the one way back into the conversation it belongs to. The number is
+// the thread's WHOLE tally (the same one the root wears), never "the others
+// besides me": two people looking at the same thread from different bubbles
+// must read the same size. Returns 0 for "no thread link".
 export function threadLinkCount(m) {
   const n = (m && m.threadCount) || 0;
   return n > 1 ? n : 0;
@@ -623,7 +1024,8 @@ export const app = defineApp({
           const msgs = s.msgs.slice();
           msgs[idx] = { ...msgs[idx], sid, ts: e.ts || msgs[idx].ts, pending: false, slow: false };
           msgs.sort(bySidPendingLast);
-          return { msgs };
+          // It has a real sid now, so a conversion could already name it.
+          return { ...s, msgs: converted(s, sid) ? applyConverts(msgs, s.converts) : msgs };
         }
       }
       const raw = { name: e.name || "", text, ts: e.ts || ((meta && meta.ts) || 0) };
@@ -668,7 +1070,31 @@ export const app = defineApp({
         },
       ];
       msgs.sort(bySidPendingLast);
-      return { msgs };
+      // A message can arrive AFTER the conversion that moves it (an older page
+      // paging in, an out-of-order live frame, a reconnect catch-up): stamp it
+      // so it lands in its thread rather than inline. ONLY when a conversion
+      // actually names this sid — every other message's stamp is unchanged by
+      // an arrival (a claim resolves against the claim map alone, never against
+      // the loaded window), so a history page of a hundred rows does one O(1)
+      // lookup each instead of a hundred full re-resolutions.
+      return { ...s, msgs: converted(s, sid) ? applyConverts(msgs, s.converts) : msgs };
+    },
+    // An inline reply chain converted into a thread: the ids now live in the
+    // thread rooted at `root`. Never a wire type — shell.js recognises the
+    // encrypted "threadconvert" payload and synthesises this, exactly as it
+    // does for reactions, so nobody can spoof one with a typed message. The
+    // claim map IS the state; where each message renders is derived from it
+    // (applyConverts → movedTo → threadRootOf), so folds in any order, and
+    // repeated folds of the same event, settle on the same feed.
+    [N.ev("convert")]: (s, e, meta) => {
+      const at = (meta && meta.id) || 0; // the convert event's own server id
+      const ids = Array.isArray(e.ids) ? e.ids : [];
+      if (!ids.length) return s;
+      // No coercion: claimConverts validates root/at/each id the way Swift's
+      // decoder does, so a payload native drops is dropped here too.
+      const converts = claimConverts(s.converts || {}, e.root, ids, at);
+      if (!converts) return s;
+      return { ...s, converts, msgs: applyConverts(s.msgs, converts) };
     },
     // A still-unconfirmed optimistic send, 5s on: mark it slow so the bubble
     // surfaces a subtle "sending…" state (host-fed by shell.js's markSlow timer).
@@ -679,7 +1105,7 @@ export const app = defineApp({
       if (idx < 0) return s;
       const msgs = s.msgs.slice();
       msgs[idx] = { ...msgs[idx], slow: true };
-      return { msgs };
+      return { ...s, msgs };
     },
     [N.ev("reaction")]: (s, e, meta, ctx) => {
       if (e.targetSid === undefined || e.emoji === undefined || e.uid === undefined || e.on === undefined) return s;
@@ -713,16 +1139,21 @@ export const app = defineApp({
         derived.sort((a, b) => a.emoji.localeCompare(b.emoji));
         return { ...m, reactions: derived, reactionEvents: updated, rev: m.rev + 1 };
       });
-      return { msgs };
+      return { ...s, msgs };
     },
     [N.ev("edit")]: (s, e) => ({
+      ...s,
       msgs: s.msgs.map((m) => {
         if (m.sid !== e.msgId) return m;
         const text = typeof e.text === "string" ? e.text : m.text;
         return { ...m, text, raw: { ...m.raw, text }, edited: true, rev: m.rev + 1 };
       }),
     }),
-    [N.ev("delete")]: (s, e) => ({ msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
+    // A deleted message leaves its conversion claim behind — harmless, since
+    // nothing resolves it any more. Its neighbours are untouched: every claim
+    // names its root directly, so deleting one message mid-chain never spills
+    // the rest of the thread back into the feed.
+    [N.ev("delete")]: (s, e) => ({ ...s, msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
   },
 
   // Typing: relay-only, never stored or folded. The server echoes your own beat
@@ -789,6 +1220,23 @@ export const app = defineApp({
   flex: 1 1 auto; min-height: 0; min-width: 0; position: relative;
   display: flex; flex-direction: column;
 }
+/* The feed's inline status line — the transcript's twin of the thread view's
+   .chatapp-thread-note, and deliberately NOT a floating toast: it sits in
+   flow above the feed and takes real layout space (CLAUDE.md's no-toast
+   rule). Today it answers a jump that has to page history back for its
+   target, so a tap is never a silent no-op. */
+.chatapp-feed-note {
+  flex: 0 0 auto; padding: 8px 18px;
+  font-size: 12px; color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+/* Empty = no layout, but deliberately NOT display:none. It's a role="status"
+   live region: display:none takes the node out of the accessibility tree, and
+   a region that is hidden when its text is written then revealed in the same
+   tick is announced unreliably (often not at all). Collapsing to nothing keeps
+   it in the tree, so the next update is announced from a node that was already
+   there. */
+.chatapp-feed-note:empty { padding: 0; border-bottom: 0; }
 /* Jump-to-latest: bottom-right of the feed, shown once the reader has
    scrolled a moderate distance up (see JUMP_BUTTON_GAP). Sits below the
    reply-thread overlay's z-index (30) so that view still covers it. */
@@ -956,6 +1404,11 @@ export const app = defineApp({
     // closed; stashed on the root like _hotkeys so the instant-restore path
     // (which skips buildSkeleton) keeps the live mount's view current.
     if (root._refreshThread) root._refreshThread();
+    // The ▤ Threads list folds from that same state: a new reply re-sorts it
+    // and moves a count. Repaints only when what it shows actually changed
+    // (its own signature check) — the rows are buttons, and a reader tabbing
+    // them must not lose their place to someone else's message.
+    if (root._refreshThreadList) root._refreshThreadList();
 
     // The in-feed typing row, exactly like the original feed: a .typing element
     // kept as the feed's last child (below the newest message). keyedList only
@@ -1221,8 +1674,9 @@ function renderItem(m, ctx) {
   wrap.dataset.id = m.sid || ""; // its server id (empty while pending) — lets a reply quote scroll back here
   wrap.dataset.t = m.ts;
   wrap.dataset.sender = m.name;
-  // Tag with the resolved thread root (not the quoted id) so the "N Replies"
-  // jump on the root finds legacy chain replies too.
+  // Tag with the thread root for a thread reply (replyRoot), the quoted id for
+  // a plain one — so the "N Replies" jump belt on a root finds its thread's
+  // replies, and a plain quote still points at what it quotes.
   if (m.reply && m.reply.id) wrap.dataset.replyTo = m.replyRoot || m.reply.id;
 
   // The header shows the sender's CURRENT roster name (looked up by the uid
@@ -1271,15 +1725,23 @@ function renderItem(m, ctx) {
     q.append(who, txt);
     paintQuoteThreadLink(q, m);
     q.onclick = () => {
-      // A quote tap opens the whole thread, anchored on its resolved ROOT (the
-      // quoted ref may name a mid-chain parent on a legacy reply). replyTarget
-      // also hands us the root's name/snippet — the header fallback if the root
-      // has scrolled out of the loaded window. The card is the opener — focus
-      // returns to it when the view closes. Old scroll-jump kept as a belt
-      // for a mount without thread controls.
+      // Two verbs, two cards. A THREAD reply's card is the way into its thread
+      // — it's only rendered inline because its root is paged out, so opening
+      // the thread (threadTarget also hands us the root's name/snippet as the
+      // header fallback) is the whole point; the card is the opener, so focus
+      // returns to it when the view closes. A PLAIN reply's card is a quote,
+      // and tapping a quote jumps to the message it quotes — the behaviour
+      // that predates threads, and the one a reader expects when nothing here
+      // said "thread". Scroll-jump also covers a mount with no thread controls.
+      //
+      // "In a thread" is threadRootOf, not the wire flag: a CONVERTED reply
+      // rendered inline (its root paged out) wears the same thread tally on
+      // its card — paintQuoteThreadLink reads the same rollup — so the card
+      // must open the thread it advertises. Native asks the same question
+      // (MessageBubble's replyQuote → threadRootID).
       const t = threads.get(ctx.threadId);
-      const ref = replyTarget(((ctx.getState() || {}).msgs) || [], m);
-      if (t && ref.id) t.open(ref.id, ref, q);
+      const ref = threadRootOf(m) ? threadTarget(((ctx.getState() || {}).msgs) || [], m) : null;
+      if (t && ref && ref.id) t.open(ref.id, ref, q);
       else scrollToMessage(wrap, m.reply.id);
     };
     content.appendChild(q);
@@ -1496,15 +1958,16 @@ function buildReactionsRow(m, ctx) {
   return row.childElementCount ? row : null;
 }
 
-// A reply that renders inline in the main feed (a quote reply, and all the
-// history from before thread-only replies existed) has always opened its whole
-// thread when you tap its quote card — but nothing on the card said so, so the
-// thread was undiscoverable from there. When the thread holds more than this
-// one reply, the card wears the SAME "N Replies" the root wears: the vocabulary
-// members already read as "there's a conversation through here", in the card
-// rather than beside it, so it reads as one control. A lone quote-reply's card
-// is untouched. Create / update / remove in one place — buildMessageEl calls it
-// as the card is built, patchBubble when a sibling reply lands or is deleted.
+// The "N Replies" line inside a quote card, marking it as a way INTO a thread
+// rather than just a quote. Only a thread reply rendered inline (its root
+// paged out) ever wears one — see threadLinkCount, which is the whole gate —
+// and then only while its thread holds more than it: the card carries the
+// SAME wording the root wears, the vocabulary members already read as
+// "there's a conversation through here", inside the card so the whole thing
+// reads as one control. A plain quote reply's card never gets one; tapping it
+// jumps to the message it quotes. Create / update / remove in one place —
+// buildMessageEl calls it as the card is built, patchBubble when a sibling
+// reply lands or is deleted.
 function paintQuoteThreadLink(q, m) {
   const n = threadLinkCount(m);
   let line = q.querySelector(":scope > .reply-quote-thread");
@@ -1642,28 +2105,41 @@ function agentTag(kind) {
   return t;
 }
 
-// Exported for the shell's search-result jump (#586): `near` is any node
-// inside the target feed (the feed itself works).
-export function scrollToMessage(near, sid) {
-  const feed = near.closest(".chatapp-feed");
-  let target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
-  if (!target) {
-    // Not in the transcript. A reply made in a thread lives only in that
-    // thread (its root shows just the tally — inMainFeed), so a jump to one
-    // (search, a permalink) opens the thread on its root and lands on the
-    // bubble inside the view rather than scrolling to nothing. The mount's
-    // thread controls resolve the root from state; the view renders
-    // synchronously on open, so its body already holds the bubble.
-    const root = near.closest(".chatapp-root");
-    const t = root && threads.get(root.dataset.thread);
-    if (!t || !t.openForMessage(Number(sid))) return;
-    target = root.querySelector(`.chatapp-thread-msgs .msg[data-id="${sid}"]`);
-    if (!target) return;
-  }
+// The landing itself: bring a rendered bubble into view and wave it. Shared
+// so every route to a message (the transcript, the thread view, the paged-in
+// one) ends the same way.
+function flashMessage(target) {
   target.scrollIntoView({ behavior: "smooth", block: "center" });
   target.classList.remove("flash");
   void target.offsetWidth; // restart the animation if it's still mid-flash
   target.classList.add("flash");
+}
+
+// Exported for the shell's search-result jump (#586): `near` is any node
+// inside the target feed (the feed itself works).
+export function scrollToMessage(near, sid) {
+  const feed = near.closest(".chatapp-feed");
+  const target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
+  if (target) return flashMessage(target);
+  const root = near.closest(".chatapp-root");
+  const t = root && threads.get(root.dataset.thread);
+  if (!t) return;
+  // Not in the transcript, for one of two reasons.
+  //
+  // It's loaded but lives only in a thread (a reply made there — inMainFeed
+  // false): open the thread on its root and land on the bubble inside the
+  // view. The view renders synchronously on open, so its body already holds
+  // the bubble.
+  if (t.openForMessage(Number(sid))) {
+    const inThread = root.querySelector(`.chatapp-thread-msgs .msg[data-id="${sid}"]`);
+    if (inThread) flashMessage(inThread);
+    return;
+  }
+  // Or it simply isn't loaded — older than the page we hold. Page history
+  // back for it (revealMessage), which lands on it or says why it can't.
+  // Doing nothing here is what made a plain reply's quote card a dead control
+  // on a cold-opened chat.
+  t.reveal(Number(sid));
 }
 
 // "Copy link" (issue #893): mint the permalink through the host (it holds
@@ -1756,6 +2232,13 @@ function openMessagePicker(m, ctx, anchor) {
   // The anchor is the opener: the hover strip's button on that path, else the
   // bubble itself (unfocusable — openReplyThread drops it).
   action(icon("thread"), "Reply in thread", () => openReplyThread(m, ctx, anchor));
+  // Convert to thread — offered only where there IS an inline chain to move
+  // (convertChain), so it never shows on a message nobody answered, and never
+  // inside the thread pane. Right after the thread verb: the two are about the
+  // same place, one for what comes next and one for what already happened.
+  if (convertChain(m, ctx, anchor).length) {
+    action(icon("foldIn"), "Convert to thread", () => convertToThread(m, ctx, anchor));
+  }
   // Copy — the original touch sheet's action; native selection is suppressed on
   // bubbles (long-press opens this menu), so Copy must live here.
   if (m.text.trim()) {
@@ -1865,6 +2348,11 @@ function sheetActions(m, ctx, wrap) {
   // Its own glyph (see the desktop picker) — the sheet's rows are labelled, so
   // this is about the two verbs looking as different as they behave.
   acts.push({ label: "Reply in thread", icon: icon("thread"), run: () => openReplyThread(m, ctx, wrap) });
+  // Convert to thread — same gate as the desktop picker: only on a message
+  // that actually has an inline chain under it.
+  if (convertChain(m, ctx, wrap).length) {
+    acts.push({ label: "Convert to thread", icon: icon("foldIn"), run: () => convertToThread(m, ctx, wrap) });
+  }
   // Native selection is suppressed on bubbles (long-press opens this sheet), so
   // Copy must live here.
   if (m.text.trim()) {
@@ -3458,8 +3946,10 @@ function buildComposerBlock(ctx, host, cfg) {
     refreshSend,
     startReply(m) {
       editing = null;
-      // Replying to a reply continues its thread: target the TOP message.
-      replyTo = replyTarget(((ctx.getState() || {}).msgs) || [], m);
+      // Plain Reply quotes the EXACT message tapped — never a root walk.
+      // Replying to a reply stacks another quote in the feed; joining a thread
+      // is the other verb's job ("Reply in thread"), and only that verb's.
+      replyTo = quoteTarget(m);
       refreshBanners();
       // Embedded: the native shell draws the reply banner and focuses its own
       // composer (this one is hidden).
@@ -3527,7 +4017,28 @@ function buildSkeleton(el, ctx) {
   // the extra level is invisible to the rest of the shell + native probes.
   const feedWrap = document.createElement("div");
   feedWrap.className = "chatapp-feedwrap";
-  feedWrap.appendChild(feed);
+  // The feed's inline status line, above the transcript and in flow (never a
+  // floating toast). role="status" so a screen reader hears it politely when
+  // it changes — a jump that has to page history back announces itself, and
+  // one that can't reach its target says so instead of doing nothing.
+  const feedNote = document.createElement("div");
+  feedNote.className = "chatapp-feed-note";
+  feedNote.setAttribute("role", "status");
+  // The note answers something the reader just did, so it clears itself
+  // rather than going stale across thread switches — the same transient-status
+  // convention the native busy captions use (FEED_NOTE_MS). A note that's
+  // still true while work is in flight ("Looking for that message…") passes
+  // `sticky`: it's replaced by the outcome, never timed out from under it.
+  const FEED_NOTE_MS = 6000;
+  let feedNoteTimer = 0;
+  const setFeedNote = (text, sticky) => {
+    // Text only — the node stays put and stays in the accessibility tree; CSS
+    // collapses it when empty (.chatapp-feed-note:empty).
+    feedNote.textContent = text || "";
+    clearTimeout(feedNoteTimer);
+    if (text && !sticky) feedNoteTimer = setTimeout(() => setFeedNote(""), FEED_NOTE_MS);
+  };
+  feedWrap.append(feedNote, feed);
 
   // Jump-to-latest: the classic chat affordance for getting back to the
   // newest message without hunting for it — shown/hidden by the feed's
@@ -3674,15 +4185,16 @@ function buildSkeleton(el, ctx) {
   composers.set(ctx.threadId, {
     refreshSend: api.refreshSend,
     // Under the OVERLAY the main composer IS the open thread's reply box, so a
-    // Reply tapped on a bubble inside the view (every bubble there is in the
-    // thread) stages the root WITH the thread flag — the same staging the
-    // view's open uses — not a plain quote reply to the root, which would
-    // render inline in the transcript. Docked, pane bubbles route to the
-    // pane's own composer (composerFor), so this only ever sees the
-    // transcript's replies. Closures over consts declared further down, run
-    // on user input only — the hoisted-handlers pattern buildSkeleton uses.
+    // Reply tapped on a bubble inside the view (the root, or one of its thread
+    // replies — threadTarget resolves both to this thread) stages the root
+    // WITH the thread flag, the same staging the view's open uses. Without
+    // this the plain verb would quote that bubble and land the reply in the
+    // transcript, out of the thread the reader is standing in. Docked, pane
+    // bubbles route to the pane's own composer (composerFor), so this only
+    // ever sees the transcript's replies. Closures over consts declared
+    // further down, run on user input only — buildSkeleton's hoisted pattern.
     startReply: (m) => {
-      if (threadSid && !threadDocked && replyTarget(((ctx.getState() || {}).msgs) || [], m).id === threadSid) {
+      if (threadSid && !threadDocked && threadTarget(((ctx.getState() || {}).msgs) || [], m).id === threadSid) {
         stageThreadReply();
         if (!inEmbed) composer.focus(); // a deliberate Reply tap wants the caret, touch included (startReply's rule)
         return;
@@ -3953,10 +4465,15 @@ function buildSkeleton(el, ctx) {
     if (!oldest || !host || !host.loadOlder) return;
     loadingOlder = true;
     const prevHeight = feed.scrollHeight;
-    const n = await host.loadOlder(ctx.threadId, oldest);
-    if (n === 0) exhausted = true;
-    feed.scrollTop += feed.scrollHeight - prevHeight;
-    loadingOlder = false;
+    try {
+      // ONLY an empty page is the start of history. A failed fetch must not
+      // latch `exhausted`, or one offline moment leaves scroll-back dead for
+      // the rest of this mount (see pageResult).
+      if (pageResult(await host.loadOlder(ctx.threadId, oldest)) === "end") exhausted = true;
+    } catch { /* errored page — retryable, like -1 */ } finally {
+      feed.scrollTop += feed.scrollHeight - prevHeight;
+      loadingOlder = false;
+    }
   });
 
   // ---- reply-thread view: tap a quote or a "N Replies" tally to lift that
@@ -3969,24 +4486,33 @@ function buildSkeleton(el, ctx) {
   // carries its OWN root-pinned composer, leaving the main one alone. Either
   // way the new reply folds into the open view (render() → root._refreshThread
   // re-derives from current state each fold; the view never caches its list).
+  //
+  // ONE scrolling list, root first: the message a thread is about is simply the
+  // thread's first message, not a pinned box above a second scroll region. A
+  // thread reads as a small chat window — which is what it is — and an
+  // unanswered one is a single bubble instead of a pinned message, a rule and
+  // an empty pane.
   let threadSid = 0; // the open thread's root sid (0 = closed)
-  let threadFallback = null; // { id, name, snippet } — header stand-in while the root isn't loaded
-  let threadEl = null; // { ov, panel, count, rootBox, note, body } while open (ov null when docked)
+  let threadFallback = null; // { id, name, snippet } — the composer's reply target while the root isn't loaded
+  let threadEl = null; // { ov, panel, count, note, body } while open (ov null when docked)
   let threadPaging = false; // paging history backward looking for the root
+  let threadRootShown = false; // did the last fold render the root? (the one prepend the list ever sees)
   let threadDocked = false; // this open used the docked presentation (decided at open time, like every width check)
   let threadOpener = null; // the element that opened the view — focus returns there on close
   let paneBlock = null; // the docked pane's composer block (buildComposerBlock), docked only
 
   // The reply target for a message composed IN this thread: the root (a
   // fresh snapshot when loaded, the quoted fallback until then) plus the
-  // thread flag — the wire marker that keeps the reply out of the transcript
-  // (inMainFeed). replyTarget itself stays pure and flag-free; the flag is
-  // added here, at the one seam every thread-view send passes through.
+  // thread flag — the wire marker that makes this a thread reply at all, and
+  // keeps it out of the transcript (inMainFeed). The pure targets stay
+  // flag-free; the flag is added here, at the one seam every thread-view send
+  // passes through. quoteTarget of the loaded root IS the root's own ref (a
+  // root is never itself in a thread), so no resolution is needed.
   const threadReplyTarget = () => {
     const msgs = ((ctx.getState() || {}).msgs) || [];
     const rootMsg = msgs.find((m) => m.sid === threadSid);
     const target = rootMsg
-      ? replyTarget(msgs, rootMsg)
+      ? quoteTarget(rootMsg)
       : { id: threadSid, name: (threadFallback && threadFallback.name) || "", snippet: (threadFallback && threadFallback.snippet) || "" };
     return { ...target, thread: true };
   };
@@ -4008,6 +4534,7 @@ function buildSkeleton(el, ctx) {
     const opener = threadOpener;
     threadSid = 0;
     threadFallback = null;
+    threadRootShown = false;
     threadDocked = false;
     threadOpener = null;
     if (threadEl) {
@@ -4061,13 +4588,11 @@ function buildSkeleton(el, ctx) {
     x.setAttribute("aria-label", "Close thread");
     x.onclick = () => closeThread();
     head.append(title, count, x);
-    const rootBox = document.createElement("div");
-    rootBox.className = "chatapp-thread-rootmsg";
     const note = document.createElement("div");
     note.className = "chatapp-thread-note hidden";
     const body = document.createElement("div");
     body.className = "chatapp-thread-msgs";
-    panel.append(head, rootBox, note, body);
+    panel.append(head, note, body);
     if (docked) {
       // The pane's own composer, pinned to the thread root: a SECOND
       // buildComposerBlock instance. fixedReply derives the target fresh per
@@ -4110,7 +4635,7 @@ function buildSkeleton(el, ctx) {
       });
       composerWrap.appendChild(paneBlock.el);
       panel.appendChild(composerWrap);
-      return { ov: null, panel, count, rootBox, note, body };
+      return { ov: null, panel, count, note, body };
     }
     const ov = document.createElement("div");
     ov.className = "chatapp-thread";
@@ -4118,7 +4643,7 @@ function buildSkeleton(el, ctx) {
     dim.className = "chatapp-thread-dim";
     dim.onclick = () => closeThread(); // tapping the dimmed transcript leaves the thread
     ov.append(dim, panel);
-    return { ov, panel, count, rootBox, note, body };
+    return { ov, panel, count, note, body };
   };
 
   // Thread rows reuse the feed's exact bubble machinery — renderItem +
@@ -4139,36 +4664,20 @@ function buildSkeleton(el, ctx) {
     const msgs = ((ctx.getState() || {}).msgs) || [];
     const items = threadItems(msgs, threadSid);
     // The whole thread got deleted under the open view — nothing left to show.
+    // A loaded root with no replies is NOT that: items is [root], and a thread
+    // someone just started must stay open to be replied to.
     if (!items.length && !threadPaging) return closeThread();
+    // Length-guarded: the close above only fires on a SETTLED view, so an
+    // empty list still reaches here while paging hunts for the root.
     const rootLoaded = !!(items.length && items[0].sid === threadSid);
-    const replies = rootLoaded ? items.slice(1) : items;
-    threadEl.count.textContent = replies.length === 1 ? "1 reply" : replies.length + " replies";
-    if (rootLoaded) {
-      const m = items[0];
-      if (threadEl.rootBox.dataset.mode !== "msg") {
-        threadEl.rootBox.textContent = ""; // swap out the snapshot fallback
-        threadEl.rootBox.dataset.mode = "msg";
-      }
-      // The pinned root is a real keyed bubble, sans separator and sans its own
-      // tally (the replies ARE the panel). Same soft-rev split as viewItems so
-      // a reaction patches the row in place, never rebuilding the bubble.
-      const reactSig = (m.reactions || []).map((r) => `${r.emoji}${r.count}`).join(",");
-      threadKeyed(threadEl.rootBox, [{ ...m, timeSep: null, cont: false, replyCount: 0, replyRoot: 0, vrev: `${m.rev}|root`, srev: reactSig }]);
-    } else if (threadEl.rootBox.dataset.mode !== "fall") {
-      threadEl.rootBox.textContent = "";
-      threadEl.rootBox.dataset.mode = "fall";
-      // Root not loaded (yet): the quoted snapshot stands in as the header.
-      const fall = document.createElement("div");
-      fall.className = "chatapp-thread-rootfall";
-      const who = document.createElement("div");
-      who.className = "reply-quote-name";
-      who.textContent = (threadFallback && threadFallback.name) || "";
-      const txt = document.createElement("div");
-      txt.className = "chatapp-thread-fallsnippet";
-      txt.textContent = (threadFallback && threadFallback.snippet) || "";
-      fall.append(who, txt);
-      threadEl.rootBox.appendChild(fall);
-    }
+    // The header counts the REPLIES, never the root — the one place the tally
+    // still appears in this view, in the same words as the tally that opened it.
+    threadEl.count.textContent = replyCountLabel(threadReplyCount(items, threadSid));
+    // With the root in the list there's no snapshot header to stand in for it:
+    // while it's missing the note carries that job alone and the list simply
+    // starts at the oldest loaded reply. (The frozen quote lives on in
+    // threadFallback, which is what the composer replies TO until the root
+    // pages in.)
     const noteText = threadPaging
       ? "Loading the start of this thread…"
       : rootLoaded ? "" : "The original message isn't available — showing its replies.";
@@ -4176,39 +4685,96 @@ function buildSkeleton(el, ctx) {
     threadEl.note.classList.toggle("hidden", !noteText);
     // Follow the newest reply like the feed does, but only when already there —
     // a reader scrolled up a long thread isn't yanked down by a live arrival.
-    const follow = threadEl.body.scrollHeight - threadEl.body.scrollTop - threadEl.body.clientHeight < 80 || !threadEl.body.childElementCount;
-    threadKeyed(threadEl.body, viewItems(replies));
-    if (follow) threadEl.body.scrollTop = threadEl.body.scrollHeight;
+    const body = threadEl.body;
+    const follow = body.scrollHeight - body.scrollTop - body.clientHeight < 80 || !body.childElementCount;
+    const prevHeight = body.scrollHeight;
+    // One keyed list, root first, straight through viewItems — so the root
+    // gets the same separators, run-grouping and in-place reaction/edit
+    // patching every other row has. Its own "N Replies" tally comes back
+    // non-zero here and is hidden by CSS, like every other row's: inside the
+    // view they'd all point at where the reader is already standing.
+    threadKeyed(body, viewItems(items));
+    if (follow) body.scrollTop = body.scrollHeight;
+    else if (rootLoaded && !threadRootShown) {
+      // The root just paged in ABOVE what the reader is looking at — the only
+      // prepend this list ever sees. Re-anchor the way the feed's scroll-back
+      // does, so the rows they're reading stay put instead of being shunted
+      // down by the height the root (and its day separator) just added.
+      body.scrollTop += body.scrollHeight - prevHeight;
+    }
+    threadRootShown = rootLoaded;
   };
   root._refreshThread = refreshThread;
 
-  // Page history backward until the thread's root is loaded — bounded, so a
-  // reply deep in a huge history can't spin the loader forever. Shares the
-  // scroll-back path's loadingOlder/exhausted guards and keeps the dimmed
-  // transcript's scroll anchored across each prepend, like scroll-back does.
-  const THREAD_PAGE_CAP = 5;
+  // Page history backward until message `sid` is in the loaded window. Two
+  // callers want exactly this walk: the thread view fetching its root, and a
+  // jump whose target is older than the loaded page (revealMessage). Bounded
+  // by PAGE_BACK_CAP so a target deep in a huge history can't spin the loader
+  // forever, and it shares the scroll-back path's loadingOlder/exhausted
+  // guards while keeping the feed's scroll anchored across each prepend, like
+  // scroll-back does. `stillWanted()` lets a caller abandon the walk (the
+  // thread closed, another jump started).
+  //
+  // Terminates, always: every iteration either returns or performs exactly one
+  // loadOlder, and `i` climbs unconditionally to the cap. Four more exits sit
+  // inside it — the target turning up, paging PAST the target (pages are
+  // contiguous, so a loaded window that starts below `sid` without holding it
+  // means the message was deleted), a page coming back EMPTY (the start of
+  // history, latched in `exhausted` for the whole mount), and a page that
+  // FAILED to fetch.
+  //
+  // Empty and failed are deliberately different (see pageResult): an offline
+  // blip or a 502 mid-deploy is not the start of history, so it must neither
+  // latch `exhausted` — which would kill scroll-back for the rest of the mount
+  // — nor answer "gone", which tells the reader a message was deleted when it
+  // is merely unreachable this second. It answers "capped", the retryable one.
+  //
+  // Returns "found" | "gone" (deleted / history exhausted) | "capped" (still
+  // more history — further back than one jump walks, or a fetch that failed).
+  //
+  // PAGE_BACK_CAP × the server's 100-row page is the REACH of one jump, and
+  // it's pinned to the native walk's (ChatFeedModel.jumpPageCap) so the same
+  // message gets the same answer everywhere: native passes no `limit` and
+  // takes the same server default, so both sides walk ~800 messages.
+  const PAGE_BACK_CAP = 8;
+  const loaded = (sid) => (((ctx.getState() || {}).msgs) || []).some((m) => m.sid === sid);
+  const pageBackTo = async (sid, stillWanted) => {
+    for (let i = 0; i < PAGE_BACK_CAP; i++) {
+      if (!stillWanted()) return "capped"; // abandoned — the caller decides what that means
+      const msgs = ((ctx.getState() || {}).msgs) || [];
+      if (msgs.some((m) => m.sid === sid)) return "found";
+      const oldest = msgs.length ? msgs[0].sid : 0;
+      if (exhausted || !oldest || oldest < sid) return "gone";
+      if (!host || !host.loadOlder) return "capped";
+      loadingOlder = true; // keep the feed's own scroll-back handler out
+      const prevHeight = feed.scrollHeight;
+      let n = -1;
+      try {
+        n = await host.loadOlder(ctx.threadId, oldest);
+      } catch {
+        n = -1; // a host that rejects is an errored page, not the end of history
+      } finally {
+        // Always re-anchor and release the flag: a throw here used to latch
+        // loadingOlder forever, killing scroll-back AND every later walk.
+        feed.scrollTop += feed.scrollHeight - prevHeight;
+        loadingOlder = false;
+      }
+      const page = pageResult(n);
+      if (page === "error") return loaded(sid) ? "found" : "capped"; // retryable — exhausted stays untouched
+      if (page === "end") {
+        exhausted = true;
+        return loaded(sid) ? "found" : "gone";
+      }
+    }
+    return loaded(sid) ? "found" : "capped";
+  };
+
   const pageInRoot = async () => {
     if (threadPaging || loadingOlder) return;
     const sid = threadSid;
     threadPaging = true;
     refreshThread(); // show the inline loading note straight away
-    for (let i = 0; i < THREAD_PAGE_CAP && threadSid === sid && !exhausted; i++) {
-      const msgs = ((ctx.getState() || {}).msgs) || [];
-      if (msgs.some((m) => m.sid === sid)) break;
-      const oldest = msgs.length ? msgs[0].sid : 0;
-      // Pages are contiguous: once we've loaded past the root's sid without
-      // finding it, the root was deleted — more paging can't surface it.
-      if (!oldest || oldest < sid || !host || !host.loadOlder) break;
-      loadingOlder = true; // keep the feed's own scroll-back handler out
-      const prevHeight = feed.scrollHeight;
-      const n = await host.loadOlder(ctx.threadId, oldest);
-      feed.scrollTop += feed.scrollHeight - prevHeight;
-      loadingOlder = false;
-      if (n === 0) {
-        exhausted = true;
-        break;
-      }
-    }
+    await pageBackTo(sid, () => threadSid === sid);
     threadPaging = false;
     if (threadSid !== sid) return; // closed / re-opened elsewhere while paging
     refreshThread();
@@ -4216,6 +4782,80 @@ function buildSkeleton(el, ctx) {
     // but only while the staged reply is still this thread's (not an edit).
     const staged = api.stagedReply();
     if (!api.editing() && staged && staged.id === sid) stageThreadReply();
+  };
+
+  // revealMessage(sid): a jump whose target isn't rendered anywhere — the
+  // quote card above a plain reply whose parent is older than the loaded page
+  // (the DEFAULT for every reply in existing history, since none of it
+  // carries the thread flag), a search hit, a permalink. It used to be a
+  // silent no-op: tap the card on a cold-opened chat and nothing happened at
+  // all. Now the walk pages back for it and lands on it — and when it can't,
+  // the reader is told, inline in the feed, rather than left tapping a dead
+  // control.
+  let revealSid = 0; // the target of the walk in flight (0 = none)
+  const revealMessage = async (sid) => {
+    if (!sid || revealSid === sid) return; // already walking for this one
+    // A DIFFERENT target supersedes: the walk in flight sees stillWanted() go
+    // false, drops out, and leaves the note to us (its own `revealSid !== sid`
+    // check keeps it from writing one). Tapping a second card must not be
+    // answered by flashing the first one's target.
+    revealSid = sid;
+    setFeedNote("Looking for that message…", true); // sticky: the outcome replaces it
+    let outcome = "capped";
+    try {
+      // The reader may already have been scroll-loading history when they
+      // tapped (or the superseded walk may still be mid-fetch). Both paths
+      // drive host.loadOlder and each re-anchors scrollTop against its OWN
+      // pre-prepend height, so overlapping them would jerk the feed — wait the
+      // in-flight page out instead, bounded so a wedged fetch can't hold the
+      // walk open. Still busy after that reads as "couldn't get there from
+      // here", which is what the capped note already says.
+      for (let i = 0; i < 20 && loadingOlder && revealSid === sid; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if (revealSid !== sid) return;
+      if (!loadingOlder) outcome = await pageBackTo(sid, () => revealSid === sid);
+      if (revealSid !== sid) return; // superseded; whoever took over owns the note
+      // Found and rendered: land on it. The page folded through
+      // host.loadOlder, which repaints before it resolves, so the bubble
+      // exists by now. A hit that folded but still isn't in the transcript (it
+      // turned out to live in a thread) hands off to the thread view, the same
+      // as a loaded one.
+      const target = outcome === "found" && feed.querySelector(`.msg[data-id="${sid}"]`);
+      const t = threads.get(ctx.threadId);
+      const inThread = !target && outcome === "found" && t && t.openForMessage(sid)
+        ? root.querySelector(`.chatapp-thread-msgs .msg[data-id="${sid}"]`)
+        : null;
+      if (target || inThread) {
+        setFeedNote("");
+        // STOP THE FEED FOLLOWING BEFORE SCROLLING. Every page we just folded
+        // re-rendered the feed, and render() decides "was at bottom" BEFORE
+        // the prepend — so from the bottom of a busy chat each page started a
+        // glide, and a live glide both overwrites scrollTop every frame
+        // (cancelling the smooth scrollIntoView below on its very next frame)
+        // and reports "at bottom" to the next render, re-arming itself. The
+        // symptom was the note flashing and the feed never moving — and only
+        // with Reduce Motion OFF, since the reduced-motion path jumps instead
+        // of gliding. feedAtBottom goes with it so the ResizeObserver's
+        // re-pin bails too (the note's row vanishing is a resize).
+        feedCancelGlide(feed);
+        feedAtBottom = false;
+        flashMessage(target || inThread);
+        return;
+      }
+      // Never silent. A "found" that still has nothing to land on reads the
+      // same as gone from where the reader sits; "capped" is the one answer
+      // that isn't final (further back than one jump walks, or a fetch that
+      // failed), so it says so.
+      setFeedNote(jumpReachNote(outcome === "capped" ? "capped" : "gone"));
+    } finally {
+      // Never leave the walk (or its sticky note) latched: without this a
+      // throw anywhere above would block every future reveal for the mount.
+      if (revealSid === sid) {
+        revealSid = 0;
+        if (feedNote.textContent === "Looking for that message…") setFeedNote(jumpReachNote("capped"));
+      }
+    }
   };
 
   const openThread = (rootSid, ref, opener) => {
@@ -4272,16 +4912,155 @@ function buildSkeleton(el, ctx) {
     });
     document.dispatchEvent(new CustomEvent("lchat:views-changed"));
   };
+
+  // ---- the ▤ Threads list: this chat's threads, newest activity first ----
+  // The gap the pane left: "there's no way to see a list of threads — it's
+  // hard to find a thread if I miss clicking the notification." A thread only
+  // exists where someone chose it, so a chat has a handful, and they're
+  // findable — if there's somewhere to look. This is that somewhere.
+  //
+  // It rides the SIDE COMMAND PANEL (the docked column Memory and bot views
+  // already use) rather than inventing a surface. That reuse carries one
+  // deliberate consequence: there is a single right dock, so a docked thread
+  // and this list can't both be up. Tapping a row therefore closes the list
+  // as the thread arrives — which is the behaviour we'd want anyway: you came
+  // to find a thread, you found it. We close it here explicitly rather than
+  // leaning on openThread's own hidePanel(), because that one is gated on the
+  // DOCKED presentation — on a narrow screen the thread lifts as an overlay
+  // and would otherwise leave the list's bottom band stranded beneath it.
+  //
+  // NO UNREAD DOT, deliberately. Read state in this product is per CHAT and
+  // nothing else: one `read_marks(user_id, thread_id, last_read_at)` watermark
+  // server-side, `readMarks` in shell.js, `ReadState.lastSeen` natively. Opening
+  // the chat advances it past every thread reply in it — thread replies are
+  // ordinary messages, so they move the chat's `last_at` even though the
+  // transcript never shows them. A dot derived from that would read "all
+  // caught up" the instant you glanced at the chat, which is exactly the lie
+  // Paul is complaining about. Per-thread read state is a real feature (a
+  // watermark per root, synced like the chat one); half-inventing it here
+  // would put a wrong dot in front of members. Rows carry activity order
+  // instead — the freshest thread is simply top.
+  let threadListBody = null; // the open panel's body element (null = closed)
+  let threadListSig = ""; // what that body last painted — see the fold hook
+
+  const paintThreadList = (el) => {
+    const rows = threadListItems(((ctx.getState() || {}).msgs) || []);
+    threadListSig = threadListSignature(rows);
+    el.replaceChildren();
+    if (!rows.length) {
+      // Only reachable with the list already open (the ▤ row hides at zero) —
+      // every thread's replies were deleted while you were looking at them.
+      const p = document.createElement("p");
+      p.className = "thread-list-empty";
+      p.textContent = "No threads in this chat. Choose “Reply in thread” on a message to start one.";
+      el.appendChild(p);
+      return;
+    }
+    const list = document.createElement("div");
+    list.className = "thread-list";
+    for (const r of rows) {
+      const label = replyCountLabel(r.count); // the same string the root's tally wears
+      const who = r.name ? r.name + ": " : "";
+      // A CONVERTED chain whose root has scrolled out of the loaded window has
+      // no truthful stand-in (threadListItems: only a flagged reply's ref is
+      // its root's own snapshot), so the row would be a blank line above its
+      // tally — and would read "Open thread, 3 Replies," to a screen reader.
+      // Say what the thread view says in exactly the same case.
+      const line0 = r.snippet || (r.rootLoaded ? "" : "The original message isn't available");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "thread-list-row";
+      b.dataset.root = String(r.rootSid); // how a repaint puts focus back on your row
+      const line = document.createElement("span");
+      line.className = "thread-list-line";
+      const nameEl = document.createElement("span");
+      nameEl.className = "thread-list-who";
+      nameEl.textContent = who;
+      const snip = document.createElement("span");
+      snip.className = "thread-list-snippet";
+      snip.textContent = line0;
+      line.append(nameEl, snip);
+      const count = document.createElement("span");
+      count.className = "thread-list-count";
+      count.textContent = label;
+      b.append(line, count);
+      // The accessible name says what the row DOES ("Open thread") before the
+      // size and the line, so a screen reader announces a destination rather
+      // than a fragment of someone's sentence. Both visible strings are
+      // carried through verbatim, so voice control still matches on the words
+      // a sighted user can see (WCAG 2.5.3).
+      b.setAttribute("aria-label", `Open thread, ${label}, ${who}${line0}`);
+      b.onclick = () => {
+        hidePanel(); // one right dock — see the note above
+        // No opener worth recording: the row dies with the list, so focus
+        // return falls to closeThread's main-composer fallback.
+        openThread(r.rootSid, { id: r.rootSid, name: r.name, snippet: r.snippet }, null);
+      };
+      list.appendChild(b);
+    }
+    el.appendChild(list);
+  };
+
+  // Two things follow the fold. (1) The ▤ menu's Threads row appears the
+  // moment this chat gets its first thread and goes when its last one does —
+  // so a thread someone else starts while you're reading surfaces the row
+  // without a reload. That's the same repaint signal the pane's own row uses,
+  // fired only on a real count change (a menu repaint per message would be
+  // silly). (2) The open list itself repaints — a new reply re-sorts the rows
+  // and moves a count — but only when what it SHOWS changed, because the rows
+  // are BUTTONS: rebuilding them on every fold would yank focus out from under
+  // someone tabbing the list. When a real change does land, focus goes back on
+  // the row it was on (same root), so a live thread can't steal the keyboard.
+  // Starts at 0 — the state the menu is already painted in when a chat opens,
+  // so a chat with no threads never fires a pointless repaint on first render.
+  let threadListSeen = 0; // last count the ▤ menu was told about
+  root._refreshThreadList = () => {
+    const rows = threadListItems(((ctx.getState() || {}).msgs) || []);
+    if (rows.length !== threadListSeen) {
+      threadListSeen = rows.length;
+      document.dispatchEvent(new CustomEvent("lchat:views-changed"));
+    }
+    if (!threadListBody || !threadListBody.isConnected) return;
+    if (threadListSignature(rows) === threadListSig) return;
+    const active = document.activeElement;
+    const keep = active && threadListBody.contains(active) ? active.dataset.root : "";
+    paintThreadList(threadListBody);
+    if (keep) {
+      const back = threadListBody.querySelector(`.thread-list-row[data-root="${CSS.escape(keep)}"]`);
+      if (back) back.focus();
+    }
+  };
+
   threads.set(ctx.threadId, {
     open: openThread,
     close: closeThread,
     isOpen: () => !!threadSid,
+    // The chat's messages, for a caller that must resolve a root it only
+    // knows by id (openThreadAt).
+    messages: () => ((ctx.getState() || {}).msgs) || [],
+    // How many threads this chat has right now — the ▤ row's gate.
+    listCount: () => threadListItems(((ctx.getState() || {}).msgs) || []).length,
+    openList: () => {
+      showPanel({
+        title: "Threads",
+        position: "side",
+        render: (el) => {
+          threadListBody = el;
+          paintThreadList(el);
+        },
+        onClose: () => {
+          threadListBody = null;
+          threadListSig = "";
+        },
+      });
+      return true;
+    },
     // The docked pane's composer api, while one is mounted — how setConnected
     // (and PR 3's composerFor routing) reach the second composer.
     paneComposer: () => (threadDocked && paneBlock ? paneBlock.api : null),
     // openForMessage(sid): a message that lives only in its thread (a reply
     // made there — inMainFeed false) has no transcript bubble to scroll to,
-    // so a jump to it opens the thread on the resolved root instead
+    // so a jump to it opens the thread on its root instead
     // (scrollToMessage's fallback). False when the message isn't loaded or
     // belongs in the transcript — then it's a plain scroll miss, not ours.
     // (A thread reply whose root is paged out renders inline, so the
@@ -4290,11 +5069,17 @@ function buildSkeleton(el, ctx) {
       const msgs = ((ctx.getState() || {}).msgs) || [];
       const m = msgs.find((x) => x.sid === sid);
       if (!m || inMainFeed(m, bySidIndex(msgs))) return false;
-      const ref = replyTarget(msgs, m);
+      const ref = threadTarget(msgs, m);
       if (!ref.id) return false;
       openThread(ref.id, ref, null);
       return true;
     },
+    // reveal(sid): the other half of the same jump — a target that isn't
+    // loaded at all. Pages history back for it and lands on it, or says
+    // inline why it can't (revealMessage). Mount-scoped like openForMessage,
+    // which is why it rides this registry rather than being a feed concern of
+    // its own.
+    reveal: revealMessage,
   });
 
   // Keyboard shortcuts, mirroring the original feed: with an empty composer,

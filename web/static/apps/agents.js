@@ -33,9 +33,13 @@ const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
 
 // One canonical session shape — every field always present so snapshots,
 // vectors, and any future native fold compare byte-for-byte.
-function canonSession(e) {
+function canonSession(e, meta) {
   return {
     id: e.id,
+    // The spawn message's own server id: the root of the thread this session's
+    // events hang off, and so the address of its transcript. Recorded from
+    // meta because a message can't know its own id before it's stored.
+    rootSid: (meta && meta.id) || 0,
     // The human name rides as `session` on the wire — `name` is transport-
     // injected (the emitter's member name) on every event, so it can't carry
     // payload (README invariant #3).
@@ -89,11 +93,11 @@ export const app = defineApp({
     // session.spawn — a new session exists. Emitted by the bridge; idempotent
     // by id (a re-spawn is a NEW id, so an existing id is a no-op, never a
     // replace — history can't be rewritten by a later event).
-    [N.ev("spawn")]: (s, e) => {
+    [N.ev("spawn")]: (s, e, meta) => {
       if (typeof e.id !== "string" || !ID_RE.test(e.id)) return s;
       const sessions = s.sessions || [];
       if (sessions.some((x) => x.id === e.id)) return s;
-      const next = [...sessions, canonSession(e)];
+      const next = [...sessions, canonSession(e, meta)];
       // Cap the board: evict oldest ended sessions first, then oldest of all —
       // a runaway (or hostile) spawner can't grow every member's state forever.
       while (next.length > MAX_SESSIONS) {
@@ -278,7 +282,7 @@ export const app = defineApp({
   cursor: var(--ui-cursor, pointer); min-height: 24px;
 }
 .session-approve-btn.allow { border-color: var(--accent); }
-.session-end-btn {
+.session-open-btn, .session-end-btn {
   border: none; background: transparent; padding: 0; font: inherit; font-size: 12px;
   color: var(--link); cursor: var(--ui-cursor, pointer); text-decoration: underline;
   text-underline-offset: 2px; align-self: flex-start;
@@ -369,6 +373,30 @@ function buildCard(sess, ctx) {
       row.appendChild(btn);
     }
     card.appendChild(row);
+  }
+
+  // Drill in: the session's transcript is the thread its events hang off, so
+  // this opens the ordinary thread pane rather than rendering a second one.
+  // Hidden until the root has actually loaded in the feed (a thread can't be
+  // opened on a message the chat hasn't got yet).
+  if (sess.rootSid) {
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = N.cls("open-btn");
+    open.textContent = "Open transcript";
+    open.setAttribute("aria-label", `Open the transcript of ${sess.name || sess.id}`);
+    open.onclick = () => {
+      const ok = ctx.host && ctx.host.threads && ctx.host.threads.open(ctx.threadId, sess.rootSid);
+      if (!ok) {
+        // Say so in place rather than doing nothing: the root may not be
+        // loaded (a long chat the reader hasn't scrolled back through).
+        open.textContent = "Scroll back to load this session first";
+        setTimeout(() => {
+          if (open.isConnected) open.textContent = "Open transcript";
+        }, 4000);
+      }
+    };
+    card.appendChild(open);
   }
 
   if (sess.state !== "ended") {

@@ -263,6 +263,18 @@ export function reactionLine(who, payload, max = 40) {
   return snip ? `${head} ${off ? "from" : "to"} “${snip}”` : head;
 }
 
+// The chat-list line for a conversion — "James moved 3 replies into a thread".
+// Same reasoning as reactionLine: a conversion is an ordinary encrypted message
+// with no text of its own, so it can be the newest thing in a thread, and a row
+// that said nothing would go blank. `who` is resolved by the caller (so it can
+// say "You"); the count pluralises and groups for the locale. Pure, and mirrored
+// natively by ThreadStore's preview so every platform reads the same line.
+export function convertLine(who, n) {
+  const actor = String(who || "").trim() || "Someone";
+  const count = Number(n) || 0;
+  return `${actor} moved ${count === 1 ? "a reply" : `${count.toLocaleString()} replies`} into a thread`;
+}
+
 // Counts the emoji in a message whose only content is emoji (plus whitespace),
 // returning 0 for anything else. Used to render short all-emoji messages large
 // and bubble-less (à la Messages). Grapheme-segmented so ZWJ families (👨‍👩‍👧‍👦),

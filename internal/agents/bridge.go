@@ -412,8 +412,11 @@ func (b *Bridge) inThread(s *session, event map[string]any) map[string]any {
 	if rootSid == 0 {
 		return event
 	}
+	// thread:true is what makes this a THREAD member rather than an inline
+	// quote — Reply and "Reply in thread" are two separate verbs, and a
+	// session's transcript is a thread nobody has to open by accident.
 	event["replyTo"] = map[string]any{
-		"id": rootSid, "name": agentsAppTitle, "snippet": "[" + s.name + "]",
+		"id": rootSid, "name": agentsAppTitle, "snippet": "[" + s.name + "]", "thread": true,
 	}
 	return event
 }

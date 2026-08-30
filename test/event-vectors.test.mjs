@@ -3,7 +3,7 @@ import { allVectors } from "./event-vectors/index.js";
 // The reply-thread rollup is tested against the REAL implementation (chat.js
 // exports both as pure functions), not a reconstruction — grouping rules are
 // too easy to fork silently.
-import { viewItems, replyTarget, inMainFeed, bySidIndex } from "../web/static/apps/chat.js";
+import { viewItems, quoteTarget, threadTarget, threadItems, threadListItems, threadListSignature, inMainFeed, bySidIndex, claimConverts, applyConverts, inlineChainIds } from "../web/static/apps/chat.js";
 // Views fold against the REAL app (views.js exports it) — its whole job is
 // clamping hostile events, so a reconstruction would test the wrong thing.
 import { viewsApp } from "../web/static/apps/views.js";
@@ -83,6 +83,32 @@ function testChatMsgFold(state, event, meta) {
   ];
   msgs.sort(bySidPendingLast);
   return { msgs };
+}
+
+// Fold a vector's message_sequence exactly as shell.js routes it: an ordinary
+// payload folds as chat.msg, a "threadconvert" payload as chat.convert — the
+// claim map (the REAL claimConverts, so the oldest-wins rule can't fork here)
+// projected onto the loaded window after EVERY step, which is what makes a
+// message arriving after its own conversion land in the thread anyway.
+//
+// `skipConverts` folds the same sequence the way a client too old to know the
+// payload type does: it drops the event entirely and the chain stays inline.
+function foldSequence(sequence, { skipConverts = false } = {}) {
+  let state = { msgs: [] };
+  let claims = {};
+  for (const step of sequence) {
+    const payload = step.decrypted_payload;
+    const meta = { id: step.server_message.id, ts: step.server_message.created_at * 1000 };
+    if (payload.type === "threadconvert") {
+      if (skipConverts) continue;
+      const next = claimConverts(claims, payload.root, payload.ids || [], meta.id);
+      if (next) claims = next;
+    } else {
+      state = testChatMsgFold(state, { type: "chat.msg", ...payload }, meta);
+    }
+    state = { ...state, msgs: applyConverts(state.msgs, claims) };
+  }
+  return state;
 }
 
 function testChatReactionFold(state, event, meta, ctx) {
@@ -329,12 +355,7 @@ allVectors.chat.forEach((vector) => {
   // inline; every other message shows.
   if (vector.message_sequence && vector.expected_main_feed) {
     test(`chat main feed: ${vector.name} — thread replies hide only under a loaded root`, () => {
-      let state = { msgs: [] };
-      for (const step of vector.message_sequence) {
-        const event = { type: "chat.msg", ...step.decrypted_payload };
-        const meta = { id: step.server_message.id, ts: step.server_message.created_at * 1000 };
-        state = testChatMsgFold(state, event, meta);
-      }
+      const state = foldSequence(vector.message_sequence);
       const bySid = bySidIndex(state.msgs);
       const main = viewItems(state.msgs, { mainFeed: true });
       const shown = new Set(main.map((i) => i.sid));
@@ -346,39 +367,99 @@ allVectors.chat.forEach((vector) => {
       if (vector.expected_threads) {
         const mainBySid = new Map(main.map((i) => [i.sid, i]));
         for (const [root, count] of Object.entries(vector.expected_threads.reply_counts)) {
-          assert.strictEqual(mainBySid.get(Number(root))?.replyCount, count, `root ${root}'s transcript tally should still count hidden thread replies`);
+          // A message hidden in its own thread has no transcript bubble to
+          // carry a tally — the rollup itself is checked below, unfiltered.
+          const row = mainBySid.get(Number(root));
+          if (!row) continue;
+          assert.strictEqual(row.replyCount, count, `root ${root}'s transcript tally should count its thread replies (and only those)`);
+        }
+      }
+      // The degradation an OLD client shows: it doesn't know the payload type,
+      // so it drops the conversion and keeps rendering the chain inline —
+      // exactly the feed it rendered before this shipped. Nothing breaks, and
+      // it collapses the moment that client updates.
+      if (vector.expected_main_feed_unconverted) {
+        const old = foldSequence(vector.message_sequence, { skipConverts: true });
+        const oldShown = new Set(viewItems(old.msgs, { mainFeed: true }).map((i) => i.sid));
+        for (const [sid, visible] of Object.entries(vector.expected_main_feed_unconverted)) {
+          assert.strictEqual(oldShown.has(Number(sid)), visible, `ignoring the conversion, message ${sid} should be ${visible ? "shown" : "hidden"} — an old client's feed`);
+        }
+      }
+    });
+  }
+
+  // The Threads list, over the same folded sequences: one row per thread root,
+  // newest activity first. Its own loop (not folded into the grouping test
+  // below) so it also covers thread_reply_root_unloaded, which carries no
+  // expected_threads — and that vector is the whole point of `root_loaded`.
+  if (vector.expected_thread_list) {
+    test(`chat threads list: ${vector.name} — one row per thread, freshest first`, () => {
+      const state = foldSequence(vector.message_sequence);
+      const rows = threadListItems(state.msgs);
+      assert.deepStrictEqual(
+        rows.map((r) => ({ root: r.rootSid, root_loaded: r.rootLoaded, name: r.name, snippet: r.snippet, count: r.count })),
+        vector.expected_thread_list.rows,
+        "the Threads list's rows, in the order it shows them");
+      // The open panel's repaint gate reads the SHOWN fields and nothing else:
+      // a fold that only moves the row's `last` pointer (an ordinary reply
+      // landing in a thread already top of the list) must not rebuild the
+      // buttons under a keyboard user, while anything the row displays must.
+      if (rows.length) {
+        const sig = threadListSignature(rows);
+        assert.strictEqual(threadListSignature(rows.map((r) => ({ ...r, last: { sid: 999999 } }))), sig,
+          "a change to `last` alone — which the row never shows — must not repaint");
+        for (const [field, changed] of [["count", 42], ["name", "Someone else"], ["snippet", "different words"]]) {
+          assert.notStrictEqual(threadListSignature([{ ...rows[0], [field]: changed }, ...rows.slice(1)]), sig,
+            `a change to ${field} — which the row shows — must repaint`);
         }
       }
     });
   }
 
   // Reply-thread grouping vectors: fold the whole sequence, then assert the
-  // thread rollup (every reply resolves to its ROOT — legacy chains included)
-  // and the compose-side contract (replying anywhere in a thread stages the root).
+  // thread rollup. A thread is its root plus the replies FLAGGED into it —
+  // an inline quote chain resolves to nothing and tallies nowhere — plus the
+  // two compose verbs (quoteTarget = the exact bubble, threadTarget = the root).
   if (vector.expected_threads) {
-    test(`chat threads: ${vector.name} — replies group on the resolved root`, () => {
-      let state = { msgs: [] };
-      for (const step of vector.message_sequence) {
-        const event = { type: "chat.msg", ...step.decrypted_payload };
-        const meta = { id: step.server_message.id, ts: step.server_message.created_at * 1000 };
-        state = testChatMsgFold(state, event, meta);
-      }
+    test(`chat threads: ${vector.name} — only flagged replies join a thread`, () => {
+      const state = foldSequence(vector.message_sequence);
       const items = viewItems(state.msgs);
       const bySid = new Map(items.map((i) => [i.sid, i]));
       for (const [sid, root] of Object.entries(vector.expected_threads.roots)) {
-        assert.strictEqual(bySid.get(Number(sid))?.replyRoot, root, `message ${sid} should resolve to root ${root}`);
+        assert.strictEqual(bySid.get(Number(sid))?.replyRoot, root, root ? `message ${sid} should belong to thread ${root}` : `message ${sid} should belong to NO thread`);
       }
       for (const [root, count] of Object.entries(vector.expected_threads.reply_counts)) {
-        assert.strictEqual(bySid.get(Number(root))?.replyCount, count, `root ${root} should tally ${count} thread messages`);
+        assert.strictEqual(bySid.get(Number(root))?.replyCount, count, `${root} should tally ${count} thread replies`);
       }
       for (const [root, first] of Object.entries(vector.expected_threads.first_reply)) {
         const firstReply = items.find((i) => i.replyRoot === Number(root));
         assert.strictEqual(firstReply && firstReply.sid, first, `first reply in root ${root}'s thread should be ${first}`);
       }
-      const rt = vector.expected_reply_target;
-      if (rt) {
-        const m = state.msgs.find((x) => x.sid === rt.for_message);
-        assert.deepStrictEqual(replyTarget(state.msgs, m), rt.replyTo, "replyTarget should stage the thread's top message");
+      // The thread view's own list, straight off the pure selector.
+      for (const [root, ids] of Object.entries(vector.expected_thread_items || {})) {
+        if (root === "note") continue;
+        assert.deepStrictEqual(threadItems(state.msgs, Number(root)).map((m) => m.sid), ids, `threadItems(${root}) should be exactly ${JSON.stringify(ids)}`);
+      }
+      // What "Convert to thread" would move from here — the same question the
+      // menus ask to decide whether to offer the verb at all. Empty means the
+      // message has no inline chain under it (nothing to convert), which is
+      // also the state a converted chain leaves behind.
+      for (const [root, ids] of Object.entries(vector.expected_inline_chain || {})) {
+        assert.deepStrictEqual(inlineChainIds(state.msgs, Number(root)), ids, `inlineChainIds(${root}) should be exactly ${JSON.stringify(ids)}`);
+      }
+      // The compose seam: plain Reply quotes the exact message, Reply in
+      // thread names the thread's root (or the message itself when it's in
+      // no thread — that message becomes the new root).
+      const targets = vector.expected_reply_targets;
+      if (targets) {
+        for (const [sid, want] of Object.entries(targets.quote || {})) {
+          const m = state.msgs.find((x) => x.sid === Number(sid));
+          assert.deepStrictEqual(quoteTarget(m), want, `quoteTarget(${sid}) — plain Reply targets the exact message clicked`);
+        }
+        for (const [sid, want] of Object.entries(targets.thread || {})) {
+          const m = state.msgs.find((x) => x.sid === Number(sid));
+          assert.deepStrictEqual(threadTarget(state.msgs, m), want, `threadTarget(${sid}) — Reply in thread targets the thread's root`);
+        }
       }
     });
   }

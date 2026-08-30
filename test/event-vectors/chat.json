@@ -89,7 +89,7 @@
     {
       "name": "message_with_reply",
       "description": "A reply-to message with quoted context — a plain quote reply (no thread flag), which renders inline in the main feed exactly as it always has.",
-      "note": "replyTo.thread is ABSENT here: that is the wire form of every reply from before the flag existed and of the ordinary Reply verb. Clients fold it as thread:false and list the message in the main feed (expected_main_feed_visible). Contrast message_in_thread.",
+      "note": "replyTo.thread is ABSENT here: that is the wire form of every reply from before the flag existed and of the ordinary Reply verb. Clients fold it as thread:false and list the message in the main feed (expected_main_feed_visible). The plain verb targets the EXACT message clicked — replyTo.id names the bubble the member tapped Reply on, never a resolved root (web quoteTarget in chat.js; native ChatFeedModel.quoteTarget), so replying to a reply stacks another quote inline and starts no thread. Its quote card jumps to the quoted message; it wears no thread link and contributes nothing to any 'N Replies' tally. Contrast message_in_thread.",
       "decrypted_payload": {
         "name": "Charlie",
         "text": "I agree!",
@@ -123,8 +123,8 @@
     },
     {
       "name": "message_in_thread",
-      "description": "A reply composed IN a thread (the docked pane's or mobile overlay's composer, or the 'Reply in thread' verb): replyTo carries thread:true, and the message lives only in its thread — the main feed shows just the root's 'N Replies' tally, never this bubble (Slack model).",
-      "note": "The thread flag is ADDITIVE and rides INSIDE replyTo ({ id, name, snippet, thread: true }) — the same shape old clients already decode, which ignore the extra key and show the reply inline (harmless degradation). Absent/false = an inline quote reply (message_with_reply). Web: chat.msg fold sets reply.thread (default false); inMainFeed(m, bySid) is the predicate, viewItems(msgs, { mainFeed: true }) the transcript filter — the reply still counts in its root's replyCount and still lists in threadItems. The hide is ROOT-AWARE: expected_main_feed_visible is evaluated WITH the quoted root (replyTo.id) present in the loaded window — the test seeds it from the snapshot — because the tally lives on the root's bubble. With the root paged out the reply renders inline like a quote reply, and collapses into the tally when the root loads (thread_reply_root_unloaded). Native mirrors: MessagePayload.replyTo.thread, the root-aware feed filter, the tally, and the thread view. The flag is set at the compose seam (thread view / verb), never by replyTarget, and survives edits ({ ...raw, text }).",
+      "description": "A reply composed IN a thread (the docked pane's or mobile overlay's composer, or the 'Reply in thread' verb): replyTo carries thread:true and points DIRECTLY at the thread's root. The message lives only in its thread — the main feed shows just the root's 'N Replies' tally, never this bubble (Slack model).",
+      "note": "The thread flag is ADDITIVE and rides INSIDE replyTo ({ id, name, snippet, thread: true }) — the same shape old clients already decode, which ignore the extra key and show the reply inline (harmless degradation). Absent/false = an inline quote reply (message_with_reply). THE FLAG IS THE WHOLE DEFINITION OF A THREAD: membership is the flag plus a direct pointer at the root (web threadRootOf; native ChatFeedModel.threadRoots), never a walk up a quote chain — a thread exists only because a member chose 'Reply in thread', so nothing is absorbed into one by accident. Web: chat.msg fold sets reply.thread (default false); inMainFeed(m, bySid) is the predicate, viewItems(msgs, { mainFeed: true }) the transcript filter — the reply counts in its root's replyCount (only thread replies do) and lists in threadItems. The hide is ROOT-AWARE: expected_main_feed_visible is evaluated WITH the quoted root (replyTo.id) present in the loaded window — the test seeds it from the snapshot — because the tally lives on the root's bubble. With the root paged out the reply renders inline like a quote reply, and collapses into the tally when the root loads (thread_reply_root_unloaded). Native mirrors: MessagePayload.replyTo.thread, the root-aware feed filter, the tally, and the thread view. The flag is set at the compose seam (thread view / verb), never by the pure targets (quoteTarget/threadTarget), and survives edits ({ ...raw, text }).",
       "decrypted_payload": {
         "name": "Bea",
         "text": "In the thread",
@@ -173,7 +173,7 @@
     {
       "name": "thread_reply_root_unloaded",
       "description": "A reply made IN a thread whose root is older than the loaded history: the sequence holds ONLY the flagged reply (replyTo.id = 100 with its name/snippet snapshot) and no message 100. It must render in the main feed as an ordinary inline bubble, quote card and all.",
-      "note": "The thread hide is ROOT-AWARE. The 'N Replies' tally lives on the root's bubble, so with the root paged out a hidden reply would render NOWHERE — cold-open a busy chat and its newest message would be invisible until the reader blind-scrolled back past the root. So a thread-flagged reply is hidden only when its RESOLVED root (rootRef / replyRoot, legacy chains included) is present in the loaded list; otherwise it degrades to an inline bubble (its quote card still opens the thread and pages the root in), and it collapses into the tally the moment the root loads — the same message flips from expected_main_feed true to false purely on what is loaded. Web: inMainFeed(m, bySid) over bySidIndex(msgs); viewItems(msgs, { mainFeed: true }). Native mirrors the same rule in its feed filter.",
+      "note": "The thread hide is ROOT-AWARE. The 'N Replies' tally lives on the root's bubble, so with the root paged out a hidden reply would render NOWHERE — cold-open a busy chat and its newest message would be invisible until the reader blind-scrolled back past the root. So a thread-flagged reply is hidden only when the root it points at (replyTo.id / replyRoot) is present in the loaded list; otherwise it degrades to an inline bubble, and it collapses into the tally the moment the root loads — the same message flips from expected_main_feed true to false purely on what is loaded. This is the ONE case where a card wearing a thread link renders in the transcript: a thread reply shown inline keeps its way back into the thread (threadLinkCount), while a plain quote reply's card only ever jumps to what it quotes. Web: inMainFeed(m, bySid) over bySidIndex(msgs); viewItems(msgs, { mainFeed: true }). Native mirrors the same rule in its feed filter.",
       "message_sequence": [
         {
           "server_message": {
@@ -194,14 +194,20 @@
           }
         }
       ],
+      "expected_thread_list": {
+        "note": "The root paged out, so the row is headed by the snapshot its FLAGGED reply carries (root_loaded false) — the same stand-in the thread view's own header uses. The thread is still listed: it is exactly what a member came looking for.",
+        "rows": [
+          { "root": 100, "root_loaded": false, "name": "Alice", "snippet": "Hello everyone", "count": 1 }
+        ]
+      },
       "expected_main_feed": {
         "105": true
       }
     },
     {
-      "name": "reply_in_thread_targets_root",
-      "description": "Replying to a message that is itself a reply continues that thread: the composer stages the thread's TOP message, so the payload's replyTo carries the ROOT's id/name/snippet — never the tapped reply's.",
-      "note": "Compose-side contract (web replyTarget in chat.js; native ChatFeedModel.replyTarget). Here Dana replied to message 12347 (Charlie's reply), but the staged replyTo names root 12345. The fold treats it like any reply; grouping is pinned by reply_thread_grouping.",
+      "name": "reply_in_thread_continues_the_thread",
+      "description": "'Reply in thread' on a message that is ALREADY in a thread continues that thread: the composer stages the thread's ROOT — never the tapped reply — and the compose seam flags it thread:true.",
+      "note": "Compose-side contract for the thread verb (web threadTarget in chat.js; native ChatFeedModel.threadTarget), and the reason a thread stays flat: every reply in it points straight at the root, so there is never a chain to walk. Here Dana tapped 'Reply in thread' on Erin's thread reply, which belongs to root 12345 — so the staged replyTo names 12345 with thread:true, and Dana's reply lands in the thread, not the transcript. RENAMED from reply_in_thread_targets_root, whose premise (plain Reply root-resolving through an inline chain) is exactly what the two-verb split removed: the plain verb now targets the tapped bubble (message_with_reply), and a message NOT already in a thread roots a new thread on itself (inline_reply_chain_is_not_a_thread).",
       "decrypted_payload": {
         "name": "Dana",
         "text": "Same here!",
@@ -210,7 +216,8 @@
         "replyTo": {
           "id": 12345,
           "name": "Alice",
-          "snippet": "Hello everyone"
+          "snippet": "Hello everyone",
+          "thread": true
         }
       },
       "server_message": {
@@ -227,15 +234,17 @@
         "replyTo": {
           "id": 12345,
           "name": "Alice",
-          "snippet": "Hello everyone"
+          "snippet": "Hello everyone",
+          "thread": true
         },
         "attachments": []
-      }
+      },
+      "expected_main_feed_visible": false
     },
     {
       "name": "reply_thread_grouping",
-      "description": "Reply threads group on the resolved ROOT message: new replies point straight at the root; a legacy chain (a reply quoting another reply) resolves transitively through loaded messages. The root's tally counts every message in its thread — including a reply made IN the thread (replyTo.thread), which the main feed hides — and the first reply is the tally's jump target.",
-      "note": "Multi-message vector: fold the sequence, then derive the thread rollup (web viewItems replyRoot/replyCount in chat.js; native ChatFeedModel.threadRoots/refreshReplyCounts). Message 102 is a LEGACY chain — it quotes reply 101, not the root — and must still resolve to root 100. Message 104 carries replyTo.thread:true — it groups and tallies like any reply and lists in the thread view, but expected_main_feed says it is HIDDEN from the main feed (web inMainFeed / viewItems mainFeed; native's feed filter) while every other message shows. expected_main_feed semantics: a thread-flagged reply is hidden iff its RESOLVED root is present in the sequence (root loaded → its bubble carries the tally); rootless it shows inline — see thread_reply_root_unloaded. Separators and sender runs in the main feed derive over the shown messages only.",
+      "description": "Inline replies and threads are SEPARATE. A thread is its root plus the replies flagged thread:true that point at it — nothing else — so the root's 'N Replies' tally counts thread replies ONLY. Quote replies (101, 103) and a quote-of-a-quote chain (102) stay inline in the feed, tally nothing, and belong to no thread.",
+      "note": "Multi-message vector: fold the sequence, then derive the thread rollup (web viewItems replyRoot/replyCount + threadItems in chat.js; native ChatFeedModel.threadRoots/refreshReplyCounts/threadItems). THIS VECTOR CHANGED with the two-verb split (plain Reply vs Reply in thread): it used to assert that 101/102/103 resolved transitively into root 100's thread and that the root tallied 4. They no longer do. Message 102 quotes reply 101 — a chain of inline quotes is a conversation in the feed, not a thread nobody opened — so it has NO thread root and adds nothing to any tally; the same goes for the direct quote replies 101 and 103. Only 104 carries replyTo.thread:true, so it alone is in root 100's thread: expected_threads gives root 100 a tally of ONE, first_reply 104, and expected_thread_items lists the thread as [100, 104]. expected_main_feed says 104 is HIDDEN from the main feed (web inMainFeed / viewItems mainFeed; native's feed filter) while every other message shows — a thread-flagged reply is hidden iff the root it points at is present in the sequence; rootless it shows inline (thread_reply_root_unloaded). Separators and sender runs in the main feed derive over the shown messages only. expected_reply_targets pins the two compose verbs against this same state.",
       "message_sequence": [
         {
           "server_message": {
@@ -321,17 +330,40 @@
       ],
       "expected_threads": {
         "roots": {
-          "101": 100,
-          "102": 100,
-          "103": 100,
+          "101": 0,
+          "102": 0,
+          "103": 0,
           "104": 100
         },
         "reply_counts": {
-          "100": 4
+          "100": 1,
+          "101": 0,
+          "102": 0,
+          "103": 0,
+          "104": 0
         },
         "first_reply": {
-          "100": 101
+          "100": 104
         }
+      },
+      "expected_thread_items": {
+        "note": "The thread view's list for each root: the root plus its thread replies, in server order. Root 100's thread holds only 104 — the inline replies are not in it. 101 has no thread of its own until someone starts one on it.",
+        "100": [100, 104],
+        "101": [101]
+      },
+      "expected_inline_chain": {
+        "100": [
+          101,
+          102,
+          103
+        ],
+        "104": []
+      },
+      "expected_thread_list": {
+        "note": "The Threads list's rows, in the order it shows them (web threadListItems(msgs); native ChatFeedModel.threadListItems(_:)). One row per thread ROOT: the line you recognise it by, how many replies it holds, and whether that root is in the loaded window. Membership is exactly threadRootOf/threadRootID(of:) — the same read the root's 'N Replies' tally makes — so an inline quote chain contributes NO row. Order is by the thread's LAST message under the feed's own comparator (confirmed by id, a still-pending optimistic copy last), newest thread first. Here only 104 is in a thread, so there is ONE row (root 100, one reply) — the three inline replies 101/102/103 list nothing.",
+        "rows": [
+          { "root": 100, "root_loaded": true, "name": "Alice", "snippet": "Hello everyone", "count": 1 }
+        ]
       },
       "expected_main_feed": {
         "100": true,
@@ -340,13 +372,115 @@
         "103": true,
         "104": false
       },
-      "expected_reply_target": {
-        "note": "Replying to ANY message in the thread (here the legacy chain reply 102) stages the root's id with a fresh snapshot of the root's name/text.",
-        "for_message": 102,
-        "replyTo": {
-          "id": 100,
-          "name": "Alice",
-          "snippet": "Hello everyone"
+      "expected_reply_targets": {
+        "note": "Two verbs, two targets, both pure. `quote` is plain Reply (web quoteTarget(m); native ChatFeedModel.quoteTarget) — the EXACT message clicked, no resolution, no flag, so it renders inline. `thread` is Reply in thread (web threadTarget(msgs, m); native ChatFeedModel.threadTarget) — the root of the thread the message is already in, or the message ITSELF when it is in none, because that message becomes the new thread's root. The compose seam adds thread:true to the `thread` target on the wire; the helpers stay flag-free.",
+        "quote": {
+          "100": { "id": 100, "name": "Alice", "snippet": "Hello everyone" },
+          "102": { "id": 102, "name": "Charlie", "snippet": "Welcome!" },
+          "104": { "id": 104, "name": "Erin", "snippet": "Replying from inside the thread" }
+        },
+        "thread": {
+          "100": { "id": 100, "name": "Alice", "snippet": "Hello everyone" },
+          "102": { "id": 102, "name": "Charlie", "snippet": "Welcome!" },
+          "104": { "id": 100, "name": "Alice", "snippet": "Hello everyone" }
+        }
+      }
+    },
+    {
+      "name": "inline_reply_chain_is_not_a_thread",
+      "description": "Three messages, each an ordinary quote reply to the one before: a root, a reply, and a reply to that reply. No thread flag anywhere, so there is NO thread — every bubble shows inline in the feed and NOTHING wears an 'N Replies' tally.",
+      "note": "The regression this vector exists to catch. Before the two-verb split, replying to a reply silently root-resolved and joined (or created) a thread, so a chain like this collapsed into 'root + 2 replies' with a tally on 300 and the two replies hidden from the feed — a thread nobody chose. Now: reply_counts are all 0, roots are all 0, threadItems(300) is just [300], and expected_main_feed shows all three. expected_reply_targets pins that Reply on 302 quotes 302 (not 300), and that Reply in thread on 302 roots a NEW thread on 302 itself — the only way a thread ever begins.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 300,
+            "created_at": 1700000000
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Anyone up for lunch?",
+            "ts": 1700000000000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 301,
+            "created_at": 1700000001
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "I'm in",
+            "ts": 1700000001000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 300,
+              "name": "Alice",
+              "snippet": "Anyone up for lunch?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 302,
+            "created_at": 1700000002
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "Me too — one o'clock?",
+            "ts": 1700000002000,
+            "uid": "user-charlie-1",
+            "replyTo": {
+              "id": 301,
+              "name": "Bob",
+              "snippet": "I'm in"
+            }
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "301": 0,
+          "302": 0
+        },
+        "reply_counts": {
+          "300": 0,
+          "301": 0,
+          "302": 0
+        },
+        "first_reply": {}
+      },
+      "expected_thread_items": {
+        "note": "Every root's thread is just itself — an inline chain creates none.",
+        "300": [300],
+        "301": [301],
+        "302": [302]
+      },
+      "expected_inline_chain": {
+        "300": [
+          301,
+          302
+        ],
+        "301": [
+          302
+        ],
+        "302": []
+      },
+      "expected_thread_list": {
+        "note": "No thread anywhere, so NO rows — and with no rows the Threads entry is not offered at all (web hides the ▤ row; native hides the menu item). A chat full of inline replies looks exactly as it did before threads existed.",
+        "rows": []
+      },
+      "expected_main_feed": {
+        "300": true,
+        "301": true,
+        "302": true
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "302": { "id": 302, "name": "Charlie", "snippet": "Me too — one o'clock?" }
+        },
+        "thread": {
+          "302": { "id": 302, "name": "Charlie", "snippet": "Me too — one o'clock?" }
         }
       }
     },
@@ -636,6 +770,920 @@
         "uid": "user-admin-1",
         "warn": true,
         "isRenderableChat": true
+      }
+    },
+    {
+      "name": "convert_inline_chain_to_thread",
+      "description": "'Convert to thread': an inline reply chain that got long is moved out of the transcript into a thread rooted at the message it hangs off. The conversion is its own encrypted event (type='threadconvert', {root, ids}) — no message is rewritten — and every client folds it into the same feed: 401 and 402 leave the transcript, 400 keeps its place wearing a '2 Replies' tally, and the unrelated 403 never moves.",
+      "note": "The messages CANNOT be rewritten to carry replyTo.thread after the fact (only their author may edit one, only for 15 minutes, and it would churn N authorships to change a display rule), so the conversion is a separate fold event, exactly like a reaction. The fold is a pure claim map (sid → {root, at}) projected onto the loaded window, so it is order-independent and idempotent — see convert_folds_before_its_members_arrive and convert_overlapping_and_repeated. expected_main_feed_unconverted is the SAME sequence with the convert step dropped, which is precisely what a client too old to know the payload type does: it keeps showing the chain inline, the behaviour before this shipped. expected_inline_chain pins what the verb would move NEXT — empty here, because the chain now lives in a thread, which is also why the verb stops being offered on 400.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 400,
+            "created_at": 1700000400
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Where should we do dinner?",
+            "ts": 1700000400000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 401,
+            "created_at": 1700000401
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "The place by the bridge?",
+            "ts": 1700000401000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 400,
+              "name": "Alice",
+              "snippet": "Where should we do dinner?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 402,
+            "created_at": 1700000402
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "They shut on Mondays",
+            "ts": 1700000402000,
+            "uid": "user-charlie-1",
+            "replyTo": {
+              "id": 401,
+              "name": "Bob",
+              "snippet": "The place by the bridge?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 403,
+            "created_at": 1700000403
+          },
+          "decrypted_payload": {
+            "name": "Dana",
+            "text": "Unrelated: who has the keys?",
+            "ts": 1700000403000,
+            "uid": "user-dana-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 410,
+            "created_at": 1700000410
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 400,
+            "ids": [
+              401,
+              402
+            ],
+            "name": "Bob",
+            "uid": "user-bob-1",
+            "ts": 1700000410000
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "400": 0,
+          "401": 400,
+          "402": 400,
+          "403": 0
+        },
+        "reply_counts": {
+          "400": 2,
+          "401": 0,
+          "402": 0,
+          "403": 0
+        },
+        "first_reply": {
+          "400": 401
+        }
+      },
+      "expected_thread_items": {
+        "400": [
+          400,
+          401,
+          402
+        ],
+        "401": [
+          401
+        ],
+        "note": "The converted chain reads in the thread in server order, root first — and 401, itself converted, has no thread of its own."
+      },
+      "expected_thread_list": {
+        "note": "A converted chain lists like any other thread: one row on root 400, counting the two messages the conversion moved.",
+        "rows": [
+          { "root": 400, "root_loaded": true, "name": "Alice", "snippet": "Where should we do dinner?", "count": 2 }
+        ]
+      },
+      "expected_main_feed": {
+        "400": true,
+        "401": false,
+        "402": false,
+        "403": true
+      },
+      "expected_main_feed_unconverted": {
+        "400": true,
+        "401": true,
+        "402": true,
+        "403": true
+      },
+      "expected_inline_chain": {
+        "400": [],
+        "403": []
+      },
+      "expected_reply_targets": {
+        "note": "Conversion changes where a message renders, never what the two compose verbs quote: plain Reply still quotes the exact bubble, and Reply in thread on a converted message now continues the thread it was moved into.",
+        "quote": {
+          "402": {
+            "id": 402,
+            "name": "Charlie",
+            "snippet": "They shut on Mondays"
+          }
+        },
+        "thread": {
+          "402": {
+            "id": 400,
+            "name": "Alice",
+            "snippet": "Where should we do dinner?"
+          },
+          "403": {
+            "id": 403,
+            "name": "Dana",
+            "snippet": "Unrelated: who has the keys?"
+          }
+        }
+      }
+    },
+    {
+      "name": "convert_folds_before_its_members_arrive",
+      "description": "The conversion folds FIRST and the messages it names arrive afterwards (an older history page paging in, an out-of-order live frame, a reconnect catch-up). The result is identical to folding them the other way round: 501 and 502 land in 500's thread the moment they arrive.",
+      "note": "Order-independence is a hard requirement, not a nicety: history pages arrive newest-first while live frames arrive oldest-first, so no client can rely on seeing a conversion after its members. The claim map is state; where each message renders is DERIVED from it on every fold, so a message that arrives after its own conversion is stamped on arrival.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 510,
+            "created_at": 1700000510
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 500,
+            "ids": [
+              501,
+              502
+            ],
+            "name": "Charlie",
+            "uid": "user-charlie-1",
+            "ts": 1700000510000
+          }
+        },
+        {
+          "server_message": {
+            "id": 500,
+            "created_at": 1700000500
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Standup notes?",
+            "ts": 1700000500000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 501,
+            "created_at": 1700000501
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "Pushed the router fix",
+            "ts": 1700000501000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 500,
+              "name": "Alice",
+              "snippet": "Standup notes?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 502,
+            "created_at": 1700000502
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "Reviewing it now",
+            "ts": 1700000502000,
+            "uid": "user-charlie-1",
+            "replyTo": {
+              "id": 501,
+              "name": "Bob",
+              "snippet": "Pushed the router fix"
+            }
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "500": 0,
+          "501": 500,
+          "502": 500
+        },
+        "reply_counts": {
+          "500": 2,
+          "501": 0,
+          "502": 0
+        },
+        "first_reply": {
+          "500": 501
+        }
+      },
+      "expected_thread_items": {
+        "500": [
+          500,
+          501,
+          502
+        ]
+      },
+      "expected_thread_list": {
+        "note": "The conversion folded before its members arrived, and the row still counts both — the list reads the same projected state the feed does.",
+        "rows": [
+          { "root": 500, "root_loaded": true, "name": "Alice", "snippet": "Standup notes?", "count": 2 }
+        ]
+      },
+      "expected_main_feed": {
+        "500": true,
+        "501": false,
+        "502": false
+      },
+      "expected_main_feed_unconverted": {
+        "500": true,
+        "501": true,
+        "502": true
+      },
+      "expected_inline_chain": {
+        "500": []
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "502": {
+            "id": 502,
+            "name": "Charlie",
+            "snippet": "Reviewing it now"
+          }
+        },
+        "thread": {
+          "502": {
+            "id": 500,
+            "name": "Alice",
+            "snippet": "Standup notes?"
+          }
+        }
+      }
+    },
+    {
+      "name": "convert_overlapping_and_repeated",
+      "description": "Two people convert overlapping parts of the same chain, and one conversion is sent twice. The fold settles the same way whatever the arrival order: the OLDEST conversion owns a message (lowest server id wins), a repeat changes nothing, and a claim whose root was itself converted flattens onto the outermost root — threads never nest.",
+      "note": "620 moves 601 under 600; 621 moves 602 and 603 under 601 — which is itself now inside 600's thread, so both flatten onto 600 and thread 601 stays empty (expected_thread_items pins [601] alone, not [601, 602, 603]). 622 repeats 620 verbatim and is a no-op because 620 is older. Every claim names its root directly, so this is a pure map merge: no walk over the message graph, nothing to re-derive when a message is deleted.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 600,
+            "created_at": 1700000600
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Bug in the composer",
+            "ts": 1700000600000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 601,
+            "created_at": 1700000601
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "Which build?",
+            "ts": 1700000601000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 600,
+              "name": "Alice",
+              "snippet": "Bug in the composer"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 602,
+            "created_at": 1700000602
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "Latest edge",
+            "ts": 1700000602000,
+            "uid": "user-charlie-1",
+            "replyTo": {
+              "id": 601,
+              "name": "Bob",
+              "snippet": "Which build?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 603,
+            "created_at": 1700000603
+          },
+          "decrypted_payload": {
+            "name": "Dana",
+            "text": "Same here",
+            "ts": 1700000603000,
+            "uid": "user-dana-1",
+            "replyTo": {
+              "id": 602,
+              "name": "Charlie",
+              "snippet": "Latest edge"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 620,
+            "created_at": 1700000620
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 600,
+            "ids": [
+              601
+            ],
+            "name": "Bob",
+            "uid": "user-bob-1",
+            "ts": 1700000620000
+          }
+        },
+        {
+          "server_message": {
+            "id": 621,
+            "created_at": 1700000621
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 601,
+            "ids": [
+              602,
+              603
+            ],
+            "name": "Charlie",
+            "uid": "user-charlie-1",
+            "ts": 1700000621000
+          }
+        },
+        {
+          "server_message": {
+            "id": 622,
+            "created_at": 1700000622
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 600,
+            "ids": [
+              601
+            ],
+            "name": "Dana",
+            "uid": "user-dana-1",
+            "ts": 1700000622000
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "600": 0,
+          "601": 600,
+          "602": 600,
+          "603": 600
+        },
+        "reply_counts": {
+          "600": 3,
+          "601": 0,
+          "602": 0,
+          "603": 0
+        },
+        "first_reply": {
+          "600": 601
+        }
+      },
+      "expected_thread_items": {
+        "600": [
+          600,
+          601,
+          602,
+          603
+        ],
+        "601": [
+          601
+        ],
+        "note": "601's own thread is just 601: the messages a later conversion aimed at it flattened onto 600, because 601 had already been moved there."
+      },
+      "expected_thread_list": {
+        "note": "Overlapping conversions flatten onto the outermost root, so this is ONE row of three replies, never a row per conversion.",
+        "rows": [
+          { "root": 600, "root_loaded": true, "name": "Alice", "snippet": "Bug in the composer", "count": 3 }
+        ]
+      },
+      "expected_main_feed": {
+        "600": true,
+        "601": false,
+        "602": false,
+        "603": false
+      },
+      "expected_main_feed_unconverted": {
+        "600": true,
+        "601": true,
+        "602": true,
+        "603": true
+      },
+      "expected_inline_chain": {
+        "600": []
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "603": {
+            "id": 603,
+            "name": "Dana",
+            "snippet": "Same here"
+          }
+        },
+        "thread": {
+          "603": {
+            "id": 600,
+            "name": "Alice",
+            "snippet": "Bug in the composer"
+          }
+        }
+      }
+    },
+    {
+      "name": "convert_cycle_leaves_messages_inline",
+      "description": "A malformed or hostile pair of conversions pointing at each other (700 into 701's thread, 701 into 700's). Neither resolves: both messages stay exactly where they were, in the feed, and the fold terminates.",
+      "note": "A real chain can never loop — a reply's server id is always higher than the message it quotes — so this can only come from a client that made it up. The resolver walks a claimed root through to the thread it ended up in, and a cycle resolves to no conversion at all rather than hanging or picking arbitrarily. expected_inline_chain still offers the ordinary chain under 700, because nothing moved.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 700,
+            "created_at": 1700000700
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Anyone seen the cat?",
+            "ts": 1700000700000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 701,
+            "created_at": 1700000701
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "On the roof again",
+            "ts": 1700000701000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 700,
+              "name": "Alice",
+              "snippet": "Anyone seen the cat?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 730,
+            "created_at": 1700000730
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 701,
+            "ids": [
+              700
+            ],
+            "name": "Charlie",
+            "uid": "user-charlie-1",
+            "ts": 1700000730000
+          }
+        },
+        {
+          "server_message": {
+            "id": 731,
+            "created_at": 1700000731
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 700,
+            "ids": [
+              701
+            ],
+            "name": "Charlie",
+            "uid": "user-charlie-1",
+            "ts": 1700000731000
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "700": 0,
+          "701": 0
+        },
+        "reply_counts": {
+          "700": 0,
+          "701": 0
+        },
+        "first_reply": {}
+      },
+      "expected_thread_items": {
+        "700": [
+          700
+        ],
+        "701": [
+          701
+        ]
+      },
+      "expected_thread_list": {
+        "note": "A cycle resolves to no conversion at all, so nothing is in a thread and the list is empty.",
+        "rows": []
+      },
+      "expected_main_feed": {
+        "700": true,
+        "701": true
+      },
+      "expected_main_feed_unconverted": {
+        "700": true,
+        "701": true
+      },
+      "expected_inline_chain": {
+        "700": [
+          701
+        ],
+        "701": []
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "701": {
+            "id": 701,
+            "name": "Bob",
+            "snippet": "On the roof again"
+          }
+        },
+        "thread": {
+          "701": {
+            "id": 701,
+            "name": "Bob",
+            "snippet": "On the roof again"
+          }
+        }
+      }
+    },
+    {
+      "name": "convert_conflicting_claims_oldest_wins",
+      "description": "Two conversions genuinely disagree about where a message belongs: 821 moves 802 into 810's thread, 822 moves the same message into 800's. The OLDEST claim wins — 802 lands in 810's thread — and every client settles there whatever order the events arrive in.",
+      "note": "The vector that pins the tie-break itself. It has to be a disagreement about the ROOT, and the two roots have to be in different threads: when the loser's root sits inside the winner's, the flatten in convertedRoots makes both rules produce the same feed — which is why convert_overlapping_and_repeated (where 620 and 622 name the SAME root) cannot pin this. Mutation check: flipping the merge to newest-wins moves 802 into 800's thread and fails expected_threads.roots, reply_counts, first_reply, expected_thread_items and expected_main_feed here. Both claims are legitimately shaped — 802 quotes 801, which the conversions claimed — so the receiver's relationship check (convert_unrelated_ids_are_ignored) accepts either and the tie-break alone decides.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 795,
+            "created_at": 1700000795
+          },
+          "decrypted_payload": {
+            "name": "Dana",
+            "text": "Standup notes",
+            "ts": 1700000795000,
+            "uid": "user-dana-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 800,
+            "created_at": 1700000800
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Shall we move the standup?",
+            "ts": 1700000800000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 801,
+            "created_at": 1700000801
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "Half an hour later suits me",
+            "ts": 1700000801000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 800,
+              "name": "Alice",
+              "snippet": "Shall we move the standup?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 802,
+            "created_at": 1700000802
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "Same, and I'll bring the notes",
+            "ts": 1700000802000,
+            "uid": "user-charlie-1",
+            "replyTo": {
+              "id": 801,
+              "name": "Bob",
+              "snippet": "Half an hour later suits me"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 820,
+            "created_at": 1700000820
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 800,
+            "ids": [
+              801
+            ],
+            "name": "Bob",
+            "uid": "user-bob-1",
+            "ts": 1700000820000
+          }
+        },
+        {
+          "server_message": {
+            "id": 821,
+            "created_at": 1700000821
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 795,
+            "ids": [
+              802
+            ],
+            "name": "Dana",
+            "uid": "user-dana-1",
+            "ts": 1700000821000
+          }
+        },
+        {
+          "server_message": {
+            "id": 822,
+            "created_at": 1700000822
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 800,
+            "ids": [
+              802
+            ],
+            "name": "Charlie",
+            "uid": "user-charlie-1",
+            "ts": 1700000822000
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "795": 0,
+          "800": 0,
+          "801": 800,
+          "802": 795
+        },
+        "reply_counts": {
+          "795": 1,
+          "800": 1,
+          "801": 0,
+          "802": 0
+        },
+        "first_reply": {
+          "795": 802,
+          "800": 801
+        }
+      },
+      "expected_thread_items": {
+        "795": [
+          795,
+          802
+        ],
+        "800": [
+          800,
+          801
+        ],
+        "note": "802 is in 795's thread because 821 claimed it first — not in 800's, which 822 asked for a beat later."
+      },
+      "expected_thread_list": {
+        "note": "The ordering rule, in one vector: two threads, and the row for root 795 comes FIRST even though 800 is the newer root — 795's thread holds 802, which is the newer message. The list answers 'where is the conversation', not 'which root is newest'.",
+        "rows": [
+          { "root": 795, "root_loaded": true, "name": "Dana", "snippet": "Standup notes", "count": 1 },
+          { "root": 800, "root_loaded": true, "name": "Alice", "snippet": "Shall we move the standup?", "count": 1 }
+        ]
+      },
+      "expected_main_feed": {
+        "795": true,
+        "800": true,
+        "801": false,
+        "802": false
+      },
+      "expected_main_feed_unconverted": {
+        "795": true,
+        "800": true,
+        "801": true,
+        "802": true
+      },
+      "expected_inline_chain": {
+        "795": [],
+        "800": []
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "802": {
+            "id": 802,
+            "name": "Charlie",
+            "snippet": "Same, and I'll bring the notes"
+          }
+        },
+        "thread": {
+          "802": {
+            "id": 795,
+            "name": "Dana",
+            "snippet": "Standup notes"
+          }
+        }
+      }
+    },
+    {
+      "name": "convert_unrelated_ids_are_ignored",
+      "description": "A conversion names three ids, but only 903 actually hangs off root 900 — 901 and 902 are unrelated messages that quote nothing. Only 903 moves; the other two stay exactly where they are, in the feed.",
+      "note": "The receiver checks the sender's id list against the messages themselves: a conversion moves a reply CHAIN, so a claimed message's own quote must be the root or another claimed message. Without this the event would be 'move any N messages under any root' — and since a conversion renders no bubble, the oldest claim wins forever, and deleting the convert row is not an undo, one crafted payload could quietly hide unrelated messages under an old root, unattributably. A claimed message that isn't loaded yet has no quote to check and simply stays inline until it arrives, the same degradation as a thread reply whose root is paged out.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 900,
+            "created_at": 1700000900
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Kicking off the migration",
+            "ts": 1700000900000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 901,
+            "created_at": 1700000901
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "Coffee run — anyone?",
+            "ts": 1700000901000,
+            "uid": "user-bob-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 902,
+            "created_at": 1700000902
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "The invoice is paid",
+            "ts": 1700000902000,
+            "uid": "user-charlie-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 903,
+            "created_at": 1700000903
+          },
+          "decrypted_payload": {
+            "name": "Dana",
+            "text": "Which box first?",
+            "ts": 1700000903000,
+            "uid": "user-dana-1",
+            "replyTo": {
+              "id": 900,
+              "name": "Alice",
+              "snippet": "Kicking off the migration"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 920,
+            "created_at": 1700000920
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 900,
+            "ids": [
+              901,
+              902,
+              903
+            ],
+            "name": "Bob",
+            "uid": "user-bob-1",
+            "ts": 1700000920000
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "900": 0,
+          "901": 0,
+          "902": 0,
+          "903": 900
+        },
+        "reply_counts": {
+          "900": 1,
+          "901": 0,
+          "902": 0,
+          "903": 0
+        },
+        "first_reply": {
+          "900": 903
+        }
+      },
+      "expected_thread_items": {
+        "900": [
+          900,
+          903
+        ],
+        "note": "Only the message that really replied to 900 is in its thread; naming the other two moved nothing."
+      },
+      "expected_thread_list": {
+        "note": "Only the id whose claim actually held (903) is in a thread, so the row counts one reply, not the three the event named.",
+        "rows": [
+          { "root": 900, "root_loaded": true, "name": "Alice", "snippet": "Kicking off the migration", "count": 1 }
+        ]
+      },
+      "expected_main_feed": {
+        "900": true,
+        "901": true,
+        "902": true,
+        "903": false
+      },
+      "expected_main_feed_unconverted": {
+        "900": true,
+        "901": true,
+        "902": true,
+        "903": true
+      },
+      "expected_inline_chain": {
+        "900": [],
+        "901": [],
+        "902": []
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "901": {
+            "id": 901,
+            "name": "Bob",
+            "snippet": "Coffee run — anyone?"
+          }
+        },
+        "thread": {
+          "901": {
+            "id": 901,
+            "name": "Bob",
+            "snippet": "Coffee run — anyone?"
+          },
+          "903": {
+            "id": 900,
+            "name": "Alice",
+            "snippet": "Kicking off the migration"
+          }
+        }
       }
     }
   ]

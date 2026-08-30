@@ -112,11 +112,8 @@ struct NativeChatScreen: View {
     // the controller; the wire markdown is read from it at send (#890).
     @State private var composerController = ComposerFieldController()
     @AppStorage("formatAsYouType") private var formatAsYouType = true
-    // The open reply-thread view's root id (nil = closed) and the header
-    // stand-in while that root isn't loaded — frozen at open, like the web's
-    // threadFallback (chat.js openThread's ref argument).
+    // The open reply-thread view's root id (nil = closed).
     @State private var threadRootID: Int64?
-    @State private var threadFallback: ReplyRef?
     // A jump whose target lives only in its thread (search hit, media-sheet
     // jump, a notification's newest unread): the view's row to land on + its
     // wave — the feed's danceID/danceTick twins for the thread surface
@@ -128,6 +125,17 @@ struct NativeChatScreen: View {
     // The notification-tap thread-reply check ran for this open (one-shot,
     // like the unread anchor it complements — landOnUnreadThreadReply).
     @State private var unreadThreadChecked = false
+    // The feed's inline status line (FeedNoteBar, under the header): a jump
+    // that has to page history back for its target says so, and says why when
+    // it can't reach it. `revealing` is the target of the walk in flight —
+    // one at a time, so a second tap can't stack walks.
+    @State private var feedNote: String?
+    @State private var feedNoteGen = 0
+    @State private var revealing: Int64?
+    // A jump target was consumed for this open (search hit, media sheet, or a
+    // notification tap carrying its message id) — the guess-work fallback
+    // stands down when the tap said exactly where to land.
+    @State private var jumpTargeted = false
     // Where the open thread presents (thread-pane spec §6, the iPad slice):
     // in a REGULAR horizontal size class it docks — a flush right-hand pane
     // beside the feed with its own composer, Slack-style; compact keeps the
@@ -224,6 +232,19 @@ struct NativeChatScreen: View {
         let evidence: ReportEvidence
         var id: Int64 { evidence.sid }
     }
+    // A message's "Convert to thread" action: the chain to move, held while the
+    // confirm is up. The ids are snapshotted at the tap, so what moves is what
+    // the person was looking at — not a set re-derived after the fact.
+    @State private var convertTarget: ConvertTarget?
+    // Set in the SAME update as convertTarget: the alert's message closure is
+    // evaluated before any onChange could seed it, and again as it dismisses
+    // (target already nil), so the count can't be read through the optional.
+    @State private var convertCount = 0
+    struct ConvertTarget: Identifiable {
+        let root: Int64
+        let ids: [Int64]
+        var id: Int64 { root }
+    }
     // The header/composer overlay heights (probes above) — the feed extends
     // under both and rests content between them via content insets.
     @State private var headerHeight: CGFloat = 0
@@ -249,6 +270,9 @@ struct NativeChatScreen: View {
     // DMs and groups alike, hidden on app threads (they have no chat feed
     // of shared content to inventory).
     @State private var showMediaView = false
+    // The Threads list — this chat's threads, freshest first, so one you
+    // missed is findable rather than lost behind a notification.
+    @State private var showThreadList = false
     // End conversation (#578): the destructive confirm, and the closed
     // banner's in-flight / refusal state (inline copy, never an alert).
     @State private var showEndConfirm = false
@@ -429,6 +453,12 @@ struct NativeChatScreen: View {
                     // A DM partner renamed themself past my name for them
                     // (#577): the keep/adopt choice, inline under the header.
                     RenameBanner(store: store, thread: thread)
+                    // The feed's inline status line — a jump that has to page
+                    // history back for its target, and why when it can't
+                    // reach it. Inside the measured stack on purpose: the
+                    // feed's rest inset grows with it, so the note takes real
+                    // layout space instead of floating over the transcript.
+                    FeedNoteBar(feedNote)
                 }
                 // Measured for the feed's rest inset (the feed extends under
                 // the header; the probe never shapes layout).
@@ -458,6 +488,20 @@ struct NativeChatScreen: View {
                             threadName: thread.title, evidence: target.evidence)
                     .presentationDetents([.medium, .large])
             }
+            // "Convert to thread" confirms, because it reorganises the chat for
+            // EVERYONE and, in v1, can't be undone. As its own modifier: this
+            // body is a long chain, and the alert inline pushed the type-checker
+            // over its budget.
+            .modifier(ConvertToThreadConfirm(target: $convertTarget, count: convertCount) { root, ids in
+                // A conversion that can't reach the server has to SAY so:
+                // nothing about a failed one is visible — the chain stays
+                // where it was, exactly as if nobody had converted anything —
+                // so after confirming a one-way act the reader would be left
+                // believing it happened. The inline note bar, never a toast.
+                if !model.convertToThread(root: root, ids: ids) {
+                    showFeedNote("Those replies didn't move — you're offline.")
+                }
+            })
             // An iPad multitasking resize can flip the size class with a
             // thread open — the presentation follows live (threadDocked is
             // derived), and this hands the thread's composer state across so
@@ -511,6 +555,18 @@ struct NativeChatScreen: View {
                     }
                 }
             }
+            // Coming back to the app with a thread pane open: the caret belongs
+            // to the CHANNEL's composer, not the pane's (Paul, 2026-08-29) —
+            // you return to a conversation, not to the reply you were parked
+            // in. Only ever a HANDOFF, never a claim: a keyboard that was up
+            // moves over, a keyboard that was down stays down (closeThread's
+            // rule). Deliberate moves INTO the pane — opening a thread, a
+            // pane bubble's Reply, a notification landing — are untouched.
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active, threadDocked, threadRootID != nil, paneFocused else { return }
+                paneFocused = false
+                composerFocused = true
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
@@ -536,6 +592,21 @@ struct NativeChatScreen: View {
                                 }
                             }
                             .pickerStyle(.inline)
+                        }
+                        // …then this chat's threads, listed. A view switch, so
+                        // it rides the kebab with the pickers above it and
+                        // ahead of the management verbs — the order the web's
+                        // ▤ menu uses. Present exactly while the chat HAS a
+                        // thread, so one someone else starts mid-conversation
+                        // surfaces the row (the model republishes) and a chat
+                        // where nobody has ever used "Reply in thread" is
+                        // exactly as it was.
+                        if !model.threadListRows.isEmpty {
+                            Button {
+                                showThreadList = true
+                            } label: {
+                                Label("Threads", systemImage: "bubble.left.and.bubble.right")
+                            }
                         }
                         // Group management (Mac parity: View Members / Rename).
                         if isGroup {
@@ -623,6 +694,17 @@ struct NativeChatScreen: View {
                                  showMembers = false
                                  path.append(.thread(id))
                              })
+            }
+            // The Threads list. A sheet, not a dock: iPhone has no room for a
+            // second column, and the iPad's docked pane is where a tapped row
+            // lands anyway — so the list is the transient index you come out
+            // of, the same way Media, Links & Docs works.
+            .sheet(isPresented: $showThreadList) {
+                ThreadListSheet(model: model,
+                                onOpen: { root in
+                                    showThreadList = false
+                                    openThread(root)
+                                })
             }
             .sheet(isPresented: $showRename) { RenameGroupSheet(store: store, thread: thread) }
             .sheet(isPresented: $showGroupApps) { GroupAppsSheet(model: model) }
@@ -760,25 +842,19 @@ struct NativeChatScreen: View {
     @State private var mountSpan: Perf.Span?
     @State private var mountEnded = false
 
-    // A search hit lands ON its message: page history until the target is
-    // loaded, then jump-and-wave. (The open still lands at the bottom first —
-    // the walk is bounded so a hit deeper than ~8 pages stays un-jumped
-    // rather than risking a watchdog-length stall.)
+    // A search hit — or a notification tap's stamped message — lands ON its
+    // message: jumpAndWave pages history back for it through reveal() when it
+    // isn't loaded (the open still lands at the bottom first), and says so
+    // inline when the walk can't reach it — a target deeper than the jump's
+    // reach is explained rather than silently ignored.
+    // (This used to carry its own hand-rolled walk ending in a bare `return`.)
     private func runPendingJump() {
         guard let j = Self.pendingJump, j.thread == thread.id, model.ready else { return }
         Self.pendingJump = nil
-        Task {
-            var tries = 0
-            while !model.messages.contains(where: { $0.id == j.message }),
-                  !model.exhausted, tries < 8 {
-                tries += 1
-                await model.loadOlder()
-                try? await Task.sleep(nanoseconds: 550_000_000)
-            }
-            guard model.messages.contains(where: { $0.id == j.message }) else { return }
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            jumpAndWave(j.message)
-        }
+        // This open has a real target, so the notification tap's no-id
+        // heuristic must stand down (landOnUnreadThreadReply).
+        jumpTargeted = true
+        jumpAndWave(j.message)
     }
 
     // The feed column — the scrolling transcript, the lifted thread overlay
@@ -877,12 +953,25 @@ struct NativeChatScreen: View {
                 landOnUnreadThreadReply()
             }
         }
+        // A notification tap for the chat that's ALREADY on screen: nothing
+        // re-appears and model.ready never flips, so the route posts and the
+        // pending jump is consumed here (the store catch-up below folds the
+        // NSE's row, and the walk waits for it).
+        .onReceive(NotificationCenter.default.publisher(for: .lchatJumpToMessage)) { _ in
+            runPendingJump()
+        }
         // Foregrounding with this chat on screen: merge whatever the NSE
         // filed while we were suspended straight from disk — the pushed
         // message shows before the socket reconnects and re-pulls.
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
-            Task { await model.catchUpFromStore() }
+            Task {
+                await model.catchUpFromStore()
+                // A jump armed by a tap that beat this foreground (or landed
+                // while the fold was still in flight) gets its second chance
+                // once the pushed row is actually in hand.
+                runPendingJump()
+            }
         }
         .onAppear {
             // The mount clock starts at the OPENING appear only — modal
@@ -896,20 +985,24 @@ struct NativeChatScreen: View {
         }
     }
 
-    // A notification tap for a reply that lives only in its thread: the tap
-    // routes at THREAD granularity (no message id), the feed's unread anchor
-    // (performInitialAnchor) searches its own rows and never sees the hidden
-    // reply, and the open chat marks itself read on arrival — so the reader
-    // tapped a banner and saw an unchanged transcript. When EVERY unread is
-    // one of those, open the newest one's thread and land on it (jumpAndWave
-    // → jumpIntoThread). The all-or-nothing gate lives in the pure
-    // unreadThreadJump: with even one unread visible in the transcript the
-    // feed's own anchor is already right (it lands on the OLDEST unread), and
-    // opening a thread over it would cover the unreads the reader came for.
-    // Same trigger as that anchor (the tap's cutoff — set only on a push
-    // tap), same one-shot per open. Routing stays where it is
+    // The FALLBACK for a notification tap that couldn't say which message it
+    // was about. A tap normally carries the NSE's stamped row id and lands on
+    // it exactly (runPendingJump); a tap that doesn't — a push the extension
+    // couldn't decrypt, a banner delivered before the stamp existed, an older
+    // server that sends no id — still routes at THREAD granularity, and then
+    // the feed's unread anchor (performInitialAnchor) searches its own rows
+    // and never sees a reply hidden in its thread, while the open chat marks
+    // itself read on arrival: the reader tapped a banner and saw an unchanged
+    // transcript. When EVERY unread is one of those, open the newest one's
+    // thread and land on it (jumpAndWave → jumpIntoThread). The all-or-nothing
+    // gate lives in the pure unreadThreadJump: with even one unread visible in
+    // the transcript the feed's own anchor is already right (it lands on the
+    // OLDEST unread), and opening a thread over it would cover the unreads the
+    // reader came for. Same trigger as that anchor (the tap's cutoff — set
+    // only on a push tap), same one-shot per open. Routing stays where it is
     // (NotificationRoute / LChatApp): this only reads the cutoff it left.
     private func landOnUnreadThreadReply() {
+        guard !jumpTargeted else { return }
         guard !unreadThreadChecked, let cutoff = unreadCutoff, model.ready else { return }
         unreadThreadChecked = true
         guard let id = ChatFeedModel.unreadThreadJump(in: model.messages,
@@ -952,8 +1045,7 @@ struct NativeChatScreen: View {
     // long-press menu keep working inside the view; reply actions in here
     // resolve to the thread's ROOT via the same startReply path.
     private func threadOverlay(_ rootID: Int64) -> some View {
-        ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
-                        theme: .named(themeName), isGroup: isGroup,
+        ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup,
                         swipeDownCloses: true,
                         jumpTarget: threadJump, jumpTick: threadJumpTick,
                         onClose: closeThread,
@@ -1014,7 +1106,7 @@ struct NativeChatScreen: View {
     // way, so a search hit or notification never dead-ends on "the newest
     // reply" instead of the one asked for.
     private func jumpIntoThread(_ target: ChatFeedModel.Message) {
-        guard let root = target.threadRootID ?? target.reply?.id, root > 0 else { return }
+        guard let root = ChatFeedModel.threadRootID(of: target) else { return }
         openThread(root)
         threadJump = target.id
         threadJumpTick += 1
@@ -1036,6 +1128,21 @@ struct NativeChatScreen: View {
             onDelete: { model.deleteMessage(m.id) },
             onCopy: { UIPasteboard.general.string = m.text },
             onReact: { model.toggleReaction(m.id, emoji: $0) })
+        // "Convert to thread" — only where there IS an inline chain under this
+        // message to move, which is also what keeps it off a message nobody
+        // answered and off the thread view's bubbles (nothing inline hangs off
+        // one). Anyone in the chat may convert: it reorganises where messages
+        // render, it doesn't touch what anyone wrote. The gate is the folded
+        // flag (this runs for every row on screen); the chain itself is walked
+        // at the tap, so what moves is what's on screen at that moment.
+        if m.hasInlineChain {
+            actions.onConvertToThread = {
+                let ids = ChatFeedModel.inlineChainIDs(in: model.messages, root: m.id)
+                guard !ids.isEmpty else { return }
+                convertCount = ids.count // before the target: the alert reads it immediately
+                convertTarget = ConvertTarget(root: m.id, ids: ids)
+            }
+        }
         if !m.mine, let uid = m.raw.uid, !uid.isEmpty {
             let muted = model.mutedPeople.contains(uid)
             actions.senderMuted = muted
@@ -1065,6 +1172,11 @@ struct NativeChatScreen: View {
             composerFocused = true
         }
         actions.onReplyInThread = nil
+        // Nor "Convert to thread": a bubble in here is already in a thread, so
+        // inlineChainIDs finds nothing under it anyway — except on the thread's
+        // own ROOT, which can still have inline replies out in the feed. Tidying
+        // those is a thing you do while looking at the feed, not from in here.
+        actions.onConvertToThread = nil
         return actions
     }
 
@@ -1082,9 +1194,6 @@ struct NativeChatScreen: View {
 
     private func openThread(_ rootID: Int64) {
         guard rootID > 0, threadRootID != rootID else { return }
-        // Freeze the header stand-in NOW (web threadFallback) — the deepest
-        // quoted snapshot in loaded state, in case the root never pages in.
-        threadFallback = model.threadReplyRef(root: rootID)
         // A fresh open lands at the newest reply — never on a stale jump
         // target from an earlier one (jumpIntoThread re-aims right after).
         threadJump = nil
@@ -1109,16 +1218,18 @@ struct NativeChatScreen: View {
         }
     }
 
-    // "Reply in thread" (thread-pane spec §3.5): resolve the tapped message
-    // to its thread's ROOT (replyTarget — replying to a reply continues its
-    // thread), open the thread view pinned to it (a re-tap inside the open
-    // thread just re-arms the root reply), then put the caret in the reply
-    // box — the pane's bar when docked, the channel bar staged to the root
-    // under the overlay. Unlike a tally/quote tap this IS a reply intent, so
-    // the keyboard pops even on the overlay path, which otherwise never
-    // focuses on touch.
+    // "Reply in thread" (thread-pane spec §3.5): resolve the tapped message to
+    // its thread's ROOT (threadTarget — a message already IN a thread
+    // continues it, anything else roots a NEW thread on itself), open the
+    // thread view pinned to it (a re-tap inside the open thread just re-arms
+    // the root reply), then put the caret in the reply box — the pane's bar
+    // when docked, the channel bar staged to the root under the overlay.
+    // Unlike a tally/quote tap this IS a reply intent, so the keyboard pops
+    // even on the overlay path, which otherwise never focuses on touch. This
+    // verb is the ONLY way a thread ever begins; nothing is absorbed into one
+    // by replying.
     private func replyInThread(_ m: ChatFeedModel.Message) {
-        guard let rootID = model.replyTarget(for: m).id, rootID > 0 else { return }
+        guard let rootID = model.threadTarget(for: m).id, rootID > 0 else { return }
         if threadRootID != rootID {
             openThread(rootID)
         } else if !threadDocked {
@@ -1150,7 +1261,6 @@ struct NativeChatScreen: View {
     private func closeThread() {
         guard let rootID = threadRootID else { return }
         withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
-        threadFallback = nil
         threadJump = nil
         // The pane's composer dies with the thread (the web's docked pane
         // block is destroyed on close) — in EITHER presentation: pane state
@@ -1175,16 +1285,16 @@ struct NativeChatScreen: View {
 
     // ---- the docked pane (thread-pane spec §6, regular widths) -----------
 
-    // ReplyThreadView's panel content — header/✕, pinned root, paging note,
-    // reply rows — as a flush right-hand column with its OWN composer at the
-    // bottom, the web's .chatapp-thread-panel--docked. Root-paging and the
+    // ReplyThreadView's panel content — header/✕, paging note, the root and
+    // its replies as one list — as a flush right-hand column with its OWN
+    // composer at the bottom, the web's .chatapp-thread-panel--docked.
+    // Root-paging and the
     // empty-thread auto-close live in ReplyThreadView and ride along
     // unchanged. No onRootPaged: there's no staged banner to refresh — the
     // pane's reply target derives fresh at send.
     private func threadPane(_ rootID: Int64) -> some View {
         VStack(spacing: 0) {
-            ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
-                            theme: .named(themeName), isGroup: isGroup, docked: true,
+            ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup, docked: true,
                             // A jump into a thread lands on THAT reply here
                             // too (#1475): jumpIntoThread opens this pane and
                             // re-aims with the tick, the rows wave via
@@ -1288,9 +1398,9 @@ struct NativeChatScreen: View {
 
     // The pane's send: an ORDINARY replyTo reply — no command routing, no
     // default-command detour (matching the web pane composer). The reply
-    // target derives FRESH here (ChatFeedModel.replyTarget semantics): the
-    // root may have paged in, or the chain's deepest snapshot improved,
-    // since the pane opened.
+    // target derives FRESH here (ChatFeedModel.threadReplyRef): the root may
+    // have paged in since the pane opened, and a loaded root snapshots better
+    // than the frozen quote.
     private func sendPaneDraft() {
         // An edit replaces the message in place — same rule as the channel bar.
         if let id = paneEditingID {
@@ -1331,12 +1441,18 @@ struct NativeChatScreen: View {
     // Scroll to a message and wave it — quote-taps and search hits share this.
     // The near/far animation split lives in the container's scrollTo.
     private func jumpAndWave(_ id: Int64) {
+        guard let target = model.messages.first(where: { $0.id == id }) else {
+            // Not loaded at all — older than the page we hold. Page back for
+            // it rather than doing nothing: this is the ordinary case for the
+            // quote card above a plain reply on a cold-opened chat.
+            reveal(id)
+            return
+        }
         // Loaded but not in the transcript = a thread-only reply whose root
         // is loaded (mainFeedItems): its bubble is in the thread view, so
         // land there. (With the root unloaded it degrades to an inline bubble
         // and the ordinary scroll below finds it.)
-        if let target = model.messages.first(where: { $0.id == id }),
-           !model.feedMessages.contains(where: { $0.id == id }) {
+        if !model.feedMessages.contains(where: { $0.id == id }) {
             jumpIntoThread(target)
             return
         }
@@ -1344,6 +1460,46 @@ struct NativeChatScreen: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             interaction.danceID = id
             interaction.danceTick += 1
+        }
+    }
+
+    // Page history back for a jump target that isn't loaded, then land on it —
+    // the web's revealMessage, the Mac's reveal. Never a silent no-op: the
+    // wait says so inline, and a walk that can't reach the message says which
+    // kind of can't (deleted vs. further back than one jump goes). One walk at
+    // a time.
+    //
+    // Cannot recurse: model.pageBack returning .found means the message IS in
+    // model.messages, so jumpAndWave below takes a loaded path and can't come
+    // back here.
+    private func reveal(_ id: Int64) {
+        guard revealing == nil, id > 0 else { return }
+        revealing = id
+        showFeedNote("Looking for that message…", sticky: true) // the outcome replaces it
+        Task {
+            let reach = await model.pageBack(to: id)
+            revealing = nil
+            showFeedNote(ChatFeedModel.jumpReachNote(reach))
+            guard reach == .found, model.messages.contains(where: { $0.id == id }) else { return }
+            try? await Task.sleep(nanoseconds: 150_000_000) // let the prepended rows land
+            jumpAndWave(id)
+        }
+    }
+
+    // The note answers something the reader just did, so it clears itself
+    // rather than going stale behind a thread switch — the transient-status
+    // convention the busy captions already use here. A note that's still true
+    // while work is in flight ("Looking for that message…") is `sticky`: it's
+    // replaced by the outcome, never timed out from under a walk that runs
+    // long. The generation counter keeps every clear cancel-safe.
+    private static let feedNoteSeconds: TimeInterval = 6
+    private func showFeedNote(_ text: String?, sticky: Bool = false) {
+        feedNote = text
+        feedNoteGen += 1
+        guard text != nil, !sticky else { return }
+        let gen = feedNoteGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.feedNoteSeconds) {
+            if feedNoteGen == gen { feedNote = nil }
         }
     }
 
@@ -1818,8 +1974,24 @@ struct NativeChatScreen: View {
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
-        // Replying to a reply continues its thread: target the TOP message.
-        replyTo = model.replyTarget(for: m)
+        // A second guard alongside the container menus: the overlay's own
+        // bubbles already route Reply through threadMessageActions, which
+        // stages the flagged root, so this catches any OTHER path into
+        // startReply while the overlay owns the composer (a hotkey, a swipe,
+        // a future call site). Under the overlay the channel bar IS the open
+        // thread's reply box — without this the plain verb would quote that
+        // bubble and land the reply in the transcript, out of the thread the
+        // reader is standing in.
+        if let rootID = threadRootID, !threadDocked, model.threadTarget(for: m).id == rootID {
+            stageThreadReply()
+            composerFocused = true
+            return
+        }
+        // Plain Reply quotes the EXACT message tapped — never a root walk.
+        // Replying to a reply stacks another quote in the feed; joining a
+        // thread is the other verb's job ("Reply in thread"), and only that
+        // verb's.
+        replyTo = model.quoteTarget(for: m)
         composerFocused = true
     }
 
@@ -2643,6 +2815,37 @@ private struct PlayerSurface: UIViewControllerRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
+        }
+    }
+}
+
+// 🤖 The "Convert to thread" confirm, as its own modifier: the chat screen's
+// body is a long modifier chain and an inline alert pushed the Swift
+// type-checker past its budget. It confirms at all because a conversion
+// reorganises the chat for EVERYONE and, in v1, can't be undone — and the
+// wording is ChatFeedModel.convertConfirm, so web, Mac and iOS ask the same
+// question.
+private struct ConvertToThreadConfirm: ViewModifier {
+    @Binding var target: NativeChatScreen.ConvertTarget?
+    /// The count, held by the PARENT and set in the same update as `target` —
+    /// so it is already right when SwiftUI first evaluates the message closure,
+    /// and it survives the dismiss (by which time `target` is nil). Reading
+    /// through the optional instead flashed "these 0 replies" at one end or the
+    /// other.
+    let count: Int
+    let convert: (Int64, [Int64]) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert("Convert to Thread", isPresented: Binding(
+            get: { target != nil }, set: { if !$0 { target = nil } })
+        ) {
+            Button("Cancel", role: .cancel) { target = nil }
+            Button("Move") {
+                if let t = target { convert(t.root, t.ids) }
+                target = nil
+            }
+        } message: {
+            Text(ChatFeedModel.convertConfirm(count))
         }
     }
 }
