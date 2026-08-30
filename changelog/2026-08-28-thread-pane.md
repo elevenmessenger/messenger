@@ -12,6 +12,9 @@ stay in the chat exactly where they are.
 it's a button on the message itself: hover any message and it's beside the
 reply arrow, drawn as two speech bubbles so the two are easy to tell apart.
 
+A thread reads as a small chat of its own: the message it's about is simply
+the first message in it, with the replies underneath, all scrolling together.
+
 Threads now open beside the chat on a desktop-sized screen instead of over it.
 Tap a message's "N Replies" tally and the thread docks as a column on the
 right, with its own reply box at the bottom — so you can follow the main

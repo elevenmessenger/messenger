@@ -452,9 +452,10 @@ export function threadTarget(msgs, m) {
 // order. Thread membership is the flag and a direct pointer (threadRootOf):
 // an inline quote chain hanging off the same root is NOT part of the thread,
 // it's ordinary feed conversation. When the root itself has scrolled out of
-// the loaded window the replies still fold (the view renders the quoted
-// snapshot as its header instead). Pure and exported for tests — the thread
-// view re-derives this from current state on every fold, never a cached list.
+// the loaded window the replies still fold — the view's list simply starts at
+// the oldest loaded reply, under its note. Pure and exported for tests — the
+// thread view re-derives this from current state on every fold, never a
+// cached list.
 export function threadItems(msgs, rootSid) {
   if (!rootSid) return []; // 0 is the pending-copy key, never a thread root
   const out = [];
@@ -466,9 +467,9 @@ export function threadItems(msgs, rootSid) {
   // Same order as the feed: confirmed by sid, a still-pending optimistic reply
   // (sid 0) LAST. A plain by-sid sort put the pending copy first, ahead of the
   // root — and for the whole server round-trip the thread view read "root not
-  // loaded", swapped its pinned root for the snapshot fallback, listed the
-  // root as a body bubble, then snapped back on the echo: the blink on every
-  // reply sent from the thread.
+  // loaded": the count jumped, the "original message isn't available" note
+  // flashed, the root sat below the reply answering it, then all snapped back
+  // on the echo — the blink on every reply sent from the thread.
   return out.sort(bySidPendingLast);
 }
 
@@ -613,11 +614,24 @@ export function jumpReachNote(reach) {
   return "";
 }
 
-// The one wording for a thread's size, wherever it's shown: the root's tally
-// and the quote-card thread link read as the same thing because they ARE the
-// same string. Pluralised, and grouped for the locale (1,204 Replies).
+// The one wording for a thread's size, wherever it's shown: the root's tally,
+// the quote-card thread link and the thread view's own header read as the same
+// thing because they ARE the same string. Pluralised, and grouped for the
+// locale (1,204 Replies).
 export function replyCountLabel(n) {
   return n === 1 ? "1 Reply" : `${n.toLocaleString()} Replies`;
+}
+
+// How many REPLIES a threadItems list holds — the list minus its root, when
+// the root is loaded (it's the first item; see threadItems). The thread view
+// renders root and replies as one list now, so "how many rows" and "how many
+// answers" are no longer the same number: a thread nobody has answered yet is
+// one row and must still read "0 Replies", never "1 Reply". Pure and exported
+// so that invariant is pinned by a test rather than re-derived at each render
+// site — native's twin is ChatFeedModel.threadReplyCount.
+export function threadReplyCount(items, rootSid) {
+  if (!items.length) return 0;
+  return items[0].sid === rootSid ? items.length - 1 : items.length;
 }
 
 // Does this reply's quote card double as a link into its thread, and with what
@@ -4091,10 +4105,17 @@ function buildSkeleton(el, ctx) {
   // carries its OWN root-pinned composer, leaving the main one alone. Either
   // way the new reply folds into the open view (render() → root._refreshThread
   // re-derives from current state each fold; the view never caches its list).
+  //
+  // ONE scrolling list, root first: the message a thread is about is simply the
+  // thread's first message, not a pinned box above a second scroll region. A
+  // thread reads as a small chat window — which is what it is — and an
+  // unanswered one is a single bubble instead of a pinned message, a rule and
+  // an empty pane.
   let threadSid = 0; // the open thread's root sid (0 = closed)
-  let threadFallback = null; // { id, name, snippet } — header stand-in while the root isn't loaded
-  let threadEl = null; // { ov, panel, count, rootBox, note, body } while open (ov null when docked)
+  let threadFallback = null; // { id, name, snippet } — the composer's reply target while the root isn't loaded
+  let threadEl = null; // { ov, panel, count, note, body } while open (ov null when docked)
   let threadPaging = false; // paging history backward looking for the root
+  let threadRootShown = false; // did the last fold render the root? (the one prepend the list ever sees)
   let threadDocked = false; // this open used the docked presentation (decided at open time, like every width check)
   let threadOpener = null; // the element that opened the view — focus returns there on close
   let paneBlock = null; // the docked pane's composer block (buildComposerBlock), docked only
@@ -4132,6 +4153,7 @@ function buildSkeleton(el, ctx) {
     const opener = threadOpener;
     threadSid = 0;
     threadFallback = null;
+    threadRootShown = false;
     threadDocked = false;
     threadOpener = null;
     if (threadEl) {
@@ -4185,13 +4207,11 @@ function buildSkeleton(el, ctx) {
     x.setAttribute("aria-label", "Close thread");
     x.onclick = () => closeThread();
     head.append(title, count, x);
-    const rootBox = document.createElement("div");
-    rootBox.className = "chatapp-thread-rootmsg";
     const note = document.createElement("div");
     note.className = "chatapp-thread-note hidden";
     const body = document.createElement("div");
     body.className = "chatapp-thread-msgs";
-    panel.append(head, rootBox, note, body);
+    panel.append(head, note, body);
     if (docked) {
       // The pane's own composer, pinned to the thread root: a SECOND
       // buildComposerBlock instance. fixedReply derives the target fresh per
@@ -4234,7 +4254,7 @@ function buildSkeleton(el, ctx) {
       });
       composerWrap.appendChild(paneBlock.el);
       panel.appendChild(composerWrap);
-      return { ov: null, panel, count, rootBox, note, body };
+      return { ov: null, panel, count, note, body };
     }
     const ov = document.createElement("div");
     ov.className = "chatapp-thread";
@@ -4242,7 +4262,7 @@ function buildSkeleton(el, ctx) {
     dim.className = "chatapp-thread-dim";
     dim.onclick = () => closeThread(); // tapping the dimmed transcript leaves the thread
     ov.append(dim, panel);
-    return { ov, panel, count, rootBox, note, body };
+    return { ov, panel, count, note, body };
   };
 
   // Thread rows reuse the feed's exact bubble machinery — renderItem +
@@ -4263,36 +4283,20 @@ function buildSkeleton(el, ctx) {
     const msgs = ((ctx.getState() || {}).msgs) || [];
     const items = threadItems(msgs, threadSid);
     // The whole thread got deleted under the open view — nothing left to show.
+    // A loaded root with no replies is NOT that: items is [root], and a thread
+    // someone just started must stay open to be replied to.
     if (!items.length && !threadPaging) return closeThread();
+    // Length-guarded: the close above only fires on a SETTLED view, so an
+    // empty list still reaches here while paging hunts for the root.
     const rootLoaded = !!(items.length && items[0].sid === threadSid);
-    const replies = rootLoaded ? items.slice(1) : items;
-    threadEl.count.textContent = replies.length === 1 ? "1 reply" : replies.length + " replies";
-    if (rootLoaded) {
-      const m = items[0];
-      if (threadEl.rootBox.dataset.mode !== "msg") {
-        threadEl.rootBox.textContent = ""; // swap out the snapshot fallback
-        threadEl.rootBox.dataset.mode = "msg";
-      }
-      // The pinned root is a real keyed bubble, sans separator and sans its own
-      // tally (the replies ARE the panel). Same soft-rev split as viewItems so
-      // a reaction patches the row in place, never rebuilding the bubble.
-      const reactSig = (m.reactions || []).map((r) => `${r.emoji}${r.count}`).join(",");
-      threadKeyed(threadEl.rootBox, [{ ...m, timeSep: null, cont: false, replyCount: 0, replyRoot: 0, vrev: `${m.rev}|root`, srev: reactSig }]);
-    } else if (threadEl.rootBox.dataset.mode !== "fall") {
-      threadEl.rootBox.textContent = "";
-      threadEl.rootBox.dataset.mode = "fall";
-      // Root not loaded (yet): the quoted snapshot stands in as the header.
-      const fall = document.createElement("div");
-      fall.className = "chatapp-thread-rootfall";
-      const who = document.createElement("div");
-      who.className = "reply-quote-name";
-      who.textContent = (threadFallback && threadFallback.name) || "";
-      const txt = document.createElement("div");
-      txt.className = "chatapp-thread-fallsnippet";
-      txt.textContent = (threadFallback && threadFallback.snippet) || "";
-      fall.append(who, txt);
-      threadEl.rootBox.appendChild(fall);
-    }
+    // The header counts the REPLIES, never the root — the one place the tally
+    // still appears in this view, in the same words as the tally that opened it.
+    threadEl.count.textContent = replyCountLabel(threadReplyCount(items, threadSid));
+    // With the root in the list there's no snapshot header to stand in for it:
+    // while it's missing the note carries that job alone and the list simply
+    // starts at the oldest loaded reply. (The frozen quote lives on in
+    // threadFallback, which is what the composer replies TO until the root
+    // pages in.)
     const noteText = threadPaging
       ? "Loading the start of this thread…"
       : rootLoaded ? "" : "The original message isn't available — showing its replies.";
@@ -4300,9 +4304,24 @@ function buildSkeleton(el, ctx) {
     threadEl.note.classList.toggle("hidden", !noteText);
     // Follow the newest reply like the feed does, but only when already there —
     // a reader scrolled up a long thread isn't yanked down by a live arrival.
-    const follow = threadEl.body.scrollHeight - threadEl.body.scrollTop - threadEl.body.clientHeight < 80 || !threadEl.body.childElementCount;
-    threadKeyed(threadEl.body, viewItems(replies));
-    if (follow) threadEl.body.scrollTop = threadEl.body.scrollHeight;
+    const body = threadEl.body;
+    const follow = body.scrollHeight - body.scrollTop - body.clientHeight < 80 || !body.childElementCount;
+    const prevHeight = body.scrollHeight;
+    // One keyed list, root first, straight through viewItems — so the root
+    // gets the same separators, run-grouping and in-place reaction/edit
+    // patching every other row has. Its own "N Replies" tally comes back
+    // non-zero here and is hidden by CSS, like every other row's: inside the
+    // view they'd all point at where the reader is already standing.
+    threadKeyed(body, viewItems(items));
+    if (follow) body.scrollTop = body.scrollHeight;
+    else if (rootLoaded && !threadRootShown) {
+      // The root just paged in ABOVE what the reader is looking at — the only
+      // prepend this list ever sees. Re-anchor the way the feed's scroll-back
+      // does, so the rows they're reading stay put instead of being shunted
+      // down by the height the root (and its day separator) just added.
+      body.scrollTop += body.scrollHeight - prevHeight;
+    }
+    threadRootShown = rootLoaded;
   };
   root._refreshThread = refreshThread;
 

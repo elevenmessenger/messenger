@@ -90,7 +90,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems, threadItems, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget, jumpReachNote, pageResult, feedNearBottom, feedGlideToBottom, feedCancelGlide } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems, threadReplyCount, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget, jumpReachNote, pageResult, feedNearBottom, feedGlideToBottom, feedCancelGlide } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
@@ -1260,8 +1260,9 @@ await test("chat: quoteTarget vs threadTarget — the two reply verbs", () => {
 await test("chat: threadItems keeps the root FIRST while an optimistic reply is still pending (the thread-view blink)", () => {
   // A just-sent reply folds pending with sid 0 until its echo lands. Sorted
   // by bare sid it landed AHEAD of the root, so refreshThread read "root not
-  // loaded" for one round-trip — pinned root wiped for the snapshot fallback,
-  // root listed as a body bubble, then all snapped back: the blink.
+  // loaded" for one round-trip — the header count jumped, the "original
+  // message isn't available" note flashed, the root sat below the reply that
+  // answers it, then all snapped back: the blink.
   const msgs = [
     { id: "m1", sid: 1, name: "Al", text: "root", ts: 1, reply: null, rev: 0 },
     { id: "m3", sid: 3, name: "Cy", text: "re", ts: 3, reply: { id: 1, name: "Al", snippet: "root", thread: true }, rev: 0 },
@@ -1464,8 +1465,22 @@ await test("chat: jumpReachNote — a jump that can't land always says why, and 
 await test("chat: replyCountLabel pluralises and localises — one wording for the tally and the quote card's thread link", () => {
   assert.equal(replyCountLabel(1), "1 Reply", "never '1 Replies'");
   assert.equal(replyCountLabel(2), "2 Replies");
-  assert.equal(replyCountLabel(0), "0 Replies", "the zero case reads as a plural too (never rendered — the tally hides)");
+  assert.equal(replyCountLabel(0), "0 Replies", "the zero case reads as a plural too — the thread view's header shows it (a message's tally hides at 0)");
   assert.equal(replyCountLabel(1204), (1204).toLocaleString() + " Replies", "digits are locale-grouped");
+});
+
+await test("chat: threadReplyCount counts the ANSWERS, not the rows — an unanswered thread reads 0", () => {
+  const root = { sid: 1 };
+  const a = { sid: 2 };
+  const b = { sid: 3 };
+  // The root is a row in the thread's list now, so rows ≠ replies: a thread
+  // nobody has answered is one row and must still read "0 Replies".
+  assert.equal(threadReplyCount([root], 1), 0, "just the root — nobody has replied");
+  assert.equal(replyCountLabel(threadReplyCount([root], 1)), "0 Replies", "never '1 Reply' for an empty thread");
+  assert.equal(threadReplyCount([root, a, b], 1), 2, "root + two answers");
+  // Root paged out (threadItems drops it): every loaded row IS a reply.
+  assert.equal(threadReplyCount([a, b], 1), 2, "unloaded root — the whole list is replies");
+  assert.equal(threadReplyCount([], 1), 0, "nothing loaded at all");
 });
 
 await test("chat: reactions, edits, deletes fold as host translations of server frames", () => {
