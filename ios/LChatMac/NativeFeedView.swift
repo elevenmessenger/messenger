@@ -123,6 +123,10 @@ struct NativeFeedView: View {
         // scrolled-away-by-itself feed). Stale only while nothing is moving —
         // when it is stale, it is also still correct.
         var centreRef: NativeFeedModelCache.FeedScrollAnchor?
+        // Coalesces the re-pin that follows a viewport resize: a live divider
+        // drag fires per pixel, and one verify loop per tick would fight
+        // itself. One pin, a beat after the size settles.
+        var resizePinDebounce: DispatchWorkItem?
     }
     @StateObject private var frames = FrameStore()
 
@@ -661,14 +665,30 @@ struct NativeFeedView: View {
                     proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                 }
             }
-            // Staged attachments live INSIDE the input pill, so staging and
-            // unstaging resize the composer inset — keep the newest message
-            // pinned through it when the reader was at the bottom.
-            .onChange(of: staged.isEmpty) { _, _ in
-                if let last = model.feedMessages.last?.id,
-                   let f = frames.rows[last], f.minY < frames.viewport.height + 150 {
-                    pinUntilSettled(proxy)
-                }
+            // The composer band is part of this pane's layout, and it moves for
+            // more reasons than the old `staged.isEmpty` gate (one boolean edge)
+            // could see: a staged photo grows it TWICE — the upload box, then
+            // the decoded thumbnail — and a reply banner arming, a draft
+            // wrapping to a second line or the window resizing all move it too.
+            // Every one of those shrinks the scroll viewport, and SwiftUI keeps
+            // the content's offset from the top, so the newest message slides
+            // below the fold behind the band. The photo's SECOND growth had no
+            // re-pin at all: the jump on uploading a photo. The viewport's own
+            // measured height (it is already the inset-reduced height —
+            // safeAreaInset shrinks this ScrollView's frame) catches all of
+            // them.
+            .onChange(of: viewportHeight) { old, new in
+                guard old > 0, new != old, let last = model.feedMessages.last?.id,
+                      let f = frames.rows[last] else { return }
+                // Was the reader at the bottom BEFORE the viewport changed? The
+                // rows have not moved yet, so the OLD height is the honest
+                // reading — against the new one, a reader the band has just
+                // covered reads as "scrolled away" and gets left there.
+                guard f.minY < old + 150 else { return }
+                frames.resizePinDebounce?.cancel()
+                let pin = DispatchWorkItem { pinUntilSettled(proxy) }
+                frames.resizePinDebounce = pin
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: pin)
             }
             // Opening a chat lands at the newest message — and STAYS there:
             // one pin isn't enough, because rows materialise with their real
@@ -1004,21 +1024,11 @@ struct NativeFeedView: View {
     // newest message but has no row here — keying the verify on it would
     // never settle, and the feed would stay hidden.
     private func lastRowFlush() -> Bool {
-        guard let id = model.feedMessages.last?.id, let f = frames.rows[id] else { return false }
-        let vh = frames.viewport.height
-        guard vh > 0 else { return false }
-        // Short chat: the whole log fits (content height = last.maxY -
-        // first.minY, independent of the offset), top-aligned — flush means the
-        // first row starts at/after the top and the last row's bottom isn't
-        // shoved past the viewport bottom.
-        if let firstID = model.feedMessages.first?.id, let ff = frames.rows[firstID],
-           f.maxY - ff.minY <= vh {
-            return ff.minY >= -2 && f.maxY <= vh + 2
-        }
-        // Tall chat: the newest row's bottom must be in the lower half of the
-        // viewport and not below its bottom edge — never the negative maxY of
-        // the stranded-above wedge.
-        return f.maxY > vh * 0.5 && f.maxY <= vh + 2
+        guard let id = model.feedMessages.last?.id else { return false }
+        return FeedGeometry.lastRowIsFlush(
+            last: frames.rows[id],
+            first: model.feedMessages.first.flatMap { frames.rows[$0.id] },
+            viewportHeight: frames.viewport.height)
     }
 
     // Pin to the bottom sentinel and VERIFY it landed: the frame store knows

@@ -44,6 +44,41 @@ public enum FeedGeometry {
         return .init(rowID: ref.key, fraction: fraction)
     }
 
+    // Whether the newest row is genuinely resting at the viewport's bottom (a
+    // tall chat pinned) or, for a chat too short to fill it, fully visible from
+    // the top. The pin verify's question — and the one that decides whether a
+    // cold feed is revealed or kept hidden for another round.
+    //
+    // `viewportHeight` is the SCROLL VIEW's own height, which on the Mac feed
+    // is already the composer-reduced one: a bottom `safeAreaInset` shrinks the
+    // scroll view's frame, so a pinned last row sits at ≈ viewportHeight and
+    // nothing has to be subtracted for the band. (Measured off-screen, 2026-08:
+    // a 500pt pane with a 120pt inset reports 380 and pins its last row at
+    // 379.) Do not "correct" for the inset here — that double-count is what
+    // made the verify never settle.
+    //
+    // Both rects are in the scroll content's space (a row on screen has
+    // 0 <= minY <= viewportHeight). The rule's job is to tell a genuine pin
+    // apart from the #900 wedge: a layout race can leave the offset past the
+    // content's end with every row ABOVE the viewport at a NEGATIVE maxY, and
+    // the bare `maxY <= height` test called that flush and revealed a blank
+    // pane. A pinned last row has a POSITIVE maxY near the bottom; the lower
+    // bound stays loose because a row still materialising at an estimated
+    // height (and the typing bubble sitting below the newest row) must not flap
+    // the verify.
+    public static func lastRowIsFlush(last: CGRect?, first: CGRect?,
+                                      viewportHeight: CGFloat) -> Bool {
+        guard let last, viewportHeight > 0 else { return false }
+        // Short chat: the whole log fits (content height = last.maxY -
+        // first.minY, independent of the offset), top-aligned — flush means the
+        // first row starts at/after the top and the last row's bottom isn't
+        // shoved past the viewport bottom.
+        if let first, last.maxY - first.minY <= viewportHeight {
+            return first.minY >= -2 && last.maxY <= viewportHeight + 2
+        }
+        return last.maxY > viewportHeight * 0.5 && last.maxY <= viewportHeight + 2
+    }
+
     // Whether the newest row is close enough to the bottom to count as "the
     // reader is at the bottom" — the gate on following new arrivals, and (in
     // the scroll memory) on storing no anchor at all.
