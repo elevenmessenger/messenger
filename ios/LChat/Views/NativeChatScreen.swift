@@ -2786,6 +2786,10 @@ private struct PlayerSurface: UIViewControllerRepresentable {
 private struct ConvertToThreadConfirm: ViewModifier {
     @Binding var target: NativeChatScreen.ConvertTarget?
     let convert: (Int64, [Int64]) -> Void
+    // The message is re-evaluated as the alert dismisses, by which time
+    // `target` is already nil — so the count is held here rather than read
+    // through it, or the sentence flashes "these 0 replies" on the way out.
+    @State private var count = 0
 
     func body(content: Content) -> some View {
         content.alert("Convert to Thread", isPresented: Binding(
@@ -2797,7 +2801,10 @@ private struct ConvertToThreadConfirm: ViewModifier {
                 target = nil
             }
         } message: {
-            Text(ChatFeedModel.convertConfirm(target?.ids.count ?? 0))
+            Text(ChatFeedModel.convertConfirm(count))
+        }
+        .onChange(of: target?.ids.count) { _, n in
+            if let n { count = n }
         }
     }
 }
