@@ -90,7 +90,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems, threadItems, threadReplyCount, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget, jumpReachNote, pageResult, feedNearBottom, feedGlideToBottom, feedCancelGlide } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems, threadReplyCount, threadListItems, threadListSignature, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget, jumpReachNote, pageResult, feedNearBottom, feedGlideToBottom, feedCancelGlide } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
@@ -1295,6 +1295,82 @@ await test("chat: inMainFeed — a reply made in a thread lives only there (whil
   // carry it. Native's threadRoots skips id 0 the same way.
   const pending = bySidIndex([{ id: "cabc", sid: 0, pending: true }]);
   assert.equal(inMainFeed({ sid: 6, reply: { id: 0, name: "", snippet: "", thread: true } }, pending), true, "flagged with no resolvable root shows inline, even mid-send");
+});
+
+await test("chat: threadListItems lists only deliberate threads, newest activity first", () => {
+  const msgs = [
+    { id: "m1", sid: 1, name: "James", text: "trying lots of things", raw: { text: "trying lots of things" }, ts: 1, reply: null, rev: 0 },
+    { id: "m2", sid: 2, name: "Paul", text: "writing pipeline", raw: { text: "writing pipeline" }, ts: 2, reply: null, rev: 0 },
+    { id: "m3", sid: 3, name: "Ciara", text: "the Evan link", raw: { text: "the Evan link" }, ts: 3, reply: null, rev: 0 },
+    // A plain quote reply on m3 — an inline aside. It carries no tally on its
+    // root and no thread to come back to, so it must NOT put m3 in the list.
+    { id: "m4", sid: 4, name: "Paul", text: "nice", raw: { text: "nice" }, ts: 4, reply: { id: 3, name: "Ciara", snippet: "the Evan link" }, rev: 0 },
+    // James's thread: two replies, the older activity.
+    { id: "m5", sid: 5, name: "Paul", text: "which ones?", raw: { text: "which ones?" }, ts: 5, reply: { id: 1, name: "James", snippet: "trying lots of things", thread: true }, rev: 0 },
+    { id: "m6", sid: 6, name: "James", text: "these", raw: { text: "these" }, ts: 6, reply: { id: 1, name: "James", snippet: "trying lots of things", thread: true }, rev: 0 },
+    // Paul's thread: one reply, but the LATEST one in the chat.
+    { id: "m7", sid: 7, name: "Ciara", text: "shipping when?", raw: { text: "shipping when?" }, ts: 7, reply: { id: 2, name: "Paul", snippet: "writing pipeline", thread: true }, rev: 0 },
+  ];
+  const rows = threadListItems(msgs);
+  assert.deepEqual(rows.map((r) => r.rootSid), [2, 1], "sorted by LAST REPLY, not root age — the quote-replied m3 never appears");
+  assert.deepEqual(rows.map((r) => r.count), [1, 2], "each root's tally counts only its thread's replies");
+  assert.deepEqual(rows.map((r) => r.name), ["Paul", "James"], "the row is headed by the ROOT's author, never the replier's");
+  assert.equal(rows[0].snippet, "writing pipeline", "and by the root's own snippet, re-derived from the loaded message");
+  assert.ok(rows.every((r) => r.rootLoaded), "both roots are in the window");
+  assert.deepEqual(rows.map((r) => r.last.sid), [7, 6], "`last` is the newest message in each thread — the sort key");
+  assert.deepEqual(threadListItems([]), [], "an empty window has no threads");
+  assert.deepEqual(threadListItems(msgs.slice(0, 4)), [], "a chat with only quote replies has no threads at all — the ▤ row stays away");
+});
+
+await test("chat: threadListItems keeps a thread whose root is unloaded, headed by the quoted snapshot", () => {
+  // Cold-open a busy chat: the loaded page starts after the root, exactly the
+  // case the thread view's own header falls back for.
+  const page = [
+    { id: "m50", sid: 50, name: "Bo", text: "chatter", raw: { text: "chatter" }, ts: 1, reply: null, rev: 0 },
+    { id: "m51", sid: 51, name: "Cy", text: "re", raw: { text: "re" }, ts: 2, reply: { id: 7, name: "Al", snippet: "old root", thread: true }, rev: 0 },
+    // A second reply into the same thread. Every thread send derives its
+    // target from the ROOT (threadTarget), so both point straight at sid 7 —
+    // one row, not one per reply, even with nothing of the top loaded.
+    { id: "m52", sid: 52, name: "Al", text: "re-re", raw: { text: "re-re" }, ts: 3, reply: { id: 7, name: "Al", snippet: "old root", thread: true }, rev: 0 },
+  ];
+  const rows = threadListItems(page);
+  assert.equal(rows.length, 1, "one thread, not one row per reply");
+  assert.equal(rows[0].rootSid, 7);
+  assert.equal(rows[0].rootLoaded, false, "the row knows it's showing a stand-in");
+  assert.equal(rows[0].name, "Al", "the quoted snapshot's author heads the row");
+  assert.equal(rows[0].snippet, "old root", "…and its snippet — the same fallback the thread view's header uses");
+  assert.equal(rows[0].count, 2, "both replies count");
+  // The root pages in: the row is now headed by the live message.
+  const withRoot = [{ id: "m7", sid: 7, name: "Al", text: "old root, edited", raw: { text: "old root, edited" }, ts: 0, reply: null, rev: 1 }, ...page];
+  const after = threadListItems(withRoot);
+  assert.equal(after[0].rootLoaded, true);
+  assert.equal(after[0].snippet, "old root, edited", "a loaded root's snippet wins over the snapshot the replies carry");
+});
+
+await test("chat: threadListItems floats a thread with a still-pending reply to the top", () => {
+  const msgs = [
+    { id: "m1", sid: 1, name: "Al", text: "a", raw: { text: "a" }, ts: 1, reply: null, rev: 0 },
+    { id: "m2", sid: 2, name: "Bo", text: "b", raw: { text: "b" }, ts: 2, reply: null, rev: 0 },
+    { id: "m9", sid: 9, name: "Cy", text: "re b", raw: { text: "re b" }, ts: 9, reply: { id: 2, name: "Bo", snippet: "b", thread: true }, rev: 0 },
+    // Just sent into a's thread — no sid until the echo lands, but visibly the
+    // newest thing in the chat. bySidPendingLast already says so; the list
+    // must agree, or your own reply would sort your thread to the bottom.
+    { id: "cabc", sid: 0, cid: "abc", pending: true, name: "Me", text: "sending…", raw: { text: "sending…" }, ts: 20, reply: { id: 1, name: "Al", snippet: "a", thread: true }, rev: 0 },
+  ];
+  assert.deepEqual(threadListItems(msgs).map((r) => r.rootSid), [1, 2], "the thread you just replied in is top of the list");
+});
+
+await test("chat: threadListSignature changes exactly when the rendered list would", () => {
+  const rows = [
+    { rootSid: 2, count: 1, name: "Paul", snippet: "writing pipeline" },
+    { rootSid: 1, count: 2, name: "James", snippet: "trying lots" },
+  ];
+  const sig = threadListSignature(rows);
+  assert.equal(threadListSignature(rows.map((r) => ({ ...r }))), sig, "same list, same signature — no repaint, no stolen focus");
+  assert.notEqual(threadListSignature([rows[1], rows[0]]), sig, "a re-sort repaints");
+  assert.notEqual(threadListSignature([{ ...rows[0], count: 2 }, rows[1]]), sig, "a new reply repaints");
+  assert.notEqual(threadListSignature([{ ...rows[0], snippet: "edited" }, rows[1]]), sig, "an edited root (or one that just paged in) repaints");
+  assert.notEqual(threadListSignature(rows.slice(1)), sig, "a thread going away repaints");
 });
 
 await test("chat: the chat.msg fold carries the thread flag (default false) and keeps it in raw for edits", () => {
