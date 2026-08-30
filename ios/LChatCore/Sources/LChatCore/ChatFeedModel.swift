@@ -1067,6 +1067,13 @@ public final class ChatFeedModel: ObservableObject {
     /// deliberately in pageBack rather than discovered by burning a call.
     private static let olderCooldown: UInt64 = 550_000_000
 
+    /// How many of a walk's passes a target ABOVE the loaded window may spend
+    /// simply WAITING to arrive (see pageBack). Four cooldowns ≈ two seconds —
+    /// generous for a row the notification extension already filed to disk,
+    /// and short enough that a genuinely unreachable target still gets its
+    /// answer inside one walk.
+    private static let arrivalWaitPasses = 4
+
     /// Page history backward until message `id` is in the loaded window.
     ///
     /// The native twin of the web's `pageBackTo`, and the fix for a jump whose
@@ -1090,10 +1097,30 @@ public final class ChatFeedModel: ObservableObject {
     /// four extra seconds. The first pass skips the wait (the cooldown is
     /// usually idle) and retries once if it turns out not to be, which is the
     /// case where the reader had just scroll-loaded.
+    ///
+    /// One kind of target is NOT a history question: a message ABOVE the
+    /// loaded window. A notification tap knows its message id from the banner
+    /// and can land before this model has folded the row — the store catch-up
+    /// (or the socket's re-pull) brings it in a beat later. Page contiguity
+    /// only reasons about messages BELOW the window, so the `.gone` verdict
+    /// would be a flat lie there: "that message isn't available any more"
+    /// about one that is arriving as we speak. Such a target waits instead,
+    /// for a few passes of the same budget.
     public func pageBack(to id: Int64) async -> JumpReach {
         guard id > 0 else { return .gone }
+        var waited = 0
         for pass in 0..<Self.jumpPageCap {
             if messages.contains(where: { $0.id == id }) { return .found }
+            // Above every real row = still arriving; wait rather than page.
+            // Measured against the newest SERVER row: our own unconfirmed
+            // sends carry synthetic ids above all of them (pendingIDBase) and
+            // would otherwise make every target look like settled history.
+            if id > (messages.last(where: { !$0.pending })?.id ?? 0),
+               waited < Self.arrivalWaitPasses {
+                waited += 1
+                try? await Task.sleep(nanoseconds: Self.olderCooldown)
+                continue
+            }
             guard let oldest = messages.first?.id else { return .gone }
             if oldest < id || exhausted { return .gone }
             if pass > 0 { try? await Task.sleep(nanoseconds: Self.olderCooldown) }
