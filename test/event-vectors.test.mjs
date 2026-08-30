@@ -3,7 +3,7 @@ import { allVectors } from "./event-vectors/index.js";
 // The reply-thread rollup is tested against the REAL implementation (chat.js
 // exports both as pure functions), not a reconstruction — grouping rules are
 // too easy to fork silently.
-import { viewItems, quoteTarget, threadTarget, threadItems, inMainFeed, bySidIndex, claimConverts, applyConverts, inlineChainIds } from "../web/static/apps/chat.js";
+import { viewItems, quoteTarget, threadTarget, threadItems, threadListItems, threadListSignature, inMainFeed, bySidIndex, claimConverts, applyConverts, inlineChainIds } from "../web/static/apps/chat.js";
 // Views fold against the REAL app (views.js exports it) — its whole job is
 // clamping hostile events, so a reconstruction would test the wrong thing.
 import { viewsApp } from "../web/static/apps/views.js";
@@ -383,6 +383,34 @@ allVectors.chat.forEach((vector) => {
         const oldShown = new Set(viewItems(old.msgs, { mainFeed: true }).map((i) => i.sid));
         for (const [sid, visible] of Object.entries(vector.expected_main_feed_unconverted)) {
           assert.strictEqual(oldShown.has(Number(sid)), visible, `ignoring the conversion, message ${sid} should be ${visible ? "shown" : "hidden"} — an old client's feed`);
+        }
+      }
+    });
+  }
+
+  // The Threads list, over the same folded sequences: one row per thread root,
+  // newest activity first. Its own loop (not folded into the grouping test
+  // below) so it also covers thread_reply_root_unloaded, which carries no
+  // expected_threads — and that vector is the whole point of `root_loaded`.
+  if (vector.expected_thread_list) {
+    test(`chat threads list: ${vector.name} — one row per thread, freshest first`, () => {
+      const state = foldSequence(vector.message_sequence);
+      const rows = threadListItems(state.msgs);
+      assert.deepStrictEqual(
+        rows.map((r) => ({ root: r.rootSid, root_loaded: r.rootLoaded, name: r.name, snippet: r.snippet, count: r.count })),
+        vector.expected_thread_list.rows,
+        "the Threads list's rows, in the order it shows them");
+      // The open panel's repaint gate reads the SHOWN fields and nothing else:
+      // a fold that only moves the row's `last` pointer (an ordinary reply
+      // landing in a thread already top of the list) must not rebuild the
+      // buttons under a keyboard user, while anything the row displays must.
+      if (rows.length) {
+        const sig = threadListSignature(rows);
+        assert.strictEqual(threadListSignature(rows.map((r) => ({ ...r, last: { sid: 999999 } }))), sig,
+          "a change to `last` alone — which the row never shows — must not repaint");
+        for (const [field, changed] of [["count", 42], ["name", "Someone else"], ["snippet", "different words"]]) {
+          assert.notStrictEqual(threadListSignature([{ ...rows[0], [field]: changed }, ...rows.slice(1)]), sig,
+            `a change to ${field} — which the row shows — must repaint`);
         }
       }
     });

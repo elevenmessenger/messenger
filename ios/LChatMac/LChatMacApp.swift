@@ -378,6 +378,27 @@ final class MacAppState: ObservableObject {
     }
     var nativeChatsOwner: String? // instance id, so a deactivating view only clears its own rows
     @Published var nativeOpenThread: String?
+    // "Show the Threads list in this chat" — the header kebab's Threads row.
+    // The header is painted by NativeChatView and the right-hand dock lives in
+    // NativeFeedView, so the request crosses on this channel: the matching feed
+    // consumes it and nils it.
+    //
+    // It carries a TICK, unlike nativeJump, because the header outlives the
+    // feed: a group in Interface mode (and every app thread) draws the header
+    // over a pane with no NativeFeedView mounted, so a click there strands the
+    // request until the feed next appears. Without the tick the second click
+    // would write the same chat id, onChange would see no change, and the row
+    // would be dead for that chat for the rest of the session.
+    @Published var nativeReplyThreadList: NativeThreadListRequest?
+    struct NativeThreadListRequest: Equatable {
+        let thread: String
+        let tick: Int
+    }
+    private var threadListTick = 0
+    func showReplyThreadList(_ thread: String) {
+        threadListTick += 1
+        nativeReplyThreadList = .init(thread: thread, tick: threadListTick)
+    }
 
     struct NativePaletteChat {
         let id: String

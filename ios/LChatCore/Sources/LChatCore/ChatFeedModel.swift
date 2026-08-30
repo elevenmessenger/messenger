@@ -136,8 +136,22 @@ public final class ChatFeedModel: ObservableObject {
     /// unread/notification state all read this. The main feed does NOT: it
     /// renders `feedMessages` below.
     @Published public private(set) var messages: [Message] = [] {
-        didSet { feedMessages = Self.mainFeedItems(messages) }
+        didSet {
+            feedMessages = Self.mainFeedItems(messages)
+            // The Threads list is re-derived here rather than in a view body so
+            // the menu's row and the open list read one answer. Assigned only
+            // when it actually changed: a fold that leaves the list looking
+            // identical must not invalidate the header (the web guards the same
+            // repaint with threadListSignature).
+            let rows = Self.threadListItems(messages)
+            if rows != threadListRows { threadListRows = rows }
+        }
     }
+    /// This chat's threads, newest activity first — the Threads list's rows,
+    /// and (empty or not) the gate on offering the list at all. Kept in step
+    /// with `messages` by the didSet above; the rule itself is the pure
+    /// `threadListItems(_:)`, vector-pinned.
+    @Published public private(set) var threadListRows: [ThreadListRow] = []
     /// The MAIN FEED's list: `messages` minus the replies made in a thread
     /// (replyTo.thread — see ReplyRef), the Slack model: those live only in
     /// the thread view, and the feed shows their root's "N replies" tally
@@ -2218,15 +2232,116 @@ public final class ChatFeedModel: ObservableObject {
         var out: [Message] = []
         if let root = list.first(where: { $0.id == rootID }) { out.append(root) }
         out.append(contentsOf: list.filter { threadRootID(of: $0) == rootID })
-        // Pending (optimistic) copies sort LAST, never ahead of the root or a
-        // confirmed reply — the web's bySidPendingLast rule, and the cause of
-        // its thread-view "blink" when a just-sent reply sorted above the
-        // root. Native pending ids already sit above every real id (1<<62,
-        // foldOptimisticSend), so this is the explicit form of that order.
-        return out.sorted { a, b in
-            if a.pending != b.pending { return !a.pending }
-            return a.id < b.id
+        return out.sorted(by: feedPrecedes)
+    }
+
+    /// Feed order between two messages: confirmed ones by server id (the stable
+    /// identity), with any still-pending optimistic copy LAST — never ahead of
+    /// the root or of a confirmed reply. That was the cause of the thread
+    /// view's "blink" when a just-sent reply sorted above the root. Native
+    /// pending ids already sit above every real id (1<<62, foldOptimisticSend),
+    /// so this is the explicit form of that order. Mirrors chat.js's
+    /// `bySidPendingLast`, and is shared by threadItems and threadListItems so
+    /// a thread's rows and the list's ordering can't fall out of step.
+    nonisolated static func feedPrecedes(_ a: Message, _ b: Message) -> Bool {
+        if a.pending != b.pending { return !a.pending }
+        return a.id < b.id
+    }
+
+    /// One row of the Threads list: a thread as its index shows it — the line
+    /// you recognise the thread by (its root's author + snippet), how many
+    /// replies it holds, and whether that root is actually loaded. Equatable so
+    /// SwiftUI repaints a row exactly when what it shows changed, which is what
+    /// the web achieves with `threadListSignature`.
+    ///
+    /// Not quite the same fields, though: the web's signature is
+    /// `rootSid:count:name:snippet` and omits `rootLoaded`, which IS shown —
+    /// an unheaded row (a converted chain whose root paged out, so both name
+    /// and snippet are empty) reads "The original message isn't available" off
+    /// that flag alone. So a root paging in as a nameless, textless message
+    /// changes the web's rendered line without changing its signature, and its
+    /// open panel skips a repaint native would make. A corner of a corner, and
+    /// a WEB-side fix (add rootLoaded to threadListSignature) — noted here
+    /// rather than fixed, because this change is scoped to native.
+    public struct ThreadListRow: Identifiable, Equatable, Sendable {
+        /// The thread's root message id — the row's identity, and what a tap opens.
+        public let rootID: Int64
+        /// Is that root in the loaded window? False = the row is headed by the
+        /// snapshot its replies carry, or by nothing at all (see below).
+        public let rootLoaded: Bool
+        public let name: String
+        public let snippet: String
+        /// Replies in the thread — the same number its root's tally wears.
+        public let count: Int
+        public var id: Int64 { rootID }
+
+        public init(rootID: Int64, rootLoaded: Bool, name: String, snippet: String, count: Int) {
+            self.rootID = rootID
+            self.rootLoaded = rootLoaded
+            self.name = name
+            self.snippet = snippet
+            self.count = count
         }
+    }
+
+    /// Every thread in the loaded window, newest activity first — what the
+    /// Threads list shows. One row per thread ROOT.
+    ///
+    /// Membership is threadRootID(of:) — the same read the "N Replies" tally
+    /// makes, so the count on a row and the count on its root can never
+    /// disagree. Plain quote replies therefore never appear: an inline chain is
+    /// a conversation already visible in the feed, not a thread anyone opened,
+    /// and it has no thread to come back to.
+    ///
+    /// Ordering is by LAST REPLY, not root age: the list answers "where is the
+    /// conversation", so this morning's root nobody answered sits below a
+    /// week-old one someone replied to a minute ago. The last message (and the
+    /// row order) is picked with the feed's own comparator, so a still-pending
+    /// optimistic reply counts as the newest thing in its thread — as it
+    /// visibly is.
+    ///
+    /// A thread whose root has scrolled out of the loaded window keeps its row,
+    /// headed by the quoted snapshot its replies carry — the same fallback the
+    /// thread view's own header uses (`rootLoaded` says which one a row is).
+    /// Mirrors chat.js's `threadListItems`; pinned for both platforms by
+    /// `expected_thread_list` in test/event-vectors/chat.json.
+    nonisolated public static func threadListItems(_ list: [Message]) -> [ThreadListRow] {
+        var order: [Int64] = []                // roots in first-seen order
+        var counts: [Int64: Int] = [:]
+        var last: [Int64: Message] = [:]       // newest message in each thread
+        var stand: [Int64: ReplyRef] = [:]     // the header a rootless row wears
+        for m in list {
+            guard let rootID = threadRootID(of: m) else { continue }
+            if counts[rootID] == nil {
+                order.append(rootID)
+                counts[rootID] = 0
+                last[rootID] = m
+                // Unloaded root: only a FLAGGED reply's ref is the root's own
+                // snapshot (see threadTarget) — a CONVERTED message quotes
+                // something else, so its row is headed by nothing rather than
+                // by the wrong message.
+                if isThreadOnly(m), let ref = m.reply { stand[rootID] = ref }
+            }
+            counts[rootID]! += 1
+            if feedPrecedes(last[rootID]!, m) { last[rootID] = m }
+        }
+        // The overwhelmingly common chat has no threads at all: leave without
+        // building an index of the window (this runs on every publish).
+        guard !order.isEmpty else { return [] }
+        var byID: [Int64: Message] = [:]
+        byID.reserveCapacity(list.count)
+        for m in list { byID[m.id] = m }
+        let rows = order.map { rootID -> ThreadListRow in
+            let root = byID[rootID]
+            return ThreadListRow(rootID: rootID,
+                                 rootLoaded: root != nil,
+                                 name: root?.name ?? stand[rootID]?.name ?? "",
+                                 snippet: root.map { replySnippet($0.raw) } ?? stand[rootID]?.snippet ?? "",
+                                 count: counts[rootID] ?? 0)
+        }
+        // Newest activity first. Every row's `last` is a different message, so
+        // the comparator is a strict total order and no two rows can tie.
+        return rows.sorted { feedPrecedes(last[$1.rootID]!, last[$0.rootID]!) }
     }
 
     /// The ReplyRef the open thread view stages on the composer (always the

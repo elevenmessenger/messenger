@@ -282,6 +282,11 @@ struct NativeFeedView: View {
     @State private var editingID: Int64?
     // The open reply-thread view's root id (nil = closed).
     @State private var threadRootID: Int64?
+    // Is the Threads list showing in the right dock? (It and the thread pane
+    // share that one column — see the body.) It takes the caret while it's up,
+    // so Escape closes it rather than reaching the composer underneath.
+    @State private var showThreadList = false
+    @FocusState private var threadListFocused: Bool
     // A jump whose target lives only in its thread (search hit, media-sheet
     // jump): the pane's row to land on + its wave — the feed's danceID/
     // danceTick twins for the thread surface (jumpIntoThread).
@@ -392,10 +397,48 @@ struct NativeFeedView: View {
             // it. Insertion/removal animates with openThread/closeThread's
             // withAnimation; the lifted-overlay presentation is the kept
             // !threadDocked path inside feedAndComposer.
-            if let rootID = threadRootID, threadDocked {
+            // The Threads list takes the SAME dock: there is only one, so the
+            // list and a thread are never both readable (the web made exactly
+            // this trade). Opening a thread from a row therefore drops the
+            // list as the thread arrives — which is what you'd want anyway:
+            // you came to find a thread, you found it.
+            //
+            // The list only BORROWS the dock, though: it lays OVER the open
+            // pane rather than replacing it, so a thread you were mid-reply in
+            // keeps its half-typed text — bold runs, caret and undo included —
+            // while you look something up, and closing the list hands it
+            // straight back. (Replacing the pane looked equivalent because the
+            // draft string lives on THIS view, but the rich content lives in
+            // the composer's own text storage, which dies with the view: the
+            // reply would come back plain, with the caret at the end and the
+            // undo stack gone. The web's panel evicts the thread outright for
+            // the same reason — its pane composer dies with the DOM node.)
+            // ONE right column, whatever is standing in it. The list and the
+            // pane used to be separate branches, so opening a thread from a
+            // row removed one column and inserted another — and the feed
+            // reflowed wide and back in the gap between them. Kept as a single
+            // container, the column never leaves: only its contents cross-fade,
+            // and the transition below is just for the column itself arriving
+            // or leaving.
+            if threadRootID != nil || showThreadList {
                 Divider()
-                threadPane(rootID)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                ZStack {
+                    if let rootID = threadRootID, threadDocked {
+                        threadPane(rootID)
+                            .accessibilityHidden(showThreadList) // covered: not in the reading order
+                            // Explicitly a FADE, not the default. Inserted
+                            // inside a withAnimation, SwiftUI otherwise
+                            // animates the new subtree's own geometry — the
+                            // composer measuring its field, the scroll view
+                            // taking its size — and the pane visibly grows
+                            // into place. The column is already the right
+                            // size; only the contents should change.
+                            .transition(.opacity)
+                    }
+                    if showThreadList { threadListPane.transition(.opacity) }
+                }
+                .frame(width: 340)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .alert("Integrity check", isPresented: .init(
@@ -742,6 +785,8 @@ struct NativeFeedView: View {
             // Search hits land on their message: page history until the
             // target is loaded, then jump-and-wave.
             .onChange(of: app.nativeJump) { _, _ in consumeJump(proxy) }
+            // The header kebab's Threads row (a view up — see MacAppState).
+            .onChange(of: app.nativeReplyThreadList) { _, _ in consumeThreadListRequest() }
             // ⌘R / ⌘T (Message ▸ Reply to / React to Latest Message, issue
             // #392) — the web feed's two keyboard message verbs, which the Mac
             // never had. Both act on the surface in FRONT of the reader: the
@@ -830,6 +875,9 @@ struct NativeFeedView: View {
                     pinUntilSettled(proxy)
                 }
                 consumeJump(proxy)
+                // A Threads click made while this feed wasn't mounted (the
+                // chat was showing an app's Interface) waits for this.
+                consumeThreadListRequest()
             }
             // Ends the mount span one turn after the reveal commits, so the
             // revealed frame's layout is measured — cold fetch, pin/restore
@@ -1899,6 +1947,83 @@ struct NativeFeedView: View {
         }
     }
 
+    // ---- the Threads list (chat.js paintThreadList / the ▤ Threads row) -----
+
+    // This chat's threads as a right-hand column — the SAME 340pt dock the
+    // thread pane uses, with the same chrome, because it is the same slot.
+    // Rows open a thread, which swaps this column for that thread's pane.
+    private var threadListPane: some View {
+        // openThread drops the list itself (one dock), so the column swaps in
+        // one update rather than sliding out and back in.
+        ReplyThreadListView(model: model, theme: theme,
+                            onOpen: { root in openThread(root) },
+                            onClose: closeThreadList)
+            .frame(width: 340)
+            .background(theme.panel.resolved(scheme))
+            // The list OWNS the focus while it's up (openThreadList claims it),
+            // so Escape lands here rather than on the composer it covered —
+            // whose own Escape means "cancel the reply", not "close this".
+            // Never destructive: unlike a composer, an index holds nothing you
+            // could lose, so it needs no draft guard.
+            .focusable()
+            .focused($threadListFocused)
+            // …but it is not a tab stop, so it draws no ring: an index is not
+            // a control, and macOS would outline the whole 340pt column. The
+            // rows inside are real buttons and keep their own focus rings, so
+            // keyboard focus stays visible where it means something.
+            .focusEffectDisabled()
+            .onExitCommand { closeThreadList() }
+            // A complementary landmark beside the feed, never a modal — the
+            // same standing the thread pane has.
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Threads")
+    }
+
+    // The list borrows the dock from whatever is in it (see the body) — an
+    // open thread is left alone, composer and all, and comes back when the
+    // list closes. It does take the CARET, though: a column you can't dismiss
+    // from the keyboard is a trap, and the covered composer must not keep
+    // first responder under it.
+    private func openThreadList() {
+        withAnimation(.easeOut(duration: 0.18)) { showThreadList = true }
+        guard isActive else { return }
+        paneFocused = false
+        composerFocused = false
+        threadListFocused = true
+    }
+
+    private func closeThreadList() {
+        guard showThreadList else { return }
+        withAnimation(.easeOut(duration: 0.15)) { showThreadList = false }
+        // Closing a column must never leave the caret nowhere. Handing the
+        // dock back to a thread that was already open puts it in that pane's
+        // composer, where the reader left it; otherwise it goes to the channel
+        // bar. Both gated on the pane actually being on screen — every visited
+        // space stays mounted, and a parked one must never steal first
+        // responder from the visible space.
+        guard isActive else { return }
+        if threadRootID != nil, threadDocked {
+            paneFocused = true
+        } else {
+            composerFocused = true
+        }
+    }
+
+    // The header kebab's Threads row, arriving over MacAppState (the header is
+    // painted a view up). Consumed once, like a search hit's jump — and only
+    // by the feed the request names, since every visited space stays mounted.
+    //
+    // Also drained on appear, for the same reason consumeJump is: the header
+    // is drawn in states where this feed isn't mounted at all (a group in
+    // Interface mode, an app thread's pane), so a click there waits here and
+    // opens the list when the conversation comes back — rather than being
+    // silently dropped.
+    private func consumeThreadListRequest() {
+        guard isActive, app.nativeReplyThreadList?.thread == threadID else { return }
+        app.nativeReplyThreadList = nil
+        openThreadList()
+    }
+
     // ---- reply-thread view (chat.js openThread/closeThread/stageThreadReply) --
 
     // The lifted thread panel over the dimmed feed pane. Rows reuse the exact
@@ -2264,6 +2389,21 @@ struct NativeFeedView: View {
     }
 
     private func openThread(_ rootID: Int64) {
+        // Whether the right column is ALREADY standing, read before
+        // closeThreadList() below clears the flag it depends on.
+        let columnStanding = showThreadList || threadRootID != nil
+        // One right dock: a thread takes it back from the Threads list,
+        // however the thread was opened (a row, a tally, a jump) — the list is
+        // never left over the pane. Ahead of the guard, so a row for the
+        // thread ALREADY open still returns you to it, caret and all: the
+        // guard below leaves early, and nothing after it would run.
+        if showThreadList {
+            // Same transaction as the open below where one follows the other,
+            // so the column's contents cross-fade once instead of racing two
+            // animations against each other.
+            closeThreadList()
+            if threadRootID == rootID { return }
+        }
         guard rootID > 0, threadRootID != rootID else { return }
         // A fresh open lands at the newest reply — never on a stale jump
         // target from an earlier one (jumpIntoThread re-aims right after).
@@ -2271,7 +2411,15 @@ struct NativeFeedView: View {
         // Switching roots with the pane open: the old thread's half-typed
         // draft or in-flight edit must not leak into the new one.
         if threadDocked, threadRootID != nil { resetPaneComposer() }
-        withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
+        // Animate the ARRIVAL of the column, not a swap inside one that is
+        // already standing: coming from the list, the cross-fade above is the
+        // whole transition, and animating the mount as well is what made a
+        // first-time pane grow into place.
+        if columnStanding {
+            threadRootID = rootID
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
+        }
         if threadDocked {
             // The channel bar stays on the channel — no staging; the pane's
             // composer derives its reply fresh at send. Opening puts the

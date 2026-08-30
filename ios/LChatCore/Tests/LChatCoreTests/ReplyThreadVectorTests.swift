@@ -442,6 +442,88 @@ final class ReplyThreadVectorTests: XCTestCase {
     XCTAssertEqual(convertLine("", 2), "Someone moved 2 replies into a thread")
   }
 
+  // ---- the Threads list (expected_thread_list) -----------------------------
+
+  /// Every vector carrying `expected_thread_list`, against the pure selector:
+  /// one row per thread root, newest activity first, with the line each row is
+  /// headed by. Its own loop rather than a clause in the grouping test above,
+  /// because `thread_reply_root_unloaded` carries no `expected_threads` — and
+  /// that vector is the whole point of `root_loaded`.
+  ///
+  /// This is the twin of the web's "chat threads list: …" tests in
+  /// test/event-vectors.test.mjs: same file, same sequences, same expected
+  /// rows, so a Threads list that drifts on one platform fails on the other.
+  func testThreadListVectorsPinTheListAndItsOrder() throws {
+    let all = try ChatVectors.all().filter { $0["expected_thread_list"] != nil }
+    XCTAssertFalse(all.isEmpty, "chat.json must carry expected_thread_list vectors")
+    for v in all {
+      let name = (v["name"] as? String) ?? "?"
+      let folded = try ChatVectors.sequence(v)
+      var list = folded.messages
+      ChatFeedModel.applyConverts(&list, folded.converts)
+      ChatFeedModel.refreshReplyCounts(&list)
+
+      let spec = try XCTUnwrap(v["expected_thread_list"] as? [String: Any])
+      let want = try XCTUnwrap(spec["rows"] as? [[String: Any]], "\(name) expected_thread_list.rows")
+      let got = ChatFeedModel.threadListItems(list)
+      XCTAssertEqual(got.count, want.count, "\(name): the list's row count")
+      for (row, expected) in zip(got, want) {
+        let root = (expected["root"] as? NSNumber)?.int64Value
+        XCTAssertEqual(row.rootID, root, "\(name): row order / root")
+        XCTAssertEqual(row.rootLoaded, expected["root_loaded"] as? Bool, "\(name): row \(row.rootID) root_loaded")
+        XCTAssertEqual(row.name, expected["name"] as? String, "\(name): row \(row.rootID) name")
+        XCTAssertEqual(row.snippet, expected["snippet"] as? String, "\(name): row \(row.rootID) snippet")
+        XCTAssertEqual(row.count, (expected["count"] as? NSNumber)?.intValue, "\(name): row \(row.rootID) count")
+      }
+      // A row's tally IS its root's tally — the same number the bubble wears,
+      // so the list and the transcript can never disagree about a thread's size.
+      for row in got where row.rootLoaded {
+        XCTAssertEqual(list.first { $0.id == row.rootID }?.replyCount, row.count,
+                       "\(name): row \(row.rootID) counts what its root tallies")
+      }
+    }
+  }
+
+  /// A still-pending optimistic reply is the newest thing in its thread, so the
+  /// thread you just replied in goes to the top — the same rule that keeps a
+  /// pending copy last inside a thread's own list. Hand-driven: the vectors
+  /// fold server frames and have no pending copies to carry. Web twin:
+  /// "chat: threadListItems floats a thread with a still-pending reply to the
+  /// top" in test/apps.test.mjs.
+  func testThreadListFloatsAPendingReplyToTheTop() {
+    func raw(_ text: String) -> MessagePayload {
+      var p = MessagePayload()
+      p.text = text
+      return p
+    }
+    var a = Message(id: 1, name: "Al", text: "first root", mine: false, at: 1, edited: false, raw: raw("first root"))
+    var b = Message(id: 2, name: "Bo", text: "second root", mine: false, at: 2, edited: false, raw: raw("second root"))
+    let older = Message(id: 3, name: "Cy", text: "in thread 1", mine: false, at: 3, edited: false,
+                        reply: ReplyRef(id: 1, name: "Al", snippet: "first root", thread: true), raw: raw("in thread 1"))
+    let newer = Message(id: 4, name: "Cy", text: "in thread 2", mine: false, at: 4, edited: false,
+                        reply: ReplyRef(id: 2, name: "Bo", snippet: "second root", thread: true), raw: raw("in thread 2"))
+    a.replyCount = 1
+    b.replyCount = 1
+    XCTAssertEqual(ChatFeedModel.threadListItems([a, b, older, newer]).map(\.rootID), [2, 1],
+                   "newest reply first: thread 2 leads")
+
+    // Now answer the older thread, optimistically — no server id yet.
+    var pending = Message(id: 1 << 62, name: "Me", text: "just sent", mine: true, at: 5, edited: false,
+                          reply: ReplyRef(id: 1, name: "Al", snippet: "first root", thread: true), raw: raw("just sent"))
+    pending.pending = true
+    let rows = ChatFeedModel.threadListItems([a, b, older, newer, pending])
+    XCTAssertEqual(rows.map(\.rootID), [1, 2], "the thread you just replied in is top of the list")
+    XCTAssertEqual(rows.first?.count, 2, "the pending copy counts — it is visibly in the thread")
+  }
+
+  /// The empty case the containers gate on: no thread, no rows, so the menu
+  /// offers no Threads entry at all.
+  func testThreadListIsEmptyWithoutThreads() {
+    XCTAssertTrue(ChatFeedModel.threadListItems([]).isEmpty, "an empty window has no threads")
+    XCTAssertTrue(ChatFeedModel.threadListItems(chainFixture()).isEmpty,
+                  "a chat of nothing but inline quote replies has no threads at all")
+  }
+
   private func assertRef(_ got: ReplyRef, _ want: [String: Any], _ label: String) {
     XCTAssertEqual(got.id, (want["id"] as? NSNumber)?.int64Value, "\(label) — id")
     XCTAssertEqual(got.name, want["name"] as? String, "\(label) — name")

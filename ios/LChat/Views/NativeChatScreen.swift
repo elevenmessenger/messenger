@@ -270,6 +270,9 @@ struct NativeChatScreen: View {
     // DMs and groups alike, hidden on app threads (they have no chat feed
     // of shared content to inventory).
     @State private var showMediaView = false
+    // The Threads list — this chat's threads, freshest first, so one you
+    // missed is findable rather than lost behind a notification.
+    @State private var showThreadList = false
     // End conversation (#578): the destructive confirm, and the closed
     // banner's in-flight / refusal state (inline copy, never an alert).
     @State private var showEndConfirm = false
@@ -590,6 +593,21 @@ struct NativeChatScreen: View {
                             }
                             .pickerStyle(.inline)
                         }
+                        // …then this chat's threads, listed. A view switch, so
+                        // it rides the kebab with the pickers above it and
+                        // ahead of the management verbs — the order the web's
+                        // ▤ menu uses. Present exactly while the chat HAS a
+                        // thread, so one someone else starts mid-conversation
+                        // surfaces the row (the model republishes) and a chat
+                        // where nobody has ever used "Reply in thread" is
+                        // exactly as it was.
+                        if !model.threadListRows.isEmpty {
+                            Button {
+                                showThreadList = true
+                            } label: {
+                                Label("Threads", systemImage: "bubble.left.and.bubble.right")
+                            }
+                        }
                         // Group management (Mac parity: View Members / Rename).
                         if isGroup {
                             Button {
@@ -676,6 +694,17 @@ struct NativeChatScreen: View {
                                  showMembers = false
                                  path.append(.thread(id))
                              })
+            }
+            // The Threads list. A sheet, not a dock: iPhone has no room for a
+            // second column, and the iPad's docked pane is where a tapped row
+            // lands anyway — so the list is the transient index you come out
+            // of, the same way Media, Links & Docs works.
+            .sheet(isPresented: $showThreadList) {
+                ThreadListSheet(model: model,
+                                onOpen: { root in
+                                    showThreadList = false
+                                    openThread(root)
+                                })
             }
             .sheet(isPresented: $showRename) { RenameGroupSheet(store: store, thread: thread) }
             .sheet(isPresented: $showGroupApps) { GroupAppsSheet(model: model) }
