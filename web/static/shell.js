@@ -7879,11 +7879,12 @@ function connectWS() {
     }
     // A conversion ("Convert to thread"): fold it so the chain collapses into
     // its root's tally live, then stop. It's a reorganisation, not something
-    // anyone said — so it never lights the unread dot and never notifies (the
-    // service worker and the iOS extension drop a typed, textless payload for
-    // the same reason). Like a reaction it DOES retitle the chat-list row,
-    // because the server counts it as the thread's latest message and a reload
-    // would say so anyway.
+    // anyone said — so it never lights the unread dot and never notifies. (The
+    // service worker drops a typed, textless payload for the same reason; the
+    // iOS extension can't drop one without Apple's filtering entitlement, so
+    // it ships a silent, passive list entry instead.) Like a reaction it DOES
+    // retitle the chat-list row, because the server counts it as the thread's
+    // latest message and a reload would say so anyway.
     if (payload && payload.type === "threadconvert") {
       foldHostEvent(tid, "chat", { type: "chat.convert", root: payload.root, ids: payload.ids, uid: payload.uid, ts: payload.ts }, { id: msg.id });
       if (tid === activeId) renderActiveSurfaces();
