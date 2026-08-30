@@ -146,7 +146,7 @@ import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admi
 import "/static/apps/webhooks.js"; // incoming-webhooks management (admin-only; /webhooks — docs/webhooks.md)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf, activeThreadPane, threadListCount, openThreadList } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf, activeThreadPane, threadListCount, openThreadList, MAX_CONVERT_IDS } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 import { INVITER_HINT_KEY, readInviterHint, inviterHintTarget } from "/static/invitehint.js";
@@ -2708,8 +2708,10 @@ function previewText(t, data) {
   if (data.type === "reaction") return reactionLine(data.uid && data.uid === myUserId ? "You" : who, data);
   // A conversion has no text either. Saying what happened beats the blank row
   // it would otherwise leave — the server counts the event as the thread's
-  // newest message, so this row is what a reload renders regardless.
-  if (data.type === "threadconvert") return convertLine(data.uid && data.uid === myUserId ? "You" : who, (data.ids || []).length);
+  // newest message, so this row is what a reload renders regardless. The count
+  // is what the FOLD took, not what the payload asked for: a huge crafted list
+  // is capped there, and the line must not claim more than moved.
+  if (data.type === "threadconvert") return convertLine(data.uid && data.uid === myUserId ? "You" : who, Math.min((data.ids || []).length, MAX_CONVERT_IDS));
   // Through the markdown plain projection, never raw: raw text leaks the
   // composer's opt-out escapes as visible backslashes (\*lit\*), and shows
   // the marks the bubble renders as styling.

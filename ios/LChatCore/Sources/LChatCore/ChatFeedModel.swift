@@ -2021,12 +2021,20 @@ public final class ChatFeedModel: ObservableObject {
     /// derives the same answer.
     ///
     /// Claims can nest: one conversion moves [b, c] under root a while another
-    /// moves [c] under root b. Threads don't nest, so a claimed root is
-    /// followed through to the thread IT ended up in and the chain flattens
-    /// onto the outermost root. A cycle can only come from a malformed or
-    /// hostile payload (a real reply's id is always higher than the message it
-    /// quotes) and resolves to no conversion at all rather than hanging.
-    /// Mirrors chat.js's convertedRoots.
+    /// moves [c] under root b. A claimed root is followed through to the thread
+    /// IT ended up in, so claim-rooted nesting flattens onto the outermost
+    /// root. (That is what's guaranteed — NOT "threads never nest". A reply
+    /// composed in a thread carries the wire flag, which is authoritative and
+    /// can't be re-pointed, so if a conversion moves the message that reply's
+    /// thread is rooted on, its thread ends up inside the converted one. Benign
+    /// and reachable — it renders from its root's bubble in the outer thread —
+    /// and only a race produces it: a "Reply in Thread" in flight while someone
+    /// converts the chain it lives in.)
+    ///
+    /// A cycle can only come from a malformed or hostile payload (a real
+    /// reply's id is always higher than the message it quotes) and resolves to
+    /// no conversion at all rather than hanging. Mirrors chat.js's
+    /// convertedRoots.
     nonisolated static func convertedRoots(_ claims: [Int64: ThreadConvert]) -> [Int64: Int64] {
         var out: [Int64: Int64] = [:]
         for (sid, claim) in claims {
@@ -2042,6 +2050,30 @@ public final class ChatFeedModel: ObservableObject {
         return out
     }
 
+    /// Does a conversion's claim on `m` actually hold? The sender's id list is
+    /// a CLAIM, not a fact, and the receiver checks it against the message
+    /// itself: a conversion moves a reply CHAIN, so each message it names must
+    /// really hang off the thread it's being moved into — its own quote is
+    /// either the root, or another message the conversions claimed.
+    ///
+    /// Without this the shipped primitive would be "move any N messages under
+    /// any root", which is worse than it sounds: a conversion renders no bubble
+    /// (its only trace is a transient chat-list line), the oldest claim wins
+    /// forever so no later event can undo it, and deleting the convert row
+    /// isn't an undo either — so one crafted payload could quietly hide a
+    /// couple of hundred unrelated messages under some old root,
+    /// unattributably. Now such an id is ignored and the message stays put.
+    ///
+    /// Order-independent, and it needs no loaded window beyond the message
+    /// itself: a claimed message that hasn't arrived has no quote to check, so
+    /// it stays inline until it does — the same degradation as a thread reply
+    /// whose root is paged out. Mirrors chat.js's convertHolds.
+    nonisolated static func convertHolds(_ m: Message, _ claims: [Int64: ThreadConvert]) -> Bool {
+        guard let claim = claims[m.id] else { return false }
+        let quoted = m.reply?.id ?? 0
+        return quoted == claim.root || claims[quoted] != nil
+    }
+
     /// Stamp each message with the thread a conversion moved it into. Derived,
     /// never authoritative: the claim map is the state and this is its
     /// projection onto the loaded window, re-run on every publish so a message
@@ -2053,7 +2085,7 @@ public final class ChatFeedModel: ObservableObject {
         guard !claims.isEmpty else { return }
         let roots = convertedRoots(claims)
         for i in list.indices {
-            list[i].movedTo = roots[list[i].id]
+            list[i].movedTo = convertHolds(list[i], claims) ? roots[list[i].id] : nil
         }
     }
 

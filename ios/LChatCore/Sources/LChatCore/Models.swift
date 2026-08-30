@@ -460,10 +460,13 @@ public func previewText(kind: String, payload: MessagePayload, mine: Bool = fals
         let who = actor.isEmpty ? (payload.name ?? "") : actor
         return reactionLine(mine ? "You" : who, payload)
     }
-    // A conversion has no text either — same treatment, same reasons.
+    // A conversion has no text either — same treatment, same reasons. The count
+    // is what the FOLD would take, not what the payload asked for: a huge
+    // crafted list is capped there, and the line must not claim more than moved.
     if payload.isThreadConvertEvent {
         let who = actor.isEmpty ? (payload.name ?? "") : actor
-        return convertLine(mine ? "You" : who, payload.ids?.count ?? 0)
+        return convertLine(mine ? "You" : who,
+                           min(payload.ids?.count ?? 0, ChatFeedModel.maxConvertIDs))
     }
     // Through the markdown plain projection, never raw: raw text leaks the
     // composer's opt-out escapes as visible backslashes (\*lit\*), and shows

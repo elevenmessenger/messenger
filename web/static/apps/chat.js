@@ -494,6 +494,16 @@ function threadRootOf(m) {
 // opaque blob and learns nothing; a client too old to know the payload type
 // drops it and goes on showing the chain inline.
 
+// A server message id as the wire may carry it: a positive whole number, and
+// NOTHING a coercion would rescue. Deliberately not `Number(x) || 0` — Swift's
+// MessagePayload types root/ids as Int64, so `"400"` or `400.5` fails to decode
+// and native drops the whole payload. Coercing here would convert on web and do
+// nothing on native: the same messages, a different transcript per platform,
+// which the cross-platform contract calls a hard error.
+function isSid(n) {
+  return Number.isSafeInteger(n) && n > 0;
+}
+
 // claimConverts: merge one convert event's claims into the map (sid →
 // { root, at }, where `at` is the CONVERT EVENT's own server id).
 //
@@ -505,11 +515,14 @@ function threadRootOf(m) {
 // null when nothing changed, so the fold can hand back the same state.
 // Exported for tests: "the oldest conversion wins, and a repeat is a no-op" is
 // the rule that makes the fold order-independent, so it's pinned directly.
+//
+// The guards mirror Swift's exactly (see isSid): a payload native would drop is
+// dropped here too, whole or per id.
 export function claimConverts(claims, root, ids, at) {
+  if (!isSid(root) || !isSid(at)) return null;
   let out = null;
-  for (const raw of ids) {
-    const sid = Number(raw) || 0;
-    if (!sid || sid === root) continue; // a root is never inside its own thread
+  for (const sid of ids.slice(0, MAX_CONVERT_IDS)) {
+    if (!isSid(sid) || sid === root) continue; // a root is never inside its own thread
     const prev = (out || claims)[sid];
     if (prev && prev.at <= at) continue; // an older conversion already owns it
     if (!out) out = { ...claims };
@@ -523,8 +536,16 @@ export function claimConverts(claims, root, ids, at) {
 // arrival order derives the same answer. Exported for tests.
 //
 // Claims can nest: one conversion moves [b, c] under root a while another moves
-// [c] under root b. Threads don't nest, so a claimed root is followed through
-// to the thread IT ended up in and the chain flattens onto the outermost root.
+// [c] under root b. A claimed root is followed through to the thread IT ended
+// up in, so claim-rooted nesting flattens onto the outermost root. (That is
+// what's guaranteed — NOT "threads never nest". A reply someone composed in a
+// thread carries the wire flag, which is authoritative and can't be
+// re-pointed, so if a conversion moves the message that reply's thread is
+// rooted on, its thread ends up inside the converted one. Benign and reachable
+// — it renders from its root's bubble in the outer thread, exactly like any
+// thread — and only a race can produce it: a "Reply in thread" in flight while
+// someone converts the chain it lives in.)
+//
 // A cycle can only come from a malformed or hostile payload (a real reply's sid
 // is always higher than the message it quotes, so real chains can't loop) and
 // resolves to no conversion at all rather than hanging.
@@ -544,6 +565,31 @@ export function convertedRoots(claims) {
   return out;
 }
 
+// convertHolds: does a conversion's claim on `m` actually hold? The sender's
+// id list is a CLAIM, not a fact, and the receiver checks it against the
+// message itself: a conversion moves a reply CHAIN, so each message it names
+// must really hang off the thread it's being moved into — its own quote is
+// either the root, or another message the conversions claimed.
+//
+// Without this the shipped primitive would be "move any N messages under any
+// root", which is a great deal worse than it sounds: a conversion renders no
+// bubble (its only trace is a transient chat-list line), the oldest claim wins
+// forever so no later event can undo it, and deleting the convert row isn't an
+// undo either — so one crafted payload could quietly hide a couple of hundred
+// unrelated messages under some old root, unattributably. Now such an id is
+// simply ignored and the message stays exactly where it is.
+//
+// Order-independent, and it needs no loaded window beyond the message itself: a
+// claimed message that hasn't arrived yet has no quote to check, so it stays
+// inline until it does — the same degradation as a thread reply whose root is
+// paged out.
+function convertHolds(m, claims) {
+  const claim = claims[m.sid];
+  if (!claim) return false;
+  const quoted = (m.reply && m.reply.id) || 0;
+  return quoted === claim.root || !!claims[quoted];
+}
+
 // applyConverts: stamp each message with the thread a conversion moved it into
 // (`movedTo` — the one field threadRootOf reads besides the wire flag).
 // Derived, never authoritative: the claim map is the state and this is its
@@ -555,7 +601,7 @@ export function applyConverts(msgs, claims) {
   const roots = convertedRoots(claims);
   let changed = false;
   const out = msgs.map((m) => {
-    const to = (m.sid && roots.get(m.sid)) || 0;
+    const to = (m.sid && convertHolds(m, claims) && roots.get(m.sid)) || 0;
     if ((m.movedTo || 0) === to) return m;
     changed = true;
     return { ...m, movedTo: to };
@@ -608,8 +654,9 @@ function converted(s, sid) {
 // a blob at 64KB and can't read it), and the claim map is never pruned — so the
 // fold takes a generous slice rather than however many arrived. Far above any
 // real chain: a conversation with more than this many inline replies to one
-// message doesn't exist.
-const MAX_CONVERT_IDS = 2000;
+// message doesn't exist. Exported so the chat-list line counts what the fold
+// actually took, never what the payload asked for.
+export const MAX_CONVERT_IDS = 2000;
 
 // The one wording for the conversion's confirm, so web, Mac and iOS ask the
 // same question — pluralised and locale-grouped like every displayed count.
@@ -1026,10 +1073,11 @@ export const app = defineApp({
     // repeated folds of the same event, settle on the same feed.
     [N.ev("convert")]: (s, e, meta) => {
       const at = (meta && meta.id) || 0; // the convert event's own server id
-      const root = Number(e.root) || 0;
-      const ids = Array.isArray(e.ids) ? e.ids.slice(0, MAX_CONVERT_IDS) : [];
-      if (!at || !root || !ids.length) return s;
-      const converts = claimConverts(s.converts || {}, root, ids, at);
+      const ids = Array.isArray(e.ids) ? e.ids : [];
+      if (!ids.length) return s;
+      // No coercion: claimConverts validates root/at/each id the way Swift's
+      // decoder does, so a payload native drops is dropped here too.
+      const converts = claimConverts(s.converts || {}, e.root, ids, at);
       if (!converts) return s;
       return { ...s, converts, msgs: applyConverts(s.msgs, converts) };
     },

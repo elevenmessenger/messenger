@@ -336,6 +336,35 @@ final class ReplyThreadVectorTests: XCTestCase {
                    "an empty conversion is a no-op")
   }
 
+  func testAConversionOnlyMovesMessagesThatHangOffItsRoot() {
+    // The sender's id list is a CLAIM, checked by the receiver against the
+    // messages themselves. Otherwise the event would be "move any N messages
+    // under any root" — and since a conversion renders no bubble, the oldest
+    // claim wins forever, and deleting the convert row is not an undo, one
+    // crafted payload could quietly hide unrelated messages under an old root.
+    // Web twin: "a conversion can only move messages that actually hang off its
+    // root" in apps.test.mjs; JSON twin: convert_unrelated_ids_are_ignored.
+    var list = chainFixture() // 1 root, 2→1, 3→2, 4 unrelated
+    list.append(Message(id: 5, name: "Al", text: "elsewhere", mine: false, at: 5, edited: false))
+    var claims: [Int64: ChatFeedModel.ThreadConvert] = [:]
+    ChatFeedModel.claimConverts(&claims, root: 1, ids: [2, 3, 4, 5], at: 50)
+    ChatFeedModel.applyConverts(&list, claims)
+    ChatFeedModel.refreshReplyCounts(&list)
+    XCTAssertEqual(ChatFeedModel.threadItems(in: list, root: 1).map(\.id), [1, 2, 3],
+                   "only the real chain moved")
+    XCTAssertEqual(ChatFeedModel.mainFeedItems(list).map(\.id), [1, 4, 5],
+                   "the unrelated messages never left the feed")
+    XCTAssertEqual(list.first { $0.id == 1 }?.replyCount, 2,
+                   "and the tally counts only what moved")
+    // A claimed message that hasn't arrived yet has no quote to check, so it
+    // stays inline until it does — the same degradation as an unloaded root.
+    var partial = Array(chainFixture().prefix(2)) // 3 not loaded
+    ChatFeedModel.applyConverts(&partial, claims)
+    ChatFeedModel.refreshReplyCounts(&partial)
+    XCTAssertEqual(ChatFeedModel.threadItems(in: partial, root: 1).map(\.id), [1, 2],
+                   "3 isn't here to be checked")
+  }
+
   func testClaimConvertsCapsOneEventsIDs() {
     // The server caps a blob at 64KB and can't read it, so a hostile client
     // could name thousands of ids in one event — and the claim map is never

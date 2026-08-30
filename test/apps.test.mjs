@@ -1284,6 +1284,24 @@ await test("chat: claimConverts — the oldest conversion owns a message, repeat
   assert.equal(claimConverts({}, 1, [], 50), null, "an empty conversion is a no-op");
 });
 
+await test("chat: a conversion validates ids the way Swift's decoder does — no coercion", () => {
+  // The cross-platform contract's hardest rule: web and native must fold the
+  // SAME event into the same feed. Swift types root/ids as Int64, so a stringy
+  // or fractional id fails to decode and native drops the whole payload — and
+  // a `Number()` coercion here would convert on web and do nothing there.
+  const fold = (payload, id = 9) => chatApp.reduce({ msgs: [] }, { type: "chat.convert", ...payload }, { id });
+  assert.equal(fold({ root: "400", ids: ["401", "402"] }).converts, undefined, "a stringy payload folds to nothing, as it does natively");
+  assert.equal(fold({ root: 400.5, ids: [401] }).converts, undefined, "…and a fractional root");
+  assert.equal(fold({ root: -1, ids: [401] }).converts, undefined, "…and a negative one: -1 would stamp a thread rooted on an id that can never exist");
+  assert.equal(fold({ root: 0, ids: [401] }).converts, undefined);
+  assert.equal(fold({ root: 400, ids: [401] }, 0).converts, undefined, "no server id for the event itself — nothing to break ties with");
+  // Junk ids inside an otherwise valid event are dropped one by one.
+  const mixed = fold({ root: 400, ids: [401, "402", 403.5, -404, null, [405], true, 406] });
+  assert.deepEqual(Object.keys(mixed.converts), ["401", "406"], "only the real ids claim anything");
+  // And the good case still works, so the guards aren't just rejecting.
+  assert.deepEqual(Object.keys(fold({ root: 400, ids: [401, 402] }).converts), ["401", "402"]);
+});
+
 await test("chat: a conversion's id list is capped, so one payload can't blow up the claim map", () => {
   // The server caps a blob at 64KB and can't read it, so a hostile client could
   // name thousands of ids in one event — and the claim map is never pruned.
@@ -1333,6 +1351,29 @@ await test("chat: applyConverts moves a chain into a thread — tally, feed and 
   assert.deepEqual(threadTarget(rootless, rootless[1]), { id: 1, name: "", snippet: "" }, "a converted message carries the root's id alone");
   const flagged = [{ id: "m9", sid: 9, name: "Cy", text: "in thread", ts: 9, reply: { id: 1, name: "Al", snippet: "root", thread: true }, raw: { text: "in thread" }, rev: 0 }];
   assert.deepEqual(threadTarget(flagged, flagged[0]), { id: 1, name: "Al", snippet: "root" }, "a flagged reply still stands in for its unloaded root");
+});
+
+await test("chat: a conversion can only move messages that actually hang off its root", () => {
+  // The sender's id list is a CLAIM, checked by the receiver against the
+  // messages themselves. Otherwise the event would be "move any N messages
+  // under any root" — and since a conversion renders no bubble, the oldest
+  // claim wins forever, and deleting the convert row is not an undo, one
+  // crafted payload could quietly hide unrelated messages under an old root.
+  const msgs = [
+    ...convertChainFixture(),
+    { id: "m5", sid: 5, name: "Al", text: "elsewhere", ts: 5, reply: null, raw: { text: "elsewhere" }, rev: 0 },
+  ];
+  // 4 and 5 quote nothing; 2 quotes the root and 3 quotes 2.
+  const claims = claimConverts({}, 1, [2, 3, 4, 5], 50);
+  const moved = applyConverts(msgs, claims);
+  assert.deepEqual(threadItems(moved, 1).map((m) => m.sid), [1, 2, 3], "only the real chain moved");
+  assert.deepEqual(viewItems(moved, { mainFeed: true }).map((m) => m.sid), [1, 4, 5], "the unrelated messages never left the feed");
+  assert.equal(viewItems(moved, { mainFeed: true })[0].replyCount, 2, "and the tally counts only what moved");
+  // A claimed message that hasn't arrived yet has no quote to check, so it
+  // stays inline until it does — the same degradation as an unloaded root.
+  const late = applyConverts(msgs.slice(0, 2), claims); // 3 not loaded
+  assert.deepEqual(threadItems(late, 1).map((m) => m.sid), [1, 2], "3 isn't here to be checked");
+  assert.deepEqual(threadItems(applyConverts(msgs, claims), 1).map((m) => m.sid), [1, 2, 3], "…and joins the moment it arrives");
 });
 
 await test("chat: convertConfirm says what moves, pluralised, and that it's one-way", () => {

@@ -1320,6 +1320,320 @@
           }
         }
       }
+    },
+    {
+      "name": "convert_conflicting_claims_oldest_wins",
+      "description": "Two conversions genuinely disagree about where a message belongs: 821 moves 802 into 810's thread, 822 moves the same message into 800's. The OLDEST claim wins — 802 lands in 810's thread — and every client settles there whatever order the events arrive in.",
+      "note": "The vector that pins the tie-break itself. It has to be a disagreement about the ROOT, and the two roots have to be in different threads: when the loser's root sits inside the winner's, the flatten in convertedRoots makes both rules produce the same feed — which is why convert_overlapping_and_repeated (where 620 and 622 name the SAME root) cannot pin this. Mutation check: flipping the merge to newest-wins moves 802 into 800's thread and fails expected_threads.roots, reply_counts, first_reply, expected_thread_items and expected_main_feed here. Both claims are legitimately shaped — 802 quotes 801, which the conversions claimed — so the receiver's relationship check (convert_unrelated_ids_are_ignored) accepts either and the tie-break alone decides.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 795,
+            "created_at": 1700000795
+          },
+          "decrypted_payload": {
+            "name": "Dana",
+            "text": "Standup notes",
+            "ts": 1700000795000,
+            "uid": "user-dana-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 800,
+            "created_at": 1700000800
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Shall we move the standup?",
+            "ts": 1700000800000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 801,
+            "created_at": 1700000801
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "Half an hour later suits me",
+            "ts": 1700000801000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 800,
+              "name": "Alice",
+              "snippet": "Shall we move the standup?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 802,
+            "created_at": 1700000802
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "Same, and I'll bring the notes",
+            "ts": 1700000802000,
+            "uid": "user-charlie-1",
+            "replyTo": {
+              "id": 801,
+              "name": "Bob",
+              "snippet": "Half an hour later suits me"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 820,
+            "created_at": 1700000820
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 800,
+            "ids": [
+              801
+            ],
+            "name": "Bob",
+            "uid": "user-bob-1",
+            "ts": 1700000820000
+          }
+        },
+        {
+          "server_message": {
+            "id": 821,
+            "created_at": 1700000821
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 795,
+            "ids": [
+              802
+            ],
+            "name": "Dana",
+            "uid": "user-dana-1",
+            "ts": 1700000821000
+          }
+        },
+        {
+          "server_message": {
+            "id": 822,
+            "created_at": 1700000822
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 800,
+            "ids": [
+              802
+            ],
+            "name": "Charlie",
+            "uid": "user-charlie-1",
+            "ts": 1700000822000
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "795": 0,
+          "800": 0,
+          "801": 800,
+          "802": 795
+        },
+        "reply_counts": {
+          "795": 1,
+          "800": 1,
+          "801": 0,
+          "802": 0
+        },
+        "first_reply": {
+          "795": 802,
+          "800": 801
+        }
+      },
+      "expected_thread_items": {
+        "795": [
+          795,
+          802
+        ],
+        "800": [
+          800,
+          801
+        ],
+        "note": "802 is in 795's thread because 821 claimed it first — not in 800's, which 822 asked for a beat later."
+      },
+      "expected_main_feed": {
+        "795": true,
+        "800": true,
+        "801": false,
+        "802": false
+      },
+      "expected_main_feed_unconverted": {
+        "795": true,
+        "800": true,
+        "801": true,
+        "802": true
+      },
+      "expected_inline_chain": {
+        "795": [],
+        "800": []
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "802": {
+            "id": 802,
+            "name": "Charlie",
+            "snippet": "Same, and I'll bring the notes"
+          }
+        },
+        "thread": {
+          "802": {
+            "id": 795,
+            "name": "Dana",
+            "snippet": "Standup notes"
+          }
+        }
+      }
+    },
+    {
+      "name": "convert_unrelated_ids_are_ignored",
+      "description": "A conversion names three ids, but only 903 actually hangs off root 900 — 901 and 902 are unrelated messages that quote nothing. Only 903 moves; the other two stay exactly where they are, in the feed.",
+      "note": "The receiver checks the sender's id list against the messages themselves: a conversion moves a reply CHAIN, so a claimed message's own quote must be the root or another claimed message. Without this the event would be 'move any N messages under any root' — and since a conversion renders no bubble, the oldest claim wins forever, and deleting the convert row is not an undo, one crafted payload could quietly hide unrelated messages under an old root, unattributably. A claimed message that isn't loaded yet has no quote to check and simply stays inline until it arrives, the same degradation as a thread reply whose root is paged out.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 900,
+            "created_at": 1700000900
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Kicking off the migration",
+            "ts": 1700000900000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 901,
+            "created_at": 1700000901
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "Coffee run — anyone?",
+            "ts": 1700000901000,
+            "uid": "user-bob-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 902,
+            "created_at": 1700000902
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "The invoice is paid",
+            "ts": 1700000902000,
+            "uid": "user-charlie-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 903,
+            "created_at": 1700000903
+          },
+          "decrypted_payload": {
+            "name": "Dana",
+            "text": "Which box first?",
+            "ts": 1700000903000,
+            "uid": "user-dana-1",
+            "replyTo": {
+              "id": 900,
+              "name": "Alice",
+              "snippet": "Kicking off the migration"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 920,
+            "created_at": 1700000920
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 900,
+            "ids": [
+              901,
+              902,
+              903
+            ],
+            "name": "Bob",
+            "uid": "user-bob-1",
+            "ts": 1700000920000
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "900": 0,
+          "901": 0,
+          "902": 0,
+          "903": 900
+        },
+        "reply_counts": {
+          "900": 1,
+          "901": 0,
+          "902": 0,
+          "903": 0
+        },
+        "first_reply": {
+          "900": 903
+        }
+      },
+      "expected_thread_items": {
+        "900": [
+          900,
+          903
+        ],
+        "note": "Only the message that really replied to 900 is in its thread; naming the other two moved nothing."
+      },
+      "expected_main_feed": {
+        "900": true,
+        "901": true,
+        "902": true,
+        "903": false
+      },
+      "expected_main_feed_unconverted": {
+        "900": true,
+        "901": true,
+        "902": true,
+        "903": true
+      },
+      "expected_inline_chain": {
+        "900": [],
+        "901": [],
+        "902": []
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "901": {
+            "id": 901,
+            "name": "Bob",
+            "snippet": "Coffee run — anyone?"
+          }
+        },
+        "thread": {
+          "901": {
+            "id": 901,
+            "name": "Bob",
+            "snippet": "Coffee run — anyone?"
+          },
+          "903": {
+            "id": 900,
+            "name": "Alice",
+            "snippet": "Kicking off the migration"
+          }
+        }
+      }
     }
   ]
 }

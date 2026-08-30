@@ -236,6 +236,10 @@ struct NativeChatScreen: View {
     // confirm is up. The ids are snapshotted at the tap, so what moves is what
     // the person was looking at — not a set re-derived after the fact.
     @State private var convertTarget: ConvertTarget?
+    // Set in the SAME update as convertTarget: the alert's message closure is
+    // evaluated before any onChange could seed it, and again as it dismisses
+    // (target already nil), so the count can't be read through the optional.
+    @State private var convertCount = 0
     struct ConvertTarget: Identifiable {
         let root: Int64
         let ids: [Int64]
@@ -485,7 +489,7 @@ struct NativeChatScreen: View {
             // EVERYONE and, in v1, can't be undone. As its own modifier: this
             // body is a long chain, and the alert inline pushed the type-checker
             // over its budget.
-            .modifier(ConvertToThreadConfirm(target: $convertTarget) { root, ids in
+            .modifier(ConvertToThreadConfirm(target: $convertTarget, count: convertCount) { root, ids in
                 // A conversion that can't reach the server has to SAY so:
                 // nothing about a failed one is visible — the chain stays
                 // where it was, exactly as if nobody had converted anything —
@@ -1105,7 +1109,9 @@ struct NativeChatScreen: View {
         if m.hasInlineChain {
             actions.onConvertToThread = {
                 let ids = ChatFeedModel.inlineChainIDs(in: model.messages, root: m.id)
-                if !ids.isEmpty { convertTarget = ConvertTarget(root: m.id, ids: ids) }
+                guard !ids.isEmpty else { return }
+                convertCount = ids.count // before the target: the alert reads it immediately
+                convertTarget = ConvertTarget(root: m.id, ids: ids)
             }
         }
         if !m.mine, let uid = m.raw.uid, !uid.isEmpty {
@@ -2792,11 +2798,13 @@ private struct PlayerSurface: UIViewControllerRepresentable {
 // question.
 private struct ConvertToThreadConfirm: ViewModifier {
     @Binding var target: NativeChatScreen.ConvertTarget?
+    /// The count, held by the PARENT and set in the same update as `target` —
+    /// so it is already right when SwiftUI first evaluates the message closure,
+    /// and it survives the dismiss (by which time `target` is nil). Reading
+    /// through the optional instead flashed "these 0 replies" at one end or the
+    /// other.
+    let count: Int
     let convert: (Int64, [Int64]) -> Void
-    // The message is re-evaluated as the alert dismisses, by which time
-    // `target` is already nil — so the count is held here rather than read
-    // through it, or the sentence flashes "these 0 replies" on the way out.
-    @State private var count = 0
 
     func body(content: Content) -> some View {
         content.alert("Convert to Thread", isPresented: Binding(
@@ -2809,9 +2817,6 @@ private struct ConvertToThreadConfirm: ViewModifier {
             }
         } message: {
             Text(ChatFeedModel.convertConfirm(count))
-        }
-        .onChange(of: target?.ids.count) { _, n in
-            if let n { count = n }
         }
     }
 }
