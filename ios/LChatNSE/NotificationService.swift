@@ -108,6 +108,38 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
+        // "Convert to thread": nobody said anything — an inline reply chain
+        // moved into a thread. There is nothing to announce, but without
+        // Apple's notification-filtering entitlement the extension must ship
+        // SOMETHING, so it takes the same passive, silent shape a non-author
+        // reaction does: no sound, no banner, no lit screen, only a list entry.
+        // It is still ingested, so the app opens with the chain already tucked
+        // into its thread rather than inline until the next history pull.
+        if payload.isThreadConvertEvent {
+            content.title = entry.title
+            content.threadIdentifier = thread
+            content.body = convertLine(senderName(payload.uid, payload.name) ?? "Someone",
+                                       payload.ids?.count ?? 0)
+            content.sound = nil
+            content.interruptionLevel = .passive
+            let id = (info["id"] as? NSNumber)?.int64Value ?? 0
+            let at = (info["at"] as? NSNumber)?.int64Value ?? 0
+            guard id > 0, at > 0 else {
+                ship(content)
+                return
+            }
+            let final: UNNotificationContent = content
+            Task {
+                await MessageStore.shared.resume()
+                await MessageStore.shared.upsert(
+                    instance: entry.origin, thread: thread,
+                    [.init(id: id, at: at, edited: false, reactions: [], payload: payload)])
+                await MessageStore.shared.suspend()
+                ship(final)
+            }
+            return
+        }
+
         let sender = senderName(payload.uid, payload.name) ?? "Someone"
         // Plain projection, not raw text — a notification body shows the
         // composer's opt-out escapes and markdown marks otherwise (same rule

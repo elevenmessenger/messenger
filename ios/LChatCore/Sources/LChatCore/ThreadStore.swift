@@ -655,11 +655,11 @@ public final class ThreadStore: ObservableObject {
                 } else if let n = p.name, !n.isEmpty {
                     lastMine = n == rosterLabels[myUserId]
                 }
-                if p.isRenderableChat || p.isReactionEvent {
+                if p.isRenderableChat || p.isReactionEvent || p.isThreadConvertEvent {
                     // displayLabels: my name for them (#577) — the same by-uid
-                    // resolution the web's previewText does, so a reaction from
-                    // a device that stamped no screen name still names its
-                    // sender instead of "Someone".
+                    // resolution the web's previewText does, so a reaction (or
+                    // a conversion) from a device that stamped no screen name
+                    // still names its sender instead of "Someone".
                     let actor = p.uid.flatMap { displayLabels[$0] } ?? ""
                     preview = previewText(kind: t.kind, payload: p, mine: lastMine, actor: actor)
                 } else {

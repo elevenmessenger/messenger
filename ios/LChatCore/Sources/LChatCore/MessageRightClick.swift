@@ -70,6 +70,12 @@ struct MessageRightClick: NSViewRepresentable {
         if let inThread = actions.onReplyInThread {
             menu.addItem(ClosureMenuItem(title: "Reply in Thread…", handler: inThread))
         }
+        // Only when there IS an inline chain under this message to move — the
+        // same gate the SwiftUI menu uses, so the two can't offer different
+        // things on the same bubble.
+        if let convert = actions.onConvertToThread {
+            menu.addItem(ClosureMenuItem(title: "Convert to Thread…", handler: convert))
+        }
         if let copy = actions.onCopy {
             menu.addItem(ClosureMenuItem(title: "Copy", handler: copy))
         }

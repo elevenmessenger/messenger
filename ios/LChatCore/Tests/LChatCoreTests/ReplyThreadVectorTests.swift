@@ -155,8 +155,12 @@ final class ReplyThreadVectorTests: XCTestCase {
     XCTAssertFalse(all.isEmpty, "chat.json must carry sequence vectors with expected_threads")
     for v in all {
       let name = (v["name"] as? String) ?? "?"
-      let sequence = try XCTUnwrap(v["message_sequence"] as? [[String: Any]], "\(name) message_sequence")
-      var list = try sequence.map(ChatVectors.message)
+      // Conversions fold from the same sequence: the claim map, then its
+      // projection onto the loaded window (applyConverts), then the tallies —
+      // the model's own rollup order.
+      let folded = try ChatVectors.sequence(v)
+      var list = folded.messages
+      ChatFeedModel.applyConverts(&list, folded.converts)
       ChatFeedModel.refreshReplyCounts(&list)
 
       // expected_threads: which messages are in a thread (0 = none), the
@@ -214,7 +218,228 @@ final class ReplyThreadVectorTests: XCTestCase {
         assertRef(ChatFeedModel.threadTarget(in: list, for: m), want,
                   "\(name): threadTarget(\(sid)) — Reply in Thread targets the thread's root")
       }
+
+      // expected_inline_chain: what "Convert to thread" would move from here —
+      // the same question the menus ask to decide whether to offer the verb at
+      // all. Empty means nothing hangs under that message (or it's already in
+      // a thread), which is also what a converted chain leaves behind.
+      for (key, want) in (v["expected_inline_chain"] as? [String: [NSNumber]]) ?? [:] {
+        guard let root = Int64(key) else { continue }
+        XCTAssertEqual(ChatFeedModel.inlineChainIDs(in: list, root: root),
+                       want.map(\.int64Value), "\(name): inlineChainIDs(\(key))")
+      }
+      // The folded `hasInlineChain` flag is a per-row shortcut for exactly that
+      // walk (the containers build a menu for every row on screen and can't
+      // afford it): they must agree on EVERY message, or a menu offers a verb
+      // that does nothing — or hides one that would work.
+      for m in list {
+        XCTAssertEqual(m.hasInlineChain,
+                       !ChatFeedModel.inlineChainIDs(in: list, root: m.id).isEmpty,
+                       "\(name): hasInlineChain must equal the walk for \(m.id)")
+      }
+
+      // expected_main_feed_unconverted: the SAME sequence with the conversion
+      // dropped — precisely what a client too old to know the payload type
+      // does. It keeps showing the chain inline, the behaviour before this
+      // shipped, and nothing breaks.
+      if let want = v["expected_main_feed_unconverted"] as? [String: Bool] {
+        var plain = try ChatVectors.sequence(v, skipConverts: true).messages
+        ChatFeedModel.refreshReplyCounts(&plain)
+        let visible = Set(ChatFeedModel.mainFeedItems(plain).map(\.id))
+        for m in plain {
+          let shown = try XCTUnwrap(want[String(m.id)],
+                                    "\(name): expected_main_feed_unconverted must name \(m.id)")
+          XCTAssertEqual(visible.contains(m.id), shown,
+                         "\(name): an old client's feed — visibility of \(m.id)")
+        }
+      }
     }
+  }
+
+  // ---- "Convert to thread": the rules, hand-driven ------------------------
+  // Web twins in test/apps.test.mjs ("chat: inlineChainIds …" and the three
+  // that follow). The JSON-driven twin is the loop above.
+
+  private func chainFixture() -> [Message] {
+    func raw(_ text: String) -> MessagePayload {
+      var p = MessagePayload()
+      p.text = text
+      return p
+    }
+    return [
+      Message(id: 1, name: "Al", text: "root", mine: false, at: 1, edited: false, raw: raw("root")),
+      Message(id: 2, name: "Bo", text: "re", mine: false, at: 2, edited: false,
+              reply: ReplyRef(id: 1, name: "Al", snippet: "root"), raw: raw("re")),
+      Message(id: 3, name: "Cy", text: "re-re", mine: false, at: 3, edited: false,
+              reply: ReplyRef(id: 2, name: "Bo", snippet: "re"), raw: raw("re-re")),
+      Message(id: 4, name: "Di", text: "aside", mine: false, at: 4, edited: false, raw: raw("aside")),
+    ]
+  }
+
+  func testInlineChainIDsGathersTheChainAndOnlyThat() {
+    let msgs = chainFixture()
+    XCTAssertEqual(ChatFeedModel.inlineChainIDs(in: msgs, root: 1), [2, 3],
+                   "the reply and the reply to it; the unrelated aside stays put")
+    XCTAssertEqual(ChatFeedModel.inlineChainIDs(in: msgs, root: 2), [3],
+                   "from mid-chain, only what hangs below")
+    XCTAssertEqual(ChatFeedModel.inlineChainIDs(in: msgs, root: 3), [],
+                   "nothing under the last reply — so the verb isn't offered")
+    XCTAssertEqual(ChatFeedModel.inlineChainIDs(in: msgs, root: 4), [],
+                   "and none at all under a message nobody answered")
+    XCTAssertEqual(ChatFeedModel.inlineChainIDs(in: msgs, root: 99), [],
+                   "an unloaded message has no chain we can see")
+    XCTAssertEqual(ChatFeedModel.inlineChainIDs(in: msgs, root: 0), [], "0 is never a root")
+    // A reply made IN a thread is not inline conversation — it's already
+    // somewhere — and a bubble inside a thread has no chain at all, which is
+    // what keeps the verb off the thread view's menus.
+    var withThread = msgs
+    withThread.append(Message(id: 5, name: "Al", text: "in thread", mine: false, at: 5, edited: false,
+                              reply: ReplyRef(id: 4, name: "Di", snippet: "aside", thread: true)))
+    withThread.append(Message(id: 6, name: "Bo", text: "quotes it", mine: false, at: 6, edited: false,
+                              reply: ReplyRef(id: 5, name: "Al", snippet: "in thread")))
+    XCTAssertEqual(ChatFeedModel.inlineChainIDs(in: withThread, root: 4), [],
+                   "the thread reply under it is in a thread already")
+    XCTAssertEqual(ChatFeedModel.inlineChainIDs(in: withThread, root: 5), [],
+                   "and a message inside a thread has no inline chain to convert")
+    // A pending optimistic copy can't be converted: the server has never heard
+    // of its id, so no other client could resolve it.
+    var pending = Message(id: 1 << 62, name: "Me", text: "sending", mine: true, at: 9, edited: false,
+                          reply: ReplyRef(id: 3, name: "Cy", snippet: "re-re"))
+    pending.pending = true
+    XCTAssertEqual(ChatFeedModel.inlineChainIDs(in: msgs + [pending], root: 1), [2, 3],
+                   "the in-flight reply isn't in the chain until it confirms")
+    // …and the folded flag agrees, including about the pending copy's target:
+    // offering a verb that would move nothing is the bug this pins.
+    var withPending = msgs + [pending]
+    ChatFeedModel.refreshReplyCounts(&withPending)
+    XCTAssertEqual(withPending.map(\.hasInlineChain), [true, true, false, false, false],
+                   "only 1 and 2 have an inline chain under them")
+  }
+
+  func testClaimConvertsIsOrderIndependentAndIdempotent() {
+    var claims: [Int64: ChatFeedModel.ThreadConvert] = [:]
+    XCTAssertTrue(ChatFeedModel.claimConverts(&claims, root: 1, ids: [2, 3], at: 50))
+    XCTAssertEqual(claims[2], ChatFeedModel.ThreadConvert(root: 1, at: 50))
+    XCTAssertFalse(ChatFeedModel.claimConverts(&claims, root: 1, ids: [2, 3], at: 50),
+                   "re-folding the same event changes nothing (history + live echo)")
+    XCTAssertFalse(ChatFeedModel.claimConverts(&claims, root: 9, ids: [2], at: 70),
+                   "a LATER conversion can't steal a message from an earlier one")
+    XCTAssertTrue(ChatFeedModel.claimConverts(&claims, root: 9, ids: [2], at: 40),
+                  "an EARLIER one wins, whichever order they arrive in")
+    XCTAssertEqual(claims[2], ChatFeedModel.ThreadConvert(root: 9, at: 40))
+    XCTAssertEqual(claims[3], ChatFeedModel.ThreadConvert(root: 1, at: 50),
+                   "…and leaves its neighbours alone")
+    var fresh: [Int64: ChatFeedModel.ThreadConvert] = [:]
+    XCTAssertFalse(ChatFeedModel.claimConverts(&fresh, root: 1, ids: [1], at: 50),
+                   "a root is never inside its own thread")
+    XCTAssertFalse(ChatFeedModel.claimConverts(&fresh, root: 1, ids: [], at: 50),
+                   "an empty conversion is a no-op")
+  }
+
+  func testAConversionOnlyMovesMessagesThatHangOffItsRoot() {
+    // The sender's id list is a CLAIM, checked by the receiver against the
+    // messages themselves. Otherwise the event would be "move any N messages
+    // under any root" — and since a conversion renders no bubble, the oldest
+    // claim wins forever, and deleting the convert row is not an undo, one
+    // crafted payload could quietly hide unrelated messages under an old root.
+    // Web twin: "a conversion can only move messages that actually hang off its
+    // root" in apps.test.mjs; JSON twin: convert_unrelated_ids_are_ignored.
+    var list = chainFixture() // 1 root, 2→1, 3→2, 4 unrelated
+    list.append(Message(id: 5, name: "Al", text: "elsewhere", mine: false, at: 5, edited: false))
+    var claims: [Int64: ChatFeedModel.ThreadConvert] = [:]
+    ChatFeedModel.claimConverts(&claims, root: 1, ids: [2, 3, 4, 5], at: 50)
+    ChatFeedModel.applyConverts(&list, claims)
+    ChatFeedModel.refreshReplyCounts(&list)
+    XCTAssertEqual(ChatFeedModel.threadItems(in: list, root: 1).map(\.id), [1, 2, 3],
+                   "only the real chain moved")
+    XCTAssertEqual(ChatFeedModel.mainFeedItems(list).map(\.id), [1, 4, 5],
+                   "the unrelated messages never left the feed")
+    XCTAssertEqual(list.first { $0.id == 1 }?.replyCount, 2,
+                   "and the tally counts only what moved")
+    // A claimed message that hasn't arrived yet has no quote to check, so it
+    // stays inline until it does — the same degradation as an unloaded root.
+    var partial = Array(chainFixture().prefix(2)) // 3 not loaded
+    ChatFeedModel.applyConverts(&partial, claims)
+    ChatFeedModel.refreshReplyCounts(&partial)
+    XCTAssertEqual(ChatFeedModel.threadItems(in: partial, root: 1).map(\.id), [1, 2],
+                   "3 isn't here to be checked")
+  }
+
+  func testClaimConvertsCapsOneEventsIDs() {
+    // The server caps a blob at 64KB and can't read it, so a hostile client
+    // could name thousands of ids in one event — and the claim map is never
+    // pruned. Web twin: "a conversion's id list is capped…" in apps.test.mjs.
+    var claims: [Int64: ChatFeedModel.ThreadConvert] = [:]
+    ChatFeedModel.claimConverts(&claims, root: 1, ids: Array(1000..<6000), at: 9)
+    XCTAssertEqual(claims.count, ChatFeedModel.maxConvertIDs,
+                   "capped, far above any real chain")
+    XCTAssertEqual(ChatFeedModel.maxConvertIDs, 2000, "and the same cap the web uses")
+  }
+
+  func testConvertedRootsFlattensNestingAndDropsCycles() {
+    // Threads don't nest: a claim whose root was itself converted resolves
+    // through to the outermost root.
+    let nested: [Int64: ChatFeedModel.ThreadConvert] = [
+      2: .init(root: 1, at: 10), 3: .init(root: 2, at: 20), 4: .init(root: 3, at: 30),
+    ]
+    XCTAssertEqual(ChatFeedModel.convertedRoots(nested), [2: 1, 3: 1, 4: 1])
+    // A cycle can only come from a made-up payload (a real reply's id is
+    // always higher than what it quotes). It terminates, and nothing moves.
+    XCTAssertEqual(ChatFeedModel.convertedRoots([1: .init(root: 2, at: 10),
+                                                 2: .init(root: 1, at: 20)]), [:])
+    XCTAssertEqual(ChatFeedModel.convertedRoots([:]), [:])
+  }
+
+  func testApplyConvertsMovesTheChainIntoAThread() {
+    var list = chainFixture()
+    var claims: [Int64: ChatFeedModel.ThreadConvert] = [:]
+    ChatFeedModel.claimConverts(&claims, root: 1, ids: [2, 3], at: 50)
+    ChatFeedModel.applyConverts(&list, claims)
+    ChatFeedModel.refreshReplyCounts(&list)
+    XCTAssertEqual(ChatFeedModel.threadItems(in: list, root: 1).map(\.id), [1, 2, 3],
+                   "the chain reads as a thread, root first, in server order")
+    XCTAssertEqual(ChatFeedModel.mainFeedItems(list).map(\.id), [1, 4],
+                   "the replies leave the transcript; the root keeps its place")
+    XCTAssertEqual(list.first { $0.id == 1 }?.replyCount, 2,
+                   "and wears the tally they moved into")
+    // Conversion never rewrites a message: the converted replies keep their own
+    // quote cards, so the chain's internal "who answered whom" stays legible.
+    XCTAssertEqual(list.first { $0.id == 3 }?.reply?.id, 2)
+    let moved = try? XCTUnwrap(list.first { $0.id == 3 })
+    XCTAssertEqual(ChatFeedModel.threadTarget(in: list, for: moved!).id, 1,
+                   "Reply in Thread on a converted message continues the thread it moved into")
+    // Root paged out: they degrade back to inline bubbles, exactly as a
+    // flagged thread reply does — the tally lives on a loaded root.
+    var rootless = Array(list.dropFirst())
+    ChatFeedModel.refreshReplyCounts(&rootless)
+    XCTAssertEqual(ChatFeedModel.mainFeedItems(rootless).map(\.id), [2, 3, 4],
+                   "with no root loaded to carry the tally, they show inline")
+    // …and the unloaded root is named by nothing rather than by the wrong
+    // message: a flagged reply's ref IS its root's snapshot, but a converted
+    // message's ref is whatever it quoted.
+    let stranded = ChatFeedModel.threadTarget(in: rootless, for: rootless[1])
+    XCTAssertEqual(stranded.id, 1)
+    XCTAssertNil(stranded.name, "a converted message carries the root's id alone")
+    XCTAssertNil(stranded.snippet)
+    let flagged = [Message(id: 9, name: "Cy", text: "in thread", mine: false, at: 9, edited: false,
+                           reply: ReplyRef(id: 1, name: "Al", snippet: "root", thread: true))]
+    XCTAssertEqual(ChatFeedModel.threadTarget(in: flagged, for: flagged[0]).name, "Al",
+                   "a flagged reply still stands in for its unloaded root")
+  }
+
+  func testConvertConfirmSaysWhatMovesAndThatItIsOneWay() {
+    XCTAssertEqual(ChatFeedModel.convertConfirm(1),
+                   "Move this reply into a thread? Everyone will see the conversation there instead of in the chat, and this can't be undone.")
+    XCTAssertTrue(ChatFeedModel.convertConfirm(3).contains("these 3 replies"), "never 'these 3 reply'")
+    XCTAssertTrue(ChatFeedModel.convertConfirm(1204).contains("these \(1204.formatted(.number)) replies"),
+                  "digits are locale-grouped, like every displayed count")
+  }
+
+  func testConvertLineNamesTheActorAndPluralises() {
+    // The chat-list line: web twin convertLine in test/format.test.mjs.
+    XCTAssertEqual(convertLine("James", 3), "James moved 3 replies into a thread")
+    XCTAssertEqual(convertLine("You", 1), "You moved a reply into a thread", "never '1 replies'")
+    XCTAssertEqual(convertLine("", 2), "Someone moved 2 replies into a thread")
   }
 
   private func assertRef(_ got: ReplyRef, _ want: [String: Any], _ label: String) {

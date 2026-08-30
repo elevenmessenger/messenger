@@ -326,6 +326,45 @@ function openReplyThread(m, ctx, anchor) {
   t.open(target.id, target, anchor && anchor.tabIndex >= 0 ? anchor : null);
 }
 
+// convertChain / convertToThread: the "Convert to thread" verb — take the
+// inline reply chain hanging under `m` out of the transcript and into a thread
+// rooted on `m`. The chain is derived here, on the converting client, and
+// shipped as an explicit id list (see the chat.convert fold): the list is what
+// everyone folds, so no two clients can disagree about what moved.
+//
+// convertChain is the same question the menus ask to decide whether to offer
+// the verb at all — a message with nothing under it never shows it, and neither
+// does a bubble inside a thread (nothing inline hangs off one).
+//
+// `anchor` is the bubble the menu opened on, and it settles the one case the
+// chain can't: a thread's ROOT is rendered inside the thread view too, and it
+// CAN still have inline replies out in the feed. Tidying those is something
+// you do while looking at the feed, so the verb stays out of the thread's own
+// menus — the same call the native containers make.
+function convertChain(m, ctx, anchor) {
+  if (!m || !m.sid || !host || !host.convert) return [];
+  if (anchor && anchor.closest && anchor.closest(".chatapp-thread-panel")) return [];
+  return inlineChainIds(((ctx.getState() || {}).msgs) || [], m.sid);
+}
+
+// The confirm is deliberate, not ceremony: this reorganises the chat for
+// EVERYONE and, in v1, can't be undone (see convertConfirm).
+//
+// A conversion that can't reach the server has to SAY so. Nothing about a
+// failed one is visible — the chain simply stays where it was, which is
+// exactly what it looks like when nobody converted anything — so after
+// confirming a one-way act the reader would be left believing it happened. The
+// answer is an ordinary private notice in the feed (inline, "only visible to
+// you"), never a floating toast.
+function convertToThread(m, ctx, anchor) {
+  const ids = convertChain(m, ctx, anchor);
+  if (!ids.length) return;
+  if (!confirm(convertConfirm(ids.length))) return;
+  Promise.resolve(host.convert(ctx.threadId, m.sid, ids)).then((sent) => {
+    if (!sent) addLocalNotice(ctx, { text: "Those replies didn't move — the connection dropped. Try again once you're back online.", short: "Couldn't move those replies" });
+  });
+}
+
 // activeThreadPane: the open reply-thread controller for a mounted thread
 // (null when none is open) — how the shell's ▤ Views menu lists an open
 // thread as a view and puts focus back in it. openThread/closeThread dispatch
@@ -433,7 +472,199 @@ function dayLabel(ms) {
 // no thread at all: an inline chain is a conversation in the feed, not a
 // thread nobody opened.
 function threadRootOf(m) {
-  return m.reply && m.reply.thread && m.reply.id ? m.reply.id : 0;
+  if (m.reply && m.reply.thread && m.reply.id) return m.reply.id;
+  // …or the thread a CONVERSION moved it into after the fact (see
+  // claimConverts). The wire flag is read first on purpose: a reply someone
+  // composed in a thread belongs to that thread, and no conversion can pull it
+  // out of one.
+  return m.movedTo || 0;
+}
+
+// ---- converting an inline chain into a thread (the chat.convert fold) -------
+//
+// Reply and Reply-in-thread are separate verbs, and EVERY reply in the history
+// from before that split is inline — so the way a long chain becomes a thread
+// is always after the fact. The messages themselves can't be rewritten to say
+// so: only their author may edit one, only for fifteen minutes, and rewriting N
+// messages would churn N authorships and timestamps to change a display rule.
+//
+// So a conversion is its own encrypted event — one message-shaped payload
+// saying "these ids now live in the thread rooted at R" — that every client
+// folds client-side, exactly as a reaction does. The server stores one more
+// opaque blob and learns nothing; a client too old to know the payload type
+// drops it and goes on showing the chain inline.
+
+// A server message id as the wire may carry it: a positive whole number, and
+// NOTHING a coercion would rescue. Deliberately not `Number(x) || 0` — Swift's
+// MessagePayload types root/ids as Int64, so `"400"` or `400.5` fails to decode
+// and native drops the whole payload. Coercing here would convert on web and do
+// nothing on native: the same messages, a different transcript per platform,
+// which the cross-platform contract calls a hard error.
+function isSid(n) {
+  return Number.isSafeInteger(n) && n > 0;
+}
+
+// claimConverts: merge one convert event's claims into the map (sid →
+// { root, at }, where `at` is the CONVERT EVENT's own server id).
+//
+// Two people can convert overlapping chains, and the same event folds twice
+// routinely (history page + live echo, or a reconnect catch-up), so the merge
+// must be a pure function of the SET of events, never of their arrival order:
+// the OLDEST conversion (lowest `at`) owns a message, and re-folding one
+// changes nothing. Ties are impossible — `at` is a server message id. Returns
+// null when nothing changed, so the fold can hand back the same state.
+// Exported for tests: "the oldest conversion wins, and a repeat is a no-op" is
+// the rule that makes the fold order-independent, so it's pinned directly.
+//
+// The guards mirror Swift's exactly (see isSid): a payload native would drop is
+// dropped here too, whole or per id.
+export function claimConverts(claims, root, ids, at) {
+  if (!isSid(root) || !isSid(at)) return null;
+  let out = null;
+  for (const sid of ids.slice(0, MAX_CONVERT_IDS)) {
+    if (!isSid(sid) || sid === root) continue; // a root is never inside its own thread
+    const prev = (out || claims)[sid];
+    if (prev && prev.at <= at) continue; // an older conversion already owns it
+    if (!out) out = { ...claims };
+    out[sid] = { root, at };
+  }
+  return out;
+}
+
+// convertedRoots: the claims resolved to the thread each message actually
+// lands in — a pure function of the claim map, so every client and every
+// arrival order derives the same answer. Exported for tests.
+//
+// Claims can nest: one conversion moves [b, c] under root a while another moves
+// [c] under root b. A claimed root is followed through to the thread IT ended
+// up in, so claim-rooted nesting flattens onto the outermost root. (That is
+// what's guaranteed — NOT "threads never nest". A reply someone composed in a
+// thread carries the wire flag, which is authoritative and can't be
+// re-pointed, so if a conversion moves the message that reply's thread is
+// rooted on, its thread ends up inside the converted one. Benign and reachable
+// — it renders from its root's bubble in the outer thread, exactly like any
+// thread — and only a race can produce it: a "Reply in thread" in flight while
+// someone converts the chain it lives in.)
+//
+// A cycle can only come from a malformed or hostile payload (a real reply's sid
+// is always higher than the message it quotes, so real chains can't loop) and
+// resolves to no conversion at all rather than hanging.
+export function convertedRoots(claims) {
+  const out = new Map();
+  for (const key of Object.keys(claims || {})) {
+    const sid = Number(key);
+    let cur = claims[key].root;
+    const seen = new Set([sid]);
+    while (claims[cur] && !seen.has(cur)) {
+      seen.add(cur);
+      cur = claims[cur].root;
+    }
+    if (claims[cur]) continue; // cycled — leave every message in it inline
+    if (cur && cur !== sid) out.set(sid, cur);
+  }
+  return out;
+}
+
+// convertHolds: does a conversion's claim on `m` actually hold? The sender's
+// id list is a CLAIM, not a fact, and the receiver checks it against the
+// message itself: a conversion moves a reply CHAIN, so each message it names
+// must really hang off the thread it's being moved into — its own quote is
+// either the root, or another message the conversions claimed.
+//
+// Without this the shipped primitive would be "move any N messages under any
+// root", which is a great deal worse than it sounds: a conversion renders no
+// bubble (its only trace is a transient chat-list line), the oldest claim wins
+// forever so no later event can undo it, and deleting the convert row isn't an
+// undo either — so one crafted payload could quietly hide a couple of hundred
+// unrelated messages under some old root, unattributably. Now such an id is
+// simply ignored and the message stays exactly where it is.
+//
+// Order-independent, and it needs no loaded window beyond the message itself: a
+// claimed message that hasn't arrived yet has no quote to check, so it stays
+// inline until it does — the same degradation as a thread reply whose root is
+// paged out.
+function convertHolds(m, claims) {
+  const claim = claims[m.sid];
+  if (!claim) return false;
+  const quoted = (m.reply && m.reply.id) || 0;
+  return quoted === claim.root || !!claims[quoted];
+}
+
+// applyConverts: stamp each message with the thread a conversion moved it into
+// (`movedTo` — the one field threadRootOf reads besides the wire flag).
+// Derived, never authoritative: the claim map is the state and this is its
+// projection onto the loaded window, re-run on every fold so a message that
+// arrives AFTER its own conversion (an older page paging in, an out-of-order
+// live frame) lands in the thread just the same. Messages it doesn't move keep
+// their identity, so nothing else re-renders.
+export function applyConverts(msgs, claims) {
+  const roots = convertedRoots(claims);
+  let changed = false;
+  const out = msgs.map((m) => {
+    const to = (m.sid && convertHolds(m, claims) && roots.get(m.sid)) || 0;
+    if ((m.movedTo || 0) === to) return m;
+    changed = true;
+    return { ...m, movedTo: to };
+  });
+  return changed ? out : msgs;
+}
+
+// inlineChainIds: the inline reply chain hanging under `rootSid` — every
+// message that quotes it, everything that quotes those, and so on — which is
+// exactly what "Convert to thread" moves. Empty when there's nothing to move,
+// which is also the whole gate on offering the verb.
+//
+// This is the transitive quote walk the two-verb split deleted, back in the
+// one narrow place that needs it: deciding what a conversion covers. It is NOT
+// a membership rule — nothing here reads it to decide where a message renders
+// (that's threadRootOf, still a straight read) — and it runs on the CONVERTING
+// client only, at menu time, to build the event's id list.
+//
+// One forward pass suffices because `msgs` is in server order and a reply's sid
+// is always higher than the message it quotes: by the time the walk reaches a
+// reply, whatever it quotes has already been seen. Messages already living in a
+// thread are skipped, so the chain is only ever inline conversation — and a
+// bubble inside a thread pane has no chain at all, which is what keeps the verb
+// off the menus in there.
+export function inlineChainIds(msgs, rootSid) {
+  if (!rootSid) return [];
+  const root = msgs.find((m) => m.sid === rootSid);
+  if (!root || threadRootOf(root)) return []; // unloaded, or already in a thread
+  const chain = new Set([rootSid]);
+  const out = [];
+  for (const m of msgs) {
+    if (!m.sid || threadRootOf(m)) continue; // pending copy, or already in a thread
+    const quoted = (m.reply && m.reply.id) || 0;
+    if (!quoted || !chain.has(quoted)) continue;
+    chain.add(m.sid);
+    out.push(m.sid);
+  }
+  return out;
+}
+
+// Does a conversion name this sid? The O(1) question the message fold asks
+// before paying for a re-stamp — cheap enough to ask on every arrival, and
+// false for every message in the overwhelming case of a chat where nobody has
+// converted anything.
+function converted(s, sid) {
+  return !!(sid && s.converts && s.converts[sid]);
+}
+
+// A hostile client could name thousands of ids in one payload (the server caps
+// a blob at 64KB and can't read it), and the claim map is never pruned — so the
+// fold takes a generous slice rather than however many arrived. Far above any
+// real chain: a conversation with more than this many inline replies to one
+// message doesn't exist. Exported so the chat-list line counts what the fold
+// actually took, never what the payload asked for.
+export const MAX_CONVERT_IDS = 2000;
+
+// The one wording for the conversion's confirm, so web, Mac and iOS ask the
+// same question — pluralised and locale-grouped like every displayed count.
+// It says what everyone will see and that it's one-way, because it is: v1 has
+// no undo.
+export function convertConfirm(n) {
+  const what = n === 1 ? "this reply" : `these ${n.toLocaleString()} replies`;
+  return `Move ${what} into a thread? Everyone will see the conversation there instead of in the chat, and this can't be undone.`;
 }
 
 // quoteTarget: the replyTo a PLAIN reply to `m` carries — the exact message
@@ -457,9 +688,15 @@ export function threadTarget(msgs, m) {
   const rootSid = threadRootOf(m);
   if (!rootSid) return quoteTarget(m);
   const root = msgs.find((x) => x.sid === rootSid);
-  return root
-    ? { id: root.sid, name: root.name, snippet: replySnippet(root.raw) }
-    : { id: rootSid, name: (m.reply && m.reply.name) || "", snippet: (m.reply && m.reply.snippet) || "" };
+  if (root) return { id: root.sid, name: root.name, snippet: replySnippet(root.raw) };
+  // Root paged out. The frozen snapshot a FLAGGED reply carries is the root's
+  // own (every thread send derives its ref from the root), so it stands in. A
+  // CONVERTED message's ref is the message it quoted — which is not the root —
+  // so there's nothing truthful to fall back on and the id travels alone: the
+  // reply still lands in the right thread, and the view says the original
+  // isn't available rather than naming the wrong message.
+  const flagged = !!(m.reply && m.reply.thread);
+  return { id: rootSid, name: (flagged && m.reply.name) || "", snippet: (flagged && m.reply.snippet) || "" };
 }
 
 // threadItems: the reply thread rooted at `rootSid` — the root message (when
@@ -518,11 +755,15 @@ export function threadListItems(msgs) {
     let row = byRoot.get(rootSid);
     if (!row) {
       const root = bySid.get(rootSid);
+      // Unloaded root: only a FLAGGED reply's ref is the root's own snapshot
+      // (see threadTarget) — a converted message quotes something else, so its
+      // row is headed by nothing rather than by the wrong message.
+      const stand = m.reply && m.reply.thread ? m.reply : {};
       row = {
         rootSid,
         rootLoaded: !!root,
-        name: root ? root.name || "" : m.reply.name || "",
-        snippet: root ? replySnippet(root.raw) : m.reply.snippet || "",
+        name: root ? root.name || "" : stand.name || "",
+        snippet: root ? replySnippet(root.raw) : stand.snippet || "",
         count: 0,
         last: m,
       };
@@ -768,7 +1009,8 @@ export const app = defineApp({
           const msgs = s.msgs.slice();
           msgs[idx] = { ...msgs[idx], sid, ts: e.ts || msgs[idx].ts, pending: false, slow: false };
           msgs.sort(bySidPendingLast);
-          return { msgs };
+          // It has a real sid now, so a conversion could already name it.
+          return { ...s, msgs: converted(s, sid) ? applyConverts(msgs, s.converts) : msgs };
         }
       }
       const raw = { name: e.name || "", text, ts: e.ts || ((meta && meta.ts) || 0) };
@@ -813,7 +1055,31 @@ export const app = defineApp({
         },
       ];
       msgs.sort(bySidPendingLast);
-      return { msgs };
+      // A message can arrive AFTER the conversion that moves it (an older page
+      // paging in, an out-of-order live frame, a reconnect catch-up): stamp it
+      // so it lands in its thread rather than inline. ONLY when a conversion
+      // actually names this sid — every other message's stamp is unchanged by
+      // an arrival (a claim resolves against the claim map alone, never against
+      // the loaded window), so a history page of a hundred rows does one O(1)
+      // lookup each instead of a hundred full re-resolutions.
+      return { ...s, msgs: converted(s, sid) ? applyConverts(msgs, s.converts) : msgs };
+    },
+    // An inline reply chain converted into a thread: the ids now live in the
+    // thread rooted at `root`. Never a wire type — shell.js recognises the
+    // encrypted "threadconvert" payload and synthesises this, exactly as it
+    // does for reactions, so nobody can spoof one with a typed message. The
+    // claim map IS the state; where each message renders is derived from it
+    // (applyConverts → movedTo → threadRootOf), so folds in any order, and
+    // repeated folds of the same event, settle on the same feed.
+    [N.ev("convert")]: (s, e, meta) => {
+      const at = (meta && meta.id) || 0; // the convert event's own server id
+      const ids = Array.isArray(e.ids) ? e.ids : [];
+      if (!ids.length) return s;
+      // No coercion: claimConverts validates root/at/each id the way Swift's
+      // decoder does, so a payload native drops is dropped here too.
+      const converts = claimConverts(s.converts || {}, e.root, ids, at);
+      if (!converts) return s;
+      return { ...s, converts, msgs: applyConverts(s.msgs, converts) };
     },
     // A still-unconfirmed optimistic send, 5s on: mark it slow so the bubble
     // surfaces a subtle "sending…" state (host-fed by shell.js's markSlow timer).
@@ -824,7 +1090,7 @@ export const app = defineApp({
       if (idx < 0) return s;
       const msgs = s.msgs.slice();
       msgs[idx] = { ...msgs[idx], slow: true };
-      return { msgs };
+      return { ...s, msgs };
     },
     [N.ev("reaction")]: (s, e, meta, ctx) => {
       if (e.targetSid === undefined || e.emoji === undefined || e.uid === undefined || e.on === undefined) return s;
@@ -858,16 +1124,21 @@ export const app = defineApp({
         derived.sort((a, b) => a.emoji.localeCompare(b.emoji));
         return { ...m, reactions: derived, reactionEvents: updated, rev: m.rev + 1 };
       });
-      return { msgs };
+      return { ...s, msgs };
     },
     [N.ev("edit")]: (s, e) => ({
+      ...s,
       msgs: s.msgs.map((m) => {
         if (m.sid !== e.msgId) return m;
         const text = typeof e.text === "string" ? e.text : m.text;
         return { ...m, text, raw: { ...m.raw, text }, edited: true, rev: m.rev + 1 };
       }),
     }),
-    [N.ev("delete")]: (s, e) => ({ msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
+    // A deleted message leaves its conversion claim behind — harmless, since
+    // nothing resolves it any more. Its neighbours are untouched: every claim
+    // names its root directly, so deleting one message mid-chain never spills
+    // the rest of the thread back into the feed.
+    [N.ev("delete")]: (s, e) => ({ ...s, msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
   },
 
   // Typing: relay-only, never stored or folded. The server echoes your own beat
@@ -1447,8 +1718,14 @@ function renderItem(m, ctx) {
       // and tapping a quote jumps to the message it quotes — the behaviour
       // that predates threads, and the one a reader expects when nothing here
       // said "thread". Scroll-jump also covers a mount with no thread controls.
+      //
+      // "In a thread" is threadRootOf, not the wire flag: a CONVERTED reply
+      // rendered inline (its root paged out) wears the same thread tally on
+      // its card — paintQuoteThreadLink reads the same rollup — so the card
+      // must open the thread it advertises. Native asks the same question
+      // (MessageBubble's replyQuote → threadRootID).
       const t = threads.get(ctx.threadId);
-      const ref = m.reply.thread ? threadTarget(((ctx.getState() || {}).msgs) || [], m) : null;
+      const ref = threadRootOf(m) ? threadTarget(((ctx.getState() || {}).msgs) || [], m) : null;
       if (t && ref && ref.id) t.open(ref.id, ref, q);
       else scrollToMessage(wrap, m.reply.id);
     };
@@ -1940,6 +2217,13 @@ function openMessagePicker(m, ctx, anchor) {
   // The anchor is the opener: the hover strip's button on that path, else the
   // bubble itself (unfocusable — openReplyThread drops it).
   action(icon("thread"), "Reply in thread", () => openReplyThread(m, ctx, anchor));
+  // Convert to thread — offered only where there IS an inline chain to move
+  // (convertChain), so it never shows on a message nobody answered, and never
+  // inside the thread pane. Right after the thread verb: the two are about the
+  // same place, one for what comes next and one for what already happened.
+  if (convertChain(m, ctx, anchor).length) {
+    action(icon("foldIn"), "Convert to thread", () => convertToThread(m, ctx, anchor));
+  }
   // Copy — the original touch sheet's action; native selection is suppressed on
   // bubbles (long-press opens this menu), so Copy must live here.
   if (m.text.trim()) {
@@ -2049,6 +2333,11 @@ function sheetActions(m, ctx, wrap) {
   // Its own glyph (see the desktop picker) — the sheet's rows are labelled, so
   // this is about the two verbs looking as different as they behave.
   acts.push({ label: "Reply in thread", icon: icon("thread"), run: () => openReplyThread(m, ctx, wrap) });
+  // Convert to thread — same gate as the desktop picker: only on a message
+  // that actually has an inline chain under it.
+  if (convertChain(m, ctx, wrap).length) {
+    acts.push({ label: "Convert to thread", icon: icon("foldIn"), run: () => convertToThread(m, ctx, wrap) });
+  }
   // Native selection is suppressed on bubbles (long-press opens this sheet), so
   // Copy must live here.
   if (m.text.trim()) {
@@ -4657,6 +4946,12 @@ function buildSkeleton(el, ctx) {
     for (const r of rows) {
       const label = replyCountLabel(r.count); // the same string the root's tally wears
       const who = r.name ? r.name + ": " : "";
+      // A CONVERTED chain whose root has scrolled out of the loaded window has
+      // no truthful stand-in (threadListItems: only a flagged reply's ref is
+      // its root's own snapshot), so the row would be a blank line above its
+      // tally — and would read "Open thread, 3 Replies," to a screen reader.
+      // Say what the thread view says in exactly the same case.
+      const line0 = r.snippet || (r.rootLoaded ? "" : "The original message isn't available");
       const b = document.createElement("button");
       b.type = "button";
       b.className = "thread-list-row";
@@ -4668,7 +4963,7 @@ function buildSkeleton(el, ctx) {
       nameEl.textContent = who;
       const snip = document.createElement("span");
       snip.className = "thread-list-snippet";
-      snip.textContent = r.snippet || "";
+      snip.textContent = line0;
       line.append(nameEl, snip);
       const count = document.createElement("span");
       count.className = "thread-list-count";
@@ -4679,7 +4974,7 @@ function buildSkeleton(el, ctx) {
       // than a fragment of someone's sentence. Both visible strings are
       // carried through verbatim, so voice control still matches on the words
       // a sighted user can see (WCAG 2.5.3).
-      b.setAttribute("aria-label", `Open thread, ${label}, ${who}${r.snippet || ""}`);
+      b.setAttribute("aria-label", `Open thread, ${label}, ${who}${line0}`);
       b.onclick = () => {
         hidePanel(); // one right dock — see the note above
         // No opener worth recording: the row dies with the list, so focus

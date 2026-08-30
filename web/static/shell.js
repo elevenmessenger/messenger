@@ -48,7 +48,7 @@ import {
   capAllows,
   appReloadMessage,
 } from "/static/ui.js";
-import { richTokens, blockTokens, firstLink, replySnippet, reactionLine, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime, formatCountdown } from "/static/format.js";
+import { richTokens, blockTokens, firstLink, replySnippet, reactionLine, convertLine, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId, relTime, formatCountdown } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { processImage, videoMeta } from "/static/media.js";
@@ -146,7 +146,7 @@ import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admi
 import "/static/apps/webhooks.js"; // incoming-webhooks management (admin-only; /webhooks — docs/webhooks.md)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf, activeThreadPane, threadListCount, openThreadList } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf, activeThreadPane, threadListCount, openThreadList, MAX_CONVERT_IDS } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 import { INVITER_HINT_KEY, readInviterHint, inviterHintTarget } from "/static/invitehint.js";
@@ -858,7 +858,7 @@ const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server en
 const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000;
 
 // The UI icon set (web/static/icons.js — Lucide idiom, docs/icons.md).
-import { ICON_REPLY, ICON_THREAD, ICON_X, ICON_EDIT, ICON_REACT, ICON_TRASH, ICON_PLAY, ICON_PIN, ICON_MUTE, ICON_REPORT, ICON_COPY, ICON_LINK, ICON_CHEVRON_DOWN, ICON_CHEVRON_LEFT, ICON_MORE_VERTICAL, ICON_BRAIN, ICON_WRENCH } from "/static/icons.js";
+import { ICON_REPLY, ICON_THREAD, ICON_FOLD_IN, ICON_X, ICON_EDIT, ICON_REACT, ICON_TRASH, ICON_PLAY, ICON_PIN, ICON_MUTE, ICON_REPORT, ICON_COPY, ICON_LINK, ICON_CHEVRON_DOWN, ICON_CHEVRON_LEFT, ICON_MORE_VERTICAL, ICON_BRAIN, ICON_WRENCH } from "/static/icons.js";
 
 
 const app = document.getElementById("app");
@@ -2431,9 +2431,9 @@ async function applyThreads(r) {
         if (t.id !== activeId) {
           if ((t.last_at || 0) <= readMarks[t.id] || ownMessage(payload, myUserId, session.name)) {
             unread[t.id] = false;
-          } else if (payload.type === "reaction") {
-            // Someone reacting never lights the dot (matching the live path);
-            // an earlier lit dot stays lit.
+          } else if (payload.type === "reaction" || payload.type === "threadconvert") {
+            // Someone reacting, or tidying a chain into a thread, never lights
+            // the dot (matching the live path); an earlier lit dot stays lit.
           } else if (!isAppType(payload.type) || appUnread(payload)) {
             unread[t.id] = true;
           }
@@ -2706,6 +2706,12 @@ function previewText(t, data) {
   // "James reacted 👍 to “buy milk”" (#520 left this blank). It names the
   // actor itself, so it returns before the group prefix below.
   if (data.type === "reaction") return reactionLine(data.uid && data.uid === myUserId ? "You" : who, data);
+  // A conversion has no text either. Saying what happened beats the blank row
+  // it would otherwise leave — the server counts the event as the thread's
+  // newest message, so this row is what a reload renders regardless. The count
+  // is what the FOLD took, not what the payload asked for: a huge crafted list
+  // is capped there, and the line must not claim more than moved.
+  if (data.type === "threadconvert") return convertLine(data.uid && data.uid === myUserId ? "You" : who, Math.min((data.ids || []).length, MAX_CONVERT_IDS));
   // Through the markdown plain projection, never raw: raw text leaks the
   // composer's opt-out escapes as visible backslashes (\*lit\*), and shows
   // the marks the bubble renders as styling.
@@ -5392,6 +5398,24 @@ setChatAppHost({
       return false;
     }
   },
+  // "Convert to thread": an inline reply chain becomes a thread rooted at
+  // `root`. Like a reaction, it's an ordinary encrypted message carrying a
+  // typed payload — the server stores one more opaque blob and never learns
+  // that a thread exists, let alone which messages are in it. Every client
+  // folds it (chat.js's chat.convert); one too old to know the type drops it
+  // and keeps showing the chain inline, which is exactly the old behaviour.
+  convert: async (threadId, root, ids) => {
+    const key = threadKeys[threadId];
+    if (!key || !root || !ids.length || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    const payload = { type: "threadconvert", root, ids, name: stampName(), uid: myUserId, ts: Date.now() };
+    try {
+      const blob = await encrypt(key, payload);
+      ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+      return true;
+    } catch {
+      return false;
+    }
+  },
   del: (threadId, messageId, blobIds) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const frame = { type: "delete", thread_id: threadId, message_id: messageId };
@@ -5491,7 +5515,7 @@ setChatAppHost({
     }
     return null;
   },
-  icons: { reply: ICON_REPLY, thread: ICON_THREAD, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY, link: ICON_LINK, mute: ICON_MUTE, report: ICON_REPORT, chevronDown: ICON_CHEVRON_DOWN },
+  icons: { reply: ICON_REPLY, thread: ICON_THREAD, foldIn: ICON_FOLD_IN, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY, link: ICON_LINK, mute: ICON_MUTE, report: ICON_REPORT, chevronDown: ICON_CHEVRON_DOWN },
   // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
   // labelled, and run by the host — the app just mounts the returned row.
   actionChips: (actions) => {
@@ -6956,6 +6980,14 @@ async function chatAppFoldMessage(threadId, m) {
       foldHostEvent(threadId, "chat", { type: "chat.reaction", targetSid: data.targetSid, emoji: data.emoji, uid: data.uid, on: data.on, ts: data.ts });
       return;
     }
+    // "Convert to thread" (chat.js's chat.convert): an inline chain moved into
+    // a thread. The event's OWN message id rides in the meta — it's how two
+    // overlapping conversions settle deterministically (oldest wins), so it
+    // must be passed, not derived from the payload.
+    if (data.type === "threadconvert") {
+      foldHostEvent(threadId, "chat", { type: "chat.convert", root: data.root, ids: data.ids, uid: data.uid, ts: data.ts }, { id: m.id });
+      return;
+    }
     if (isAppType(data.type)) {
       foldEvent(threadId, data, { id: m.id, ts: data.ts });
       // The event also projects into the conversation — the same one-log-two-
@@ -7842,6 +7874,27 @@ function connectWS() {
         rt.last_at = msg.created_at || Math.floor(Date.now() / 1000);
         previewPayload[tid] = payload;
         threadPreview[tid] = previewText(rt, payload);
+      }
+      if (tid === activeId && document.hasFocus()) markThreadRead(tid);
+      renderThreadList();
+      return;
+    }
+    // A conversion ("Convert to thread"): fold it so the chain collapses into
+    // its root's tally live, then stop. It's a reorganisation, not something
+    // anyone said — so it never lights the unread dot and never notifies. (The
+    // service worker drops a typed, textless payload for the same reason; the
+    // iOS extension can't drop one without Apple's filtering entitlement, so
+    // it ships a silent, passive list entry instead.) Like a reaction it DOES
+    // retitle the chat-list row, because the server counts it as the thread's
+    // latest message and a reload would say so anyway.
+    if (payload && payload.type === "threadconvert") {
+      foldHostEvent(tid, "chat", { type: "chat.convert", root: payload.root, ids: payload.ids, uid: payload.uid, ts: payload.ts }, { id: msg.id });
+      if (tid === activeId) renderActiveSurfaces();
+      const ct = threads.find((x) => x.id === tid);
+      if (ct) {
+        ct.last_at = msg.created_at || Math.floor(Date.now() / 1000);
+        previewPayload[tid] = payload;
+        threadPreview[tid] = previewText(ct, payload);
       }
       if (tid === activeId && document.hasFocus()) markThreadRead(tid);
       renderThreadList();

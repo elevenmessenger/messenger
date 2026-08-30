@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, reactionLine, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId, changelogParagraphs, formatCountdown } from "../web/static/format.js";
+import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, reactionLine, convertLine, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId, changelogParagraphs, formatCountdown } from "../web/static/format.js";
 import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -141,6 +141,15 @@ await test("reactionLine speaks for an un-react too", () => {
     reactionLine("James", { type: "reaction", emoji: "❤️", on: false, targetText: "shipped it" }),
     "James removed ❤️ from “shipped it”",
   );
+});
+
+await test("convertLine says what a conversion did, pluralised and grouped", () => {
+  // A conversion has no text of its own, so without this the chat-list row
+  // would go blank the way a reaction's used to.
+  assert.equal(convertLine("James", 3), "James moved 3 replies into a thread");
+  assert.equal(convertLine("You", 1), "You moved a reply into a thread", "never '1 replies'");
+  assert.equal(convertLine("James", 1204), "James moved 1,204 replies into a thread");
+  assert.equal(convertLine("", 2), "Someone moved 2 replies into a thread", "an unresolved actor still reads");
 });
 
 await test("reactionLine falls back to the bare form without a snippet", () => {

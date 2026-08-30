@@ -90,7 +90,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems, threadItems, threadReplyCount, threadListItems, threadListSignature, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget, jumpReachNote, pageResult, feedNearBottom, feedGlideToBottom, feedCancelGlide } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems, threadReplyCount, threadListItems, threadListSignature, inMainFeed, bySidIndex, newlyDirtyMentionSids, threadLinkCount, replyCountLabel, quoteTarget, threadTarget, jumpReachNote, pageResult, feedNearBottom, feedGlideToBottom, feedCancelGlide, inlineChainIds, claimConverts, convertedRoots, applyConverts, convertConfirm } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
 import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
@@ -1234,6 +1234,152 @@ await test("chat: an inline reply chain is NOT a thread — no absorption, no ta
   assert.deepEqual(v.map((m) => m.replyCount), [0, 0, 0], "and NOTHING wears a tally");
   assert.deepEqual(v.map((m) => m.replyRoot), [0, 0, 0], "no message belongs to a thread");
   assert.deepEqual(v.map((m) => threadLinkCount(m)), [0, 0, 0], "no quote card doubles as a thread link");
+});
+
+// ---- "Convert to thread": an inline chain moved into a thread after the fact.
+// The messages can't be rewritten (only their author may edit one, and only
+// briefly), so the conversion is a separate encrypted fold event and the whole
+// rule set lives in these four pure helpers.
+
+const convertChainFixture = () => [
+  { id: "m1", sid: 1, name: "Al", text: "root", ts: 1, reply: null, raw: { text: "root" }, rev: 0 },
+  { id: "m2", sid: 2, name: "Bo", text: "re", ts: 2, reply: { id: 1, name: "Al", snippet: "root" }, raw: { text: "re" }, rev: 0 },
+  { id: "m3", sid: 3, name: "Cy", text: "re-re", ts: 3, reply: { id: 2, name: "Bo", snippet: "re" }, raw: { text: "re-re" }, rev: 0 },
+  { id: "m4", sid: 4, name: "Di", text: "aside", ts: 4, reply: null, raw: { text: "aside" }, rev: 0 },
+];
+
+await test("chat: inlineChainIds gathers the chain under a message — and only that", () => {
+  const msgs = convertChainFixture();
+  assert.deepEqual(inlineChainIds(msgs, 1), [2, 3], "the reply and the reply to it; the unrelated aside stays put");
+  assert.deepEqual(inlineChainIds(msgs, 2), [3], "from mid-chain, only what hangs below");
+  assert.deepEqual(inlineChainIds(msgs, 3), [], "nothing under the last reply — so the verb isn't offered");
+  assert.deepEqual(inlineChainIds(msgs, 4), [], "and none at all under a message nobody answered");
+  assert.deepEqual(inlineChainIds(msgs, 99), [], "an unloaded message has no chain we can see");
+  assert.deepEqual(inlineChainIds(msgs, 0), [], "sid 0 is the pending-copy key, never a root");
+  // A reply someone made IN a thread is not inline conversation: it's already
+  // somewhere, so it never gets swept up — and a bubble inside a thread has no
+  // chain at all, which is what keeps the verb off the thread pane's menus.
+  const withThread = [
+    ...msgs,
+    { id: "m5", sid: 5, name: "Al", text: "in thread", ts: 5, reply: { id: 4, name: "Di", snippet: "aside", thread: true }, raw: { text: "in thread" }, rev: 0 },
+    { id: "m6", sid: 6, name: "Bo", text: "quotes it", ts: 6, reply: { id: 5, name: "Al", snippet: "in thread" }, raw: { text: "quotes it" }, rev: 0 },
+  ];
+  assert.deepEqual(inlineChainIds(withThread, 4), [], "the thread reply under it is in a thread already");
+  assert.deepEqual(inlineChainIds(withThread, 5), [], "and a message inside a thread has no inline chain to convert");
+  // Pending copies (no sid yet) can't be converted — the server has never
+  // heard of them, so no other client could resolve the id.
+  const pending = [...msgs, { id: "cx", sid: 0, cid: "cx", pending: true, name: "Al", text: "sending", ts: 9, reply: { id: 3, name: "Cy", snippet: "re-re" }, raw: {}, rev: 0 }];
+  assert.deepEqual(inlineChainIds(pending, 1), [2, 3], "the in-flight reply isn't in the chain until it confirms");
+});
+
+await test("chat: claimConverts — the oldest conversion owns a message, repeats are no-ops", () => {
+  const first = claimConverts({}, 1, [2, 3], 50);
+  assert.deepEqual(first, { 2: { root: 1, at: 50 }, 3: { root: 1, at: 50 } });
+  assert.equal(claimConverts(first, 1, [2, 3], 50), null, "re-folding the same event changes nothing (history + live echo)");
+  assert.equal(claimConverts(first, 9, [2], 70), null, "a LATER conversion can't steal a message from an earlier one");
+  const older = claimConverts(first, 9, [2], 40);
+  assert.deepEqual(older[2], { root: 9, at: 40 }, "an EARLIER one wins, whichever order they arrive in");
+  assert.deepEqual(older[3], { root: 1, at: 50 }, "…and leaves its neighbours alone");
+  assert.equal(claimConverts({}, 1, [1], 50), null, "a root is never inside its own thread");
+  assert.equal(claimConverts({}, 1, [], 50), null, "an empty conversion is a no-op");
+});
+
+await test("chat: a conversion validates ids the way Swift's decoder does — no coercion", () => {
+  // The cross-platform contract's hardest rule: web and native must fold the
+  // SAME event into the same feed. Swift types root/ids as Int64, so a stringy
+  // or fractional id fails to decode and native drops the whole payload — and
+  // a `Number()` coercion here would convert on web and do nothing there.
+  const fold = (payload, id = 9) => chatApp.reduce({ msgs: [] }, { type: "chat.convert", ...payload }, { id });
+  assert.equal(fold({ root: "400", ids: ["401", "402"] }).converts, undefined, "a stringy payload folds to nothing, as it does natively");
+  assert.equal(fold({ root: 400.5, ids: [401] }).converts, undefined, "…and a fractional root");
+  assert.equal(fold({ root: -1, ids: [401] }).converts, undefined, "…and a negative one: -1 would stamp a thread rooted on an id that can never exist");
+  assert.equal(fold({ root: 0, ids: [401] }).converts, undefined);
+  assert.equal(fold({ root: 400, ids: [401] }, 0).converts, undefined, "no server id for the event itself — nothing to break ties with");
+  // Junk ids inside an otherwise valid event are dropped one by one.
+  const mixed = fold({ root: 400, ids: [401, "402", 403.5, -404, null, [405], true, 406] });
+  assert.deepEqual(Object.keys(mixed.converts), ["401", "406"], "only the real ids claim anything");
+  // And the good case still works, so the guards aren't just rejecting.
+  assert.deepEqual(Object.keys(fold({ root: 400, ids: [401, 402] }).converts), ["401", "402"]);
+});
+
+await test("chat: a conversion's id list is capped, so one payload can't blow up the claim map", () => {
+  // The server caps a blob at 64KB and can't read it, so a hostile client could
+  // name thousands of ids in one event — and the claim map is never pruned.
+  const huge = { type: "chat.convert", root: 1, ids: Array.from({ length: 5000 }, (_, i) => 1000 + i) };
+  const state = chatApp.reduce({ msgs: [] }, huge, { id: 9 });
+  assert.equal(Object.keys(state.converts).length, 2000, "capped, far above any real chain");
+  // A normal conversion is untouched by the cap.
+  const ok = chatApp.reduce({ msgs: [] }, { type: "chat.convert", root: 1, ids: [2, 3] }, { id: 9 });
+  assert.deepEqual(Object.keys(ok.converts), ["2", "3"]);
+});
+
+await test("chat: convertedRoots flattens nesting and drops cycles", () => {
+  // Threads don't nest: a claim whose root was itself converted resolves
+  // through to the outermost root.
+  const nested = { 2: { root: 1, at: 10 }, 3: { root: 2, at: 20 }, 4: { root: 3, at: 30 } };
+  assert.deepEqual([...convertedRoots(nested).entries()], [[2, 1], [3, 1], [4, 1]]);
+  // A cycle can only come from a made-up payload (a real reply's sid is always
+  // higher than what it quotes). It terminates, and nothing moves.
+  assert.deepEqual([...convertedRoots({ 1: { root: 2, at: 10 }, 2: { root: 1, at: 20 } }).entries()], []);
+  assert.deepEqual([...convertedRoots({}).entries()], [], "no conversions, no claims");
+  assert.deepEqual([...convertedRoots(null).entries()], [], "and nothing to resolve before the first one");
+});
+
+await test("chat: applyConverts moves a chain into a thread — tally, feed and thread view together", () => {
+  const msgs = convertChainFixture();
+  const claims = claimConverts({}, 1, [2, 3], 50);
+  const moved = applyConverts(msgs, claims);
+  assert.deepEqual(threadItems(moved, 1).map((m) => m.sid), [1, 2, 3], "the chain reads as a thread, root first, in server order");
+  const feed = viewItems(moved, { mainFeed: true });
+  assert.deepEqual(feed.map((m) => m.sid), [1, 4], "the replies leave the transcript; the root keeps its place");
+  assert.equal(feed[0].replyCount, 2, "and wears the tally they moved into");
+  assert.deepEqual(moved.map((m) => inMainFeed(m, bySidIndex(moved))), [true, false, false, true]);
+  // The converted replies keep their own quote cards, so the chain's internal
+  // "who answered whom" is still legible inside the thread.
+  assert.deepEqual(moved[2].reply, { id: 2, name: "Bo", snippet: "re" }, "conversion never rewrites a message");
+  assert.deepEqual(threadTarget(moved, moved[2]), { id: 1, name: "Al", snippet: "root" }, "Reply in thread on a converted message continues the thread it moved into");
+  // Messages nothing moved keep their identity, so nothing else re-renders.
+  assert.equal(applyConverts(moved, claims), moved, "re-applying the same claims is a no-op");
+  assert.equal(moved[3], msgs[3], "an untouched message is the very same object");
+  // A converted reply's root paging OUT degrades it back to an inline bubble,
+  // exactly as a flagged thread reply does — the tally lives on the root.
+  const rootless = moved.slice(1);
+  assert.deepEqual(viewItems(rootless, { mainFeed: true }).map((m) => m.sid), [2, 3, 4], "with no root loaded to carry the tally, they show inline");
+  // …and the unloaded root is named by nothing rather than by the wrong
+  // message: a flagged reply's ref IS its root's snapshot, but a converted
+  // message's ref is whatever it quoted.
+  assert.deepEqual(threadTarget(rootless, rootless[1]), { id: 1, name: "", snippet: "" }, "a converted message carries the root's id alone");
+  const flagged = [{ id: "m9", sid: 9, name: "Cy", text: "in thread", ts: 9, reply: { id: 1, name: "Al", snippet: "root", thread: true }, raw: { text: "in thread" }, rev: 0 }];
+  assert.deepEqual(threadTarget(flagged, flagged[0]), { id: 1, name: "Al", snippet: "root" }, "a flagged reply still stands in for its unloaded root");
+});
+
+await test("chat: a conversion can only move messages that actually hang off its root", () => {
+  // The sender's id list is a CLAIM, checked by the receiver against the
+  // messages themselves. Otherwise the event would be "move any N messages
+  // under any root" — and since a conversion renders no bubble, the oldest
+  // claim wins forever, and deleting the convert row is not an undo, one
+  // crafted payload could quietly hide unrelated messages under an old root.
+  const msgs = [
+    ...convertChainFixture(),
+    { id: "m5", sid: 5, name: "Al", text: "elsewhere", ts: 5, reply: null, raw: { text: "elsewhere" }, rev: 0 },
+  ];
+  // 4 and 5 quote nothing; 2 quotes the root and 3 quotes 2.
+  const claims = claimConverts({}, 1, [2, 3, 4, 5], 50);
+  const moved = applyConverts(msgs, claims);
+  assert.deepEqual(threadItems(moved, 1).map((m) => m.sid), [1, 2, 3], "only the real chain moved");
+  assert.deepEqual(viewItems(moved, { mainFeed: true }).map((m) => m.sid), [1, 4, 5], "the unrelated messages never left the feed");
+  assert.equal(viewItems(moved, { mainFeed: true })[0].replyCount, 2, "and the tally counts only what moved");
+  // A claimed message that hasn't arrived yet has no quote to check, so it
+  // stays inline until it does — the same degradation as an unloaded root.
+  const late = applyConverts(msgs.slice(0, 2), claims); // 3 not loaded
+  assert.deepEqual(threadItems(late, 1).map((m) => m.sid), [1, 2], "3 isn't here to be checked");
+  assert.deepEqual(threadItems(applyConverts(msgs, claims), 1).map((m) => m.sid), [1, 2, 3], "…and joins the moment it arrives");
+});
+
+await test("chat: convertConfirm says what moves, pluralised, and that it's one-way", () => {
+  assert.equal(convertConfirm(1), "Move this reply into a thread? Everyone will see the conversation there instead of in the chat, and this can't be undone.");
+  assert.match(convertConfirm(3), /these 3 replies/, "never 'these 3 reply'");
+  assert.match(convertConfirm(1204), /these 1,204 replies/, "digits are locale-grouped, like every displayed count");
 });
 
 await test("chat: quoteTarget vs threadTarget — the two reply verbs", () => {
