@@ -2116,6 +2116,14 @@ public final class ChatFeedModel: ObservableObject {
         if let root = list.first(where: { $0.id == rootID }) {
             return ReplyRef(id: root.id, name: root.name, snippet: replySnippet(root.raw))
         }
+        // Root paged out. The frozen snapshot a FLAGGED reply carries is the
+        // root's own (every thread send derives its ref from the root), so it
+        // stands in. A CONVERTED message's ref is the message it quoted —
+        // which is not the root — so there is nothing truthful to fall back on
+        // and the id travels alone: the reply still lands in the right thread,
+        // and the view says the original isn't available rather than naming
+        // the wrong message.
+        guard isThreadOnly(m) else { return ReplyRef(id: rootID) }
         return ReplyRef(id: rootID, name: m.reply?.name, snippet: m.reply?.snippet)
     }
 

@@ -374,6 +374,17 @@ final class ReplyThreadVectorTests: XCTestCase {
     ChatFeedModel.refreshReplyCounts(&rootless)
     XCTAssertEqual(ChatFeedModel.mainFeedItems(rootless).map(\.id), [2, 3, 4],
                    "with no root loaded to carry the tally, they show inline")
+    // …and the unloaded root is named by nothing rather than by the wrong
+    // message: a flagged reply's ref IS its root's snapshot, but a converted
+    // message's ref is whatever it quoted.
+    let stranded = ChatFeedModel.threadTarget(in: rootless, for: rootless[1])
+    XCTAssertEqual(stranded.id, 1)
+    XCTAssertNil(stranded.name, "a converted message carries the root's id alone")
+    XCTAssertNil(stranded.snippet)
+    let flagged = [Message(id: 9, name: "Cy", text: "in thread", mine: false, at: 9, edited: false,
+                           reply: ReplyRef(id: 1, name: "Al", snippet: "root", thread: true))]
+    XCTAssertEqual(ChatFeedModel.threadTarget(in: flagged, for: flagged[0]).name, "Al",
+                   "a flagged reply still stands in for its unloaded root")
   }
 
   func testConvertConfirmSaysWhatMovesAndThatItIsOneWay() {

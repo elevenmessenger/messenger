@@ -610,9 +610,15 @@ export function threadTarget(msgs, m) {
   const rootSid = threadRootOf(m);
   if (!rootSid) return quoteTarget(m);
   const root = msgs.find((x) => x.sid === rootSid);
-  return root
-    ? { id: root.sid, name: root.name, snippet: replySnippet(root.raw) }
-    : { id: rootSid, name: (m.reply && m.reply.name) || "", snippet: (m.reply && m.reply.snippet) || "" };
+  if (root) return { id: root.sid, name: root.name, snippet: replySnippet(root.raw) };
+  // Root paged out. The frozen snapshot a FLAGGED reply carries is the root's
+  // own (every thread send derives its ref from the root), so it stands in. A
+  // CONVERTED message's ref is the message it quoted — which is not the root —
+  // so there's nothing truthful to fall back on and the id travels alone: the
+  // reply still lands in the right thread, and the view says the original
+  // isn't available rather than naming the wrong message.
+  const flagged = !!(m.reply && m.reply.thread);
+  return { id: rootSid, name: (flagged && m.reply.name) || "", snippet: (flagged && m.reply.snippet) || "" };
 }
 
 // threadItems: the reply thread rooted at `rootSid` — the root message (when
@@ -671,11 +677,15 @@ export function threadListItems(msgs) {
     let row = byRoot.get(rootSid);
     if (!row) {
       const root = bySid.get(rootSid);
+      // Unloaded root: only a FLAGGED reply's ref is the root's own snapshot
+      // (see threadTarget) — a converted message quotes something else, so its
+      // row is headed by nothing rather than by the wrong message.
+      const stand = m.reply && m.reply.thread ? m.reply : {};
       row = {
         rootSid,
         rootLoaded: !!root,
-        name: root ? root.name || "" : m.reply.name || "",
-        snippet: root ? replySnippet(root.raw) : m.reply.snippet || "",
+        name: root ? root.name || "" : stand.name || "",
+        snippet: root ? replySnippet(root.raw) : stand.snippet || "",
         count: 0,
         last: m,
       };

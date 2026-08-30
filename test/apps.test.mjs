@@ -1316,6 +1316,12 @@ await test("chat: applyConverts moves a chain into a thread — tally, feed and 
   // exactly as a flagged thread reply does — the tally lives on the root.
   const rootless = moved.slice(1);
   assert.deepEqual(viewItems(rootless, { mainFeed: true }).map((m) => m.sid), [2, 3, 4], "with no root loaded to carry the tally, they show inline");
+  // …and the unloaded root is named by nothing rather than by the wrong
+  // message: a flagged reply's ref IS its root's snapshot, but a converted
+  // message's ref is whatever it quoted.
+  assert.deepEqual(threadTarget(rootless, rootless[1]), { id: 1, name: "", snippet: "" }, "a converted message carries the root's id alone");
+  const flagged = [{ id: "m9", sid: 9, name: "Cy", text: "in thread", ts: 9, reply: { id: 1, name: "Al", snippet: "root", thread: true }, raw: { text: "in thread" }, rev: 0 }];
+  assert.deepEqual(threadTarget(flagged, flagged[0]), { id: 1, name: "Al", snippet: "root" }, "a flagged reply still stands in for its unloaded root");
 });
 
 await test("chat: convertConfirm says what moves, pluralised, and that it's one-way", () => {
