@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"lchat/internal/client"
 )
@@ -248,6 +249,48 @@ func (b *Bridge) steer(s *session, speaker, text string) {
 		return
 	}
 	b.post(s.threadID, map[string]any{"type": "session.status", "id": s.id, "state": "running"})
+	b.typing(s, true)
+}
+
+// typing keeps the ordinary "…is typing" beat alive while a turn is in flight.
+// A turn can run for minutes, and without it the room reads a working session
+// as an ignored message — the same beat any member's client sends, so it costs
+// the feed nothing and needs no new primitive.
+func (b *Bridge) typing(s *session, on bool) {
+	s.mu.Lock()
+	if s.typingStop != nil {
+		close(s.typingStop)
+		s.typingStop = nil
+	}
+	if !on || s.ended {
+		s.mu.Unlock()
+		b.beat(s.threadID, 0)
+		return
+	}
+	stop := make(chan struct{})
+	s.typingStop = stop
+	s.mu.Unlock()
+	go func() {
+		t := time.NewTicker(4 * time.Second)
+		defer t.Stop()
+		b.beat(s.threadID, 6)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				b.beat(s.threadID, 6)
+			}
+		}
+	}()
+}
+
+// beat sends one relay-only chat.typing frame — the shape every client already
+// renders (expiry seconds; 0 clears it now).
+func (b *Bridge) beat(threadID string, expiry int) {
+	if err := b.cl.SendEphemeral(threadID, map[string]any{"type": "chat.typing", "expiry": expiry}); err != nil {
+		b.logf("agents: typing: %v", err)
+	}
 }
 
 // onAct receives a session's translated stream acts and turns them into
@@ -265,6 +308,7 @@ func (b *Bridge) onAct(s *session, act Act) {
 			b.logf("agents: %s: tool frame: %v", s.name, err)
 		}
 	case "turn":
+		b.typing(s, false)
 		text := act.Text
 		if len(text) > maxTurnText {
 			text = text[:maxTurnText] + "…"
@@ -272,9 +316,11 @@ func (b *Bridge) onAct(s *session, act Act) {
 		b.post(s.threadID, map[string]any{"type": "session.turn", "id": s.id, "session": s.name, "text": text})
 		b.post(s.threadID, map[string]any{"type": "session.status", "id": s.id, "state": "idle"})
 	case "error":
+		b.typing(s, false)
 		b.post(s.threadID, map[string]any{"type": "session.turn", "id": s.id, "session": s.name, "text": "⚠️ " + act.Text})
 		b.post(s.threadID, map[string]any{"type": "session.status", "id": s.id, "state": "idle"})
 	case "eof":
+		b.typing(s, false)
 		s.mu.Lock()
 		ended := s.ended
 		s.mu.Unlock()
