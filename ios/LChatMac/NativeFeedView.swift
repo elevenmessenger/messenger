@@ -426,8 +426,16 @@ struct NativeFeedView: View {
                     if let rootID = threadRootID, threadDocked {
                         threadPane(rootID)
                             .accessibilityHidden(showThreadList) // covered: not in the reading order
+                            // Explicitly a FADE, not the default. Inserted
+                            // inside a withAnimation, SwiftUI otherwise
+                            // animates the new subtree's own geometry — the
+                            // composer measuring its field, the scroll view
+                            // taking its size — and the pane visibly grows
+                            // into place. The column is already the right
+                            // size; only the contents should change.
+                            .transition(.opacity)
                     }
-                    if showThreadList { threadListPane }
+                    if showThreadList { threadListPane.transition(.opacity) }
                 }
                 .frame(width: 340)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -2381,6 +2389,9 @@ struct NativeFeedView: View {
     }
 
     private func openThread(_ rootID: Int64) {
+        // Whether the right column is ALREADY standing, read before
+        // closeThreadList() below clears the flag it depends on.
+        let columnStanding = showThreadList || threadRootID != nil
         // One right dock: a thread takes it back from the Threads list,
         // however the thread was opened (a row, a tally, a jump) — the list is
         // never left over the pane. Ahead of the guard, so a row for the
@@ -2400,7 +2411,15 @@ struct NativeFeedView: View {
         // Switching roots with the pane open: the old thread's half-typed
         // draft or in-flight edit must not leak into the new one.
         if threadDocked, threadRootID != nil { resetPaneComposer() }
-        withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
+        // Animate the ARRIVAL of the column, not a swap inside one that is
+        // already standing: coming from the list, the cross-fade above is the
+        // whole transition, and animating the mount as well is what made a
+        // first-time pane grow into place.
+        if columnStanding {
+            threadRootID = rootID
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
+        }
         if threadDocked {
             // The channel bar stays on the channel — no staging; the pane's
             // composer derives its reply fresh at send. Opening puts the
