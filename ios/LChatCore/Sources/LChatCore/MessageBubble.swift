@@ -892,7 +892,15 @@ public struct MessageBubble: View {
             // link's resolved card must not render under this URL while the
             // fresh unfurl runs.
             .onChange(of: link) { _, _ in preview = nil }
-            .task(id: link) { preview = await unfurl(link) }
+            // A cancelled task (the row went away, or recycled onto another
+            // link) must never write its answer back: the model keeps the
+            // fetch alive past the cancellation, so the row that replaces this
+            // one gets the card — clobbering `preview` here would blank it.
+            .task(id: link) {
+                let resolved = await unfurl(link)
+                guard !Task.isCancelled else { return }
+                preview = resolved
+            }
         }
 
         private func card(_ preview: LinkPreview) -> some View {
