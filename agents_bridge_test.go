@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"lchat/internal/agents"
+	lclient "lchat/internal/client"
 )
 
 // stubClaude writes a shell script that speaks just enough stream-json: an
@@ -78,6 +79,12 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// sendReply posts the wire shape the web composer sends for a reply: an
+// ordinary chat message carrying a replyTo ref (id/name/snippet).
+func sendReply(c *lclient.Client, threadID, text, quotedName, quotedSnippet string) error {
+	return c.SendReply(threadID, text, &lclient.ReplyRef{ID: 1, Name: quotedName, Snippet: quotedSnippet})
 }
 
 func TestAgentsBridgeEndToEnd(t *testing.T) {
@@ -287,5 +294,62 @@ func TestAgentsBridgeBuriesOrphanedSessions(t *testing.T) {
 	})
 	if dead["done"] {
 		t.Error("an ended session was buried again")
+	}
+}
+
+// A reply to something a session said steers that session, with no mention —
+// covering both an inline reply and a thread reply (a thread reply names the
+// thread's root, so it arrives in the same shape).
+func TestAgentsBridgeReplySteersSession(t *testing.T) {
+	ts, _ := newTestServer(t)
+	bridgeMember := joinForTest(t, ts.URL, "Claude")
+	paul := joinForTest(t, ts.URL, "Paul")
+	thread := groupForTest(t, ts.URL, bridgeMember, paul)
+
+	root := gitRoot(t)
+	promptLog := filepath.Join(t.TempDir(), "prompts.log")
+	cfg := &agents.Config{
+		Groups:  map[string]agents.GroupConfig{thread: {Roots: []string{root}}},
+		Command: stubClaude(t, promptLog),
+	}
+	b := agents.New(ts.URL, bridgeMember.Session, cfg, t.Logf)
+	ready := make(chan struct{}, 1)
+	b.OnReady = func() { ready <- struct{}{} }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.Run(ctx)
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("bridge never connected")
+	}
+
+	// Birth a session the ordinary way.
+	if err := paul.Send(thread, "@claude start something"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "session spawned", func() bool {
+		evs, _ := paul.Events(thread, "session.spawn")
+		return len(evs) > 0
+	})
+
+	// Now reply to the Agents app's projected line — no mention at all.
+	if err := sendReply(paul, thread, "and now the second thing", "Agents", "[start-something] hello"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "reply steered the session", func() bool {
+		data, _ := os.ReadFile(promptLog)
+		return strings.Contains(string(data), "Paul: and now the second thing")
+	})
+
+	// A reply to another MEMBER is ordinary conversation — never steering.
+	before, _ := os.ReadFile(promptLog)
+	if err := sendReply(paul, thread, "talking to you, not the bot", "James", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	after, _ := os.ReadFile(promptLog)
+	if len(after) != len(before) {
+		t.Errorf("a reply to a person was steered into the session: %q", string(after[len(before):]))
 	}
 }

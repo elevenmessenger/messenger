@@ -79,6 +79,19 @@ type Message struct {
 	Echo     bool  // sent by THIS process, echoed back (already on the caller's screen)
 	Action   bool  // a /me-style action line, not a bubble
 	Actions  int   // action chips the message carries (tappable only in the app)
+	// ReplyTo names the message this one answers, when it is a reply. A reply
+	// inside a THREAD always names the thread's root (chat.js replyTarget), so
+	// one field covers both an inline reply and a thread reply.
+	ReplyTo *ReplyRef
+}
+
+// ReplyRef is the quoted message a reply carries: who wrote it and a snippet
+// of what they said. (No content beyond the snippet — it's a quote, not a
+// pointer the reader has to resolve.)
+type ReplyRef struct {
+	ID      int64
+	Name    string
+	Snippet string
 }
 
 // Thread is one chat as a person sees it in the sidebar: display name
@@ -231,6 +244,19 @@ type chatPayload struct {
 	Ts      int64            `json:"ts"`
 	Action  bool             `json:"action"`
 	Actions []map[string]any `json:"actions"`
+	ReplyTo *struct {
+		ID      int64  `json:"id"`
+		Name    string `json:"name"`
+		Snippet string `json:"snippet"`
+	} `json:"replyTo"`
+}
+
+// reply converts the wire's replyTo into the exported ref (nil when absent).
+func (p chatPayload) reply() *ReplyRef {
+	if p.ReplyTo == nil {
+		return nil
+	}
+	return &ReplyRef{ID: p.ReplyTo.ID, Name: p.ReplyTo.Name, Snippet: p.ReplyTo.Snippet}
 }
 
 // deliver decrypts one message, advances the thread cursor, and hands it to
@@ -274,6 +300,7 @@ func (c *Client) deliver(threadID string, id int64, blob string) {
 		c.OnMessage(Message{
 			ThreadID: threadID, ID: id, Name: p.Name, Text: p.Text, Ts: p.Ts,
 			Mine: p.Name == c.Session.Name, Echo: echo, Action: p.Action, Actions: len(p.Actions),
+			ReplyTo: p.reply(),
 		})
 	}
 }
@@ -548,6 +575,7 @@ func (c *Client) History(threadID string, limit int) ([]Message, error) {
 		out = append(out, Message{
 			ThreadID: threadID, ID: m.ID, Name: p.Name, Text: p.Text, Ts: p.Ts,
 			Mine: p.Name == c.Session.Name, Action: p.Action, Actions: len(p.Actions),
+			ReplyTo: p.reply(),
 		})
 	}
 	return out, nil
@@ -591,6 +619,31 @@ func (c *Client) Send(threadID, text string) error {
 		c.sentMu.Unlock()
 	}
 	return nil
+}
+
+// SendReply is Send with a quoted message attached — the same wire shape the
+// web composer builds for a reply ({name, text, ts, replyTo}). A reply inside
+// a thread quotes that thread's ROOT, which is how one field serves both.
+func (c *Client) SendReply(threadID, text string, reply *ReplyRef) error {
+	if reply == nil {
+		return c.Send(threadID, text)
+	}
+	key, err := c.threadKey(threadID)
+	if err != nil {
+		return err
+	}
+	blob, err := e2ee.EncryptJSON(key, map[string]any{
+		"name": c.Session.Name, "text": text, "ts": time.Now().UnixMilli(),
+		"replyTo": map[string]any{"id": reply.ID, "name": reply.Name, "snippet": reply.Snippet},
+	})
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(map[string]string{"thread_id": threadID, "blob": blob})
+	if err != nil {
+		return err
+	}
+	return c.postJSON("/api/messages?token="+url.QueryEscape(c.Session.Token), body, nil)
 }
 
 // threadKey returns the unwrapped key for a thread, loading threads once if it

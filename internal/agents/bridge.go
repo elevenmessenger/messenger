@@ -99,6 +99,21 @@ func (b *Bridge) onMessage(m client.Message) {
 		return
 	}
 	text := strings.TrimSpace(m.Text)
+	if text == "" {
+		return
+	}
+	live := b.liveSessions(m.ThreadID)
+
+	// A REPLY to something a session said is steering, no mention needed —
+	// answering in place is what a room does, and re-@-ing the same colleague
+	// every turn is the clunky part. A reply inside a thread names the
+	// thread's ROOT (chat.js replyTarget), so a thread hanging off a session's
+	// message keeps steering that session for as long as it runs.
+	if s := b.replyTarget(m, live); s != nil {
+		b.steer(s, m.Name, text)
+		return
+	}
+
 	lower := strings.ToLower(text)
 	if !strings.HasPrefix(lower, "@claude") {
 		return
@@ -107,7 +122,6 @@ func (b *Bridge) onMessage(m client.Message) {
 	if prompt == "" {
 		return
 	}
-	live := b.liveSessions(m.ThreadID)
 	switch len(live) {
 	case 0:
 		if len(group.Roots) == 0 {
@@ -197,6 +211,50 @@ func (b *Bridge) buryOrphans() {
 			b.post(threadID, map[string]any{"type": "session.status", "id": id, "state": "dead", "activity": ""})
 		}
 	}
+}
+
+// replyTarget resolves the session a reply is answering, or nil if the reply
+// isn't aimed at one. The quoted message is ours if it was written by this
+// member (a plain reply from the bridge) or by the Agents app (a session.turn
+// projected into the feed carries the app's name, not the member's); its
+// snippet opens with the session's own "[name] " tag, which picks the desk
+// when several are live. With exactly one live session and no usable tag, the
+// answer is unambiguous anyway.
+func (b *Bridge) replyTarget(m client.Message, live []*session) *session {
+	if m.ReplyTo == nil || len(live) == 0 {
+		return nil
+	}
+	if m.ReplyTo.Name != b.cl.Session.Name && m.ReplyTo.Name != agentsAppTitle {
+		return nil
+	}
+	if tag := sessionTag(m.ReplyTo.Snippet); tag != "" {
+		for _, s := range live {
+			if s.name == tag {
+				return s
+			}
+		}
+		return nil // named a session that is no longer running — don't guess
+	}
+	if len(live) == 1 {
+		return live[0]
+	}
+	return nil
+}
+
+// agentsAppTitle is how the web attributes a session's projected bubble (the
+// app's title, web/static/apps/agents.js) — the name a reply to one quotes.
+const agentsAppTitle = "Agents"
+
+// sessionTag reads the leading "[name] " a projected session line carries.
+func sessionTag(snippet string) string {
+	snippet = strings.TrimSpace(snippet)
+	if !strings.HasPrefix(snippet, "[") {
+		return ""
+	}
+	if end := strings.Index(snippet, "]"); end > 1 {
+		return snippet[1:end]
+	}
+	return ""
 }
 
 func (b *Bridge) session(id string) *session {
