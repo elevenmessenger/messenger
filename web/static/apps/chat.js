@@ -335,15 +335,22 @@ function openReplyThread(m, ctx, anchor) {
 // convertChain is the same question the menus ask to decide whether to offer
 // the verb at all — a message with nothing under it never shows it, and neither
 // does a bubble inside a thread (nothing inline hangs off one).
-function convertChain(m, ctx) {
+//
+// `anchor` is the bubble the menu opened on, and it settles the one case the
+// chain can't: a thread's ROOT is rendered inside the thread view too, and it
+// CAN still have inline replies out in the feed. Tidying those is something
+// you do while looking at the feed, so the verb stays out of the thread's own
+// menus — the same call the native containers make.
+function convertChain(m, ctx, anchor) {
   if (!m || !m.sid || !host || !host.convert) return [];
+  if (anchor && anchor.closest && anchor.closest(".chatapp-thread-panel")) return [];
   return inlineChainIds(((ctx.getState() || {}).msgs) || [], m.sid);
 }
 
 // The confirm is deliberate, not ceremony: this reorganises the chat for
 // EVERYONE and, in v1, can't be undone (see convertConfirm).
-function convertToThread(m, ctx) {
-  const ids = convertChain(m, ctx);
+function convertToThread(m, ctx, anchor) {
+  const ids = convertChain(m, ctx, anchor);
   if (!ids.length) return;
   if (!confirm(convertConfirm(ids.length))) return;
   host.convert(ctx.threadId, m.sid, ids);
@@ -2133,8 +2140,8 @@ function openMessagePicker(m, ctx, anchor) {
   // (convertChain), so it never shows on a message nobody answered, and never
   // inside the thread pane. Right after the thread verb: the two are about the
   // same place, one for what comes next and one for what already happened.
-  if (convertChain(m, ctx).length) {
-    action(icon("foldIn"), "Convert to thread", () => convertToThread(m, ctx));
+  if (convertChain(m, ctx, anchor).length) {
+    action(icon("foldIn"), "Convert to thread", () => convertToThread(m, ctx, anchor));
   }
   // Copy — the original touch sheet's action; native selection is suppressed on
   // bubbles (long-press opens this menu), so Copy must live here.
@@ -2247,8 +2254,8 @@ function sheetActions(m, ctx, wrap) {
   acts.push({ label: "Reply in thread", icon: icon("thread"), run: () => openReplyThread(m, ctx, wrap) });
   // Convert to thread — same gate as the desktop picker: only on a message
   // that actually has an inline chain under it.
-  if (convertChain(m, ctx).length) {
-    acts.push({ label: "Convert to thread", icon: icon("foldIn"), run: () => convertToThread(m, ctx) });
+  if (convertChain(m, ctx, wrap).length) {
+    acts.push({ label: "Convert to thread", icon: icon("foldIn"), run: () => convertToThread(m, ctx, wrap) });
   }
   // Native selection is suppressed on bubbles (long-press opens this sheet), so
   // Copy must live here.
