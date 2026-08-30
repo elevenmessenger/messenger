@@ -15,6 +15,14 @@ reply arrow, drawn as two speech bubbles so the two are easy to tell apart.
 A thread reads as a small chat of its own: the message it's about is simply
 the first message in it, with the replies underneath, all scrolling together.
 
+And a conversation that already got long in the chat can be moved into one.
+Pick **Convert to thread** on the message a reply chain hangs off, and the
+whole chain tucks itself into a thread on that message — everyone sees it
+there instead of strung down the chat, with the usual "N Replies" tally left
+in its place. It's offered only where there's actually a chain to move, and
+it's one-way, so it asks first. This is how the conversations you had before
+threads existed become threads.
+
 Threads now open beside the chat on a desktop-sized screen instead of over it.
 Tap a message's "N Replies" tally and the thread docks as a column on the
 right, with its own reply box at the bottom — so you can follow the main

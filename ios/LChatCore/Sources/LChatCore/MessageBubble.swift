@@ -72,6 +72,13 @@ public struct MessageActions {
     /// than staging a reply on the channel bar. Same gating as onReply; nil
     /// on surfaces where it's redundant (the docked pane's own bubbles).
     public var onReplyInThread: (() -> Void)?
+    /// "Convert to thread": take the inline reply chain hanging under this
+    /// message out of the transcript and into a thread rooted on it. Set ONLY
+    /// where there is a chain to move (ChatFeedModel.inlineChainIDs) — never on
+    /// a message nobody answered, and never inside a thread view, where nothing
+    /// inline hangs off a bubble. Confirms before it fires: it reorganises the
+    /// chat for everyone and, in v1, can't be undone.
+    public var onConvertToThread: (() -> Void)?
     public var onEdit: (() -> Void)?
     public var onDelete: (() -> Void)?
     public var onCopy: (() -> Void)?
@@ -378,6 +385,12 @@ public struct MessageBubble: View {
         // Right after Reply, as on the web — the label alone tells them apart.
         if let inThread = actions.onReplyInThread {
             Button("Reply in Thread…", action: inThread)
+        }
+        // Right after the thread verb: the two are about the same place, one
+        // for what comes next and one for what already happened. Present only
+        // when there's a chain under this message to move.
+        if let convert = actions.onConvertToThread {
+            Button("Convert to Thread…", action: convert)
         }
         if let copy = actions.onCopy {
             Button("Copy", action: copy)

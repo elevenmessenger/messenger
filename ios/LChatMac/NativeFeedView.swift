@@ -255,6 +255,15 @@ struct NativeFeedView: View {
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
     @State private var integrityReport: String?   // /integrity read-out (tamper evidence)
+    // A message's "Convert to thread" action: the chain to move, held while the
+    // confirm is up. The ids are snapshotted at the click, so what moves is what
+    // the person was looking at — not a set re-derived after the fact.
+    @State private var convertTarget: ConvertTarget?
+    struct ConvertTarget: Identifiable {
+        let root: Int64
+        let ids: [Int64]
+        var id: Int64 { root }
+    }
     // Plain @State: MacComposerField drives first responder from it directly.
     @State private var composerFocused = false
     // Programmatic edits (typeahead splice, panel inserts) act on the view via
@@ -395,6 +404,21 @@ struct NativeFeedView: View {
             Button("OK", role: .cancel) { integrityReport = nil }
         } message: {
             Text(integrityReport ?? "")
+        }
+        // "Convert to thread" confirms, because it reorganises the chat for
+        // EVERYONE and, in v1, can't be undone. One wording for all three
+        // platforms (ChatFeedModel.convertConfirm).
+        .alert("Convert to Thread", isPresented: .init(
+            get: { convertTarget != nil }, set: { if !$0 { convertTarget = nil } }),
+            presenting: convertTarget
+        ) { target in
+            Button("Cancel", role: .cancel) { convertTarget = nil }
+            Button("Move") {
+                model.convertToThread(root: target.root, ids: target.ids)
+                convertTarget = nil
+            }
+        } message: { target in
+            Text(ChatFeedModel.convertConfirm(target.ids.count))
         }
         .task(id: instance?.id) {
             if let instance { await NativeFeedModelCache.shared.pollIntegrity(for: instance) }
@@ -2099,6 +2123,19 @@ struct NativeFeedView: View {
                 NSPasteboard.general.setString(m.text, forType: .string)
             },
             onReact: { emoji in model.toggleReaction(m.id, emoji: emoji) })
+        // "Convert to thread" — only where there IS an inline chain under this
+        // message to move, which is also what keeps it off a message nobody
+        // answered and off the pane's bubbles (nothing inline hangs off one).
+        // Anyone in the chat may convert: it reorganises where messages render,
+        // it doesn't touch what anyone wrote. The gate is the folded flag (this
+        // runs for every row on screen); the chain itself is walked at the
+        // click, so what moves is what's on screen at that moment.
+        if m.hasInlineChain {
+            actions.onConvertToThread = {
+                let ids = ChatFeedModel.inlineChainIDs(in: model.messages, root: m.id)
+                if !ids.isEmpty { convertTarget = ConvertTarget(root: m.id, ids: ids) }
+            }
+        }
         if times {
             actions.timesShown = timesShown
             actions.onToggleTimes = {
@@ -2135,6 +2172,11 @@ struct NativeFeedView: View {
         // menus omit it. (The web keeps it as a harmless refocus; the Mac
         // NSMenu is denser, so it drops.)
         actions.onReplyInThread = nil
+        // Nor "Convert to thread": a bubble in the pane is already in a thread,
+        // so inlineChainIDs finds nothing under it anyway — except on the
+        // thread's own ROOT, which can still have inline replies out in the
+        // feed. Tidying those is a thing you do while looking at the feed.
+        actions.onConvertToThread = nil
         actions.onEdit = { startPaneEdit(m) }
         return actions
     }

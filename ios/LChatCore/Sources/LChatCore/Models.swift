@@ -175,6 +175,15 @@ public struct MessagePayload: Codable, Equatable, Sendable {
                                   // only to the author; nil for legacy uid-less targets
     public var emoji: String?     // the reaction emoji
     public var on: Bool?          // true to add, false to remove
+    // "Convert to thread" event fields (type == "threadconvert"): an inline
+    // reply chain moved out of the transcript into a thread rooted at `root`.
+    // The messages themselves are never rewritten (only their author may edit
+    // one, and only briefly), so the conversion is its own encrypted event that
+    // every client folds — the web twin is chat.js's chat.convert. `ids` is the
+    // explicit set that moved, derived by the converting client from the quote
+    // chain it could see, so no two clients disagree about what moved.
+    public var root: Int64?
+    public var ids: [Int64]?
     public var targetText: String? // a replySnippet of the reacted-to message, stamped by the
                                    // reacting client (inside the ciphertext) so the sidebar can
                                    // say "reacted 👍 to “buy milk”" for a thread built from
@@ -203,6 +212,11 @@ public struct MessagePayload: Codable, Equatable, Sendable {
 
     /// Reaction event: type == "reaction" with targetSid, emoji, uid, and on
     public var isReactionEvent: Bool { type == "reaction" }
+
+    /// "Convert to thread": type == "threadconvert" with root and ids. Like a
+    /// reaction it is neither renderable chat nor an app event, so a client
+    /// that predates it drops the payload and keeps showing the chain inline.
+    public var isThreadConvertEvent: Bool { type == "threadconvert" }
 }
 
 // The quoted-message reference riding inside a reply's payload — chat.js builds
@@ -445,6 +459,11 @@ public func previewText(kind: String, payload: MessagePayload, mine: Bool = fals
     if payload.isReactionEvent {
         let who = actor.isEmpty ? (payload.name ?? "") : actor
         return reactionLine(mine ? "You" : who, payload)
+    }
+    // A conversion has no text either — same treatment, same reasons.
+    if payload.isThreadConvertEvent {
+        let who = actor.isEmpty ? (payload.name ?? "") : actor
+        return convertLine(mine ? "You" : who, payload.ids?.count ?? 0)
     }
     // Through the markdown plain projection, never raw: raw text leaks the
     // composer's opt-out escapes as visible backslashes (\*lit\*), and shows

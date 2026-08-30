@@ -232,6 +232,15 @@ struct NativeChatScreen: View {
         let evidence: ReportEvidence
         var id: Int64 { evidence.sid }
     }
+    // A message's "Convert to thread" action: the chain to move, held while the
+    // confirm is up. The ids are snapshotted at the tap, so what moves is what
+    // the person was looking at — not a set re-derived after the fact.
+    @State private var convertTarget: ConvertTarget?
+    struct ConvertTarget: Identifiable {
+        let root: Int64
+        let ids: [Int64]
+        var id: Int64 { root }
+    }
     // The header/composer overlay heights (probes above) — the feed extends
     // under both and rests content between them via content insets.
     @State private var headerHeight: CGFloat = 0
@@ -472,6 +481,13 @@ struct NativeChatScreen: View {
                             threadName: thread.title, evidence: target.evidence)
                     .presentationDetents([.medium, .large])
             }
+            // "Convert to thread" confirms, because it reorganises the chat for
+            // EVERYONE and, in v1, can't be undone. As its own modifier: this
+            // body is a long chain, and the alert inline pushed the type-checker
+            // over its budget.
+            .modifier(ConvertToThreadConfirm(target: $convertTarget) { root, ids in
+                model.convertToThread(root: root, ids: ids)
+            })
             // An iPad multitasking resize can flip the size class with a
             // thread open — the presentation follows live (threadDocked is
             // derived), and this hands the thread's composer state across so
@@ -1072,6 +1088,19 @@ struct NativeChatScreen: View {
             onDelete: { model.deleteMessage(m.id) },
             onCopy: { UIPasteboard.general.string = m.text },
             onReact: { model.toggleReaction(m.id, emoji: $0) })
+        // "Convert to thread" — only where there IS an inline chain under this
+        // message to move, which is also what keeps it off a message nobody
+        // answered and off the thread view's bubbles (nothing inline hangs off
+        // one). Anyone in the chat may convert: it reorganises where messages
+        // render, it doesn't touch what anyone wrote. The gate is the folded
+        // flag (this runs for every row on screen); the chain itself is walked
+        // at the tap, so what moves is what's on screen at that moment.
+        if m.hasInlineChain {
+            actions.onConvertToThread = {
+                let ids = ChatFeedModel.inlineChainIDs(in: model.messages, root: m.id)
+                if !ids.isEmpty { convertTarget = ConvertTarget(root: m.id, ids: ids) }
+            }
+        }
         if !m.mine, let uid = m.raw.uid, !uid.isEmpty {
             let muted = model.mutedPeople.contains(uid)
             actions.senderMuted = muted
@@ -1101,6 +1130,11 @@ struct NativeChatScreen: View {
             composerFocused = true
         }
         actions.onReplyInThread = nil
+        // Nor "Convert to thread": a bubble in here is already in a thread, so
+        // inlineChainIDs finds nothing under it anyway — except on the thread's
+        // own ROOT, which can still have inline replies out in the feed. Tidying
+        // those is a thing you do while looking at the feed, not from in here.
+        actions.onConvertToThread = nil
         return actions
     }
 
@@ -2739,6 +2773,31 @@ private struct PlayerSurface: UIViewControllerRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
+        }
+    }
+}
+
+// 🤖 The "Convert to thread" confirm, as its own modifier: the chat screen's
+// body is a long modifier chain and an inline alert pushed the Swift
+// type-checker past its budget. It confirms at all because a conversion
+// reorganises the chat for EVERYONE and, in v1, can't be undone — and the
+// wording is ChatFeedModel.convertConfirm, so web, Mac and iOS ask the same
+// question.
+private struct ConvertToThreadConfirm: ViewModifier {
+    @Binding var target: NativeChatScreen.ConvertTarget?
+    let convert: (Int64, [Int64]) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert("Convert to thread", isPresented: Binding(
+            get: { target != nil }, set: { if !$0 { target = nil } })
+        ) {
+            Button("Cancel", role: .cancel) { target = nil }
+            Button("Move") {
+                if let t = target { convert(t.root, t.ids) }
+                target = nil
+            }
+        } message: {
+            Text(ChatFeedModel.convertConfirm(target?.ids.count ?? 0))
         }
     }
 }

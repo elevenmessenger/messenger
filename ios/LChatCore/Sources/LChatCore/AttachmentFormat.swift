@@ -82,6 +82,17 @@ public func reactionLine(_ who: String, _ payload: MessagePayload, max: Int = 40
     return snip.isEmpty ? head : "\(head) \(off ? "from" : "to") “\(snip)”"
 }
 
+/// format.js convertLine: the chat-list line for a "Convert to thread" event —
+/// "James moved 3 replies into a thread". Same reasoning as reactionLine: a
+/// conversion is an ordinary encrypted message with no text of its own, so it
+/// can be the newest thing in a chat and a row that said nothing would go
+/// blank. `who` is resolved by the caller (so it can say "You"); the count
+/// pluralises and groups for the locale.
+public func convertLine(_ who: String, _ n: Int) -> String {
+    let actor = who.trimmingCharacters(in: .whitespaces).isEmpty ? "Someone" : who
+    return "\(actor) moved \(n == 1 ? "a reply" : "\(n.formatted(.number)) replies") into a thread"
+}
+
 /// format.js typingSummary: who's typing, as a subtle one-liner that never
 /// grows unbounded past two names.
 public func typingSummary(_ names: [String]) -> String {
