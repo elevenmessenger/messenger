@@ -294,10 +294,16 @@ func (b *Bridge) spawn(threadID, root, name, by string) (*session, error) {
 	b.mu.Lock()
 	b.sessions[s.id] = s
 	b.mu.Unlock()
-	b.post(threadID, map[string]any{
+	// The spawn line is the session's ROOT: everything the session goes on to
+	// say replies to it, so one session owns one thread. The room's top level
+	// keeps one line per session instead of a session's whole transcript.
+	rootSid := b.post(threadID, map[string]any{
 		"type": "session.spawn", "id": s.id, "session": s.name, "flavor": s.flavor,
 		"root": root, "worktree": s.worktree, "by": by,
 	})
+	s.mu.Lock()
+	s.rootSid = rootSid
+	s.mu.Unlock()
 	return s, nil
 }
 
@@ -371,11 +377,11 @@ func (b *Bridge) onAct(s *session, act Act) {
 		if len(text) > maxTurnText {
 			text = text[:maxTurnText] + "…"
 		}
-		b.post(s.threadID, map[string]any{"type": "session.turn", "id": s.id, "session": s.name, "text": text})
+		b.post(s.threadID, b.inThread(s, map[string]any{"type": "session.turn", "id": s.id, "session": s.name, "text": text}))
 		b.post(s.threadID, map[string]any{"type": "session.status", "id": s.id, "state": "idle"})
 	case "error":
 		b.typing(s, false)
-		b.post(s.threadID, map[string]any{"type": "session.turn", "id": s.id, "session": s.name, "text": "⚠️ " + act.Text})
+		b.post(s.threadID, b.inThread(s, map[string]any{"type": "session.turn", "id": s.id, "session": s.name, "text": "⚠️ " + act.Text}))
 		b.post(s.threadID, map[string]any{"type": "session.status", "id": s.id, "state": "idle"})
 	case "eof":
 		b.typing(s, false)
@@ -394,10 +400,32 @@ func (b *Bridge) onAct(s *session, act Act) {
 	}
 }
 
-func (b *Bridge) post(threadID string, event map[string]any) {
-	if err := b.cl.SendEvent(threadID, event); err != nil {
+// inThread tags an event as a reply to its session's spawn line, so the feed
+// folds it into that session's thread. The ref is the ordinary replyTo shape a
+// member's reply carries ({id, name, snippet}) — the projection passes it
+// through, so a session's transcript threads exactly like a human one, and a
+// member replying in that thread is already steering (see replyTarget).
+func (b *Bridge) inThread(s *session, event map[string]any) map[string]any {
+	s.mu.Lock()
+	rootSid := s.rootSid
+	s.mu.Unlock()
+	if rootSid == 0 {
+		return event
+	}
+	event["replyTo"] = map[string]any{
+		"id": rootSid, "name": agentsAppTitle, "snippet": "[" + s.name + "]",
+	}
+	return event
+}
+
+// post sends one durable session event, returning the stored message id — the
+// anchor a session's later events reply to (see threadRef).
+func (b *Bridge) post(threadID string, event map[string]any) int64 {
+	id, err := b.cl.SendEvent(threadID, event)
+	if err != nil {
 		b.logf("agents: post %s: %v", event["type"], err)
 	}
+	return id
 }
 
 func (b *Bridge) reply(threadID, text string) {

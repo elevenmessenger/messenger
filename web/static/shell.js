@@ -7059,14 +7059,15 @@ function foldGroupAppEventBubble(threadId, app, event, meta) {
   const ts = event.ts || (meta && meta.ts) || Date.now();
   const action = typeof line === "object" && !!line.action;
   const actorName = event.uid && event.uid === myUserId ? "You" : event.name || "Someone";
-  foldHostEvent(
-    threadId,
-    "chat",
-    action
-      ? { type: "chat.msg", name: event.name || "", text: `${actorName} ${text}`, uid: event.uid || "", ts, action: true }
-      : { type: "chat.msg", name: app.title || app.name, text, uid: "app:" + app.name, ts },
-    meta,
-  );
+  // An app event may name a message it answers (the agents bridge hangs a
+  // session's whole transcript off the line that started it). Carry the ref
+  // onto the synthesized bubble so an app's events thread exactly like a
+  // person's — one event, two projections, no second threading mechanism.
+  const bubble = action
+    ? { type: "chat.msg", name: event.name || "", text: `${actorName} ${text}`, uid: event.uid || "", ts, action: true }
+    : { type: "chat.msg", name: app.title || app.name, text, uid: "app:" + app.name, ts };
+  if (event.replyTo && event.replyTo.id) bubble.replyTo = { ...event.replyTo };
+  foldHostEvent(threadId, "chat", bubble, meta);
 }
 
 // Fold one stored message of an app-thread for BOTH views at once: the owning

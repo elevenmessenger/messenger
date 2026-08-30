@@ -186,7 +186,7 @@ func TestAgentsBridgeEndToEnd(t *testing.T) {
 	// Closing from the board: the member's session.end makes the bridge end
 	// the process and remove the worktree; the branch survives.
 	id, _ := spawn["id"].(string)
-	if err := paul.SendEvent(thread, map[string]any{"type": "session.end", "id": id, "session": spawn["session"], "reason": "closed"}); err != nil {
+	if _, err := paul.SendEvent(thread, map[string]any{"type": "session.end", "id": id, "session": spawn["session"], "reason": "closed"}); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, "worktree removed", func() bool {
@@ -249,16 +249,16 @@ func TestAgentsBridgeBuriesOrphanedSessions(t *testing.T) {
 	thread := groupForTest(t, ts.URL, bridgeMember, paul)
 
 	// A previous bridge's session, left running in the log.
-	if err := paul.SendEvent(thread, map[string]any{
+	if _, err := paul.SendEvent(thread, map[string]any{
 		"type": "session.spawn", "id": "ghost", "session": "ghost", "flavor": "scoped", "root": "/tmp",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// …and one that ended cleanly: it must be left alone.
-	if err := paul.SendEvent(thread, map[string]any{"type": "session.spawn", "id": "done", "session": "done"}); err != nil {
+	if _, err := paul.SendEvent(thread, map[string]any{"type": "session.spawn", "id": "done", "session": "done"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := paul.SendEvent(thread, map[string]any{"type": "session.end", "id": "done", "reason": "closed"}); err != nil {
+	if _, err := paul.SendEvent(thread, map[string]any{"type": "session.end", "id": "done", "reason": "closed"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -351,5 +351,55 @@ func TestAgentsBridgeReplySteersSession(t *testing.T) {
 	after, _ := os.ReadFile(promptLog)
 	if len(after) != len(before) {
 		t.Errorf("a reply to a person was steered into the session: %q", string(after[len(before):]))
+	}
+}
+
+// One session owns one thread: everything a session says replies to the line
+// that started it, so the room's top level keeps one entry per session rather
+// than a whole transcript.
+func TestAgentsBridgeSessionOwnsAThread(t *testing.T) {
+	ts, _ := newTestServer(t)
+	bridgeMember := joinForTest(t, ts.URL, "Claude")
+	paul := joinForTest(t, ts.URL, "Paul")
+	thread := groupForTest(t, ts.URL, bridgeMember, paul)
+
+	cfg := &agents.Config{
+		Groups:  map[string]agents.GroupConfig{thread: {Roots: []string{gitRoot(t)}}},
+		Command: stubClaude(t, filepath.Join(t.TempDir(), "prompts.log")),
+	}
+	b := agents.New(ts.URL, bridgeMember.Session, cfg, t.Logf)
+	ready := make(chan struct{}, 1)
+	b.OnReady = func() { ready <- struct{}{} }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.Run(ctx)
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("bridge never connected")
+	}
+
+	if err := paul.Send(thread, "@claude do a thing"); err != nil {
+		t.Fatal(err)
+	}
+	var turn map[string]any
+	waitUntil(t, "a turn landed", func() bool {
+		evs, _ := paul.Events(thread, "session.turn")
+		if len(evs) > 0 {
+			turn = evs[0]
+			return true
+		}
+		return false
+	})
+	reply, _ := turn["replyTo"].(map[string]any)
+	if reply == nil {
+		t.Fatalf("a session turn carried no reply ref: %+v", turn)
+	}
+	// It must quote a REAL stored message (the spawn line), not a placeholder.
+	if id, _ := reply["id"].(float64); id <= 0 {
+		t.Errorf("reply ref names no message: %+v", reply)
+	}
+	if reply["name"] != "Agents" {
+		t.Errorf("reply ref should be attributed to the app: %+v", reply)
 	}
 }

@@ -75,14 +75,19 @@ func (c *Client) Events(threadID, typePrefix string) ([]map[string]any, error) {
 	return out, nil
 }
 
-// SendEvent encrypts one typed app event under the thread's key and posts it.
-// The transport-owned fields — name, ts, uid — are injected here, overwriting
+// SendEvent encrypts one typed app event under the thread's key and posts it,
+// returning the stored message id (0 if the server didn't report one). The
+// transport-owned fields — name, ts, uid — are injected here, overwriting
 // anything the event carried, exactly like the web's emit transport (which is
 // why app payloads keep their own strings in fields like `label`).
-func (c *Client) SendEvent(threadID string, event map[string]any) error {
+//
+// The id matters for threading: a later event can quote this one (replyTo),
+// which is how a bridge hangs a whole session's transcript off the message
+// that started it.
+func (c *Client) SendEvent(threadID string, event map[string]any) (int64, error) {
 	key, err := c.threadKey(threadID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	payload := make(map[string]any, len(event)+3)
 	for k, v := range event {
@@ -95,11 +100,17 @@ func (c *Client) SendEvent(threadID string, event map[string]any) error {
 	}
 	blob, err := e2ee.EncryptJSON(key, payload)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	body, err := json.Marshal(map[string]string{"thread_id": threadID, "blob": blob})
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return c.postJSON("/api/messages?token="+url.QueryEscape(c.Session.Token), body, nil)
+	var stored struct {
+		ID int64 `json:"id"`
+	}
+	if err := c.postJSON("/api/messages?token="+url.QueryEscape(c.Session.Token), body, &stored); err != nil {
+		return 0, err
+	}
+	return stored.ID, nil
 }

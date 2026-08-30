@@ -76,10 +76,10 @@ func TestElevenVaultEventsRoundTrip(t *testing.T) {
 	// — the pager must fold the FIRST page's lock event or everything below is
 	// wrong. Blobs are opaque strings to the fold; the wire crypto (thread-key
 	// AES-GCM) is the real thing via SendEvent.
-	if err := term.SendEvent(tid, map[string]any{"type": "vault.add", "id": "s0", "aid": "a0", "label": "WiFi", "value": "hunter2"}); err != nil {
+	if _, err := term.SendEvent(tid, map[string]any{"type": "vault.add", "id": "s0", "aid": "a0", "label": "WiFi", "value": "hunter2"}); err != nil {
 		t.Fatalf("SendEvent add: %v", err)
 	}
-	if err := term.SendEvent(tid, map[string]any{
+	if _, err := term.SendEvent(tid, map[string]any{
 		"type": "vault.lock", "aid": "a-lock", "pub": "vault-pub",
 		"wrap":   map[string]any{"id": "w1", "kind": "keychain", "label": "Terminal — CLI", "wrapped": "wrap-blob"},
 		"sealed": map[string]any{"s0": "sealed-s0"},
@@ -96,7 +96,7 @@ func TestElevenVaultEventsRoundTrip(t *testing.T) {
 			"type": "vault.add", "id": fmt.Sprintf("s%03d", i), "aid": fmt.Sprintf("a%03d", i),
 			"label": fmt.Sprintf("KEY_%03d", i), "sealed": fmt.Sprintf("sealed-%03d", i),
 		}
-		if err := term.SendEvent(tid, ev); err != nil {
+		if _, err := term.SendEvent(tid, ev); err != nil {
 			t.Fatalf("SendEvent %d: %v", i, err)
 		}
 	}

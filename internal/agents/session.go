@@ -39,6 +39,7 @@ type session struct {
 	claudeSessionID string // from the init event; what --resume takes
 	ended           bool
 	typingStop      chan struct{} // closes the in-flight turn's typing beat
+	rootSid         int64         // the spawn message every later event replies to
 }
 
 // actSink is the bridge's receiver for a session's translated stream acts.

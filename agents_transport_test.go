@@ -90,7 +90,7 @@ func TestClientTypedEventDelivery(t *testing.T) {
 
 	// A member emits a typed event (a steering decision): it must arrive on
 	// OnEvent with the transport fields injected, and never on OnMessage.
-	if err := member.SendEvent(thread, map[string]any{
+	if _, err := member.SendEvent(thread, map[string]any{
 		"type": "session.approval", "id": "s1", "rid": "a1", "state": "allowed",
 	}); err != nil {
 		t.Fatalf("SendEvent: %v", err)
@@ -157,7 +157,7 @@ func TestClientTypedEventCatchUp(t *testing.T) {
 
 	// An event lands while the bridge is away; the reconnect's catch-up must
 	// deliver it to OnEvent.
-	if err := member.SendEvent(thread, map[string]any{"type": "session.prompt", "id": "s1", "text": "fix it"}); err != nil {
+	if _, err := member.SendEvent(thread, map[string]any{"type": "session.prompt", "id": "s1", "text": "fix it"}); err != nil {
 		t.Fatal(err)
 	}
 	ctx2, cancel2 := context.WithCancel(context.Background())

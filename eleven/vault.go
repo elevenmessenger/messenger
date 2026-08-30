@@ -372,7 +372,7 @@ func vaultSet(sp *space, threadID string, s vault.State, name, fromFile string) 
 	} else {
 		event["type"], event["id"] = "vault.add", newID()
 	}
-	if err := sp.c.SendEvent(threadID, event); err != nil {
+	if _, err := sp.c.SendEvent(threadID, event); err != nil {
 		die("%v", err)
 	}
 	if s.Keyring != nil {
@@ -443,7 +443,7 @@ func vaultEnroll(sp *space, threadID string, s vault.State, label string) {
 	if err != nil {
 		die("%v", err)
 	}
-	err = sp.c.SendEvent(threadID, map[string]any{
+	_, err = sp.c.SendEvent(threadID, map[string]any{
 		"type": "vault.enroll", "aid": newID(),
 		"wrap": map[string]any{"id": newID(), "kind": "keychain", "uid": me, "label": label, "wrapped": wrapped},
 	})
@@ -507,7 +507,7 @@ func vaultGive(sp *space, threadID string, s vault.State, who string) {
 	if err != nil {
 		die("%v", err)
 	}
-	err = sp.c.SendEvent(threadID, map[string]any{
+	_, err = sp.c.SendEvent(threadID, map[string]any{
 		"type": "vault.give", "aid": newID(),
 		"wrap": map[string]any{"id": newID(), "kind": "member", "uid": target.UserID, "label": target.Name, "wrapped": wrapped},
 	})
