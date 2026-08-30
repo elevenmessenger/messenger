@@ -28,6 +28,13 @@ struct RootView: View {
     // first responder, so .onKeyPress/.onExitCommand never fire here.
     @State private var createEscMonitor: Any?
 
+    // The detail area's window frame, used ONLY to turn the SwiftUI
+    // safety-net's region-local drop point into the global point the router
+    // speaks (see PaneDropDelegate.performDrop). A LiveFrame, read lazily at
+    // drop time — never a tracked `onChange(of: CGRect)` (window-resize
+    // churn, #899).
+    @State private var detailFrame = LiveFrame()
+
     // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
     // setup_complete) runs inside `create`, under "Building your space" — the
     // instance is persisted (and vault-pushed) before success is ever shown.
@@ -130,12 +137,16 @@ struct RootView: View {
         // only catch in a strip above the composer" bug. Topmost in the view
         // tree, this catcher wins everywhere; clicks fall straight through it.
         // No hover overlay — the drag's + badge is affordance enough.
+        //
+        // One region for the whole window means the REGION can't say where a
+        // drop landed — so the location rides along with the pasteboard and
+        // the receiving feed decides from it which composer stages the file.
         .overlay {
             WindowDropZone(
                 // The create takeover owns the window; a drop would stage
                 // invisibly into the pane underneath it.
                 canDrop: { createModel == nil && PaneDropRouter.shared.canDrop(over: selectedPaneKey(app)) },
-                perform: { PaneDropRouter.shared.deliver($0, over: selectedPaneKey(app)) })
+                perform: { PaneDropRouter.shared.deliver($0, at: $1, over: selectedPaneKey(app)) })
         }
     }
 
@@ -231,7 +242,11 @@ struct RootView: View {
         // path that never reaches it. Still ONE region, never per-pane: the
         // keep-alive ZStack means overlapping regions, and drop targeting
         // picks the topmost one regardless of opacity or allowsHitTesting.
-        .onDrop(of: paneDroppableTypes, delegate: PaneDropDelegate(app: app))
+        .onDrop(of: paneDroppableTypes,
+                delegate: PaneDropDelegate(app: app, detailFrame: detailFrame))
+        // …and this net's drop point is region-LOCAL, so its own frame is
+        // what converts it to the global point the router speaks.
+        .trackingFrame(into: detailFrame)
     }
 }
 
@@ -255,15 +270,24 @@ private let paneDroppableTypes: [UTType] = {
 
 private struct PaneDropDelegate: DropDelegate {
     let app: MacAppState
+    let detailFrame: LiveFrame
     // Consulted per drag session (unlike the registered type list), so the
     // + badge tracks the live selection: no registered feed → the drag bounces.
     func validateDrop(info: DropInfo) -> Bool {
         PaneDropRouter.shared.canDrop(over: selectedPaneKey(app))
     }
     func performDrop(info: DropInfo) -> Bool {
+        // COORDINATE SPACES. `info.location` is in this drop region's OWN
+        // space — SwiftUI, top-left origin, measured from the detail area's
+        // corner. The router speaks SwiftUI `.global` (top-left, measured
+        // from the window's content view), the space LiveFrame.rect answers
+        // in, so the one conversion on this path is the region's own origin.
+        let origin = detailFrame.rect.origin
+        let point = CGPoint(x: info.location.x + origin.x, y: info.location.y + origin.y)
         // The drag pasteboard directly (DropInfo never exposes it) — the same
         // payload the catcher delivers, so the router speaks one language.
-        PaneDropRouter.shared.deliver(NSPasteboard(name: .drag), over: selectedPaneKey(app))
+        return PaneDropRouter.shared.deliver(NSPasteboard(name: .drag), at: point,
+                                             over: selectedPaneKey(app))
     }
 }
 
@@ -275,7 +299,9 @@ private struct PaneDropDelegate: DropDelegate {
 // walks registered frames, not the hitTest override).
 private struct WindowDropZone: NSViewRepresentable {
     var canDrop: () -> Bool
-    var perform: (NSPasteboard) -> Bool
+    // The drop's location comes with it, in SwiftUI `.global` space — see
+    // DropCatcherView.globalPoint.
+    var perform: (NSPasteboard, CGPoint) -> Bool
 
     func makeNSView(context: Context) -> DropCatcherView { DropCatcherView() }
 
@@ -287,7 +313,7 @@ private struct WindowDropZone: NSViewRepresentable {
 
 private final class DropCatcherView: NSView {
     var canDrop: () -> Bool = { false }
-    var perform: (NSPasteboard) -> Bool = { _ in false }
+    var perform: (NSPasteboard, CGPoint) -> Bool = { _, _ in false }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -306,7 +332,25 @@ private final class DropCatcherView: NSView {
         return .copy
     }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        perform(sender.draggingPasteboard)
+        perform(sender.draggingPasteboard, globalPoint(sender))
+    }
+
+    // COORDINATE SPACES — the one AppKit→SwiftUI flip on the drop path.
+    // `draggingLocation` is in the destination WINDOW's base coordinate
+    // system: bottom-left origin (the same space `NSEvent.locationInWindow`
+    // uses). Everything downstream — the router, and the LiveFrame rects the
+    // feed tests the point against — speaks SwiftUI `.global`: top-left
+    // origin, measured from the window's content view. So flip against the
+    // content view's height, exactly as LiveFrame.rect and the feed's
+    // scroll/drag monitors do, and hand on a point in that space only.
+    private func globalPoint(_ sender: NSDraggingInfo) -> CGPoint {
+        let p = sender.draggingLocation // window base coords, bottom-left origin
+        // Windowless is impossible mid-drag; if it ever happens, .zero sits
+        // in the feed column, so the drop lands on the visible channel
+        // composer rather than a pane the reader may not be looking at.
+        guard let window else { return .zero }
+        let h = window.contentView?.bounds.height ?? window.frame.height
+        return CGPoint(x: p.x, y: h - p.y)
     }
 }
 
