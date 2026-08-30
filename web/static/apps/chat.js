@@ -1643,8 +1643,14 @@ function renderItem(m, ctx) {
       // and tapping a quote jumps to the message it quotes — the behaviour
       // that predates threads, and the one a reader expects when nothing here
       // said "thread". Scroll-jump also covers a mount with no thread controls.
+      //
+      // "In a thread" is threadRootOf, not the wire flag: a CONVERTED reply
+      // rendered inline (its root paged out) wears the same thread tally on
+      // its card — paintQuoteThreadLink reads the same rollup — so the card
+      // must open the thread it advertises. Native asks the same question
+      // (MessageBubble's replyQuote → threadRootID).
       const t = threads.get(ctx.threadId);
-      const ref = m.reply.thread ? threadTarget(((ctx.getState() || {}).msgs) || [], m) : null;
+      const ref = threadRootOf(m) ? threadTarget(((ctx.getState() || {}).msgs) || [], m) : null;
       if (t && ref && ref.id) t.open(ref.id, ref, q);
       else scrollToMessage(wrap, m.reply.id);
     };
