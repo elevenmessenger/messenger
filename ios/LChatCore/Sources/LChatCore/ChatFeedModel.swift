@@ -372,7 +372,12 @@ public final class ChatFeedModel: ObservableObject {
     // (chat.js addLinkPreview); the TTL is what stops re-render retry storms.
     private var unfurlCache: [URL: LinkPreview] = [:]
     private var unfurlEmptyAt: [URL: Date] = [:]
-    private var unfurlInFlight: Set<URL> = []
+    // The live fetch per URL, shared by every caller — NOT a bare in-flight
+    // flag. A second caller used to get nil back and cache that as "nothing to
+    // show", which is exactly what happens to your OWN message: its row is
+    // rebuilt the instant the echo swaps the pending id for the real one, and
+    // the replacement row asks again mid-fetch.
+    private var unfurlInFlight: [URL: Task<LinkPreview?, Never>] = [:]
     private static let unfurlRetryAfter: TimeInterval = 60
 
     /// Synchronous peek at the unfurl cache — height pre-measurement needs to
@@ -385,20 +390,45 @@ public final class ChatFeedModel: ObservableObject {
         return .none
     }
 
+    #if DEBUG
+    /// Stands in for the server fetch, so unfurl's sharing and cancellation
+    /// rules are testable without a network.
+    public var _testUnfurlFetch: ((URL) async -> LinkPreview?)?
+    #endif
+
+    private var unfurlFetch: ((URL) async -> LinkPreview?)? {
+        #if DEBUG
+        if let _testUnfurlFetch { return _testUnfurlFetch }
+        #endif
+        guard let api else { return nil }
+        return { await api.unfurl($0) }
+    }
+
     /// The link-preview card for a URL (cached; nil = nothing to show).
     public func unfurl(_ url: URL) async -> LinkPreview? {
         if let known = cachedUnfurl(url) { return known }
-        guard let api, !unfurlInFlight.contains(url) else { return nil }
-        unfurlInFlight.insert(url)
-        defer { unfurlInFlight.remove(url) }
-        let preview = await api.unfurl(url)
-        if let preview {
-            unfurlCache[url] = preview
-            unfurlEmptyAt[url] = nil
-        } else {
-            unfurlEmptyAt[url] = Date()
+        guard let fetch = unfurlFetch else { return nil }
+        // The fetch must OUTLIVE its caller. A row's `.task` is cancelled when
+        // the row goes away, and the poster's own row goes away a beat after
+        // the send — a child fetch died with it, came back as a failure, and
+        // negative-cached the card away for a minute, so the card only ever
+        // appeared after a reload. An unstructured Task doesn't inherit that
+        // cancellation, so the replacement row simply awaits the same fetch.
+        if let live = unfurlInFlight[url] { return await live.value }
+        let task = Task { [weak self] () -> LinkPreview? in
+            let preview = await fetch(url)
+            guard let self else { return preview }
+            if let preview {
+                self.unfurlCache[url] = preview
+                self.unfurlEmptyAt[url] = nil
+            } else {
+                self.unfurlEmptyAt[url] = Date()
+            }
+            self.unfurlInFlight[url] = nil
+            return preview
         }
-        return preview
+        unfurlInFlight[url] = task
+        return await task.value
     }
 
     // ---- uploads (the native chatAppUpload) -------------------------------
