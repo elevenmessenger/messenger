@@ -775,6 +775,12 @@ struct NativeChatView: View {
                 }
             }
             Menu {
+                // The chat's VIEWS come first — the surfaces you switch into —
+                // then the management verbs, the same order the web's ▤ menu
+                // lists them in. Today that's one row (Threads); Memory and bot
+                // views, which the web already lists, have a home here when
+                // they land natively.
+                ThreadsMenuItem(model: feedModel(t)) { app.nativeReplyThreadList = t.id }
                 threadMenu(t)
             } label: {
                 Image(systemName: "ellipsis")
@@ -1934,6 +1940,24 @@ private struct GroupAppsHeaderControls: View {
     var body: some View {
         if !model.groupApps.isEmpty {
             content(model.groupApps)
+        }
+    }
+}
+
+// The kebab's Threads row, present exactly while this chat HAS a thread —
+// observing the chat's own model, so one someone else starts mid-conversation
+// surfaces the row without a reload, and the last one going takes it away
+// (the web's lchat:views-changed repaint). A chat where nobody has ever used
+// "Reply in Thread" is exactly as it was.
+private struct ThreadsMenuItem: View {
+    @ObservedObject var model: ChatFeedModel
+    let open: () -> Void
+
+    var body: some View {
+        if !model.threadListRows.isEmpty {
+            // Plain-text row: nothing else in this menu carries an icon.
+            Button("Threads…", action: open)
+            Divider()
         }
     }
 }

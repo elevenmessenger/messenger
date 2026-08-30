@@ -282,6 +282,9 @@ struct NativeFeedView: View {
     @State private var editingID: Int64?
     // The open reply-thread view's root id (nil = closed).
     @State private var threadRootID: Int64?
+    // Is the Threads list showing in the right dock? (It and the thread pane
+    // share that one column — see the body.)
+    @State private var showThreadList = false
     // A jump whose target lives only in its thread (search hit, media-sheet
     // jump): the pane's row to land on + its wave — the feed's danceID/
     // danceTick twins for the thread surface (jumpIntoThread).
@@ -392,7 +395,23 @@ struct NativeFeedView: View {
             // it. Insertion/removal animates with openThread/closeThread's
             // withAnimation; the lifted-overlay presentation is the kept
             // !threadDocked path inside feedAndComposer.
-            if let rootID = threadRootID, threadDocked {
+            // The Threads list takes the SAME dock: there is only one, so the
+            // list and a thread are never both up (the web made exactly this
+            // trade). Opening a thread from a row therefore drops the list as
+            // the thread arrives — which is what you'd want anyway: you came
+            // to find a thread, you found it.
+            //
+            // The list only BORROWS the dock, though. `threadRootID` and the
+            // pane's composer state are this view's, not the pane's, so a
+            // thread open behind the list keeps its half-typed reply and its
+            // staged files while you look something up, and closing the list
+            // hands the pane straight back. (The web's panel evicts the thread
+            // outright, because its pane composer dies with the DOM node.)
+            if showThreadList {
+                Divider()
+                threadListPane
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else if let rootID = threadRootID, threadDocked {
                 Divider()
                 threadPane(rootID)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -742,6 +761,8 @@ struct NativeFeedView: View {
             // Search hits land on their message: page history until the
             // target is loaded, then jump-and-wave.
             .onChange(of: app.nativeJump) { _, _ in consumeJump(proxy) }
+            // The header kebab's Threads row (a view up — see MacAppState).
+            .onChange(of: app.nativeReplyThreadList) { _, _ in consumeThreadListRequest() }
             // ⌘R / ⌘T (Message ▸ Reply to / React to Latest Message, issue
             // #392) — the web feed's two keyboard message verbs, which the Mac
             // never had. Both act on the surface in FRONT of the reader: the
@@ -1899,6 +1920,53 @@ struct NativeFeedView: View {
         }
     }
 
+    // ---- the Threads list (chat.js paintThreadList / the ▤ Threads row) -----
+
+    // This chat's threads as a right-hand column — the SAME 340pt dock the
+    // thread pane uses, with the same chrome, because it is the same slot.
+    // Rows open a thread, which swaps this column for that thread's pane.
+    private var threadListPane: some View {
+        // openThread drops the list itself (one dock), so the column swaps in
+        // one update rather than sliding out and back in.
+        ReplyThreadListView(model: model, theme: theme,
+                            onOpen: { root in openThread(root) },
+                            onClose: closeThreadList)
+            .frame(width: 340)
+            .background(theme.panel.resolved(scheme))
+            // Escape closes the list when focus is inside it. Never
+            // destructive — unlike the composers, an index holds nothing you
+            // could lose — so it needs no draft guard.
+            .onExitCommand { closeThreadList() }
+            // A complementary landmark beside the feed, never a modal — the
+            // same standing the thread pane has.
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Threads")
+    }
+
+    // The list borrows the dock from whatever is in it (see the body) — an
+    // open thread is left alone, composer and all, and comes back when the
+    // list closes.
+    private func openThreadList() {
+        withAnimation(.easeOut(duration: 0.18)) { showThreadList = true }
+    }
+
+    private func closeThreadList() {
+        guard showThreadList else { return }
+        withAnimation(.easeOut(duration: 0.15)) { showThreadList = false }
+        // Handing the dock back to a thread that was already open: put the
+        // caret back in its composer, where the reader left it.
+        if threadRootID != nil, threadDocked, isActive { paneFocused = true }
+    }
+
+    // The header kebab's Threads row, arriving over MacAppState (the header is
+    // painted a view up). Consumed once, like a search hit's jump — and only
+    // by the feed the request names, since every visited space stays mounted.
+    private func consumeThreadListRequest() {
+        guard isActive, app.nativeReplyThreadList == threadID else { return }
+        app.nativeReplyThreadList = nil
+        openThreadList()
+    }
+
     // ---- reply-thread view (chat.js openThread/closeThread/stageThreadReply) --
 
     // The lifted thread panel over the dimmed feed pane. Rows reuse the exact
@@ -2264,6 +2332,11 @@ struct NativeFeedView: View {
     }
 
     private func openThread(_ rootID: Int64) {
+        // One right dock: a thread takes it back from the Threads list,
+        // however the thread was opened (a row, a tally, a jump) — the list
+        // is never left stranded behind the pane. Ahead of the guard, so a row
+        // for the thread ALREADY open still returns you to it.
+        showThreadList = false
         guard rootID > 0, threadRootID != rootID else { return }
         // A fresh open lands at the newest reply — never on a stale jump
         // target from an earlier one (jumpIntoThread re-aims right after).
