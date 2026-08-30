@@ -2788,7 +2788,7 @@ private struct ConvertToThreadConfirm: ViewModifier {
     let convert: (Int64, [Int64]) -> Void
 
     func body(content: Content) -> some View {
-        content.alert("Convert to thread", isPresented: Binding(
+        content.alert("Convert to Thread", isPresented: Binding(
             get: { target != nil }, set: { if !$0 { target = nil } })
         ) {
             Button("Cancel", role: .cancel) { target = nil }
