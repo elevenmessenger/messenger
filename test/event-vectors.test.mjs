@@ -400,11 +400,19 @@ allVectors.chat.forEach((vector) => {
         rows.map((r) => ({ root: r.rootSid, root_loaded: r.rootLoaded, name: r.name, snippet: r.snippet, count: r.count })),
         vector.expected_thread_list.rows,
         "the Threads list's rows, in the order it shows them");
-      // The panel's repaint gate is derived from exactly these fields — so a
-      // list that looks the same must sign the same, and native (whose rows
-      // are Equatable structs of the same fields) diffs identically.
-      assert.strictEqual(threadListSignature(rows), threadListSignature(rows.map((r) => ({ ...r }))),
-        "the signature reads the row's shown fields only");
+      // The open panel's repaint gate reads the SHOWN fields and nothing else:
+      // a fold that only moves the row's `last` pointer (an ordinary reply
+      // landing in a thread already top of the list) must not rebuild the
+      // buttons under a keyboard user, while anything the row displays must.
+      if (rows.length) {
+        const sig = threadListSignature(rows);
+        assert.strictEqual(threadListSignature(rows.map((r) => ({ ...r, last: { sid: 999999 } }))), sig,
+          "a change to `last` alone — which the row never shows — must not repaint");
+        for (const [field, changed] of [["count", 42], ["name", "Someone else"], ["snippet", "different words"]]) {
+          assert.notStrictEqual(threadListSignature([{ ...rows[0], [field]: changed }, ...rows.slice(1)]), sig,
+            `a change to ${field} — which the row shows — must repaint`);
+        }
+      }
     });
   }
 

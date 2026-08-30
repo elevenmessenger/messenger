@@ -780,7 +780,7 @@ struct NativeChatView: View {
                 // lists them in. Today that's one row (Threads); Memory and bot
                 // views, which the web already lists, have a home here when
                 // they land natively.
-                ThreadsMenuItem(model: feedModel(t)) { app.nativeReplyThreadList = t.id }
+                ThreadsMenuItem(model: feedModel(t)) { app.showReplyThreadList(t.id) }
                 threadMenu(t)
             } label: {
                 Image(systemName: "ellipsis")

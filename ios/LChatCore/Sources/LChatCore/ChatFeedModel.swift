@@ -2252,8 +2252,17 @@ public final class ChatFeedModel: ObservableObject {
     /// you recognise the thread by (its root's author + snippet), how many
     /// replies it holds, and whether that root is actually loaded. Equatable so
     /// SwiftUI repaints a row exactly when what it shows changed, which is what
-    /// the web achieves with `threadListSignature` — the fields here are that
-    /// signature.
+    /// the web achieves with `threadListSignature`.
+    ///
+    /// Not quite the same fields, though: the web's signature is
+    /// `rootSid:count:name:snippet` and omits `rootLoaded`, which IS shown —
+    /// an unheaded row (a converted chain whose root paged out, so both name
+    /// and snippet are empty) reads "The original message isn't available" off
+    /// that flag alone. So a root paging in as a nameless, textless message
+    /// changes the web's rendered line without changing its signature, and its
+    /// open panel skips a repaint native would make. A corner of a corner, and
+    /// a WEB-side fix (add rootLoaded to threadListSignature) — noted here
+    /// rather than fixed, because this change is scoped to native.
     public struct ThreadListRow: Identifiable, Equatable, Sendable {
         /// The thread's root message id — the row's identity, and what a tap opens.
         public let rootID: Int64
