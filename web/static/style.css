@@ -526,6 +526,14 @@ select:disabled { opacity: 0.5; cursor: default; }
   /* break long unbroken strings (e.g. a giant URL) instead of overflowing */
   overflow-wrap: anywhere;
   min-width: 0;
+  /* .content aligns items flex-start, so the bubble is a NON-stretched flex
+     item: its width is shrink-to-fit, and shrink-to-fit is floored by
+     min-content — for a fenced code block (white-space: pre, and overflow
+     never shrinks an intrinsic size) that's its longest line, blowing the
+     bubble past the .msg 78% cap. min-width:0 can't undo a floor that IS the
+     used width; capping at the container is what finally lets the <pre> be
+     narrower than its content, so its overflow-x:auto engages. */
+  max-width: 100%;
 }
 .msg .bubble code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
