@@ -345,6 +345,14 @@
         "100": [100, 104],
         "101": [101]
       },
+      "expected_inline_chain": {
+        "100": [
+          101,
+          102,
+          103
+        ],
+        "104": []
+      },
       "expected_main_feed": {
         "100": true,
         "101": true,
@@ -435,6 +443,16 @@
         "300": [300],
         "301": [301],
         "302": [302]
+      },
+      "expected_inline_chain": {
+        "300": [
+          301,
+          302
+        ],
+        "301": [
+          302
+        ],
+        "302": []
       },
       "expected_main_feed": {
         "300": true,
@@ -736,6 +754,571 @@
         "uid": "user-admin-1",
         "warn": true,
         "isRenderableChat": true
+      }
+    },
+    {
+      "name": "convert_inline_chain_to_thread",
+      "description": "'Convert to thread': an inline reply chain that got long is moved out of the transcript into a thread rooted at the message it hangs off. The conversion is its own encrypted event (type='threadconvert', {root, ids}) — no message is rewritten — and every client folds it into the same feed: 401 and 402 leave the transcript, 400 keeps its place wearing a '2 Replies' tally, and the unrelated 403 never moves.",
+      "note": "The messages CANNOT be rewritten to carry replyTo.thread after the fact (only their author may edit one, only for 15 minutes, and it would churn N authorships to change a display rule), so the conversion is a separate fold event, exactly like a reaction. The fold is a pure claim map (sid → {root, at}) projected onto the loaded window, so it is order-independent and idempotent — see convert_folds_before_its_members_arrive and convert_overlapping_and_repeated. expected_main_feed_unconverted is the SAME sequence with the convert step dropped, which is precisely what a client too old to know the payload type does: it keeps showing the chain inline, the behaviour before this shipped. expected_inline_chain pins what the verb would move NEXT — empty here, because the chain now lives in a thread, which is also why the verb stops being offered on 400.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 400,
+            "created_at": 1700000400
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Where should we do dinner?",
+            "ts": 1700000400000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 401,
+            "created_at": 1700000401
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "The place by the bridge?",
+            "ts": 1700000401000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 400,
+              "name": "Alice",
+              "snippet": "Where should we do dinner?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 402,
+            "created_at": 1700000402
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "They shut on Mondays",
+            "ts": 1700000402000,
+            "uid": "user-charlie-1",
+            "replyTo": {
+              "id": 401,
+              "name": "Bob",
+              "snippet": "The place by the bridge?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 403,
+            "created_at": 1700000403
+          },
+          "decrypted_payload": {
+            "name": "Dana",
+            "text": "Unrelated: who has the keys?",
+            "ts": 1700000403000,
+            "uid": "user-dana-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 410,
+            "created_at": 1700000410
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 400,
+            "ids": [
+              401,
+              402
+            ],
+            "name": "Bob",
+            "uid": "user-bob-1",
+            "ts": 1700000410000
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "400": 0,
+          "401": 400,
+          "402": 400,
+          "403": 0
+        },
+        "reply_counts": {
+          "400": 2,
+          "401": 0,
+          "402": 0,
+          "403": 0
+        },
+        "first_reply": {
+          "400": 401
+        }
+      },
+      "expected_thread_items": {
+        "400": [
+          400,
+          401,
+          402
+        ],
+        "401": [
+          401
+        ],
+        "note": "The converted chain reads in the thread in server order, root first — and 401, itself converted, has no thread of its own."
+      },
+      "expected_main_feed": {
+        "400": true,
+        "401": false,
+        "402": false,
+        "403": true
+      },
+      "expected_main_feed_unconverted": {
+        "400": true,
+        "401": true,
+        "402": true,
+        "403": true
+      },
+      "expected_inline_chain": {
+        "400": [],
+        "403": []
+      },
+      "expected_reply_targets": {
+        "note": "Conversion changes where a message renders, never what the two compose verbs quote: plain Reply still quotes the exact bubble, and Reply in thread on a converted message now continues the thread it was moved into.",
+        "quote": {
+          "402": {
+            "id": 402,
+            "name": "Charlie",
+            "snippet": "They shut on Mondays"
+          }
+        },
+        "thread": {
+          "402": {
+            "id": 400,
+            "name": "Alice",
+            "snippet": "Where should we do dinner?"
+          },
+          "403": {
+            "id": 403,
+            "name": "Dana",
+            "snippet": "Unrelated: who has the keys?"
+          }
+        }
+      }
+    },
+    {
+      "name": "convert_folds_before_its_members_arrive",
+      "description": "The conversion folds FIRST and the messages it names arrive afterwards (an older history page paging in, an out-of-order live frame, a reconnect catch-up). The result is identical to folding them the other way round: 501 and 502 land in 500's thread the moment they arrive.",
+      "note": "Order-independence is a hard requirement, not a nicety: history pages arrive newest-first while live frames arrive oldest-first, so no client can rely on seeing a conversion after its members. The claim map is state; where each message renders is DERIVED from it on every fold, so a message that arrives after its own conversion is stamped on arrival.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 510,
+            "created_at": 1700000510
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 500,
+            "ids": [
+              501,
+              502
+            ],
+            "name": "Charlie",
+            "uid": "user-charlie-1",
+            "ts": 1700000510000
+          }
+        },
+        {
+          "server_message": {
+            "id": 500,
+            "created_at": 1700000500
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Standup notes?",
+            "ts": 1700000500000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 501,
+            "created_at": 1700000501
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "Pushed the router fix",
+            "ts": 1700000501000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 500,
+              "name": "Alice",
+              "snippet": "Standup notes?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 502,
+            "created_at": 1700000502
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "Reviewing it now",
+            "ts": 1700000502000,
+            "uid": "user-charlie-1",
+            "replyTo": {
+              "id": 501,
+              "name": "Bob",
+              "snippet": "Pushed the router fix"
+            }
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "500": 0,
+          "501": 500,
+          "502": 500
+        },
+        "reply_counts": {
+          "500": 2,
+          "501": 0,
+          "502": 0
+        },
+        "first_reply": {
+          "500": 501
+        }
+      },
+      "expected_thread_items": {
+        "500": [
+          500,
+          501,
+          502
+        ]
+      },
+      "expected_main_feed": {
+        "500": true,
+        "501": false,
+        "502": false
+      },
+      "expected_main_feed_unconverted": {
+        "500": true,
+        "501": true,
+        "502": true
+      },
+      "expected_inline_chain": {
+        "500": []
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "502": {
+            "id": 502,
+            "name": "Charlie",
+            "snippet": "Reviewing it now"
+          }
+        },
+        "thread": {
+          "502": {
+            "id": 500,
+            "name": "Alice",
+            "snippet": "Standup notes?"
+          }
+        }
+      }
+    },
+    {
+      "name": "convert_overlapping_and_repeated",
+      "description": "Two people convert overlapping parts of the same chain, and one conversion is sent twice. The fold settles the same way whatever the arrival order: the OLDEST conversion owns a message (lowest server id wins), a repeat changes nothing, and a claim whose root was itself converted flattens onto the outermost root — threads never nest.",
+      "note": "620 moves 601 under 600; 621 moves 602 and 603 under 601 — which is itself now inside 600's thread, so both flatten onto 600 and thread 601 stays empty (expected_thread_items pins [601] alone, not [601, 602, 603]). 622 repeats 620 verbatim and is a no-op because 620 is older. Every claim names its root directly, so this is a pure map merge: no walk over the message graph, nothing to re-derive when a message is deleted.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 600,
+            "created_at": 1700000600
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Bug in the composer",
+            "ts": 1700000600000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 601,
+            "created_at": 1700000601
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "Which build?",
+            "ts": 1700000601000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 600,
+              "name": "Alice",
+              "snippet": "Bug in the composer"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 602,
+            "created_at": 1700000602
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "Latest edge",
+            "ts": 1700000602000,
+            "uid": "user-charlie-1",
+            "replyTo": {
+              "id": 601,
+              "name": "Bob",
+              "snippet": "Which build?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 603,
+            "created_at": 1700000603
+          },
+          "decrypted_payload": {
+            "name": "Dana",
+            "text": "Same here",
+            "ts": 1700000603000,
+            "uid": "user-dana-1",
+            "replyTo": {
+              "id": 602,
+              "name": "Charlie",
+              "snippet": "Latest edge"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 620,
+            "created_at": 1700000620
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 600,
+            "ids": [
+              601
+            ],
+            "name": "Bob",
+            "uid": "user-bob-1",
+            "ts": 1700000620000
+          }
+        },
+        {
+          "server_message": {
+            "id": 621,
+            "created_at": 1700000621
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 601,
+            "ids": [
+              602,
+              603
+            ],
+            "name": "Charlie",
+            "uid": "user-charlie-1",
+            "ts": 1700000621000
+          }
+        },
+        {
+          "server_message": {
+            "id": 622,
+            "created_at": 1700000622
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 600,
+            "ids": [
+              601
+            ],
+            "name": "Dana",
+            "uid": "user-dana-1",
+            "ts": 1700000622000
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "600": 0,
+          "601": 600,
+          "602": 600,
+          "603": 600
+        },
+        "reply_counts": {
+          "600": 3,
+          "601": 0,
+          "602": 0,
+          "603": 0
+        },
+        "first_reply": {
+          "600": 601
+        }
+      },
+      "expected_thread_items": {
+        "600": [
+          600,
+          601,
+          602,
+          603
+        ],
+        "601": [
+          601
+        ],
+        "note": "601's own thread is just 601: the messages a later conversion aimed at it flattened onto 600, because 601 had already been moved there."
+      },
+      "expected_main_feed": {
+        "600": true,
+        "601": false,
+        "602": false,
+        "603": false
+      },
+      "expected_main_feed_unconverted": {
+        "600": true,
+        "601": true,
+        "602": true,
+        "603": true
+      },
+      "expected_inline_chain": {
+        "600": []
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "603": {
+            "id": 603,
+            "name": "Dana",
+            "snippet": "Same here"
+          }
+        },
+        "thread": {
+          "603": {
+            "id": 600,
+            "name": "Alice",
+            "snippet": "Bug in the composer"
+          }
+        }
+      }
+    },
+    {
+      "name": "convert_cycle_leaves_messages_inline",
+      "description": "A malformed or hostile pair of conversions pointing at each other (700 into 701's thread, 701 into 700's). Neither resolves: both messages stay exactly where they were, in the feed, and the fold terminates.",
+      "note": "A real chain can never loop — a reply's server id is always higher than the message it quotes — so this can only come from a client that made it up. The resolver walks a claimed root through to the thread it ended up in, and a cycle resolves to no conversion at all rather than hanging or picking arbitrarily. expected_inline_chain still offers the ordinary chain under 700, because nothing moved.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 700,
+            "created_at": 1700000700
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Anyone seen the cat?",
+            "ts": 1700000700000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 701,
+            "created_at": 1700000701
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "On the roof again",
+            "ts": 1700000701000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 700,
+              "name": "Alice",
+              "snippet": "Anyone seen the cat?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 730,
+            "created_at": 1700000730
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 701,
+            "ids": [
+              700
+            ],
+            "name": "Charlie",
+            "uid": "user-charlie-1",
+            "ts": 1700000730000
+          }
+        },
+        {
+          "server_message": {
+            "id": 731,
+            "created_at": 1700000731
+          },
+          "decrypted_payload": {
+            "type": "threadconvert",
+            "root": 700,
+            "ids": [
+              701
+            ],
+            "name": "Charlie",
+            "uid": "user-charlie-1",
+            "ts": 1700000731000
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "700": 0,
+          "701": 0
+        },
+        "reply_counts": {
+          "700": 0,
+          "701": 0
+        },
+        "first_reply": {}
+      },
+      "expected_thread_items": {
+        "700": [
+          700
+        ],
+        "701": [
+          701
+        ]
+      },
+      "expected_main_feed": {
+        "700": true,
+        "701": true
+      },
+      "expected_main_feed_unconverted": {
+        "700": true,
+        "701": true
+      },
+      "expected_inline_chain": {
+        "700": [
+          701
+        ],
+        "701": []
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "701": {
+            "id": 701,
+            "name": "Bob",
+            "snippet": "On the roof again"
+          }
+        },
+        "thread": {
+          "701": {
+            "id": 701,
+            "name": "Bob",
+            "snippet": "On the roof again"
+          }
+        }
       }
     }
   ]

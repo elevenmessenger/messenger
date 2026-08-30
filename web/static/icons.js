@@ -82,6 +82,18 @@ export const ICON_THREAD =
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>' +
   '<path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"></path></svg>';
+// Arrows folding in toward a line — "Convert to thread": take the reply chain
+// stacked under this message and collapse it out of the transcript. NOT the
+// thread glyph again: that verb is about where the NEXT reply goes, this one is
+// about tidying replies that already happened, and the picker's rows are
+// icon-only. (Lucide: fold-vertical)
+export const ICON_FOLD_IN =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M12 22v-6"></path><path d="M12 8V2"></path>' +
+  '<path d="M4 12H2"></path><path d="M10 12H8"></path>' +
+  '<path d="M16 12h-2"></path><path d="M22 12h-2"></path>' +
+  '<path d="m15 19-3-3-3 3"></path><path d="m15 5-3 3-3-3"></path></svg>';
 // Chain link, for the "Copy link" message-permalink action (issue #893).
 export const ICON_LINK =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +

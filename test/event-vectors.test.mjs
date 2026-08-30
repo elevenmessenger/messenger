@@ -3,7 +3,7 @@ import { allVectors } from "./event-vectors/index.js";
 // The reply-thread rollup is tested against the REAL implementation (chat.js
 // exports both as pure functions), not a reconstruction — grouping rules are
 // too easy to fork silently.
-import { viewItems, quoteTarget, threadTarget, threadItems, inMainFeed, bySidIndex } from "../web/static/apps/chat.js";
+import { viewItems, quoteTarget, threadTarget, threadItems, inMainFeed, bySidIndex, claimConverts, applyConverts, inlineChainIds } from "../web/static/apps/chat.js";
 // Views fold against the REAL app (views.js exports it) — its whole job is
 // clamping hostile events, so a reconstruction would test the wrong thing.
 import { viewsApp } from "../web/static/apps/views.js";
@@ -83,6 +83,32 @@ function testChatMsgFold(state, event, meta) {
   ];
   msgs.sort(bySidPendingLast);
   return { msgs };
+}
+
+// Fold a vector's message_sequence exactly as shell.js routes it: an ordinary
+// payload folds as chat.msg, a "threadconvert" payload as chat.convert — the
+// claim map (the REAL claimConverts, so the oldest-wins rule can't fork here)
+// projected onto the loaded window after EVERY step, which is what makes a
+// message arriving after its own conversion land in the thread anyway.
+//
+// `skipConverts` folds the same sequence the way a client too old to know the
+// payload type does: it drops the event entirely and the chain stays inline.
+function foldSequence(sequence, { skipConverts = false } = {}) {
+  let state = { msgs: [] };
+  let claims = {};
+  for (const step of sequence) {
+    const payload = step.decrypted_payload;
+    const meta = { id: step.server_message.id, ts: step.server_message.created_at * 1000 };
+    if (payload.type === "threadconvert") {
+      if (skipConverts) continue;
+      const next = claimConverts(claims, payload.root, payload.ids || [], meta.id);
+      if (next) claims = next;
+    } else {
+      state = testChatMsgFold(state, { type: "chat.msg", ...payload }, meta);
+    }
+    state = { ...state, msgs: applyConverts(state.msgs, claims) };
+  }
+  return state;
 }
 
 function testChatReactionFold(state, event, meta, ctx) {
@@ -329,12 +355,7 @@ allVectors.chat.forEach((vector) => {
   // inline; every other message shows.
   if (vector.message_sequence && vector.expected_main_feed) {
     test(`chat main feed: ${vector.name} — thread replies hide only under a loaded root`, () => {
-      let state = { msgs: [] };
-      for (const step of vector.message_sequence) {
-        const event = { type: "chat.msg", ...step.decrypted_payload };
-        const meta = { id: step.server_message.id, ts: step.server_message.created_at * 1000 };
-        state = testChatMsgFold(state, event, meta);
-      }
+      const state = foldSequence(vector.message_sequence);
       const bySid = bySidIndex(state.msgs);
       const main = viewItems(state.msgs, { mainFeed: true });
       const shown = new Set(main.map((i) => i.sid));
@@ -353,6 +374,17 @@ allVectors.chat.forEach((vector) => {
           assert.strictEqual(row.replyCount, count, `root ${root}'s transcript tally should count its thread replies (and only those)`);
         }
       }
+      // The degradation an OLD client shows: it doesn't know the payload type,
+      // so it drops the conversion and keeps rendering the chain inline —
+      // exactly the feed it rendered before this shipped. Nothing breaks, and
+      // it collapses the moment that client updates.
+      if (vector.expected_main_feed_unconverted) {
+        const old = foldSequence(vector.message_sequence, { skipConverts: true });
+        const oldShown = new Set(viewItems(old.msgs, { mainFeed: true }).map((i) => i.sid));
+        for (const [sid, visible] of Object.entries(vector.expected_main_feed_unconverted)) {
+          assert.strictEqual(oldShown.has(Number(sid)), visible, `ignoring the conversion, message ${sid} should be ${visible ? "shown" : "hidden"} — an old client's feed`);
+        }
+      }
     });
   }
 
@@ -362,12 +394,7 @@ allVectors.chat.forEach((vector) => {
   // two compose verbs (quoteTarget = the exact bubble, threadTarget = the root).
   if (vector.expected_threads) {
     test(`chat threads: ${vector.name} — only flagged replies join a thread`, () => {
-      let state = { msgs: [] };
-      for (const step of vector.message_sequence) {
-        const event = { type: "chat.msg", ...step.decrypted_payload };
-        const meta = { id: step.server_message.id, ts: step.server_message.created_at * 1000 };
-        state = testChatMsgFold(state, event, meta);
-      }
+      const state = foldSequence(vector.message_sequence);
       const items = viewItems(state.msgs);
       const bySid = new Map(items.map((i) => [i.sid, i]));
       for (const [sid, root] of Object.entries(vector.expected_threads.roots)) {
@@ -384,6 +411,13 @@ allVectors.chat.forEach((vector) => {
       for (const [root, ids] of Object.entries(vector.expected_thread_items || {})) {
         if (root === "note") continue;
         assert.deepStrictEqual(threadItems(state.msgs, Number(root)).map((m) => m.sid), ids, `threadItems(${root}) should be exactly ${JSON.stringify(ids)}`);
+      }
+      // What "Convert to thread" would move from here — the same question the
+      // menus ask to decide whether to offer the verb at all. Empty means the
+      // message has no inline chain under it (nothing to convert), which is
+      // also the state a converted chain leaves behind.
+      for (const [root, ids] of Object.entries(vector.expected_inline_chain || {})) {
+        assert.deepStrictEqual(inlineChainIds(state.msgs, Number(root)), ids, `inlineChainIds(${root}) should be exactly ${JSON.stringify(ids)}`);
       }
       // The compose seam: plain Reply quotes the exact message, Reply in
       // thread names the thread's root (or the message itself when it's in
