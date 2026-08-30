@@ -23,19 +23,21 @@ import os
 //
 // The payload is the drag PASTEBOARD, not [NSItemProvider]: the AppKit
 // catcher only ever has the pasteboard, and it carries every drag shape the
-// feed stages (file URLs, file promises, raw image data).
+// feed stages (file URLs, file promises, raw image data) — plus the drop's
+// LOCATION, since one window-wide region can't itself say where a drop
+// landed and the feed needs that to pick a composer (see dropTarget(at:)).
 final class PaneDropRouter {
     static let shared = PaneDropRouter()
     private struct Entry {
         let token: UUID
-        let handler: (NSPasteboard) -> Void
+        let handler: (NSPasteboard, CGPoint) -> Void
     }
     // Keyed by the pane's instance origin — hidden panes stay registered
     // (they stay mounted); selection picks between them at drop time.
     private var entries: [String: Entry] = [:]
 
     func register(_ key: String, token: UUID,
-                  handler: @escaping (NSPasteboard) -> Void) {
+                  handler: @escaping (NSPasteboard, CGPoint) -> Void) {
         Logger.identity.info("drop router: register \(key, privacy: .public)")
         entries[key] = Entry(token: token, handler: handler)
     }
@@ -52,14 +54,26 @@ final class PaneDropRouter {
     func canDrop(over key: String?) -> Bool {
         key.flatMap { entries[$0] } != nil
     }
-    func deliver(_ pasteboard: NSPasteboard, over key: String?) -> Bool {
+    /// `point` is where the file was dropped, in SwiftUI `.global` space
+    /// (top-left origin, measured from the window's content view) — the space
+    /// `LiveFrame.rect` answers in, so the receiving feed can test it against
+    /// its tracked frames with no further conversion. Both drop surfaces
+    /// convert into it once, at their own edge (RootView).
+    func deliver(_ pasteboard: NSPasteboard, at point: CGPoint, over key: String?) -> Bool {
         guard let key, let entry = entries[key] else {
             Logger.identity.error("drop router: no feed for \(key ?? "<no selection>", privacy: .public) — drop bounced")
             return false
         }
-        Logger.identity.info("drop router: deliver to \(key, privacy: .public)")
-        entry.handler(pasteboard)
+        Logger.identity.info("drop router: deliver to \(key, privacy: .public) at \(Self.pt(point), privacy: .public)")
+        entry.handler(pasteboard, point)
         return true
+    }
+
+    // Points/rects for the log lines — rounded, so a `log show` read of a
+    // misrouted drop is legible at a glance.
+    static func pt(_ p: CGPoint) -> String { String(format: "(%.0f, %.0f)", p.x, p.y) }
+    static func rc(_ r: CGRect) -> String {
+        String(format: "(%.0f, %.0f, %.0f×%.0f)", r.minX, r.minY, r.width, r.height)
     }
 }
 
@@ -330,6 +344,13 @@ struct NativeFeedView: View {
     // frame is a LiveFrame — read lazily at scroll-event time, never tracked
     // with a per-frame `onChange(of: CGRect)` (window-resize churn — #899).
     @State private var paneFrame = LiveFrame()
+    // The DOCKED THREAD PANE's window frame — despite the name above,
+    // paneFrame tracks the FEED column, so routing a drop needs the other
+    // half of the split. Same lazy LiveFrame treatment: read only when a
+    // drop lands (dropTarget(at:)), never observed. Its anchor dies with the
+    // pane, so a closed thread reads .zero — and an empty rect contains
+    // nothing, which is exactly "everything goes to the channel composer".
+    @State private var threadPaneFrame = LiveFrame()
     @State private var swipeMonitor: Any?
     // The drag monitor's twin handle: mouse input over the feed is how a text
     // selection moves the offset (AppKit autoscrolls the drag), and it emits no
@@ -1003,12 +1024,52 @@ struct NativeFeedView: View {
         // Registered once per mount, so the target is decided AT DROP TIME
         // from live state (the closure's @State reads go through SwiftUI's
         // storage, not a snapshot): the window zone pre-empts the fields'
-        // own onStageDrop backstops, so a drop meant for the docked pane's
-        // composer must follow the caret — the pane bar when its field has
-        // focus, the channel bar otherwise.
-        PaneDropRouter.shared.register(key, token: dropToken) { pb in
-            stageDrop(pb, into: threadRootID != nil && paneFocused ? .pane : .main)
+        // own onStageDrop backstops, so this closure is what decides which
+        // composer a dropped file lands on.
+        PaneDropRouter.shared.register(key, token: dropToken) { pb, point in
+            let target = dropTarget(at: point)
+            guard stageDrop(pb, into: target) else { return }
+            // The caret follows the file into the bar it landed on — the same
+            // move pickFiles makes for the "+" picker, and what keeps Return
+            // meaning "send this" straight after a drop. Not while the
+            // Threads list stands, though: it OWNS the caret while it's up
+            // (openThreadList), and a column you can't Escape out of is a trap.
+            guard !showThreadList else { return }
+            switch target {
+            case .main: composerFocused = true
+            case .pane: paneFocused = true
+            }
         }
+    }
+
+    // WHERE you dropped decides which composer stages the file — never which
+    // composer holds the caret. Routing by focus (this closure's first cut)
+    // meant that with a thread open EVERY drop in the window went to the
+    // pane, because opening a thread claims the caret: dropping a photo on
+    // the channel composer put it in the thread (James, Mac, 2026-08-30).
+    //
+    // COORDINATE SPACES: `point` and `threadPaneFrame.rect` are both SwiftUI
+    // `.global` — top-left origin, measured from the window's content view.
+    // The drop surface does the one AppKit flip (RootView's DropCatcherView /
+    // PaneDropDelegate); LiveFrame answers in that space by construction.
+    // Nothing is converted here, and nothing here may assume otherwise.
+    private func dropTarget(at point: CGPoint) -> ComposerTarget {
+        // No docked pane on screen → the channel composer, exactly as before.
+        // The Threads list borrows the SAME column and covers the pane
+        // opaquely, so while it stands the pane's composer can't be seen: a
+        // drop over it belongs to the bar the reader can actually look at.
+        let paneShowing = threadDocked && threadRootID != nil && !showThreadList
+        let rect = paneShowing ? threadPaneFrame.rect : .zero
+        let target: ComposerTarget = rect.contains(point) ? .pane : .main
+        // The whole diagnosis of a future "it went to the wrong box", from
+        // `log show` alone: the point, the pane it was tested against, and
+        // where it ended up.
+        Logger.identity.info("""
+            drop router: at \(PaneDropRouter.pt(point), privacy: .public) \
+            pane \(PaneDropRouter.rc(rect), privacy: .public) \
+            → \(target == .pane ? "pane" : "main", privacy: .public)
+            """)
+        return target
     }
 
     static let bottomSentinel = "bottom-sentinel"
@@ -2075,6 +2136,9 @@ struct NativeFeedView: View {
         // panel content inside carries the header/controls.
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Reply thread")
+        // Track this column's window frame so a drop can be routed by where
+        // it landed (dropTarget(at:)) — read lazily, like paneFrame.
+        .trackingFrame(into: threadPaneFrame)
     }
 
     // The pane's composer — a SECOND MessageComposerBar over its own state
