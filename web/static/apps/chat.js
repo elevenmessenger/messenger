@@ -4898,6 +4898,12 @@ function buildSkeleton(el, ctx) {
     for (const r of rows) {
       const label = replyCountLabel(r.count); // the same string the root's tally wears
       const who = r.name ? r.name + ": " : "";
+      // A CONVERTED chain whose root has scrolled out of the loaded window has
+      // no truthful stand-in (threadListItems: only a flagged reply's ref is
+      // its root's own snapshot), so the row would be a blank line above its
+      // tally — and would read "Open thread, 3 Replies," to a screen reader.
+      // Say what the thread view says in exactly the same case.
+      const line0 = r.snippet || (r.rootLoaded ? "" : "The original message isn't available");
       const b = document.createElement("button");
       b.type = "button";
       b.className = "thread-list-row";
@@ -4909,7 +4915,7 @@ function buildSkeleton(el, ctx) {
       nameEl.textContent = who;
       const snip = document.createElement("span");
       snip.className = "thread-list-snippet";
-      snip.textContent = r.snippet || "";
+      snip.textContent = line0;
       line.append(nameEl, snip);
       const count = document.createElement("span");
       count.className = "thread-list-count";
@@ -4920,7 +4926,7 @@ function buildSkeleton(el, ctx) {
       // than a fragment of someone's sentence. Both visible strings are
       // carried through verbatim, so voice control still matches on the words
       // a sighted user can see (WCAG 2.5.3).
-      b.setAttribute("aria-label", `Open thread, ${label}, ${who}${r.snippet || ""}`);
+      b.setAttribute("aria-label", `Open thread, ${label}, ${who}${line0}`);
       b.onclick = () => {
         hidePanel(); // one right dock — see the note above
         // No opener worth recording: the row dies with the list, so focus
