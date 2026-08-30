@@ -132,6 +132,10 @@ struct NativeChatScreen: View {
     @State private var feedNote: String?
     @State private var feedNoteGen = 0
     @State private var revealing: Int64?
+    // A jump target was consumed for this open (search hit, media sheet, or a
+    // notification tap carrying its message id) — the guess-work fallback
+    // stands down when the tap said exactly where to land.
+    @State private var jumpTargeted = false
     // Where the open thread presents (thread-pane spec §6, the iPad slice):
     // in a REGULAR horizontal size class it docks — a flush right-hand pane
     // beside the feed with its own composer, Slack-style; compact keeps the
@@ -521,6 +525,18 @@ struct NativeChatScreen: View {
                     }
                 }
             }
+            // Coming back to the app with a thread pane open: the caret belongs
+            // to the CHANNEL's composer, not the pane's (Paul, 2026-08-29) —
+            // you return to a conversation, not to the reply you were parked
+            // in. Only ever a HANDOFF, never a claim: a keyboard that was up
+            // moves over, a keyboard that was down stays down (closeThread's
+            // rule). Deliberate moves INTO the pane — opening a thread, a
+            // pane bubble's Reply, a notification landing — are untouched.
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active, threadDocked, threadRootID != nil, paneFocused else { return }
+                paneFocused = false
+                composerFocused = true
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
@@ -770,14 +786,18 @@ struct NativeChatScreen: View {
     @State private var mountSpan: Perf.Span?
     @State private var mountEnded = false
 
-    // A search hit lands ON its message: jumpAndWave pages history back for it
-    // through reveal() when it isn't loaded (the open still lands at the
-    // bottom first), and says so inline when the walk can't reach it — a hit
-    // deeper than the jump's reach is explained rather than silently ignored.
+    // A search hit — or a notification tap's stamped message — lands ON its
+    // message: jumpAndWave pages history back for it through reveal() when it
+    // isn't loaded (the open still lands at the bottom first), and says so
+    // inline when the walk can't reach it — a target deeper than the jump's
+    // reach is explained rather than silently ignored.
     // (This used to carry its own hand-rolled walk ending in a bare `return`.)
     private func runPendingJump() {
         guard let j = Self.pendingJump, j.thread == thread.id, model.ready else { return }
         Self.pendingJump = nil
+        // This open has a real target, so the notification tap's no-id
+        // heuristic must stand down (landOnUnreadThreadReply).
+        jumpTargeted = true
         jumpAndWave(j.message)
     }
 
@@ -877,12 +897,25 @@ struct NativeChatScreen: View {
                 landOnUnreadThreadReply()
             }
         }
+        // A notification tap for the chat that's ALREADY on screen: nothing
+        // re-appears and model.ready never flips, so the route posts and the
+        // pending jump is consumed here (the store catch-up below folds the
+        // NSE's row, and the walk waits for it).
+        .onReceive(NotificationCenter.default.publisher(for: .lchatJumpToMessage)) { _ in
+            runPendingJump()
+        }
         // Foregrounding with this chat on screen: merge whatever the NSE
         // filed while we were suspended straight from disk — the pushed
         // message shows before the socket reconnects and re-pulls.
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
-            Task { await model.catchUpFromStore() }
+            Task {
+                await model.catchUpFromStore()
+                // A jump armed by a tap that beat this foreground (or landed
+                // while the fold was still in flight) gets its second chance
+                // once the pushed row is actually in hand.
+                runPendingJump()
+            }
         }
         .onAppear {
             // The mount clock starts at the OPENING appear only — modal
@@ -896,20 +929,24 @@ struct NativeChatScreen: View {
         }
     }
 
-    // A notification tap for a reply that lives only in its thread: the tap
-    // routes at THREAD granularity (no message id), the feed's unread anchor
-    // (performInitialAnchor) searches its own rows and never sees the hidden
-    // reply, and the open chat marks itself read on arrival — so the reader
-    // tapped a banner and saw an unchanged transcript. When EVERY unread is
-    // one of those, open the newest one's thread and land on it (jumpAndWave
-    // → jumpIntoThread). The all-or-nothing gate lives in the pure
-    // unreadThreadJump: with even one unread visible in the transcript the
-    // feed's own anchor is already right (it lands on the OLDEST unread), and
-    // opening a thread over it would cover the unreads the reader came for.
-    // Same trigger as that anchor (the tap's cutoff — set only on a push
-    // tap), same one-shot per open. Routing stays where it is
+    // The FALLBACK for a notification tap that couldn't say which message it
+    // was about. A tap normally carries the NSE's stamped row id and lands on
+    // it exactly (runPendingJump); a tap that doesn't — a push the extension
+    // couldn't decrypt, a banner delivered before the stamp existed, an older
+    // server that sends no id — still routes at THREAD granularity, and then
+    // the feed's unread anchor (performInitialAnchor) searches its own rows
+    // and never sees a reply hidden in its thread, while the open chat marks
+    // itself read on arrival: the reader tapped a banner and saw an unchanged
+    // transcript. When EVERY unread is one of those, open the newest one's
+    // thread and land on it (jumpAndWave → jumpIntoThread). The all-or-nothing
+    // gate lives in the pure unreadThreadJump: with even one unread visible in
+    // the transcript the feed's own anchor is already right (it lands on the
+    // OLDEST unread), and opening a thread over it would cover the unreads the
+    // reader came for. Same trigger as that anchor (the tap's cutoff — set
+    // only on a push tap), same one-shot per open. Routing stays where it is
     // (NotificationRoute / LChatApp): this only reads the cutoff it left.
     private func landOnUnreadThreadReply() {
+        guard !jumpTargeted else { return }
         guard !unreadThreadChecked, let cutoff = unreadCutoff, model.ready else { return }
         unreadThreadChecked = true
         guard let id = ChatFeedModel.unreadThreadJump(in: model.messages,

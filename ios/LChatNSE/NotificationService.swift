@@ -129,6 +129,22 @@ final class NotificationService: UNNotificationServiceExtension {
             content.interruptionLevel = .passive
         }
 
+        // The row this banner is about, resolved BEFORE the restyle below
+        // because two things need it: the store ingest at the bottom, and the
+        // tap's landing stamp — which has to ride the content the restyle
+        // copies from. Older servers/relays send no id (`renderable` also
+        // rules out state-only app events); both simply mean no target.
+        let rowID = (info["id"] as? NSNumber)?.int64Value ?? 0
+        let rowAt = (info["at"] as? NSNumber)?.int64Value ?? 0
+        let stored = rowID > 0 ? ChatFeedModel.renderable(blob, key: key, group: entry.group) : nil
+        // Stamp the message beside the origin, for the same delivery-time-truth
+        // reason: only here is the banner known to be about a real feed row, so
+        // the tap can land on THAT message instead of merely opening the chat
+        // (PushManager → routeNotificationTap → NativeChatScreen.pendingJump).
+        // Reaction pushes returned above and are deliberately never stamped —
+        // a reaction event has no bubble of its own to land on.
+        if stored != nil { content.userInfo["message"] = rowID }
+
         // Restyle as a communication notification — the sender's photo (parked
         // in SharedAvatarCache by the app) as the banner icon, the app icon
         // badged on its corner. Only a real person-to-person message (named
@@ -150,10 +166,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // server id (older servers/relays don't — the banner still works, the
         // app just fetches on open as before). Stored via the same projection
         // the feed folds (renderable), so app events land as their chat lines.
-        guard let id = (info["id"] as? NSNumber)?.int64Value, id > 0,
-              let at = (info["at"] as? NSNumber)?.int64Value,
-              let stored = ChatFeedModel.renderable(blob, key: key, group: entry.group)
-        else {
+        guard let stored, rowAt > 0 else {
             ship(deliver)
             return
         }
@@ -164,7 +177,7 @@ final class NotificationService: UNNotificationServiceExtension {
             await MessageStore.shared.resume()
             await MessageStore.shared.upsert(
                 instance: entry.origin, thread: thread,
-                [.init(id: id, at: at, edited: false, reactions: [], payload: stored)])
+                [.init(id: rowID, at: rowAt, edited: false, reactions: [], payload: stored)])
             // Drop the connection before shipping: this process suspends the
             // moment the banner is handed over, and an app-group sqlite lock
             // held across suspension is the 0xdead10cc kill — for the NSE

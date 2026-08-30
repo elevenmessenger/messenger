@@ -591,8 +591,10 @@ struct RootView: View {
     private func routeNotificationTap() {
         guard let threadID = push.pendingThreadID else { return }
         let stampedOrigin = push.pendingThreadOrigin
+        let stampedMessage = push.pendingMessageID
         push.pendingThreadID = nil
         push.pendingThreadOrigin = nil
+        push.pendingMessageID = nil
         // The NSE's delivery-time origin stamp is the fast path; an unstamped
         // banner falls down the ladder — parked SharedThreadKeys entry, the
         // spaces' thread snapshots, the only signed-in space, and finally the
@@ -618,7 +620,19 @@ struct RootView: View {
             nav.selectInstance(inst)
         }
         currentSpaceID = inst.id
+        // Land on the MESSAGE, not just its chat: the banner's stamped row id
+        // rides the same pending-jump seam a search hit uses, so the chat opens
+        // on it and waves it — paging history first when it isn't loaded, and
+        // opening its thread when the reply lives only there (jumpAndWave →
+        // jumpIntoThread). Armed BEFORE the push so the screen's own
+        // appear/ready pass finds it; the post covers the chat that's already
+        // on screen (nothing re-appears there).
+        let landOn = (stampedMessage ?? 0) > 0 ? stampedMessage : nil
+        if let landOn { NativeChatScreen.pendingJump = (threadID, landOn) }
         if path.last != .thread(threadID) { path = [.chats, .thread(threadID)] }
+        if landOn != nil {
+            NotificationCenter.default.post(name: .lchatJumpToMessage, object: nil)
+        }
     }
 
     // A tapped "What's new" banner (the release-notes push, announce.go). The
