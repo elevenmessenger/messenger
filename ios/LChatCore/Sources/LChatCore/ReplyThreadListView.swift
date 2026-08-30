@@ -151,8 +151,10 @@ public struct ReplyThreadListView: View {
             }
         } else {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
+                // The tally gets its width first and the line takes what's
+                // left, so a long snippet truncates rather than squeezing the
+                // number — and the numbers stay in one column down the list.
                 line(r)
-                Spacer(minLength: 0)
                 count(r).layoutPriority(1)
             }
         }

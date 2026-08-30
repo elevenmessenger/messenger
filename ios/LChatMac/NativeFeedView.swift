@@ -1953,9 +1953,18 @@ struct NativeFeedView: View {
     private func closeThreadList() {
         guard showThreadList else { return }
         withAnimation(.easeOut(duration: 0.15)) { showThreadList = false }
-        // Handing the dock back to a thread that was already open: put the
-        // caret back in its composer, where the reader left it.
-        if threadRootID != nil, threadDocked, isActive { paneFocused = true }
+        // Closing a column must never leave the caret nowhere. Handing the
+        // dock back to a thread that was already open puts it in that pane's
+        // composer, where the reader left it; otherwise it goes to the channel
+        // bar. Both gated on the pane actually being on screen — every visited
+        // space stays mounted, and a parked one must never steal first
+        // responder from the visible space.
+        guard isActive else { return }
+        if threadRootID != nil, threadDocked {
+            paneFocused = true
+        } else {
+            composerFocused = true
+        }
     }
 
     // The header kebab's Threads row, arriving over MacAppState (the header is
