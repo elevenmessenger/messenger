@@ -234,6 +234,13 @@ struct NativeFeedView: View {
     @State private var routeNotice: String?
     @State private var routeNoticeGen = 0
     @State private var dcRouting = false
+    // The feed's inline status line (FeedNoteBar, above the transcript): a
+    // jump that has to page history back for its target says so, and says why
+    // when it can't reach it. `revealing` is the target of the walk in flight
+    // — one at a time, so a second tap can't stack walks.
+    @State private var feedNote: String?
+    @State private var feedNoteGen = 0
+    @State private var revealing: Int64?
     // The thread's COMMAND HOST — the hidden per-thread webview that runs
     // mini-app slash commands (/emoji) and shows their panels; the panel
     // reveals the webview above the composer (see CommandPanelWebView.swift).
@@ -883,6 +890,11 @@ struct NativeFeedView: View {
                 // removed).
                 composer
             }
+        }
+        // The feed's inline status line — in flow above the transcript, never
+        // floating (see FeedNoteBar). Nothing to say renders nothing.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            FeedNoteBar(feedNote)
         }
         // Tamper-evidence failure banner (docs/tamper-evidence.md) — only when
         // this space fails an integrity check; "What's this?" fills the report
@@ -2006,8 +2018,8 @@ struct NativeFeedView: View {
     // — it lives in the thread, never as a main-feed bubble; Slack's model)
     // — no command routing, no default-command detour (matching the web pane
     // composer). The reply target derives FRESH here (ChatFeedModel
-    // .replyTarget semantics): the root may have paged in, or the chain's
-    // deepest snapshot improved, since the pane opened.
+    // .threadReplyRef): the root may have paged in since the pane opened, and
+    // a loaded root snapshots better than the frozen quote.
     private func sendPaneDraft() {
         // An edit replaces the message in place — same rule as the channel bar.
         if let id = paneEditingID {
@@ -2173,7 +2185,7 @@ struct NativeFeedView: View {
     // way, so a search hit or media-sheet jump never dead-ends on "the
     // newest reply" instead of the one asked for.
     private func jumpIntoThread(_ target: ChatFeedModel.Message) {
-        guard let root = target.threadRootID ?? target.reply?.id, root > 0 else { return }
+        guard let root = ChatFeedModel.threadRootID(of: target) else { return }
         openThread(root)
         threadJump = target.id
         threadJumpTick += 1
@@ -2183,14 +2195,15 @@ struct NativeFeedView: View {
         }
     }
 
-    // "Reply in Thread" (thread-pane spec §3.5; web openReplyThread): open
-    // the message's thread anchored on its resolved ROOT — replyTarget
-    // semantics, so replying to a reply joins the existing thread rather than
-    // forking one on the reply — with the caret in the pane's bar (openThread
-    // claims that focus). The thread already open on that root: just the
-    // caret, the same as Reply on one of the pane's own bubbles.
+    // "Reply in Thread" (thread-pane spec §3.5; web openReplyThread): open the
+    // message's thread — threadTarget semantics, so a message already IN a
+    // thread continues it while anything else roots a NEW thread on itself —
+    // with the caret in the pane's bar (openThread claims that focus). The
+    // thread already open on that root: just the caret, the same as Reply on
+    // one of the pane's own bubbles. This verb is the ONLY way a thread ever
+    // begins; nothing is absorbed into one by replying.
     private func replyInThread(_ m: ChatFeedModel.Message) {
-        guard let rootID = model.replyTarget(for: m).id, rootID > 0 else { return }
+        guard let rootID = model.threadTarget(for: m).id, rootID > 0 else { return }
         if threadRootID == rootID {
             if threadDocked { paneFocused = true } else { stageThreadReply() }
         } else {
@@ -2273,8 +2286,23 @@ struct NativeFeedView: View {
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
-        // Replying to a reply continues its thread: target the TOP message.
-        replyTo = model.replyTarget(for: m)
+        // Belt for the parked overlay path. Mac v1 always docks
+        // (`threadDocked` is a constant true), and docked pane bubbles route
+        // to the pane's own bar (paneMessageActions), so this branch is
+        // unreachable today — it exists so the overlay layout, if it's ever
+        // switched back on here, can't regress the way it would without it:
+        // under the overlay the channel bar IS the open thread's reply box, so
+        // a Reply on one of the view's bubbles must stage the root WITH the
+        // thread flag rather than quote that bubble into the transcript.
+        if let rootID = threadRootID, !threadDocked, model.threadTarget(for: m).id == rootID {
+            stageThreadReply()
+            return
+        }
+        // Plain Reply quotes the EXACT message tapped — never a root walk.
+        // Replying to a reply stacks another quote in the feed; joining a
+        // thread is the other verb's job ("Reply in Thread"), and only that
+        // verb's.
+        replyTo = model.quoteTarget(for: m)
         composerFocused = true
     }
 
@@ -2508,27 +2536,25 @@ struct NativeFeedView: View {
         }
     }
 
-    // A pending open-on-message request (search): once this feed is the
-    // target and ready, page back until the message is loaded, then wave.
+    // A pending open-on-message request (search): once this feed is the target
+    // and ready, land on the message — jump() pages back for it through
+    // reveal() when it isn't loaded, so a search hit that can't be reached is
+    // explained inline like every other jump instead of doing nothing. (This
+    // used to carry its own hand-rolled walk ending in a bare `return`.)
     private func consumeJump(_ proxy: ScrollViewProxy) {
         guard let j = app.nativeJump, j.thread == threadID, model.ready else { return }
         app.nativeJump = nil
-        Task {
-            var tries = 0
-            while !model.messages.contains(where: { $0.id == j.message }),
-                  !model.exhausted, tries < 8 {
-                tries += 1
-                await model.loadOlder()
-                try? await Task.sleep(nanoseconds: 550_000_000) // loadOlder's cooldown
-            }
-            guard model.messages.contains(where: { $0.id == j.message }) else { return }
-            try? await Task.sleep(nanoseconds: 150_000_000) // let rows land
-            jump(to: j.message, proxy: proxy)
-        }
+        jump(to: j.message, proxy: proxy)
     }
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {
-        guard let target = model.messages.first(where: { $0.id == id }) else { return }
+        guard let target = model.messages.first(where: { $0.id == id }) else {
+            // Not loaded at all — older than the page we hold. Page back for
+            // it rather than doing nothing: this is the ordinary case for the
+            // quote card above a plain reply on a cold-opened chat.
+            reveal(id, proxy: proxy)
+            return
+        }
         // Loaded but not in the transcript = a thread-only reply whose root
         // is loaded (mainFeedItems): its bubble is in the pane, so land
         // there. (With the root unloaded it degrades to an inline bubble and
@@ -2551,6 +2577,46 @@ struct NativeFeedView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             danceID = id
             danceTick += 1
+        }
+    }
+
+    // Page history back for a jump target that isn't loaded, then land on it —
+    // the web's revealMessage. Never a silent no-op: the wait says so inline,
+    // and a walk that can't reach the message says which kind of can't
+    // (deleted vs. further back than one jump goes). One walk at a time.
+    //
+    // Cannot recurse: model.pageBack returning .found means the message IS in
+    // model.messages, so the jump below takes its loaded path and can't come
+    // back here.
+    private func reveal(_ id: Int64, proxy: ScrollViewProxy) {
+        guard revealing == nil, id > 0 else { return }
+        revealing = id
+        showFeedNote("Looking for that message…", sticky: true) // the outcome replaces it
+        Task {
+            let reach = await model.pageBack(to: id)
+            revealing = nil
+            showFeedNote(ChatFeedModel.jumpReachNote(reach))
+            guard reach == .found, model.messages.contains(where: { $0.id == id }) else { return }
+            try? await Task.sleep(nanoseconds: 150_000_000) // let the prepended rows land
+            jump(to: id, proxy: proxy)
+        }
+    }
+
+    // The note answers something the reader just did, so it clears itself
+    // rather than going stale behind a thread switch — the transient-status
+    // convention busyText/routeNotice already use here. A note that's still
+    // true while work is in flight ("Looking for that message…") is `sticky`:
+    // it's replaced by the outcome, never timed out from under a walk that
+    // runs long. The generation counter keeps every clear cancel-safe, like
+    // routeNoticeGen.
+    private static let feedNoteSeconds: TimeInterval = 6
+    private func showFeedNote(_ text: String?, sticky: Bool = false) {
+        feedNote = text
+        feedNoteGen += 1
+        guard text != nil, !sticky else { return }
+        let gen = feedNoteGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.feedNoteSeconds) {
+            if feedNoteGen == gen { feedNote = nil }
         }
     }
 

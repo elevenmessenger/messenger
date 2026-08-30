@@ -5657,20 +5657,26 @@ async function chatAppUpload(threadId, file, onProgress) {
 // chatAppLoadOlder folds one older history page into the chat app (scroll-back
 // pagination). Messages arrive ascending; each folds with its reactions and
 // edited flag, and any mini-app events in the page fold to their own apps too.
-// Returns how many messages the page held (0 = start of history).
+//
+// Returns how many messages the page held: 0 means the SERVER said there are
+// none left (the start of history), and **-1 means the fetch failed**. Callers
+// latch "exhausted" on 0 and must not on -1 — an offline blip or a 502 mid
+// deploy is not the start of history, and treating it as one both kills
+// scroll-back for the rest of the mount and lets a jump tell the reader a
+// message was deleted when it's simply unreachable right now.
 async function chatAppLoadOlder(threadId, beforeSid) {
   const key = threadKeys[threadId];
   if (!key) return 0;
   let msgs = [];
   try {
-    const r = await (
-      await fetch(
-        `/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}&before=${beforeSid}&limit=100`,
-      )
-    ).json();
+    const res = await fetch(
+      `/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}&before=${beforeSid}&limit=100`,
+    );
+    if (!res.ok) return -1; // 5xx during a deploy, 401 on a stale token, …
+    const r = await res.json();
     msgs = r.messages || [];
   } catch {
-    return 0;
+    return -1; // offline, DNS, aborted, malformed JSON
   }
   if (!embed) storePutMessages(threadId, msgs).catch(() => {});
   for (const m of msgs) await chatAppFoldMessage(threadId, m);

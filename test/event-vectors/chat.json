@@ -89,7 +89,7 @@
     {
       "name": "message_with_reply",
       "description": "A reply-to message with quoted context — a plain quote reply (no thread flag), which renders inline in the main feed exactly as it always has.",
-      "note": "replyTo.thread is ABSENT here: that is the wire form of every reply from before the flag existed and of the ordinary Reply verb. Clients fold it as thread:false and list the message in the main feed (expected_main_feed_visible). Contrast message_in_thread.",
+      "note": "replyTo.thread is ABSENT here: that is the wire form of every reply from before the flag existed and of the ordinary Reply verb. Clients fold it as thread:false and list the message in the main feed (expected_main_feed_visible). The plain verb targets the EXACT message clicked — replyTo.id names the bubble the member tapped Reply on, never a resolved root (web quoteTarget in chat.js; native ChatFeedModel.quoteTarget), so replying to a reply stacks another quote inline and starts no thread. Its quote card jumps to the quoted message; it wears no thread link and contributes nothing to any 'N Replies' tally. Contrast message_in_thread.",
       "decrypted_payload": {
         "name": "Charlie",
         "text": "I agree!",
@@ -123,8 +123,8 @@
     },
     {
       "name": "message_in_thread",
-      "description": "A reply composed IN a thread (the docked pane's or mobile overlay's composer, or the 'Reply in thread' verb): replyTo carries thread:true, and the message lives only in its thread — the main feed shows just the root's 'N Replies' tally, never this bubble (Slack model).",
-      "note": "The thread flag is ADDITIVE and rides INSIDE replyTo ({ id, name, snippet, thread: true }) — the same shape old clients already decode, which ignore the extra key and show the reply inline (harmless degradation). Absent/false = an inline quote reply (message_with_reply). Web: chat.msg fold sets reply.thread (default false); inMainFeed(m, bySid) is the predicate, viewItems(msgs, { mainFeed: true }) the transcript filter — the reply still counts in its root's replyCount and still lists in threadItems. The hide is ROOT-AWARE: expected_main_feed_visible is evaluated WITH the quoted root (replyTo.id) present in the loaded window — the test seeds it from the snapshot — because the tally lives on the root's bubble. With the root paged out the reply renders inline like a quote reply, and collapses into the tally when the root loads (thread_reply_root_unloaded). Native mirrors: MessagePayload.replyTo.thread, the root-aware feed filter, the tally, and the thread view. The flag is set at the compose seam (thread view / verb), never by replyTarget, and survives edits ({ ...raw, text }).",
+      "description": "A reply composed IN a thread (the docked pane's or mobile overlay's composer, or the 'Reply in thread' verb): replyTo carries thread:true and points DIRECTLY at the thread's root. The message lives only in its thread — the main feed shows just the root's 'N Replies' tally, never this bubble (Slack model).",
+      "note": "The thread flag is ADDITIVE and rides INSIDE replyTo ({ id, name, snippet, thread: true }) — the same shape old clients already decode, which ignore the extra key and show the reply inline (harmless degradation). Absent/false = an inline quote reply (message_with_reply). THE FLAG IS THE WHOLE DEFINITION OF A THREAD: membership is the flag plus a direct pointer at the root (web threadRootOf; native ChatFeedModel.threadRoots), never a walk up a quote chain — a thread exists only because a member chose 'Reply in thread', so nothing is absorbed into one by accident. Web: chat.msg fold sets reply.thread (default false); inMainFeed(m, bySid) is the predicate, viewItems(msgs, { mainFeed: true }) the transcript filter — the reply counts in its root's replyCount (only thread replies do) and lists in threadItems. The hide is ROOT-AWARE: expected_main_feed_visible is evaluated WITH the quoted root (replyTo.id) present in the loaded window — the test seeds it from the snapshot — because the tally lives on the root's bubble. With the root paged out the reply renders inline like a quote reply, and collapses into the tally when the root loads (thread_reply_root_unloaded). Native mirrors: MessagePayload.replyTo.thread, the root-aware feed filter, the tally, and the thread view. The flag is set at the compose seam (thread view / verb), never by the pure targets (quoteTarget/threadTarget), and survives edits ({ ...raw, text }).",
       "decrypted_payload": {
         "name": "Bea",
         "text": "In the thread",
@@ -173,7 +173,7 @@
     {
       "name": "thread_reply_root_unloaded",
       "description": "A reply made IN a thread whose root is older than the loaded history: the sequence holds ONLY the flagged reply (replyTo.id = 100 with its name/snippet snapshot) and no message 100. It must render in the main feed as an ordinary inline bubble, quote card and all.",
-      "note": "The thread hide is ROOT-AWARE. The 'N Replies' tally lives on the root's bubble, so with the root paged out a hidden reply would render NOWHERE — cold-open a busy chat and its newest message would be invisible until the reader blind-scrolled back past the root. So a thread-flagged reply is hidden only when its RESOLVED root (rootRef / replyRoot, legacy chains included) is present in the loaded list; otherwise it degrades to an inline bubble (its quote card still opens the thread and pages the root in), and it collapses into the tally the moment the root loads — the same message flips from expected_main_feed true to false purely on what is loaded. Web: inMainFeed(m, bySid) over bySidIndex(msgs); viewItems(msgs, { mainFeed: true }). Native mirrors the same rule in its feed filter.",
+      "note": "The thread hide is ROOT-AWARE. The 'N Replies' tally lives on the root's bubble, so with the root paged out a hidden reply would render NOWHERE — cold-open a busy chat and its newest message would be invisible until the reader blind-scrolled back past the root. So a thread-flagged reply is hidden only when the root it points at (replyTo.id / replyRoot) is present in the loaded list; otherwise it degrades to an inline bubble, and it collapses into the tally the moment the root loads — the same message flips from expected_main_feed true to false purely on what is loaded. This is the ONE case where a card wearing a thread link renders in the transcript: a thread reply shown inline keeps its way back into the thread (threadLinkCount), while a plain quote reply's card only ever jumps to what it quotes. Web: inMainFeed(m, bySid) over bySidIndex(msgs); viewItems(msgs, { mainFeed: true }). Native mirrors the same rule in its feed filter.",
       "message_sequence": [
         {
           "server_message": {
@@ -199,9 +199,9 @@
       }
     },
     {
-      "name": "reply_in_thread_targets_root",
-      "description": "Replying to a message that is itself a reply continues that thread: the composer stages the thread's TOP message, so the payload's replyTo carries the ROOT's id/name/snippet — never the tapped reply's.",
-      "note": "Compose-side contract (web replyTarget in chat.js; native ChatFeedModel.replyTarget). Here Dana replied to message 12347 (Charlie's reply), but the staged replyTo names root 12345. The fold treats it like any reply; grouping is pinned by reply_thread_grouping.",
+      "name": "reply_in_thread_continues_the_thread",
+      "description": "'Reply in thread' on a message that is ALREADY in a thread continues that thread: the composer stages the thread's ROOT — never the tapped reply — and the compose seam flags it thread:true.",
+      "note": "Compose-side contract for the thread verb (web threadTarget in chat.js; native ChatFeedModel.threadTarget), and the reason a thread stays flat: every reply in it points straight at the root, so there is never a chain to walk. Here Dana tapped 'Reply in thread' on Erin's thread reply, which belongs to root 12345 — so the staged replyTo names 12345 with thread:true, and Dana's reply lands in the thread, not the transcript. RENAMED from reply_in_thread_targets_root, whose premise (plain Reply root-resolving through an inline chain) is exactly what the two-verb split removed: the plain verb now targets the tapped bubble (message_with_reply), and a message NOT already in a thread roots a new thread on itself (inline_reply_chain_is_not_a_thread).",
       "decrypted_payload": {
         "name": "Dana",
         "text": "Same here!",
@@ -210,7 +210,8 @@
         "replyTo": {
           "id": 12345,
           "name": "Alice",
-          "snippet": "Hello everyone"
+          "snippet": "Hello everyone",
+          "thread": true
         }
       },
       "server_message": {
@@ -227,15 +228,17 @@
         "replyTo": {
           "id": 12345,
           "name": "Alice",
-          "snippet": "Hello everyone"
+          "snippet": "Hello everyone",
+          "thread": true
         },
         "attachments": []
-      }
+      },
+      "expected_main_feed_visible": false
     },
     {
       "name": "reply_thread_grouping",
-      "description": "Reply threads group on the resolved ROOT message: new replies point straight at the root; a legacy chain (a reply quoting another reply) resolves transitively through loaded messages. The root's tally counts every message in its thread — including a reply made IN the thread (replyTo.thread), which the main feed hides — and the first reply is the tally's jump target.",
-      "note": "Multi-message vector: fold the sequence, then derive the thread rollup (web viewItems replyRoot/replyCount in chat.js; native ChatFeedModel.threadRoots/refreshReplyCounts). Message 102 is a LEGACY chain — it quotes reply 101, not the root — and must still resolve to root 100. Message 104 carries replyTo.thread:true — it groups and tallies like any reply and lists in the thread view, but expected_main_feed says it is HIDDEN from the main feed (web inMainFeed / viewItems mainFeed; native's feed filter) while every other message shows. expected_main_feed semantics: a thread-flagged reply is hidden iff its RESOLVED root is present in the sequence (root loaded → its bubble carries the tally); rootless it shows inline — see thread_reply_root_unloaded. Separators and sender runs in the main feed derive over the shown messages only.",
+      "description": "Inline replies and threads are SEPARATE. A thread is its root plus the replies flagged thread:true that point at it — nothing else — so the root's 'N Replies' tally counts thread replies ONLY. Quote replies (101, 103) and a quote-of-a-quote chain (102) stay inline in the feed, tally nothing, and belong to no thread.",
+      "note": "Multi-message vector: fold the sequence, then derive the thread rollup (web viewItems replyRoot/replyCount + threadItems in chat.js; native ChatFeedModel.threadRoots/refreshReplyCounts/threadItems). THIS VECTOR CHANGED with the two-verb split (plain Reply vs Reply in thread): it used to assert that 101/102/103 resolved transitively into root 100's thread and that the root tallied 4. They no longer do. Message 102 quotes reply 101 — a chain of inline quotes is a conversation in the feed, not a thread nobody opened — so it has NO thread root and adds nothing to any tally; the same goes for the direct quote replies 101 and 103. Only 104 carries replyTo.thread:true, so it alone is in root 100's thread: expected_threads gives root 100 a tally of ONE, first_reply 104, and expected_thread_items lists the thread as [100, 104]. expected_main_feed says 104 is HIDDEN from the main feed (web inMainFeed / viewItems mainFeed; native's feed filter) while every other message shows — a thread-flagged reply is hidden iff the root it points at is present in the sequence; rootless it shows inline (thread_reply_root_unloaded). Separators and sender runs in the main feed derive over the shown messages only. expected_reply_targets pins the two compose verbs against this same state.",
       "message_sequence": [
         {
           "server_message": {
@@ -321,17 +324,26 @@
       ],
       "expected_threads": {
         "roots": {
-          "101": 100,
-          "102": 100,
-          "103": 100,
+          "101": 0,
+          "102": 0,
+          "103": 0,
           "104": 100
         },
         "reply_counts": {
-          "100": 4
+          "100": 1,
+          "101": 0,
+          "102": 0,
+          "103": 0,
+          "104": 0
         },
         "first_reply": {
-          "100": 101
+          "100": 104
         }
+      },
+      "expected_thread_items": {
+        "note": "The thread view's list for each root: the root plus its thread replies, in server order. Root 100's thread holds only 104 — the inline replies are not in it. 101 has no thread of its own until someone starts one on it.",
+        "100": [100, 104],
+        "101": [101]
       },
       "expected_main_feed": {
         "100": true,
@@ -340,13 +352,101 @@
         "103": true,
         "104": false
       },
-      "expected_reply_target": {
-        "note": "Replying to ANY message in the thread (here the legacy chain reply 102) stages the root's id with a fresh snapshot of the root's name/text.",
-        "for_message": 102,
-        "replyTo": {
-          "id": 100,
-          "name": "Alice",
-          "snippet": "Hello everyone"
+      "expected_reply_targets": {
+        "note": "Two verbs, two targets, both pure. `quote` is plain Reply (web quoteTarget(m); native ChatFeedModel.quoteTarget) — the EXACT message clicked, no resolution, no flag, so it renders inline. `thread` is Reply in thread (web threadTarget(msgs, m); native ChatFeedModel.threadTarget) — the root of the thread the message is already in, or the message ITSELF when it is in none, because that message becomes the new thread's root. The compose seam adds thread:true to the `thread` target on the wire; the helpers stay flag-free.",
+        "quote": {
+          "100": { "id": 100, "name": "Alice", "snippet": "Hello everyone" },
+          "102": { "id": 102, "name": "Charlie", "snippet": "Welcome!" },
+          "104": { "id": 104, "name": "Erin", "snippet": "Replying from inside the thread" }
+        },
+        "thread": {
+          "100": { "id": 100, "name": "Alice", "snippet": "Hello everyone" },
+          "102": { "id": 102, "name": "Charlie", "snippet": "Welcome!" },
+          "104": { "id": 100, "name": "Alice", "snippet": "Hello everyone" }
+        }
+      }
+    },
+    {
+      "name": "inline_reply_chain_is_not_a_thread",
+      "description": "Three messages, each an ordinary quote reply to the one before: a root, a reply, and a reply to that reply. No thread flag anywhere, so there is NO thread — every bubble shows inline in the feed and NOTHING wears an 'N Replies' tally.",
+      "note": "The regression this vector exists to catch. Before the two-verb split, replying to a reply silently root-resolved and joined (or created) a thread, so a chain like this collapsed into 'root + 2 replies' with a tally on 300 and the two replies hidden from the feed — a thread nobody chose. Now: reply_counts are all 0, roots are all 0, threadItems(300) is just [300], and expected_main_feed shows all three. expected_reply_targets pins that Reply on 302 quotes 302 (not 300), and that Reply in thread on 302 roots a NEW thread on 302 itself — the only way a thread ever begins.",
+      "message_sequence": [
+        {
+          "server_message": {
+            "id": 300,
+            "created_at": 1700000000
+          },
+          "decrypted_payload": {
+            "name": "Alice",
+            "text": "Anyone up for lunch?",
+            "ts": 1700000000000,
+            "uid": "user-alice-1"
+          }
+        },
+        {
+          "server_message": {
+            "id": 301,
+            "created_at": 1700000001
+          },
+          "decrypted_payload": {
+            "name": "Bob",
+            "text": "I'm in",
+            "ts": 1700000001000,
+            "uid": "user-bob-1",
+            "replyTo": {
+              "id": 300,
+              "name": "Alice",
+              "snippet": "Anyone up for lunch?"
+            }
+          }
+        },
+        {
+          "server_message": {
+            "id": 302,
+            "created_at": 1700000002
+          },
+          "decrypted_payload": {
+            "name": "Charlie",
+            "text": "Me too — one o'clock?",
+            "ts": 1700000002000,
+            "uid": "user-charlie-1",
+            "replyTo": {
+              "id": 301,
+              "name": "Bob",
+              "snippet": "I'm in"
+            }
+          }
+        }
+      ],
+      "expected_threads": {
+        "roots": {
+          "301": 0,
+          "302": 0
+        },
+        "reply_counts": {
+          "300": 0,
+          "301": 0,
+          "302": 0
+        },
+        "first_reply": {}
+      },
+      "expected_thread_items": {
+        "note": "Every root's thread is just itself — an inline chain creates none.",
+        "300": [300],
+        "301": [301],
+        "302": [302]
+      },
+      "expected_main_feed": {
+        "300": true,
+        "301": true,
+        "302": true
+      },
+      "expected_reply_targets": {
+        "quote": {
+          "302": { "id": 302, "name": "Charlie", "snippet": "Me too — one o'clock?" }
+        },
+        "thread": {
+          "302": { "id": 302, "name": "Charlie", "snippet": "Me too — one o'clock?" }
         }
       }
     },
