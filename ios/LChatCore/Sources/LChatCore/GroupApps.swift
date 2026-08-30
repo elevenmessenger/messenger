@@ -49,7 +49,7 @@ public enum GroupApps {
         let titles = [
             "todo": "To-do", "remind": "Reminders", "bookmarks": "Bookmarks",
             "vault": "Vault", "board": "Whiteboard", "poll": "Poll",
-            "webhook-monitor": "Webhook Monitor",
+            "webhook-monitor": "Webhook Monitor", "agents": "Agents",
         ]
         return titles[id] ?? id
     }
