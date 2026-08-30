@@ -413,16 +413,24 @@ struct NativeFeedView: View {
             // reply would come back plain, with the caret at the end and the
             // undo stack gone. The web's panel evicts the thread outright for
             // the same reason — its pane composer dies with the DOM node.)
-            if let rootID = threadRootID, threadDocked {
+            // ONE right column, whatever is standing in it. The list and the
+            // pane used to be separate branches, so opening a thread from a
+            // row removed one column and inserted another — and the feed
+            // reflowed wide and back in the gap between them. Kept as a single
+            // container, the column never leaves: only its contents cross-fade,
+            // and the transition below is just for the column itself arriving
+            // or leaving.
+            if threadRootID != nil || showThreadList {
                 Divider()
-                threadPane(rootID)
-                    .accessibilityHidden(showThreadList) // covered: not in the reading order
-                    .overlay { if showThreadList { threadListPane } }
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-            } else if showThreadList {
-                Divider()
-                threadListPane
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                ZStack {
+                    if let rootID = threadRootID, threadDocked {
+                        threadPane(rootID)
+                            .accessibilityHidden(showThreadList) // covered: not in the reading order
+                    }
+                    if showThreadList { threadListPane }
+                }
+                .frame(width: 340)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .alert("Integrity check", isPresented: .init(
@@ -1951,6 +1959,11 @@ struct NativeFeedView: View {
             // could lose, so it needs no draft guard.
             .focusable()
             .focused($threadListFocused)
+            // …but it is not a tab stop, so it draws no ring: an index is not
+            // a control, and macOS would outline the whole 340pt column. The
+            // rows inside are real buttons and keep their own focus rings, so
+            // keyboard focus stays visible where it means something.
+            .focusEffectDisabled()
             .onExitCommand { closeThreadList() }
             // A complementary landmark beside the feed, never a modal — the
             // same standing the thread pane has.
@@ -2374,6 +2387,9 @@ struct NativeFeedView: View {
         // thread ALREADY open still returns you to it, caret and all: the
         // guard below leaves early, and nothing after it would run.
         if showThreadList {
+            // Same transaction as the open below where one follows the other,
+            // so the column's contents cross-fade once instead of racing two
+            // animations against each other.
             closeThreadList()
             if threadRootID == rootID { return }
         }
