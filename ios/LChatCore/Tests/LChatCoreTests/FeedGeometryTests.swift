@@ -71,6 +71,56 @@ final class FeedGeometryTests: XCTestCase {
         XCTAssertNil(FeedGeometry.centreRow(rows: above, viewportHeight: 500))
     }
 
+    // ---- lastRowIsFlush: the pin verify's states ------------------------
+
+    // A tall chat pinned: the newest row rests at the viewport's bottom. The
+    // viewport is already the composer-reduced height (safeAreaInset shrinks
+    // the scroll view's frame), so nothing is subtracted for the band.
+    func testPinnedTallChatIsFlush() {
+        let last = CGRect(x: 0, y: 300, width: 400, height: 79) // maxY 379 of 380
+        XCTAssertTrue(FeedGeometry.lastRowIsFlush(last: last, first: nil, viewportHeight: 380))
+    }
+
+    // The typing bubble sits between the newest row and the bottom — still
+    // flush, or the verify would never settle in a live conversation.
+    func testTypingBubbleGapIsStillFlush() {
+        let last = CGRect(x: 0, y: 240, width: 400, height: 90) // maxY 330 of 380
+        XCTAssertTrue(FeedGeometry.lastRowIsFlush(last: last, first: nil, viewportHeight: 380))
+    }
+
+    // Bug #900: the offset outlived the content and every row sits ABOVE the
+    // viewport with a negative maxY. Never flush — revealing it shows blank.
+    func testStrandedAboveIsNotFlush() {
+        let last = CGRect(x: 0, y: -800, width: 400, height: 100) // maxY -700
+        XCTAssertFalse(FeedGeometry.lastRowIsFlush(last: last, first: nil, viewportHeight: 380))
+    }
+
+    // Scrolled back: the newest row is below the fold.
+    func testScrolledBackIsNotFlush() {
+        let last = CGRect(x: 0, y: 900, width: 400, height: 100)
+        XCTAssertFalse(FeedGeometry.lastRowIsFlush(last: last, first: nil, viewportHeight: 380))
+    }
+
+    // A chat too short to fill the pane reads from the TOP: flush means the
+    // first row starts at the top edge and the last one is inside the viewport.
+    func testShortChatIsFlushWhenTopAligned() {
+        let first = CGRect(x: 0, y: 0, width: 400, height: 60)
+        let last = CGRect(x: 0, y: 70, width: 400, height: 60) // maxY 130
+        XCTAssertTrue(FeedGeometry.lastRowIsFlush(last: last, first: first, viewportHeight: 380))
+        // Dragged ABOVE the top edge — the offset outran the content, which is
+        // the short-chat form of the #900 wedge.
+        let stranded = CGRect(x: 0, y: -30, width: 400, height: 60)
+        XCTAssertFalse(FeedGeometry.lastRowIsFlush(
+            last: CGRect(x: 0, y: 40, width: 400, height: 60), first: stranded,
+            viewportHeight: 380))
+    }
+
+    func testNoGeometryIsNeverFlush() {
+        XCTAssertFalse(FeedGeometry.lastRowIsFlush(last: nil, first: nil, viewportHeight: 380))
+        XCTAssertFalse(FeedGeometry.lastRowIsFlush(
+            last: CGRect(x: 0, y: 0, width: 400, height: 60), first: nil, viewportHeight: 0))
+    }
+
     func testNearBottomSlack() {
         // The newest row resting just under the viewport bottom (behind the
         // composer inset) still counts as at-the-bottom.
