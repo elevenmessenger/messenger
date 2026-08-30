@@ -7,6 +7,11 @@ import AVKit
 // actual size and only scaled down when it would exceed the viewport (with a
 // margin). Held in memory — deliberately NOT QuickLook, which would silently
 // write the decrypted bytes to disk.
+//
+// Pinch to zoom, drag to pan, double-click to toggle — hand-rolled because
+// not-QuickLook means not inheriting them (iOS's feed taps DO go through
+// Quick Look, so it has all three already; this keeps the two in step). The
+// media view's viewer carries the same gestures.
 struct LightboxItem: Identifiable {
     let id: String          // blob id
     let name: String?
@@ -21,8 +26,15 @@ struct LightboxOverlay: View {
     // Drives both the scrim fade and the zoom; flipped on with a spring in
     // onAppear, off + delayed teardown on close (so the zoom-back is visible).
     @State private var shown = false
+    // Live gesture values plus what they settle to, so a second pinch picks
+    // up where the last left off.
+    @State private var scale: CGFloat = 1
+    @State private var steadyScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var steadyOffset: CGSize = .zero
 
     private let margin: CGFloat = 40
+    private let maxScale: CGFloat = 8
 
     var body: some View {
         GeometryReader { geo in
@@ -39,9 +51,16 @@ struct LightboxOverlay: View {
                            height: shown ? target.height : src.height)
                     .clipShape(RoundedRectangle(cornerRadius: shown ? 6 : 18, style: .continuous))
                     .shadow(color: .black.opacity(shown ? 0.5 : 0), radius: 30, y: 8)
+                    .scaleEffect(scale)
                     .position(x: shown ? target.midX : src.midX,
                               y: shown ? target.midY : src.midY)
-                    .onTapGesture { close() }
+                    .offset(offset)
+                    .gesture(magnify.simultaneously(with: pan))
+                    .onTapGesture(count: 2) { toggleZoom() }
+                    // A single click still dismisses — but only at 1×, or
+                    // every click while reading a zoomed screenshot would
+                    // close the photo out from under you.
+                    .onTapGesture { if scale <= 1 { close() } }
 
                 if shown {
                     VStack {
@@ -82,8 +101,59 @@ struct LightboxOverlay: View {
         return CGRect(x: (viewport.width - w) / 2, y: (viewport.height - h) / 2, width: w, height: h)
     }
 
+    // Trackpad pinch. Clamped at 1 (fitted) so a photo can't shrink away.
+    private var magnify: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                scale = min(max(steadyScale * value.magnification, 1), maxScale)
+            }
+            .onEnded { _ in
+                steadyScale = scale
+                if scale <= 1 { resetPan() }
+            }
+    }
+
+    // Drag pans, but only while zoomed — at 1× a drag would slide the fitted
+    // photo off its own scrim.
+    private var pan: some Gesture {
+        DragGesture()
+            .onChanged { value in
+                guard scale > 1 else { return }
+                offset = CGSize(width: steadyOffset.width + value.translation.width,
+                                height: steadyOffset.height + value.translation.height)
+            }
+            .onEnded { _ in steadyOffset = offset }
+    }
+
+    private func toggleZoom() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            if scale > 1 {
+                resetZoom()
+            } else {
+                scale = 2.5
+                steadyScale = 2.5
+            }
+        }
+    }
+
+    private func resetZoom() {
+        scale = 1
+        steadyScale = 1
+        resetPan()
+    }
+
+    private func resetPan() {
+        offset = .zero
+        steadyOffset = .zero
+    }
+
     private func close() {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { shown = false }
+        // Unzoom as part of the dismissal, or the fly-back to the bubble
+        // starts from a transform the thumbnail never had.
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+            resetZoom()
+            shown = false
+        }
         // Tear down once the zoom-back has played.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onClose() }
     }

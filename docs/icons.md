@@ -41,6 +41,7 @@ Three kinds of mark, three sources, one rule about emoji.
 | Meaning | icons.js (Lucide slug) | SF Symbol (native) |
 |---|---|---|
 | Reply | `ICON_REPLY` (hand-drawn, pre-Lucide) | `arrowshape.turn.up.left` |
+| Reply in thread | `ICON_THREAD` (messages-square) | `bubble.left.and.bubble.right` |
 | Close / dismiss | `ICON_X` | `xmark` |
 | Edit | `ICON_EDIT` | `pencil` |
 | React | `ICON_REACT` | `face.smiling` |
@@ -81,3 +82,10 @@ iOS thread list/search/share rows, the Mac sidebar, rail, feed header,
 search, ⌘K palette, and both New-chat pickers. The old "▦" placeholder is
 gone — unmapped apps get `square.grid.2x2`. Device verify + the release
 changelog ride the next native release mint.
+
+One row of the table is ahead of native: **Reply in thread**. The web strip
+and menus now draw `ICON_THREAD`, but the native message menus still label a
+second `arrowshape.turn.up.left` (`StockChatFeed.swift`, `MessageBubble.swift`)
+— tolerable there because those rows carry text, whereas the web hover strip is
+icon-only and two arrows read as one control drawn twice. Swap them to
+`bubble.left.and.bubble.right` on the next native touch.

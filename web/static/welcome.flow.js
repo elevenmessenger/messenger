@@ -39,9 +39,10 @@ export default {
       id: "access",
       entries: [
         {
-          // Native shells (iOS/Mac): access is already secured by Sign in
-          // with Eleven — no browser key to lose, so the passkey ask is moot.
-          if: "native",
+          // Native shells (iOS/Mac) WITH a live Eleven session: access is
+          // already secured by that sign-in — the app pushed this space into
+          // its vault as it joined — so the ask is moot.
+          if: { all: ["native", "bridge.homeSignedIn"] },
           recordIfNew: { label: "Your access is already secured by your Eleven sign-in", value: "native" },
           goto: "name",
         },
@@ -56,27 +57,36 @@ export default {
           sayIfNew: "Great — you're signed in, so your access is safe. 🔒 Let's continue.",
           goto: "name",
         },
-        // No home server to sign in with (self-hosted): the ask would be a
-        // dead-end chip — record the honest state and carry on (#1377).
+        // Nowhere to sign in: a self-hosted space with no home server (#1377),
+        // or a native host that wired no sign-in. The ask would be a dead-end
+        // chip — record where the access actually lives and carry on.
         {
           if: "!bridge.canEnrol",
-          recordIfNew: { label: "Your access lives in this browser", value: "local" },
+          recordIfNew: {
+            label: { if: "native", then: "Your access lives on this device", else: "Your access lives in this browser" },
+            value: "local",
+          },
           goto: "name",
         },
       ],
-      // The sign-in ceremony returns asynchronously (a redirect back, or tabbing
-      // back from a system browser); auto-detect that return and carry on without
-      // a manual "Continue" tap.
-      settle: { when: "bridge.enrolled" },
+      // The sign-in returns asynchronously (a redirect back, tabbing back from
+      // a system browser, or a native sheet closing); auto-detect it on either
+      // signal and carry on without a manual "Continue" tap.
+      settle: { when: { any: ["bridge.enrolled", "bridge.homeSignedIn"] } },
       // One bubble, chips attached — context and ask together, so the opening
       // run is two messages (intro + this), not three. The member-facing word
       // is "sign in" — never the mechanism (passkeys, backups).
       bubbles: [
         {
-          text:
-            "Before anything else, let's make sure you can't lose your way in. 🔑\n\n" +
-            "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n" +
-            "Sign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on.",
+          // Segments, so only the noun changes between surfaces (see the
+          // setup flow's keys step).
+          text: [
+            "Before anything else, let's make sure you can't lose your way in. 🔑\n\n",
+            { if: "native", text: "Your access to this space lives in a key that exists only on this device — there's no username or password, and nobody can reset it for you. If you lose the device, your access goes with it.\n\n" },
+            { if: "!native", text: "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n" },
+            { if: "native", text: "Sign in with Eleven and your access is safe — it's saved to your account, and every device you sign in on can open this space." },
+            { if: "!native", text: "Sign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on." },
+          ],
         },
       ],
       chips: [
@@ -84,7 +94,7 @@ export default {
           label: "Sign in (recommended)",
           advancing: false,
           effect: { verb: "savePasskey" },
-          probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "access-waiting" },
+          probe: { afterMs: 1500, unless: { any: ["bridge.enrolled", "bridge.homeSignedIn"] }, goto: "access-waiting" },
         },
         {
           label: "Not now",
@@ -110,7 +120,7 @@ export default {
       id: "access-waiting",
       // The ceremony may confirm while we sit here (the completion poll flips
       // the flag) — re-enter access so its entry records + acks, no tap needed.
-      settle: { when: "bridge.enrolled", goto: "access" },
+      settle: { when: { any: ["bridge.enrolled", "bridge.homeSignedIn"] }, goto: "access" },
       bubbles: [{ text: "I'll wait here while you finish signing in. When you're done, tap Continue." }],
       chips: [
         {
@@ -118,7 +128,7 @@ export default {
           record: {
             step: "access",
             label: {
-              if: "bridge.enrolled",
+              if: { any: ["bridge.enrolled", "bridge.homeSignedIn"] },
               then: "Signed in — your access is safe",
               else: "Signed in (in this browser)",
             },
@@ -140,6 +150,7 @@ export default {
     {
       id: "name",
       skipIf: ["done", "bridge.myName"],
+      skipTo: "photo", // past name-email, the confirm step (see setup.flow.js)
       bubbles: [
         {
           text: "{ack?}First things first — what should folks here call you? Reply with your name.",
@@ -159,7 +170,9 @@ export default {
           goto: "photo",
         },
       ],
-      input: { kind: "text", required: true, maxLen: 32, clean: "name" },
+      // Same guard as setup's name step: an email typed here would become the
+      // name everyone in the space sees (flow.js input.confirm).
+      input: { kind: "text", required: true, maxLen: 32, clean: "name", confirm: { when: "email", goto: "name-email" } },
       effect: { verb: "setMyName", args: ["$answer"] },
       on: {
         ok: {
@@ -168,6 +181,26 @@ export default {
           goto: "photo",
         },
       },
+    },
+    {
+      id: "name-email",
+      bubbles: [
+        {
+          text: "That's an email address — is that what you'd like to be called here? It's the name everyone in this space sees.",
+          key: "q-name-email",
+        },
+      ],
+      chips: [
+        {
+          label: "Use it anyway",
+          spent: "Kept",
+          effect: { verb: "setMyName", args: ["$answer"] },
+          record: { step: "name", label: "noted: you're {vars.answer}", value: "$answer" },
+          ack: "Righto — {vars.answer} it is. 🤝",
+          goto: "photo",
+        },
+        { label: "Type a different name", spent: "Changed", goto: "name" },
+      ],
     },
     {
       id: "photo",
@@ -294,6 +327,12 @@ export default {
         { if: "openGroups", label: "Browse open groups", advancing: false, effect: { verb: "openDiscover" } },
         // The tour is the web's guided overlay — web-only for now.
         { if: "!native", label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
+        // "Where would you like to start?" needs an answer that ISN'T a
+        // destination: most people are finished, and every chip pointing
+        // somewhere else made leaving feel like the one thing on offer.
+        // Advancing (so it spends itself), and it says the thing out loud —
+        // you're set up, nothing is outstanding, Eleven is here if you want it.
+        { label: "Done for now", spent: "Done", say: "You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do." },
       ],
       end: true,
     },

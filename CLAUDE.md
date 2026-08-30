@@ -686,6 +686,14 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev build ios              # Build native iOS app (xcodebuild)
 ./tools/dev run mac                # Launch the Mac app
 ./tools/dev run ios                # Run iOS app on simulator
+./tools/dev install ios [id]       # Build + install + launch on a REAL iPhone, over
+                                   #  the network (no cable): unlocked, trusted, same
+                                   #  Wi-Fi. Device id defaults to the first paired
+                                   #  one; LCHAT_IOS_DEVICE overrides. Signing is
+                                   #  automatic — a new device must be registered
+                                   #  with the team first. "iOS <v> is not installed"
+                                   #  = point DEVELOPER_DIR at an Xcode with that
+                                   #  platform.
 ./tools/dev alt [slug]             # Build + launch a side-by-side dev alt of the Mac app
 ./tools/dev up [flags]             # Start local dev server (persistent config)
                                    #  + the webhook-ingest sidecar (--no-hooks skips)

@@ -13,6 +13,11 @@ struct ElevenChatScreen: View {
     @State private var model: ElevenConversationModel?
     @State private var showDiscover = false
     @State private var showQuickForm = false
+    @State private var showSignIn = false
+    /// The key/access step's "Sign in" chip presents the ordinary doors —
+    /// its own model, so a sign-in taken here behaves exactly like one taken
+    /// on the first-run screen (same adopt seam, same last-used marker).
+    @StateObject private var signIn = HomeSignInModel()
     @ScaledMetric(relativeTo: .body) private var chatFontSize: CGFloat = 17
     @AppStorage("nativeTheme") private var themeName = "classic"
 
@@ -44,6 +49,20 @@ struct ElevenChatScreen: View {
                 ElevenQuickFormView(model: model)
             }
         }
+        .sheet(isPresented: $showSignIn) {
+            // iOS 18 gates the ceremony (PRF); below it the chip is never
+            // offered at all — signInToEleven stays nil, so the flow records
+            // where the key actually lives instead of pitching.
+            if #available(iOS 18.0, *) {
+                NavigationStack { SignInFirstRun(model: signIn) }
+            }
+        }
+        // The doors don't dismiss themselves (first-run swaps the whole
+        // screen instead); close on a landed sign-in, and the conversation's
+        // settle picks the session up from there.
+        .onChange(of: signIn.phase) { _, phase in
+            if phase.signedIn { showSignIn = false }
+        }
         .onAppear {
             guard model == nil else { return }
             let m = ElevenConversationCache.shared.model(for: instance, thread: thread,
@@ -58,6 +77,9 @@ struct ElevenChatScreen: View {
                 }
             }
             m?.openDiscover = { showDiscover = true }
+            if #available(iOS 18.0, *) {
+                m?.signInToEleven = { showSignIn = true }
+            }
             // Outgoing payloads stamp the SavedInstance's name — persist a
             // flow rename, the way ServerSettingsSheet persists a manual one.
             m?.onNameSet = { name in

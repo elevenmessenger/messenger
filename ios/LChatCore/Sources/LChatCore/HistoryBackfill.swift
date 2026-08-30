@@ -52,6 +52,37 @@ public final class HistoryBackfill: ObservableObject {
         }
     }
 
+    /// Walk ONE thread's history — the Media/Links/Docs screen's auto-complete
+    /// (spec § Completeness). Same resumable marks as the search walk, so
+    /// either feature finishing the walk finishes it for both. The key is the
+    /// caller's already-unwrapped copy (ChatThread.threadKeyB64), so this
+    /// works from a screen that never saw the wrapped blob.
+    public func start(instance: SavedInstance, threadID: String, threadKind: String,
+                      threadKeyB64: String) {
+        guard !running, task == nil else { return }
+        guard let base = instance.baseURL,
+              let raw = Data(base64urlEncoded: threadKeyB64),
+              let key = try? GroupKey(rawKey: raw) else { return }
+        running = true
+        loadingLabel = true
+        progress = "Loading earlier messages…"
+        let api = LChatAPI(baseURL: base, token: instance.deviceToken)
+        task = Task { [weak self] in
+            _ = await self?.walkThread(inst: instance, api: api,
+                                       threadID: threadID, kind: threadKind, key: key)
+            await MainActor.run {
+                self?.running = false
+                self?.progress = nil
+                self?.task = nil
+                self?.loadingLabel = false
+            }
+        }
+    }
+
+    // The single-thread walk narrates "Loading earlier messages…" (it loads
+    // the chat's history, not a search); the instance walk keeps "Searching".
+    private var loadingLabel = false
+
     public func cancel() {
         task?.cancel()
     }
@@ -67,7 +98,8 @@ public final class HistoryBackfill: ObservableObject {
                   let wrapped = t.wrapped, !wrapped.isEmpty,
                   let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: inst.userPriv),
                   let key = try? GroupKey(rawKey: raw) else { continue }
-            let done = await walkThread(inst: inst, api: api, thread: t, key: key)
+            let done = await walkThread(inst: inst, api: api,
+                                        threadID: t.id, kind: t.kind, key: key)
             if !done { sawIncomplete = true }
         }
         if !Task.isCancelled, !sawIncomplete {
@@ -78,38 +110,38 @@ public final class HistoryBackfill: ObservableObject {
     /// Walk one thread to its beginning (or cancellation). Returns whether the
     /// thread is complete.
     private func walkThread(inst: SavedInstance, api: LChatAPI,
-                            thread t: ServerThread, key: GroupKey) async -> Bool {
-        let mark = await MessageStore.shared.backfillMark(instance: inst.id, thread: t.id)
-        let oldestStored = await MessageStore.shared.oldestStoredId(instance: inst.id, thread: t.id)
+                            threadID: String, kind: String, key: GroupKey) async -> Bool {
+        let mark = await MessageStore.shared.backfillMark(instance: inst.id, thread: threadID)
+        let oldestStored = await MessageStore.shared.oldestStoredId(instance: inst.id, thread: threadID)
         guard var cursor = Self.cursor(markOldest: mark.oldest, markComplete: mark.complete,
                                        oldestStored: oldestStored) else { return true }
         if cursor == 0 {
             // Empty store for this thread: seed the recent window for a cursor.
-            let rows = await api.messages(thread: t.id, after: 0)
+            let rows = await api.messages(thread: threadID, after: 0)
             guard let first = rows.first else {
                 // No history at all — trivially complete.
-                await MessageStore.shared.setBackfillMark(instance: inst.id, thread: t.id,
+                await MessageStore.shared.setBackfillMark(instance: inst.id, thread: threadID,
                                                           oldest: 0, complete: true)
                 return true
             }
-            await file(rows, inst: inst, thread: t, key: key)
+            await file(rows, inst: inst, threadID: threadID, kind: kind, key: key)
             cursor = first.id
-            await MessageStore.shared.setBackfillMark(instance: inst.id, thread: t.id,
+            await MessageStore.shared.setBackfillMark(instance: inst.id, thread: threadID,
                                                       oldest: cursor, complete: false)
         }
         while !Task.isCancelled {
-            let rows = await api.messagesBefore(thread: t.id, before: cursor)
+            let rows = await api.messagesBefore(thread: threadID, before: cursor)
             guard let first = rows.first else {
-                await MessageStore.shared.setBackfillMark(instance: inst.id, thread: t.id,
+                await MessageStore.shared.setBackfillMark(instance: inst.id, thread: threadID,
                                                           oldest: cursor, complete: true)
                 return true
             }
-            await file(rows, inst: inst, thread: t, key: key)
+            await file(rows, inst: inst, threadID: threadID, kind: kind, key: key)
             cursor = first.id
-            await MessageStore.shared.setBackfillMark(instance: inst.id, thread: t.id,
+            await MessageStore.shared.setBackfillMark(instance: inst.id, thread: threadID,
                                                       oldest: cursor, complete: false)
             await MainActor.run {
-                self.progress = Self.progressLabel(first.created_at)
+                self.progress = Self.progressLabel(first.created_at, loading: self.loadingLabel)
                 self.pageTick += 1
             }
         }
@@ -119,28 +151,29 @@ public final class HistoryBackfill: ObservableObject {
     /// Decrypt + file one page — BackgroundSync's recipe: tombstones evict
     /// their targets (#582), renderable rows upsert (decrypted once, here).
     private func file(_ rows: [ServerMessage], inst: SavedInstance,
-                      thread t: ServerThread, key: GroupKey) async {
+                      threadID: String, kind: String, key: GroupKey) async {
         for id in ChatFeedModel.tombstoneEvictions(rows) {
-            await MessageStore.shared.delete(instance: inst.id, thread: t.id, id: id)
+            await MessageStore.shared.delete(instance: inst.id, thread: threadID, id: id)
         }
         let batch: [MessageStore.StoredMessage] = rows.compactMap { row -> MessageStore.StoredMessage? in
             guard (row.tombstone_of ?? 0) <= 0 else { return nil }
             guard let p = ChatFeedModel.renderable(row.blob, key: key,
-                                                   group: t.kind == "group") else { return nil }
+                                                   group: kind == "group") else { return nil }
             return .init(id: row.id, at: row.created_at,
                          edited: (row.edited_at ?? 0) > 0,
                          reactions: [], payload: p)
         }
         guard !batch.isEmpty else { return }
-        await MessageStore.shared.upsert(instance: inst.id, thread: t.id, batch)
+        await MessageStore.shared.upsert(instance: inst.id, thread: threadID, batch)
     }
 
-    /// "Searching back to March 2025…" — how deep the time machine has dug.
-    nonisolated static func progressLabel(_ unixSecs: Int64) -> String {
-        guard unixSecs > 0 else { return "Searching…" }
+    /// "Searching back to March 2025…" — how deep the time machine has dug —
+    /// or the media screen's "Loading earlier messages… back to March 2025".
+    nonisolated static func progressLabel(_ unixSecs: Int64, loading: Bool = false) -> String {
+        guard unixSecs > 0 else { return loading ? "Loading earlier messages…" : "Searching…" }
         let f = DateFormatter()
         f.dateFormat = "MMMM yyyy"
         let month = f.string(from: Date(timeIntervalSince1970: TimeInterval(unixSecs)))
-        return "Searching back to \(month)…"
+        return loading ? "Loading earlier messages… back to \(month)" : "Searching back to \(month)…"
     }
 }

@@ -1,6 +1,55 @@
 import SwiftUI
 import Sparkle
 
+// Sparkle's "gentle scheduled update reminders": a background check that finds
+// an update must never pop the update dialog over someone's conversation (the
+// stock driver's behaviour — the exact interruption Rogue Amoeba's apps moved
+// away from). Instead the find is published here and the rail paints a quiet
+// inline indicator; clicking it re-runs the check as USER-initiated, which
+// shows Sparkle's standard flow at a moment the member chose. The app-menu
+// "Check for Updates…" is user-initiated already and unchanged.
+final class GentleUpdateReminder: NSObject, ObservableObject, SPUStandardUserDriverDelegate {
+    // The version string the rail shows; nil = no indicator. Delegate
+    // callbacks arrive on the main queue, so plain @Published is safe.
+    @Published var availableVersion: String?
+
+    // Set right after the controller is built (AppDelegate) — the click's
+    // route back into Sparkle. Weak: the controller owns the updater.
+    weak var updater: SPUUpdater?
+
+    var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    // Never let a scheduled check take the window — even the "immediate
+    // focus" case (an update found moments after launch) waits for a click.
+    func standardUserDriverShouldHandleShowingScheduledUpdate(
+        _ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool) -> Bool {
+        false
+    }
+
+    func standardUserDriverWillHandleShowingUpdate(
+        _ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
+        state: SPUUserUpdateState) {
+        guard !state.userInitiated else { return }
+        availableVersion = update.displayVersionString
+    }
+
+    // The member engaged with Sparkle's own UI (via our indicator or the
+    // menu) — the reminder has done its job either way.
+    func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
+        availableVersion = nil
+    }
+
+    func standardUserDriverWillFinishUpdateSession() {
+        availableVersion = nil
+    }
+
+    // The indicator's click: a user-initiated check re-finds the update and
+    // presents the standard flow.
+    func install() {
+        updater?.checkForUpdates()
+    }
+}
+
 // Sparkle's own documented SwiftUI idiom for a menu item that's disabled while
 // a check is already in flight (canCheckForUpdates), rather than a plain
 // always-enabled button.

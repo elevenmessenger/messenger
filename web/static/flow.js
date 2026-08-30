@@ -17,6 +17,26 @@
 //   delay(ms, fn)                  — a cancellable timer (probes); tests fire it
 // }
 
+// ---- input.confirm: an answer that reads as something else ---------------
+// A name step accepts anything — which is right (people are called all sorts)
+// but means an email address typed into "what should everyone here call you?"
+// sails through and becomes the name the whole space sees. `input.confirm`
+// asks first: nothing is recorded and no effect runs until the person says
+// yes, and the flow author writes the confirming step like any other.
+// Whole-string only, so "Ada @ the shop" stays a name.
+// Twin: looksLikeEmail in FlowEngine.swift (native runs the same flows).
+export function looksLikeEmail(s) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test((s || "").trim());
+}
+
+// confirmNeeded: does this answer trip the step's confirm rule? An unknown
+// `when` never fires — a flow document from a newer build must degrade to
+// today's behaviour, not to a step nobody can leave.
+export function confirmNeeded(confirm, answer) {
+  if (!confirm || !confirm.goto) return false;
+  return confirm.when === "email" && looksLikeEmail(answer);
+}
+
 // ---- the name-step answer cleaner (input.clean === "name") ---------------
 // People answer a conversational "what should folks here call you?"
 // conversationally — "I'm Dermot", "hi, my name is Ana." — and the raw reply
@@ -263,6 +283,11 @@ export function runFlow(flow, env, io) {
           // A required answer left empty re-asks the whole step (say-dedupe by
           // key means no duplicate bubbles — the input just re-arms).
           if (step.input.required && !env.vars.answer) return enter(step.id);
+          // Confirm before accepting (input.confirm): the answer stays in
+          // vars.answer for the confirming step's chips to use or discard.
+          if (confirmNeeded(step.input.confirm, env.vars.answer)) {
+            return enter(step.input.confirm.goto);
+          }
           if (step.effect) await runEffect(stepCtx, step.effect);
         })
       );

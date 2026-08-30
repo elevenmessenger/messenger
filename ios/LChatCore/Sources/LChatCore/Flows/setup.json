@@ -48,6 +48,7 @@
       "skipIf": [
         "done"
       ],
+      "skipTo": "group",
       "bubbles": [
         {
           "text": "First — what should everyone here call you? Reply with your name.",
@@ -69,7 +70,11 @@
         "kind": "text",
         "required": true,
         "maxLen": 32,
-        "clean": "name"
+        "clean": "name",
+        "confirm": {
+          "when": "email",
+          "goto": "name-email"
+        }
       },
       "effect": {
         "verb": "setMyName",
@@ -87,6 +92,39 @@
           "goto": "group"
         }
       }
+    },
+    {
+      "id": "name-email",
+      "bubbles": [
+        {
+          "text": "That's an email address — is that what you'd like to be called here? It's the name everyone in this space sees.",
+          "key": "q-name-email"
+        }
+      ],
+      "chips": [
+        {
+          "label": "Use it anyway",
+          "spent": "Kept",
+          "effect": {
+            "verb": "setMyName",
+            "args": [
+              "$answer"
+            ]
+          },
+          "record": {
+            "step": "name",
+            "label": "noted: you're {vars.answer}",
+            "value": "$answer"
+          },
+          "ack": "Righto — {vars.answer} it is. 🤝",
+          "goto": "group"
+        },
+        {
+          "label": "Type a different name",
+          "spent": "Changed",
+          "goto": "name"
+        }
+      ]
     },
     {
       "id": "group",
@@ -649,7 +687,12 @@
       "id": "keys",
       "entries": [
         {
-          "if": "native",
+          "if": {
+            "all": [
+              "native",
+              "bridge.homeSignedIn"
+            ]
+          },
           "set": {
             "vars.backedUp": true
           },
@@ -678,7 +721,11 @@
         {
           "if": "!bridge.canEnrol",
           "recordIfNew": {
-            "label": "This browser holds this space's key",
+            "label": {
+              "if": "native",
+              "then": "This device holds this space's key",
+              "else": "This browser holds this space's key"
+            },
             "value": "local"
           },
           "goto": "finish"
@@ -689,14 +736,36 @@
         }
       ],
       "settle": {
-        "when": "bridge.enrolled"
+        "when": {
+          "any": [
+            "bridge.enrolled",
+            "bridge.homeSignedIn"
+          ]
+        }
       },
       "bubbles": [
         {
-          "text": "Now the most important thing of all. 🔑\n\nEverything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\nBut it means: right now, this browser holds the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back."
+          "text": [
+            "Now the most important thing of all. 🔑\n\n",
+            "Everything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\n",
+            "But it means: right now, ",
+            {
+              "if": "native",
+              "text": "this device holds"
+            },
+            {
+              "if": "!native",
+              "text": "this browser holds"
+            },
+            " the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back."
+          ]
         },
         {
-          "text": "Sign in with Eleven and your key stays safe — one tap, your face or fingerprint, and you'll be brought straight back."
+          "text": {
+            "if": "native",
+            "then": "Sign in with Eleven and your key stays safe — it's saved to your account, and every device you sign in on can open this space.",
+            "else": "Sign in with Eleven and your key stays safe — one tap, your face or fingerprint, and you'll be brought straight back."
+          }
         }
       ],
       "chips": [
@@ -708,7 +777,12 @@
           },
           "probe": {
             "afterMs": 1500,
-            "unless": "bridge.enrolled",
+            "unless": {
+              "any": [
+                "bridge.enrolled",
+                "bridge.homeSignedIn"
+              ]
+            },
             "goto": "keys-waiting"
           }
         },
@@ -755,7 +829,12 @@
           },
           "probe": {
             "afterMs": 1500,
-            "unless": "bridge.enrolled",
+            "unless": {
+              "any": [
+                "bridge.enrolled",
+                "bridge.homeSignedIn"
+              ]
+            },
             "goto": "keys-waiting"
           }
         },
@@ -769,7 +848,12 @@
     {
       "id": "keys-waiting",
       "settle": {
-        "when": "bridge.enrolled",
+        "when": {
+          "any": [
+            "bridge.enrolled",
+            "bridge.homeSignedIn"
+          ]
+        },
         "goto": "keys"
       },
       "bubbles": [
@@ -783,7 +867,12 @@
           "record": {
             "step": "keys",
             "label": {
-              "if": "bridge.enrolled",
+              "if": {
+                "any": [
+                  "bridge.enrolled",
+                  "bridge.homeSignedIn"
+                ]
+              },
               "then": "Signed in — your space's key is safe",
               "else": "Signed in (in this browser)"
             },
@@ -812,7 +901,12 @@
     {
       "id": "keys-confirm",
       "settle": {
-        "when": "bridge.enrolled",
+        "when": {
+          "any": [
+            "bridge.enrolled",
+            "bridge.homeSignedIn"
+          ]
+        },
         "goto": "keys"
       },
       "bubbles": [
@@ -829,7 +923,12 @@
           },
           "probe": {
             "afterMs": 1500,
-            "unless": "bridge.enrolled",
+            "unless": {
+              "any": [
+                "bridge.enrolled",
+                "bridge.homeSignedIn"
+              ]
+            },
             "goto": "keys-waiting"
           }
         },
@@ -924,6 +1023,11 @@
           "effect": {
             "verb": "startTour"
           }
+        },
+        {
+          "label": "Done for now",
+          "spent": "Done",
+          "say": "You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do."
         }
       ],
       "end": true

@@ -135,6 +135,33 @@ public final class FlowEnv {
     }
 }
 
+// MARK: - input.confirm: an answer that reads as something else
+
+// A name step accepts anything — which is right (people are called all sorts)
+// but means an email address typed into "what should everyone here call you?"
+// sails through and becomes the name the whole space sees. `input.confirm`
+// asks first: nothing is recorded and no effect runs until the person says
+// yes, and the flow author writes the confirming step like any other.
+// Whole-string only, so "Ada @ the shop" stays a name.
+// Twin: looksLikeEmail in web/static/flow.js.
+func looksLikeEmail(_ raw: String) -> Bool {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let at = s.firstIndex(of: "@"), at != s.startIndex else { return false }
+    let local = s[s.startIndex..<at]
+    let domain = s[s.index(after: at)...]
+    guard !domain.isEmpty, !local.contains(" "), !domain.contains(" "), !domain.contains("@") else { return false }
+    guard let dot = domain.lastIndex(of: "."), dot != domain.startIndex else { return false }
+    return domain[domain.index(after: dot)...].count >= 2
+}
+
+// confirmNeeded: does this answer trip the step's confirm rule? An unknown
+// `when` never fires — a flow document from a newer build must degrade to
+// today's behaviour, not to a step nobody can leave.
+func confirmNeeded(_ confirm: FlowJSON, answer: String) -> Bool {
+    guard let target = confirm["goto"].stringValue, !target.isEmpty else { return false }
+    return confirm["when"].stringValue == "email" && looksLikeEmail(answer)
+}
+
 // MARK: - the name-step answer cleaner (input.clean == "name")
 
 // People answer a conversational "what should folks here call you?"
@@ -504,6 +531,13 @@ public final class FlowEngine {
                         self.env.vars["answer"] = .string(text)
                         if input["required"].truthy && text.isEmpty {
                             await self.enter(stepId)
+                            return
+                        }
+                        // Confirm before accepting (input.confirm): the answer
+                        // stays in vars.answer for the confirming step's chips.
+                        if confirmNeeded(input["confirm"], answer: text),
+                           let target = input["confirm"]["goto"].stringValue {
+                            await self.enter(target)
                             return
                         }
                         if !step["effect"].isNull {

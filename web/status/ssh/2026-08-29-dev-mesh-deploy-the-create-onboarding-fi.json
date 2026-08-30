@@ -1,0 +1,12 @@
+{
+  "date": "2026-08-29",
+  "operator": "Paul Campbell",
+  "window": "07:30–11:00 UTC",
+  "why": "dev mesh deploy: the create/onboarding fixes (contact email, name confirm, one sign-in per space, native sign-in offer) for a live walkthrough",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1471",
+    "https://github.com/elevenmessenger/messenger/pull/1472",
+    "https://github.com/elevenmessenger/messenger/pull/1473",
+    "https://github.com/elevenmessenger/messenger/pull/1478"
+  ]
+}

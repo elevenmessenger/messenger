@@ -802,6 +802,23 @@ struct NativeChatView: View {
             Button("Manage Apps…") { appsSheetThread = t }
             Divider()
         }
+        // Media, Links & Docs — DMs and groups alike (NOT in the group
+        // block); app threads have no shared-content feed, so it hides there.
+        if !t.isApp {
+            // Its own window (resizable — a screenshot full of small text
+            // needs to be made big), not a sheet: MediaWindows.
+            Button("Media, Links & Docs…") {
+                MediaWindows.show(instance: instance, thread: t, store: store,
+                                  model: feedModel(t),
+                                  onJump: { sid in
+                                      // Land the feed on the message — the
+                                      // search hit's path.
+                                      selectedID = t.id
+                                      app.nativeJump = .init(thread: t.id, message: sid)
+                                  })
+            }
+            Divider()
+        }
         Button(t.pinned ? "Unpin" : "Pin") { store.setPinned(t, !t.pinned) }
         Button(t.isMuted ? "Unmute chat" : "Mute chat") { store.setMuted(t, !t.isMuted) }
         Button(t.unread ? "Mark as Read" : "Mark as Unread") {

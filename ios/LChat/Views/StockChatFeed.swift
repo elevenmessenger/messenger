@@ -451,9 +451,16 @@ struct StockChatFeed: UIViewControllerRepresentable {
             // so persisted keys silently never matched across real launches.
             var textHash: UInt64 = 0xcbf29ce484222325
             for b in m.text.utf8 { textHash = (textHash ^ UInt64(b)) &* 0x100000001b3 }
+            // Both counts are in the key because both DRAW: replyCount is the
+            // root's "N Replies" tally, threadReplyCount the same line on a
+            // quoted reply's card. A row whose thread grows 1 -> 2 gains ~15pt
+            // it never had, and this cache outlives the reconfigure that
+            // noticed the change (process-global, and persisted), so without
+            // them the row keeps its pre-link frame and lays out clipped.
             return "\(id)|\(m.at)|\(m.edited)|\(textHash)|" +
                 "\(m.reactions.count)|\(m.attachments.count)|" +
                 "\(m.reply != nil)|\(m.action)|\(hooks.foldsAsMuted(m))|" +
+                "\(m.replyCount)|\(m.threadReplyCount)|" +
                 "\(sep)|\(startsRun)|\(width)|\(hooks.chatFontSize)|" +
                 "\(hooks.themeName)|\(hooks.isGroup)"
         }
@@ -485,7 +492,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
         }
 
         func subscribe() {
-            model.$messages
+            // The MAIN FEED's list (feedMessages): the fold minus thread-only
+            // replies, which live in the reply-thread view. Everything
+            // downstream — items, `current`, the prev-neighbour grouping and
+            // separators, newestChanged/pin decisions — runs over this list,
+            // so a thread reply arriving never scrolls or regroups the feed.
+            model.$feedMessages
                 .removeDuplicates()
                 .sink { [weak self] in self?.setMessages($0) }
                 .store(in: &cancellables)
@@ -1052,6 +1064,12 @@ struct StockChatFeed: UIViewControllerRepresentable {
             if let reply = actions.onReply {
                 items.append(.init(title: "Reply…",
                                    icon: "arrowshape.turn.up.left", handler: reply))
+            }
+            // Right after Reply, same gating (thread-pane spec §3.5): the
+            // same reply glyph, the label differentiates.
+            if let inThread = actions.onReplyInThread {
+                items.append(.init(title: "Reply in thread…",
+                                   icon: "arrowshape.turn.up.left", handler: inThread))
             }
             if let copy = actions.onCopy {
                 items.append(.init(title: "Copy", icon: "doc.on.doc", handler: copy))

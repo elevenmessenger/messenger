@@ -64,6 +64,13 @@ public final class ElevenConversationModel: ObservableObject {
     /// The "Fill in a form instead" chip — the host presents the quick-form
     /// sheet (ElevenQuickFormView), which submits back through applyQuickForm.
     public var openQuickForm: (() -> Void)?
+    /// The key/access step's "Sign in" chip: the host opens the app's own
+    /// Eleven sign-in (Mac: Settings; iOS: the doors sheet). Its presence is
+    /// what makes bridge.canEnrol true — a host that can't offer a sign-in
+    /// leaves it nil and the flows record the honest "this device holds the
+    /// key" instead of pitching something that goes nowhere.
+    public var signInToEleven: (() -> Void)?
+
     /// The welcome flow's name step just published a label — the host must
     /// also persist the name into the saved instance (outgoing payloads stamp
     /// SavedInstance.screenName; without this a flow rename fixes the roster
@@ -144,7 +151,19 @@ public final class ElevenConversationModel: ObservableObject {
         env.live["bridge.myName"] = { [instance] in .string(instance.screenName) }
         env.live["bridge.enrolled"] = { .bool(false) }
         env.live["bridge.fromHome"] = { .bool(false) }
-        env.live["accessBackedUp"] = { .bool(true) } // native: secured by the sign-in
+        // Is this device actually signed in to Eleven? Read LIVE, per lookup:
+        // claiming a space pushes it (key and all) into the account's vault
+        // via HomeSync.pushSoon, which returns SILENTLY when there's no
+        // session — so a signed-out device used to be told its key was "saved
+        // with your Eleven account" when nothing had been pushed anywhere.
+        // The flows branch on this now; both halves are honest.
+        env.live["bridge.homeSignedIn"] = { .bool(HomeSessionStore.load() != nil) }
+        // Can this host actually offer a sign-in? It can when it wired
+        // signInToEleven — read live, because the shell assigns the callback
+        // after the model is built, and a chip that goes nowhere is worse
+        // than an honest line about where the key lives.
+        env.live["bridge.canEnrol"] = { [weak self] in .bool(self?.signInToEleven != nil) }
+        env.live["accessBackedUp"] = { .bool(HomeSessionStore.load() != nil) }
         let hop = pendingThreadId
         pendingHop = hop
         self.env = env
@@ -468,6 +487,13 @@ extension ElevenConversationModel: FlowIO {
             return .null // native access is the sign-in; nothing to nag about
         case "openPendingThread":
             if let hop = pendingHop { openThread?(hop) }
+            return .null
+        case "savePasskey":
+            // Same verb name as the web (one vocabulary in the flow data), a
+            // different act: no ceremony here — the host opens the app's own
+            // Eleven sign-in, and the step's settle picks the session up when
+            // it lands.
+            signInToEleven?()
             return .null
         case "openAdmin":
             openAdmin?()

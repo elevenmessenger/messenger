@@ -74,7 +74,8 @@ final class FlowEngineTests: XCTestCase {
         try XCTUnwrap(AppFlows.flow(name), "bundled flow \(name).json")
     }
 
-    func nativeEnv(name: String = "", space: String = "Test Space") -> FlowEnv {
+    func nativeEnv(name: String = "", space: String = "Test Space",
+                   homeSignedIn: Bool = true) -> FlowEnv {
         let env = FlowEnv()
         env.flags["native"] = .bool(true)
         env.flags["suggested"] = .string("")
@@ -85,7 +86,15 @@ final class FlowEngineTests: XCTestCase {
         env.live["bridge.myName"] = { .string(name) }
         env.live["bridge.enrolled"] = { .bool(false) }
         env.live["bridge.fromHome"] = { .bool(false) }
-        env.live["accessBackedUp"] = { .bool(true) } // native: secured by the sign-in
+        // Matches the JS harness default. Without it every flow read
+        // "!bridge.canEnrol" as TRUE — a self-hosted space with no sign-in to
+        // offer — so the welcome access step recorded "your access lives in
+        // this browser" and skipped past its chips, quietly rotting
+        // testQuickFormTrailingChip (red on main since the #1377 gate landed).
+        env.live["bridge.canEnrol"] = { .bool(true) }
+        // Mirrors ElevenConversationModel: both read the live home session.
+        env.live["bridge.homeSignedIn"] = { .bool(homeSignedIn) }
+        env.live["accessBackedUp"] = { .bool(homeSignedIn) }
         return env
     }
 
@@ -156,6 +165,127 @@ final class FlowEngineTests: XCTestCase {
         let allChips = io.transcript.flatMap { $0.chips ?? [] }.map(\.label)
         XCTAssertFalse(allChips.contains("Take the tour"))
         XCTAssertTrue(allChips.contains("Open admin"))
+    }
+
+    // MARK: native without an Eleven session
+
+    // Twin of "setup: native without an Eleven session says where the key
+    // really is". Claiming a space pushes it into the account's vault through
+    // HomeSync, which no-ops silently when signed out — so the conversation
+    // must say where the key actually is instead of naming an account.
+    func testNativeWithoutHomeSessionIsHonest() async throws {
+        let flow = try moduleFlow("setup")
+        let io = Harness()
+        io.verbResults["setGroupName"] = .string("ok")
+        let env = nativeEnv(name: "Paul", homeSignedIn: false)
+        // A host that wired NO signInToEleven (an iOS 17 device, say): the
+        // model reports canEnrol false and the flow must record where the key
+        // is rather than pitch something that goes nowhere.
+        env.live["bridge.canEnrol"] = { .bool(false) }
+        let engine = FlowEngine(flow: flow, env: env, io: io)
+        engine.start()
+        await io.settle()
+        defer { withExtendedLifetime(engine) {} }
+
+        await io.answer("Team Awesome")
+        env.space["name"] = .string("Team Awesome")
+        await io.tap("Skip for now")
+        await io.tap("Members can invite people")
+        await io.tap("Keep both on")
+        await io.tap("Not now")
+
+        let keys = io.records.first { $0.step == "keys" }
+        XCTAssertEqual(keys?.label, "This device holds this space's key")
+        XCTAssertEqual(keys?.value, "local")
+        XCTAssertFalse(io.verbLog.contains { $0.0 == "savePasskey" }, "no dead sign-in chip")
+        XCTAssertFalse(io.transcript.flatMap { $0.chips ?? [] }.map(\.label).contains("Sign in"))
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "markSetupComplete" }, "still reaches finish")
+    }
+
+    // A native host that CAN sign in (signInToEleven wired → canEnrol true)
+    // pitches it in the app's own words, and settles the moment the session
+    // lands — no "Continue" tap. Twin of "setup: native signed out — pitched
+    // in device words, settles on the sign-in".
+    func testNativeSignedOutIsPitchedAndSettles() async throws {
+        let flow = try moduleFlow("setup")
+        let io = Harness()
+        io.verbResults["setGroupName"] = .string("ok")
+        var signedIn = false
+        let env = nativeEnv(name: "Paul", space: "")
+        env.live["bridge.homeSignedIn"] = { .bool(signedIn) }
+        env.live["accessBackedUp"] = { .bool(signedIn) }
+        env.live["bridge.canEnrol"] = { .bool(true) }
+        let engine = FlowEngine(flow: flow, env: env, io: io)
+        engine.start()
+        await io.settle()
+        defer { withExtendedLifetime(engine) {} }
+
+        await io.answer("Team Awesome")
+        env.space["name"] = .string("Team Awesome")
+        await io.tap("Skip for now")
+        await io.tap("Members can invite people")
+        await io.tap("Keep both on")
+        await io.tap("Not now")
+
+        let pitch = io.transcript.first { $0.text.contains("Now the most important thing of all") }
+        XCTAssertNotNil(pitch, "the key pitch runs")
+        XCTAssertTrue(pitch?.text.contains("this device holds the only key") ?? false,
+                      "device words, not browser words")
+
+        await io.tap("Sign in")
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "savePasskey" },
+                      "the host is asked to open its sign-in")
+
+        // The app signs in; the step's settle poll notices on its own.
+        signedIn = true
+        let poll = io.pendingDelays.last { $0.0 == 700 }
+        XCTAssertNotNil(poll, "the keys step arms a settle poll")
+        poll?.1()
+        await io.settle()
+        let keys = io.records.first { $0.step == "keys" }
+        XCTAssertEqual(keys?.label, "Your space's key is saved with your Eleven account")
+        XCTAssertEqual(keys?.value, "native")
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "markSetupComplete" }, "carried on to finish")
+    }
+
+    // MARK: input.confirm — an email answered as a name
+
+    // Twin of "setup: an email answered as a name is confirmed, not swallowed"
+    // in test/flow.test.mjs. Both engines must hold the answer back until the
+    // person confirms it: nothing recorded, no setMyName, no move on.
+    func testEmailAnsweredAsNameIsConfirmed() async throws {
+        let flow = try moduleFlow("setup")
+        let io = Harness()
+        io.verbResults["setMyName"] = .string("ok")
+        io.verbResults["setGroupName"] = .string("ok")
+        let env = nativeEnv(name: "", space: "") // no name yet: the question is asked
+        let engine = FlowEngine(flow: flow, env: env, io: io)
+        engine.start()
+        await io.settle()
+        defer { withExtendedLifetime(engine) {} }
+
+        await io.answer("paul@rslw.com")
+        XCTAssertTrue(io.transcript.last?.text.contains("That's an email address") ?? false,
+                      "the confirm step must come up")
+        XCTAssertFalse(io.verbLog.contains { $0.0 == "setMyName" }, "nothing set yet")
+        XCTAssertFalse(io.records.contains { $0.step == "name" }, "nothing recorded yet")
+
+        await io.tap("Use it anyway")
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "setMyName" })
+        XCTAssertEqual(io.records.filter { $0.step == "name" }.count, 1,
+                       "the confirm records the NAME step, once")
+        XCTAssertTrue(io.transcript.contains { $0.extra.key == "q-group" },
+                      "carried on to the space name")
+    }
+
+    // Twin of the looksLikeEmail cases in test/flow.test.mjs.
+    func testLooksLikeEmail() {
+        for yes in ["paul@rslw.com", " Ada@example.co.uk ", "a.b+c@sub.domain.org"] {
+            XCTAssertTrue(looksLikeEmail(yes), yes)
+        }
+        for no in ["Ada", "Ada @ the shop", "@ada", "ada@", "ada@localhost", "", "two@parts@here.com"] {
+            XCTAssertFalse(looksLikeEmail(no), no)
+        }
     }
 
     // MARK: the native joiner welcome run

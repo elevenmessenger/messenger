@@ -282,7 +282,9 @@ struct FlippedChatFeed: UIViewRepresentable {
             // subscribe — which delivers a parked model's messages right here,
             // before the first layout). Always use the emitted value: the
             // property itself still holds the old one mid-publish.
-            model.$messages
+            // feedMessages, not messages: the main feed's list leaves out
+            // thread-only replies (they live in the reply-thread view).
+            model.$feedMessages
                 .removeDuplicates()
                 .sink { [weak self] in self?.setMessages($0) }
                 .store(in: &cancellables)

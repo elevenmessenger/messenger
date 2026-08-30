@@ -52,6 +52,7 @@ struct LChatMacApp: App {
         Window("Eleven", id: "main") {
             RootView()
                 .environmentObject(app)
+                .environmentObject(appDelegate.gentleReminder)
                 .frame(minWidth: 820, minHeight: 560)
                 .onAppear { appDelegate.appState = app }
                 .onOpenURL { url in
@@ -130,6 +131,11 @@ struct LChatMacApp: App {
             CommandMenu("Message") {
                 Button("Reply to Latest Message") { app.replyLatestTick += 1 }
                     .keyboardShortcut("r", modifiers: .command)
+                // ⌘R's thread-pane twin (thread-pane spec §3.5): opens the
+                // latest message's thread in the docked pane instead of
+                // staging a reply on the channel bar.
+                Button("Reply in Thread to Latest Message") { app.replyInThreadLatestTick += 1 }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("React to Latest Message") { app.reactLatestTick += 1 }
                     .keyboardShortcut("t", modifiers: .command)
             }
@@ -199,8 +205,19 @@ struct LChatMacApp: App {
 // we display it, and a tap jumps to that instance.
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var appState: MacAppState?
-    let updaterController = SPUStandardUpdaterController(
-        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    // Gentle update reminders (UpdaterUI): scheduled checks publish into this
+    // instead of popping Sparkle's dialog; the rail shows the indicator.
+    let gentleReminder: GentleUpdateReminder
+    let updaterController: SPUStandardUpdaterController
+
+    override init() {
+        let reminder = GentleUpdateReminder()
+        gentleReminder = reminder
+        updaterController = SPUStandardUpdaterController(
+            startingUpdater: true, updaterDelegate: nil, userDriverDelegate: reminder)
+        reminder.updater = updaterController.updater
+        super.init()
+    }
 
     // Every activation pulls the vault — switching back from the browser or
     // another Mac is exactly when a home-page change is freshest.
@@ -293,6 +310,9 @@ final class MacAppState: ObservableObject {
     // Ticks like the two above — pressing the same shortcut twice must fire
     // twice — consumed by whichever native feed is on screen.
     @Published var replyLatestTick = 0
+    // Message ▸ Reply in Thread to Latest Message (⇧⌘R) — ⌘R's docked-pane
+    // twin, the same tick shape.
+    @Published var replyInThreadLatestTick = 0
     @Published var reactLatestTick = 0
     // File → New Space (and anything else app-level) asks for the create flow
     // by bumping this; RootView owns the takeover and opens on the tick.

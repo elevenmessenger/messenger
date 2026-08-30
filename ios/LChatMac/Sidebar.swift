@@ -21,6 +21,9 @@ struct Sidebar: View {
     // this Mac is signed in with at least one space — the web's gate). The
     // takeover itself is RootView's (app.requestCreateSpace bumps the tick).
     @State private var spacesOffered = false
+    // Gentle update reminders (UpdaterUI): a scheduled Sparkle check that
+    // found an update publishes here instead of popping its dialog.
+    @EnvironmentObject var updates: GentleUpdateReminder
 
     // The rail shows favourites ONLY when any exist; otherwise up to nine
     // spaces. Everything else lives in the "…" menu — archived spaces at its
@@ -51,6 +54,12 @@ struct Sidebar: View {
                 // goes-to-eleven flow) — joining stays on the web/sign-in.
                 if spacesOffered && signOut.sessionExists && !app.instances.isEmpty {
                     createButton
+                }
+                // The unobtrusive update indicator (the Rogue Amoeba shape):
+                // sits in the rail's flow like any other control — never a
+                // dialog, never floating — until clicked or the update ships.
+                if let version = updates.availableVersion {
+                    updateButton(version)
                 }
             }
             // Top inset clears the floating traffic-light controls (title bar hidden).
@@ -133,6 +142,27 @@ struct Sidebar: View {
         }
         .buttonStyle(.plain)
         .railTooltip("Create a New Space")
+    }
+
+    // The rail's update indicator: same quiet-circle chrome as "+" and "…",
+    // tinted so it reads as news rather than another verb — but the tint is
+    // never the only signal (the arrow glyph + tooltip carry it too). Click
+    // hands over to Sparkle's standard, now user-initiated, flow.
+    private func updateButton(_ version: String) -> some View {
+        Button {
+            updates.install()
+        } label: {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Color.accentColor.opacity(0.15)))
+                .frame(maxWidth: .infinity)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .railTooltip("Update Available — Eleven \(version)")
+        .accessibilityLabel("Update available: Eleven \(version)")
     }
 
     // Everything not on the rail, behind a quiet ellipsis circle (Discord's

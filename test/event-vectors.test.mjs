@@ -3,7 +3,7 @@ import { allVectors } from "./event-vectors/index.js";
 // The reply-thread rollup is tested against the REAL implementation (chat.js
 // exports both as pure functions), not a reconstruction — grouping rules are
 // too easy to fork silently.
-import { viewItems, replyTarget } from "../web/static/apps/chat.js";
+import { viewItems, replyTarget, inMainFeed, bySidIndex } from "../web/static/apps/chat.js";
 // Views fold against the REAL app (views.js exports it) — its whole job is
 // clamping hostile events, so a reconstruction would test the wrong thing.
 import { viewsApp } from "../web/static/apps/views.js";
@@ -71,7 +71,7 @@ function testChatMsgFold(state, event, meta) {
       uid: event.uid || "",
       ts: raw.ts,
       attachments: raw.attachments || [],
-      reply: event.replyTo ? { id: event.replyTo.id || 0, name: event.replyTo.name || "", snippet: event.replyTo.snippet || "" } : null,
+      reply: event.replyTo ? { id: event.replyTo.id || 0, name: event.replyTo.name || "", snippet: event.replyTo.snippet || "", thread: !!event.replyTo.thread } : null,
       actions: raw.actions || [],
       action: !!event.action,
       warn: !!event.warn,
@@ -295,8 +295,59 @@ allVectors.chat.forEach((vector) => {
         assert.strictEqual(msg.reply.id, vector.expected_fold_event.replyTo.id, "reply id should match");
         assert.strictEqual(msg.reply.name, vector.expected_fold_event.replyTo.name, "reply name should match");
         assert.strictEqual(msg.reply.snippet, vector.expected_fold_event.replyTo.snippet, "reply snippet should match");
+        // The thread flag (additive): true only when the payload says so —
+        // absent folds to false, so pre-flag history stays an inline reply.
+        assert.strictEqual(msg.reply.thread, !!vector.expected_fold_event.replyTo.thread, "reply.thread should match the payload's flag");
       } else {
         assert.strictEqual(msg.reply, null, "reply should be null");
+      }
+      // Main-feed visibility — against the REAL predicate and the REAL
+      // transcript filter. expected_main_feed_visible is evaluated WITH the
+      // quoted root in the loaded window (seeded here from the replyTo
+      // snapshot): a thread-only reply then never lists in the feed (its
+      // root's tally is its only trace there); a quote reply lists as always.
+      // With the root paged out EVERY reply shows — the degradation the
+      // thread_reply_root_unloaded vector pins.
+      if (vector.expected_main_feed_visible !== undefined) {
+        const rt = vector.decrypted_payload.replyTo;
+        const seeded = rt
+          ? testChatMsgFold(result, { type: "chat.msg", name: rt.name, text: rt.snippet, ts: msg.ts - 1000 }, { id: rt.id, ts: msg.ts - 1000 })
+          : result;
+        assert.strictEqual(inMainFeed(msg, bySidIndex(seeded.msgs)), vector.expected_main_feed_visible, "inMainFeed (root loaded) should match expected_main_feed_visible");
+        const shown = viewItems(seeded.msgs, { mainFeed: true }).some((i) => i.sid === msg.sid);
+        assert.strictEqual(shown, vector.expected_main_feed_visible, "the transcript filter (root loaded) should agree with expected_main_feed_visible");
+        assert.strictEqual(viewItems(seeded.msgs).some((i) => i.sid === msg.sid), true, "the unfiltered list (thread view) always keeps the reply");
+        assert.strictEqual(inMainFeed(msg, bySidIndex(result.msgs)), true, "root NOT loaded — every reply shows inline (nowhere else could carry it)");
+        assert.strictEqual(viewItems(result.msgs, { mainFeed: true }).some((i) => i.sid === msg.sid), true, "the transcript filter agrees: rootless → shown");
+      }
+    });
+  }
+
+  // Main-feed visibility over a folded SEQUENCE, against the REAL filter: a
+  // thread-flagged reply hides only while its resolved root is in the
+  // sequence (root loaded → its bubble carries the tally); rootless it shows
+  // inline; every other message shows.
+  if (vector.message_sequence && vector.expected_main_feed) {
+    test(`chat main feed: ${vector.name} — thread replies hide only under a loaded root`, () => {
+      let state = { msgs: [] };
+      for (const step of vector.message_sequence) {
+        const event = { type: "chat.msg", ...step.decrypted_payload };
+        const meta = { id: step.server_message.id, ts: step.server_message.created_at * 1000 };
+        state = testChatMsgFold(state, event, meta);
+      }
+      const bySid = bySidIndex(state.msgs);
+      const main = viewItems(state.msgs, { mainFeed: true });
+      const shown = new Set(main.map((i) => i.sid));
+      for (const [sid, visible] of Object.entries(vector.expected_main_feed)) {
+        assert.strictEqual(shown.has(Number(sid)), visible, `message ${sid} should be ${visible ? "shown in" : "hidden from"} the main feed`);
+        assert.strictEqual(inMainFeed(state.msgs.find((x) => x.sid === Number(sid)), bySid), visible, `inMainFeed(${sid}) should be ${visible}`);
+      }
+      assert.strictEqual(viewItems(state.msgs).length, state.msgs.length, "the unfiltered list (thread view) keeps every message");
+      if (vector.expected_threads) {
+        const mainBySid = new Map(main.map((i) => [i.sid, i]));
+        for (const [root, count] of Object.entries(vector.expected_threads.reply_counts)) {
+          assert.strictEqual(mainBySid.get(Number(root))?.replyCount, count, `root ${root}'s transcript tally should still count hidden thread replies`);
+        }
       }
     });
   }

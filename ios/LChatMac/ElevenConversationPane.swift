@@ -65,6 +65,18 @@ struct ElevenConversationPane: View {
                 }
             }
             m?.openDiscover = { showDiscover = true }
+            // The key step's "Sign in": open Settings, where Sign in with
+            // Eleven lives (the same window /themes opens for the theme
+            // picker). The conversation doesn't run the ceremony itself —
+            // it waits, and its settle picks the session up when it lands.
+            m?.signInToEleven = {
+                NSApp.activate(ignoringOtherApps: true)
+                if NSApp.responds(to: Selector(("showSettingsWindow:"))) {
+                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                } else {
+                    NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+                }
+            }
             // Outgoing payloads stamp the SavedInstance's name — persist a
             // flow rename, the way MacSettingsView persists a manual one.
             m?.onNameSet = { name in

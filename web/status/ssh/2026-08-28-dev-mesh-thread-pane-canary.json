@@ -1,0 +1,11 @@
+{
+  "date": "2026-08-28",
+  "operator": "Paul Campbell",
+  "window": "21:30–23:30 UTC",
+  "why": "dev mesh: stood up the thread-pane canary (test-thread-pane.fi.dev.11ch.at) and pinned the web stack's build on it for a hands-on pass",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1462",
+    "https://github.com/elevenmessenger/messenger/pull/1463",
+    "https://github.com/elevenmessenger/messenger/pull/1464"
+  ]
+}
