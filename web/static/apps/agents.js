@@ -14,6 +14,7 @@
 // Relative import (not "/static/apps.js") so the reducer is exercisable in
 // Node tests while still resolving to /static/apps.js in the browser.
 import { defineApp, namespace } from "../apps.js";
+import { ICON_TERMINAL_SQUARE } from "../icons.js";
 
 // The wire vocabulary is session.* (the spec's naming, decided 2026-08-28) —
 // the app's NAME stays "agents", so the namespace is declared separately.
@@ -76,7 +77,8 @@ export const app = defineApp({
   namespace: "session",
   title: "Agents",
   blurb: "Steer Claude Code sessions on a shared workstation", // sidebar subtitle (sync w/ native)
-  glyph: "🛠️",
+  glyph: "🛠️", // the fallback; `logo` is what actually renders on the web
+  logo: ICON_TERMINAL_SQUARE,
   symbol: "terminal", // native chrome: SF Symbols name (docs/icons.md)
   // Sessions are steered together — the app lives in a group chat beside the
   // bridge member. One shared instance; every member sees the same board.

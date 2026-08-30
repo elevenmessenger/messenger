@@ -492,6 +492,11 @@ select:disabled { opacity: 0.5; cursor: default; }
   flex-direction: column;
   align-self: flex-start; /* shrink to the bubble width (me overrides to flex-end) */
   max-width: 78%;
+  /* A flex item's automatic minimum size is its MIN-CONTENT width, which for a
+     fenced code block is its longest line — that floors the bubble wider than
+     max-width and pushes the feed sideways. Zero it so max-width actually caps
+     the bubble and the <pre> scrolls inside itself (overflow-x below). */
+  min-width: 0;
   margin-top: 10px;
   position: relative; /* anchors hover affordances + the swipe-to-reply icon */
   touch-action: pan-y; /* vertical scroll stays native; we handle horizontal swipes */
@@ -2668,6 +2673,9 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
   width: 32px; height: 30px; border: none; border-radius: 8px; background: transparent;
   font-size: 15px; line-height: 1; color: var(--ink); cursor: var(--ui-cursor, pointer);
 }
+/* Marks are SVG icons (the shell's own) or an app's logo — sized here so every
+   button's mark lands on the same optical centre, whatever it came from. */
+.view-toggle-btn svg { width: 17px; height: 17px; display: block; }
 .view-toggle-btn.active { background: var(--panel); box-shadow: 0 1px 4px var(--shadow); }
 
 /* App-thread Views: the Chat pane (#app-pane) + the Interface pane

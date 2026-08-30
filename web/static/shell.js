@@ -858,7 +858,7 @@ const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server en
 const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000;
 
 // The UI icon set (web/static/icons.js — Lucide idiom, docs/icons.md).
-import { ICON_REPLY, ICON_THREAD, ICON_X, ICON_EDIT, ICON_REACT, ICON_TRASH, ICON_PLAY, ICON_PIN, ICON_MUTE, ICON_REPORT, ICON_COPY, ICON_LINK, ICON_CHEVRON_DOWN, ICON_CHEVRON_LEFT, ICON_MORE_VERTICAL, ICON_BRAIN, ICON_WRENCH } from "/static/icons.js";
+import { ICON_REPLY, ICON_THREAD, ICON_X, ICON_EDIT, ICON_REACT, ICON_TRASH, ICON_PLAY, ICON_PIN, ICON_MUTE, ICON_REPORT, ICON_COPY, ICON_LINK, ICON_CHEVRON_DOWN, ICON_CHEVRON_LEFT, ICON_MORE_VERTICAL, ICON_BRAIN, ICON_WRENCH, ICON_MESSAGE_CIRCLE, ICON_COLUMNS } from "/static/icons.js";
 
 
 const app = document.getElementById("app");
@@ -3944,24 +3944,28 @@ function paintViewToggle(id) {
   const narrow = matchMedia("(max-width: 720px)").matches;
   const active = narrow && view === "split" ? "chat" : view;
   toggle.textContent = "";
-  const mk = (label, sym, isActive, splitOnly, onTap) => {
+  // Every button carries a MARK: the shell's own views use in-code SVG icons,
+  // an app's uses its `logo` (falling back to its emoji glyph only if it
+  // declares none) — so the bar reads as one set of line icons on one optical
+  // centre, not a mix of emoji and box-drawing characters.
+  const mk = (label, mark, isActive, splitOnly, onTap) => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "view-toggle-btn" + (isActive ? " active" : "") + (splitOnly ? " split-only" : "");
     b.title = label;
     b.setAttribute("aria-label", label);
     b.setAttribute("aria-pressed", String(isActive));
-    b.textContent = sym;
+    if (typeof mark === "string") b.innerHTML = mark; // static in-code SVG, never user content
+    else appGlyphInto(b, mark); // an app: its logo, else its glyph
     b.onclick = onTap;
     return b;
   };
   toggle.append(
-    mk("Chat", "💬", active === "chat", false, () => setAppThreadView(id, "chat")),
-    mk("Split", "◫", active === "split", true, () => setAppThreadView(id, "split")),
+    mk("Chat", ICON_MESSAGE_CIRCLE, active === "chat", false, () => setAppThreadView(id, "chat")),
+    mk("Split", ICON_COLUMNS, active === "split", true, () => setAppThreadView(id, "split")),
   );
   if (companion) {
-    const glyph = (appByName(owner) || {}).glyph || "▦";
-    toggle.append(mk("Interface", glyph, active === "interface", false, () => setAppThreadView(id, "interface")));
+    toggle.append(mk("Interface", appByName(owner) || {}, active === "interface", false, () => setAppThreadView(id, "interface")));
     return;
   }
   // Group chat: one button per added app. Tapping one shows THAT app — beside
@@ -3971,7 +3975,7 @@ function paintViewToggle(id) {
   const sel = groupAppSelection(id);
   for (const a of groupApps) {
     toggle.append(
-      mk(a.title || a.name, a.glyph || "▦", active === "interface" && sel === a.name, false, () => {
+      mk(a.title || a.name, a, active === "interface" && sel === a.name, false, () => {
         const cur = appThreadView[id] || "chat";
         const wasSel = groupAppSelection(id);
         groupAppView[id] = a.name;

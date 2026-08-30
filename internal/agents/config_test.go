@@ -60,3 +60,31 @@ func TestLoadConfigPlainNeedsNoRoots(t *testing.T) {
 		t.Error("plain not kept")
 	}
 }
+
+// The worktree a scoped session runs in is brand new, so Claude Code ignores
+// the repo's .claude/settings.json unless the root's copy is handed in
+// explicitly. Pin that the flag is passed when (and only when) it exists.
+func TestSpawnPassesRootSettings(t *testing.T) {
+	root := t.TempDir()
+	s := &session{root: root, worktree: filepath.Join(root, "wt")}
+	if got := settingsArgs(s); len(got) != 0 {
+		t.Errorf("no settings file: got %v, want none", got)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, ".claude", "settings.json")
+	if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := settingsArgs(s)
+	if len(got) != 2 || got[0] != "--settings" || got[1] != p {
+		t.Errorf("got %v, want --settings %s", got, p)
+	}
+	// A plain (worktree-less) session runs somewhere Claude Code may well
+	// have trusted already; nothing to hand in.
+	plain := &session{root: root}
+	if got := settingsArgs(plain); len(got) != 0 {
+		t.Errorf("plain session: got %v, want none", got)
+	}
+}

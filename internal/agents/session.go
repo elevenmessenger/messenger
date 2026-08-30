@@ -99,6 +99,15 @@ func (s *session) spawn(command string, extraArgs []string, logf func(string, ..
 		"--verbose",
 		"--append-system-prompt", "You are driven from a shared group chat; each prompt is prefixed with the speaker's name, and several people may steer you.",
 	}, extraArgs...)
+	// A scoped session runs in a FRESH worktree, which Claude Code has never
+	// seen — so it treats the checkout as untrusted and ignores the repo's
+	// own .claude/settings.json ("this workspace has not been trusted"),
+	// leaving the session with no allowlist at all. Hand the ROOT's settings
+	// in explicitly: settings passed by the parent process aren't subject to
+	// the workspace trust gate, and the operator already granted this root by
+	// naming it in agents.json — the worktree is the same repo. That restores
+	// the design's intent: the repo's existing guardrails govern the session.
+	args = append(args, settingsArgs(s)...)
 	cmd := exec.Command(command, args...)
 	cmd.Dir = dir
 	stdin, err := cmd.StdinPipe()
@@ -215,6 +224,24 @@ func (s *session) removeWorktree(logf func(string, ...any)) {
 		logf("agents: %s: worktree remove: %v: %s", s.name, err, strings.TrimSpace(string(out)))
 	}
 	s.worktree = ""
+}
+
+// settingsArgs is the --settings flag (or nothing) for a session — split out
+// so the rule is testable without spawning a process.
+func settingsArgs(s *session) []string {
+	if s.worktree == "" {
+		return nil
+	}
+	rootSettings := filepath.Join(s.root, ".claude", "settings.json")
+	if !fileExists(rootSettings) {
+		return nil
+	}
+	return []string{"--settings", rootSettings}
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
 }
 
 func isGitRepo(dir string) bool {
