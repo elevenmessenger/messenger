@@ -336,6 +336,17 @@ final class ReplyThreadVectorTests: XCTestCase {
                    "an empty conversion is a no-op")
   }
 
+  func testClaimConvertsCapsOneEventsIDs() {
+    // The server caps a blob at 64KB and can't read it, so a hostile client
+    // could name thousands of ids in one event — and the claim map is never
+    // pruned. Web twin: "a conversion's id list is capped…" in apps.test.mjs.
+    var claims: [Int64: ChatFeedModel.ThreadConvert] = [:]
+    ChatFeedModel.claimConverts(&claims, root: 1, ids: Array(1000..<6000), at: 9)
+    XCTAssertEqual(claims.count, ChatFeedModel.maxConvertIDs,
+                   "capped, far above any real chain")
+    XCTAssertEqual(ChatFeedModel.maxConvertIDs, 2000, "and the same cap the web uses")
+  }
+
   func testConvertedRootsFlattensNestingAndDropsCycles() {
     // Threads don't nest: a claim whose root was itself converted resolves
     // through to the outermost root.

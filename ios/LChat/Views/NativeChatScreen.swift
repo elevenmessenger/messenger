@@ -486,7 +486,14 @@ struct NativeChatScreen: View {
             // body is a long chain, and the alert inline pushed the type-checker
             // over its budget.
             .modifier(ConvertToThreadConfirm(target: $convertTarget) { root, ids in
-                model.convertToThread(root: root, ids: ids)
+                // A conversion that can't reach the server has to SAY so:
+                // nothing about a failed one is visible — the chain stays
+                // where it was, exactly as if nobody had converted anything —
+                // so after confirming a one-way act the reader would be left
+                // believing it happened. The inline note bar, never a toast.
+                if !model.convertToThread(root: root, ids: ids) {
+                    showFeedNote("Those replies didn't move — you're offline.")
+                }
             })
             // An iPad multitasking resize can flip the size class with a
             // thread open — the presentation follows live (threadDocked is

@@ -1284,6 +1284,17 @@ await test("chat: claimConverts — the oldest conversion owns a message, repeat
   assert.equal(claimConverts({}, 1, [], 50), null, "an empty conversion is a no-op");
 });
 
+await test("chat: a conversion's id list is capped, so one payload can't blow up the claim map", () => {
+  // The server caps a blob at 64KB and can't read it, so a hostile client could
+  // name thousands of ids in one event — and the claim map is never pruned.
+  const huge = { type: "chat.convert", root: 1, ids: Array.from({ length: 5000 }, (_, i) => 1000 + i) };
+  const state = chatApp.reduce({ msgs: [] }, huge, { id: 9 });
+  assert.equal(Object.keys(state.converts).length, 2000, "capped, far above any real chain");
+  // A normal conversion is untouched by the cap.
+  const ok = chatApp.reduce({ msgs: [] }, { type: "chat.convert", root: 1, ids: [2, 3] }, { id: 9 });
+  assert.deepEqual(Object.keys(ok.converts), ["2", "3"]);
+});
+
 await test("chat: convertedRoots flattens nesting and drops cycles", () => {
   // Threads don't nest: a claim whose root was itself converted resolves
   // through to the outermost root.

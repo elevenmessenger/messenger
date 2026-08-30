@@ -920,15 +920,25 @@ public final class ChatFeedModel: ObservableObject {
     /// because a tap must feel instant; a conversion is a confirmed, one-way
     /// act and can wait for its own echo, which keeps the claim map keyed
     /// purely on real server ids).
-    public func convertToThread(root: Int64, ids: [Int64]) {
-        guard root > 0, !ids.isEmpty, key != nil, let socket, socket.isLive else { return }
+    ///
+    /// Returns false on a down socket, and the caller MUST say so: nothing
+    /// about a failed conversion is visible — the chain simply stays where it
+    /// was, which is exactly what it looks like when nobody converted anything
+    /// — so after confirming a one-way act the reader would be left believing
+    /// it happened.
+    @discardableResult
+    public func convertToThread(root: Int64, ids: [Int64]) -> Bool {
+        guard root > 0, !ids.isEmpty, key != nil, let socket, socket.isLive else { return false }
         var payload = MessagePayload(type: "threadconvert",
                                      name: myScreenName,
                                      ts: Int64(Date().timeIntervalSince1970 * 1000))
         payload.root = root
-        payload.ids = ids
+        payload.ids = Array(ids.prefix(Self.maxConvertIDs))
         if !myUserId.isEmpty { payload.uid = myUserId }
+        // The guard above IS the check: the encrypt + write happen off-main and
+        // report nothing back, exactly as every other send here does.
         encryptAndSend(payload, via: socket)
+        return true
     }
 
     /// Fold one convert event (live or from history). The claim map is the
@@ -937,6 +947,11 @@ public final class ChatFeedModel: ObservableObject {
     /// the same feed. `at` is the convert MESSAGE's own server id, which is the
     /// tie-break between two people converting overlapping chains.
     func applyConvertEvent(_ p: MessagePayload, at: Int64) {
+        // Tamper-evidence, like every other live payload — and like the SAME
+        // event arriving in a history page, which gossips via `stored`. Before
+        // the guards below: a malformed conversion is still a message that
+        // reached us, and its chain head still counts.
+        noteGossip(p, own: p.uid == myUserId)
         guard p.isThreadConvertEvent, let root = p.root, let ids = p.ids else { return }
         guard Self.claimConverts(&converts, root: root, ids: ids, at: at) else { return }
         var list = messages
@@ -1322,21 +1337,23 @@ public final class ChatFeedModel: ObservableObject {
                 if wantGroupApps, let e = Self.groupAppsEvent(row.blob, key: key) {
                     events.append((row.id, e))
                 }
-                // Reaction events live in history as ordinary encrypted rows —
-                // collect them here (row order = chronological) and fold them
-                // after the page's messages have merged.
-                if let p = try? key.decryptJSON(MessagePayload.self, blob: row.blob),
-                   p.isReactionEvent {
+                // Reaction and conversion events live in history as ordinary
+                // encrypted rows. ONE decrypt for both questions (and the
+                // renderable projection below re-reads the blob only for rows
+                // that are neither) — this loop is the one Perf watches, and
+                // every extra decrypt here is paid per row of every page.
+                let event = try? key.decryptJSON(MessagePayload.self, blob: row.blob)
+                // Collected in row order (chronological) and folded after the
+                // page's messages have merged.
+                if let p = event, p.isReactionEvent {
                     reacts.append(p)
                     continue
                 }
-                // "Convert to thread" events live in history the same way.
-                // They render as nothing, so they're kept for their claims —
+                // A conversion renders as nothing, so it's kept for its claims —
                 // and mirrored to the store, so a cold open from disk shows a
                 // converted chain already in its thread instead of inline for
                 // the moment before the network page re-folds it.
-                if let p = try? key.decryptJSON(MessagePayload.self, blob: row.blob),
-                   p.isThreadConvertEvent {
+                if let p = event, p.isThreadConvertEvent {
                     converted.append((row.id, p))
                     toStore.append(.init(id: row.id, at: row.created_at, edited: false,
                                          reactions: [], payload: p))
@@ -1452,18 +1469,13 @@ public final class ChatFeedModel: ObservableObject {
             let at = frame.created_at ?? 0
             let wantGroupApps = threadKind == "group"
             let myUserId = self.myUserId // captured — the decrypt closure runs off-main
-            // A stored frame is either an encrypted reaction event or a
+            // A stored frame is an encrypted reaction event, a conversion, or a
             // chat/app message (with an optional group-apps projection) —
             // decrypt off-main either way, then fold the right shape on main.
             decryptThenFold({ () -> InboundStored? in
-                if let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
-                   p.isReactionEvent {
-                    return .reaction(p)
-                }
-                if let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
-                   p.isThreadConvertEvent {
-                    return .convert(p)
-                }
+                let event = try? key.decryptJSON(MessagePayload.self, blob: blob)
+                if let p = event, p.isReactionEvent { return .reaction(p) }
+                if let p = event, p.isThreadConvertEvent { return .convert(p) }
                 let payload = Self.renderable(blob, key: key, group: wantGroupApps,
                                               myUserId: myUserId)
                 return .message(payload,
@@ -1964,6 +1976,9 @@ public final class ChatFeedModel: ObservableObject {
     // Web twin: chat.js's chat.convert fold. Pinned by the convert_* vectors in
     // test/event-vectors/chat.json.
 
+    /// How many ids one conversion may claim (web twin: MAX_CONVERT_IDS).
+    static let maxConvertIDs = 2000
+
     /// One conversion's claim on a message: the thread it moved into, and the
     /// server id of the CONVERT EVENT that said so (the tie-break).
     public struct ThreadConvert: Equatable, Sendable {
@@ -1982,12 +1997,17 @@ public final class ChatFeedModel: ObservableObject {
     /// OLDEST conversion (lowest `at`) owns a message, and re-folding one
     /// changes nothing. Ties are impossible — `at` is a server message id.
     /// Returns false when nothing changed. Mirrors chat.js's claimConverts.
+    ///
+    /// `ids` is capped: a hostile client could name thousands in one payload
+    /// (the server caps a blob at 64KB and can't read it) and the claim map is
+    /// never pruned. The cap is far above any real chain — a conversation with
+    /// more than this many inline replies to one message doesn't exist.
     @discardableResult
     nonisolated static func claimConverts(_ claims: inout [Int64: ThreadConvert],
                                           root: Int64, ids: [Int64], at: Int64) -> Bool {
         guard root > 0, at > 0 else { return false }
         var changed = false
-        for sid in ids {
+        for sid in ids.prefix(maxConvertIDs) {
             guard sid > 0, sid != root else { continue } // a root is never inside its own thread
             if let prev = claims[sid], prev.at <= at { continue } // an older conversion owns it
             claims[sid] = ThreadConvert(root: root, at: at)

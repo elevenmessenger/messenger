@@ -349,11 +349,20 @@ function convertChain(m, ctx, anchor) {
 
 // The confirm is deliberate, not ceremony: this reorganises the chat for
 // EVERYONE and, in v1, can't be undone (see convertConfirm).
+//
+// A conversion that can't reach the server has to SAY so. Nothing about a
+// failed one is visible — the chain simply stays where it was, which is
+// exactly what it looks like when nobody converted anything — so after
+// confirming a one-way act the reader would be left believing it happened. The
+// answer is an ordinary private notice in the feed (inline, "only visible to
+// you"), never a floating toast.
 function convertToThread(m, ctx, anchor) {
   const ids = convertChain(m, ctx, anchor);
   if (!ids.length) return;
   if (!confirm(convertConfirm(ids.length))) return;
-  host.convert(ctx.threadId, m.sid, ids);
+  Promise.resolve(host.convert(ctx.threadId, m.sid, ids)).then((sent) => {
+    if (!sent) addLocalNotice(ctx, { text: "Those replies didn't move — the connection dropped. Try again once you're back online.", short: "Couldn't move those replies" });
+  });
 }
 
 // activeThreadPane: the open reply-thread controller for a mounted thread
@@ -586,6 +595,21 @@ export function inlineChainIds(msgs, rootSid) {
   }
   return out;
 }
+
+// Does a conversion name this sid? The O(1) question the message fold asks
+// before paying for a re-stamp — cheap enough to ask on every arrival, and
+// false for every message in the overwhelming case of a chat where nobody has
+// converted anything.
+function converted(s, sid) {
+  return !!(sid && s.converts && s.converts[sid]);
+}
+
+// A hostile client could name thousands of ids in one payload (the server caps
+// a blob at 64KB and can't read it), and the claim map is never pruned — so the
+// fold takes a generous slice rather than however many arrived. Far above any
+// real chain: a conversation with more than this many inline replies to one
+// message doesn't exist.
+const MAX_CONVERT_IDS = 2000;
 
 // The one wording for the conversion's confirm, so web, Mac and iOS ask the
 // same question — pluralised and locale-grouped like every displayed count.
@@ -938,7 +962,8 @@ export const app = defineApp({
           const msgs = s.msgs.slice();
           msgs[idx] = { ...msgs[idx], sid, ts: e.ts || msgs[idx].ts, pending: false, slow: false };
           msgs.sort(bySidPendingLast);
-          return { ...s, msgs: s.converts ? applyConverts(msgs, s.converts) : msgs };
+          // It has a real sid now, so a conversion could already name it.
+          return { ...s, msgs: converted(s, sid) ? applyConverts(msgs, s.converts) : msgs };
         }
       }
       const raw = { name: e.name || "", text, ts: e.ts || ((meta && meta.ts) || 0) };
@@ -984,11 +1009,13 @@ export const app = defineApp({
       ];
       msgs.sort(bySidPendingLast);
       // A message can arrive AFTER the conversion that moves it (an older page
-      // paging in, an out-of-order live frame, a reconnect catch-up): re-stamp
-      // so it lands in its thread rather than inline. Skipped entirely — not
-      // even a pass over the list — in the overwhelming case of a chat where
-      // nobody has converted anything.
-      return { ...s, msgs: s.converts ? applyConverts(msgs, s.converts) : msgs };
+      // paging in, an out-of-order live frame, a reconnect catch-up): stamp it
+      // so it lands in its thread rather than inline. ONLY when a conversion
+      // actually names this sid — every other message's stamp is unchanged by
+      // an arrival (a claim resolves against the claim map alone, never against
+      // the loaded window), so a history page of a hundred rows does one O(1)
+      // lookup each instead of a hundred full re-resolutions.
+      return { ...s, msgs: converted(s, sid) ? applyConverts(msgs, s.converts) : msgs };
     },
     // An inline reply chain converted into a thread: the ids now live in the
     // thread rooted at `root`. Never a wire type — shell.js recognises the
@@ -1000,7 +1027,7 @@ export const app = defineApp({
     [N.ev("convert")]: (s, e, meta) => {
       const at = (meta && meta.id) || 0; // the convert event's own server id
       const root = Number(e.root) || 0;
-      const ids = Array.isArray(e.ids) ? e.ids : [];
+      const ids = Array.isArray(e.ids) ? e.ids.slice(0, MAX_CONVERT_IDS) : [];
       if (!at || !root || !ids.length) return s;
       const converts = claimConverts(s.converts || {}, root, ids, at);
       if (!converts) return s;

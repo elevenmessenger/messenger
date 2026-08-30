@@ -414,7 +414,14 @@ struct NativeFeedView: View {
         ) { target in
             Button("Cancel", role: .cancel) { convertTarget = nil }
             Button("Move") {
-                model.convertToThread(root: target.root, ids: target.ids)
+                // A conversion that can't reach the server has to SAY so:
+                // nothing about a failed one is visible — the chain stays where
+                // it was, exactly as if nobody had converted anything — so
+                // after confirming a one-way act the reader would be left
+                // believing it happened. The inline note bar, never a toast.
+                if !model.convertToThread(root: target.root, ids: target.ids) {
+                    showFeedNote("Those replies didn't move — you're offline.")
+                }
                 convertTarget = nil
             }
         } message: { target in
