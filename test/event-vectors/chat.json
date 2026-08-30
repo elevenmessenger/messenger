@@ -194,6 +194,12 @@
           }
         }
       ],
+      "expected_thread_list": {
+        "note": "The root paged out, so the row is headed by the snapshot its FLAGGED reply carries (root_loaded false) — the same stand-in the thread view's own header uses. The thread is still listed: it is exactly what a member came looking for.",
+        "rows": [
+          { "root": 100, "root_loaded": false, "name": "Alice", "snippet": "Hello everyone", "count": 1 }
+        ]
+      },
       "expected_main_feed": {
         "105": true
       }
@@ -353,6 +359,12 @@
         ],
         "104": []
       },
+      "expected_thread_list": {
+        "note": "The Threads list's rows, in the order it shows them (web threadListItems(msgs); native ChatFeedModel.threadListItems(_:)). One row per thread ROOT: the line you recognise it by, how many replies it holds, and whether that root is in the loaded window. Membership is exactly threadRootOf/threadRootID(of:) — the same read the root's 'N Replies' tally makes — so an inline quote chain contributes NO row. Order is by the thread's LAST message under the feed's own comparator (confirmed by id, a still-pending optimistic copy last), newest thread first. Here only 104 is in a thread, so there is ONE row (root 100, one reply) — the three inline replies 101/102/103 list nothing.",
+        "rows": [
+          { "root": 100, "root_loaded": true, "name": "Alice", "snippet": "Hello everyone", "count": 1 }
+        ]
+      },
       "expected_main_feed": {
         "100": true,
         "101": true,
@@ -453,6 +465,10 @@
           302
         ],
         "302": []
+      },
+      "expected_thread_list": {
+        "note": "No thread anywhere, so NO rows — and with no rows the Threads entry is not offered at all (web hides the ▤ row; native hides the menu item). A chat full of inline replies looks exactly as it did before threads existed.",
+        "rows": []
       },
       "expected_main_feed": {
         "300": true,
@@ -865,6 +881,12 @@
         ],
         "note": "The converted chain reads in the thread in server order, root first — and 401, itself converted, has no thread of its own."
       },
+      "expected_thread_list": {
+        "note": "A converted chain lists like any other thread: one row on root 400, counting the two messages the conversion moved.",
+        "rows": [
+          { "root": 400, "root_loaded": true, "name": "Alice", "snippet": "Where should we do dinner?", "count": 2 }
+        ]
+      },
       "expected_main_feed": {
         "400": true,
         "401": false,
@@ -993,6 +1015,12 @@
           500,
           501,
           502
+        ]
+      },
+      "expected_thread_list": {
+        "note": "The conversion folded before its members arrived, and the row still counts both — the list reads the same projected state the feed does.",
+        "rows": [
+          { "root": 500, "root_loaded": true, "name": "Alice", "snippet": "Standup notes?", "count": 2 }
         ]
       },
       "expected_main_feed": {
@@ -1172,6 +1200,12 @@
         ],
         "note": "601's own thread is just 601: the messages a later conversion aimed at it flattened onto 600, because 601 had already been moved there."
       },
+      "expected_thread_list": {
+        "note": "Overlapping conversions flatten onto the outermost root, so this is ONE row of three replies, never a row per conversion.",
+        "rows": [
+          { "root": 600, "root_loaded": true, "name": "Alice", "snippet": "Bug in the composer", "count": 3 }
+        ]
+      },
       "expected_main_feed": {
         "600": true,
         "601": false,
@@ -1289,6 +1323,10 @@
         "701": [
           701
         ]
+      },
+      "expected_thread_list": {
+        "note": "A cycle resolves to no conversion at all, so nothing is in a thread and the list is empty.",
+        "rows": []
       },
       "expected_main_feed": {
         "700": true,
@@ -1462,6 +1500,13 @@
         ],
         "note": "802 is in 795's thread because 821 claimed it first — not in 800's, which 822 asked for a beat later."
       },
+      "expected_thread_list": {
+        "note": "The ordering rule, in one vector: two threads, and the row for root 795 comes FIRST even though 800 is the newer root — 795's thread holds 802, which is the newer message. The list answers 'where is the conversation', not 'which root is newest'.",
+        "rows": [
+          { "root": 795, "root_loaded": true, "name": "Dana", "snippet": "Standup notes", "count": 1 },
+          { "root": 800, "root_loaded": true, "name": "Alice", "snippet": "Shall we move the standup?", "count": 1 }
+        ]
+      },
       "expected_main_feed": {
         "795": true,
         "800": true,
@@ -1595,6 +1640,12 @@
           903
         ],
         "note": "Only the message that really replied to 900 is in its thread; naming the other two moved nothing."
+      },
+      "expected_thread_list": {
+        "note": "Only the id whose claim actually held (903) is in a thread, so the row counts one reply, not the three the event named.",
+        "rows": [
+          { "root": 900, "root_loaded": true, "name": "Alice", "snippet": "Kicking off the migration", "count": 1 }
+        ]
       },
       "expected_main_feed": {
         "900": true,

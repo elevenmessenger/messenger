@@ -3,7 +3,7 @@ import { allVectors } from "./event-vectors/index.js";
 // The reply-thread rollup is tested against the REAL implementation (chat.js
 // exports both as pure functions), not a reconstruction — grouping rules are
 // too easy to fork silently.
-import { viewItems, quoteTarget, threadTarget, threadItems, inMainFeed, bySidIndex, claimConverts, applyConverts, inlineChainIds } from "../web/static/apps/chat.js";
+import { viewItems, quoteTarget, threadTarget, threadItems, threadListItems, threadListSignature, inMainFeed, bySidIndex, claimConverts, applyConverts, inlineChainIds } from "../web/static/apps/chat.js";
 // Views fold against the REAL app (views.js exports it) — its whole job is
 // clamping hostile events, so a reconstruction would test the wrong thing.
 import { viewsApp } from "../web/static/apps/views.js";
@@ -385,6 +385,26 @@ allVectors.chat.forEach((vector) => {
           assert.strictEqual(oldShown.has(Number(sid)), visible, `ignoring the conversion, message ${sid} should be ${visible ? "shown" : "hidden"} — an old client's feed`);
         }
       }
+    });
+  }
+
+  // The Threads list, over the same folded sequences: one row per thread root,
+  // newest activity first. Its own loop (not folded into the grouping test
+  // below) so it also covers thread_reply_root_unloaded, which carries no
+  // expected_threads — and that vector is the whole point of `root_loaded`.
+  if (vector.expected_thread_list) {
+    test(`chat threads list: ${vector.name} — one row per thread, freshest first`, () => {
+      const state = foldSequence(vector.message_sequence);
+      const rows = threadListItems(state.msgs);
+      assert.deepStrictEqual(
+        rows.map((r) => ({ root: r.rootSid, root_loaded: r.rootLoaded, name: r.name, snippet: r.snippet, count: r.count })),
+        vector.expected_thread_list.rows,
+        "the Threads list's rows, in the order it shows them");
+      // The panel's repaint gate is derived from exactly these fields — so a
+      // list that looks the same must sign the same, and native (whose rows
+      // are Equatable structs of the same fields) diffs identically.
+      assert.strictEqual(threadListSignature(rows), threadListSignature(rows.map((r) => ({ ...r }))),
+        "the signature reads the row's shown fields only");
     });
   }
 
