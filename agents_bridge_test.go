@@ -231,3 +231,61 @@ func TestAgentsBridgeIgnoresUnconfiguredGroups(t *testing.T) {
 		t.Errorf("unconfigured group got session events: %+v", evs)
 	}
 }
+
+// A session's process dies with the bridge, but the board is folded from a
+// durable log that still says "running". On connect the bridge must bury any
+// session it doesn't own, so a dead session never reads live.
+func TestAgentsBridgeBuriesOrphanedSessions(t *testing.T) {
+	ts, _ := newTestServer(t)
+	bridgeMember := joinForTest(t, ts.URL, "Claude")
+	paul := joinForTest(t, ts.URL, "Paul")
+	thread := groupForTest(t, ts.URL, bridgeMember, paul)
+
+	// A previous bridge's session, left running in the log.
+	if err := paul.SendEvent(thread, map[string]any{
+		"type": "session.spawn", "id": "ghost", "session": "ghost", "flavor": "scoped", "root": "/tmp",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// …and one that ended cleanly: it must be left alone.
+	if err := paul.SendEvent(thread, map[string]any{"type": "session.spawn", "id": "done", "session": "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := paul.SendEvent(thread, map[string]any{"type": "session.end", "id": "done", "reason": "closed"}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &agents.Config{
+		Groups:  map[string]agents.GroupConfig{thread: {Roots: []string{t.TempDir()}}},
+		Command: "/bin/false",
+	}
+	b := agents.New(ts.URL, bridgeMember.Session, cfg, t.Logf)
+	ready := make(chan struct{}, 1)
+	b.OnReady = func() { ready <- struct{}{} }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.Run(ctx)
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("bridge never connected")
+	}
+
+	dead := map[string]bool{}
+	waitUntil(t, "orphan buried", func() bool {
+		evs, err := paul.Events(thread, "session.status")
+		if err != nil {
+			return false
+		}
+		for _, e := range evs {
+			if e["state"] == "dead" {
+				id, _ := e["id"].(string)
+				dead[id] = true
+			}
+		}
+		return dead["ghost"]
+	})
+	if dead["done"] {
+		t.Error("an ended session was buried again")
+	}
+}

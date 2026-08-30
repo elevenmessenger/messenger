@@ -50,7 +50,18 @@ func (b *Bridge) Run(ctx context.Context) error {
 			b.uid = uid
 		}
 	}
-	b.cl.OnReady = b.OnReady
+	// Bury before serving: a session's process dies with the bridge, but the
+	// board is folded from a durable log that still says "running". The spec's
+	// worst failure mode is a dead session that keeps reading live, so on every
+	// connect we mark any session we don't actually own as dead. (Sessions this
+	// process spawned are in b.sessions and are left alone, so a reconnect
+	// mid-session is harmless.)
+	b.cl.OnReady = func() {
+		b.buryOrphans()
+		if b.OnReady != nil {
+			b.OnReady()
+		}
+	}
 	err := b.cl.Run(ctx)
 	b.mu.Lock()
 	open := make([]*session, 0, len(b.sessions))
@@ -144,6 +155,45 @@ func (b *Bridge) onEvent(e client.Event) {
 			b.mu.Lock()
 			delete(b.sessions, id)
 			b.mu.Unlock()
+		}
+	}
+}
+
+// buryOrphans reads each configured group's session history and posts a dead
+// status for every session that is neither ended nor running here. It folds
+// only what it needs — the latest state per id — mirroring the app's reducer
+// rules (ended is terminal).
+func (b *Bridge) buryOrphans() {
+	for threadID := range b.cfg.Groups {
+		events, err := b.cl.Events(threadID, "session.")
+		if err != nil {
+			b.logf("agents: bury: %v", err)
+			continue
+		}
+		state := map[string]string{} // session id -> latest state
+		for _, e := range events {
+			id, _ := e["id"].(string)
+			if id == "" {
+				continue
+			}
+			switch e["type"] {
+			case "session.spawn":
+				if _, seen := state[id]; !seen {
+					state[id] = "running"
+				}
+			case "session.status":
+				if st, _ := e["state"].(string); st != "" && state[id] != "ended" {
+					state[id] = st
+				}
+			case "session.end":
+				state[id] = "ended"
+			}
+		}
+		for id, st := range state {
+			if st == "ended" || st == "dead" || b.session(id) != nil {
+				continue
+			}
+			b.post(threadID, map[string]any{"type": "session.status", "id": id, "state": "dead", "activity": ""})
 		}
 	}
 }

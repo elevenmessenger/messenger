@@ -71,6 +71,12 @@ injectStyles(
 .thread-view.app-mode > .drop-overlay { display: none !important; }
 .thread-view.app-mode .app-pane {
   display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
+  /* min-width too: a pane is a flex item, so its automatic minimum size is its
+     content's MIN-CONTENT width — one long line in a code block would widen
+     the pane past its share of the split and scroll the whole layout
+     sideways. Zeroed, the pane keeps its width and the content scrolls
+     inside itself. */
+  min-width: 0;
   overflow-y: auto; padding: 16px; gap: 10px;
 }
 /* A command's transient results panel (see openCommandPanel): in-flow chrome

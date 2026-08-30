@@ -2705,9 +2705,11 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
   .thread-view[data-app-view="split"] #app-pane {
     flex: 0 0 auto;
     width: calc(var(--split-ratio, 0.5) * 100%);
+    min-width: 0; /* content never widens a pane past its share — see .app-pane */
   }
   .thread-view[data-app-view="split"] #interface-pane {
     flex: 1 1 auto;
+    min-width: 0;
     border-left: none;
   }
   .thread-view[data-app-view="split"] #app-split-divider {
