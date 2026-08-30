@@ -514,9 +514,28 @@ final class ReplyThreadVectorTests: XCTestCase {
                    "the root is always first, whatever a pending copy's id")
   }
 
+  func testThreadReplyCountCountsAnswersNotRows() {
+    // The thread view renders root and replies as ONE list, so rows ≠ replies:
+    // a thread nobody has answered is one row and must still read "0 Replies",
+    // never "1 Reply". Web twin: threadReplyCount in test/apps.test.mjs.
+    let msgs = threadItemsFixture()
+    let thread = ChatFeedModel.threadItems(in: msgs, root: 1) // [1, 3, 4]
+    XCTAssertEqual(ChatFeedModel.threadReplyCount(thread, root: 1), 2, "root + two answers")
+    let unanswered = Array(thread.prefix(1))
+    XCTAssertEqual(ChatFeedModel.threadReplyCount(unanswered, root: 1), 0,
+                   "just the root — nobody has replied")
+    XCTAssertEqual(ChatFeedModel.replyCountLabel(ChatFeedModel.threadReplyCount(unanswered, root: 1)),
+                   "0 Replies", "never '1 Reply' for an empty thread")
+    // Root paged out (threadItems drops it): every loaded row IS a reply.
+    XCTAssertEqual(ChatFeedModel.threadReplyCount(Array(thread.dropFirst()), root: 1), 2,
+                   "unloaded root — the whole list is replies")
+    XCTAssertEqual(ChatFeedModel.threadReplyCount([], root: 1), 0, "nothing loaded at all")
+  }
+
   func testThreadItemsWithUnloadedRoot() {
     // Root scrolled out of the loaded window: the thread still folds from the
-    // replies we can see (the view renders the quoted snapshot as its header).
+    // replies we can see (the view's list starts at the oldest loaded reply,
+    // under its "the original message isn't available" note).
     let msgs = Array(threadItemsFixture().dropFirst(2))
     XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 1).map(\.id), [3, 4],
                    "unloaded root — replies only")

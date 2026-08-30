@@ -1366,10 +1366,13 @@ select:disabled { opacity: 0.5; cursor: default; }
   }
 }
 /* ---- reply-thread view (apps/chat.js): tap a quote or a "N Replies" tally and
-   the thread lifts over the transcript, iMessage-style — the root pinned on
-   top, its replies below, the real composer beneath staged to the root. The
-   overlay lives inside .chatapp-feedwrap, so it covers exactly the feed's box
-   and never the composer. All colors are theme vars → light/dark for free. */
+   the thread lifts over the transcript, iMessage-style — one scrolling list
+   whose FIRST message is the one the thread is about, its replies under it,
+   the real composer beneath staged to the root. (No pinned root box: a thread
+   is a small chat window, and pinning its opening message split the panel in
+   two — a message, a rule, and an empty pane whenever nobody had replied yet.)
+   The overlay lives inside .chatapp-feedwrap, so it covers exactly the feed's
+   box and never the composer. All colors are theme vars → light/dark for free. */
 .chatapp-thread { position: absolute; inset: 0; z-index: 30; display: flex; }
 .chatapp-thread-dim {
   position: absolute;
@@ -1439,20 +1442,6 @@ select:disabled { opacity: 0.5; cursor: default; }
 }
 .chatapp-thread-x svg { width: 16px; height: 16px; }
 .chatapp-thread-x:hover { background: var(--bubble-them); }
-/* the pinned root message — capped so a long one can't swallow the replies */
-.chatapp-thread-rootmsg {
-  flex: none;
-  max-height: 40%;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 12px 16px 10px;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-}
-/* the quoted snapshot standing in for a root that isn't loaded */
-.chatapp-thread-rootfall { border-left: 2px solid var(--accent); padding-left: 10px; }
-.chatapp-thread-fallsnippet { font-size: var(--msg-font-size); color: var(--ink); overflow-wrap: anywhere; }
 .chatapp-thread-note {
   padding: 8px 16px;
   font-size: 12px;
@@ -1470,6 +1459,11 @@ select:disabled { opacity: 0.5; cursor: default; }
   flex-direction: column;
   gap: 4px;
 }
+/* A short thread sits at the BOTTOM of the list, against the composer, the way
+   a short conversation does in the feed (.chatapp-feed's identical rule) and on
+   native (.defaultScrollAnchor(.bottom)) — the thread is a chat window, so it
+   fills like one. */
+.chatapp-thread-msgs::before { content: ""; margin-top: auto; }
 /* inside the view, every row is already the thread — a per-row quote card, a
    tally, or a "Reply in thread" icon would only point back at where you're
    standing (the verb resolves to this same root, so the button is a no-op that

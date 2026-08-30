@@ -112,11 +112,8 @@ struct NativeChatScreen: View {
     // the controller; the wire markdown is read from it at send (#890).
     @State private var composerController = ComposerFieldController()
     @AppStorage("formatAsYouType") private var formatAsYouType = true
-    // The open reply-thread view's root id (nil = closed) and the header
-    // stand-in while that root isn't loaded — frozen at open, like the web's
-    // threadFallback (chat.js openThread's ref argument).
+    // The open reply-thread view's root id (nil = closed).
     @State private var threadRootID: Int64?
-    @State private var threadFallback: ReplyRef?
     // A jump whose target lives only in its thread (search hit, media-sheet
     // jump, a notification's newest unread): the view's row to land on + its
     // wave — the feed's danceID/danceTick twins for the thread surface
@@ -955,8 +952,7 @@ struct NativeChatScreen: View {
     // long-press menu keep working inside the view; reply actions in here
     // resolve to the thread's ROOT via the same startReply path.
     private func threadOverlay(_ rootID: Int64) -> some View {
-        ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
-                        theme: .named(themeName), isGroup: isGroup,
+        ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup,
                         swipeDownCloses: true,
                         jumpTarget: threadJump, jumpTick: threadJumpTick,
                         onClose: closeThread,
@@ -1085,9 +1081,6 @@ struct NativeChatScreen: View {
 
     private func openThread(_ rootID: Int64) {
         guard rootID > 0, threadRootID != rootID else { return }
-        // Freeze the header stand-in NOW (web threadFallback) — the deepest
-        // quoted snapshot in loaded state, in case the root never pages in.
-        threadFallback = model.threadReplyRef(root: rootID)
         // A fresh open lands at the newest reply — never on a stale jump
         // target from an earlier one (jumpIntoThread re-aims right after).
         threadJump = nil
@@ -1155,7 +1148,6 @@ struct NativeChatScreen: View {
     private func closeThread() {
         guard let rootID = threadRootID else { return }
         withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
-        threadFallback = nil
         threadJump = nil
         // The pane's composer dies with the thread (the web's docked pane
         // block is destroyed on close) — in EITHER presentation: pane state
@@ -1180,16 +1172,16 @@ struct NativeChatScreen: View {
 
     // ---- the docked pane (thread-pane spec §6, regular widths) -----------
 
-    // ReplyThreadView's panel content — header/✕, pinned root, paging note,
-    // reply rows — as a flush right-hand column with its OWN composer at the
-    // bottom, the web's .chatapp-thread-panel--docked. Root-paging and the
+    // ReplyThreadView's panel content — header/✕, paging note, the root and
+    // its replies as one list — as a flush right-hand column with its OWN
+    // composer at the bottom, the web's .chatapp-thread-panel--docked.
+    // Root-paging and the
     // empty-thread auto-close live in ReplyThreadView and ride along
     // unchanged. No onRootPaged: there's no staged banner to refresh — the
     // pane's reply target derives fresh at send.
     private func threadPane(_ rootID: Int64) -> some View {
         VStack(spacing: 0) {
-            ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
-                            theme: .named(themeName), isGroup: isGroup, docked: true,
+            ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup, docked: true,
                             // A jump into a thread lands on THAT reply here
                             // too (#1475): jumpIntoThread opens this pane and
                             // re-aims with the tick, the rows wave via

@@ -1,11 +1,14 @@
 import SwiftUI
 
 // The lifted reply-thread view — the native twin of chat.js's chatapp-thread
-// overlay, shared by the iOS and Mac containers: the thread's root pinned on
-// top (height-capped so a long one can't swallow the replies), its replies
-// chronological below, over a dimmed transcript. The panel is frosted material
-// so the conversation stays visible through it, like the web's
-// backdrop-filter glass.
+// overlay, shared by the iOS and Mac containers: ONE scrolling list whose
+// first message is the one the thread is about, its replies chronological
+// under it, over a dimmed transcript. The panel is frosted material so the
+// conversation stays visible through it, like the web's backdrop-filter glass.
+//
+// The root is a row, not a pinned box: a thread is a small chat window, and
+// pinning its opening message above a second scroll region split the panel in
+// two — a message, a rule, and an empty pane whenever nobody had replied yet.
 //
 // Split of responsibilities: the CONTAINER owns presentation (where the
 // overlay sits, Escape/swipe wiring) and the composer contract (staging the
@@ -13,24 +16,19 @@ import SwiftUI
 // view owns the panel. It renders LIVE from the model's published messages
 // through the pure threadItems selector — never a cached list — so replies
 // fold in as they arrive; it pages history backward looking for an unloaded
-// root (capped, with the inline loading note, falling back to the quoted
-// snapshot as its header); and it closes itself when the whole thread is
-// deleted underneath it.
+// root (capped, with the inline note standing in for it until it lands); and
+// it closes itself when the whole thread is deleted underneath it.
 //
 // A SECOND presentation (the Mac's docked thread pane, thread-pane spec §6):
-// `docked: true` renders the same panel CONTENT — header/✕, pinned root,
-// paging note, reply rows — flush, with no dim, no floating card chrome and
-// no drag, for the container to mount as a right-hand column beside its feed
-// (the container supplies the column's width, divider, background and its
-// own composer). The container contract above holds unchanged either way;
-// iOS never passes the flag, so its overlay presentation is untouched.
+// `docked: true` renders the same panel CONTENT — header/✕, paging note, the
+// message list — flush, with no dim, no floating card chrome and no drag, for
+// the container to mount as a right-hand column beside its feed (the container
+// supplies the column's width, divider, background and its own composer). The
+// container contract above holds unchanged either way; iOS never passes the
+// flag, so its overlay presentation is untouched.
 public struct ReplyThreadView<Row: View>: View {
     @ObservedObject private var model: ChatFeedModel
     private let rootID: Int64
-    /// Frozen at open (the web's threadFallback): the header stand-in while
-    /// the root message isn't in loaded history.
-    private let fallback: ReplyRef?
-    private let theme: ChatTheme
     private let isGroup: Bool
     /// iOS opts in: dragging the header down rides the panel with the finger
     /// and releases into a close — the sheet gesture readers expect on touch.
@@ -56,15 +54,11 @@ public struct ReplyThreadView<Row: View>: View {
     /// run-grouping are this view's job.
     private let row: (ChatFeedModel.Message, _ showSender: Bool) -> Row
 
-    @Environment(\.colorScheme) private var scheme
     // Paging history backward looking for the root (drives the inline note).
     @State private var paging = false
-    // Whether the replies list sits at its bottom — gates the live auto-follow
-    // (a reader scrolled up a long thread isn't yanked down by an arrival).
+    // Whether the list sits at its bottom — gates the live auto-follow (a
+    // reader scrolled up a long thread isn't yanked down by an arrival).
     @State private var bottomVisible = false
-    // The pinned root's measured content height, so its box hugs a short root
-    // instead of always spending the full cap.
-    @State private var rootHeight: CGFloat = 0
     // Header-drag offset for the swipe-down close.
     @State private var dragOffset: CGFloat = 0
     // The jump this view has already landed (id + the tick that asked for
@@ -74,16 +68,14 @@ public struct ReplyThreadView<Row: View>: View {
     // tick (the container re-aiming) is a new request and lands again.
     @State private var landedJump: (id: Int64, tick: Int)?
 
-    public init(model: ChatFeedModel, rootID: Int64, fallback: ReplyRef?,
-                theme: ChatTheme, isGroup: Bool, swipeDownCloses: Bool = false,
+    public init(model: ChatFeedModel, rootID: Int64,
+                isGroup: Bool, swipeDownCloses: Bool = false,
                 docked: Bool = false,
                 jumpTarget: Int64? = nil, jumpTick: Int = 0,
                 onClose: @escaping () -> Void, onRootPaged: (() -> Void)? = nil,
                 @ViewBuilder row: @escaping (ChatFeedModel.Message, _ showSender: Bool) -> Row) {
         self.model = model
         self.rootID = rootID
-        self.fallback = fallback
-        self.theme = theme
         self.isGroup = isGroup
         self.swipeDownCloses = swipeDownCloses
         self.docked = docked
@@ -98,14 +90,11 @@ public struct ReplyThreadView<Row: View>: View {
         // Re-derived from current state on every model publish — the view
         // never caches its list (chat.js refreshThread's rule).
         let items = ChatFeedModel.threadItems(in: model.messages, root: rootID)
-        let rootLoaded = items.first?.id == rootID
-        let replies = rootLoaded ? Array(items.dropFirst()) : items
-        GeometryReader { geo in
+        Group {
             if docked {
                 // Docked: the panel content fills the container's column
                 // flush — the container draws the column chrome around it.
-                panelContent(root: rootLoaded ? items.first : nil, replies: replies,
-                             cap: geo.size.height * 0.4)
+                panelContent(items)
             } else {
                 ZStack {
                     // Lighter than a sheet dim: the frosted panel reads the
@@ -114,8 +103,7 @@ public struct ReplyThreadView<Row: View>: View {
                     Color.black.opacity(0.25)
                         .contentShape(Rectangle())
                         .onTapGesture(perform: onClose)
-                    panel(root: rootLoaded ? items.first : nil, replies: replies,
-                          cap: geo.size.height * 0.4)
+                    panel(items)
                         .padding(10)
                         .offset(y: dragOffset)
                         .opacity(dragOffset > 0 ? Double(1 - min(0.5, dragOffset / 400)) : 1)
@@ -123,7 +111,9 @@ public struct ReplyThreadView<Row: View>: View {
             }
         }
         // The whole thread got deleted under the open view — nothing left to
-        // show (chat.js refreshThread's close-on-empty).
+        // show (chat.js refreshThread's close-on-empty). `items` INCLUDES the
+        // root, so a thread someone just started (one row, no answers yet) is
+        // never empty and never auto-closes — only losing every loaded row is.
         .onChange(of: items.isEmpty) { _, empty in
             if empty, !paging { onClose() }
         }
@@ -132,9 +122,8 @@ public struct ReplyThreadView<Row: View>: View {
 
     // The overlay's floating card: the shared content wrapped in the frosted
     // glass chrome. The docked presentation mounts panelContent directly.
-    private func panel(root: ChatFeedModel.Message?, replies: [ChatFeedModel.Message],
-                       cap: CGFloat) -> some View {
-        panelContent(root: root, replies: replies, cap: cap)
+    private func panel(_ items: [ChatFeedModel.Message]) -> some View {
+        panelContent(items)
         // The frosted glass (web: color-mix(var(--panel)) + backdrop blur) —
         // material adapts to light/dark for free.
         .background(.ultraThinMaterial,
@@ -145,16 +134,19 @@ public struct ReplyThreadView<Row: View>: View {
         .shadow(color: .black.opacity(0.25), radius: 20, y: 6)
     }
 
-    // The panel CONTENT both presentations share: header/✕, the pinned root,
-    // the paging note, the reply rows.
-    private func panelContent(root: ChatFeedModel.Message?, replies: [ChatFeedModel.Message],
-                              cap: CGFloat) -> some View {
+    // The panel CONTENT both presentations share: header/✕, the paging note,
+    // and the one message list — root first, replies under it.
+    private func panelContent(_ items: [ChatFeedModel.Message]) -> some View {
         VStack(spacing: 0) {
-            header(replyCount: replies.count)
+            // The header counts the ANSWERS, never the root — the one place
+            // the tally still appears in this view, in the same words as the
+            // tally that opened it (replyCountLabel: pluralised + localised).
+            header(replyCount: ChatFeedModel.threadReplyCount(items, root: rootID))
             Divider()
-            rootBox(root, cap: cap)
-            Divider()
-            if let note = note(rootLoaded: root != nil) {
+            // With the root in the list there's no snapshot header to stand in
+            // for it: while it's missing the note carries that job alone and
+            // the list simply starts at the oldest loaded reply.
+            if let note = note(rootLoaded: items.first?.id == rootID) {
                 Text(note)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -163,7 +155,7 @@ public struct ReplyThreadView<Row: View>: View {
                     .padding(.vertical, 8)
                 Divider()
             }
-            repliesList(replies)
+            messageList(items)
         }
         // Inside the view every row already IS the thread — quotes/tallies off.
         .environment(\.inReplyThread, true)
@@ -173,7 +165,7 @@ public struct ReplyThreadView<Row: View>: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Thread")
                 .font(.system(size: 15, weight: .bold))
-            Text(replyCount == 1 ? "1 reply" : "\(replyCount) replies")
+            Text(ChatFeedModel.replyCountLabel(replyCount))
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
             Spacer()
@@ -220,64 +212,23 @@ public struct ReplyThreadView<Row: View>: View {
             }
     }
 
-    // The pinned root: the real bubble when loaded (a keyed row, same wiring
-    // as the feed — reactions and edits keep working); the quoted snapshot as
-    // a stand-in while paging hunts for it. Height-capped at ~40% of the
-    // panel, scrolling within itself (web .chatapp-thread-rootmsg).
-    @ViewBuilder private func rootBox(_ root: ChatFeedModel.Message?, cap: CGFloat) -> some View {
-        ScrollView {
-            Group {
-                if let root {
-                    HStack(spacing: 0) {
-                        if root.mine { Spacer(minLength: 40) }
-                        row(root, isGroup)
-                        if !root.mine { Spacer(minLength: 40) }
-                    }
-                } else {
-                    // Root not loaded (yet): the frozen quote stands in
-                    // (web .chatapp-thread-rootfall — accent left rule).
-                    VStack(alignment: .leading, spacing: 2) {
-                        if let name = fallback?.name, !name.isEmpty {
-                            Text(name)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        Text(fallback?.snippet ?? "")
-                            .font(.system(size: 14))
-                    }
-                    .padding(.leading, 10)
-                    .overlay(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(theme.accent.resolved(scheme))
-                            .frame(width: 3)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(EdgeInsets(top: 12, leading: 12, bottom: 10, trailing: 12))
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear { rootHeight = g.size.height }
-                    .onChange(of: g.size.height) { _, h in rootHeight = h }
-            })
-        }
-        // Bootstrap at the cap until measured — a too-tall first frame that
-        // shrinks beats a zero-height one whose content never lays out.
-        .frame(height: min(rootHeight > 0 ? rootHeight : cap, max(cap, 44)))
-    }
-
     private func note(rootLoaded: Bool) -> String? {
         if paging { return "Loading the start of this thread…" }
         if !rootLoaded { return "The original message isn't available — showing its replies." }
         return nil
     }
 
-    private func repliesList(_ replies: [ChatFeedModel.Message]) -> some View {
+    // The thread's messages as ONE list: the root is simply row 0 (with the
+    // dated separator that opens any transcript), its replies under it. Same
+    // grouping the feeds use, and .defaultScrollAnchor(.bottom) fills it from
+    // the composer up — a thread is a chat window, so it opens like one: a
+    // short one shows whole, a long one at its newest replies.
+    private func messageList(_ items: [ChatFeedModel.Message]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(replies.enumerated()), id: \.element.id) { i, m in
-                        replyRow(m, previous: i > 0 ? replies[i - 1] : nil)
+                    ForEach(Array(items.enumerated()), id: \.element.id) { i, m in
+                        messageRow(m, previous: i > 0 ? items[i - 1] : nil)
                             .id(m.id)
                     }
                     // Fixed-height follow target, and the "at bottom" probe
@@ -291,7 +242,7 @@ public struct ReplyThreadView<Row: View>: View {
             .defaultScrollAnchor(.bottom)
             // Follow the newest reply like the feed does, but only when
             // already there (web refreshThread's follow rule).
-            .onChange(of: replies.last?.id) { _, id in
+            .onChange(of: items.last?.id) { _, id in
                 if id != nil, bottomVisible {
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo("thread-bottom", anchor: .bottom)
@@ -307,8 +258,8 @@ public struct ReplyThreadView<Row: View>: View {
 
     // Scroll the jump target into view, ONCE per request (see landedJump).
     // Rows are lazy and the view may still be sliding in, so give layout a
-    // beat first; a target not among the replies (paged out, deleted) is
-    // left alone — the bottom anchor stands.
+    // beat first; a target not in the list (paged out, deleted) is left
+    // alone — the bottom anchor stands.
     private func landJump(_ proxy: ScrollViewProxy) {
         guard let id = jumpTarget else { return }
         if let landed = landedJump, landed.id == id, landed.tick == jumpTick { return }
@@ -318,11 +269,12 @@ public struct ReplyThreadView<Row: View>: View {
         }
     }
 
-    @ViewBuilder private func replyRow(_ m: ChatFeedModel.Message,
-                                       previous: ChatFeedModel.Message?) -> some View {
+    @ViewBuilder private func messageRow(_ m: ChatFeedModel.Message,
+                                         previous: ChatFeedModel.Message?) -> some View {
         // The feeds' exact grouping (chat.js viewItems, which the web thread
-        // panel reuses): the first reply opens with a dated separator, then
-        // day-change/15-minute rules; a run only continues uninterrupted.
+        // panel reuses): the first row — the root, when it's loaded — opens
+        // with a dated separator, then day-change/15-minute rules; a run only
+        // continues uninterrupted.
         let sep = timeSeparator(at: m.at, previous: previous?.at)
         let startsRun = sep != nil || !ChatFeedModel.sameSender(previous, m)
         if let sep {
