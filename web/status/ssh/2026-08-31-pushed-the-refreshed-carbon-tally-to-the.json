@@ -1,0 +1,7 @@
+{
+  "date": "2026-08-31",
+  "operator": "Paul Campbell",
+  "window": "23:27–23:30 UTC",
+  "why": "published the refreshed carbon tally to the status box — one file copy into the status-pages directory, no instance or service touched",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1504"]
+}
