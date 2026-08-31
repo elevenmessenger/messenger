@@ -1,0 +1,12 @@
+{
+  "date": "2026-08-30",
+  "operator": "Paul Campbell",
+  "window": "12:00–23:30 UTC",
+  "why": "dev mesh: re-deployed the thread-pane canary through each round of the thread-model rework — separating the two reply verbs, unpinning the thread root, the Threads list, and Convert to thread",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1490",
+    "https://github.com/elevenmessenger/messenger/pull/1491",
+    "https://github.com/elevenmessenger/messenger/pull/1492",
+    "https://github.com/elevenmessenger/messenger/pull/1493"
+  ]
+}
