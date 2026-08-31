@@ -141,6 +141,15 @@ struct NativeFeedView: View {
         // drag fires per pixel, and one verify loop per tick would fight
         // itself. One pin, a beat after the size settles.
         var resizePinDebounce: DispatchWorkItem?
+        // The live pin loop's generation. pinUntilSettled runs across many
+        // runloop turns, and the resize debounce above only cancels a pin that
+        // has not STARTED — so a second trigger (another keystroke widening
+        // the composer, a message landing) used to start a second loop beside
+        // the first, each issuing its own scrollTo. Two loops correcting the
+        // same feed from different rounds is the "jumping around" the reader
+        // sees. A fresh loop takes the next generation; every continuation
+        // checks it still holds the current one and gives up if it doesn't.
+        var pinGeneration = 0
     }
     @StateObject private var frames = FrameStore()
 
@@ -782,10 +791,24 @@ struct NativeFeedView: View {
                 // Was the reader at the bottom BEFORE the viewport changed? The
                 // rows have not moved yet, so the OLD height is the honest
                 // reading — against the new one, a reader the band has just
-                // covered reads as "scrolled away" and gets left there.
-                guard f.minY < old + 150 else { return }
+                // covered reads as "scrolled away" and gets left there. The
+                // shared reading (the row's BOTTOM within slack), not the row's
+                // top: for a tall newest message `minY < old + 150` still held
+                // a couple of hundred points into scroll-back, so typing yanked
+                // a reader who had scrolled up a little back down.
+                guard FeedGeometry.isNearBottom(lastRow: f, viewportHeight: old) else { return }
                 frames.resizePinDebounce?.cancel()
-                let pin = DispatchWorkItem { pinUntilSettled(proxy) }
+                // A band that moved with the feed on screen gets the GENTLE
+                // correction, never the cold-open loop: its rescue jolts to the
+                // top of loaded history to force materialisation, which is
+                // right for a wedged pane and catastrophic here — the composer
+                // band moves on almost every keystroke (the typeahead strip
+                // opening, resizing and closing; a draft wrapping a line), and
+                // each jolt is a full-height jump under someone who is only
+                // typing. An unrevealed feed still needs the full machinery.
+                let pin = DispatchWorkItem {
+                    if settled { settleBottomGently(proxy) } else { pinUntilSettled(proxy) }
+                }
                 frames.resizePinDebounce = pin
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: pin)
             }
@@ -1180,6 +1203,41 @@ struct NativeFeedView: View {
             viewportHeight: frames.viewport.height)
     }
 
+    // The GENTLE bottom correction: the feed is revealed, its rows are on
+    // screen, and something moved the composer band underneath them (a staged
+    // photo, a reply banner arming, the typeahead strip, a draft wrapping a
+    // line). All that is owed is "put the newest message back against the
+    // bottom edge" — a pin and, if the content settles a little differently, at
+    // most a couple more. Deliberately NOT pinUntilSettled: that loop's rescue
+    // scrolls to the TOP of loaded history to force a dematerialised stack to
+    // lay out, which is the right medicine for a wedged pane and, on a band
+    // that moved 18pt while someone types, a full-height jump for nothing. It
+    // also never touches `settled` — this is a correction, not a reveal.
+    private func settleBottomGently(_ proxy: ScrollViewProxy, attempts: Int = 3,
+                                    generation: Int? = nil) {
+        // Same generation discipline as pinUntilSettled: the newest correction
+        // wins and older ones stand down, so keystroke after keystroke can't
+        // stack loops that fight each other.
+        let gen: Int
+        if let generation { gen = generation } else { frames.pinGeneration &+= 1; gen = frames.pinGeneration }
+        // `settled` is a hard precondition, not just the caller's choice: taking
+        // the generation retires any pin loop in flight, and this one never
+        // reveals — superseding a reveal loop would leave the pane hidden.
+        guard gen == frames.pinGeneration, settled, model.ready,
+              let id = model.feedMessages.last?.id else { return }
+        // The reader's hands win outright — unlike the cold-open loop there is
+        // nothing to rescue here, so a correction that lands mid-drag is simply
+        // dropped rather than deferred and re-tried.
+        guard !readerIsDriving() else { return }
+        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+        guard attempts > 1 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard gen == frames.pinGeneration,
+                  model.feedMessages.last?.id == id, !lastRowFlush() else { return }
+            settleBottomGently(proxy, attempts: attempts - 1, generation: gen)
+        }
+    }
+
     // Pin to the bottom sentinel and VERIFY it landed: the frame store knows
     // where the last row actually is, so re-pin (a few frames apart) until its
     // bottom sits at the viewport's bottom or the attempts run out. Bails if
@@ -1195,7 +1253,15 @@ struct NativeFeedView: View {
     // give up while genuinely wedged: park and retry on a slower cadence
     // (bounded) instead of leaving a blank pane until the next arrival.
     private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12,
-                                 rescues: Int = 4, waits: Int = 12) {
+                                 rescues: Int = 4, waits: Int = 12,
+                                 generation: Int? = nil) {
+        // A fresh pin supersedes whatever was still in flight: these loops span
+        // many runloop turns, so without this a resize, an arrival and a
+        // reveal each ran their own — three scrollTo streams, from three
+        // different rounds of geometry, on one feed.
+        let gen: Int
+        if let generation { gen = generation } else { frames.pinGeneration &+= 1; gen = frames.pinGeneration }
+        guard gen == frames.pinGeneration else { return }
         guard model.ready else { return } // the ready flip re-enters
         // Never pull the offset out from under a live scroll or selection
         // drag: the pin lands mid-gesture, the content jumps, and a drag that
@@ -1205,7 +1271,8 @@ struct NativeFeedView: View {
         // nothing on screen to be reading.
         if readerIsDriving(), !feedIsWedged(), waits > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                pinUntilSettled(proxy, attempts: attempts, rescues: rescues, waits: waits - 1)
+                pinUntilSettled(proxy, attempts: attempts, rescues: rescues, waits: waits - 1,
+                                generation: gen)
             }
             return
         }
@@ -1225,7 +1292,8 @@ struct NativeFeedView: View {
                     proxy.scrollTo(first, anchor: .top)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    pinUntilSettled(proxy, attempts: 6, rescues: rescues - 1, waits: waits)
+                    pinUntilSettled(proxy, attempts: 6, rescues: rescues - 1, waits: waits,
+                                    generation: gen)
                 }
             } else {
                 settled = true // flush, or out of rescues — reveal rather than hide forever
@@ -1233,6 +1301,7 @@ struct NativeFeedView: View {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard gen == frames.pinGeneration else { return }
             guard model.feedMessages.last?.id == id else {
                 settled = true
                 return
@@ -1251,9 +1320,10 @@ struct NativeFeedView: View {
                 // Confirm the pin HELD; if it slipped either way (pushed below
                 // OR stranded above), keep pinning.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    guard model.feedMessages.last?.id == id, !lastRowFlush() else { return }
+                    guard gen == frames.pinGeneration,
+                          model.feedMessages.last?.id == id, !lastRowFlush() else { return }
                     pinUntilSettled(proxy, attempts: max(attempts - 1, 2), rescues: rescues,
-                                    waits: waits)
+                                    waits: waits, generation: gen)
                 }
                 return
             }
@@ -1271,10 +1341,12 @@ struct NativeFeedView: View {
             if let first = model.feedMessages.first?.id {
                 proxy.scrollTo(first, anchor: .top)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues, waits: waits)
+                    pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues, waits: waits,
+                                    generation: gen)
                 }
             } else {
-                pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues, waits: waits)
+                pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues, waits: waits,
+                                generation: gen)
             }
         }
     }
