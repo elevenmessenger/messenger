@@ -141,7 +141,7 @@ struct NativeFeedView: View {
         // drag fires per pixel, and one verify loop per tick would fight
         // itself. One pin, a beat after the size settles.
         var resizePinDebounce: DispatchWorkItem?
-// The live scroll loop's generation. All three of this file's
+        // The live scroll loop's generation. All three of this file's
         // self-correcting loops — pinUntilSettled, settleBottomGently and
         // restoreUntilSettled — run across many runloop turns, and the resize
         // debounce above only cancels a pin that has not STARTED. So a second
@@ -1148,6 +1148,13 @@ struct NativeFeedView: View {
                                      _ anchor: NativeFeedModelCache.FeedScrollAnchor,
                                      attempts: Int = 12, generation: Int? = nil) {
         guard model.ready else { return }
+        // The reader got there first (they scrolled, or grabbed a selection,
+        // while the verify rounds were still landing) — where they are now IS
+        // the position, so stop correcting toward the old one. Driving implies
+        // settled, so the feed is already revealed at their spot. Checked with
+        // the other preconditions, BEFORE the generation bump, so a call that
+        // does nothing retires nothing.
+        if readerIsDriving() { return }
         // The third loop on this feed, under the same generation discipline as
         // the other two — it aims at a ROW while they aim at the bottom, so two
         // of them live at once is the worst version of the fight: an arrival
@@ -1161,11 +1168,6 @@ struct NativeFeedView: View {
             frames.pinGeneration &+= 1
             gen = frames.pinGeneration
         }
-        // The reader got there first (they scrolled, or grabbed a selection,
-        // while the verify rounds were still landing) — where they are now IS
-        // the position, so stop correcting toward the old one. Driving implies
-        // settled, so the feed is already revealed at their spot.
-        if readerIsDriving() { return }
         guard model.feedMessages.contains(where: { $0.id == anchor.rowID }) else {
             storeAnchor(nil)
             pinUntilSettled(proxy, generation: gen)
@@ -1233,7 +1235,14 @@ struct NativeFeedView: View {
     // lay out, which is the right medicine for a wedged pane and, on a band
     // that moved 18pt while someone types, a full-height jump for nothing. It
     // also never touches `settled` — this is a correction, not a reveal.
-    private func settleBottomGently(_ proxy: ScrollViewProxy, attempts: Int = 3,
+    // Six rounds — three fast, then three patient (~1.1s in all), which
+    // outlasts the +0.2s held-recheck the full loop would have run. Running out
+    // simply STOPS: the pane is revealed and the worst case is the newest
+    // message sitting a little behind the band until the next trigger. It must
+    // not escalate to pinUntilSettled, which jolts to the top on its FIRST
+    // failed verify — a keystroke must never be able to reach that. Only a
+    // WEDGE escalates, and a wedge has nothing on screen to disturb.
+    private func settleBottomGently(_ proxy: ScrollViewProxy, attempts: Int = 6,
                                     generation: Int? = nil) {
         // `settled` is a HARD precondition, and it is checked BEFORE taking a
         // generation: taking one retires any pin loop in flight, and this
@@ -1256,8 +1265,17 @@ struct NativeFeedView: View {
         // pinUntilSettled) — only the full loop's jolt to a real row gets the
         // offset back, and with a blank pane there is nothing on screen for
         // that jolt to disturb. Hand the generation over rather than spending
-        // three no-op pins and leaving the feed blank until the next arrival.
+        // a round of no-op pins and leaving the feed blank until the next
+        // arrival.
         guard !feedIsWedged() else { return pinUntilSettled(proxy, generation: gen) }
+        // Is the reader still AT the bottom? Re-read every round against LIVE
+        // geometry, not once at the trigger: between the debounce and a
+        // deferred round this correction can be up to ~a second old, and a
+        // reader who scrolled away in that window must be left where they are.
+        // The 150pt slack is wider than any band move, so the row this exists
+        // to rescue — pushed down behind a grown composer — still qualifies.
+        guard FeedGeometry.isNearBottom(lastRow: frames.rows[id],
+                                        viewportHeight: frames.viewport.height) else { return }
         // Never under the reader's hands — but hold the correction rather than
         // losing it: a trackpad fling keeps `driving` true through its whole
         // momentum tail, and dropping outright left the newest message behind
@@ -1270,22 +1288,15 @@ struct NativeFeedView: View {
             return
         }
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+        guard attempts > 1 else { return }
+        // Fast while the band is settling, then patient: content still
+        // reflowing (a card finishing layout in the newest message) wants time,
+        // not more pins.
+        let delay = attempts > 4 ? 0.05 : 0.3
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             guard gen == frames.pinGeneration,
                   model.feedMessages.last?.id == id, !lastRowFlush() else { return }
-            if attempts > 1 {
-                settleBottomGently(proxy, attempts: attempts - 1, generation: gen)
-                return
-            }
-            // Out of gentle rounds and still not flush: something is moving the
-            // content that a bottom pin alone can't answer — a row swapping an
-            // estimated height for its real one, a wedge developing late (the
-            // post-send inset shrink is the classic). Escalate, inheriting the
-            // generation. The full loop spends a dozen more bottom pins before
-            // it reaches for the jolt, and a still-moving band keeps taking
-            // fresh generations that retire this chain first, so the ordinary
-            // typing case never gets near it.
-            pinUntilSettled(proxy, generation: gen)
+            settleBottomGently(proxy, attempts: attempts - 1, generation: gen)
         }
     }
 
