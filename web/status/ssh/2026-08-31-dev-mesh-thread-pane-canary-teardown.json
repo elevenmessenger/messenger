@@ -1,0 +1,7 @@
+{
+  "date": "2026-08-31",
+  "operator": "Paul Campbell",
+  "window": "00:00–00:30 UTC",
+  "why": "dev mesh: tore down the thread-pane canary now the thread work has merged — route deleted, instance and sidecar stopped, DB archived to trash",
+  "refs": ["https://github.com/elevenmessenger/messenger/pull/1499"]
+}
