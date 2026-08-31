@@ -1481,7 +1481,7 @@ public final class ThreadStore: ObservableObject {
             return nil
         }
 
-        let kind = others.isEmpty ? "self" : (group || others.count > 1 ? "group" : "dm")
+        let kind = ThreadStore.threadKind(others: others, group: group)
         let name = groupName?.trimmingCharacters(in: .whitespaces)
         let memberIDs = ids
         let memberPubs = pubs
@@ -1901,6 +1901,18 @@ public final class ThreadStore: ObservableObject {
 
     // "A" / "A & B" / "A, B & C" / "A, B & N more" — keep in lockstep with
     // format.js's autoGroupTitle so a chat is called the same thing everywhere.
+    /// Which `kind` a new chat is created as. The caller's `group` intent
+    /// wins outright — an OPEN group legitimately starts with nobody but its
+    /// creator (others find it in Discover), and before this an empty member
+    /// list made it a kind:"self" thread, i.e. a second "Notes" (the group's
+    /// name and open_key silently dropped). Mirrors the web's
+    /// createThread(otherIds, {group}), which never derives "self" here.
+    nonisolated public static func threadKind(others: [String], group: Bool) -> String {
+        if group { return "group" }
+        if others.isEmpty { return "self" }
+        return others.count > 1 ? "group" : "dm"
+    }
+
     nonisolated public static func autoGroupTitle(_ names: [String]) -> String {
         switch names.count {
         case 0: return "Group"
