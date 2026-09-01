@@ -196,4 +196,10 @@ if (external) {
 }
 
 console.log(`\n✅ Eleven ${version} (${build}) is on TestFlight`);
-console.log("   Internal testers have it now; external testers once Apple's review clears.");
+// Say what actually happened. Without --external nothing is submitted for
+// review, and claiming external testers will get it sends the next operator
+// looking for a review that was never filed (0.9.6, a Mac-only release minted
+// on iOS purely for version parity).
+console.log(external
+  ? "   Internal testers have it now; external testers once Apple's review clears."
+  : "   Internal testers only — no external review was submitted (pass --external for that).");
