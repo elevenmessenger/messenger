@@ -3212,11 +3212,6 @@ struct MessageComposerBar<Panel: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if !taItems.isEmpty, let token = taToken {
-                TypeaheadStrip(items: taItems, selected: taIndex,
-                               mentionAvatar: mentionAvatar) { pick($0, token: token) }
-                    .padding(.horizontal, 10)
-            }
             panel
             if fixedReply == nil, let replyTo {
                 composerBanner("Replying to \(replyTo.name ?? "")",
@@ -3257,6 +3252,39 @@ struct MessageComposerBar<Panel: View>: View {
             // banners above stay transparent floaters.
             .background(FrostedBand())
         }
+        // The typeahead is a drop-UP that OVERLAYS the feed, never a row in
+        // this stack. This whole VStack is the bottom safeAreaInset's content,
+        // which SHRINKS the feed's scroll view — and the strip is one row per
+        // candidate, re-ranked on every keystroke, so `/t` → `/th` → `/thr`
+        // moved the entire transcript a row at a time as the list narrowed.
+        // Transparent was not enough: transparent still occupies layout.
+        // Web parity — style.css `.typeahead` is absolutely positioned against
+        // `.composer-float`, a zero-height anchor at the top of the composer
+        // stack, for exactly this reason. (The staged-attachment strip stays in
+        // flow on purpose, on both platforms: floating THAT covered tappable
+        // things at the feed's bottom edge.)
+        //
+        // The alignment-guide flip is the whole trick: aligned `.top`, the
+        // overlay reports its own BOTTOM as its top edge, so it sits directly
+        // above the band and rises with it — a reply banner arming or a photo
+        // staging pushes the strip up, with no height measured anywhere.
+        // .topLEADING, and the width claimed explicitly: measured off-screen, a
+        // plain `.top` overlay centres its child on the band and lets it take
+        // its ideal width, where the in-flow VStack (alignment: .leading) gave
+        // it the full width, left-aligned. Without both of these the card
+        // floats centred and narrow instead of tracking the composer's edges.
+        .overlay(alignment: .topLeading) {
+            // The guide flip MUST sit outside the conditional. Measured
+            // off-screen: a guide set on a view INSIDE an `if` never reaches
+            // the overlay — the overlay aligns the _ConditionalContent
+            // container and reads its default `.top`, so the card was laid out
+            // with its top on the band's top and ran down over the composer
+            // and off the bottom of the window. Outside the `if` it shifts by
+            // the card's full height (measured: 360…458 vs 262…360 for a 98pt
+            // card over a band at 360…400).
+            typeaheadDropUp
+                .alignmentGuide(.top) { $0[.bottom] }
+        }
         .onChange(of: draft) { _, text in
             refreshTypeahead()
             onDraftChanged(text)
@@ -3273,6 +3301,18 @@ struct MessageComposerBar<Panel: View>: View {
     // The token under the REAL caret (MacComposerField tracks it). The field
     // reports UTF-16, the tokenizer speaks Characters — convert at the
     // boundary, exactly as the iOS screens do.
+    // The typeahead card, or nothing. Split out so the drop-up's alignment
+    // guide can be applied OUTSIDE this conditional (see the overlay above).
+    @ViewBuilder private var typeaheadDropUp: some View {
+        if !taItems.isEmpty, let token = taToken {
+            TypeaheadStrip(items: taItems, selected: taIndex,
+                           mentionAvatar: mentionAvatar) { pick($0, token: token) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 4)
+        }
+    }
+
     private func refreshTypeahead() {
         let utf16 = min(max(composerCaret, 0), draft.utf16.count)
         let idx = String.Index(utf16Offset: utf16, in: draft)
