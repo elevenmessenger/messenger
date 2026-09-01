@@ -133,4 +133,26 @@ final class FeedGeometryTests: XCTestCase {
             lastRow: CGRect(x: 0, y: 1200, width: 400, height: 100), viewportHeight: 800))
         XCTAssertFalse(FeedGeometry.isNearBottom(lastRow: nil, viewportHeight: 800))
     }
+
+    // Why every near-bottom gate in NativeFeedView reads the row's BOTTOM and
+    // not its top. A newest message TALLER than the viewport (a long code
+    // block) is the case that separates them: the reader can be a screenful
+    // into scroll-back and still have that row's top above the fold, so a
+    // `minY < height + slack` test called them "at the bottom" and every
+    // trigger keyed on it — a composer resize, a link card landing, the typing
+    // bubble, a text-size change — yanked them down to the newest message.
+    func testTallNewestRowDoesNotReadAsAtTheBottom() {
+        let viewport: CGFloat = 800
+        // One 900pt message, pinned: its bottom rests at the viewport bottom,
+        // its top is far above the fold (minY = -100).
+        let pinned = CGRect(x: 0, y: -100, width: 400, height: 900)
+        XCTAssertTrue(FeedGeometry.isNearBottom(lastRow: pinned, viewportHeight: viewport))
+
+        // The same row after scrolling 300pt back INTO it: still overlapping the
+        // viewport, top now on screen — and emphatically not at the bottom.
+        let scrolledBack = CGRect(x: 0, y: 200, width: 400, height: 900)
+        XCTAssertFalse(FeedGeometry.isNearBottom(lastRow: scrolledBack, viewportHeight: viewport))
+        // The reading the gates used to use would have said yes to that one.
+        XCTAssertLessThan(scrolledBack.minY, viewport + 150)
+    }
 }

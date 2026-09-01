@@ -770,8 +770,13 @@ struct NativeFeedView: View {
                 // Never while the reader's hands are on the feed: someone else
                 // starting to type is the weakest reason there is to move the
                 // offset, and it lands under live drags all day in a busy group.
+                // The shared reading (the row's BOTTOM within slack) — the
+                // row's TOP still counted a reader hundreds of points into
+                // scroll-back as "at the bottom" whenever the newest message
+                // was tall. Same correction as the viewport-resize gate above.
                 if !empty, !readerIsDriving(), let last = model.feedMessages.last?.id,
-                   let f = frames.rows[last], f.minY < frames.viewport.height + 150 {
+                   FeedGeometry.isNearBottom(lastRow: frames.rows[last],
+                                             viewportHeight: frames.viewport.height) {
                     proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                 }
             }
@@ -894,8 +899,12 @@ struct NativeFeedView: View {
             // beat and rescue only if the viewport actually came up empty, so
             // a scrolled-back reader isn't yanked to the newest message.
             .onChange(of: chatFontSize) { _, _ in
-                let nearBottom = model.feedMessages.last.flatMap { frames.rows[$0.id]?.minY }
-                    .map { $0 < frames.viewport.height + 150 } ?? false
+                // The heavy loop is right here — every row re-lays out at a
+                // new height, which is what its verify rounds exist for — but
+                // the gate is the shared one, tall-newest-row included.
+                let nearBottom = FeedGeometry.isNearBottom(
+                    lastRow: model.feedMessages.last.flatMap { frames.rows[$0.id] },
+                    viewportHeight: frames.viewport.height)
                 if nearBottom {
                     pinUntilSettled(proxy)
                     return
@@ -1688,9 +1697,14 @@ struct NativeFeedView: View {
                               // bottom, re-pin so the posted link stays
                               // visible (verified, like every other pin).
                               if card != nil, m.id == model.feedMessages.last?.id,
-                                 let f = frames.rows[m.id],
-                                 f.minY < frames.viewport.height + 150 {
-                                  DispatchQueue.main.async { pinUntilSettled(proxy) }
+                                 FeedGeometry.isNearBottom(lastRow: frames.rows[m.id],
+                                                           viewportHeight: frames.viewport.height) {
+                                  // Gentle, not the cold-open loop: a card
+                                  // growing one bubble is incremental content
+                                  // on a feed that is already revealed, and the
+                                  // heavy loop's jolt to the top of history is
+                                  // far too big an instrument for it (#1502).
+                                  DispatchQueue.main.async { settleBottomGently(proxy) }
                               }
                               return card
                           },
