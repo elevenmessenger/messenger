@@ -27,21 +27,46 @@ public struct TypeaheadStrip: View {
         self.onPick = onPick
     }
 
+    /// The tallest the card gets before it scrolls — the web's
+    /// `.typeahead { max-height: 216px }` (style.css). A bare ":" or "@" ranks
+    /// dozens of candidates, and an uncapped card covers the conversation it is
+    /// floating over.
+    private static let maxHeight: CGFloat = 216
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                Button {
-                    onPick(item)
-                } label: {
-                    row(item)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(i == selected ? theme.accent.resolved(scheme).opacity(0.18) : .clear))
-                        .contentShape(Rectangle())
+        // Capped BUT hugging: a ScrollView is greedy in its scroll axis, so
+        // `.frame(maxHeight:)` alone gives a full 216pt card for two
+        // candidates (measured off-screen: 228pt for 2 rows and for 10).
+        // `.fixedSize(vertical:)` sizes it to its content first, and the frame
+        // then clamps — 2 rows → 69pt, 10 rows → 228pt.
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                        Button {
+                            onPick(item)
+                        } label: {
+                            row(item)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(i == selected ? theme.accent.resolved(scheme).opacity(0.18) : .clear))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(item.id)
+                    }
                 }
-                .buttonStyle(.plain)
+            }
+            .frame(maxHeight: Self.maxHeight)
+            .fixedSize(horizontal: false, vertical: true)
+            // Keep the ↑↓ selection in view once the list scrolls — the web's
+            // scrollIntoView({block:"nearest"}) on every index move. A nil
+            // anchor is SwiftUI's "scroll the least that works".
+            .onChange(of: selected) { _, i in
+                guard items.indices.contains(i) else { return }
+                proxy.scrollTo(items[i].id, anchor: nil)
             }
         }
         .padding(6)
