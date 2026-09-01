@@ -461,6 +461,10 @@ func (g *fetchServer) serveImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
 	w.Header().Set("Cache-Control", fetchImgCache)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// image/* admits image/svg+xml, and an SVG can carry script — inert inside
+	// an <img>, live if the proxied URL is opened directly on this origin. The
+	// camo-standard sandbox CSP makes that a non-event without a format list.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	w.Write(body)
 }
 

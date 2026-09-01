@@ -834,7 +834,7 @@ func (b *stripeBilling) retrieveCheckoutSession(sessionID string) (stripeCheckou
 // item id and current quantity; a matching quantity is a no-op (changed
 // false), so the sweep can call this repeatedly without touching Stripe state.
 func (b *stripeBilling) trueUpSeats(subscriptionID string, seats int) (changed bool, err error) {
-	req, err := http.NewRequest("GET", b.apiBase+"/v1/subscriptions/"+subscriptionID, nil)
+	req, err := http.NewRequest("GET", b.apiBase+"/v1/subscriptions/"+url.PathEscape(subscriptionID), nil)
 	if err != nil {
 		return false, err
 	}
@@ -869,7 +869,7 @@ func (b *stripeBilling) trueUpSeats(subscriptionID string, seats int) (changed b
 	form.Set("items[0][id]", item.ID)
 	form.Set("items[0][quantity]", strconv.Itoa(seats))
 	form.Set("proration_behavior", "none")
-	upd, err := http.NewRequest("POST", b.apiBase+"/v1/subscriptions/"+subscriptionID, strings.NewReader(form.Encode()))
+	upd, err := http.NewRequest("POST", b.apiBase+"/v1/subscriptions/"+url.PathEscape(subscriptionID), strings.NewReader(form.Encode()))
 	if err != nil {
 		return false, err
 	}
