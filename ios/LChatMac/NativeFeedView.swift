@@ -1777,7 +1777,15 @@ struct NativeFeedView: View {
                                   // on a feed that is already revealed, and the
                                   // heavy loop's jolt to the top of history is
                                   // far too big an instrument for it (#1502).
-                                  DispatchQueue.main.async { settleBottomGently(proxy) }
+                                  // The gate is decided HERE, against the row
+                                  // before the card lands in it: re-read after
+                                  // the growth, a tall card put the row past
+                                  // the live gate's slack and the correction
+                                  // gave up — the link sat behind the band.
+                                  let at = ProcessInfo.processInfo.systemUptime
+                                  DispatchQueue.main.async {
+                                      settleBottomGently(proxy, gate: .decided(at: at))
+                                  }
                               }
                               return card
                           },
