@@ -19,6 +19,8 @@
 //   ./tools/dev link               Print the sign-in link for the dev server
 //   ./tools/dev test               Run the test suite (Go + Node)
 //   ./tools/dev test web           Run web tests only
+//   ./tools/dev test macfeed       Run the in-process Mac feed tests (real
+//                                  NativeFeedView, isolated host identity)
 //   ./tools/dev test go [args]     Run Go tests only (args forwarded to go test,
 //                                  e.g. -run TestFoo ./internal/bot)
 //   ./tools/dev shots <verb>       Marketing-screenshot kit (docs/marketing-screenshots.md):
@@ -445,7 +447,7 @@ const commands = {
     // Both suites run here, so there's no unambiguous target for extra args —
     // say so rather than silently handing Go's flags to npm (or vice versa).
     if (cmdArgs.length) {
-      console.error("Extra arguments need a specific suite: ./tools/dev test go|web <args>");
+      console.error("Extra arguments need a specific suite: ./tools/dev test go|web|macfeed <args>");
       process.exit(1);
     }
     console.log("Running full test suite (Go + Node)...");
@@ -466,6 +468,47 @@ const commands = {
     console.log("Running web (Node) tests...");
     run("npm", ["test"], { cwd: REPO_ROOT });
     console.log("✓ Web tests passed");
+  },
+
+  // In-process Mac feed tests (ios/LChatMacFeedTests): the REAL NativeFeedView
+  // in an off-screen window, hosted by the Mac app. The host launches under an
+  // ISOLATED identity — its own bundle id (the alt-suffix knob, so the test
+  // bundle's id is untouched) and the demo entitlements (no shared keychain
+  // group → an empty keychain, never the signed-in spaces) — in its own
+  // derived-data dir so `run mac` never launches a test-identity build.
+  "test macfeed": () => {
+    if (needsXcodegen()) {
+      console.log("Generating Xcode project...");
+      run("xcodegen", ["generate"], { cwd: IOS_DIR });
+    }
+    console.log("Running Mac feed tests (host identity .feedtest, isolated keychain)...");
+    const result = spawnSync("xcodebuild", [
+      "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
+      "-scheme", "LChatMac",
+      "-configuration", "Debug",
+      "-destination", "platform=macOS",
+      "-derivedDataPath", path.join(IOS_DIR, "build-macfeed"),
+      "-only-testing:LChatMacFeedTests",
+      "-allowProvisioningUpdates",
+      "CODE_SIGN_STYLE=Automatic",
+      "DEVELOPMENT_TEAM=J5NDF5PCD8",
+      `CODE_SIGN_ENTITLEMENTS=${DEMO_ENTITLEMENTS}`,
+      "LCHAT_MAC_ALT_SUFFIX=.feedtest",
+      "LCHAT_MAC_SPARKLE_AUTOCHECK=NO",
+      "test",
+    ], { cwd: IOS_DIR, encoding: "utf8", env: goEnv(), maxBuffer: 64 * 1024 * 1024 });
+    if (result.status !== 0) {
+      console.error("Mac feed tests failed!");
+      if (result.error) console.error(String(result.error));
+      const out = result.stdout || "";
+      const lines = out.split("\n").filter((l) =>
+        l.includes("error:") || l.includes("failed") || l.includes("XCTAssert") || l.includes("Test Case"));
+      console.error(lines.slice(-30).join("\n") || result.stderr || "");
+      process.exit(result.status ?? 1);
+    }
+    const passed = (result.stdout || "").split("\n").filter((l) => l.includes("Test Case") && l.includes("passed"));
+    console.log(passed.join("\n"));
+    console.log("✓ Mac feed tests passed");
   },
 
   "test go": () => {
@@ -710,6 +753,7 @@ if (!cmd || wantsHelp) {
   console.log("  ./tools/dev seed-ios           Seed iOS app with dev credentials");
   console.log("  ./tools/dev link               Print dev server sign-in link");
   console.log("  ./tools/dev test               Run all tests");
+  console.log("  ./tools/dev test macfeed       Run the in-process Mac feed tests");
   console.log("  ./tools/dev test web           Run web tests only");
   console.log("  ./tools/dev test go [args]     Run Go tests only (args go to go test,");
   console.log("                                 e.g. -run TestFoo ./internal/bot)");

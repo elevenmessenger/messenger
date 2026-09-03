@@ -695,6 +695,11 @@ struct NativeFeedView: View {
                     Color.clear.frame(height: 1).id(Self.bottomSentinel)
                 }
                 .padding(.vertical, 6)
+                // settleBottomGently's stale-size unlock: a sub-point of
+                // padding, flipped on a failed verify, invalidates the column
+                // so the lazy stack reports a fresh content size — a row
+                // growing INSIDE it doesn't (measured; see that loop).
+                .padding(.bottom, layoutNudge)
                 // Short chats read from the TOP: without this the bottom
                 // anchor bottom-aligns content shorter than the viewport.
                 .frame(minHeight: max(0, viewportHeight), alignment: .top)
@@ -759,10 +764,28 @@ struct NativeFeedView: View {
                 // A VERIFIED pin, not a one-shot scrollTo: the send shrinks
                 // the composer inset (draft clearing) mid-jump and rows
                 // materialise with real heights, so the content can resize
-                // under a one-shot target and leave the viewport clamped past
-                // the real end — a fully blank feed. pinUntilSettled re-pins
-                // against measured geometry until the last row is truly flush.
-                if mine || nearBottom || wedged { pinUntilSettled(proxy) }
+                // under a one-shot target and leave the newest row below the
+                // fold — or the viewport clamped past the real end, a fully
+                // blank feed. On a REVEALED feed the verifying loop is the
+                // gentle one, never pinUntilSettled: that loop's failed verify
+                // jolts to the top of loaded history (its cure for a
+                // dematerialised stack), and an arrival whose row materialises
+                // taller than the lazy stack's estimate — a photo, a long
+                // reply, a link card — fails its first verify every time
+                // (measured off-screen, 2026-09-02: a 400pt row lands 165pt
+                // below the fold). The jolt and the pin back, on a visible
+                // pane, were the "message pane jumping" that followed a
+                // notification arriving in the background. The gate was
+                // decided just above, against the PREVIOUS newest row — the
+                // new one has no frame yet for the loop to re-read. A wedge
+                // (nothing materialised) or an unrevealed feed keeps the full
+                // machinery: the jolt is right there, and hidden.
+                guard mine || nearBottom || wedged else { return }
+                if settled && !wedged {
+                    settleBottomGently(proxy, gate: .decided(at: ProcessInfo.processInfo.systemUptime))
+                } else {
+                    pinUntilSettled(proxy)
+                }
             }
             // The typing bubble appearing at the bottom should scroll into
             // view when the reader is already there.
@@ -1210,6 +1233,10 @@ struct NativeFeedView: View {
     // the reveal frame's layout is inside it. Same span name — the ledger
     // report digests both platforms through one seam.
     @State private var mountSpan: Perf.Span?
+    // settleBottomGently's stale-size unlock — see the padding it drives on
+    // the LazyVStack and the failed-verify branch of that loop. Flips between
+    // 0 and a sub-point; never a visible shift.
+    @State private var layoutNudge: CGFloat = 0
 
     // Whether the newest row is genuinely resting at the viewport bottom (a
     // tall chat pinned) or, for a chat too short to fill the viewport, fully
@@ -1234,24 +1261,50 @@ struct NativeFeedView: View {
             viewportHeight: frames.viewport.height)
     }
 
+    // How a gentle round decides the reader is still at the bottom.
+    private enum BottomGate {
+        // Re-read the newest row's frame every round: the band moved under a
+        // row that is never more than the band's growth behind the fold.
+        case liveGeometry
+        // Decided by the caller before the newest row had a frame (an
+        // arrival: the PREVIOUS newest row sat by the fold). Holds until the
+        // reader's own hands move the feed — an input stamped after this
+        // uptime — because the row that just landed can sit a whole bubble
+        // below the fold (materialised past its estimate), which the live
+        // reading would misread as "scrolled away" and abandon there.
+        case decided(at: TimeInterval)
+    }
+
     // The GENTLE bottom correction: the feed is revealed, its rows are on
-    // screen, and something moved the composer band underneath them (a staged
-    // photo, a reply banner arming, the typeahead strip, a draft wrapping a
-    // line). All that is owed is "put the newest message back against the
-    // bottom edge" — a pin and, if the content settles a little differently, at
-    // most a couple more. Deliberately NOT pinUntilSettled: that loop's rescue
+    // screen, and something moved the newest row off the bottom edge — the
+    // composer band grew (a staged photo, a reply banner arming, the
+    // typeahead strip, a draft wrapping a line), or a message landed. All
+    // that is owed is "put the newest message back against the bottom edge":
+    // a pin and, if the content settles a little differently, at most a
+    // couple more. Deliberately NOT pinUntilSettled: that loop's rescue
     // scrolls to the TOP of loaded history to force a dematerialised stack to
-    // lay out, which is the right medicine for a wedged pane and, on a band
-    // that moved 18pt while someone types, a full-height jump for nothing. It
-    // also never touches `settled` — this is a correction, not a reveal.
-    // Six rounds — three fast, then three patient (~1.1s in all), which
-    // outlasts the +0.2s held-recheck the full loop would have run. Running out
+    // lay out, which is the right medicine for a wedged pane and, on a
+    // revealed one, a full-height jump for nothing. It also never touches
+    // `settled` — this is a correction, not a reveal.
+    //
+    // A failed verify gets a LAYOUT NUDGE, not another bare pin. Measured
+    // off-screen (2026-09-02, the probe recipe in FeedGeometry's doc): when a
+    // row materialises taller than the lazy stack estimated, the stack's
+    // reported content size goes stale, and every further scrollTo(sentinel)
+    // — plain, animated, or aimed at the row itself — clamps to the old end:
+    // a no-op, zero layout passes. A sub-point change to the column's own
+    // padding re-measures it, and the bottom-anchored scroll view then
+    // re-clamps the row flush by itself; one more pin lands it exactly. That
+    // is everything the heavy loop's jolt was buying, without the jolt.
+    //
+    // Six rounds — three fast, then three patient (~1.1s in all). Running out
     // simply STOPS: the pane is revealed and the worst case is the newest
-    // message sitting a little behind the band until the next trigger. It must
-    // not escalate to pinUntilSettled, which jolts to the top on its FIRST
-    // failed verify — a keystroke must never be able to reach that. Only a
-    // WEDGE escalates, and a wedge has nothing on screen to disturb.
+    // message sitting a little behind the band until the next trigger. It
+    // must not escalate to pinUntilSettled, which jolts to the top on its
+    // FIRST failed verify — a keystroke must never be able to reach that.
+    // Only a WEDGE escalates, and a wedge has nothing on screen to disturb.
     private func settleBottomGently(_ proxy: ScrollViewProxy, attempts: Int = 6,
+                                    gate: BottomGate = .liveGeometry,
                                     generation: Int? = nil) {
         // `settled` is a HARD precondition, and it is checked BEFORE taking a
         // generation: taking one retires any pin loop in flight, and this
@@ -1277,14 +1330,21 @@ struct NativeFeedView: View {
         // a round of no-op pins and leaving the feed blank until the next
         // arrival.
         guard !feedIsWedged() else { return pinUntilSettled(proxy, generation: gen) }
-        // Is the reader still AT the bottom? Re-read every round against LIVE
-        // geometry, not once at the trigger: between the debounce and a
+        // Is the reader still AT the bottom? Against LIVE geometry, re-read
+        // every round, not once at the trigger: between the debounce and a
         // deferred round this correction can be up to ~a second old, and a
-        // reader who scrolled away in that window must be left where they are.
-        // The 150pt slack is wider than any band move, so the row this exists
-        // to rescue — pushed down behind a grown composer — still qualifies.
-        guard FeedGeometry.isNearBottom(lastRow: frames.rows[id],
-                                        viewportHeight: frames.viewport.height) else { return }
+        // reader who scrolled away in that window must be left where they
+        // are. The 150pt slack is wider than any band move, so the row this
+        // exists to rescue — pushed down behind a grown composer — still
+        // qualifies. An arrival's gate was decided by its caller and holds
+        // until the reader's hands say otherwise (see BottomGate).
+        switch gate {
+        case .liveGeometry:
+            guard FeedGeometry.isNearBottom(lastRow: frames.rows[id],
+                                            viewportHeight: frames.viewport.height) else { return }
+        case .decided(let at):
+            guard frames.lastInputAt <= at else { return }
+        }
         // Never under the reader's hands — but hold the correction rather than
         // losing it: a trackpad fling keeps `driving` true through its whole
         // momentum tail, and dropping outright left the newest message behind
@@ -1292,7 +1352,7 @@ struct NativeFeedView: View {
         guard !readerIsDriving() else {
             guard attempts > 1 else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                settleBottomGently(proxy, attempts: attempts - 1, generation: gen)
+                settleBottomGently(proxy, attempts: attempts - 1, gate: gate, generation: gen)
             }
             return
         }
@@ -1303,9 +1363,22 @@ struct NativeFeedView: View {
         // not more pins.
         let delay = attempts > 4 ? 0.05 : 0.3
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard gen == frames.pinGeneration,
-                  model.feedMessages.last?.id == id, !lastRowFlush() else { return }
-            settleBottomGently(proxy, attempts: attempts - 1, generation: gen)
+            guard gen == frames.pinGeneration, model.feedMessages.last?.id == id else { return }
+            if lastRowFlush() {
+                // A verified bottom IS the no-anchor state (the heavy loop's
+                // rule too): the next open of this chat lands at the newest,
+                // not back at a spot the reader has since left.
+                storeAnchor(nil)
+                return
+            }
+            // Not flush — unlock the stale content size (see above), and pin
+            // again a beat later, once the re-measure has run: a pin issued in
+            // the same turn as the nudge still computes against the old size.
+            layoutNudge = layoutNudge == 0 ? 0.01 : 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                guard gen == frames.pinGeneration else { return }
+                settleBottomGently(proxy, attempts: attempts - 1, gate: gate, generation: gen)
+            }
         }
     }
 
@@ -1704,7 +1777,15 @@ struct NativeFeedView: View {
                                   // on a feed that is already revealed, and the
                                   // heavy loop's jolt to the top of history is
                                   // far too big an instrument for it (#1502).
-                                  DispatchQueue.main.async { settleBottomGently(proxy) }
+                                  // The gate is decided HERE, against the row
+                                  // before the card lands in it: re-read after
+                                  // the growth, a tall card put the row past
+                                  // the live gate's slack and the correction
+                                  // gave up — the link sat behind the band.
+                                  let at = ProcessInfo.processInfo.systemUptime
+                                  DispatchQueue.main.async {
+                                      settleBottomGently(proxy, gate: .decided(at: at))
+                                  }
                               }
                               return card
                           },

@@ -705,6 +705,11 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev test web               # Run web tests only
 ./tools/dev test go [args]         # Run Go tests only (args go to `go test`,
                                    #  e.g. -run TestFoo ./internal/bot)
+./tools/dev test macfeed           # In-process Mac feed tests (ios/LChatMacFeedTests):
+                                   #  the REAL NativeFeedView off-screen over a fake
+                                   #  model, offset read from its NSScrollView. The
+                                   #  host app launches under an isolated identity
+                                   #  (empty keychain) — a window shows for ~10s.
 ./tools/dev shots <verb>           # Marketing-screenshot kit (docs/marketing-screenshots.md):
                                    #  up        build the isolated demo Mac app (if needed) +
                                    #            run a throwaway local server seeded with the
