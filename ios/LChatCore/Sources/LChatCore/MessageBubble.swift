@@ -18,6 +18,16 @@ private extension View {
     }
 }
 
+/// The side padding of an inline-code chip, as text: a no-break space plus a
+/// narrow no-break space (≈0.4em of the proportional system font — the web's
+/// 5px on a 0.92em chip is 0.36em). The feed bakes it into the string either
+/// side of the code, because a SwiftUI AttributedString background can't pad a
+/// run; the composers measure this same string to inset their drawn chip by
+/// exactly that width, so a chip looks the same whether you're typing it or
+/// reading it back. Both characters are no-break, so a chip never splits
+/// across lines.
+public let inlineCodeChipPad = "\u{00A0}\u{202F}"
+
 // The feed's reading size, in points — web parity: --msg-font-size in
 // style.css (15px desktop default, 17px touch). The Mac injects its Text Size
 // pref (View menu ⌘+/⌘−, Settings slider); iOS injects the Dynamic Type body
@@ -837,13 +847,23 @@ public struct MessageBubble: View {
             case .br:
                 out += AttributedString("\n")
             case .code(let s):
-                // Narrow no-break spaces give the chip its side padding — an
-                // AttributedString background can't pad a run (web: 1px 5px).
-                var a = AttributedString("\u{202F}\(s)\u{202F}")
-                a.font = .system(size: ctx.fontSize * 0.92, design: .monospaced) // 0.92em (style.css)
-                a.backgroundColor = ctx.ink.opacity(ctx.mine ? 0.22 : 0.08)
-                if strike { a.strikethroughStyle = .single }
-                out += a
+                // The side padding is baked into the string — an AttributedString
+                // background can't pad a run (web: 1px 5px). The pad renders in the
+                // PROPORTIONAL system font on purpose: a monospaced font gives every
+                // space a full cell (~0.6em), which is why the feed's chip used to sit
+                // so much roomier than the composer's. See inlineCodeChipPad.
+                let codeSize = ctx.fontSize * 0.92 // 0.92em (style.css)
+                let fill = ctx.ink.opacity(ctx.mine ? 0.22 : 0.08)
+                func chipRun(_ text: String, mono: Bool) -> AttributedString {
+                    var r = AttributedString(text)
+                    r.font = mono ? .system(size: codeSize, design: .monospaced)
+                                  : .system(size: codeSize)
+                    r.backgroundColor = fill
+                    if strike { r.strikethroughStyle = .single }
+                    return r
+                }
+                let pad = chipRun(inlineCodeChipPad, mono: false)
+                out += pad + chipRun(s, mono: true) + pad
             case .link(let href, let linkChildren):
                 // No mention scan inside a link's label (web parity: the
                 // plain hook never runs inside <a>) — and a chip's own link

@@ -211,6 +211,26 @@ final class ComposerFieldController {
     }
 }
 
+// A run's .backgroundColor is painted tight to the glyphs, so the composer's
+// inline-code chip read as having no padding at all next to the feed's (which
+// bakes its padding into the string as inlineCodeChipPad). Widening the fill
+// rects by that same string's width is the only hook TextKit gives us — the
+// text itself must stay exactly what the member typed.
+final class ChipPaddingLayoutManager: NSLayoutManager {
+    override func fillBackgroundRectArray(_ rectArray: UnsafePointer<CGRect>, count rectCount: Int,
+                                          forCharacterRange charRange: NSRange, color: UIColor) {
+        let storage = textStorage as NSTextStorage?
+        let font = charRange.location < (storage?.length ?? 0)
+            ? storage?.attribute(.font, at: charRange.location, effectiveRange: nil) as? UIFont : nil
+        let padFont = UIFont.systemFont(ofSize: font?.pointSize ?? UIFont.systemFontSize)
+        let pad = (inlineCodeChipPad as NSString).size(withAttributes: [.font: padFont]).width
+        color.setFill()
+        for i in 0..<rectCount {
+            UIBezierPath(rect: rectArray[i].insetBy(dx: -pad, dy: 0)).fill()
+        }
+    }
+}
+
 // A UITextView that reports a placeholder, caps its growth at six lines,
 // tracks Shift for the Return split, and owns the rich-mark machinery:
 // .composerStyle is the truth, fonts derive from it.
@@ -235,6 +255,20 @@ final class GrowingTextView: UITextView {
     // `font` for metrics — after styled content lands it reports the run at
     // the caret (a bold/mono base would warp the cap and placeholder).
     private(set) var baseBodyFont: UIFont = .preferredFont(forTextStyle: .body)
+
+    // The classic TextKit stack, assembled by hand so the code chip can be drawn
+    // padded (ChipPaddingLayoutManager). The field already ran on TextKit 1 —
+    // every styled run is re-derived through `textStorage`, which drops a
+    // TextKit 2 view back anyway — this just makes that explicit and swappable.
+    convenience init() {
+        let storage = NSTextStorage()
+        let layout = ChipPaddingLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+        self.init(frame: .zero, textContainer: container)
+    }
 
     var baseAttributes: [NSAttributedString.Key: Any] {
         [.font: baseBodyFont, .foregroundColor: UIColor.label]

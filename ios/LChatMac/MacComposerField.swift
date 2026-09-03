@@ -309,6 +309,26 @@ final class MacComposerController {
     }
 }
 
+// A run's .backgroundColor is painted tight to the glyphs, so the composer's
+// inline-code chip read as having no padding at all next to the feed's (which
+// bakes its padding into the string as inlineCodeChipPad). Widening the fill
+// rects by that same string's width is the only hook TextKit gives us — the
+// text itself must stay exactly what the member typed.
+final class ChipPaddingLayoutManager: NSLayoutManager {
+    override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
+                                          forCharacterRange charRange: NSRange, color: NSColor) {
+        let storage = textStorage
+        let font = charRange.location < (storage?.length ?? 0)
+            ? storage?.attribute(.font, at: charRange.location, effectiveRange: nil) as? NSFont : nil
+        let padFont = NSFont.systemFont(ofSize: font?.pointSize ?? NSFont.systemFontSize)
+        let pad = (inlineCodeChipPad as NSString).size(withAttributes: [.font: padFont]).width
+        color.setFill()
+        for i in 0..<rectCount {
+            rectArray[i].insetBy(dx: -pad, dy: 0).fill()
+        }
+    }
+}
+
 // The NSTextView itself: hand-assembled TextKit stack, placeholder, guarded
 // pastes. Plain text at this stage — the rich toggles return in a later PR.
 final class ComposerTextView: NSTextView {
@@ -361,7 +381,7 @@ final class ComposerTextView: NSTextView {
     // bug). Assemble the classic TextKit stack by hand.
     convenience init() {
         let storage = NSTextStorage()
-        let layout = NSLayoutManager()
+        let layout = ChipPaddingLayoutManager()
         storage.addLayoutManager(layout)
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
