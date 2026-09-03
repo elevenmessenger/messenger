@@ -34,26 +34,54 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { readFileSync, statSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { readConfig } from "./dev-config.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const IOS_DIR = path.join(REPO_ROOT, "ios");
 
-// Check if project needs regeneration (project.yml changed since .xcodeproj was generated)
+// Check if the project needs regeneration: project.yml changed since the
+// .xcodeproj was generated — or a source directory did. xcodegen lists sources
+// by DIRECTORY, so a file added to (or removed from) one is invisible to the
+// generated project until the next generate; the yml-only check let a new test
+// file fail with "cannot find type" until someone ran xcodegen by hand. A
+// directory's mtime moves exactly when an entry is added, removed or renamed,
+// so the newest directory under ios/ (generated trees skipped) is the honest
+// "did the file list change" reading — and cheap.
 function needsXcodegen() {
   const projectYml = path.join(IOS_DIR, "project.yml");
-  const xcodeproj = path.join(IOS_DIR, "LChat.xcodeproj");
+  const pbxproj = path.join(IOS_DIR, "LChat.xcodeproj", "project.pbxproj");
 
-  if (!existsSync(xcodeproj)) return true;
+  if (!existsSync(pbxproj)) return true;
 
   try {
-    const ymlStat = statSync(projectYml);
-    const projStat = statSync(xcodeproj);
-    return ymlStat.mtime > projStat.mtime;
+    const generatedAt = statSync(pbxproj).mtimeMs;
+    if (statSync(projectYml).mtimeMs > generatedAt) return true;
+    return newestDirMtime(IOS_DIR) > generatedAt;
   } catch {
     return true;
   }
+}
+
+// The newest mtime among the directories under `root`, recursively — skipping
+// what isn't a source tree: build outputs (build, build-*), the .xcodeproj,
+// SwiftPM's .build and other dot-dirs, asset catalogs (one resource to
+// xcodegen, however many imagesets inside).
+function newestDirMtime(root) {
+  let newest = 0;
+  const skip = (name) =>
+    name.startsWith(".") || name.startsWith("build") ||
+    name.endsWith(".xcodeproj") || name.endsWith(".xcassets") || name === "DerivedData";
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || skip(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      newest = Math.max(newest, statSync(full).mtimeMs);
+      walk(full);
+    }
+  };
+  walk(root);
+  return newest;
 }
 
 // The first physical iPhone devicectl reports as usable — what `install ios`

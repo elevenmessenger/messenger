@@ -5,117 +5,10 @@ import XCTest
 @testable import Eleven
 @testable import LChatCore
 
-// 🤖 In-process Mac feed tests: the REAL NativeFeedView, mounted in an
-// off-screen window over a fake ChatFeedModel, observed black-box through the
-// NSScrollView SwiftUI hosts it in. The feed's self-correcting scroll loops
-// (NativeFeedView: pinUntilSettled / settleBottomGently / restoreUntilSettled)
-// are where every "pane jumping" report has lived, and none of them was
-// testable before this — the iOS twin (LChatFeedTests) covers the UIKit
-// container only. Born from the tall-arrival jolt, 2026-09-02.
-//
-// Off-screen means exactly that (the window sits at -12000,-12000), but the
-// HOST app still launches: run through `./tools/dev test macfeed`, which gives
-// it an isolated identity — own bundle id + LChatMac-Demo.entitlements, so an
-// empty keychain and never the signed-in spaces.
+// 🤖 Arrivals on a revealed feed: each shape lands flush, and the offset never
+// heads up-feed on the way (the top-of-history jolt). Harness: MacFeedHarness.
 @MainActor
-final class ArrivalPinTests: XCTestCase {
-
-    private var window: NSWindow?
-
-    override func tearDown() {
-        window?.orderOut(nil)
-        window = nil
-        super.tearDown()
-    }
-
-    // ---- harness --------------------------------------------------------
-
-    private func message(_ id: Int64, _ text: String, mine: Bool = false) -> ChatFeedModel.Message {
-        ChatFeedModel.Message(id: id, name: mine ? "Paul" : "Eleven", text: text,
-                              mine: mine, at: 1_700_000_000 + id * 60, edited: false)
-    }
-
-    // Sixty ordinary rows: enough history that the top of loaded history sits
-    // thousands of points above the fold — a jolt there is unmistakable.
-    private func history() -> [ChatFeedModel.Message] {
-        (0..<60).map { i in
-            let text: String
-            switch i % 4 {
-            case 0: text = "Did you see the thing about the thing? Unbelievable scenes."
-            case 1: text = "On my way 👍"
-            case 2: text = "Bring snacks — and maybe drinks, if the shop's still open."
-            default: text = "Message number \(i) with a bit of ordinary text in it"
-            }
-            return message(420 + Int64(i), text, mine: i % 3 == 0)
-        }
-    }
-
-    private func makeModel(_ messages: [ChatFeedModel.Message]) -> (ChatFeedModel, ChatThread) {
-        let inst = SavedInstance(origin: "https://example.invalid",
-                                 deviceToken: "tok", screenName: "Paul",
-                                 userPub: "", userPriv: "")
-        let thread = ChatThread(id: "t1", kind: "dm", title: "Eleven",
-                                preview: "", lastAt: 0, unread: false,
-                                pinned: false, hidden: false,
-                                members: [], threadKeyB64: "")
-        let model = ChatFeedModel(instance: inst, thread: thread, myUserId: "me")
-        model._testInject(messages: messages)
-        return (model, thread)
-    }
-
-    // Mounts the feed and pumps until its opening pin has revealed it — the
-    // offset resting at the content's end.
-    private func mount(_ model: ChatFeedModel, _ thread: ChatThread) -> NSScrollView {
-        let feed = NativeFeedView(model: model, thread: thread, myUserId: "me",
-                                  isGroup: false, isActive: true, roster: [],
-                                  mentionAvatar: { _ in nil })
-            .environmentObject(MacAppState())
-        let host = NSHostingView(rootView: AnyView(feed))
-        let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 520, height: 640),
-                         styleMask: [.titled], backing: .buffered, defer: false)
-        w.contentView = host
-        w.orderFront(nil)
-        window = w
-        pump(2.0)
-        guard let sv = Self.feedScrollView(in: host) else {
-            XCTFail("no NSScrollView under the feed's hosting view")
-            fatalError()
-        }
-        return sv
-    }
-
-    private func pump(_ seconds: TimeInterval) {
-        let until = Date().addingTimeInterval(seconds)
-        while Date() < until {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
-        }
-    }
-
-    // The tallest NSScrollView in the hierarchy — the transcript. (The pane
-    // hosts smaller ones too: the composer's typeahead drop-up, a thread pane.)
-    private static func feedScrollView(in root: NSView) -> NSScrollView? {
-        var best: NSScrollView?
-        func walk(_ v: NSView) {
-            if let s = v as? NSScrollView, s.frame.height > (best?.frame.height ?? 0) { best = s }
-            v.subviews.forEach(walk)
-        }
-        walk(root)
-        return best
-    }
-
-    // The visible rect's top, in document points (grows scrolling down).
-    private func offset(_ sv: NSScrollView) -> CGFloat { sv.contentView.bounds.origin.y }
-
-    // Where the offset rests with the newest row flush against the bottom
-    // edge: the document's end less the clip height, plus the bottom inset
-    // SwiftUI's safeAreaInset (the composer band) applies to the scroll view.
-    // Measured in the off-screen probe this harness grew from: offset 3460
-    // against docH 3898, clip 500, inset 68.
-    private func endOffset(_ sv: NSScrollView) -> CGFloat {
-        (sv.documentView?.frame.height ?? 0) - sv.contentView.bounds.height + sv.contentInsets.bottom
-    }
-
-    // ---- tests ----------------------------------------------------------
+final class ArrivalPinTests: MacFeedTestCase {
 
     // The reported bug (2026-09-02): a message landing while the reader sat at
     // the bottom, whose row materialises taller than the lazy stack estimated
@@ -133,18 +26,11 @@ final class ArrivalPinTests: XCTestCase {
         XCTAssertGreaterThan(before, 1000, "sixty rows put the top of history well out of reach")
 
         // A tall arrival: forty-odd lines of reply.
-        let tall = String(repeating: "A long line of chat that wraps and wraps across the bubble. ",
-                          count: 40)
-        model._testInject(messages: model.messages + [message(999, tall)])
+        model._testInject(messages: model.messages + [message(999, wall(lines: 40))])
 
-        var lowest = before
-        let until = Date().addingTimeInterval(1.6)
-        while Date() < until {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
-            lowest = min(lowest, offset(sv))
-        }
-        XCTAssertGreaterThan(lowest, before - 100,
-                             "the offset went \(Int(before - lowest))pt up-feed during the arrival — the top-of-history jolt")
+        let seen = watch(sv, 1.6)
+        XCTAssertGreaterThan(seen.lowest, before - 100,
+                             "the offset went \(Int(before - seen.lowest))pt up-feed during the arrival — the top-of-history jolt")
         XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 12,
                        "the newest row is flush after the arrival (offset \(offset(sv)), end \(endOffset(sv)))")
     }
@@ -198,25 +84,18 @@ final class ArrivalPinTests: XCTestCase {
         let before = offset(sv)
         XCTAssertEqual(before, endOffset(sv), accuracy: 12)
 
-        let tall = String(repeating: "A long line of chat that wraps and wraps across the bubble. ",
-                          count: 30)
         let burst: [ChatFeedModel.Message] = [
             message(990, "First of a few"),
-            message(991, tall),
+            message(991, wall(lines: 30)),
             message(992, "Then a short one", mine: true),
-            message(993, tall),
+            message(993, wall(lines: 30)),
             message(994, "And the last 👍"),
         ]
         model._testInject(messages: model.messages + burst)
 
-        var lowest = before
-        let until = Date().addingTimeInterval(1.6)
-        while Date() < until {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
-            lowest = min(lowest, offset(sv))
-        }
-        XCTAssertGreaterThan(lowest, before - 100,
-                             "the offset went \(Int(before - lowest))pt up-feed during the burst — the top-of-history jolt")
+        let seen = watch(sv, 1.6)
+        XCTAssertGreaterThan(seen.lowest, before - 100,
+                             "the offset went \(Int(before - seen.lowest))pt up-feed during the burst — the top-of-history jolt")
         XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 12,
                        "the newest row is flush after the burst (offset \(offset(sv)), end \(endOffset(sv)))")
     }
