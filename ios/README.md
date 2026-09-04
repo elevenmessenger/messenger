@@ -206,6 +206,31 @@ The changelog entry is part of the mint, not of the feature PRs: a native
 change ships *without* one, and the PR that mints the release adds a single
 entry covering everything in the build (CLAUDE.md § Conventions).
 
+## The beta roster
+
+Who is in the TestFlight beta — and whether anyone can join it — is
+`ios/asc-testers.mjs`, on the same API key as the release scripts:
+
+```sh
+export LCHAT_ASC_KEY_PATH=... LCHAT_ASC_KEY_ID=... LCHAT_ASC_ISSUER_ID=...
+
+node ios/asc-testers.mjs list [--emails]        # groups, public link, testers
+node ios/asc-testers.mjs add someone@example.com
+node ios/asc-testers.mjs remove someone@example.com
+node ios/asc-testers.mjs public-link on --limit 1000
+```
+
+`add` defaults to **External Testers**, which is where a person you simply want
+to hand the app to belongs; `--group Internal` is for App Store Connect users,
+who get every build the moment it processes without waiting on beta review.
+
+The public link (open since 2026-09-05, capped at 1,000 —
+<https://testflight.apple.com/join/CZ71AmQV>, wired to the website's "Join the
+beta" button) hands a stranger the group's newest **approved** build. So it
+needs no fresh review to switch on, but it also means the internal builds run
+ahead of it until a release goes out with `--external` and clears review —
+worth checking against `list` before pointing people at it.
+
 ## Building on a device as a team member (not the account holder)
 
 Once the account holder invites you to their Apple Developer team (App Store
