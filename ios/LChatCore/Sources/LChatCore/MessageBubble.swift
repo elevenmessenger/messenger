@@ -754,6 +754,13 @@ public struct MessageBubble: View {
     private struct InlineKey: Hashable {
         let size: CGFloat
         let mine: Bool
+        // Link, @mention and `code` runs bake ctx.ink into the AttributedString
+        // (plain runs carry no colour and inherit the bubble's live
+        // .foregroundStyle), so the RESOLVED ink is part of the key. Without it
+        // a light→dark appearance flip — or a theme change — replayed the old
+        // scheme's colour for exactly those runs: body text recoloured, links
+        // stayed light-ink on a dark bubble at ~1.25:1.
+        let ink: Color
         // Mention chips bake the viewer's roster into the runs, so the
         // index's rev keys the memo — a rename or late label decrypt must
         // rebuild, not replay (the web's repaintMentionsOf, done here).
@@ -782,7 +789,7 @@ public struct MessageBubble: View {
     @MainActor static func inlineText(_ children: [MDInline], ctx: MDContext) -> AttributedString {
         // The built runs bake in \.chatFontSize, so it's part of the key — a
         // ⌘+ / Text Size change must rebuild, not replay the old size.
-        let key = InlineKey(size: ctx.fontSize, mine: ctx.mine,
+        let key = InlineKey(size: ctx.fontSize, mine: ctx.mine, ink: ctx.ink,
                             mentionRev: ctx.mentions?.rev ?? 0, children: children)
         return richMemo.get(key) { buildInline(children, ctx: ctx) }
     }
