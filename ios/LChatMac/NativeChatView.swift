@@ -305,7 +305,7 @@ struct NativeChatView: View {
                   let kind = note.userInfo?["kind"] as? String else { return }
             Task {
                 if kind == "thread" { await store.refresh() }
-                guard isActive else { return }
+                guard app.nativeChatsOwner == instance.id else { return }
                 app.nativeOpenThread = kind == "member" ? "user:" + id : id
                 consumeOpenThread()
             }
