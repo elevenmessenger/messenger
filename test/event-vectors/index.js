@@ -14,6 +14,7 @@ export const viewsVectors = JSON.parse(readFileSync(join(__dirname, "views.json"
 export const vaultVectors = JSON.parse(readFileSync(join(__dirname, "vault.json"), "utf8"));
 export const webhooksVectors = JSON.parse(readFileSync(join(__dirname, "webhooks.json"), "utf8"));
 export const agentsVectors = JSON.parse(readFileSync(join(__dirname, "agents.json"), "utf8"));
+export const welcomeVectors = JSON.parse(readFileSync(join(__dirname, "welcome.json"), "utf8"));
 
 // Flatten all vectors for easy iteration in tests
 export const allVectors = {
@@ -27,4 +28,5 @@ export const allVectors = {
   vault: vaultVectors.vectors || [],
   webhooks: webhooksVectors.vectors || [],
   agents: agentsVectors.vectors || [],
+  welcome: welcomeVectors.vectors || [],
 };
