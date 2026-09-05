@@ -18,6 +18,9 @@ import "../web/static/apps/webhooks.js";
 // 🤖 Agents fold against the REAL reducer too — the session.* vocabulary is
 // the contract the workstation bridge (`lchat agents run`) builds against.
 import { app as agentsApp } from "../web/static/apps/agents.js";
+// 🤖 Welcome folds against the REAL app too: its events are the onboarding
+// conversation's resume state, and the native host folds the same wire.
+import { app as welcomeApp } from "../web/static/apps/welcome.js";
 
 // Import chat.js fold handlers — the ones we're testing.
 // The app.hostEvents from web/static/apps/chat.js.
@@ -874,6 +877,35 @@ allVectors.agents.forEach((vector) => {
       const action = typeof line === "object" && line !== null && !!line.action;
       assert.strictEqual(text, expected.text, "projection text should match");
       assert.strictEqual(action, !!expected.action, "action-vs-bubble should match");
+    });
+  }
+});
+
+// 🤖 Onboarding-conversation vectors — folded by the REAL welcome app, because
+// these events ARE the resume state for Eleven's welcome (and its twin, setup):
+// a fresh run on any surface folds them and picks up at the first unanswered
+// step. Native folds the identical wire in ElevenConversationModel.fold, so
+// drift here is how a member gets asked their name twice (#1520, #1521).
+allVectors.welcome.forEach((vector) => {
+  test(`welcome: ${vector.name} — folds to the expected state`, () => {
+    const state = vector.initial_state || welcomeApp.initialState();
+    const fold = welcomeApp.events[vector.event.type];
+    assert.strictEqual(typeof fold, "function", `welcome app owns ${vector.event.type}`);
+    assert.deepStrictEqual(fold(state, vector.event), vector.expected_state_update, "welcome state should match the vector exactly");
+  });
+
+  if ("expected_chat_projection" in vector) {
+    test(`welcome: ${vector.name} — chat projection matches`, () => {
+      const line = welcomeApp.chatMessage(vector.event);
+      const expected = vector.expected_chat_projection;
+      if (expected === null) {
+        assert.strictEqual(line, null, "projection should be silent");
+        return;
+      }
+      assert.strictEqual(line && line.text, expected.text, "projection text should match");
+      // An answered step reads as a ✓ action line; one of Eleven's own lines
+      // reads as a bubble. Getting this backwards is a visible native bug.
+      assert.strictEqual(!!(line && line.action), !!expected.action, "action-vs-bubble should match");
     });
   }
 });
