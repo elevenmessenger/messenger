@@ -1789,6 +1789,57 @@ public final class ThreadStore: ObservableObject {
         return .published
     }
 
+    /// How a profile-photo change landed. `needsKey` is the fresh-joiner case:
+    /// the instance-key grant is still in flight, so nothing can be sealed for
+    /// the space yet. The UI says so and the member retries — being told it
+    /// worked when it didn't is the failure this enum exists to prevent, and
+    /// the twin of the welcome flow's honest "nokey" branch.
+    public enum SetPhotoOutcome { case published, needsKey, tooBig, failed }
+
+    /// Set your profile photo across the instance — the native twin of the
+    /// web's uploadAvatar (#1522). The image is downscaled and re-encoded
+    /// first, which also strips EXIF/GPS, then sealed under the INSTANCE key
+    /// (a profile photo is all-members content, not per-thread), uploaded as
+    /// an opaque blob, and pointed at by /api/avatar. `alt` is the photo's
+    /// description and rides encrypted beside it, like the screen name.
+    ///
+    /// Unlike a name, nothing is parked when the key is missing: parking a
+    /// photo would mean stashing image bytes on disk to publish later, and an
+    /// honest "not yet, try again in a moment" costs the member one tap.
+    @discardableResult
+    public func setProfilePhoto(_ imageData: Data, alt: String = "") async -> SetPhotoOutcome {
+        guard let api else { return .failed }
+        guard let ikB64 = instanceKeyB64 else {
+            await api.nudgeInstanceKey() // hurry the grant along
+            return .needsKey
+        }
+        // Downscale + seal off the main thread: a 12MP camera-roll shot is
+        // several hundred milliseconds of work on the way in. 400px is the
+        // web's avatar bound (uploadAvatar), so both surfaces store the same
+        // thing and neither ships a camera original to every member.
+        let prepared = await Task.detached(priority: .userInitiated) { () -> (sealed: Data, plain: Int)? in
+            guard let processed = processImage(imageData, maxDim: 400),
+                  let ik = try? GroupKey(base64url: ikB64),
+                  let sealed = try? ik.encryptBytes(processed.bytes) else { return nil }
+            return (sealed, processed.bytes.count)
+        }.value
+        guard let prepared else { return .failed }
+        // Measured on the plaintext, exactly as web and the attachment path do.
+        guard prepared.plain <= maxUploadBytes else { return .tooBig }
+        guard let blobID = await api.uploadBlob(prepared.sealed) else { return .failed }
+        let altBlob = await Task.detached(priority: .userInitiated) { () -> String in
+            // Capped so the base64 blob stays well under the server's 4096
+            // limit — over it the avatar POST 400s (and once did so silently).
+            let trimmed = String(alt.prefix(280))
+            guard !trimmed.isEmpty, let ik = try? GroupKey(base64url: ikB64),
+                  let blob = try? ik.encryptJSON(trimmed) else { return "" }
+            return blob
+        }.value
+        guard await api.postAvatar(blobID: blobID, altBlob: altBlob) else { return .failed }
+        await refresh()
+        return .published
+    }
+
     // The label post itself (crypto off main): true only when the server took
     // the blob. Shared by setScreenName and the parked-name publish above.
     private func publishLabel(_ name: String, ikB64: String) async -> Bool {
