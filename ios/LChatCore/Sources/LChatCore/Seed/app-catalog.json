@@ -156,6 +156,36 @@
     ]
   },
   {
+    "name": "contribute",
+    "title": "Contribute",
+    "glyph": "🤝",
+    "blurb": "Offer time, skills or resources and coordinate help",
+    "places": [
+      "you"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "person.2",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/contribute",
+        "desc": "Offer to help your community",
+        "args": "",
+        "local": false
+      }
+    ]
+  },
+  {
     "name": "dnsimple",
     "title": "DNSimple",
     "glyph": "🌐",
@@ -177,6 +207,36 @@
     "defaultView": "split",
     "defaultCommand": "",
     "commands": []
+  },
+  {
+    "name": "donations",
+    "title": "Donate",
+    "glyph": "💝",
+    "blurb": "Support your team with a one-off contribution",
+    "places": [
+      "you"
+    ],
+    "listed": true,
+    "quiet": false,
+    "member": false,
+    "symbol": "heart",
+    "mark": "",
+    "openEvent": "",
+    "requiresService": "",
+    "surface": true,
+    "companion": false,
+    "chatOnly": false,
+    "chatReadOnly": false,
+    "defaultView": "split",
+    "defaultCommand": "",
+    "commands": [
+      {
+        "name": "/donate",
+        "desc": "Open your team’s donation app",
+        "args": "",
+        "local": false
+      }
+    ]
   },
   {
     "name": "emoji",

@@ -11,6 +11,8 @@
 // the update stream: release notes the app posts (admin.note), read in the
 // companion Chat view — see announceNew below.
 import { defineApp, namespace, setupBridge, registerFloorCommand, openAppThread } from "../apps.js";
+import { renderDonationSettings } from "../donations-ui.js";
+import { renderContributeSettings } from "../contribute-ui.js";
 import { ICON_WRENCH } from "../icons.js";
 import { changelogParagraphs } from "../format.js";
 
@@ -561,6 +563,24 @@ export const app = defineApp({
     // platform supports it but this space hasn't linked a Stripe account, offer
     // to link one; when it's linked, levels get a "Set a price" control (below).
     // billingReady gates the per-level price UI in buildLevelBox.
+    const contributeSec = document.createElement("details");
+    const contributeSummary = document.createElement("summary");
+    contributeSummary.textContent = "Contribute — time, skills and resources";
+    const contributeBody = document.createElement("div");
+    contributeSec.append(contributeSummary, contributeBody);
+    levelsSec.appendChild(contributeSec);
+    contributeSec.ontoggle = () => {
+      if (contributeSec.open && !contributeBody.childNodes.length) renderContributeSettings(contributeBody, bridge);
+    };
+    const donationSec = document.createElement("details");
+    const donationSummary = document.createElement("summary");
+    donationSummary.textContent = "Donations — one-off contributions";
+    const donationBody = document.createElement("div");
+    donationSec.append(donationSummary, donationBody);
+    levelsSec.appendChild(donationSec);
+    donationSec.ontoggle = () => {
+      if (donationSec.open && !donationBody.childNodes.length) renderDonationSettings(donationBody, bridge);
+    };
     let billingReady = false;
     const paySec = document.createElement("div");
     paySec.style.cssText = "margin:0 0 12px";

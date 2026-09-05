@@ -1,0 +1,9 @@
+{
+  "date": "2026-09-05",
+  "operator": "Paul Campbell",
+  "window": "17:41\u201318:11 UTC",
+  "why": "Prepare isolated donation checkout domain and inspect existing subscription payment infrastructure; validate on a dedicated dev canary before release.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1528"
+  ]
+}

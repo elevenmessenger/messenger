@@ -131,6 +131,11 @@ import "/static/apps/agents.js"; // shared remote Claude Code sessions (fleet bo
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import "/static/apps/stripe.js";
+import { app as donationsApp } from "/static/apps/donations.js";
+import { donationPresentation } from "/static/donations-ui.js";
+import "/static/apps/contribute.js";
+import { contributionBridge } from "/static/contribute-bridge.js";
+import { contributionNativeReader } from "/static/contribute-native.js";
 import "/static/apps/hubspot.js";
 import "/static/apps/github.js";
 import "/static/apps/linear.js";
@@ -1315,6 +1320,7 @@ async function boot() {
     loadBlocks(); // the profile card's Block/Unblock state
 
     await Promise.all([setupInstanceKey(), loadThreads(), Promise.race([nickLoad, new Promise((res) => setTimeout(res, 3000))])]);
+    await loadDonations().catch(() => {});
     await bootstrapBranding(); // sealed instances: open the branding blob (needs the instance key for first-time B)
     await loadTiers(); // before the re-fold: gated groups unwrap via tier keys
     // The loads race: when the thread list landed first, any open group (key
@@ -5991,7 +5997,97 @@ async function banFromSpace(uid) {
     return false;
   }
 }
+// The bridge owns auth and encryption; the donation app never sees either.
+function setDonationTitle(name) {
+  donationsApp.title = name;
+  for (const [id, app] of Object.entries(threadApp)) if (app === "donations") threadName[id] = name;
+}
+async function loadDonations() {
+  const response = await fetch(`/api/donations?token=${encodeURIComponent(session.token)}`);
+  if (!response.ok) throw new Error("Couldn’t load donations.");
+  const { settings, available } = await response.json();
+  let presentation = {};
+  if (settings.presentation_blob) {
+    if (!instanceKey) throw new Error("Waiting for your team’s encryption key. Reopen donations in a moment.");
+    presentation = await decrypt(instanceKey, settings.presentation_blob);
+  }
+  const config = { ...settings, ...donationPresentation(presentation), available };
+  setDonationTitle(config.name);
+  return config;
+}
+async function donationPost(path, body) {
+  const response = await fetch(path, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...body, token: session.token }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(typeof result.error === "string" ? result.error : "Couldn’t save or start donations. Please try again.");
+  return result;
+}
+async function openDonationApp() {
+  const config = await loadDonations();
+  if (!config.enabled || !config.available) throw new Error("This team isn’t accepting donations right now.");
+  if (embed) { nativePost({ openAppThread: { app: "donations", title: config.name } }); return; }
+  const id = await resolveAppThread("donations");
+  if (!id) throw new Error("Couldn’t open donations. Please try again.");
+  await openThread(id);
+}
+async function openJoinDonation() {
+  try {
+    const config = await loadDonations();
+    if (config.enabled && config.available && config.open_on_join) {
+      if (embed) nativePost({ openAppThread: { app: "donations", title: config.name } });
+      else { const id = await resolveAppThread("donations"); if (id) await openThread(id); }
+    }
+  } catch (error) { console.warn("donation welcome unavailable", error); }
+}
+
 setSetupBridge({
+  ...contributionBridge({
+    nativeRead: embed ? contributionNativeReader(nativePost) : null,
+    session: () => session, uid: () => myUserId, key: () => instanceKey,
+    roster: () => roster, loadRoster, label: uid => rosterLabel(uid) || "A former member",
+    groups: async () => {
+      await loadThreads();
+      return threads.filter(t => t.kind === "group" && t.visibility === "open" && t.open_key && !t.open_tier)
+        .map(t => ({ id: t.id, title: threadName[t.id] || "Group" }));
+    },
+    openGroup: async id => {
+      if (embed) { nativePost({ contributionDestination: { kind: "thread", id } }); return; }
+      await loadThreads();
+      if (!threads.some(t => t.id === id)) throw new Error("This support group is no longer available. Your offer is saved; contact an organiser.");
+      await openThreadById(id);
+    }, openMember: id => {
+      if (embed) { nativePost({ contributionDestination: { kind: "member", id } }); return; }
+      viewProfile(id);
+    },
+    openDonate: openDonationApp,
+  }),
+  donations: loadDonations,
+  saveDonations: async (config) => {
+    if (!instanceKey) throw new Error("Your team’s encryption key is not available yet.");
+    const presentation = donationPresentation(config);
+    await donationPost("/api/admin/donations", {
+      enabled: config.enabled, open_on_join: config.open_on_join,
+      currency: config.currency, default_minor: config.default_minor, minimum_minor: config.minimum_minor,
+      presentation_blob: await encrypt(instanceKey, presentation),
+    });
+    setDonationTitle(presentation.name);
+    // Admin can save from another app while Donations is parked. Drop only
+    // its cached pane so reopening reflects enablement/name/script changes.
+    for (const [id, owner] of Object.entries(threadApp)) if (owner === "donations") delete appPaneCache[id];
+    if (threadApp[activeId] === "donations") {
+      const pane = document.getElementById("app-pane");
+      if (pane) {
+        pane.textContent = "";
+        renderMiniApp(activeId, "donations", pane);
+        appPaneCache[activeId] = { root: null, scrollTop: null, loaded: true };
+      }
+      paintThreadHeader(activeId);
+    }
+    renderThreadList();
+  },
+  donationIntent: (amount, requestID) => donationPost("/api/donations/intent", { amount_minor: amount, request_id: requestID }),
   myName: () => session.name || "",
   setMyName: async (name) => {
     session.name = name.slice(0, 32);
@@ -6352,7 +6448,11 @@ setSetupBridge({
   },
   // The welcome conversation finished (or was completed enough) — stop
   // re-opening it on every load.
-  markWelcomeDone: () => localStorage.removeItem("lchat_welcome_pending"),
+  markWelcomeDone: () => {
+    const pending = welcomePending();
+    localStorage.removeItem("lchat_welcome_pending");
+    if (pending) void openJoinDonation();
+  },
   // ---- the Admin app's reads/writes (role-gated server-side either way) ----
   // Sealed branding (docs/no-plaintext.md): the Admin app's toggle. State is
   // read live so the panel reflects a seal done in another tab.
