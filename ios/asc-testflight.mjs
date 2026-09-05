@@ -7,12 +7,13 @@
 //
 // Usage: node ios/asc-testflight.mjs <marketing-version> <build-number> [--external]
 //
-// Auth is the same App Store Connect API key the rest of the release uses:
+// Auth is the same App Store Connect API key the rest of the release uses —
+// signing lives in ./asc-api.mjs, shared with ios/asc-testers.mjs:
 //   LCHAT_ASC_KEY_PATH / LCHAT_ASC_KEY_ID / LCHAT_ASC_ISSUER_ID
 // Optional: LCHAT_RELEASE_NOTES_MD (becomes "What to Test"),
 //           LCHAT_ASC_APP_ID (default: the Eleven Messenger app record).
-import { createSign } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { api, APP_ID, groupNamed } from "./asc-api.mjs";
 
 const [version, build, ...flags] = process.argv.slice(2);
 if (!version || !build) {
@@ -20,57 +21,6 @@ if (!version || !build) {
   process.exit(2);
 }
 const external = flags.includes("--external");
-const APP_ID = process.env.LCHAT_ASC_APP_ID || "6787060127";
-const KEY_ID = need("LCHAT_ASC_KEY_ID");
-const ISSUER = need("LCHAT_ASC_ISSUER_ID");
-const KEY = readFileSync(need("LCHAT_ASC_KEY_PATH"), "utf8");
-
-function need(name) {
-  const v = process.env[name];
-  if (!v) { console.error(`error: ${name} is required`); process.exit(2); }
-  return v;
-}
-
-// ── auth ────────────────────────────────────────────────────────────────────
-// ASC wants an ES256 JWT. Node signs ECDSA in DER; JOSE wants raw r‖s, so the
-// signature is unpacked by hand — no dependency, no build step (CLAUDE.md).
-function token() {
-  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-  const now = Math.floor(Date.now() / 1000);
-  const head = b64({ alg: "ES256", kid: KEY_ID, typ: "JWT" });
-  const body = b64({ iss: ISSUER, iat: now, exp: now + 1200, aud: "appstoreconnect-v1" });
-  const signer = createSign("SHA256");
-  signer.update(`${head}.${body}`);
-  signer.end();
-  const der = signer.sign(KEY);
-  let i = 2;
-  if (der[1] & 0x80) i = 2 + (der[1] & 0x7f);          // long-form length
-  const rLen = der[i + 1];
-  const r = der.subarray(i + 2, i + 2 + rLen);
-  const j = i + 2 + rLen;
-  const s = der.subarray(j + 2, j + 2 + der[j + 1]);
-  const pad = (b) => {
-    const t = b[0] === 0 ? b.subarray(1) : b;           // strip DER sign byte
-    return Buffer.concat([Buffer.alloc(32 - t.length), t]);
-  };
-  return `${head}.${body}.${Buffer.concat([pad(r), pad(s)]).toString("base64url")}`;
-}
-
-let JWT = token();
-async function api(path, { method = "GET", body } = {}) {
-  const res = await fetch("https://api.appstoreconnect.apple.com" + path, {
-    method,
-    headers: { Authorization: `Bearer ${JWT}`, "Content-Type": "application/json" },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await res.text();
-  const json = text ? JSON.parse(text) : null;
-  if (res.status >= 400) {
-    const detail = (json?.errors || []).map((e) => `${e.title}: ${e.detail}`).join("; ");
-    throw new Error(`${method} ${path} → ${res.status} ${detail || text}`);
-  }
-  return json;
-}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -82,8 +32,7 @@ async function waitForBuild() {
   const deadline = Date.now() + 45 * 60 * 1000;
   let announced = false;
   while (Date.now() < deadline) {
-    JWT = token();
-    const q = `/v1/builds?filter[app]=${APP_ID}&filter[preReleaseVersion.version]=${version}` +
+    const q =`/v1/builds?filter[app]=${APP_ID}&filter[preReleaseVersion.version]=${version}` +
               `&filter[version]=${build}&limit=1`;
     const found = (await api(q)).data?.[0];
     if (found) {
@@ -100,13 +49,6 @@ async function waitForBuild() {
     await sleep(30_000);
   }
   throw new Error(`timed out waiting for ${version} (${build}) to process`);
-}
-
-async function groupNamed(name) {
-  const groups = await api(`/v1/apps/${APP_ID}/betaGroups?limit=50`);
-  const g = groups.data.find((x) => x.attributes.name === name);
-  if (!g) throw new Error(`no beta group named "${name}" on this app`);
-  return g;
 }
 
 // ── main ────────────────────────────────────────────────────────────────────
