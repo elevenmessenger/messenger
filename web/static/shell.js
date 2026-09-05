@@ -6073,6 +6073,18 @@ setSetupBridge({
       presentation_blob: await encrypt(instanceKey, presentation),
     });
     setDonationTitle(presentation.name);
+    // Admin can save from another app while Donations is parked. Drop only
+    // its cached pane so reopening reflects enablement/name/script changes.
+    for (const [id, owner] of Object.entries(threadApp)) if (owner === "donations") delete appPaneCache[id];
+    if (threadApp[activeId] === "donations") {
+      const pane = document.getElementById("app-pane");
+      if (pane) {
+        pane.textContent = "";
+        renderMiniApp(activeId, "donations", pane);
+        appPaneCache[activeId] = { root: null, scrollTop: null, loaded: true };
+      }
+      paintThreadHeader(activeId);
+    }
     renderThreadList();
   },
   donationIntent: (amount, requestID) => donationPost("/api/donations/intent", { amount_minor: amount, request_id: requestID }),

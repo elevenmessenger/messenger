@@ -3,12 +3,13 @@
 # Attach an isolated HTTPS hostname to an already deployed, always-on instance.
 # Never replaces a route, writes a secret, or enables donations automatically.
 set -eu
+here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cmd="${1:-help}"
 instance="${2:-}"
 payment="${3:-}"
 box="${4:-${LCHAT_CANARY_BOX:-elevendev-fi}}"
 usage() {
-  echo 'usage: ops payments status [box] | inspect <instance-host> [box] | configure <instance-host> <payment-host> [box] | verify <payment-host>'
+  echo 'usage: ops payments status [box] | probe-test [box] | test-setup <dev-canary-host> [box] | inspect <instance-host> [box] | configure <instance-host> <payment-host> [box] | verify <payment-host>'
 }
 valid_host() {
   printf '%s\n' "$1" | LC_ALL=C grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$' &&
@@ -16,9 +17,32 @@ valid_host() {
 }
 remote() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$box" "$@"; }
 case "$cmd" in
+test-setup)
+  exec python3 "$here/payments-test-setup.py" "$instance" "${3:-${LCHAT_CANARY_BOX:-elevendev-fi}}"
+  ;;
 status)
   box="${2:-${LCHAT_CANARY_BOX:-elevendev-fi}}"
   remote 'sudo -n /opt/lchat/lchat instances'
+  ;;
+probe-test)
+  box="${2:-${LCHAT_CANARY_BOX:-elevendev-fi}}"
+  remote "python3 -" <<'PYREMOTE'
+import pathlib,shlex,urllib.request,urllib.error,json
+pairs={}
+for line in pathlib.Path('/data/cloud.env').read_text().splitlines():
+    if '=' in line and not line.startswith('#'):
+        k,v=line.split('=',1);parts=shlex.split(v);pairs[k]=parts[0] if parts else ''
+key=pairs.get('LCHAT_STRIPE_SECRET_KEY','')
+if not key.startswith(('sk_test_','rk_test_')): raise SystemExit('Refusing: cloud key is not a test-mode key.')
+for path in ('/v1/account','/v1/accounts?limit=100'):
+    try:
+        req=urllib.request.Request('https://api.stripe.com'+path,headers={'Authorization':'Bearer '+key})
+        with urllib.request.urlopen(req,timeout=20) as response: body=json.load(response)
+        if 'data' in body: print(json.dumps({'test_connect_accounts':[{'id':a['id'],'charges_enabled':a.get('charges_enabled',False)} for a in body['data']]}))
+        else: print(json.dumps({'test_platform_account':body['id']}))
+    except urllib.error.HTTPError as e:
+        body=json.load(e); print(json.dumps({'status':e.code,'code':body.get('error',{}).get('code','request_failed')}))
+PYREMOTE
   ;;
 inspect)
   valid_host "$instance" || { usage >&2; exit 2; }
