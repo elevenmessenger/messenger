@@ -53,9 +53,13 @@ final class ShortChatFeedTests: XCTestCase {
         }
     }
 
-    private func stubHooks(isGroup: Bool = false) -> FeedHooks {
+    // `model` wires the sender-name hook the way the real screen does
+    // (`{ model.senderName($0) }`) — a LIVE read of the roster, so a name
+    // that resolves after the first measurement changes what the row draws.
+    private func stubHooks(isGroup: Bool = false,
+                           model: ChatFeedModel? = nil) -> FeedHooks {
         FeedHooks(isGroup: isGroup, themeName: "classic", chatFontSize: 15,
-                  senderName: { $0.name },
+                  senderName: { m in model.map { $0.senderName(m) } ?? m.name },
                   foldsAsMuted: { _ in false },
                   revealMuted: { _ in },
                   actions: { _ in MessageActions(canEdit: false,
@@ -70,13 +74,15 @@ final class ShortChatFeedTests: XCTestCase {
     }
 
     @discardableResult
-    private func mount(model: ChatFeedModel, isGroup: Bool = false)
+    private func mount(model: ChatFeedModel, isGroup: Bool = false,
+                       liveNames: Bool = false)
         -> (UIHostingController<AnyView>, FeedScrollController) {
         let controller = FeedScrollController()
         let feed = StockChatFeed(model: model,
                                  interaction: FeedInteraction(),
                                  controller: controller,
-                                 hooks: stubHooks(isGroup: isGroup),
+                                 hooks: stubHooks(isGroup: isGroup,
+                                                  model: liveNames ? model : nil),
                                  topOverlay: 103, bottomOverlay: 90,
                                  composerFocused: false, unreadCutoff: nil,
                                  onFirstLayout: { _ in })
@@ -508,6 +514,108 @@ final class ShortChatFeedTests: XCTestCase {
         XCTAssertEqual(feedCV().contentSize.height, contentH, accuracy: 2,
                        "warmed heights diverge from measured ones")
         XCTAssertLessThan(ms, 60, "relaunch first open re-measured (\(ms)ms)")
+    }
+
+    // ---- rows that change AFTER their first measurement -------------------
+
+    // Every laid-out row must be at least as tall as its content needs at
+    // this width, measured INDEPENDENTLY of the container's own (persisted)
+    // height cache. A row given a frame shorter than its ideal doesn't clip
+    // or scroll — SwiftUI satisfies the short proposal by TRUNCATING the
+    // bubble's text mid-sentence, with no way to get it back.
+    private func assertRowsFit(_ list: [ChatFeedModel.Message], isGroup: Bool,
+                               label: String, model: ChatFeedModel? = nil,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        let cv = feedCV()
+        let width = cv.bounds.width
+        for (i, m) in list.enumerated() {
+            guard let attrs = cv.collectionViewLayout
+                .layoutAttributesForItem(at: IndexPath(item: i, section: 0)) else {
+                XCTFail("[\(label)] row \(i) has no frame", file: file, line: line)
+                continue
+            }
+            let hc = UIHostingController(rootView:
+                FeedMessageRow(message: m, previous: i > 0 ? list[i - 1] : nil,
+                               hooks: stubHooks(isGroup: isGroup, model: model),
+                               interaction: FeedInteraction()))
+            hc.safeAreaRegions = []
+            let ideal = ceil(hc.sizeThatFits(
+                in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+            XCTAssertGreaterThanOrEqual(
+                attrs.frame.height, ideal - 0.5,
+                "[\(label)] row \(i) \"\(m.text.prefix(28))\" laid out at " +
+                "\(attrs.frame.height)pt for content needing \(ideal)pt — " +
+                "the bubble renders truncated",
+                file: file, line: line)
+        }
+    }
+
+    // A message that gains its "N Replies" tag after it was measured — the
+    // shape of Paul's 2026-09-05 sighting (a two-line bubble cut to one).
+    // This input is already in the height key; the test pins it there.
+    func testRowGainingRepliesTagIsRemeasured() {
+        FeedHeightCache.store.removeAll()
+        let model = makeModel(texts: [])
+        mount(model: model, isGroup: true)
+        var msgs = messages(["A flurry of GitHub issues activity! The great migration",
+                             "and a shorter one after it"])
+        model._testInject(messages: msgs)
+        pump(0.4)
+        assertRowsFit(msgs, isGroup: true, label: "before")
+
+        msgs[0].replyCount = 1
+        msgs[0].firstReplyID = 9_001
+        model._testInject(messages: msgs)
+        pump(0.4)
+        assertRowsFit(msgs, isGroup: true, label: "gained 1 Reply")
+    }
+
+    // The same class, reached the other two ways a live row grows: a
+    // reaction chip row, and an edit that lengthens the text.
+    func testRowGainingReactionOrEditIsRemeasured() {
+        FeedHeightCache.store.removeAll()
+        let model = makeModel(texts: [])
+        mount(model: model, isGroup: true)
+        var msgs = messages(["A flurry of GitHub issues activity! The great migration",
+                             "and a shorter one after it"])
+        model._testInject(messages: msgs)
+        pump(0.4)
+
+        msgs[0].reactions = [Reaction(emoji: "👍", count: 1, mine: false)]
+        model._testInject(messages: msgs)
+        pump(0.4)
+        assertRowsFit(msgs, isGroup: true, label: "gained a reaction")
+
+        msgs[1].text = Self.elevenReply
+        msgs[1].edited = true
+        model._testInject(messages: msgs)
+        pump(0.4)
+        assertRowsFit(msgs, isGroup: true, label: "edited longer")
+    }
+
+    // The roster resolving AFTER the rows were measured: a nameless payload
+    // gains its sender header, so every row in the run grows by a line's
+    // worth — and the cross-open height cache, keyed on the message rather
+    // than on what the row DREW, hands back the pre-name height.
+    func testLateRosterNameIsRemeasured() {
+        FeedHeightCache.store.removeAll()
+        let model = makeModel(texts: [])
+        mount(model: model, isGroup: true, liveNames: true)
+        var msgs = messages(["A flurry of GitHub issues activity! The great migration",
+                             "and a shorter one after it"])
+        for i in msgs.indices {
+            msgs[i].name = ""            // no name snapshot in the payload
+            msgs[i].raw.uid = "u-james"
+        }
+        model._testInject(messages: msgs)
+        pump(0.4)
+        assertRowsFit(msgs, isGroup: true, label: "nameless", model: model)
+
+        let before = feedCV().contentSize.height
+        model.senderNames = ["u-james": "James"]
+        pump(0.5)
+        print("ROSTER contentH \(before) -> \(feedCV().contentSize.height)")
+        assertRowsFit(msgs, isGroup: true, label: "roster resolved", model: model)
     }
 
     private func allButtons(in v: UIView) -> [UIButton] {
