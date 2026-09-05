@@ -207,7 +207,9 @@ final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
         if let request = body["contributionDestination"] as? [String: String],
            let id = request["id"], !id.isEmpty,
            let kind = request["kind"], ["thread", "member"].contains(kind),
-           let origin, message.frameInfo.isMainFrame {
+           let origin, let expected = URL(string: origin),
+           let source = message.frameInfo.request.url, message.frameInfo.isMainFrame,
+           source.scheme == expected.scheme, source.host == expected.host, source.port == expected.port {
             NotificationCenter.default.post(name: .lchatOpenContributionDestination, object: nil,
                 userInfo: ["origin": origin, "kind": kind, "id": id])
             return

@@ -6024,9 +6024,9 @@ async function donationPost(path, body) {
   if (!response.ok) throw new Error(typeof result.error === "string" ? result.error : "Couldn’t save or start donations. Please try again.");
   return result;
 }
-async function openDonationApp() {
+async function openDonationApp({ allowUnavailable = false } = {}) {
   const config = await loadDonations();
-  if (!config.enabled || !config.available) throw new Error("This team isn’t accepting donations right now.");
+  if (!allowUnavailable && (!config.enabled || !config.available)) throw new Error("This team isn’t accepting donations right now.");
   if (embed) { nativePost({ openAppThread: { app: "donations", title: config.name } }); return; }
   const id = await resolveAppThread("donations");
   if (!id) throw new Error("Couldn’t open donations. Please try again.");
@@ -6061,7 +6061,7 @@ setSetupBridge({
       if (embed) { nativePost({ contributionDestination: { kind: "member", id } }); return; }
       viewProfile(id);
     },
-    openDonate: openDonationApp,
+    openDonate: () => openDonationApp({ allowUnavailable: true }),
   }),
   donations: loadDonations,
   saveDonations: async (config) => {

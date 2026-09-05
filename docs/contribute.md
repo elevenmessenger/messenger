@@ -31,8 +31,18 @@ include them. Demoted admins lose API access but cannot be made to forget data
 already received. Group chat messages follow the group's ordinary visibility;
 they do not automatically contain the member's offer or organiser notes.
 
-The web UI and native app catalogue entry are included. Native device navigation
-and appearance require device verification.
+## Native integration
+
+The app uses the shared interface inside the native iOS and Mac shells. A bounded
+`contributeRead` bridge fetches only the member's offer or the admin pool from the
+current instance and decrypts it with the native private key. Neither the private
+key nor an arbitrary-ciphertext decryption operation is exposed to the webview.
+Saving still seals to public keys in JavaScript.
+
+Support chat and member-message actions hand off to native navigation, scoped to
+the originating instance. Support chat joins complete before that handoff; native
+refreshes its thread list so newly joined groups can open. Donate uses the existing
+native app-thread opener.
 
 ## Validation
 
@@ -40,3 +50,19 @@ and appearance require device verification.
 retry replacement and preservation of organiser follow-up.
 `node --test test/contribute.test.mjs` checks actual recipient encryption, Other,
 retired choices and successful-save-before-chat ordering. It runs in `npm test`.
+
+Native checks: `swift test --package-path ios/LChatCore --filter ContributeNativeTests`.
+Both app targets build with `xcodebuild` (LChat for iOS Simulator, LChatMac for Mac).
+The opt-in `ContributeUITests` simulator test takes
+`TEST_RUNNER_CONTRIBUTE_LINK` and `TEST_RUNNER_CONTRIBUTE_THREAD` for a disposable
+localhost fixture with Contribute enabled and an open support group configured.
+Use an ad-hoc signed simulator build (`CODE_SIGN_IDENTITY=-`); unsigned builds
+cannot reliably persist the fixture identity in Keychain across launches.
+The test saves an Other offer, opens support chat, cold-reloads the offer and
+opens Donate.
+
+Verified on 2026-09-05: iPhone 17 Pro simulator (iOS 26.5) passed the full UI
+flow with an ad-hoc signed build; both iOS and Mac targets built successfully;
+three native crypto tests and the JavaScript suite passed. Mac navigation was
+compiled but has not been manually exercised on a Mac. No physical device or
+live payment was used.
