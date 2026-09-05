@@ -27,6 +27,7 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops payments configure <chat-host> <payment-host> [box]
                                       # isolate checkout on an always-on instance
 ./deploy/ops payments verify <payment-host> # DNS/TLS and chat/API separation
+./deploy/ops payments test-setup <dev-canary-host> [box] # validate/reuse test billing credentials
 ./deploy/ops ledger "why..."     # draft the public SSH-access why-entry
 ./deploy/ops pages push          # committed web/status data -> the status box
 ```

@@ -5,6 +5,7 @@ Called by ops payments test-setup. Secrets stay on the dev box; only a saved
 public key is sent there. Never accepts live keys or production hosts.
 """
 import pathlib
+import os
 import re
 import subprocess
 import sys
@@ -14,8 +15,10 @@ host = sys.argv[1] if len(sys.argv) > 1 else ""
 box = sys.argv[2] if len(sys.argv) > 2 else "elevendev-fi"
 if not re.fullmatch(r"test-[a-z0-9-]+\.fi\.dev\.11ch\.at", host):
     raise SystemExit("Only a named Helsinki dev canary can receive test credentials.")
-profile = tomllib.loads((pathlib.Path.home() / ".config/stripe/config.toml").read_text())["default"]
-public = profile.get("test_mode_pub_key", "")
+public = os.environ.get("LCHAT_STRIPE_CONNECT_PUBLISHABLE_KEY", "")
+if not public:
+    profile = tomllib.loads((pathlib.Path.home() / ".config/stripe/config.toml").read_text())["default"]
+    public = profile.get("test_mode_pub_key", "")
 if not re.fullmatch(r"pk_test_[A-Za-z0-9]+", public):
     raise SystemExit("Stripe CLI has no test publishable key. Log in locally first.")
 remote = r'''
@@ -37,9 +40,11 @@ if not current.get('LCHAT_DONATION_PAYMENT_ORIGIN','').startswith('https://test-
 # Confirm the target is a canary before any write, not just a hostname prefix.
 rows=subprocess.check_output(['/opt/lchat/lchat','instances'],text=True).splitlines()
 if not any(len(row.split())>=6 and row.split()[0]==host and row.split()[5]=='canary' for row in rows): raise SystemExit('Target is not flagged as a canary')
-def api(path,form=None):
+def api(path,form=None,authorization=None,account=None):
     data=urllib.parse.urlencode(form).encode() if form is not None else None
-    request=urllib.request.Request('https://api.stripe.com'+path,data=data,headers={'Authorization':'Bearer '+key})
+    headers={'Authorization':'Bearer '+(authorization or key)}
+    if account:headers['Stripe-Account']=account
+    request=urllib.request.Request('https://api.stripe.com'+path,data=data,headers=headers)
     try:
         with urllib.request.urlopen(request,timeout=30) as response:return json.load(response)
     except urllib.error.HTTPError as error:
@@ -48,6 +53,13 @@ def api(path,form=None):
 accounts=api('/v1/accounts?limit=100')['data']
 account=next((a['id'] for a in accounts if a.get('charges_enabled')),None)
 if not account:raise SystemExit('No charge-enabled Connect test account exists; complete test onboarding first')
+# Validate the public/secret/account pairing BEFORE any configuration change.
+# The probe is never confirmed or charged and is canceled even on mismatch.
+probe=api('/v1/payment_intents',{'amount':'100','currency':'eur','payment_method_types[]':'card','metadata[donation_probe]':'1'},account=account)
+try:
+    api('/v1/payment_intents/'+probe['id']+'?'+urllib.parse.urlencode({'client_secret':probe['client_secret']}),authorization=public,account=account)
+finally:
+    api('/v1/payment_intents/'+probe['id']+'/cancel',{},account=account)
 # Do not create another endpoint when repeating this operation.
 webhook_id=current.get('LCHAT_DONATION_TEST_WEBHOOK_ID','')
 secret=current.get('LCHAT_STRIPE_CONNECT_WEBHOOK_SECRET','')
@@ -68,7 +80,7 @@ try:
 finally:
     if os.path.exists(temp):os.unlink(temp)
 subprocess.run(['systemctl','restart','lchat@'+host],check=True)
-print(json.dumps({'test_account':account,'test_webhook':webhook_id,'configured':True,'donations_enabled':False}))
+print(json.dumps({'test_account':account,'test_webhook':webhook_id,'configured':True,'donations_enablement':'unchanged'}))
 '''
 result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", box,
                          "python3", "-", host, public], input=remote, text=True)

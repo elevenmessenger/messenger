@@ -58,3 +58,11 @@ The first full-stack verification uses
 `test-payments-donations.fi.dev.11ch.at`. Both remain dev-only. Production
 activation requires matching Stripe test-mode verification before switching
 to live credentials.
+
+`ops payments test-setup` is restricted to a flagged Helsinki dev canary. It
+reuses the dev subscription service's test secret without exporting it, accepts
+a test publishable key via `LCHAT_STRIPE_CONNECT_PUBLISHABLE_KEY` (or the local
+Stripe CLI profile), and validates the pairing against a disposable, uncharged
+PaymentIntent before changing any settings. The probe is canceled on success
+or mismatch. A test webhook is reused on repeated runs; its ID is recorded
+in the canary env for cleanup when retiring the canary.
