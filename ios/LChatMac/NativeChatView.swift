@@ -299,6 +299,17 @@ struct NativeChatView: View {
         // (MacWebBridge {openAppThread}): route it through the palette's
         // "app:" open-or-create path below — the pane itself must never
         // navigate, or the app renders inside App Studio's window.
+        .onReceive(NotificationCenter.default.publisher(for: .lchatOpenContributionDestination)) { note in
+            guard isActive, note.userInfo?["origin"] as? String == instance.origin,
+                  let id = note.userInfo?["id"] as? String,
+                  let kind = note.userInfo?["kind"] as? String else { return }
+            Task {
+                if kind == "thread" { await store.refresh() }
+                guard isActive else { return }
+                app.nativeOpenThread = kind == "member" ? "user:" + id : id
+                consumeOpenThread()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .lchatOpenAppThread)) { note in
             guard isActive, let name = note.userInfo?["app"] as? String, !name.isEmpty else { return }
             app.nativeOpenThread = "app:" + name

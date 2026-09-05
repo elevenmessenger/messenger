@@ -336,7 +336,7 @@ func main() {
 	}
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
 		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
-		fetchURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_FETCH_URL")), "/"),
+		fetchURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_FETCH_URL")), "/"),
 		entitlement: strings.TrimSpace(os.Getenv("LCHAT_ENTITLEMENT")),
 		maxUpload:   envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
 		blobQuota:   envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
@@ -560,6 +560,14 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/tiers/{id}/cancel-subscription", s.postTierCancelSub)
 	mux.HandleFunc("POST /api/tiers/{id}/resume", s.postTierResume)
 	mux.HandleFunc("POST /api/tiers/{id}/portal", s.postTierPortal)
+	mux.HandleFunc("GET /api/contribute", s.getContribute)
+	mux.HandleFunc("POST /api/contribute", s.postContribution)
+	mux.HandleFunc("POST /api/admin/contribute", s.postContributeConfig)
+	mux.HandleFunc("GET /api/admin/contribute/offers", s.getContributionPool)
+	mux.HandleFunc("POST /api/admin/contribute/notes", s.postContributionNotes)
+	mux.HandleFunc("GET /api/donations", s.getDonations)
+	mux.HandleFunc("POST /api/admin/donations", s.postDonationSettings)
+	mux.HandleFunc("POST /api/donations/intent", s.postDonationIntent)
 	mux.HandleFunc("POST /api/admin/billing/account", s.postBillingAccount)
 	mux.HandleFunc("GET /api/admin/billing", s.getBillingStatus)
 	mux.HandleFunc("POST /api/billing/webhook", s.stripeConnectWebhook)
@@ -694,7 +702,7 @@ func (s *Server) handler() http.Handler {
 	// every instance is this same binary, so each serves its own association file).
 	mux.HandleFunc("GET /.well-known/apple-app-site-association", serveAASA)
 
-	return securityHeaders(mux)
+	return securityHeaders(s.donationPaymentHost(mux))
 }
 
 // securityHeaders adds defense-in-depth headers to every response. The page

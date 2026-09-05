@@ -455,6 +455,23 @@ struct RootView: View {
         // (WebBridge {openAppThread}): open — or create — the app's personal
         // thread and push it, like a notification tap. The pane itself must
         // never navigate, or the app renders inside App Studio's screen.
+        .onReceive(NotificationCenter.default.publisher(for: .lchatOpenContributionDestination)) { note in
+            guard let store = nav.store,
+                  note.userInfo?["origin"] as? String == store.instance.origin,
+                  let id = note.userInfo?["id"] as? String,
+                  let kind = note.userInfo?["kind"] as? String else { return }
+            Task {
+                let destination: String?
+                if kind == "member" {
+                    destination = await store.createChat(memberIDs: [id], groupName: nil)
+                } else {
+                    await store.refresh()
+                    destination = store.threads.first(where: { $0.id == id })?.id
+                }
+                guard nav.store?.instance.id == store.instance.id, let destination else { return }
+                path = [.chats, .thread(destination)]
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .lchatOpenAppThread)) { note in
             guard let store = nav.store,
                   let name = note.userInfo?["app"] as? String, !name.isEmpty else { return }

@@ -157,6 +157,7 @@ final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
     weak var webView: WKWebView?
     // The instance origin, for the app-catalogue pull (set where the entry is
     // built) — a ready page reports the space's live app set into AppRegistry.
+    var contributionInstance: SavedInstance?
     var origin: String?
 
     // True once the page has real content. shell.js posts {ready:true} after
@@ -202,6 +203,16 @@ final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
     func userContentController(_ controller: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         guard message.name == "lchat", let body = message.body as? [String: Any] else { return }
+        if ContributeNative.handle(body, message: message, instance: contributionInstance) { return }
+        if let request = body["contributionDestination"] as? [String: String],
+           let id = request["id"], !id.isEmpty,
+           let kind = request["kind"], ["thread", "member"].contains(kind),
+           let origin, message.frameInfo.isMainFrame {
+            NotificationCenter.default.post(name: .lchatOpenContributionDestination, object: nil,
+                userInfo: ["origin": origin, "kind": kind, "id": id])
+            return
+        }
+
         if body["catalogChanged"] != nil, let web = webView, let origin {
             // The space's app set changed (apps_changed) — the page already
             // re-registered member apps live; re-pull the catalogue.
@@ -319,6 +330,7 @@ final class AppWebViewCache {
         if let old = entries.removeValue(forKey: key) { release(old) }
         let bridge = MacWebBridge()
         bridge.origin = instance.origin // the app-catalogue pull's registry key
+        bridge.contributionInstance = instance
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         if let script = AppThreadWebView.bootScript(instance: instance, thread: thread,
