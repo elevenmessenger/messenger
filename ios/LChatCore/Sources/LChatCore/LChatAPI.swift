@@ -587,9 +587,12 @@ public struct LChatAPI {
 
     /// The instance's public branding photo bytes, or nil if none is set. Served
     /// in the clear (no key exists yet at add-a-chat time), so this needs no token.
-    public func serverAvatar() async -> Data? {
-        guard let url = URL(string: "/api/server-avatar", relativeTo: baseURL),
-              let (data, resp) = try? await session.data(from: url),
+    public func serverAvatar(refresh: Bool = false) async -> Data? {
+        guard let url = URL(string: "/api/server-avatar", relativeTo: baseURL) else { return nil }
+        // A just-completed upload must bypass the endpoint's 60-second cache.
+        let request = URLRequest(url: url,
+                                 cachePolicy: refresh ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy)
+        guard let (data, resp) = try? await session.data(for: request),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
               !data.isEmpty,
               // Sealed-branding ciphertext, not an image — callers would just

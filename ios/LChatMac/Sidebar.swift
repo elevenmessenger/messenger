@@ -76,6 +76,10 @@ struct Sidebar: View {
         // Keyed by the SET of chat ids (not the array) so reordering doesn't re-run
         // the name fetch — only adding/removing an instance does.
         .task(id: Set(app.chats.map(\.id))) { await loadNames() }
+        .onReceive(NotificationCenter.default.publisher(for: .lchatServerAvatarChanged)) { note in
+            guard let origin = note.userInfo?["origin"] as? String else { return }
+            Task { await loadNames(onlyOrigin: origin, refreshAvatars: true) }
+        }
         // Sign-ins happen on other surfaces (first-run, Settings, the browser
         // handoff) — re-check whenever the rail shows so the item isn't stale.
         .onAppear { signOut.refreshSession() }
@@ -267,15 +271,18 @@ struct Sidebar: View {
     // is set are server-known metadata, not E2EE content — so this works for
     // new-format chats too (where `session` is nil). Falls back to the host until it
     // loads. Only fetches the photo bytes when /api/group says one exists, and skips
-    // instances whose photo we already have.
-    private func loadNames() async {
+    // instances whose photo we already have, unless an embedded upload/removal
+    // explicitly requests fresh branding for that origin.
+    private func loadNames(onlyOrigin: String? = nil, refreshAvatars: Bool = false) async {
         for chat in app.chats {
             guard let base = chat.origin else { continue }
+            if let onlyOrigin, base.absoluteString != onlyOrigin { continue }
             let api = LChatAPI(baseURL: base, token: chat.session?.token ?? "")
             let info = await api.serverInfo()
             if !info.name.isEmpty { app.names[chat.id] = info.name }
             if info.hasAvatar {
-                if app.avatars[chat.id] == nil, let data = await api.serverAvatar(),
+                if (refreshAvatars || app.avatars[chat.id] == nil),
+                   let data = await api.serverAvatar(refresh: refreshAvatars),
                    let image = NSImage(data: data) {
                     app.avatars[chat.id] = image
                 }
