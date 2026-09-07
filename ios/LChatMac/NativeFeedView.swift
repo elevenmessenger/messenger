@@ -1716,6 +1716,7 @@ struct NativeFeedView: View {
         let previous: ChatFeedModel.Message?  // grouping: separator + same-sender run
         let mutedFold: Bool
         let senderName: String
+        let senderAvatar: AvatarSource?
         let canEdit: Bool                     // messageActions' one state read
         let isGroup: Bool
         let themeName: String
@@ -1741,6 +1742,7 @@ struct NativeFeedView: View {
         FeedRowKey(message: m, previous: previous,
                    mutedFold: model.foldsAsMuted(m),
                    senderName: model.senderName(m),
+                   senderAvatar: m.raw.uid.flatMap(mentionAvatar),
                    canEdit: model.canEdit(m),
                    isGroup: isGroup, themeName: themeName,
                    stageWidth: stageWidth, timesReveal: timesReveal,
@@ -1813,9 +1815,10 @@ struct NativeFeedView: View {
             separatorRow(separator, at: m.at)
         }
         HStack(spacing: 0) {
-            if m.mine { Spacer(minLength: 48) }
-            MessageBubble(message: m, showSender: isGroup && startsRun,
+            if m.mine && !theme.transcript { Spacer(minLength: 48) }
+            MessageBubble(message: m, showSender: (isGroup || theme.transcript) && startsRun,
                           senderName: model.senderName(m),
+                   senderAvatar: m.raw.uid.flatMap(mentionAvatar),
                           theme: theme,
                           onJump: { target in jump(to: target, proxy: proxy) },
                           onOpenThread: { root in openThread(root) },
@@ -1871,9 +1874,9 @@ struct NativeFeedView: View {
                 // YOUR bubbles slide (explicit offset) when times reveal —
                 // their bubbles are already clear of the gutter and never move.
                 .frame(width: stageWidth,
-                       alignment: m.mine ? .trailing : .leading)
-                .offset(x: m.mine ? -timesReveal : 0)
-            if !m.mine { Spacer(minLength: 48) }
+                       alignment: m.mine && !theme.transcript ? .trailing : .leading)
+                .offset(x: m.mine && !theme.transcript ? -timesReveal : 0)
+            if !m.mine || theme.transcript { Spacer(minLength: 48) }
         }
         // The time never participates in layout — it's a trailing overlay that
         // slides/fades in place, so row widths are constant and the LazyVStack
@@ -2401,7 +2404,7 @@ struct NativeFeedView: View {
     // here resolve to the thread's ROOT via the same startReply path. Escape
     // closes it through the reply banner's ✕ (.cancelAction → cancelReply).
     private func threadOverlay(_ rootID: Int64) -> some View {
-        ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup,
+        ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup, transcript: theme.transcript,
                         jumpTarget: threadJump, jumpTick: threadJumpTick,
                         onClose: closeThread,
                         onRootPaged: {
@@ -2422,7 +2425,7 @@ struct NativeFeedView: View {
     // ⌘T pops the catcher on the surface in front of the reader.
     private func threadPane(_ rootID: Int64) -> some View {
         VStack(spacing: 0) {
-            ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup, docked: true,
+            ReplyThreadView(model: model, rootID: rootID, isGroup: isGroup, transcript: theme.transcript, docked: true,
                             jumpTarget: threadJump, jumpTick: threadJumpTick,
                             onClose: closeThread,
                             row: { m, showSender in
@@ -2700,6 +2703,7 @@ struct NativeFeedView: View {
                                      pane: Bool = false) -> some View {
         MessageBubble(message: m, showSender: showSender,
                       senderName: model.senderName(m),
+                   senderAvatar: m.raw.uid.flatMap(mentionAvatar),
                       theme: theme,
                       blobSource: { att in model.blobSource(att) },
                       onImageTap: { att, image, frame in

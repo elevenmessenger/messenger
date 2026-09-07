@@ -3081,3 +3081,127 @@ body.command-host .cmd-panel-body { max-height: calc(100vh - 40px); }
 .media-grid .media-item:hover .media-jump, .media-grid .media-item:focus-within .media-jump { opacity: 1; }
 .media-jump:hover, .media-jump:focus-visible { opacity: 1; }
 .media-empty { text-align: center; opacity: 0.6; padding: 40px 0; }
+
+/* Gather — a quiet transcript, selected through the ordinary theme picker.
+   Palette tokens still give controls, attachments and embedded apps solid fills;
+   only message text sheds its bubble. */
+[data-theme="gather"] {
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --bg: light-dark(#f1eff5, #19181e);
+  --panel: light-dark(#ffffff, #201f25);
+  --sidebar: light-dark(#f6f4f9, #1b1921);
+  --ink: light-dark(#292630, #eae7ef);
+  --muted: light-dark(#76717f, #aba5b5);
+  --border: light-dark(#e9e5ee, #35313e);
+  --accent: light-dark(#7560c5, #af9be9);
+  --accent-ink: light-dark(#ffffff, #231a39);
+  --link: var(--accent);
+  --bubble-me: light-dark(#ebe6f6, #373043);
+  --bubble-me-ink: var(--ink);
+  --bubble-them: light-dark(#f1eef5, #302c37);
+  --row-active: light-dark(#e9e2f5, #383046);
+}
+.gather-header { display: none; }
+[data-theme="gather"] .msg,
+[data-theme="gather"] .msg.me {
+  align-self: stretch;
+  align-items: stretch;
+  max-width: 100%;
+  margin-top: 14px;
+  padding: 5px 10px 5px 54px;
+  border-radius: 8px;
+}
+[data-theme="gather"] .msg.cont { margin-top: 0; padding-top: 1px; padding-bottom: 1px; }
+[data-theme="gather"] .msg > .name { display: none !important; }
+[data-theme="gather"] .gather-header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 3px;
+  font-size: 13px;
+  line-height: 20px;
+}
+[data-theme="gather"] .gather-header strong { font-weight: 600; overflow-wrap: anywhere; }
+[data-theme="gather"] .gather-header time { font-size: 11px; color: var(--muted); }
+[data-theme="gather"] .gather-avatar {
+  position: absolute;
+  left: 10px;
+  top: 6px;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--row-active);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+[data-theme="gather"] .msg .content { align-items: flex-start; }
+[data-theme="gather"] .msg .bubble {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  line-height: 1.5;
+}
+[data-theme="gather"] .msg .bubble a { color: var(--link); }
+[data-theme="gather"] .msg .reactions { justify-content: flex-start; margin-top: 6px; }
+[data-theme="gather"] .msg .send-status { align-self: flex-start; }
+[data-theme="gather"] .msg .msg-actions {
+  left: auto;
+  right: 0;
+  top: -27px;
+  bottom: auto;
+  flex-direction: row;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 2px 8px var(--shadow);
+  z-index: 2;
+}
+@media (hover: hover) {
+  [data-theme="gather"] .msg:hover { background: light-dark(#f8f7fa, #27242d); }
+}
+[data-theme="gather"] .msg:focus-within { background: light-dark(#f8f7fa, #27242d); }
+
+[data-theme="gather"] .msg .reply-quote {
+  align-self: flex-start;
+  text-align: left;
+  width: auto;
+  max-width: 100%;
+  border-radius: 4px;
+  border-width: 0 0 0 2px;
+  border-color: var(--accent);
+  background: var(--bubble-them);
+}
+[data-theme="gather"] .msg .reply-quote-text { margin-left: 0; }
+
+/* Profile photos share the roster's encrypted avatar loader. */
+[data-theme="gather"] .gather-avatar { border-radius: 50%; overflow: hidden; color: white; }
+/* A quote is a quiet, single-line reference above the reply. */
+[data-theme="gather"] .msg .reply-quote {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  padding: 3px 0 3px 9px;
+  border-radius: 0;
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: transparent;
+  font-size: max(11px, calc(var(--msg-font-size) - 3px));
+}
+[data-theme="gather"] .reply-quote-name {
+  flex-shrink: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-bottom: 0;
+  font-size: inherit;
+  font-weight: 500;
+}
+[data-theme="gather"] .msg .reply-quote-text { min-width: 0; max-width: none; font-size: inherit; }
+[data-theme="gather"] .reply-count { margin-left: 0; padding-left: 0; }
