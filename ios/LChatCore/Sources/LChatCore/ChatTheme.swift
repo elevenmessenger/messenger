@@ -15,6 +15,13 @@ public struct ChatTheme: Sendable {
     /// Opt-in transcript layout; the existing presets keep their bubbles.
     public var transcript = false
 
+    /// Compact native chat rows with smaller avatars and one-line previews.
+    public var compactChatList = false
+    public var chatListIcons = false
+    public var chatListPreviews = true
+    public var chatListTimestamps = true
+    public var groupedChatList = false
+
     public let bubbleMe: Pair
     public let bubbleMeInk: Pair
     public let bubbleThem: Pair
@@ -77,6 +84,11 @@ public struct ChatTheme: Sendable {
 
     public static let gather = ChatTheme(
         transcript: true,
+        compactChatList: true,
+        chatListIcons: true,
+        chatListPreviews: false,
+        chatListTimestamps: false,
+        groupedChatList: true,
         bubbleMe: Pair(light: Color(hex: 0xEBE6F6), dark: Color(hex: 0x373043)),
         bubbleMeInk: Pair(light: Color(hex: 0x292630), dark: Color(hex: 0xEAE7EF)),
         bubbleThem: Pair(light: Color(hex: 0xF1EEF5), dark: Color(hex: 0x302C37)),
