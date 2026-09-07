@@ -33,6 +33,18 @@ public extension EnvironmentValues {
     }
 }
 
+// Gather's thread pane can be narrower than the standard media thumbnail.
+// The container supplies the space left after its gutter and sender avatar.
+private struct ChatMediaMaxWidthKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 260
+}
+extension EnvironmentValues {
+    var chatMediaMaxWidth: CGFloat {
+        get { self[ChatMediaMaxWidthKey.self] }
+        set { self[ChatMediaMaxWidthKey.self] = newValue }
+    }
+}
+
 // Set by ReplyThreadView on its rows: inside the thread view every row already
 // IS the thread, so a per-row quote card or "N Replies" tally would only point
 // back at where the reader is standing — suppress both (the web's
@@ -136,6 +148,7 @@ public struct MessageBubble: View {
     /// The resolved sender name to show — the model's roster-by-uid lookup
     /// (ChatFeedModel.senderName). Nil falls back to the payload's snapshot.
     public let senderName: String?
+    public let senderAvatar: AvatarSource?
     public let theme: ChatTheme
     /// Jump to another message (a quote's parent, or the first reply) — the
     /// container owns scrolling, the leaf just asks.
@@ -182,7 +195,7 @@ public struct MessageBubble: View {
     @Environment(\.mentionIndex) private var mentionIndex
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
-                senderName: String? = nil,
+                senderName: String? = nil, senderAvatar: AvatarSource? = nil,
                 theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
                 onOpenThread: ((Int64) -> Void)? = nil,
                 blobSource: ((Attachment) -> AvatarSource?)? = nil,
@@ -198,6 +211,7 @@ public struct MessageBubble: View {
         self.message = message
         self.showSender = showSender
         self.senderName = senderName
+        self.senderAvatar = senderAvatar
         self.theme = theme
         self.onJump = onJump
         self.onOpenThread = onOpenThread
@@ -234,6 +248,75 @@ public struct MessageBubble: View {
     }
 
     public var body: some View {
+        if theme.transcript {
+            HStack(alignment: .top, spacing: 12) {
+                Group {
+                    if showSender {
+                        SenderAvatar(source: senderAvatar, theme: theme)
+                    } else {
+                        Color.clear.frame(width: 32, height: 0)
+                    }
+                }
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    if showSender {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(displaySender)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(ink)
+                            Text(chatTime(message.at))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    bubbleBody
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            bubbleBody
+        }
+    }
+
+    private struct SenderAvatar: View {
+        let source: AvatarSource?
+        let theme: ChatTheme
+        @Environment(\.colorScheme) private var scheme
+        @State private var image: PlatformImage?
+
+        var body: some View {
+            ZStack {
+                if let image {
+                    Image(platform: image).resizable().scaledToFill()
+                } else {
+                    Circle().fill(theme.bubbleThem.resolved(scheme))
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(theme.accent.resolved(scheme))
+                }
+            }
+            .frame(width: 32, height: 32)
+            .clipShape(Circle())
+            .task(id: source) {
+                image = nil
+                guard let source else { return }
+                if let cached = BlobImageLoader.shared.cached(source.blobID, maxPixel: avatarImageMaxPixel) {
+                    image = cached
+                    return
+                }
+                let loaded = await BlobImageLoader.shared.image(source, maxPixel: avatarImageMaxPixel)
+                guard !Task.isCancelled else { return }
+                image = loaded
+            }
+        }
+    }
+
+    private var displaySender: String {
+        let name = senderName ?? message.name
+        return name.isEmpty ? (message.mine ? "You" : "Member") : name
+    }
+
+    @ViewBuilder private var bubbleBody: some View {
         if isSimpleText {
             bubble
                 .modifier(ActionsChrome(owner: self))
@@ -244,8 +327,8 @@ public struct MessageBubble: View {
     }
 
     private var fullBody: some View {
-        VStack(alignment: message.mine ? .trailing : .leading, spacing: 3) {
-            if showSender, !message.mine, !(senderName ?? message.name).isEmpty {
+        VStack(alignment: message.mine && !theme.transcript ? .trailing : .leading, spacing: 3) {
+            if !theme.transcript, showSender, !message.mine, !(senderName ?? message.name).isEmpty {
                 Text(senderName ?? message.name)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -463,29 +546,58 @@ public struct MessageBubble: View {
                 onJump?(id)
             }
         } label: {
-            VStack(alignment: message.mine ? .trailing : .leading, spacing: 1) {
-                if let name = reply.name, !name.isEmpty {
-                    Text(name).font(.system(size: 11)).foregroundStyle(.secondary)
+            if theme.transcript {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    if let name = reply.name, !name.isEmpty {
+                        Text(name)
+                            .fontWeight(.medium)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
+                    Text(reply.snippet ?? "")
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if threadLink > 0 {
+                        Text(ChatFeedModel.replyCountLabel(threadLink))
+                            .foregroundStyle(theme.accent.resolved(scheme))
+                            .fixedSize()
+                    }
                 }
-                Text(reply.snippet ?? "")
-                    // two notches under the reading size at every size, like
-                    // the web's .reply-quote-text (calc(var(--msg-font-size) - 2px))
-                    .font(.system(size: fontSize - 2))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 220, alignment: message.mine ? .trailing : .leading)
-                if threadLink > 0 {
-                    Text(ChatFeedModel.replyCountLabel(threadLink))
-                        .font(.system(size: 11, weight: .semibold)) // the tally's own type
-                        .foregroundStyle(theme.accent.resolved(scheme))
-                        .monospacedDigit()
-                        .padding(.top, 1)
+                .font(.system(size: max(11, fontSize - 3)))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 9)
+                .padding(.vertical, 3)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(theme.accent.resolved(scheme).opacity(0.4))
+                        .frame(width: 2)
                 }
+                .contentShape(Rectangle())
+            } else {
+                VStack(alignment: message.mine && !theme.transcript ? .trailing : .leading, spacing: 1) {
+                    if let name = reply.name, !name.isEmpty {
+                        Text(name).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Text(reply.snippet ?? "")
+                        // two notches under the reading size at every size, like
+                        // the web's .reply-quote-text (calc(var(--msg-font-size) - 2px))
+                        .font(.system(size: fontSize - 2))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: 220, alignment: message.mine && !theme.transcript ? .trailing : .leading)
+                    if threadLink > 0 {
+                        Text(ChatFeedModel.replyCountLabel(threadLink))
+                            .font(.system(size: 11, weight: .semibold)) // the tally's own type
+                            .foregroundStyle(theme.accent.resolved(scheme))
+                            .monospacedDigit()
+                            .padding(.top, 1)
+                    }
+                }
+                .padding(EdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(.quaternary, lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-            .padding(EdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(.quaternary, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
         // The card's own name says what tapping it does — "4 Replies" alone is
@@ -532,7 +644,7 @@ public struct MessageBubble: View {
             Text(ChatFeedModel.replyCountLabel(message.replyCount))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(theme.accent.resolved(scheme))
-                .padding(.horizontal, 6)
+                .padding(.horizontal, theme.transcript ? 0 : 6)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -555,8 +667,8 @@ public struct MessageBubble: View {
         // trailing/leading alignment already hugs the tail. The grey pill (a
         // shade darker than the bubble) carries its own contrast, so it seats
         // cleanly over the corner without a cutout halo.
-        .padding(.top, -11) // -(≈8 overlap + the VStack's 3pt row spacing)
-        .offset(x: message.mine ? 2 : -2) // lean the cluster off the corner
+        .padding(.top, theme.transcript ? 5 : -11) // -(≈8 overlap + the VStack's 3pt row spacing)
+        .offset(x: theme.transcript ? 0 : (message.mine ? 2 : -2)) // lean the cluster off the corner
         .padding(.horizontal, 2)
     }
 
@@ -616,9 +728,9 @@ public struct MessageBubble: View {
             // the selection machinery cost real time on every cell recycle.
             .textSelection(.enabled)
             #endif
-            .padding(EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
+            .padding(theme.transcript ? EdgeInsets() : EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
             .foregroundStyle(ink)
-            .background(shape.fill(message.mine
+            .background(shape.fill(theme.transcript ? Color.clear : message.mine
                 ? theme.bubbleMe.resolved(scheme)
                 : theme.bubbleThem.resolved(scheme)))
             // Mac-assed timestamp: hover for the exact time instead of
@@ -1033,6 +1145,7 @@ public struct MessageBubble: View {
         let ringProgress: Double?   // non-nil while this clip downloads
         let onTap: ((Attachment, CGRect) -> Void)?
 
+        @Environment(\.chatMediaMaxWidth) private var mediaMaxWidth
         @Environment(\.colorScheme) private var scheme
         @State private var poster: PlatformImage?
         // The card's live window frame — the video lightbox zooms out from here.
@@ -1104,9 +1217,9 @@ public struct MessageBubble: View {
 
         private func displaySize() -> CGSize {
             guard let w = attachment.w, let h = attachment.h, w > 0, h > 0 else {
-                return CGSize(width: 260, height: 160)
+                return CGSize(width: mediaMaxWidth, height: mediaMaxWidth * 160 / 260)
             }
-            let scale = min(260.0 / Double(w), 320.0 / Double(h), 1)
+            let scale = min(Double(mediaMaxWidth) / Double(w), 320.0 / Double(h), 1)
             return CGSize(width: Double(w) * scale, height: Double(h) * scale)
         }
     }
@@ -1121,6 +1234,7 @@ public struct MessageBubble: View {
         let theme: ChatTheme
         let onTap: ((Attachment, PlatformImage, CGRect) -> Void)?
 
+        @Environment(\.chatMediaMaxWidth) private var mediaMaxWidth
         @Environment(\.colorScheme) private var scheme
         @State private var image: PlatformImage?
         @State private var blur: PlatformImage?
@@ -1243,9 +1357,9 @@ public struct MessageBubble: View {
         // payloads) get a modest square placeholder rather than a layout jump.
         private func displaySize() -> CGSize {
             guard let w = attachment.w, let h = attachment.h, w > 0, h > 0 else {
-                return CGSize(width: 200, height: 200)
+                return CGSize(width: min(200, mediaMaxWidth), height: min(200, mediaMaxWidth))
             }
-            let scale = min(260.0 / Double(w), 320.0 / Double(h), 1)
+            let scale = min(Double(mediaMaxWidth) / Double(w), 320.0 / Double(h), 1)
             return CGSize(width: Double(w) * scale, height: Double(h) * scale)
         }
     }

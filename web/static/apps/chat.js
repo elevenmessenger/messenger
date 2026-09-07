@@ -1682,6 +1682,28 @@ function renderItem(m, ctx) {
     wrap.appendChild(nm);
   }
 
+  // Kept in the DOM so changing themes updates existing history immediately.
+  // Other themes retain their original sender header and bubble layout.
+  if (!m.cont) {
+    const header = document.createElement("div");
+    header.className = "gather-header";
+    const label = senderName || (mine ? ctx.meName || "You" : "Member");
+    const avatar = host && host.taAvatar
+      ? host.taAvatar(label, m.uid || (mine ? ctx.me : ""))
+      : document.createElement("span");
+    avatar.classList.add("gather-avatar");
+    avatar.setAttribute("aria-hidden", "true");
+    const name = document.createElement("strong");
+    name.textContent = label;
+    const time = document.createElement("time");
+    time.dateTime = new Date(m.ts).toISOString();
+    time.textContent = formatTime(m.ts);
+    header.append(avatar, name, time);
+    const kind = host && host.agentKind && host.agentKind(senderName);
+    if (kind) header.appendChild(agentTag(kind));
+    wrap.appendChild(header);
+  }
+
   // The bubble + its quote/image/preview + hover icons live in .content (the
   // positioning context for the hover affordances); reactions sit below it.
   const content = document.createElement("div");

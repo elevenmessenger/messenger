@@ -7,7 +7,7 @@
 // switches to the Lit Room theme (warm cream, as in team-web.png), opens the
 // flagship "The commons 🌱" thread, and writes a 2x screenshot.
 //
-// Usage:  node tools/marketing-shots/web-check.mjs [output.png] [--thread "The commons"]
+// Usage:  node tools/marketing-shots/web-check.mjs [output.png] [--thread "The commons"] [--theme litroom] [--appearance light]
 //   default output: tools/marketing-shots/web-check.png
 // Requires the demo server to be running (`./tools/dev shots up`) and
 // .demo-state.json to exist (seed-team.mjs). Playwright is resolved from the
@@ -29,6 +29,8 @@ const out =
     ? process.argv[2]
     : "tools/marketing-shots/web-check.png";
 const threadName = arg("thread", "The commons");
+const theme = arg("theme", "litroom");
+const appearance = arg("appearance", "light");
 
 async function main() {
   const s = readState();
@@ -48,11 +50,11 @@ async function main() {
   await page.goto(link, { waitUntil: "networkidle" });
   await page.getByText("Sign in here in the browser").click();
   await page.waitForSelector("#thread-list .thread-row", { timeout: 20000 });
-  // Pick the Lit Room theme + light appearance, matching the web frame.
-  await page.evaluate(() => {
-    localStorage.setItem("lchat_theme", "litroom");
-    localStorage.setItem("lchat_appearance", "light");
-  });
+  // Defaults match the marketing frame; overrides let us review other themes.
+  await page.evaluate(({ theme, appearance }) => {
+    localStorage.setItem("lchat_theme", theme);
+    localStorage.setItem("lchat_appearance", appearance);
+  }, { theme, appearance });
   await page.reload({ waitUntil: "networkidle" });
 
   // Open the flagship thread from the list.

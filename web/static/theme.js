@@ -19,6 +19,7 @@ const APPEARANCE_KEY = "lchat_appearance";
 // Picker swatch colour + the light/dark surface colour (the mobile status-bar
 // tint). Keep keys in sync with THEMES in ui.js.
 export const THEME_META = {
+  gather: { name: "Gather", disc: "#7560c5", panel: { light: "#ffffff", dark: "#201f25" } },
   litroom: { name: "Lit Room", disc: "#ffb23e", panel: { light: "#fff8f0", dark: "#241a1e" } },
   lagoon: { name: "Lagoon", disc: "#16a4a0", panel: { light: "#f3fbfa", dark: "#0c2a29" } },
   sunny: { name: "Sunny", disc: "#ffc62e", panel: { light: "#fffaf0", dark: "#241d12" } },
@@ -26,7 +27,7 @@ export const THEME_META = {
   linen: { name: "Linen", disc: "#7d94a8", panel: { light: "#f5f1ea", dark: "#211f1b" } },
   classic: { name: "Classic", disc: "#5b6cff", panel: { light: "#ffffff", dark: "#1d2026" } },
 };
-export const THEME_ORDER = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
+export const THEME_ORDER = ["litroom", "lagoon", "sunny", "plum", "linen", "classic", "gather"];
 
 export const currentTheme = () => normalizeTheme(localStorage.getItem(THEME_KEY));
 export const currentAppearance = () => normalizeAppearance(localStorage.getItem(APPEARANCE_KEY));
