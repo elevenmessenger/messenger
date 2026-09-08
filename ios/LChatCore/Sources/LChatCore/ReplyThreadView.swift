@@ -52,6 +52,7 @@ public struct ReplyThreadView<Row: View>: View {
     /// wiring its feed uses, so reactions, attachments, context menus and
     /// lightboxes all keep working inside the view. Alignment, separators and
     /// run-grouping are this view's job.
+    private let transcript: Bool
     private let row: (ChatFeedModel.Message, _ showSender: Bool) -> Row
 
     // Paging history backward looking for the root (drives the inline note).
@@ -69,7 +70,7 @@ public struct ReplyThreadView<Row: View>: View {
     @State private var landedJump: (id: Int64, tick: Int)?
 
     public init(model: ChatFeedModel, rootID: Int64,
-                isGroup: Bool, swipeDownCloses: Bool = false,
+                isGroup: Bool, transcript: Bool = false, swipeDownCloses: Bool = false,
                 docked: Bool = false,
                 jumpTarget: Int64? = nil, jumpTick: Int = 0,
                 onClose: @escaping () -> Void, onRootPaged: (() -> Void)? = nil,
@@ -77,6 +78,7 @@ public struct ReplyThreadView<Row: View>: View {
         self.model = model
         self.rootID = rootID
         self.isGroup = isGroup
+        self.transcript = transcript
         self.swipeDownCloses = swipeDownCloses
         self.docked = docked
         self.jumpTarget = jumpTarget
@@ -223,7 +225,18 @@ public struct ReplyThreadView<Row: View>: View {
     // grouping the feeds use, and .defaultScrollAnchor(.bottom) fills it from
     // the composer up — a thread is a chat window, so it opens like one: a
     // short one shows whole, a long one at its newest replies.
-    private func messageList(_ items: [ChatFeedModel.Message]) -> some View {
+    @ViewBuilder private func messageList(_ items: [ChatFeedModel.Message]) -> some View {
+        if transcript {
+            GeometryReader { geometry in
+                messageScroll(items)
+                    .environment(\.chatMediaMaxWidth, min(260, max(1, geometry.size.width - 24 - 44)))
+            }
+        } else {
+            messageScroll(items)
+        }
+    }
+
+    private func messageScroll(_ items: [ChatFeedModel.Message]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -300,10 +313,11 @@ public struct ReplyThreadView<Row: View>: View {
                 .padding(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
         } else {
             HStack(spacing: 0) {
-                if m.mine { Spacer(minLength: 40) }
-                row(m, isGroup && startsRun)
-                if !m.mine { Spacer(minLength: 40) }
+                if m.mine && !transcript { Spacer(minLength: 40) }
+                row(m, (isGroup || transcript) && startsRun)
+                if !m.mine && !transcript { Spacer(minLength: 40) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(EdgeInsets(top: startsRun ? 8 : 3, leading: 0,
                                 bottom: 3, trailing: 0))
         }

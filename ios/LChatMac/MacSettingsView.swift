@@ -2,8 +2,9 @@ import LChatCore
 import SwiftUI
 
 // 🤖 The Mac's Settings window (⌘,): the native feed's theme (the web's
-// palettes) and your per-server display name — encrypted under the instance
-// key, exactly the web's publishMyLabel. Profile photo and more later.
+// palettes) and your per-server display name and profile photo — both
+// encrypted under the instance key, exactly the web's publishMyLabel and
+// uploadAvatar. The photo landed with #1522, alongside its iOS twin.
 struct MacSettingsView: View {
     @EnvironmentObject var app: MacAppState
     @AppStorage("nativeTheme") private var themeName = "classic"
@@ -28,6 +29,15 @@ struct MacSettingsView: View {
     @State private var dmPrivacyNote: String?
     @State private var hasPaidLevels = false // this space sells (or I'm subscribed to) an access level
     @State private var showMembership = false
+    // Profile photo (#1522). pickedPhoto shows the chosen image straight away
+    // — the roster round trip that carries the real one is behind it, and a
+    // picker that looks like it did nothing reads as broken. Cleared again if
+    // the save fails, so the well never shows what the space can't see.
+    @State private var choosingPhoto = false
+    @State private var pickedPhoto: NSImage?
+    @State private var currentPhoto: NSImage?
+    @State private var savingPhoto = false
+    @State private var photoNote: String?
 
     private var instance: SavedInstance? {
         app.instances.first { $0.id == selectedInstanceID } ?? app.instances.first
@@ -65,6 +75,21 @@ struct MacSettingsView: View {
                             Text(note).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
+                }
+                // Profile photo (#1522) — the iOS twin, via a file panel
+                // rather than a Photos picker: a Mac member reaches for a file.
+                HStack(spacing: 12) {
+                    photoWell
+                    VStack(alignment: .leading, spacing: 2) {
+                        Button(hasPhoto ? "Change photo…" : "Add a photo…") { choosingPhoto = true }
+                            .disabled(savingPhoto)
+                        Text("Only members of this space can see it — like everything else here, it's encrypted.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if savingPhoto { ProgressView().controlSize(.small) }
+                }
+                if let photoNote {
+                    Text(photoNote).font(.footnote).foregroundStyle(.secondary)
                 }
                 // Presence: pin your dot to away (activity won't flip it back).
                 // Applies immediately, per server, synced across your devices.
@@ -145,19 +170,92 @@ struct MacSettingsView: View {
         }
         // No frame here — the Settings window's single fixed size lives on the
         // TabView (LChatMacApp), so every tab shares it.
+        .fileImporter(isPresented: $choosingPhoto, allowedContentTypes: [.image]) { result in
+            guard case .success(let url) = result else { return }
+            Task { await applyPhoto(url) }
+        }
         .onAppear {
             selectedInstanceID = instance?.id
             name = instance?.screenName ?? ""
             loadAway()
             loadDMPrivacy()
             loadPaidLevels()
+            loadPhoto()
         }
         .onChange(of: selectedInstanceID) { _, _ in
             name = instance?.screenName ?? ""
             note = nil
+            photoNote = nil
+            pickedPhoto = nil
+            currentPhoto = nil
             loadAway()
             loadDMPrivacy()
             loadPaidLevels()
+            loadPhoto()
+        }
+    }
+
+    // MARK: profile photo (#1522)
+
+    private var hasPhoto: Bool { pickedPhoto != nil || currentPhoto != nil }
+
+    @ViewBuilder private var photoWell: some View {
+        ZStack {
+            Circle().fill(Color(nsColor: .quaternarySystemFill))
+            if let shown = pickedPhoto ?? currentPhoto {
+                Image(nsImage: shown).resizable().scaledToFill()
+            } else {
+                Image(systemName: "person.fill").foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 56, height: 56)
+        .clipShape(Circle())
+        .accessibilityLabel(hasPhoto ? "Your profile photo" : "You have no profile photo yet")
+    }
+
+    private func loadPhoto() {
+        guard let inst = instance else { return }
+        Task {
+            let store = ThreadStore(instance: inst)
+            await store.refresh()
+            guard let me = store.roster.first(where: { $0.user_id == store.myUserId }),
+                  let source = store.avatarSource(for: me) else { return }
+            currentPhoto = await BlobImageLoader.shared.image(source, maxPixel: 128)
+        }
+    }
+
+    private func applyPhoto(_ url: URL) async {
+        guard let inst = instance else { return }
+        savingPhoto = true
+        photoNote = nil
+        defer { savingPhoto = false }
+        // A file panel hands back a security-scoped URL; without the access
+        // pair the read fails under the sandbox.
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+            photoNote = "Couldn't read that file — try another."
+            return
+        }
+        let previous = pickedPhoto
+        pickedPhoto = NSImage(data: data)
+        let store = ThreadStore(instance: inst)
+        await store.refresh()
+        switch await store.setProfilePhoto(data) {
+        case .published:
+            photoNote = "Saved — everyone here sees it now."
+        // The fresh-joiner case: the space key hasn't reached this device yet,
+        // so nothing can be sealed for the space. Say so rather than claim a
+        // save that didn't happen.
+        case .needsKey:
+            pickedPhoto = previous
+            photoNote = "Still finishing your secure setup — try again in a moment."
+        case .tooBig:
+            pickedPhoto = previous
+            photoNote = "That photo is too big — try a smaller one."
+        case .failed:
+            pickedPhoto = previous
+            photoNote = "That didn't go through — try again."
         }
     }
 

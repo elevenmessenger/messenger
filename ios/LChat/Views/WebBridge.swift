@@ -23,6 +23,7 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     // The instance origin, for the app-catalogue pull (set by FeedWebCache
     // when it builds the entry) — a ready page reports the space's live app
     // set into AppRegistry.
+    var contributionInstance: SavedInstance?
     var origin: String?
 
     // True once the page has real content to show. The page posts {ready:true}
@@ -186,6 +187,18 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     // the chat view, which no page shows anymore.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "lchat", let body = message.body as? [String: Any] else { return }
+        if ContributeNative.handle(body, message: message, instance: contributionInstance) { return }
+        if let request = body["contributionDestination"] as? [String: String],
+           let id = request["id"], !id.isEmpty,
+           let kind = request["kind"], ["thread", "member"].contains(kind),
+           let origin, let expected = URL(string: origin),
+           let source = message.frameInfo.request.url, message.frameInfo.isMainFrame,
+           source.scheme == expected.scheme, source.host == expected.host, source.port == expected.port {
+            NotificationCenter.default.post(name: .lchatOpenContributionDestination, object: nil,
+                userInfo: ["origin": origin, "kind": kind, "id": id])
+            return
+        }
+
         if body["ready"] as? Bool == true {
             pageReady = true
             // A ready page has loaded all three app tiers — pull the live

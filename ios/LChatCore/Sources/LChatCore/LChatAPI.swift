@@ -589,9 +589,12 @@ public struct LChatAPI {
 
     /// The instance's public branding photo bytes, or nil if none is set. Served
     /// in the clear (no key exists yet at add-a-chat time), so this needs no token.
-    public func serverAvatar() async -> Data? {
-        guard let url = URL(string: "/api/server-avatar", relativeTo: baseURL),
-              let (data, resp) = try? await session.data(from: url),
+    public func serverAvatar(refresh: Bool = false) async -> Data? {
+        guard let url = URL(string: "/api/server-avatar", relativeTo: baseURL) else { return nil }
+        // A just-completed upload must bypass the endpoint's 60-second cache.
+        let request = URLRequest(url: url,
+                                 cachePolicy: refresh ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy)
+        guard let (data, resp) = try? await session.data(for: request),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
               !data.isEmpty,
               // Sealed-branding ciphertext, not an image — callers would just
@@ -647,6 +650,31 @@ public struct LChatAPI {
     @discardableResult
     public func postLabel(labelBlob: String) async -> Bool {
         await postJSON("api/label", ["token": token, "label_blob": labelBlob])
+    }
+
+    /// Upload already-encrypted bytes and get back the blob id. No thread
+    /// param: an avatar belongs to the member, not to a conversation, and it
+    /// is sealed under the INSTANCE key so every member can open it.
+    public func uploadBlob(_ encrypted: Data) async -> String? {
+        guard var comps = URLComponents(url: baseURL.appendingPathComponent("api/upload"),
+                                        resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        guard let (data, resp) = try? await session.upload(for: req, from: encrypted),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        struct Resp: Codable { let id: String? }
+        return (try? JSONDecoder().decode(Resp.self, from: data))?.id
+    }
+
+    /// Point the caller's profile photo at an uploaded blob. `altBlob` is the
+    /// photo's description, encrypted under the instance key like the label —
+    /// the server stores both as opaque strings. An empty blobID clears the
+    /// photo. Server caps: blob id 200 chars, alt blob 4096.
+    public func postAvatar(blobID: String, altBlob: String = "") async -> Bool {
+        await postJSON("api/avatar", ["token": token, "blob_id": blobID, "alt_blob": altBlob])
     }
 
     /// The caller's sealed per-viewer names blob (#577) and its version ("",

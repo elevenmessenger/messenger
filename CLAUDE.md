@@ -506,6 +506,16 @@ Both test suites validate against these vectors:
 - `test/event-vectors.test.mjs` tests fold handlers for all apps (web side)
 - `ios/.../TodoAppVectorTests.swift` + `RemindAppVectorTests.swift` (native side — tests fail initially, pass as you implement)
 
+🤖 **And to the onboarding conversation** (`test/event-vectors/welcome.json`).
+Eleven's welcome and setup persist the whole conversation as `<app>.say` /
+`<app>.step` events in the thread's own log, and *those events are the resume
+state* — a fresh run on any surface folds them and picks up at the first
+unanswered step. So the vectors carry a `native_contract` block alongside the
+folds: nothing may advance on a write that didn't land, and a step recorded by
+another device must re-derive a parked run. Both are pinned natively in
+`ios/.../ElevenConversationModelTests.swift`. Drift here is how a member gets
+asked their name twice (#1520, #1521).
+
 ## App-thread events: todo & remind contract
 
 Both apps are personal (one thread per user), so native implementations don't exist yet—the vectors serve as the spec.
@@ -716,6 +726,11 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev test web               # Run web tests only
 ./tools/dev test go [args]         # Run Go tests only (args go to `go test`,
                                    #  e.g. -run TestFoo ./internal/bot)
+./tools/dev test macfeed           # In-process Mac feed tests (ios/LChatMacFeedTests):
+                                   #  the REAL NativeFeedView off-screen over a fake
+                                   #  model, offset read from its NSScrollView. The
+                                   #  host app launches under an isolated identity
+                                   #  (empty keychain) — a window shows for ~10s.
 ./tools/dev shots <verb>           # Marketing-screenshot kit (docs/marketing-screenshots.md):
                                    #  up        build the isolated demo Mac app (if needed) +
                                    #            run a throwaway local server seeded with the

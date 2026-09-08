@@ -61,7 +61,7 @@ esac
 LCHAT=/opt/lchat/lchat
 
 usage() {
-  echo "usage: ops canary create|deploy|reset|destroy <slug> | ops canary list" >&2
+  echo "usage: ops canary create|deploy|reset|destroy|links <slug> [private-output-file] | ops canary list" >&2
   echo "  slug: lowercase letters/digits/hyphens — your branch or feature name" >&2
   exit 2
 }
@@ -85,6 +85,14 @@ host_for() {
 }
 
 case "$cmd" in
+
+links)
+  host="$(host_for "$slug")"
+  dest="${3:-}"
+  [ -n "$dest" ] || { echo 'links requires a private output file; secrets are never printed.' >&2; exit 2; }
+  (umask 077; set -C; ssh "$BOX" "cat \$HOME/$host.link" > "$dest")
+  echo 'Saved canary links to the private output file.'
+  ;;
 
 create)
   host="$(host_for "$slug")"

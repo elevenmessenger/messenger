@@ -331,6 +331,27 @@ targets:
       GENERATE_INFOPLIST_FILE: YES
       TEST_HOST: $(BUILT_PRODUCTS_DIR)/LChat.app/LChat
       BUNDLE_LOADER: $(TEST_HOST)
+  # In-process Mac feed tests: mount the REAL NativeFeedView in an off-screen
+  # window over a fake ChatFeedModel and read the scroll offset black-box from
+  # the NSScrollView SwiftUI hosts it in — the arrival/pin loops are testable
+  # without a server (born from the tall-arrival jolt, 2026-09-02). Run via
+  # `./tools/dev test macfeed`: the host app launches under an ISOLATED
+  # identity (own bundle id + LChatMac-Demo.entitlements — an empty keychain,
+  # never the signed-in spaces), the way the demo build does. The display
+  # name is pinned here so TEST_HOST resolves whatever the caller overrides.
+  LChatMacFeedTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: LChatMacFeedTests
+    dependencies:
+      - target: LChatMac
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      LCHAT_MAC_DISPLAY_NAME: Eleven
+      TEST_HOST: $(BUILT_PRODUCTS_DIR)/$(LCHAT_MAC_DISPLAY_NAME).app/Contents/MacOS/$(LCHAT_MAC_DISPLAY_NAME)
+      BUNDLE_LOADER: $(TEST_HOST)
 schemes:
   LChat:
     build:
@@ -350,5 +371,9 @@ schemes:
         LChatMac: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - LChatMacFeedTests
     archive:
       config: Release

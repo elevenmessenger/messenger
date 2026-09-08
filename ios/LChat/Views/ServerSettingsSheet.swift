@@ -1,10 +1,16 @@
 import LChatCore
+import PhotosUI
 import SwiftUI
 
-// 🤖 Per-server settings (the cog beside search): display name — encrypted
-// under the instance key, exactly the web's publishMyLabel — and the native
-// feed's theme (the web's palettes, transcribed in ChatTheme). A proper
-// profile panel (photo etc.) comes later.
+// 🤖 Per-server settings (the cog beside search): display name and profile
+// photo — both encrypted under the instance key, exactly the web's
+// publishMyLabel and uploadAvatar — and the native feed's theme (the web's
+// palettes, transcribed in ChatTheme).
+//
+// The photo landed with #1522: the welcome conversation skips its photo step
+// on native (welcome.flow.js `skipIf: ["done", "native"]`) and promised the
+// photo lived "in your profile there" — which, until now, did not exist. An
+// iPhone-first member had no way to set one at all.
 struct ServerSettingsSheet: View {
     let store: ThreadStore
     @Environment(\.dismiss) private var dismiss
@@ -19,6 +25,15 @@ struct ServerSettingsSheet: View {
     @State private var name = ""
     @State private var saving = false
     @State private var note: String?
+    // Profile photo (#1522). pickedPhoto shows the chosen image straight away
+    // — the roster refresh that carries the real one is a round trip behind,
+    // and a picker that looks like it did nothing reads as broken. It is
+    // cleared again if the save fails, so the avatar never lies about what
+    // the rest of the space can see.
+    @State private var photoItem: PhotosPickerItem?
+    @State private var pickedPhoto: UIImage?
+    @State private var savingPhoto = false
+    @State private var photoNote: String?
     @State private var away = false
     @State private var savedAway = false  // last server-confirmed value — makes onChange idempotent (initial load, failure revert)
     @State private var awayLoaded = false // gate the toggle until /api/me answers
@@ -39,6 +54,22 @@ struct ServerSettingsSheet: View {
                     TextField("Your name", text: $name)
                         .onSubmit { if dirty { save() } }
                     if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                }
+                Section {
+                    HStack(spacing: 14) {
+                        Avatar(name: name, size: 56, source: myAvatarSource, photo: pickedPhoto)
+                            .accessibilityLabel(hasPhoto ? "Your profile photo" : "You have no profile photo yet")
+                        PhotosPicker(selection: $photoItem, matching: .images, photoLibrary: .shared()) {
+                            Text(hasPhoto ? "Change photo" : "Add a photo")
+                        }
+                        .disabled(savingPhoto)
+                        if savingPhoto { ProgressView().accessibilityLabel("Saving your photo") }
+                    }
+                    if let photoNote { Text(photoNote).font(.footnote).foregroundStyle(.secondary) }
+                } header: {
+                    Text("Profile photo")
+                } footer: {
+                    Text("Only members of this space can see it — like everything else here, it's encrypted.")
                 }
                 Section {
                     Toggle("Set yourself as away", isOn: $away)
@@ -148,6 +179,10 @@ struct ServerSettingsSheet: View {
                 awayNote = "Couldn't load your status."
             }
         }
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task { await applyPhoto(item) }
+        }
         .task {
             if let current = await store.loadDMPrivacy() {
                 // The server stores "everyone" as "" — normalise for the tags.
@@ -207,6 +242,46 @@ struct ServerSettingsSheet: View {
                 dmPrivacy = savedDMPrivacy // didn't stick — put it back, say so inline
                 dmPrivacyNote = "Couldn't save — try again."
             }
+        }
+    }
+
+    // MARK: profile photo (#1522)
+
+    private var myEntry: RosterEntry? {
+        store.roster.first { $0.user_id == store.myUserId }
+    }
+
+    private var myAvatarSource: AvatarSource? {
+        myEntry.flatMap { store.avatarSource(for: $0) }
+    }
+
+    private var hasPhoto: Bool { pickedPhoto != nil || myAvatarSource != nil }
+
+    private func applyPhoto(_ item: PhotosPickerItem) async {
+        savingPhoto = true
+        photoNote = nil
+        defer { savingPhoto = false }
+        guard let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty else {
+            photoNote = "Couldn't read that photo — try another."
+            return
+        }
+        let previous = pickedPhoto
+        pickedPhoto = UIImage(data: data)
+        switch await store.setProfilePhoto(data) {
+        case .published:
+            photoNote = "Saved — everyone here sees it now."
+        // The fresh-joiner case: the space key hasn't reached this device yet,
+        // so nothing can be sealed for the space. Say so plainly rather than
+        // claiming a save that didn't happen (#1520's lesson, same shape).
+        case .needsKey:
+            pickedPhoto = previous
+            photoNote = "Still finishing your secure setup — try again in a moment."
+        case .tooBig:
+            pickedPhoto = previous
+            photoNote = "That photo is too big — try a smaller one."
+        case .failed:
+            pickedPhoto = previous
+            photoNote = "That didn't go through — try again."
         }
     }
 

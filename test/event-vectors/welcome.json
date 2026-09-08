@@ -1,0 +1,161 @@
+{
+  "description": "🤖 Onboarding-conversation event vectors. Eleven's welcome (and its twin, setup) persists the whole conversation as two event types in the thread's own encrypted log — `welcome.say` for a line Eleven has said, `welcome.step` for a question that has been answered. Those events ARE the resume state: a fresh run on any surface folds them and picks up at the first genuinely-unanswered step. Web folds them in web/static/apps/welcome.js; native folds the identical wire in ElevenConversationModel.fold. Drift between the two is how a member gets asked their name twice, so it is pinned here.",
+  "app": "welcome",
+  "source": "web/static/apps/welcome.js",
+  "state_shape": {
+    "steps": "{ [stepId]: { done: boolean, value: string } } — answered questions",
+    "said": "{ [sayKey]: true } — lines Eleven has already spoken, so a resume never repeats itself"
+  },
+  "native_contract": [
+    "The fold is the ONLY resume state. Nothing may advance the conversation that is not in this log: an answer or step held in memory and never persisted makes THIS run believe the question is done while the NEXT run asks it again (#1520). Native must therefore treat a failed write as a non-event — no step recorded, no waiter released.",
+    "A step that arrives from ANOTHER client while the local engine is parked on a question must cancel the armed waiter and re-derive the run from folded state (#1521). Without that, the member's next sentence is filed as the answer to a question somebody else already answered. Web does this in welcome.js's `folded` hook; native's twin is the fold's step branch calling restartFlow().",
+    "Our own echo is not news. Both sides ledger a record BEFORE writing it, so the socket echo of our own event hits the already-done guard and never reads as foreign.",
+    "The `finish` step (value \"done\") is the completion marker. A host with no local flag of its own — the native embed — reads it to know the conversation is over and must not re-arm."
+  ],
+  "vectors": [
+    {
+      "name": "step_records_an_answer",
+      "description": "The ordinary case: a question answered folds to done + its value, and projects into the chat as a ✓ action line rather than a bubble.",
+      "event": {
+        "type": "welcome.step",
+        "step": "name",
+        "label": "noted: you're Adam",
+        "value": "Adam"
+      },
+      "expected_state_update": {
+        "steps": { "name": { "done": true, "value": "Adam" } },
+        "said": {}
+      },
+      "expected_chat_projection": { "text": "noted: you're Adam", "action": true },
+      "expected_native_fields": {
+        "steps[\"name\"].done": true,
+        "steps[\"name\"].value": "Adam",
+        "row": "an .action row carrying the label"
+      }
+    },
+    {
+      "name": "step_is_idempotent",
+      "description": "Re-folding the same step changes nothing. This is the socket echo of our own record arriving after we already ledgered it — and, on native, the guard that keeps our own event from being mistaken for another device's.",
+      "initial_state": {
+        "steps": { "name": { "done": true, "value": "Adam" } },
+        "said": {}
+      },
+      "event": {
+        "type": "welcome.step",
+        "step": "name",
+        "label": "noted: you're Adam",
+        "value": "Adam"
+      },
+      "expected_state_update": {
+        "steps": { "name": { "done": true, "value": "Adam" } },
+        "said": {}
+      },
+      "expected_native_fields": {
+        "rows": "unchanged — the label must NOT be appended a second time",
+        "restartFlow": "not called: an own echo is never foreign"
+      }
+    },
+    {
+      "name": "step_without_an_id_is_ignored",
+      "description": "A step event with no `step` field never mutates state. A malformed or newer-build event must degrade to nothing, never to a corrupt resume that skips a question.",
+      "initial_state": {
+        "steps": { "name": { "done": true, "value": "Adam" } },
+        "said": {}
+      },
+      "event": { "type": "welcome.step", "label": "no step field" },
+      "expected_state_update": {
+        "steps": { "name": { "done": true, "value": "Adam" } },
+        "said": {}
+      }
+    },
+    {
+      "name": "step_with_no_label_is_silent",
+      "description": "A step still records, but an empty label projects nothing — native must not draw a blank action row for it.",
+      "event": { "type": "welcome.step", "step": "photo", "label": "", "value": "skipped" },
+      "expected_state_update": {
+        "steps": { "photo": { "done": true, "value": "skipped" } },
+        "said": {}
+      },
+      "expected_chat_projection": null
+    },
+    {
+      "name": "step_value_defaults_to_empty_string",
+      "description": "A step recorded with no value folds to \"\" rather than undefined/nil, so `done` is answered by the flag and never by the truthiness of the value.",
+      "event": { "type": "welcome.step", "step": "access", "label": "chose not now" },
+      "expected_state_update": {
+        "steps": { "access": { "done": true, "value": "" } },
+        "said": {}
+      },
+      "expected_chat_projection": { "text": "chose not now", "action": true }
+    },
+    {
+      "name": "step_value_is_preserved_verbatim",
+      "description": "Names are user content: unicode, emoji and spacing survive the round trip exactly. The value is what the next run reads back as the member's answer.",
+      "event": {
+        "type": "welcome.step",
+        "step": "name",
+        "label": "noted: you're Ada 🌸",
+        "value": "Ada 🌸"
+      },
+      "expected_state_update": {
+        "steps": { "name": { "done": true, "value": "Ada 🌸" } },
+        "said": {}
+      },
+      "expected_chat_projection": { "text": "noted: you're Ada 🌸", "action": true }
+    },
+    {
+      "name": "finish_step_is_the_completion_marker",
+      "description": "The conversation's end. Hosts without a local flag of their own read this recorded step to know onboarding is over and must not re-arm on the next launch.",
+      "initial_state": {
+        "steps": { "name": { "done": true, "value": "Adam" } },
+        "said": {}
+      },
+      "event": {
+        "type": "welcome.step",
+        "step": "finish",
+        "label": "You're all set",
+        "value": "done"
+      },
+      "expected_state_update": {
+        "steps": {
+          "name": { "done": true, "value": "Adam" },
+          "finish": { "done": true, "value": "done" }
+        },
+        "said": {}
+      },
+      "expected_chat_projection": { "text": "You're all set", "action": true },
+      "expected_native_fields": {
+        "steps[\"finish\"].done": true,
+        "re_arm": "false — a host that re-runs onboarding after this has the bug"
+      }
+    },
+    {
+      "name": "say_is_remembered_by_key",
+      "description": "A line Eleven has spoken folds under its key. A resumed run consults this before speaking, which is what stops the conversation repeating itself from the top.",
+      "event": {
+        "type": "welcome.say",
+        "key": "q-name",
+        "text": "What should everyone here call you?"
+      },
+      "expected_state_update": {
+        "steps": {},
+        "said": { "q-name": true }
+      },
+      "expected_chat_projection": { "text": "What should everyone here call you?" }
+    },
+    {
+      "name": "say_dedupes_on_the_same_key",
+      "description": "The same line folded twice stays said once — our own echo, or a reconnect replaying history, must not double the bubble.",
+      "initial_state": { "steps": {}, "said": { "q-name": true } },
+      "event": {
+        "type": "welcome.say",
+        "key": "q-name",
+        "text": "What should everyone here call you?"
+      },
+      "expected_state_update": {
+        "steps": {},
+        "said": { "q-name": true }
+      }
+    }
+  ]
+}

@@ -343,6 +343,18 @@ CREATE TABLE IF NOT EXISTS config (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS contribution_blobs (
+  member_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blob TEXT NOT NULL,
+  PRIMARY KEY(member_id, recipient_id)
+);
+CREATE TABLE IF NOT EXISTS contribution_notes (
+  member_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blob TEXT NOT NULL,
+  PRIMARY KEY(member_id, recipient_id)
+);
 CREATE TABLE IF NOT EXISTS messages (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   created_at INTEGER NOT NULL,

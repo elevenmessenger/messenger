@@ -145,6 +145,7 @@ final class FeedWebCache {
                            space: Bool = false) -> Entry {
         let bridge = WebBridge()
         bridge.origin = instance.origin // the app-catalogue pull's registry key
+        bridge.contributionInstance = instance
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true

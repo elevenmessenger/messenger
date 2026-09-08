@@ -180,7 +180,9 @@ public final class ElevenConversationModel: ObservableObject {
     // own sends), not just message ids — our own optimistic rows race the
     // socket echo of the same event, and the REST response's id can lose that
     // race (the live-duplicates bug).
-    private func fold(id: Int64, blob: String, key: GroupKey) {
+    // Internal rather than private so the parity tests can post a foreign
+    // step the way the socket does.
+    func fold(id: Int64, blob: String, key: GroupKey) {
         guard !foldedIds.contains(id), let data = try? key.decryptData(blob: blob),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         foldedIds.insert(id)
@@ -194,11 +196,20 @@ public final class ElevenConversationModel: ObservableObject {
             }
         } else if type == stepType {
             guard let step = obj["step"] as? String else { return }
-            if steps[step]?.done == true { return } // already shown
+            if steps[step]?.done == true { return } // already shown (our own echo)
             steps[step] = (true, obj["value"] as? String ?? "")
             if let label = obj["label"] as? String, !label.isEmpty {
                 append(.action(label))
             }
+            // Past that guard the step is FOREIGN — another device answering
+            // this same conversation. If our engine is parked on a question,
+            // the armed waiter belongs to a question that has now been
+            // answered, so the next thing the member types would be filed as
+            // its answer. Drop the run and re-derive from folded state, which
+            // lands parked on the first genuinely-unanswered step. The web's
+            // twin is apps/welcome.js's `folded` hook (#1521); history folds
+            // before startEngine, so nothing is armed during the initial load.
+            if answerHandler != nil { restartFlow() }
         } else if type == nil || type == "chat" {
             guard let text = obj["text"] as? String, !text.isEmpty else { return }
             if let i = pendingMine.firstIndex(of: text) {
@@ -230,24 +241,46 @@ public final class ElevenConversationModel: ObservableObject {
     /// The member typed into the conversation: persist it as a normal chat
     /// message (the web transcript shows the real answers) and hand it to the
     /// flow's waiter if one is armed.
-    public func send(_ text: String) async {
+    ///
+    /// Returns false when the write never landed, and then nothing advances:
+    /// the optimistic row is rolled back and the waiter stays armed. A flow
+    /// that walked on past an unpersisted answer would ask the same question
+    /// again on the next launch — the answer lived only in memory, and a fresh
+    /// run folds the thread history, which never heard about it. That is the
+    /// "it started the conversation over" report (#1520). Web has held this
+    /// line since its composer was written ("never silently drop what was
+    /// typed", apps/chat.js); native used to discard the result.
+    @discardableResult
+    public func send(_ text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
         append(.mine(trimmed))
+        let seq = nextSeq // remove by identity: a socket fold can land mid-await
         pendingMine.append(trimmed)
-        await postEvent(["text": trimmed])
+        guard await postEvent(["text": trimmed]) else {
+            rows.removeAll { $0.seq == seq }
+            if let i = pendingMine.lastIndex(of: trimmed) { pendingMine.remove(at: i) }
+            return false
+        }
         if let handler = answerHandler {
             answerHandler = nil
             composerHint = nil
             composerLabel = nil
             handler(FlowAnswer(text: trimmed))
         }
+        return true
     }
+
+    /// Test seam: the model's one write path. Tests drive conversation state
+    /// with no server, and what matters most here is the FAILED write — that
+    /// nothing advances on it — so both answers have to be expressible.
+    var postEventForTests: (([String: Any]) async -> Bool)?
 
     // Stamp the transport fields and POST the encrypted payload as a message
     // (the same wire the web's emit rides; REST so a pre-socket line lands).
     @discardableResult
     private func postEvent(_ fields: [String: Any]) async -> Bool {
+        if let postEventForTests { return await postEventForTests(fields) }
         guard let key, let base = instance.baseURL else { return false }
         var obj = fields
         obj["name"] = instance.screenName
@@ -434,10 +467,35 @@ extension ElevenConversationModel: FlowIO {
         composerLabel = nil
     }
 
+    /// FlowIO's step write. The protocol returns nothing on purpose — its web
+    /// twin (flow.js's `io.record`) ignores the result too, and the engine
+    /// contract is one of the things the platforms must not drift on. Callers
+    /// that need to know whether it landed use persistStep.
     public func record(step: String, label: String, value: String) async {
+        await persistStep(step: step, label: label, value: value)
+    }
+
+    /// Ledger our own record BEFORE the write — the socket echo of this very
+    /// event must read as ours, not as a foreign answer (which re-derives the
+    /// run; see fold). On a failed write we put the step back exactly as it
+    /// was: an in-memory step that never reached the thread log makes THIS run
+    /// believe the question is answered while the NEXT run — which folds only
+    /// what persisted — asks it again (#1520).
+    @discardableResult
+    func persistStep(step: String, label: String, value: String) async -> Bool {
+        let previous = steps[step]
         steps[step] = (true, value)
-        if !label.isEmpty { append(.action(label)) }
-        await postEvent(["type": stepType, "step": step, "label": label, "value": value])
+        var seq: Int64?
+        if !label.isEmpty {
+            append(.action(label))
+            seq = nextSeq
+        }
+        guard await postEvent(["type": stepType, "step": step, "label": label, "value": value]) else {
+            steps[step] = previous
+            if let seq { rows.removeAll { $0.seq == seq } }
+            return false
+        }
+        return true
     }
 
     public func done(_ step: String) -> Bool { steps[step]?.done ?? false }

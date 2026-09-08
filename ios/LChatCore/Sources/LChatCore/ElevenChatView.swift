@@ -59,18 +59,18 @@ public struct ElevenChatView: View {
         case .eleven(let text):
             VStack(alignment: .leading, spacing: 6) {
                 MessageBubble(message: bubbleMessage(row, text: text, mine: false),
-                              showSender: false, theme: theme)
+                              showSender: theme.transcript, theme: theme)
                 if let chips = row.chips {
                     FlowChipWrap(chips: chips, accent: theme.accent.resolved(scheme))
-                        .padding(.leading, 4)
+                        .padding(.leading, theme.transcript ? 44 : 4)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 2)
         case .mine(let text):
             MessageBubble(message: bubbleMessage(row, text: text, mine: true),
-                          showSender: false, theme: theme)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                          showSender: theme.transcript, theme: theme)
+                .frame(maxWidth: .infinity, alignment: theme.transcript ? .leading : .trailing)
                 .padding(.vertical, 2)
         case .action(let text):
             // The feeds' exact /me action-line recipe (NativeFeedView.row).
@@ -233,7 +233,15 @@ public struct ElevenChatView: View {
     private func send() {
         let text = input
         input = ""
-        Task { await model.send(text) }
+        // Put the text back if the write didn't land, so it can be sent again
+        // rather than vanishing (the web composer's rule — apps/chat.js). Only
+        // when the field is still empty: the member may have started typing
+        // the next thing while this one was in flight, and clobbering that
+        // would be its own small betrayal.
+        Task {
+            guard await model.send(text) == false else { return }
+            if input.isEmpty { input = text }
+        }
     }
 }
 

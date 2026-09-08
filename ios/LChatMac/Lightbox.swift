@@ -2,6 +2,80 @@ import LChatCore
 import SwiftUI
 import AVKit
 
+final class LightboxState: ObservableObject {
+    @Published var photo: LightboxItem?
+    @Published var video: VideoLightboxItem?
+    @Published var youtube: YouTubeLightboxItem?
+
+    var isPresented: Bool { photo != nil || video != nil || youtube != nil }
+}
+
+// A separate hosting tree is intentional. Observation isolation alone does
+// not isolate layout: the avatar's spring could still make the window's
+// entire chat tree repeatedly negotiate sizes in SwiftUI's layout engine.
+// The viewer takes its size from the window, never the other way around.
+struct LightboxLayer: NSViewRepresentable {
+    let state: LightboxState
+
+    func makeNSView(context: Context) -> LightboxContainerView {
+        LightboxContainerView(state: state)
+    }
+
+    func updateNSView(_ view: LightboxContainerView, context: Context) {
+        view.update(state: state)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LightboxContainerView,
+                     context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
+final class LightboxContainerView: NSView {
+    private var state: LightboxState
+    private let host: NSHostingView<LightboxContent>
+
+    init(state: LightboxState) {
+        self.state = state
+        host = NSHostingView(rootView: LightboxContent(state: state))
+        super.init(frame: .zero)
+        host.sizingOptions = []
+        host.frame = bounds
+        host.autoresizingMask = [.width, .height]
+        addSubview(host)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(state: LightboxState) {
+        guard self.state !== state else { return }
+        self.state = state
+        host.rootView = LightboxContent(state: state)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        state.isPresented ? super.hitTest(point) : nil
+    }
+}
+
+private struct LightboxContent: View {
+    @ObservedObject var state: LightboxState
+
+    var body: some View {
+        ZStack {
+            if let item = state.photo {
+                LightboxOverlay(item: item) { state.photo = nil }
+            }
+            if let item = state.video {
+                VideoLightboxOverlay(item: item) { state.video = nil }
+            }
+            if let item = state.youtube {
+                YouTubeLightboxOverlay(item: item) { state.youtube = nil }
+            }
+        }
+    }
+}
+
 // The native lightbox. A clicked photo zooms OUT FROM ITS BUBBLE to the middle
 // of the window over a fade-to-black scrim (the web lightbox's feel), shown at
 // actual size and only scaled down when it would exceed the viewport (with a

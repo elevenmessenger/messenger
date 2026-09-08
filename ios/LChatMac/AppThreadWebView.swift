@@ -2,6 +2,10 @@ import LChatCore
 import SwiftUI
 import WebKit
 
+extension Notification.Name {
+    static let lchatServerAvatarChanged = Notification.Name("lchat.serverAvatarChanged")
+}
+
 // A mini-app thread's surface inside the native takeover: the app's own web
 // interface, embedded per-thread — "Apps stay WKWebView" honored at thread
 // granularity instead of flipping the whole app to the web client. Seeded the
@@ -155,8 +159,62 @@ struct AppUpdateBar: View {
 final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
                           WKScriptMessageHandler, WKUIDelegate {
     weak var webView: WKWebView?
+    // The factory also lets tests exercise WebKit's file-input callback
+    // without presenting an interactive system picker.
+    var makeOpenPanel: () -> NSOpenPanel = { NSOpenPanel() }
+
+    // Admin creates a detached file input. Keep it in the document while the
+    // asynchronous native sheet is open so WebKit cannot collect its handlers.
+    // Inject here as well as supporting the delegate: existing servers need
+    // the fix without waiting for a web-client deployment.
+    static let fileInputLifetimeScript = WKUserScript(source: """
+        (() => {
+            const click = HTMLInputElement.prototype.click;
+            HTMLInputElement.prototype.click = function(...args) {
+                if (this.type !== 'file' || this.isConnected || this.disabled) {
+                    return click.apply(this, args);
+                }
+                const holder = document.createElement('div');
+                holder.hidden = true;
+                holder.append(this);
+                document.documentElement.append(holder);
+                const cleanup = () => {
+                    this.removeEventListener('change', cleanup);
+                    this.removeEventListener('cancel', cleanup);
+                    if (this.parentNode === holder) holder.removeChild(this);
+                    holder.remove();
+                };
+                this.addEventListener('change', cleanup);
+                this.addEventListener('cancel', cleanup);
+                try { return click.apply(this, args); }
+                catch (error) { cleanup(); throw error; }
+            };
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+
+    // Observe completed photo writes in the embedded page, including servers
+    // that predate a native branding-change message. Selection alone is not
+    // success: processing or the server can reject the upload.
+    static let avatarChangesScript = WKUserScript(source: """
+        (() => {
+            const original = window.fetch;
+            window.fetch = async function(input, options) {
+                const response = await original.apply(this, arguments);
+                try {
+                    const url = new URL(input instanceof Request ? input.url : input, location.href);
+                    const method = (options?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+                    if (response.ok && url.origin === location.origin &&
+                        url.pathname === '/api/admin/server-avatar' && ['POST', 'DELETE'].includes(method)) {
+                        window.webkit.messageHandlers.lchat.postMessage({serverAvatarChanged: true});
+                    }
+                } catch { /* Notification failure must not change the request's result. */ }
+                return response;
+            };
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     // The instance origin, for the app-catalogue pull (set where the entry is
     // built) — a ready page reports the space's live app set into AppRegistry.
+    var contributionInstance: SavedInstance?
     var origin: String?
 
     // True once the page has real content. shell.js posts {ready:true} after
@@ -202,6 +260,24 @@ final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
     func userContentController(_ controller: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         guard message.name == "lchat", let body = message.body as? [String: Any] else { return }
+        if body["serverAvatarChanged"] as? Bool == true,
+           message.frameInfo.isMainFrame, message.webView === webView, let origin {
+            NotificationCenter.default.post(name: .lchatServerAvatarChanged, object: nil,
+                                            userInfo: ["origin": origin])
+            return
+        }
+        if ContributeNative.handle(body, message: message, instance: contributionInstance) { return }
+        if let request = body["contributionDestination"] as? [String: String],
+           let id = request["id"], !id.isEmpty,
+           let kind = request["kind"], ["thread", "member"].contains(kind),
+           let origin, let expected = URL(string: origin),
+           let source = message.frameInfo.request.url, message.frameInfo.isMainFrame,
+           source.scheme == expected.scheme, source.host == expected.host, source.port == expected.port {
+            NotificationCenter.default.post(name: .lchatOpenContributionDestination, object: nil,
+                userInfo: ["origin": origin, "kind": kind, "id": id])
+            return
+        }
+
         if body["catalogChanged"] != nil, let web = webView, let origin {
             // The space's app set changed (apps_changed) — the page already
             // re-registered member apps live; re-pull the catalogue.
@@ -222,6 +298,24 @@ final class MacWebBridge: NSObject, ObservableObject, WKNavigationDelegate,
         // A ready page has loaded all three app tiers — pull the live
         // catalogue into the registry (one pull per launch; cheap after).
         if let web = webView, let origin { AppCatalogPull.pull(from: web, origin: origin) }
+    }
+
+    // On macOS, WebKit cancels file inputs unless its UI delegate presents
+    // a picker. App panes (including Admin's photo upload) use these inputs.
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping ([URL]?) -> Void) {
+        guard let window = webView.window else {
+            completionHandler(nil)
+            return
+        }
+        let panel = makeOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
     }
 
     // Message links render as target="_blank" anchors — route them to the
@@ -319,8 +413,11 @@ final class AppWebViewCache {
         if let old = entries.removeValue(forKey: key) { release(old) }
         let bridge = MacWebBridge()
         bridge.origin = instance.origin // the app-catalogue pull's registry key
+        bridge.contributionInstance = instance
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
+        cfg.userContentController.addUserScript(MacWebBridge.avatarChangesScript)
+        cfg.userContentController.addUserScript(MacWebBridge.fileInputLifetimeScript)
         if let script = AppThreadWebView.bootScript(instance: instance, thread: thread,
                                                     myUserId: myUserId,
                                                     instanceKeyB64: instanceKeyB64,

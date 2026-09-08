@@ -1,11 +1,7 @@
 import SwiftUI
 
-// The feed's colour language, lifted verbatim from web/static/style.css's theme
-// variables so native bubbles match the web feed pixel-for-pixel. One hard-coded
-// theme for now — "classic", the web default — with the same light/dark pairs
-// the CSS light-dark() calls carry. Real theme support (following the instance's
-// chosen theme, reported by the webview) plugs in here later: it's one more
-// ChatTheme value, not a redesign.
+// Shared native palettes mirror web/static/style.css. Gather also opts into
+// a transcript layout; the other presets retain the classic bubble structure.
 public struct ChatTheme: Sendable {
     // One CSS light-dark() pair, resolved against the SwiftUI color scheme.
     public struct Pair: Sendable {
@@ -15,6 +11,9 @@ public struct ChatTheme: Sendable {
             scheme == .dark ? dark : light
         }
     }
+
+    /// Opt-in transcript layout; the existing presets keep their bubbles.
+    public var transcript = false
 
     public let bubbleMe: Pair
     public let bubbleMeInk: Pair
@@ -76,14 +75,33 @@ public struct ChatTheme: Sendable {
         sidebar: Pair(light: Color(hex: 0xECE6DC), dark: Color(hex: 0x1C1B17))
     )
 
+    public static let gather = ChatTheme(
+        transcript: true,
+        bubbleMe: Pair(light: Color(hex: 0xEBE6F6), dark: Color(hex: 0x373043)),
+        bubbleMeInk: Pair(light: Color(hex: 0x292630), dark: Color(hex: 0xEAE7EF)),
+        bubbleThem: Pair(light: Color(hex: 0xF1EEF5), dark: Color(hex: 0x302C37)),
+        bubbleThemInk: Pair(light: Color(hex: 0x292630), dark: Color(hex: 0xEAE7EF)),
+        accent: Pair(light: Color(hex: 0x7560C5), dark: Color(hex: 0xAF9BE9)),
+        panel: Pair(light: .white, dark: Color(hex: 0x201F25)),
+        sidebar: Pair(light: Color(hex: 0xF6F4F9), dark: Color(hex: 0x1B1921))
+    )
+
     /// The picker's catalog and the settings lookup.
-    public static let presets: [(id: String, title: String)] = [
-        ("classic", "Classic"), ("litroom", "Lit Room"), ("lagoon", "Lagoon"),
-        ("sunny", "Sunny"), ("linen", "Linen"),
-    ]
+    public static let presets: [(id: String, title: String)] = {
+        var items: [(id: String, title: String)] = [
+            ("classic", "Classic"), ("litroom", "Lit Room"), ("lagoon", "Lagoon"),
+            ("sunny", "Sunny"), ("linen", "Linen"),
+        ]
+        // The native transcript containers are currently implemented on Mac.
+        #if os(macOS)
+        items.append(("gather", "Gather"))
+        #endif
+        return items
+    }()
 
     public static func named(_ id: String) -> ChatTheme {
         switch id {
+        case "gather": return .gather
         case "litroom": return .litRoom
         case "lagoon": return .lagoon
         case "sunny": return .sunny

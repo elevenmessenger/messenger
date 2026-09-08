@@ -1,0 +1,10 @@
+{
+  "date": "2026-09-07",
+  "operator": "Paul Campbell",
+  "window": "From 14:35 UTC (operator-provided deployment transcript)",
+  "why": "Operator published server 24809cbe and ran the fleet ship command on elevenbox and kepler for the Gather theme. The supplied transcript reports updated edge instances current, with hibernating instances set to use the version on wake. Beta/stable and pinned canaries were unchanged. Rows with missing local database files were skipped; their health was not established by this rollout.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1530",
+    "https://github.com/elevenmessenger/builds/releases/tag/server-24809cbe"
+  ]
+}

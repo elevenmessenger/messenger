@@ -28,6 +28,8 @@
 //   ./tools/dev link               Print the sign-in link for the dev server
 //   ./tools/dev test               Run the test suite (Go + Node)
 //   ./tools/dev test web           Run web tests only
+//   ./tools/dev test macfeed       Run the in-process Mac feed tests (real
+//                                  NativeFeedView, isolated host identity)
 //   ./tools/dev test go [args]     Run Go tests only (args forwarded to go test,
 //                                  e.g. -run TestFoo ./internal/bot)
 //   ./tools/dev shots <verb>       Marketing-screenshot kit (docs/marketing-screenshots.md):
@@ -42,26 +44,54 @@ import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import os from "node:os";
-import { readFileSync, statSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { readConfig } from "./dev-config.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const IOS_DIR = path.join(REPO_ROOT, "ios");
 
-// Check if project needs regeneration (project.yml changed since .xcodeproj was generated)
+// Check if the project needs regeneration: project.yml changed since the
+// .xcodeproj was generated — or a source directory did. xcodegen lists sources
+// by DIRECTORY, so a file added to (or removed from) one is invisible to the
+// generated project until the next generate; the yml-only check let a new test
+// file fail with "cannot find type" until someone ran xcodegen by hand. A
+// directory's mtime moves exactly when an entry is added, removed or renamed,
+// so the newest directory under ios/ (generated trees skipped) is the honest
+// "did the file list change" reading — and cheap.
 function needsXcodegen() {
   const projectYml = path.join(IOS_DIR, "project.yml");
-  const xcodeproj = path.join(IOS_DIR, "LChat.xcodeproj");
+  const pbxproj = path.join(IOS_DIR, "LChat.xcodeproj", "project.pbxproj");
 
-  if (!existsSync(xcodeproj)) return true;
+  if (!existsSync(pbxproj)) return true;
 
   try {
-    const ymlStat = statSync(projectYml);
-    const projStat = statSync(xcodeproj);
-    return ymlStat.mtime > projStat.mtime;
+    const generatedAt = statSync(pbxproj).mtimeMs;
+    if (statSync(projectYml).mtimeMs > generatedAt) return true;
+    return newestDirMtime(IOS_DIR) > generatedAt;
   } catch {
     return true;
   }
+}
+
+// The newest mtime among the directories under `root`, recursively — skipping
+// what isn't a source tree: build outputs (build, build-*), the .xcodeproj,
+// SwiftPM's .build and other dot-dirs, asset catalogs (one resource to
+// xcodegen, however many imagesets inside).
+function newestDirMtime(root) {
+  let newest = 0;
+  const skip = (name) =>
+    name.startsWith(".") || name.startsWith("build") ||
+    name.endsWith(".xcodeproj") || name.endsWith(".xcassets") || name === "DerivedData";
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || skip(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      newest = Math.max(newest, statSync(full).mtimeMs);
+      walk(full);
+    }
+  };
+  walk(root);
+  return newest;
 }
 
 // The first physical iPhone devicectl reports as usable — what `install ios`
@@ -494,7 +524,7 @@ const commands = {
     // Both suites run here, so there's no unambiguous target for extra args —
     // say so rather than silently handing Go's flags to npm (or vice versa).
     if (cmdArgs.length) {
-      console.error("Extra arguments need a specific suite: ./tools/dev test go|web <args>");
+      console.error("Extra arguments need a specific suite: ./tools/dev test go|web|macfeed <args>");
       process.exit(1);
     }
     console.log("Running full test suite (Go + Node)...");
@@ -515,6 +545,47 @@ const commands = {
     console.log("Running web (Node) tests...");
     run("npm", ["test"], { cwd: REPO_ROOT });
     console.log("✓ Web tests passed");
+  },
+
+  // In-process Mac feed tests (ios/LChatMacFeedTests): the REAL NativeFeedView
+  // in an off-screen window, hosted by the Mac app. The host launches under an
+  // ISOLATED identity — its own bundle id (the alt-suffix knob, so the test
+  // bundle's id is untouched) and the demo entitlements (no shared keychain
+  // group → an empty keychain, never the signed-in spaces) — in its own
+  // derived-data dir so `run mac` never launches a test-identity build.
+  "test macfeed": () => {
+    if (needsXcodegen()) {
+      console.log("Generating Xcode project...");
+      run("xcodegen", ["generate"], { cwd: IOS_DIR });
+    }
+    console.log("Running Mac feed tests (host identity .feedtest, isolated keychain)...");
+    const result = spawnSync("xcodebuild", [
+      "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
+      "-scheme", "LChatMac",
+      "-configuration", "Debug",
+      "-destination", "platform=macOS",
+      "-derivedDataPath", path.join(IOS_DIR, "build-macfeed"),
+      "-only-testing:LChatMacFeedTests",
+      "-allowProvisioningUpdates",
+      "CODE_SIGN_STYLE=Automatic",
+      "DEVELOPMENT_TEAM=J5NDF5PCD8",
+      `CODE_SIGN_ENTITLEMENTS=${DEMO_ENTITLEMENTS}`,
+      "LCHAT_MAC_ALT_SUFFIX=.feedtest",
+      "LCHAT_MAC_SPARKLE_AUTOCHECK=NO",
+      "test",
+    ], { cwd: IOS_DIR, encoding: "utf8", env: goEnv(), maxBuffer: 64 * 1024 * 1024 });
+    if (result.status !== 0) {
+      console.error("Mac feed tests failed!");
+      if (result.error) console.error(String(result.error));
+      const out = result.stdout || "";
+      const lines = out.split("\n").filter((l) =>
+        l.includes("error:") || l.includes("failed") || l.includes("XCTAssert") || l.includes("Test Case"));
+      console.error(lines.slice(-30).join("\n") || result.stderr || "");
+      process.exit(result.status ?? 1);
+    }
+    const passed = (result.stdout || "").split("\n").filter((l) => l.includes("Test Case") && l.includes("passed"));
+    console.log(passed.join("\n"));
+    console.log("✓ Mac feed tests passed");
   },
 
   "test go": () => {
@@ -759,6 +830,7 @@ if (!cmd || wantsHelp) {
   console.log("  ./tools/dev seed-ios           Seed iOS app with dev credentials");
   console.log("  ./tools/dev link               Print dev server sign-in link");
   console.log("  ./tools/dev test               Run all tests");
+  console.log("  ./tools/dev test macfeed       Run the in-process Mac feed tests");
   console.log("  ./tools/dev test web           Run web tests only");
   console.log("  ./tools/dev test go [args]     Run Go tests only (args go to go test,");
   console.log("                                 e.g. -run TestFoo ./internal/bot)");
