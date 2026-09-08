@@ -41,3 +41,13 @@ ios/LChatCore/.swiftpm/
 home/home
 lchat-linux-amd64
 home-linux-amd64
+
+# Generated shared mobile bindings and native build products
+/ios/LChatCore/Frameworks/
+/mobile/build/
+/android/.gradle/
+/android/local.properties
+/android/**/build/
+/android/app/libs/*.aar
+/android/app/libs/*-sources.jar
+/artifacts/mobile/

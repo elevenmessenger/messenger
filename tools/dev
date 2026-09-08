@@ -2,6 +2,15 @@
 // dev — simple CLI for common dev tasks on the messenger project.
 //
 // Usage:
+//   ./tools/dev build core-apple | core-android  Build pinned shared Go bindings
+//   ./tools/dev build android      Build the installable Android preview APK
+//   ./tools/dev build ios-simulator  Build iOS with shared core for Simulator
+//   ./tools/dev test core | native | mobile-stack  Shared-core verification
+//   ./tools/dev test mobile-rig <fixture>  Run isolated synthetic server rig
+//   ./tools/dev test ios-mobile <fixture> <sim-uuid>  Native iOS UI smoke
+//   ./tools/dev test mobile-web <fixture>  Verify native sends with web crypto
+//   ./tools/dev test android-lint  Check Android API compatibility and manifest
+//   ./tools/dev test android <fixture> <serial>  Native Android integration/UI tests
 //   ./tools/dev build mac          Build the native Mac app (LChatMac scheme)
 //   ./tools/dev build ios          Build the native iOS app (LChat scheme)
 //   ./tools/dev run mac            Launch the Mac app
@@ -34,6 +43,7 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import os from "node:os";
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { readConfig } from "./dev-config.mjs";
 
@@ -149,8 +159,45 @@ function runAsync(cmd, args, opts = {}) {
   });
 }
 
+function androidEnv() {
+  const env = { ...process.env, ANDROID_HOME: process.env.ANDROID_HOME || path.join(os.homedir(), process.platform === "darwin" ? "Library/Android/sdk" : "Android/Sdk") };
+  const brewJDK = "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home";
+  if (!env.JAVA_HOME && existsSync(brewJDK)) env.JAVA_HOME = brewJDK;
+  return env;
+}
+
 const commands = {
+  "test mobile-web": () => run("node", ["tools/mobile-web-check.mjs", ...cmdArgs]),
+  "test android-lint": () => run("./gradlew", ["lintDebug"], { cwd: path.join(REPO_ROOT, "android"), env: androidEnv() }),
+  "test ios-mobile": () => {
+    const fixture = JSON.parse(readFileSync(cmdArgs[0], "utf8"));
+    if (!fixture.dev_link || !fixture.session.base.startsWith("http://127.0.0.1:")) throw new Error("Use the synthetic mobile rig fixture");
+    if (!cmdArgs[1]) throw new Error("Pass the isolated iOS simulator UUID");
+    run("bash", ["tools/mobile-build.sh", "apple"]);
+    run("xcodegen", ["generate"], { cwd: IOS_DIR });
+    run("xcodebuild", ["-project", path.join(IOS_DIR,"LChat.xcodeproj"), "-scheme", "LChat", "-destination", `platform=iOS Simulator,id=${cmdArgs[1]}`, "-derivedDataPath", path.join(IOS_DIR,"build"), "-only-testing:LChatUITests/SharedCoreUITests", "test"], { env: { ...goEnv(), TEST_RUNNER_MOBILE_DEV_LINK: fixture.dev_link } });
+  },
+  "test android": () => run("bash", ["tools/android-test.sh", ...cmdArgs], { env: androidEnv() }),
+  "test mobile-rig": () => {
+    if (!cmdArgs[0]) throw new Error("Pass an absolute fixture path");
+    run("go", ["test", "-run", "^TestMobileDeviceRig$", "-timeout", "50m", "-count=1", "-v", "."], { env: { ...process.env, ELEVEN_MOBILE_FIXTURE: path.resolve(cmdArgs[0]) } });
+  },
+  "test mobile-stack": () => run("go", ["test", "-run", "^TestMobileCoreFullStack$", "-count=1", "-v", "."], { env: { ...process.env, ELEVEN_MOBILE_TEST: "1" } }),
+  "build core-apple": () => run("bash", ["tools/mobile-build.sh", "apple"]),
+  "build core-android": () => run("bash", ["tools/mobile-build.sh", "android"], { env: androidEnv() }),
+  "build android": () => {
+    run("bash", ["tools/mobile-build.sh", "android"], { env: androidEnv() });
+    run("./gradlew", ["assembleDebug"], { cwd: path.join(REPO_ROOT, "android"), env: androidEnv() });
+  },
+  "test core": () => run("go", ["test", "-race", "./..."], { cwd: path.join(REPO_ROOT, "mobile"), env: { ...process.env, GOTOOLCHAIN: "go1.26.0" } }),
+  "test native": () => run("swift", ["test"], { cwd: path.join(IOS_DIR, "LChatCore") }),
+  "build ios-simulator": () => {
+    run("bash", ["tools/mobile-build.sh", "apple"]);
+    run("xcodegen", ["generate"], { cwd: IOS_DIR });
+    run("xcodebuild", ["-project", path.join(IOS_DIR,"LChat.xcodeproj"), "-scheme", "LChat", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", path.join(IOS_DIR,"build"), "CODE_SIGNING_ALLOWED=NO", "build"], { env: goEnv() });
+  },
   "build mac": () => {
+    run("bash", ["tools/mobile-build.sh", "apple"]);
     if (needsXcodegen()) {
       console.log("Generating Xcode project...");
       run("xcodegen", ["generate"], { cwd: IOS_DIR });
@@ -182,6 +229,7 @@ const commands = {
   },
 
   "build ios": () => {
+    run("bash", ["tools/mobile-build.sh", "apple"]);
     if (needsXcodegen()) {
       console.log("Generating Xcode project...");
       run("xcodegen", ["generate"], { cwd: IOS_DIR });
@@ -210,6 +258,7 @@ const commands = {
   // If xcodebuild says "iOS <v> is not installed", point DEVELOPER_DIR at an
   // Xcode that carries that platform (see docs/native-chat.md).
   "install ios": () => {
+    run("bash", ["tools/mobile-build.sh", "apple"]);
     if (needsXcodegen()) {
       console.log("Generating Xcode project...");
       run("xcodegen", ["generate"], { cwd: IOS_DIR });
