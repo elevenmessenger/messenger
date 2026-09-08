@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import MobileCore
 
 // Thin REST client for the lchat HTTP API. Every data endpoint is token-gated; the
 // device token rides in the query string (GET) or JSON body (POST), exactly as the
@@ -13,6 +14,22 @@ public struct LChatAPI {
     public init(baseURL: URL, token: String) {
         self.baseURL = baseURL
         self.token = token
+    }
+
+    // Blocking Go calls stay off the cooperative executor and the UI thread.
+    private func coreMessages(thread: String, after: Int64, before: Int64) async -> [ServerMessage] {
+        let base = baseURL.absoluteString, token = token
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                struct Response: Decodable { let messages: [ServerMessage]? }
+                guard let transport = CoreTransport(base, token: token) else { continuation.resume(returning: []); return }
+                var error: NSError?
+                let raw = transport.messages(thread, after: after, before: before, limit: 0, error: &error)
+                guard error == nil,
+                      let result = try? JSONDecoder().decode(Response.self, from: Data(raw.utf8)) else { continuation.resume(returning: []); return }
+                continuation.resume(returning: result.messages ?? [])
+            }
+        }
     }
 
     // MARK: Identity / roster
@@ -195,13 +212,7 @@ public struct LChatAPI {
     /// Messages in a thread after a cursor id — used to count unread (the feed
     /// itself is rendered by the webview).
     public func messages(thread: String, after: Int64) async -> [ServerMessage] {
-        struct Resp: Codable { let messages: [ServerMessage]? }
-        let items = [
-            URLQueryItem(name: "token", value: token),
-            URLQueryItem(name: "thread", value: thread),
-            URLQueryItem(name: "after", value: String(after)),
-        ]
-        return (try? await getJSON("/api/messages", Resp.self, query: items))?.messages ?? []
+        await coreMessages(thread: thread, after: after, before: 0)
     }
 
     /// The instance's signed checkpoint chain past `after` (a checkpoint row id),
@@ -232,13 +243,7 @@ public struct LChatAPI {
     /// The page of messages immediately older than `before` (ascending) —
     /// scroll-back pagination, mirroring the web's loadOlder.
     public func messagesBefore(thread: String, before: Int64) async -> [ServerMessage] {
-        struct Resp: Codable { let messages: [ServerMessage]? }
-        let items = [
-            URLQueryItem(name: "token", value: token),
-            URLQueryItem(name: "thread", value: thread),
-            URLQueryItem(name: "before", value: String(before)),
-        ]
-        return (try? await getJSON("/api/messages", Resp.self, query: items))?.messages ?? []
+        await coreMessages(thread: thread, after: 0, before: before)
     }
 
     /// Why createThread failed: .dmsClosed = the target's DM door is shut
@@ -314,18 +319,15 @@ public struct LChatAPI {
     /// like sendViaREST — postMessage reads it there, not from the body.
     @discardableResult
     public func postMessage(thread: String, blob: String) async -> Bool {
-        var comps = URLComponents(url: baseURL.appending(path: "/api/messages"),
-                                  resolvingAgainstBaseURL: false)!
-        comps.queryItems = [URLQueryItem(name: "token", value: token)]
-        guard let url = comps.url,
-              let data = try? JSONSerialization.data(withJSONObject:
-                  ["thread_id": thread, "blob": blob]) else { return false }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = data
-        guard let (_, resp) = try? await session.data(for: req) else { return false }
-        return ((resp as? HTTPURLResponse)?.statusCode ?? 500) < 300
+        let base = baseURL.absoluteString, token = token
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let transport = CoreTransport(base, token: token) else { continuation.resume(returning: false); return }
+                var error: NSError?
+                _ = transport.postMessage(thread, blob: blob, error: &error)
+                continuation.resume(returning: error == nil)
+            }
+        }
     }
 
     /// Cancel a pending schedule by the id schedule() returned (the web's

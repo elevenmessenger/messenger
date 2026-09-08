@@ -677,6 +677,17 @@ commands. The rules themselves, and why:
   now skips pinned rows by itself; `--include-pinned` is the deliberate
   override. The check still matters for channel changes and unpin sweeps.)
 
+## 🤖 Shared mobile core
+
+The first Go mobile slice and Android preview are documented in
+[`docs/mobile-core.md`](docs/mobile-core.md). Use `tools/dev build core-apple`,
+`build core-android`, `build android` and `build ios-simulator` for builds;
+`test core`, `test native`, `test mobile-stack`, `test mobile-rig <fixture>`,
+`test ios-mobile <fixture> <sim-uuid>`, `test android <fixture> <serial>`,
+`test android-lint` and `test mobile-web <fixture>`
+for its repeatable verification. Build core-apple before opening the Swift
+package directly; the binary dependency is generated, not committed.
+
 ## Dev CLI (`tools/dev`)
 
 Simple command-line interface for common dev tasks. Run from anywhere in the repo.

@@ -63,11 +63,17 @@ final class AppState: ObservableObject {
            let link = ProcessInfo.processInfo.environment["LCHAT_DEV_JOIN"],
            !link.isEmpty {
             Task { @MainActor in
-                guard self.instances.isEmpty,
-                      let inst = try? await SpaceClaim.claim(
-                          setupLink: link, screenName: "Sim") else { return }
-                self.instances.append(inst)
-                InstancesStore.save(self.instances)
+                guard self.instances.isEmpty else { return }
+                do {
+                    let inst = try await SpaceClaim.claim(setupLink: link, screenName: "Sim")
+                    self.instances.append(inst)
+                    InstancesStore.save(self.instances)
+                    NSLog("Dev seed: synthetic space added")
+                } catch {
+                    // The join secret never goes in logs. Surface the safe,
+                    // user-facing claim error so a failed rig isn't a blank UI.
+                    NSLog("Dev seed failed: %@", error.localizedDescription)
+                }
             }
         }
         #endif

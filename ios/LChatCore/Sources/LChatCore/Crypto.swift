@@ -1,4 +1,5 @@
 import Foundation
+import MobileCore
 import CryptoKit
 
 // All message/attachment encryption happens on-device with the group's AES-GCM
@@ -123,43 +124,29 @@ public enum ECIES {
     /// Unwraps a wrapped key blob (base64url) with a user private key (base64url
     /// PKCS#8), returning the 32-byte raw AES key.
     public static func unwrap(wrappedB64: String, privPkcs8B64: String) throws -> Data {
-        guard let blob = Data(base64urlEncoded: wrappedB64), blob.count > 65 + 12,
-              let pkcs8 = Data(base64urlEncoded: privPkcs8B64) else {
+        var error: NSError?
+        guard let raw = CoreUnwrap(wrappedB64, privPkcs8B64, &error) else {
             throw CryptoError.badWrap
         }
-        let ephPub = blob.prefix(65)
-        let sealed = blob.suffix(from: blob.startIndex + 65) // iv || ciphertext || tag
-        do {
-            let priv = try P256.KeyAgreement.PrivateKey(derRepresentation: pkcs8)
-            let eph = try P256.KeyAgreement.PublicKey(x963Representation: ephPub)
-            let shared = try priv.sharedSecretFromKeyAgreement(with: eph)
-            let aes = shared.hkdfDerivedSymmetricKey(
-                using: SHA256.self, salt: Data(), sharedInfo: info, outputByteCount: 32)
-            let box = try AES.GCM.SealedBox(combined: sealed)
-            let raw = try AES.GCM.open(box, using: aes)
-            guard raw.count == 32 else { throw CryptoError.badWrap }
-            return raw
-        } catch {
-            throw CryptoError.badWrap
-        }
+        return raw
     }
 }
 
 public struct GroupKey {
-    private let key: SymmetricKey
+    private let key: Data
 
     /// Imports a 256-bit key from the base64url string carried in `#k=…`.
     public init(base64url: String) throws {
         guard let raw = Data(base64urlEncoded: base64url), raw.count == 32 else {
             throw CryptoError.badKey
         }
-        key = SymmetricKey(data: raw)
+        key = raw
     }
 
     /// Wraps a raw 32-byte key (e.g. one just unwrapped via `ECIES.unwrap`).
     public init(rawKey: Data) throws {
         guard rawKey.count == 32 else { throw CryptoError.badKey }
-        key = SymmetricKey(data: rawKey)
+        key = rawKey
     }
 
     // MARK: JSON payloads (chat messages)
@@ -202,12 +189,9 @@ public struct GroupKey {
     /// Decrypts raw `iv||ct||tag` bytes (attachment downloads are octet-stream,
     /// not base64).
     public func decryptBytes(_ combined: Data) throws -> Data {
-        do {
-            let box = try AES.GCM.SealedBox(combined: combined)
-            return try AES.GCM.open(box, using: key)
-        } catch {
-            throw CryptoError.badBlob
-        }
+        var error: NSError?
+        guard let plaintext = CoreOpen(key, combined, &error) else { throw CryptoError.badBlob }
+        return plaintext
     }
 
     /// Encrypts raw bytes to `iv||ct||tag` for upload.
@@ -225,9 +209,8 @@ public struct GroupKey {
     }
 
     private func encrypt(_ plaintext: Data) throws -> Data {
-        // seal() picks a fresh random 12-byte nonce — exactly what the web does.
-        let box = try AES.GCM.seal(plaintext, using: key)
-        guard let combined = box.combined else { throw CryptoError.sealFailed }
+        var error: NSError?
+        guard let combined = CoreSeal(key, plaintext, &error) else { throw CryptoError.sealFailed }
         return combined
     }
 }
