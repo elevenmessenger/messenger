@@ -85,6 +85,12 @@ struct NativeChatView: View {
         ) { event in
             guard zones.isActive, let window = event.window,
                   let content = window.contentView else { return event }
+            // The viewer covers the header too. Its double-click zoom and
+            // drag-to-pan must never become a window zoom or window drag.
+            guard !app.lightboxes.isPresented else {
+                zones.down = nil
+                return event
+            }
             switch event.type {
             case .leftMouseDown:
                 let p = event.locationInWindow
