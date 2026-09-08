@@ -114,21 +114,7 @@ struct RootView: View {
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
         // The photo / video lightboxes, zooming out of their bubble over black.
-        .overlay {
-            if let item = app.lightbox {
-                LightboxOverlay(item: item) { app.lightbox = nil }
-            }
-        }
-        .overlay {
-            if let item = app.videoLightbox {
-                VideoLightboxOverlay(item: item) { app.videoLightbox = nil }
-            }
-        }
-        .overlay {
-            if let item = app.youtubeLightbox {
-                YouTubeLightboxOverlay(item: item) { app.youtubeLightbox = nil }
-            }
-        }
+        .overlay { LightboxLayer(state: app.lightboxes) }
         // Drop-to-attach for the WHOLE window. An AppKit catcher, not a
         // SwiftUI .onDrop: AppKit hands a drag to the deepest REGISTERED view
         // under the cursor, so the composer's NSTextView (whose default drop

@@ -312,9 +312,22 @@ final class MacAppState: ObservableObject {
     // The photo / video the lightbox is showing (nil = closed). App-level state
     // because the overlay must cover the whole window, not the pane that
     // spawned it.
-    @Published var lightbox: LightboxItem?
-    @Published var videoLightbox: VideoLightboxItem?
-    @Published var youtubeLightbox: YouTubeLightboxItem?
+    // Only the viewer observes presentation changes. Publishing these on the
+    // app invalidated every parked chat (and the window scene) when a photo
+    // opened or its full-resolution image replaced the thumbnail.
+    let lightboxes = LightboxState()
+    var lightbox: LightboxItem? {
+        get { lightboxes.photo }
+        set { lightboxes.photo = newValue }
+    }
+    var videoLightbox: VideoLightboxItem? {
+        get { lightboxes.video }
+        set { lightboxes.video = newValue }
+    }
+    var youtubeLightbox: YouTubeLightboxItem? {
+        get { lightboxes.youtube }
+        set { lightboxes.youtube = newValue }
+    }
 
     // The ⌘K bridge for the NATIVE surface: the active NativeChatView publishes
     // its thread list here (the webview's lchatPaletteItems equivalent), and
