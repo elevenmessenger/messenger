@@ -68,6 +68,14 @@ Preview boundaries:
 - Tests cover emulators and a signed iPhone build; physical Android device
   behaviour and real APNs notification-extension delivery need device testing.
 
+## Review status
+
+This is a preview branch. Before merging, wire `tools/mobile-build.sh apple`
+into the Apple release scripts and Xcode Cloud post-clone hook (and the native
+GitHub build workflow if it is re-enabled). Those entry points currently assume
+the generated XCFramework already exists. The documented `tools/dev build mac`,
+`build ios`, and `build ios-simulator` commands generate it first.
+
 ## Build and tests
 
 Install Xcode, xcodegen, Go, a JDK (17 or 21) and the Android command-line tools.
