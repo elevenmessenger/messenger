@@ -133,6 +133,9 @@ struct NativeChatView: View {
             feedColumn
         }
         .background(theme.panel.resolved(scheme))
+        .preference(key: RailProfileAvatarKey.self,
+                    value: isActive && themeName == "gather"
+                        ? RailProfileAvatar(title: myLabel, source: myAvatarSource) : nil)
         // ⌘F focuses the sidebar search (expanding the rail if collapsed).
         .background(
             Button("") {
@@ -739,8 +742,10 @@ struct NativeChatView: View {
 
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId),
-                         onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil)
+            if themeName != "gather" || !collapsed {
+                ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId),
+                             onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
                     Text(t.title)
@@ -1092,8 +1097,10 @@ struct NativeChatView: View {
             // hover-highlight icon buttons (⋮ menu, new chat). Taller, with
             // its bottom border flush against the search box below.
             HStack(spacing: 10) {
-                ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
-                             onTap: openAvatarLightbox(named: myLabel))
+                if themeName != "gather" {
+                    ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
+                                 onTap: openAvatarLightbox(named: myLabel))
+                }
                 // The SPACE'S name, not a generic "Chats" — the sidebar
                 // header is the one place that says where you are (the web's
                 // side-head shows the group name the same way). "Chats" only
@@ -1643,12 +1650,13 @@ struct NativeChatView: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, theme.compactChatList ? 6 : 8)
+            .padding(.vertical, theme.compactChatList ? 3 : 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(ThreadRowButtonStyle(selected: t.id == selectedID,
-                                          onPress: { selectThread(t) }))
+                                          onPress: { selectThread(t) },
+                                          hoverEnabled: themeName == "gather"))
         .contextMenu { threadMenu(t) }
     }
 
@@ -2076,13 +2084,27 @@ private struct GroupThreadSurface: View {
 struct ThreadRowButtonStyle: ButtonStyle {
     let selected: Bool
     let onPress: () -> Void
+    var hoverEnabled = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .modifier(ChatListHover(enabled: hoverEnabled && !selected))
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(selected ? Color.accentColor.opacity(0.16) : .clear))
             .onChange(of: configuration.isPressed) { _, pressed in
                 if pressed { onPress() }
             }
+    }
+}
+
+private struct ChatListHover: ViewModifier {
+    let enabled: Bool
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(enabled && hovering ? 0.05 : 0)))
+            .onHover { hovering = $0 }
     }
 }
 
@@ -2199,7 +2221,8 @@ private struct GatherChatSections<ThreadContent: View>: View {
                         .accessibilityLabel("\(app.title), space app")
                     } else {
                         SpaceBandSection(spaceApps: spaceApps, registry: registry,
-                                         selectedID: selectedID, onOpen: onOpen)
+                                         selectedID: selectedID, onOpen: onOpen,
+                                         rowVerticalPadding: 3, hoverEnabled: true)
                             .row(app)
                     }
                 }
@@ -2213,6 +2236,8 @@ private struct SpaceBandSection: View {
     @ObservedObject var registry: AppRegistry
     let selectedID: String?
     let onOpen: (String) -> Void
+    var rowVerticalPadding: CGFloat = 5
+    var hoverEnabled = false
 
     private var apps: [AppManifest] {
         registry.knownSpace(spaceApps.installs)
@@ -2255,8 +2280,9 @@ private struct SpaceBandSection: View {
                     .background(Capsule().fill(.primary.opacity(0.08)))
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.vertical, rowVerticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(ChatListHover(enabled: hoverEnabled && !selected))
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(selected ? AnyShapeStyle(.selection) : AnyShapeStyle(.clear)))
             .contentShape(Rectangle())

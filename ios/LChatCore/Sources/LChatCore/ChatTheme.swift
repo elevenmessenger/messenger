@@ -15,6 +15,9 @@ public struct ChatTheme: Sendable {
     /// Opt-in transcript layout; the existing presets keep their bubbles.
     public var transcript = false
 
+    /// Extra leading within message paragraphs, separate from feed row spacing.
+    public var messageLineSpacing: CGFloat = 2
+
     /// Compact native chat rows with smaller avatars and one-line previews.
     public var compactChatList = false
     public var chatListIcons = false
@@ -84,6 +87,7 @@ public struct ChatTheme: Sendable {
 
     public static let gather = ChatTheme(
         transcript: true,
+        messageLineSpacing: 5,
         compactChatList: true,
         chatListIcons: true,
         chatListPreviews: false,

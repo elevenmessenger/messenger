@@ -2,6 +2,18 @@ import LChatCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct RailProfileAvatar: Equatable {
+    let title: String
+    let source: AvatarSource?
+}
+
+struct RailProfileAvatarKey: PreferenceKey {
+    static var defaultValue: RailProfileAvatar? { nil }
+    static func reduce(value: inout RailProfileAvatar?, nextValue: () -> RailProfileAvatar?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
 // Native layout: a fixed server rail on the left, the selected instance's
 // NATIVE chat surface on the right. A plain HStack (not NavigationSplitView)
 // keeps the rail always visible — no collapse / "Hide Sidebar" toggle. The
@@ -9,6 +21,8 @@ import UniformTypeIdentifiers
 // as the drag region (NativeChatView's window-drag monitor).
 struct RootView: View {
     @EnvironmentObject var app: MacAppState
+    @AppStorage("nativeTheme") private var themeName = "classic"
+    @Environment(\.colorScheme) private var colorScheme
 
     // Chats whose pane has been created. Once opened, a pane stays mounted
     // (just hidden) so switching back is instant — models stay parked, sockets live.
@@ -58,11 +72,30 @@ struct RootView: View {
         HStack(spacing: 0) {
             Sidebar()
                 .frame(width: 76)
+                .padding(.bottom, themeName == "gather" ? 58 : 0)
+                .background(themeName == "gather"
+                    ? ChatTheme.gather.sidebar.resolved(colorScheme) : Color.clear)
             Divider()
             detail
         }
         .ignoresSafeArea()
         .coordinateSpace(.named(RailTooltip.space))
+        // Reserve a fixed footer below the scrolling spaces for the active
+        // space's profile. Parked panes publish no avatar preference.
+        .overlayPreferenceValue(RailProfileAvatarKey.self) { profile in
+            if themeName == "gather", let profile {
+                NativeChatView.ThreadAvatar(title: profile.title, source: profile.source, size: 34,
+                    onTap: { image, frame in
+                        app.lightbox = LightboxItem(id: "avatar|" + profile.title,
+                            name: profile.title, image: image, sourceFrame: frame)
+                    })
+                    .help(profile.title)
+                    .accessibilityLabel("Your avatar: \(profile.title)")
+                    .frame(width: 76)
+                    .padding(.bottom, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            }
+        }
         // The rail is narrow and clips, so the hover label is drawn here, over the
         // whole window, positioned to the right of the hovered icon.
         .overlayPreferenceValue(RailTooltipKey.self) { info in
