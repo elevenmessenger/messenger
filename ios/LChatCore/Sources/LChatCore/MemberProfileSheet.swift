@@ -56,6 +56,14 @@ public struct MemberProfileSheet<AvatarView: View>: View {
                 if let entry, entry.isAgent { AgentBadge(entry.isAI ? "AI" : "BOT") }
             }
 
+            if let about = entry?.about, !about.isEmpty {
+                Text(about)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
             if isPerson {
                 if editing {
                     editor

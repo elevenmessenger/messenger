@@ -231,6 +231,9 @@ struct NativeChatView: View {
             }
         }
         .onReceive(store.$threads) { _ in publishPaletteChats() }
+        .sheet(isPresented: $showSpaceProfile) {
+            SpaceProfileSheet(store: store)
+        }
         .sheet(item: $membersSheetThread) { t in
             MembersSheet(store: store, thread: t,
                          onOpenThread: { id in
@@ -818,6 +821,7 @@ struct NativeChatView: View {
         .frame(height: Self.headerHeight - 1)
     }
 
+    @State private var showSpaceProfile = false
     @State private var membersSheetThread: ChatThread?
     @State private var renameSheetThread: ChatThread?
     // A DM header's profile card (rename them for yourself there — #577).
@@ -1086,7 +1090,9 @@ struct NativeChatView: View {
             // its bottom border flush against the search box below.
             HStack(spacing: 10) {
                 ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
-                             onTap: openAvatarLightbox(named: myLabel))
+                             onActivate: { showSpaceProfile = true })
+                    .help("Edit Profile")
+                    .accessibilityLabel("Edit Profile")
                 // The SPACE'S name, not a generic "Chats" — the sidebar
                 // header is the one place that says where you are (the web's
                 // side-head shows the group name the same way). "Chats" only
@@ -1099,6 +1105,8 @@ struct NativeChatView: View {
                 // as OUR view (glyph centered in its 30pt box) — the
                 // borderless-button style added its own asymmetric insets.
                 Menu {
+                    Button("Edit Profile…") { showSpaceProfile = true }
+                    Divider()
                     Button("New Chat…") { showNewChat = true }
                     Button(notificationsDenied ? "Notifications Off — Open Settings…"
                                                : "Enable Notifications…") {
@@ -1645,6 +1653,8 @@ struct NativeChatView: View {
         /// When set and a real photo is loaded, clicking hands (image, window
         /// frame) over — the container zooms it into the lightbox.
         var onTap: ((PlatformImage, CGRect) -> Void)?
+        /// A profile editor can open even when no photo is set.
+        var onActivate: (() -> Void)? = nil
 
         @State private var image: PlatformImage?
         // The tap-time window frame for the lightbox zoom origin, read lazily
@@ -1686,10 +1696,12 @@ struct NativeChatView: View {
             // No handler → the avatar is transparent to clicks, so the row /
             // rail button underneath gets them (the gesture was swallowing
             // every tap and made the collapsed rail completely dead).
-            .allowsHitTesting(onTap != nil)
+            .allowsHitTesting(onActivate != nil || onTap != nil)
             .onTapGesture {
-                if let onTap, let image { onTap(image, liveFrame.rect) }
+                if let onActivate { onActivate() }
+                else if let onTap, let image { onTap(image, liveFrame.rect) }
             }
+            .accessibilityAddTraits(onActivate != nil ? .isButton : [])
             .task(id: source?.blobID) {
                 guard let source else { return }
                 if let hit = BlobImageLoader.shared.cached(source.blobID,

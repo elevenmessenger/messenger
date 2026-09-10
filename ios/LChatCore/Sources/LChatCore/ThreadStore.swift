@@ -519,9 +519,11 @@ public final class ThreadStore: ObservableObject {
         // Mirrors decryptRosterLabels in web/static/chat.js.
         if let ik = instanceGroupKey {
             for i in people.indices {
-                guard let blob = people[i].label_blob, !blob.isEmpty,
-                      let name = try? ik.decryptString(blob: blob), !name.isEmpty else { continue }
-                people[i].label = name
+                if let blob = people[i].label_blob, !blob.isEmpty,
+                   let name = try? ik.decryptString(blob: blob), !name.isEmpty {
+                    people[i].label = name
+                }
+                people[i].decryptProfileDetails(using: ik)
             }
         }
         let rosterLabels = Dictionary(people.map { ($0.user_id, $0.label) },
@@ -1787,6 +1789,24 @@ public final class ThreadStore: ObservableObject {
         PendingLabel.clear(instanceID: instance.id)
         await refresh()
         return .published
+    }
+
+    /// The web's About you field: a JSON string sealed with the space key.
+    /// Empty clears the server blob; absence of a key never clears a profile.
+    public func setProfileAbout(_ text: String) async -> Bool {
+        guard let api, let keyB64 = instanceKeyB64 else { return false }
+        let value = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(280))
+        let blob = await Task.detached(priority: .userInitiated) { () -> String? in
+            guard let key = try? GroupKey(base64url: keyB64) else { return nil }
+            return value.isEmpty ? "" : try? key.encryptJSON(value)
+        }.value
+        guard let blob, await api.postDescription(blob: blob) else { return false }
+        await refresh()
+        return true
+    }
+
+    public func setProfileTierShown(_ id: String, shown: Bool) async -> Bool {
+        await api?.setTierShown(id, shown: shown) ?? false
     }
 
     /// How a profile-photo change landed. `needsKey` is the fresh-joiner case:

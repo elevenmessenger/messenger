@@ -110,6 +110,19 @@ public struct RosterEntry: Codable, Equatable {
     // server re-checks the role on every admin API call).
     public var role: String? = nil
 
+    public var description_blob: String? = nil
+    public var avatar_alt_blob: String? = nil
+    // Decrypted on-device with the space key, like label.
+    public var about: String? = nil
+    public var avatarAlt: String? = nil
+
+    mutating func decryptProfileDetails(using key: GroupKey) {
+        about = (description_blob?.isEmpty == false)
+            ? try? key.decryptString(blob: description_blob!) : ""
+        avatarAlt = (avatar_alt_blob?.isEmpty == false)
+            ? try? key.decryptString(blob: avatar_alt_blob!) : nil
+    }
+
     public var isAgent: Bool { is_agent ?? false }
     public var isAI: Bool { kind == "ai" }
 }
@@ -318,6 +331,9 @@ public struct TierRow: Codable, Identifiable {
     public var status: String?           // '' | 'active' | 'past_due' | 'canceled'
     public var paid_until: Int64?
     public var grace_deadline: Int64?
+
+    public var visibility: String? = nil
+    public var hidden: Bool? = nil
 
     /// A sellable level — a member can subscribe to it.
     public var sellable: Bool { (price_cents ?? 0) > 0 }
