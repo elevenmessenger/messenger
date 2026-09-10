@@ -85,6 +85,7 @@ public struct ServerThread: Codable {
     public var dm_closed: Bool?      // an ended DM — the server refuses new messages for BOTH parties (#578)
     public var muted: Bool?          // this user muted the chat (per-user, server-synced; server skips its pushes)
     public var last_read_at: Int64?  // this user's read watermark (per-user, server-synced)
+    public var default_join: Bool?
     public var visibility: String?   // "open" for a community group anyone can join
     public var open_key: String?     // the thread key, encrypted under the instance key
     public var open_tier: String?    // access level gating the group ("" / nil = everyone)
@@ -441,6 +442,13 @@ public struct ChatThread: Identifiable, Equatable, Codable {
     // The row's presence dot ("online" | "away"; nil = none) — set for DM/self
     // rows only, from the other member's (or your own) roster presence.
     public var presence: String? = nil
+
+    // Optional for compatibility with older parked thread-list snapshots.
+    public var groupName: String? = nil
+    public var visibility: String? = nil
+    public var openKey: String? = nil
+    public var openTier: String? = nil
+    public var defaultJoin: Bool? = nil
 
     public var isMuted: Bool { muted ?? false }
 }
