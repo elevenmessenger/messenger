@@ -206,6 +206,13 @@ targets:
     info:
       path: LChatMac/Info.plist
       properties:
+        # AppKit needs the private row payload declared to carry it between
+        # SwiftUI drag sources and drop destinations.
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.elevenmessenger.pinned-chat
+            UTTypeDescription: Pinned chat
+            UTTypeConformsTo:
+              - public.data
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleDisplayName: $(LCHAT_MAC_DISPLAY_NAME)

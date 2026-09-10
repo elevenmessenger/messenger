@@ -230,7 +230,7 @@ export function translateMentions(text, renames) {
 
 // ---- chat list ordering --------------------------------------------------
 // Pinned-first ordering of the thread list: pinned chats float to the top, and
-// WITHIN each band chats are ordered most-recent-first by `lastOf(t)` (a
+// Pinned chats honour a saved pin_order; otherwise each band is ordered by `lastOf(t)` (a
 // timestamp). This is the single source of truth for list order — every chat
 // with newer activity rises, mirroring the server's ORDER BY, so the list stays
 // correct without any imperative bump. `lastOf` defaults to a no-op (sort by 0),
@@ -238,7 +238,11 @@ export function translateMentions(text, renames) {
 // so the ordering rule is unit-tested in Node.
 export function pinnedFirst(list, isPinned, lastOf = () => 0) {
   const byRecent = (a, b) => (lastOf(b) || 0) - (lastOf(a) || 0);
-  return [...list.filter((t) => isPinned(t)).sort(byRecent), ...list.filter((t) => !isPinned(t)).sort(byRecent)];
+  const byPinOrder = (a, b) => {
+    const left = a.pin_order ?? Infinity, right = b.pin_order ?? Infinity;
+    return left === right ? byRecent(a, b) : left - right;
+  };
+  return [...list.filter((t) => isPinned(t)).sort(byPinOrder), ...list.filter((t) => !isPinned(t)).sort(byRecent)];
 }
 
 // ---- attachment policy --------------------------------------------------
