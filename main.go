@@ -605,6 +605,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/remove", s.postThreadRemove)
 	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
 	mux.HandleFunc("POST /api/threads/{id}/pinned", s.postThreadPinned)
+	mux.HandleFunc("POST /api/pinned-order", s.postPinnedOrder)
 	mux.HandleFunc("POST /api/threads/{id}/muted", s.postThreadMuted)
 	mux.HandleFunc("POST /api/threads/{id}/close-dm", s.postCloseDM)
 	mux.HandleFunc("POST /api/threads/{id}/reopen-dm", s.postReopenDM)
@@ -2603,6 +2604,7 @@ func (s *Server) postThreadPinned(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	s.broadcastPinnedChanged(uid)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

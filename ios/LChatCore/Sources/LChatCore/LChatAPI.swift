@@ -408,6 +408,21 @@ public struct LChatAPI {
         await postJSON("/api/threads/\(thread)/pinned", ["token": token, "pinned": pinned])
     }
 
+    public enum PinOrderResult { case saved, unsupported, failed }
+
+    public func setPinnedOrder(_ ids: [String]) async -> PinOrderResult {
+        guard let url = URL(string: "api/pinned-order", relativeTo: baseURL),
+              let body = try? JSONSerialization.data(withJSONObject: ["token": token, "thread_ids": ids]) else { return .failed }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        guard let (_, response) = try? await session.data(for: request),
+              let status = (response as? HTTPURLResponse)?.statusCode else { return .failed }
+        if status == 404 || status == 405 { return .unsupported }
+        return (200..<300).contains(status) ? .saved : .failed
+    }
+
     /// Close (hidden=true) / reopen (hidden=false) a chat for this user — a per-user
     /// marker synced across their devices; a closed chat drops off the list.
     public func setHidden(thread: String, hidden: Bool) async {
