@@ -949,7 +949,30 @@ public struct LChatAPI {
     @discardableResult
     public func setThreadName(thread: String, nameBlob: String) async -> Bool {
         await postJSON("api/threads/\(thread)/name",
-                       ["token": token, "name_blob": nameBlob])
+                       ["token": token, "name_blob": nameBlob], requireSuccess: true)
+    }
+
+    public func leaveThread(thread: String) async -> Bool {
+        await postJSON("api/threads/\(thread)/leave", ["token": token], requireSuccess: true)
+    }
+
+    public func setThreadAvatar(thread: String, blobID: String) async -> Bool {
+        await postJSON("api/threads/\(thread)/avatar",
+                       ["token": token, "blob_id": blobID], requireSuccess: true)
+    }
+
+    public func setThreadVisibility(thread: String, open: Bool, openKey: String?, openTier: String?) async -> Bool {
+        var body: [String: Any] = ["token": token, "visibility": open ? "open" : "invite"]
+        if open {
+            if let openKey { body["open_key"] = openKey }
+            if let openTier, !openTier.isEmpty { body["open_tier"] = openTier }
+        }
+        return await postJSON("api/threads/\(thread)/visibility", body, requireSuccess: true)
+    }
+
+    public func setThreadDefaultJoin(thread: String, enabled: Bool) async -> Bool {
+        await postJSON("api/threads/\(thread)/default",
+                       ["token": token, "default": enabled], requireSuccess: true)
     }
 
     public func postDescription(blob: String) async -> Bool {

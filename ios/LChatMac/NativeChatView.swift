@@ -245,6 +245,39 @@ struct NativeChatView: View {
                              selectedID = id
                          })
         }
+        .confirmationDialog("Leave this group?",
+                            isPresented: Binding(
+                                get: { leaveGroupTarget != nil },
+                                set: { if !$0 { leaveGroupTarget = nil } }),
+                            titleVisibility: .visible,
+                            presenting: leaveGroupTarget) { t in
+            Button("Leave Group", role: .destructive) {
+                leavingGroupID = t.id
+                backfill.cancel()
+                Task {
+                    defer { leavingGroupID = nil }
+                    if await store.leaveGroup(t) {
+                        searchHits.removeAll { $0.thread == t.id }
+                        outgoingFeedThread = nil
+                        if selectedID == t.id {
+                            selectedID = store.threads.first(where: { !$0.hidden })?.id
+                        }
+                    } else {
+                        leaveGroupError = "Couldn’t leave \(t.title). Please try again."
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { t in
+            Text("You’ll leave \(t.title) and stop receiving new messages. To return, you’ll need to rejoin or be added again.")
+        }
+        .alert("Couldn’t Leave Group", isPresented: Binding(
+            get: { leaveGroupError != nil },
+            set: { if !$0 { leaveGroupError = nil } })) {
+                Button("OK", role: .cancel) { leaveGroupError = nil }
+        } message: {
+            Text(leaveGroupError ?? "")
+        }
         // End conversation (#578): the destructive confirm behind the menu
         // item — ending is mutual, so it never fires on a bare click.
         .confirmationDialog("End this conversation?",
@@ -285,8 +318,8 @@ struct NativeChatView: View {
             ReportSheet(store: store, uid: target.uid, threadID: target.thread.id,
                         threadName: target.thread.title, evidence: target.evidence)
         }
-        .sheet(item: $renameSheetThread) { t in
-            RenameGroupSheet(store: store, thread: t)
+        .sheet(item: $editGroupSheetThread) { t in
+            EditGroupSheet(store: store, thread: t)
         }
         .sheet(item: $appsSheetThread) { t in
             GroupAppsSheet(model: feedModel(t))
@@ -758,7 +791,9 @@ struct NativeChatView: View {
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
             ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId),
-                         onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil)
+                         onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil,
+                         onActivate: t.kind == "group" && store.isAdmin ? { editGroupSheetThread = t } : nil)
+                .accessibilityLabel(t.kind == "group" && store.isAdmin ? "Edit Group" : "\(t.title) avatar")
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
                     Text(t.title)
@@ -845,7 +880,7 @@ struct NativeChatView: View {
 
     @State private var showSpaceProfile = false
     @State private var membersSheetThread: ChatThread?
-    @State private var renameSheetThread: ChatThread?
+    @State private var editGroupSheetThread: ChatThread?
     // A DM header's profile card (rename them for yourself there — #577).
     @State private var headerProfile: HeaderProfileTarget?
     struct HeaderProfileTarget: Identifiable { let id: String }
@@ -863,7 +898,7 @@ struct NativeChatView: View {
     @ViewBuilder private func threadMenu(_ t: ChatThread) -> some View {
         if t.kind == "group" {
             Button("View Members…") { membersSheetThread = t }
-            Button("Rename Group…") { renameSheetThread = t }
+            Button("Edit Group…") { editGroupSheetThread = t }
             Button("Manage Apps…") { appsSheetThread = t }
             Divider()
         }
@@ -900,6 +935,10 @@ struct NativeChatView: View {
                 }
             }
         }
+        if t.kind == "group" {
+            Button("Leave Group…", role: .destructive) { leaveGroupTarget = t }
+                .disabled(leavingGroupID != nil)
+        }
         // End conversation (#578): DM-only, stronger than Close — mutual and
         // server-enforced, hence the confirm. Once ended, the closed banner's
         // Reopen is the way back, so the item hides on an ended DM too.
@@ -916,6 +955,9 @@ struct NativeChatView: View {
 
     // The End-conversation confirm's target thread (#578) — nil = no dialog.
     @State private var endConversationTarget: ChatThread?
+    @State private var leaveGroupTarget: ChatThread?
+    @State private var leavingGroupID: String?
+    @State private var leaveGroupError: String?
 
     // ---- companion apps: native chat beside the app's web interface --------
 
@@ -1716,10 +1758,18 @@ struct NativeChatView: View {
         /// When set and a real photo is loaded, clicking hands (image, window
         /// frame) over — the container zooms it into the lightbox.
         var onTap: ((PlatformImage, CGRect) -> Void)?
-        /// A profile editor can open even when no photo is set.
+        /// A primary action, including for the initials placeholder. Used by the
+        /// space profile editor and admin group editor; other taps open the photo.
         var onActivate: (() -> Void)? = nil
 
-        @State private var image: PlatformImage?
+        @State private var loadedAvatar: (source: AvatarSource, image: PlatformImage)?
+        // SwiftUI reuses the header across chats. Never render (or open in
+        // the lightbox) a photo belonging to the previous source, even before
+        // the new task starts or when the next chat has no avatar.
+        private var image: PlatformImage? {
+            guard let loadedAvatar, loadedAvatar.source == source else { return nil }
+            return loadedAvatar.image
+        }
         // The tap-time window frame for the lightbox zoom origin, read lazily
         // (no per-frame `onChange(of: CGRect)` churn — see LiveFrame / #899).
         @State private var liveFrame = LiveFrame()
@@ -1761,18 +1811,27 @@ struct NativeChatView: View {
             // every tap and made the collapsed rail completely dead).
             .allowsHitTesting(onActivate != nil || onTap != nil)
             .onTapGesture {
-                if let onActivate { onActivate() }
-                else if let onTap, let image { onTap(image, liveFrame.rect) }
+                if let onActivate {
+                    onActivate()
+                } else if let onTap, let image {
+                    onTap(image, liveFrame.rect)
+                }
             }
             .accessibilityAddTraits(onActivate != nil ? .isButton : [])
-            .task(id: source?.blobID) {
+            .task(id: source) {
+                loadedAvatar = nil
                 guard let source else { return }
                 if let hit = BlobImageLoader.shared.cached(source.blobID,
                                                            maxPixel: avatarImageMaxPixel) {
-                    image = hit
+                    loadedAvatar = (source, hit)
                     return
                 }
-                image = await BlobImageLoader.shared.image(source, maxPixel: avatarImageMaxPixel)
+                let fetched = await BlobImageLoader.shared.image(source, maxPixel: avatarImageMaxPixel)
+                // The loader shares detached fetches, so cancelling this view's
+                // task does not stop the request. An old completion must not
+                // overwrite the current chat's image.
+                guard !Task.isCancelled, let fetched else { return }
+                loadedAvatar = (source, fetched)
             }
         }
 
