@@ -80,11 +80,13 @@ public struct ServerThread: Codable {
     public var last_blob: String?
     public var last_at: Int64?
     public var avatar: String?
+    public var pin_order: Int?
     public var pinned: Bool?
     public var hidden: Bool?         // this user "closed" the chat (per-user, server-synced)
     public var dm_closed: Bool?      // an ended DM — the server refuses new messages for BOTH parties (#578)
     public var muted: Bool?          // this user muted the chat (per-user, server-synced; server skips its pushes)
     public var last_read_at: Int64?  // this user's read watermark (per-user, server-synced)
+    public var default_join: Bool?
     public var visibility: String?   // "open" for a community group anyone can join
     public var open_key: String?     // the thread key, encrypted under the instance key
     public var open_tier: String?    // access level gating the group ("" / nil = everyone)
@@ -109,6 +111,19 @@ public struct RosterEntry: Codable, Equatable {
     // Optional so payloads from older servers still decode; gates UI only (the
     // server re-checks the role on every admin API call).
     public var role: String? = nil
+
+    public var description_blob: String? = nil
+    public var avatar_alt_blob: String? = nil
+    // Decrypted on-device with the space key, like label.
+    public var about: String? = nil
+    public var avatarAlt: String? = nil
+
+    mutating func decryptProfileDetails(using key: GroupKey) {
+        about = (description_blob?.isEmpty == false)
+            ? try? key.decryptString(blob: description_blob!) : ""
+        avatarAlt = (avatar_alt_blob?.isEmpty == false)
+            ? try? key.decryptString(blob: avatar_alt_blob!) : nil
+    }
 
     public var isAgent: Bool { is_agent ?? false }
     public var isAI: Bool { kind == "ai" }
@@ -319,6 +334,9 @@ public struct TierRow: Codable, Identifiable {
     public var paid_until: Int64?
     public var grace_deadline: Int64?
 
+    public var visibility: String? = nil
+    public var hidden: Bool? = nil
+
     /// A sellable level — a member can subscribe to it.
     public var sellable: Bool { (price_cents ?? 0) > 0 }
     /// The requesting member has (or recently had) a subscription here.
@@ -441,6 +459,14 @@ public struct ChatThread: Identifiable, Equatable, Codable {
     // The row's presence dot ("online" | "away"; nil = none) — set for DM/self
     // rows only, from the other member's (or your own) roster presence.
     public var presence: String? = nil
+
+    // Optional for compatibility with older parked thread-list snapshots.
+    public var groupName: String? = nil
+    public var visibility: String? = nil
+    public var openKey: String? = nil
+    public var openTier: String? = nil
+    public var defaultJoin: Bool? = nil
+    public var pinOrder: Int? = nil
 
     public var isMuted: Bool { muted ?? false }
 }

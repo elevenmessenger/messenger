@@ -519,9 +519,11 @@ public final class ThreadStore: ObservableObject {
         // Mirrors decryptRosterLabels in web/static/chat.js.
         if let ik = instanceGroupKey {
             for i in people.indices {
-                guard let blob = people[i].label_blob, !blob.isEmpty,
-                      let name = try? ik.decryptString(blob: blob), !name.isEmpty else { continue }
-                people[i].label = name
+                if let blob = people[i].label_blob, !blob.isEmpty,
+                   let name = try? ik.decryptString(blob: blob), !name.isEmpty {
+                    people[i].label = name
+                }
+                people[i].decryptProfileDetails(using: ik)
             }
         }
         let rosterLabels = Dictionary(people.map { ($0.user_id, $0.label) },
@@ -782,7 +784,13 @@ public final class ThreadStore: ObservableObject {
                     let uid = t.kind == "self" ? myUserId : (t.kind == "dm" ? other : "")
                     guard !uid.isEmpty else { return nil }
                     return people.first { $0.user_id == uid }?.presence
-                }()
+                }(),
+                groupName: groupName,
+                visibility: t.visibility,
+                openKey: t.open_key,
+                openTier: t.open_tier,
+                defaultJoin: t.default_join,
+                pinOrder: t.pin_order
             ))
         }
         // Pinned chats first, then most-recent activity — mirrors the web list.
@@ -1131,7 +1139,11 @@ public final class ThreadStore: ObservableObject {
 
     // Pinned chats first, then most-recent activity — mirrors the web list.
     nonisolated public static func order(_ a: ChatThread, _ b: ChatThread) -> Bool {
-        (a.pinned != b.pinned) ? a.pinned : a.lastAt > b.lastAt
+        if a.pinned != b.pinned { return a.pinned }
+        if a.pinned, a.pinOrder != b.pinOrder {
+            return (a.pinOrder ?? Int.max) < (b.pinOrder ?? Int.max)
+        }
+        return a.lastAt > b.lastAt
     }
 
     // Whose presence a row's dot shows: yours on the Notes/self row, the other
@@ -1208,8 +1220,19 @@ public final class ThreadStore: ObservableObject {
     public func setPinned(_ thread: ChatThread, _ pinned: Bool) {
         guard let i = threads.firstIndex(where: { $0.id == thread.id }) else { return }
         threads[i].pinned = pinned
+        threads[i].pinOrder = pinned ? threads.filter { $0.pinned && $0.id != thread.id }.compactMap(\.pinOrder).max().map { $0 + 1 } : nil
         threads.sort(by: Self.order)
         Task { await api?.setPinned(thread: thread.id, pinned: pinned) }
+    }
+
+    /// Save a drop among the displayed pins. The server preserves omitted
+    /// pins (for example, hidden chats) and validates current membership.
+    public func reorderPinned(_ ids: [String]) async -> LChatAPI.PinOrderResult {
+        guard let api, ids.count > 1, Set(ids).count == ids.count,
+              ids.allSatisfy({ id in threads.contains { $0.id == id && $0.pinned } }) else { return .failed }
+        let result = await api.setPinnedOrder(ids)
+        await refresh()
+        return result
     }
 
     /// Mute or unmute a chat: no unread dot, no notifications — the server
@@ -1789,6 +1812,24 @@ public final class ThreadStore: ObservableObject {
         return .published
     }
 
+    /// The web's About you field: a JSON string sealed with the space key.
+    /// Empty clears the server blob; absence of a key never clears a profile.
+    public func setProfileAbout(_ text: String) async -> Bool {
+        guard let api, let keyB64 = instanceKeyB64 else { return false }
+        let value = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(280))
+        let blob = await Task.detached(priority: .userInitiated) { () -> String? in
+            guard let key = try? GroupKey(base64url: keyB64) else { return nil }
+            return value.isEmpty ? "" : try? key.encryptJSON(value)
+        }.value
+        guard let blob, await api.postDescription(blob: blob) else { return false }
+        await refresh()
+        return true
+    }
+
+    public func setProfileTierShown(_ id: String, shown: Bool) async -> Bool {
+        await api?.setTierShown(id, shown: shown) ?? false
+    }
+
     /// How a profile-photo change landed. `needsKey` is the fresh-joiner case:
     /// the instance-key grant is still in flight, so nothing can be sealed for
     /// the space yet. The UI says so and the member retries — being told it
@@ -1916,12 +1957,103 @@ public final class ThreadStore: ObservableObject {
         guard let api, let raw = Data(base64urlEncoded: thread.threadKeyB64) else { return false }
         let blob = await Task.detached(priority: .userInitiated) { () -> String? in
             guard let key = try? GroupKey(rawKey: raw) else { return nil }
-            return try? key.encryptJSON(["name": name])
+            return name.isEmpty ? "" : try? key.encryptJSON(["name": name])
         }.value
         guard let blob else { return false }
         let ok = await api.setThreadName(thread: thread.id, nameBlob: blob)
         if ok { await refresh() }
         return ok
+    }
+
+    public func leaveGroup(_ thread: ChatThread) async -> Bool {
+        guard thread.kind == "group", let api else { return false }
+        // Like the web, announce before membership is removed. REST confirms
+        // storage before /leave; a failed cosmetic announcement must not block leaving.
+        let keyB64 = thread.threadKeyB64
+        let name = instance.screenName.isEmpty ? "New member" : instance.screenName
+        let uid = myUserId
+        let blob = await Task.detached(priority: .userInitiated) { () -> String? in
+            guard let key = try? GroupKey(base64url: keyB64) else { return nil }
+            struct Announcement: Encodable {
+                let name: String
+                let uid: String
+                let text: String
+                let left = true
+                let action = true
+                let ts: Int64
+            }
+            return try? key.encryptJSON(Announcement(name: name, uid: uid,
+                text: "\(name) left", ts: Int64(Date().timeIntervalSince1970 * 1000)))
+        }.value
+        if let blob { _ = await api.postMessage(thread: thread.id, blob: blob) }
+        guard await api.leaveThread(thread: thread.id) else { return false }
+        // Drain any refresh that fetched before the leave, then remove locally
+        // even if the follow-up fetch failed (or this was the last chat).
+        await refresh()
+        threads.removeAll { $0.id == thread.id }
+        NativeFeedModelCache.shared.remove(instance: instance.id, thread: thread.id)
+        await MessageStore.shared.clear(instance: instance.id, thread: thread.id)
+        let rows = threads
+        let origin = instance.origin
+        let spaceName = instanceName
+        await Task.detached(priority: .utility) {
+            ThreadListSnapshot.save(origin: origin, name: spaceName, rows: rows)
+        }.value
+        return true
+    }
+
+    public func canEditGroupVisibility(_ thread: ChatThread) -> Bool {
+        thread.openKey?.isEmpty == false ||
+            (instanceKeyB64 != nil && !thread.threadKeyB64.isEmpty)
+    }
+
+    public func groupAccessLevelName(_ thread: ChatThread) -> String? {
+        guard let id = thread.openTier, !id.isEmpty else { return nil }
+        return tiers.first { $0.id == id }?.name ?? "this access level"
+    }
+
+    /// First opening wraps the group key; reopening preserves the server's
+    /// original key and access-level gate, even without a local wrapping key.
+    public func setGroupOpen(_ thread: ChatThread, open: Bool) async -> Bool {
+        guard thread.kind == "group", let api else { return false }
+        var openKey: String?
+        if open && thread.openKey?.isEmpty != false {
+            guard let ikB64 = instanceKeyB64 else { return false }
+            let keyB64 = thread.threadKeyB64
+            openKey = await Task.detached(priority: .userInitiated) {
+                guard let key = try? GroupKey(base64url: ikB64) else { return nil as String? }
+                return try? key.encryptJSON(["k": keyB64])
+            }.value
+            guard openKey != nil else { return false }
+        }
+        let ok = await api.setThreadVisibility(thread: thread.id, open: open,
+                                               openKey: openKey, openTier: thread.openTier)
+        if ok { await refresh() }
+        return ok
+    }
+
+    public func setGroupDefaultJoin(_ thread: ChatThread, enabled: Bool) async -> Bool {
+        guard thread.kind == "group", isAdmin, let api else { return false }
+        let ok = await api.setThreadDefaultJoin(thread: thread.id, enabled: enabled)
+        if ok { await refresh() }
+        return ok
+    }
+
+    public func setGroupPhoto(_ thread: ChatThread, imageData: Data) async -> SetPhotoOutcome {
+        guard thread.kind == "group", let api else { return .failed }
+        let keyB64 = thread.threadKeyB64
+        let prepared = await Task.detached(priority: .userInitiated) { () -> (sealed: Data, plain: Int)? in
+            guard let processed = processImage(imageData, maxDim: 400),
+                  let key = try? GroupKey(base64url: keyB64),
+                  let sealed = try? key.encryptBytes(processed.bytes) else { return nil }
+            return (sealed, processed.bytes.count)
+        }.value
+        guard let prepared else { return .failed }
+        guard prepared.plain <= maxUploadBytes else { return .tooBig }
+        guard let blobID = await api.uploadBlob(prepared.sealed),
+              await api.setThreadAvatar(thread: thread.id, blobID: blobID) else { return .failed }
+        await refresh()
+        return .published
     }
 
     /// The user's personal thread for a mini-app, created on first use —

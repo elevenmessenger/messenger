@@ -85,6 +85,12 @@ struct NativeChatView: View {
         ) { event in
             guard zones.isActive, let window = event.window,
                   let content = window.contentView else { return event }
+            // The viewer covers the header too. Its double-click zoom and
+            // drag-to-pan must never become a window zoom or window drag.
+            guard !app.lightboxes.isPresented else {
+                zones.down = nil
+                return event
+            }
             switch event.type {
             case .leftMouseDown:
                 let p = event.locationInWindow
@@ -135,7 +141,7 @@ struct NativeChatView: View {
         .background(theme.panel.resolved(scheme))
         .preference(key: RailProfileAvatarKey.self,
                     value: isActive && themeName == "gather"
-                        ? RailProfileAvatar(title: myLabel, source: myAvatarSource) : nil)
+                        ? RailProfileAvatar(spaceID: instance.id, title: myLabel, source: myAvatarSource) : nil)
         // ⌘F focuses the sidebar search (expanding the rail if collapsed).
         .background(
             Button("") {
@@ -228,12 +234,55 @@ struct NativeChatView: View {
             }
         }
         .onReceive(store.$threads) { _ in publishPaletteChats() }
+        .onReceive(NotificationCenter.default.publisher(for: .gatherEditProfile)) { note in
+            if isActive, note.object as? String == instance.id { showSpaceProfile = true }
+        }
+        .sheet(isPresented: $showSpaceProfile) {
+            SpaceProfileSheet(store: store)
+        }
+        .alert("Pinned Chats", isPresented: Binding(
+            get: { pinnedOrderError != nil }, set: { if !$0 { pinnedOrderError = nil } })) {
+                Button("OK", role: .cancel) { pinnedOrderError = nil }
+        } message: { Text(pinnedOrderError ?? "") }
         .sheet(item: $membersSheetThread) { t in
             MembersSheet(store: store, thread: t,
                          onOpenThread: { id in
                              membersSheetThread = nil
                              selectedID = id
                          })
+        }
+        .confirmationDialog("Leave this group?",
+                            isPresented: Binding(
+                                get: { leaveGroupTarget != nil },
+                                set: { if !$0 { leaveGroupTarget = nil } }),
+                            titleVisibility: .visible,
+                            presenting: leaveGroupTarget) { t in
+            Button("Leave Group", role: .destructive) {
+                leavingGroupID = t.id
+                backfill.cancel()
+                Task {
+                    defer { leavingGroupID = nil }
+                    if await store.leaveGroup(t) {
+                        searchHits.removeAll { $0.thread == t.id }
+                        outgoingFeedThread = nil
+                        if selectedID == t.id {
+                            selectedID = store.threads.first(where: { !$0.hidden })?.id
+                        }
+                    } else {
+                        leaveGroupError = "Couldn’t leave \(t.title). Please try again."
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { t in
+            Text("You’ll leave \(t.title) and stop receiving new messages. To return, you’ll need to rejoin or be added again.")
+        }
+        .alert("Couldn’t Leave Group", isPresented: Binding(
+            get: { leaveGroupError != nil },
+            set: { if !$0 { leaveGroupError = nil } })) {
+                Button("OK", role: .cancel) { leaveGroupError = nil }
+        } message: {
+            Text(leaveGroupError ?? "")
         }
         // End conversation (#578): the destructive confirm behind the menu
         // item — ending is mutual, so it never fires on a bare click.
@@ -275,8 +324,8 @@ struct NativeChatView: View {
             ReportSheet(store: store, uid: target.uid, threadID: target.thread.id,
                         threadName: target.thread.title, evidence: target.evidence)
         }
-        .sheet(item: $renameSheetThread) { t in
-            RenameGroupSheet(store: store, thread: t)
+        .sheet(item: $editGroupSheetThread) { t in
+            EditGroupSheet(store: store, thread: t)
         }
         .sheet(item: $appsSheetThread) { t in
             GroupAppsSheet(model: feedModel(t))
@@ -454,6 +503,9 @@ struct NativeChatView: View {
                 } else {
                     ForEach(visibleThreads) { thread in
                         railThreadRow(thread)
+                        if thread.pinned && thread.id == visibleThreads.last(where: \.pinned)?.id {
+                            Divider().padding(.horizontal, 12)
+                        }
                     }
                 }
             }
@@ -463,30 +515,43 @@ struct NativeChatView: View {
     }
 
     private func railThreadRow(_ thread: ChatThread) -> some View {
-        Button {
-            selectThread(thread)
-        } label: {
-            ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph, symbol: AppIdentity.symbol(for: thread.appId), mark: AppIdentity.mark(for: thread.appId))
-                .overlay(alignment: .topTrailing) {
-                    if thread.unread {
-                        Circle().fill(theme.accent.resolved(scheme))
-                            .frame(width: 10, height: 10)
-                            .overlay(Circle().strokeBorder(
-                                theme.sidebar.resolved(scheme), lineWidth: 2))
-                    }
-                }
-                // The avatar itself is click-transparent (its tap
-                // gesture is lightbox-only), so the BUTTON needs
-                // its own hit shape — without one, a label made
-                // entirely of a non-hit-testing view leaves the
-                // button unclickable.
-                .contentShape(Circle())
+        Group {
+            if thread.pinned {
+                railAvatar(thread)
+                    .overlay { if thread.id == selectedID {
+                        Circle().strokeBorder(theme.accent.resolved(scheme), lineWidth: 2).padding(-3)
+                    } }
+                    .onTapGesture { selectThread(thread) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { selectThread(thread) }
+                    .modifier(PinnedChatDragModifier(id: thread.id, space: instance.id,
+                        enabled: isActive && !savingPinnedOrder, move: movePinned))
+            } else {
+                Button { selectThread(thread) } label: { railAvatar(thread) }
+                    .buttonStyle(RailRowButtonStyle(selected: thread.id == selectedID,
+                        ring: theme.accent.resolved(scheme), onPress: { selectThread(thread) }))
+            }
         }
-        .buttonStyle(RailRowButtonStyle(selected: thread.id == selectedID,
-                                        ring: theme.accent.resolved(scheme),
-                                        onPress: { selectThread(thread) }))
         .help(thread.title)
         .contextMenu { threadMenu(thread) }
+    }
+
+    private func railAvatar(_ thread: ChatThread) -> some View {
+        ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph, symbol: AppIdentity.symbol(for: thread.appId), mark: AppIdentity.mark(for: thread.appId))
+            .overlay(alignment: .topTrailing) {
+                if thread.unread {
+                    Circle().fill(theme.accent.resolved(scheme))
+                        .frame(width: 10, height: 10)
+                        .overlay(Circle().strokeBorder(
+                            theme.sidebar.resolved(scheme), lineWidth: 2))
+                }
+            }
+            // The avatar itself is click-transparent (its tap
+            // gesture is lightbox-only), so the BUTTON needs
+            // its own hit shape — without one, a label made
+            // entirely of a non-hit-testing view leaves the
+            // button unclickable.
+            .contentShape(Circle())
     }
 
     // The feed column: the web's chat header (avatar, title, ⋮ with pin/close)
@@ -744,7 +809,9 @@ struct NativeChatView: View {
         HStack(spacing: 10) {
             if themeName != "gather" || !collapsed {
                 ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId),
-                             onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil)
+                             onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil,
+                             onActivate: t.kind == "group" && store.isAdmin ? { editGroupSheetThread = t } : nil)
+                    .accessibilityLabel(t.kind == "group" && store.isAdmin ? "Edit Group" : "\(t.title) avatar")
             }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
@@ -830,8 +897,9 @@ struct NativeChatView: View {
         .frame(height: Self.headerHeight - 1)
     }
 
+    @State private var showSpaceProfile = false
     @State private var membersSheetThread: ChatThread?
-    @State private var renameSheetThread: ChatThread?
+    @State private var editGroupSheetThread: ChatThread?
     // A DM header's profile card (rename them for yourself there — #577).
     @State private var headerProfile: HeaderProfileTarget?
     struct HeaderProfileTarget: Identifiable { let id: String }
@@ -849,7 +917,7 @@ struct NativeChatView: View {
     @ViewBuilder private func threadMenu(_ t: ChatThread) -> some View {
         if t.kind == "group" {
             Button("View Members…") { membersSheetThread = t }
-            Button("Rename Group…") { renameSheetThread = t }
+            Button("Edit Group…") { editGroupSheetThread = t }
             Button("Manage Apps…") { appsSheetThread = t }
             Divider()
         }
@@ -886,6 +954,10 @@ struct NativeChatView: View {
                 }
             }
         }
+        if t.kind == "group" {
+            Button("Leave Group…", role: .destructive) { leaveGroupTarget = t }
+                .disabled(leavingGroupID != nil)
+        }
         // End conversation (#578): DM-only, stronger than Close — mutual and
         // server-enforced, hence the confirm. Once ended, the closed banner's
         // Reopen is the way back, so the item hides on an ended DM too.
@@ -902,6 +974,9 @@ struct NativeChatView: View {
 
     // The End-conversation confirm's target thread (#578) — nil = no dialog.
     @State private var endConversationTarget: ChatThread?
+    @State private var leaveGroupTarget: ChatThread?
+    @State private var leavingGroupID: String?
+    @State private var leaveGroupError: String?
 
     // ---- companion apps: native chat beside the app's web interface --------
 
@@ -1099,7 +1174,9 @@ struct NativeChatView: View {
             HStack(spacing: 10) {
                 if themeName != "gather" {
                     ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
-                                 onTap: openAvatarLightbox(named: myLabel))
+                                 onActivate: { showSpaceProfile = true })
+                        .help("Edit Profile")
+                        .accessibilityLabel("Edit Profile")
                 }
                 // The SPACE'S name, not a generic "Chats" — the sidebar
                 // header is the one place that says where you are (the web's
@@ -1113,6 +1190,8 @@ struct NativeChatView: View {
                 // as OUR view (glyph centered in its 30pt box) — the
                 // borderless-button style added its own asymmetric insets.
                 Menu {
+                    Button("Edit Profile…") { showSpaceProfile = true }
+                    Divider()
                     Button("New Chat…") { showNewChat = true }
                     Button(notificationsDenied ? "Notifications Off — Open Settings…"
                                                : "Enable Notifications…") {
@@ -1452,6 +1531,24 @@ struct NativeChatView: View {
     @State private var filterApps = true
     private var filtering: Bool { filterOnline || !filterPeople || !filterBots || !filterApps }
 
+    @State private var savingPinnedOrder = false
+    @State private var pinnedOrderError: String?
+
+    private func movePinned(_ source: String, _ target: String, _ after: Bool) {
+        guard !savingPinnedOrder,
+              let ids = PinnedChatOrder.moving(source, relativeTo: target, after: after,
+                    in: visibleThreads.filter(\.pinned).map(\.id)) else { return }
+        savingPinnedOrder = true
+        Task {
+            defer { savingPinnedOrder = false }
+            switch await store.reorderPinned(ids) {
+            case .saved: break
+            case .unsupported: pinnedOrderError = "This space’s server needs an update before pinned chats can be reordered across devices."
+            case .failed: pinnedOrderError = "Couldn’t save the pinned order. Please try again."
+            }
+        }
+    }
+
     private var visibleThreads: [ChatThread] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
         var base = q.isEmpty
@@ -1467,7 +1564,9 @@ struct NativeChatView: View {
     }
 
     private var threadList: some View {
-        ScrollView {
+        let shown = visibleThreads
+        let lastPin = shown.last(where: \.pinned)?.id
+        return ScrollView {
             LazyVStack(spacing: 1) {
                 // An active funnel says so in words at the top of the list —
                 // the filled glyph alone proved too quiet a cue when a chat
@@ -1483,6 +1582,9 @@ struct NativeChatView: View {
                 } else {
                     ForEach(visibleThreads) { thread in
                         cachedThreadRow(thread)
+                        if thread.pinned && thread.id == lastPin {
+                            Divider().padding(.vertical, 5)
+                        }
                     }
                     if showSpaceApps {
                         SpaceBandSection(spaceApps: store.spaceApps,
@@ -1494,7 +1596,7 @@ struct NativeChatView: View {
                 }
                 // The funnel emptied the list — say so instead of presenting
                 // a silently blank pane. (Search's empty case is the panel's.)
-                if visibleThreads.isEmpty, filtering,
+                if shown.isEmpty, filtering,
                    search.trimmingCharacters(in: .whitespaces).isEmpty {
                     Text(filterOnline ? "Nobody is online" : "No chats match your filters")
                         .font(.system(size: 12))
@@ -1520,7 +1622,8 @@ struct NativeChatView: View {
         ThreadRowCell(key: ThreadRowKey(thread: thread,
                                        selected: thread.id == selectedID,
                                        themeName: themeName,
-                                       timeLabel: thread.lastAt > 0 ? relTime(thread.lastAt) : ""),
+                                       timeLabel: thread.lastAt > 0 ? relTime(thread.lastAt) : "",
+                                       savingPinnedOrder: savingPinnedOrder, isActive: isActive),
                       content: { AnyView(threadRow(thread)) })
             .equatable()
     }
@@ -1584,6 +1687,8 @@ struct NativeChatView: View {
         let selected: Bool
         let themeName: String
         let timeLabel: String
+        let savingPinnedOrder: Bool
+        let isActive: Bool
     }
 
     private struct ThreadRowCell: View, Equatable {
@@ -1595,70 +1700,85 @@ struct NativeChatView: View {
         var body: some View { content() }
     }
 
-    private func threadRow(_ t: ChatThread) -> some View {
-        Button {
-            selectThread(t)
-        } label: {
-            HStack(spacing: theme.compactChatList ? 8 : 10) {
-                if theme.chatListIcons {
-                    threadListIcon(t)
-                } else {
-                    ThreadAvatar(title: t.title, source: t.avatar, size: theme.compactChatList ? 28 : 40, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Text(t.title)
-                            .font(.system(size: themeName == "gather" ? 12 : 14,
-                                          weight: t.unread ? .bold : .semibold))
-                            .lineLimit(1)
-                        if let badge = t.badge {
-                            AgentBadge(badge)
-                        }
-                        Spacer(minLength: 4)
-                        // Pin sits left of the time — same trailing cluster as
-                        // the iOS row.
-                        if t.pinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 8))
-                                .foregroundStyle(.tertiary)
-                        }
-                        if theme.chatListTimestamps && t.lastAt > 0 {
-                            Text(relTime(t.lastAt))
-                                .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
-                        }
+    @ViewBuilder private func threadRow(_ t: ChatThread) -> some View {
+        Group {
+            if t.pinned {
+                // A Button consumes the drag gesture on macOS. Pinned rows
+                // use a tappable surface with explicit keyboard/AX activation.
+                threadRowContent(t)
+                    .modifier(ChatListHover(enabled: themeName == "gather" && t.id != selectedID))
+                    .background(RoundedRectangle(cornerRadius: 10).fill(
+                        t.id == selectedID ? Color.accentColor.opacity(0.16) : .clear))
+                    .onTapGesture { selectThread(t) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { selectThread(t) }
+                    .modifier(PinnedChatDragModifier(id: t.id, space: instance.id,
+                        enabled: isActive && !savingPinnedOrder, move: movePinned))
+            } else {
+                Button { selectThread(t) } label: { threadRowContent(t) }
+                    .buttonStyle(ThreadRowButtonStyle(selected: t.id == selectedID,
+                                                      onPress: { selectThread(t) }, hoverEnabled: themeName == "gather"))
+            }
+        }
+        .contextMenu { threadMenu(t) }
+    }
+
+    private func threadRowContent(_ t: ChatThread) -> some View {
+        HStack(spacing: theme.compactChatList ? 8 : 10) {
+            if theme.chatListIcons {
+                threadListIcon(t)
+            } else {
+                ThreadAvatar(title: t.title, source: t.avatar, size: theme.compactChatList ? 28 : 40, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(t.title)
+                        .font(.system(size: themeName == "gather" ? 12 : 14,
+                                      weight: t.unread ? .bold : .semibold))
+                        .lineLimit(1)
+                    if let badge = t.badge {
+                        AgentBadge(badge)
                     }
-                    // No recent message → no ghost preview block, so the
-                    // title centres beside the avatar instead of floating top.
-                    if theme.chatListPreviews && !t.preview.isEmpty {
-                        Text(t.preview)
-                            .font(.system(size: 12, weight: t.unread ? .medium : .regular))
-                            .foregroundStyle(t.unread ? .primary : .secondary)
-                            .lineLimit(theme.compactChatList ? 1 : 2, reservesSpace: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    Spacer(minLength: 4)
+                    // Pin sits left of the time — same trailing cluster as
+                    // the iOS row.
+                    if t.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 8))
+                            .foregroundStyle(.tertiary)
+                    }
+                    if theme.chatListTimestamps && t.lastAt > 0 {
+                        Text(relTime(t.lastAt))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
                     }
                 }
-                // Outside the text column so the dot centres on the ROW.
-                // A muted chat never escalates: the slashed bell replaces the
-                // unread dot — state stays visible, it just doesn't shout.
-                if t.isMuted {
-                    Image(systemName: "bell.slash.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("Muted")
-                } else if t.unread {
-                    Circle().fill(Color.accentColor).frame(width: 8, height: 8)
+                // No recent message → no ghost preview block, so the
+                // title centres beside the avatar instead of floating top.
+                if theme.chatListPreviews && !t.preview.isEmpty {
+                    Text(t.preview)
+                        .font(.system(size: 12, weight: t.unread ? .medium : .regular))
+                        .foregroundStyle(t.unread ? .primary : .secondary)
+                        .lineLimit(theme.compactChatList ? 1 : 2, reservesSpace: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, theme.compactChatList ? 3 : 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            // Outside the text column so the dot centres on the ROW.
+            // A muted chat never escalates: the slashed bell replaces the
+            // unread dot — state stays visible, it just doesn't shout.
+            if t.isMuted {
+                Image(systemName: "bell.slash.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Muted")
+            } else if t.unread {
+                Circle().fill(Color.accentColor).frame(width: 8, height: 8)
+            }
         }
-        .buttonStyle(ThreadRowButtonStyle(selected: t.id == selectedID,
-                                          onPress: { selectThread(t) },
-                                          hoverEnabled: themeName == "gather"))
-        .contextMenu { threadMenu(t) }
+        .padding(.horizontal, 8)
+        .padding(.vertical, theme.compactChatList ? 3 : 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func threadListIcon(_ thread: ChatThread) -> some View {
@@ -1704,8 +1824,18 @@ struct NativeChatView: View {
         /// When set and a real photo is loaded, clicking hands (image, window
         /// frame) over — the container zooms it into the lightbox.
         var onTap: ((PlatformImage, CGRect) -> Void)?
+        /// A primary action, including for the initials placeholder. Used by the
+        /// space profile editor and admin group editor; other taps open the photo.
+        var onActivate: (() -> Void)? = nil
 
-        @State private var image: PlatformImage?
+        @State private var loadedAvatar: (source: AvatarSource, image: PlatformImage)?
+        // SwiftUI reuses the header across chats. Never render (or open in
+        // the lightbox) a photo belonging to the previous source, even before
+        // the new task starts or when the next chat has no avatar.
+        private var image: PlatformImage? {
+            guard let loadedAvatar, loadedAvatar.source == source else { return nil }
+            return loadedAvatar.image
+        }
         // The tap-time window frame for the lightbox zoom origin, read lazily
         // (no per-frame `onChange(of: CGRect)` churn — see LiveFrame / #899).
         @State private var liveFrame = LiveFrame()
@@ -1745,18 +1875,29 @@ struct NativeChatView: View {
             // No handler → the avatar is transparent to clicks, so the row /
             // rail button underneath gets them (the gesture was swallowing
             // every tap and made the collapsed rail completely dead).
-            .allowsHitTesting(onTap != nil)
+            .allowsHitTesting(onActivate != nil || onTap != nil)
             .onTapGesture {
-                if let onTap, let image { onTap(image, liveFrame.rect) }
+                if let onActivate {
+                    onActivate()
+                } else if let onTap, let image {
+                    onTap(image, liveFrame.rect)
+                }
             }
-            .task(id: source?.blobID) {
+            .accessibilityAddTraits(onActivate != nil ? .isButton : [])
+            .task(id: source) {
+                loadedAvatar = nil
                 guard let source else { return }
                 if let hit = BlobImageLoader.shared.cached(source.blobID,
                                                            maxPixel: avatarImageMaxPixel) {
-                    image = hit
+                    loadedAvatar = (source, hit)
                     return
                 }
-                image = await BlobImageLoader.shared.image(source, maxPixel: avatarImageMaxPixel)
+                let fetched = await BlobImageLoader.shared.image(source, maxPixel: avatarImageMaxPixel)
+                // The loader shares detached fetches, so cancelling this view's
+                // task does not stop the request. An old completion must not
+                // overwrite the current chat's image.
+                guard !Task.isCancelled, let fetched else { return }
+                loadedAvatar = (source, fetched)
             }
         }
 
@@ -1846,7 +1987,7 @@ struct NativeChatView: View {
             // isAdmin-gated UI read — without this a stale copy would
             // persist until the next msg/edit/delete.
             guard frame.ephemeral != true,
-                  ["msg", "edit", "delete", "role_changed"].contains(frame.type) else { return }
+                  ["msg", "edit", "delete", "role_changed", "pinned_changed"].contains(frame.type) else { return }
             if frame.type == "msg" { notifyIfBackgrounded(frame) }
             scheduleRefresh()
         }
@@ -2145,9 +2286,10 @@ private struct GatherChatSections<ThreadContent: View>: View {
     var railAccent: Color = .accentColor
 
     private enum Category: String, CaseIterable {
-        case groups = "Groups", people = "People", apps = "Apps", bots = "Bots"
+        case pinned = "Pinned", groups = "Groups", people = "People", apps = "Apps", bots = "Bots"
 
         static func of(_ thread: ChatThread) -> Self {
+            if thread.pinned { return .pinned }
             if thread.isApp || thread.kind == "self" { return .apps }
             if thread.kind == "group" { return .groups }
             if thread.badge == "AI" || thread.badge == "BOT" { return .bots }
@@ -2180,6 +2322,7 @@ private struct GatherChatSections<ThreadContent: View>: View {
                 .filter { $0.surface ?? true }
                 .map(Entry.app)
         }
+        if category == .pinned { return entries }
         return entries.sorted {
             let order = $0.title.localizedStandardCompare($1.title)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending

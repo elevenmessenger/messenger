@@ -513,7 +513,7 @@ struct ThreadListView: View {
             // same one reportableAdmins and isAdmin-gated UI read — a stale
             // copy would otherwise persist until the next msg/edit/delete.
             guard frame.ephemeral != true,
-                  ["msg", "edit", "delete", "role_changed"].contains(frame.type) else { return }
+                  ["msg", "edit", "delete", "role_changed", "pinned_changed"].contains(frame.type) else { return }
             guard !refreshPending else { return }
             refreshPending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
