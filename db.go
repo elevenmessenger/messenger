@@ -895,6 +895,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 		// never force-joined). Admin-set, meaningful only while visibility is
 		// 'open' — joining still needs no key material beyond open_key.
 		"ALTER TABLE threads ADD COLUMN default_join INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE pinned_threads ADD COLUMN position INTEGER",
 		// Cohort invites (docs/community-and-tiers.md): an invite may carry an
 		// access level — its claimer is assigned the level on first-device
 		// claim ('invite' source). Admin-set only.
@@ -2999,7 +3000,8 @@ type Thread struct {
 	LastReadAt int64 `json:"last_read_at,omitempty"`
 	// Pinned is true when the requesting user keeps this chat at the top of
 	// their list.
-	Pinned bool `json:"pinned,omitempty"`
+	Pinned   bool `json:"pinned,omitempty"`
+	PinOrder *int `json:"pin_order,omitempty"`
 	// Muted is true when the requesting user has muted this chat — no pushes,
 	// no unread-badge escalation on their devices.
 	Muted bool `json:"muted,omitempty"`
@@ -3181,6 +3183,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.open_tier, ''), COALESCE(t.default_join, 0),
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
 		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned,
+		  (SELECT position FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pin_order,
 		  EXISTS(SELECT 1 FROM muted_threads mu WHERE mu.thread_id = t.id AND mu.user_id = m.user_id),
 		  EXISTS(SELECT 1 FROM closed_dms c WHERE c.thread_id = t.id),
 		  COALESCE((SELECT last_read_at FROM read_marks r WHERE r.thread_id = t.id AND r.user_id = m.user_id), 0)
@@ -3188,7 +3191,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		JOIN thread_members m ON m.thread_id = t.id
 		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
 		WHERE m.user_id = ?
-		ORDER BY pinned DESC,
+		ORDER BY pinned DESC, pin_order IS NULL, pin_order,
 		         COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL), t.created_at) DESC,
 		         -- created_at is second-resolution, so threads active in the same
 		         -- second tie; message ids are monotonic, making the order stable.
@@ -3201,7 +3204,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.Muted, &t.DMClosed, &t.LastReadAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.PinOrder, &t.Muted, &t.DMClosed, &t.LastReadAt); err != nil {
 			return nil, err
 		}
 		if t.Visibility == "invite" {
@@ -3467,7 +3470,7 @@ func (db *DB) setThreadHidden(userID, threadID string, hidden bool) error {
 func (db *DB) setThreadPinned(userID, threadID string, pinned bool) error {
 	if pinned {
 		_, err := db.sql.Exec(
-			"INSERT OR IGNORE INTO pinned_threads(user_id, thread_id) VALUES(?, ?)", userID, threadID,
+			"INSERT OR IGNORE INTO pinned_threads(user_id, thread_id, position) VALUES(?, ?, (SELECT MAX(position)+1 FROM pinned_threads WHERE user_id=?))", userID, threadID, userID,
 		)
 		return err
 	}

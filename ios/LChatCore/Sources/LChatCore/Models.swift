@@ -80,6 +80,7 @@ public struct ServerThread: Codable {
     public var last_blob: String?
     public var last_at: Int64?
     public var avatar: String?
+    public var pin_order: Int?
     public var pinned: Bool?
     public var hidden: Bool?         // this user "closed" the chat (per-user, server-synced)
     public var dm_closed: Bool?      // an ended DM — the server refuses new messages for BOTH parties (#578)
@@ -441,6 +442,8 @@ public struct ChatThread: Identifiable, Equatable, Codable {
     // The row's presence dot ("online" | "away"; nil = none) — set for DM/self
     // rows only, from the other member's (or your own) roster presence.
     public var presence: String? = nil
+
+    public var pinOrder: Int? = nil
 
     public var isMuted: Bool { muted ?? false }
 }

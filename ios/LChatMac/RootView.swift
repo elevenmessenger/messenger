@@ -260,7 +260,9 @@ private struct PaneDropDelegate: DropDelegate {
     // Consulted per drag session (unlike the registered type list), so the
     // + badge tracks the live selection: no registered feed → the drag bounces.
     func validateDrop(info: DropInfo) -> Bool {
-        PaneDropRouter.shared.canDrop(over: selectedPaneKey(app))
+        info.hasItemsConforming(to: paneDroppableTypes)
+            && !info.hasItemsConforming(to: [UTType(exportedAs: "com.elevenmessenger.pinned-chat", conformingTo: .data)])
+            && PaneDropRouter.shared.canDrop(over: selectedPaneKey(app))
     }
     func performDrop(info: DropInfo) -> Bool {
         // COORDINATE SPACES. `info.location` is in this drop region's OWN
@@ -303,7 +305,7 @@ private final class DropCatcherView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        var types: [NSPasteboard.PasteboardType] = [.fileURL, .png, .tiff]
+        var types: [NSPasteboard.PasteboardType] = [.fileURL, .png, .tiff, PinnedChatDropRouter.pasteboardType]
         types += NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
         registerForDraggedTypes(types)
     }
@@ -312,13 +314,28 @@ private final class DropCatcherView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if PinnedChatDropRouter.shared.accepts(sender.draggingPasteboard) {
+            return PinnedChatDropRouter.shared.update(sender)
+        }
         // A drag that STARTED here (an image pulled out of a bubble, a rail
         // reorder) is leaving, not arriving — never a drop-to-attach.
         guard sender.draggingSource == nil, canDrop() else { return [] }
         return .copy
     }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        draggingEntered(sender)
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        PinnedChatDropRouter.shared.clear()
+    }
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        PinnedChatDropRouter.shared.clear()
+    }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        perform(sender.draggingPasteboard, globalPoint(sender))
+        if PinnedChatDropRouter.shared.accepts(sender.draggingPasteboard) {
+            return PinnedChatDropRouter.shared.perform(sender)
+        }
+        return perform(sender.draggingPasteboard, globalPoint(sender))
     }
 
     // COORDINATE SPACES — the one AppKit→SwiftUI flip on the drop path.
