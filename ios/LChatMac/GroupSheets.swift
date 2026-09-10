@@ -1,7 +1,8 @@
 import LChatCore
 import SwiftUI
+import UniformTypeIdentifiers
 
-// 🤖 Group management (native): the members list with add-people, and rename.
+// 🤖 Group management (native): the members list with add-people, and group profiles.
 // Key handling matches the web exactly — adding someone wraps the EXISTING
 // thread key to their public key; renaming re-encrypts {name} under the
 // thread key. The server never sees either in the clear.
@@ -225,48 +226,170 @@ struct InviteSomeoneSheet: View {
     }
 }
 
-struct RenameGroupSheet: View {
-    let store: ThreadStore
+struct EditGroupSheet: View {
+    @ObservedObject var store: ThreadStore
     let thread: ChatThread
     @Environment(\.dismiss) private var dismiss
 
     @State private var name = ""
+    @State private var open = false
+    @State private var defaultJoin = false
+    @State private var savedName = ""
+    @State private var savedOpen = false
+    @State private var savedDefaultJoin = false
+    @State private var photoData: Data?
+    @State private var choosingPhoto = false
     @State private var busy = false
+    @State private var error: String?
+
+    private var current: ChatThread { store.threads.first { $0.id == thread.id } ?? thread }
+    private var autoName: String {
+        ThreadStore.autoGroupTitle(thread.members.filter { $0 != store.myUserId }.map { uid in
+            store.roster.first { $0.user_id == uid }.map { store.displayName(for: $0) } ?? "Someone"
+        })
+    }
+    private var canSetDefault: Bool { store.isAdmin && (current.openTier ?? "").isEmpty }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Rename Group").font(.system(size: 14, weight: .semibold))
-            TextField("Group name", text: $name)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(save)
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Edit group").font(.headline)
+            VStack(spacing: 8) {
+                if let photoData, let image = NSImage(data: photoData) {
+                    Image(nsImage: image).resizable().scaledToFill()
+                        .frame(width: 72, height: 72).clipShape(Circle())
+                        .accessibilityLabel("Group photo preview")
+                } else {
+                    NativeChatView.ThreadAvatar(title: name.isEmpty ? autoName : name,
+                                                source: current.avatar, size: 72)
+                }
+                Button(current.avatar == nil && photoData == nil ? "Add photo…" : "Change photo…") {
+                    choosingPhoto = true
+                }
+            }
+            .frame(maxWidth: .infinity)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Group name").font(.subheadline)
+                TextField(autoName, text: $name).textFieldStyle(.roundedBorder)
+                    .onSubmit(save)
+                    .onChange(of: name) { _, value in
+                        if value.count > 60 { name = String(value.prefix(60)) }
+                    }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Open group", isOn: $open)
+                    .disabled(!store.canEditGroupVisibility(current))
+                    .onChange(of: open) { _, value in
+                        if !value { defaultJoin = false }
+                    }
+                if let level = store.groupAccessLevelName(current) {
+                    Text("Only members of \(level) can find and join. This access level is fixed once the group has opened.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Anyone in this space can find it under Discover and join.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if !store.canEditGroupVisibility(current) {
+                    Text("Your space key hasn’t arrived yet. Try again in a moment.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if canSetDefault {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("New members join automatically", isOn: $defaultJoin)
+                        .disabled(!open)
+                    Text("Everyone who joins the space starts in this group. Nobody already here is added.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let error {
+                Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(action: save) {
-                    if busy { ProgressView().controlSize(.small) } else { Text("Rename") }
+                    if busy { ProgressView().controlSize(.small) } else { Text("Save") }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || busy)
+                .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(14)
-        .frame(width: 300)
-        .onAppear { name = thread.title }
+        .disabled(busy)
+        .padding(20)
+        .frame(width: 380)
+        .interactiveDismissDisabled(busy)
+        .onAppear {
+            name = current.groupName ?? ""
+            savedName = name
+            open = current.visibility == "open"
+            savedOpen = open
+            savedDefaultJoin = current.defaultJoin ?? false
+            defaultJoin = open && savedDefaultJoin
+        }
+        .fileImporter(isPresented: $choosingPhoto, allowedContentTypes: [.image]) { result in
+            switch result {
+            case .success(let url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url), NSImage(data: data) != nil else {
+                    error = "Couldn’t read that image. Try another file."
+                    return
+                }
+                photoData = data
+                error = nil
+            case .failure:
+                error = "Couldn’t open that image. Try again."
+            }
+        }
         .tint(accent)
     }
 
-    // Theme accent resolved for light/dark (see MembersSheet.accent).
     @AppStorage("nativeTheme") private var themeName = "classic"
     @Environment(\.colorScheme) private var scheme
     private var accent: Color { ChatTheme.named(themeName).accent.resolved(scheme) }
 
     private func save() {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
+        guard !busy else { return }
         busy = true
+        error = nil
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
-            _ = await store.renameGroup(thread, to: trimmed)
-            busy = false
+            defer { busy = false }
+            // Remember each successful step so a partial failure can be retried.
+            // Photo changes are staged until Save, so Cancel discards the preview.
+            if let photoData {
+                switch await store.setGroupPhoto(current, imageData: photoData) {
+                case .published: self.photoData = nil
+                case .tooBig:
+                    error = "That photo is too large. Choose a smaller image."
+                    return
+                default:
+                    error = "Couldn’t save the group photo. Try again."
+                    return
+                }
+            }
+            if trimmed != savedName {
+                guard await store.renameGroup(current, to: trimmed) else {
+                    error = "Couldn’t save the group name. Try again."
+                    return
+                }
+                savedName = trimmed
+            }
+            if open != savedOpen {
+                guard await store.setGroupOpen(current, open: open) else {
+                    error = "Couldn’t change whether the group is open. Try again."
+                    return
+                }
+                savedOpen = open
+            }
+            // Opening must finish before enabling automatic joining.
+            if canSetDefault && defaultJoin != savedDefaultJoin {
+                guard await store.setGroupDefaultJoin(current, enabled: defaultJoin) else {
+                    error = "Couldn’t save automatic joining. Your other changes were saved. Try again."
+                    return
+                }
+                savedDefaultJoin = defaultJoin
+            }
             dismiss()
         }
     }

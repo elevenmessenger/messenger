@@ -8,11 +8,18 @@ import Foundation
 public struct LChatAPI {
     public let baseURL: URL
     public let token: String
-    let session = URLSession(configuration: .default)  // internal: SealedBranding.swift shares it
+    let session: URLSession  // internal: SealedBranding.swift shares it
 
     public init(baseURL: URL, token: String) {
         self.baseURL = baseURL
         self.token = token
+        self.session = URLSession(configuration: .default)
+    }
+
+    init(baseURL: URL, token: String, session: URLSession) {
+        self.baseURL = baseURL
+        self.token = token
+        self.session = session
     }
 
     // MARK: Identity / roster
@@ -942,11 +949,34 @@ public struct LChatAPI {
     @discardableResult
     public func setThreadName(thread: String, nameBlob: String) async -> Bool {
         await postJSON("api/threads/\(thread)/name",
-                       ["token": token, "name_blob": nameBlob])
+                       ["token": token, "name_blob": nameBlob], requireSuccess: true)
+    }
+
+    public func leaveThread(thread: String) async -> Bool {
+        await postJSON("api/threads/\(thread)/leave", ["token": token], requireSuccess: true)
+    }
+
+    public func setThreadAvatar(thread: String, blobID: String) async -> Bool {
+        await postJSON("api/threads/\(thread)/avatar",
+                       ["token": token, "blob_id": blobID], requireSuccess: true)
+    }
+
+    public func setThreadVisibility(thread: String, open: Bool, openKey: String?, openTier: String?) async -> Bool {
+        var body: [String: Any] = ["token": token, "visibility": open ? "open" : "invite"]
+        if open {
+            if let openKey { body["open_key"] = openKey }
+            if let openTier, !openTier.isEmpty { body["open_tier"] = openTier }
+        }
+        return await postJSON("api/threads/\(thread)/visibility", body, requireSuccess: true)
+    }
+
+    public func setThreadDefaultJoin(thread: String, enabled: Bool) async -> Bool {
+        await postJSON("api/threads/\(thread)/default",
+                       ["token": token, "default": enabled], requireSuccess: true)
     }
 
     @discardableResult
-    private func postJSON(_ path: String, _ body: [String: Any]) async -> Bool {
+    private func postJSON(_ path: String, _ body: [String: Any], requireSuccess: Bool = false) async -> Bool {
         guard let url = URL(string: path, relativeTo: baseURL),
               let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
         var req = URLRequest(url: url)
@@ -956,7 +986,12 @@ public struct LChatAPI {
         let span = Perf.begin("api.post", slowMs: 1000)
         defer { span.end(path) }
         let resp = try? await session.data(for: req)
-        return resp != nil
+        guard let (_, response) = resp else { return false }
+        if requireSuccess {
+            guard let http = response as? HTTPURLResponse else { return false }
+            return (200..<300).contains(http.statusCode)
+        }
+        return true
     }
 }
 

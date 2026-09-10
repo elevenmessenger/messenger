@@ -424,6 +424,22 @@ public actor MessageStore {
         return out
     }
 
+    /// Leaving a group drops its local history, search entries and backfill
+    /// cursor without affecting other chats in the space.
+    public func clear(instance: String, thread: String) {
+        guard let handle = open() else { return }
+        run(handle, """
+            DELETE FROM messages_fts WHERE rowid IN
+              (SELECT rowid FROM messages WHERE instance=? AND thread=?)
+            """) { bind($0, 1, instance); bind($0, 2, thread) }
+        run(handle, "DELETE FROM messages WHERE instance=? AND thread=?") {
+            bind($0, 1, instance); bind($0, 2, thread)
+        }
+        run(handle, "DELETE FROM backfill WHERE instance=? AND thread=?") {
+            bind($0, 1, instance); bind($0, 2, thread)
+        }
+    }
+
     /// Wipe an instance's rows (sign-out).
     public func clear(instance: String) {
         guard let handle = open() else { return }

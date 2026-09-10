@@ -207,6 +207,12 @@ public final class NativeFeedModelCache {
         }
     }
 
+    public func remove(instance instanceID: String, thread threadID: String) {
+        let key = instanceID + "|" + threadID
+        entries.removeValue(forKey: key)?.model.stop()
+        anchors.removeValue(forKey: key)
+    }
+
     private func evictIfNeeded() {
         while entries.count > maxEntries,
               let oldest = entries.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
