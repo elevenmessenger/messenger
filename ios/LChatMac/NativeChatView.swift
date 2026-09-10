@@ -231,6 +231,9 @@ struct NativeChatView: View {
             }
         }
         .onReceive(store.$threads) { _ in publishPaletteChats() }
+        .sheet(isPresented: $showSpaceProfile) {
+            SpaceProfileSheet(store: store)
+        }
         .alert("Pinned Chats", isPresented: Binding(
             get: { pinnedOrderError != nil }, set: { if !$0 { pinnedOrderError = nil } })) {
                 Button("OK", role: .cancel) { pinnedOrderError = nil }
@@ -875,6 +878,7 @@ struct NativeChatView: View {
         .frame(height: Self.headerHeight - 1)
     }
 
+    @State private var showSpaceProfile = false
     @State private var membersSheetThread: ChatThread?
     @State private var editGroupSheetThread: ChatThread?
     // A DM header's profile card (rename them for yourself there — #577).
@@ -1150,7 +1154,9 @@ struct NativeChatView: View {
             // its bottom border flush against the search box below.
             HStack(spacing: 10) {
                 ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
-                             onTap: openAvatarLightbox(named: myLabel))
+                             onActivate: { showSpaceProfile = true })
+                    .help("Edit Profile")
+                    .accessibilityLabel("Edit Profile")
                 // The SPACE'S name, not a generic "Chats" — the sidebar
                 // header is the one place that says where you are (the web's
                 // side-head shows the group name the same way). "Chats" only
@@ -1163,6 +1169,8 @@ struct NativeChatView: View {
                 // as OUR view (glyph centered in its 30pt box) — the
                 // borderless-button style added its own asymmetric insets.
                 Menu {
+                    Button("Edit Profile…") { showSpaceProfile = true }
+                    Divider()
                     Button("New Chat…") { showNewChat = true }
                     Button(notificationsDenied ? "Notifications Off — Open Settings…"
                                                : "Enable Notifications…") {
@@ -1750,8 +1758,8 @@ struct NativeChatView: View {
         /// When set and a real photo is loaded, clicking hands (image, window
         /// frame) over — the container zooms it into the lightbox.
         var onTap: ((PlatformImage, CGRect) -> Void)?
-        /// A primary action, including for the initials placeholder. The group
-        /// header uses this for admins; members retain the photo lightbox.
+        /// A primary action, including for the initials placeholder. Used by the
+        /// space profile editor and admin group editor; other taps open the photo.
         var onActivate: (() -> Void)? = nil
 
         @State private var loadedAvatar: (source: AvatarSource, image: PlatformImage)?
