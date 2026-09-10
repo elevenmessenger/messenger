@@ -1784,23 +1784,41 @@ struct NativeFeedView: View {
             MutedMessageStub { model.revealMuted(m.id) }
             Spacer(minLength: 48)
         }
-        .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 14,
-                            bottom: 2, trailing: 10))
+        .padding(EdgeInsets(top: themeName == "gather" && separator != nil ? 2 : (startsRun ? 8 : 2),
+                            leading: 14, bottom: 2, trailing: 10))
     }
 
     // The dated/time-only run separator — one builder for bubble and muted rows.
     private func separatorRow(_ separator: TimeSeparator, at: Int64) -> some View {
-        HStack(spacing: 4) {
-            if separator == .dated {
-                Text(chatDayLabel(at)).fontWeight(.semibold)
+        HStack(alignment: .center, spacing: 12) {
+            if themeName == "gather" {
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor))
+                    .frame(height: 1)
+                    .frame(maxWidth: .infinity)
             }
-            Text(chatTime(at))
+            HStack(alignment: .center, spacing: 4) {
+                if separator == .dated {
+                    Text(chatDayLabel(at)).fontWeight(.semibold)
+                }
+                Text(chatTime(at))
+            }
+            .fixedSize()
+            if themeName == "gather" {
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor))
+                    .frame(height: 1)
+                    .frame(maxWidth: .infinity)
+            }
         }
         .font(.system(size: 12))
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity)
-        .padding(.top, 14)
-        .padding(.bottom, 4)
+        .padding(.horizontal, themeName == "gather" ? 14 : 0)
+        // Balance the visible gap to the preceding text and the next sender
+        // row; equal inset values leave the lower gap looking larger.
+        .padding(.top, themeName == "gather" ? 12 : 14)
+        .padding(.bottom, themeName == "gather" ? 6 : 4)
     }
 
     @ViewBuilder
@@ -1893,8 +1911,8 @@ struct NativeFeedView: View {
         }
         // Leading 14 aligns the bubbles' left gutter with the chat header's
         // (its avatar sits at 14pt).
-        .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 14,
-                            bottom: 2, trailing: 10))
+        .padding(EdgeInsets(top: themeName == "gather" && separator != nil ? 2 : (startsRun ? 8 : 2),
+                            leading: 14, bottom: 2, trailing: 10))
         .jumpWave(on: m.id == danceID, tick: danceTick)
     }
 

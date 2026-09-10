@@ -139,6 +139,9 @@ struct NativeChatView: View {
             feedColumn
         }
         .background(theme.panel.resolved(scheme))
+        .preference(key: RailProfileAvatarKey.self,
+                    value: isActive && themeName == "gather"
+                        ? RailProfileAvatar(spaceID: instance.id, title: myLabel, source: myAvatarSource) : nil)
         // ⌘F focuses the sidebar search (expanding the rail if collapsed).
         .background(
             Button("") {
@@ -231,6 +234,9 @@ struct NativeChatView: View {
             }
         }
         .onReceive(store.$threads) { _ in publishPaletteChats() }
+        .onReceive(NotificationCenter.default.publisher(for: .gatherEditProfile)) { note in
+            if isActive, note.object as? String == instance.id { showSpaceProfile = true }
+        }
         .sheet(isPresented: $showSpaceProfile) {
             SpaceProfileSheet(store: store)
         }
@@ -485,38 +491,49 @@ struct NativeChatView: View {
     // Avatars only — the narrow posture. Unread shows as a dot badge; the
     // selected chat gets the accent ring. Titles ride in tooltips.
     private var avatarRail: some View {
-        let shown = visibleThreads
-        let lastPin = shown.last(where: \.pinned)?.id
-        return ScrollView {
+        ScrollView {
             VStack(spacing: 8) {
-                ForEach(shown) { thread in
-                    Group {
-                        if thread.pinned {
-                            railAvatar(thread)
-                                .overlay { if thread.id == selectedID {
-                                    Circle().strokeBorder(theme.accent.resolved(scheme), lineWidth: 2).padding(-3)
-                                } }
-                                .onTapGesture { selectThread(thread) }
-                                .accessibilityAddTraits(.isButton)
-                                .accessibilityAction { selectThread(thread) }
-                                .modifier(PinnedChatDragModifier(id: thread.id, space: instance.id,
-                                    enabled: isActive && !savingPinnedOrder, move: movePinned))
-                        } else {
-                            Button { selectThread(thread) } label: { railAvatar(thread) }
-                                .buttonStyle(RailRowButtonStyle(selected: thread.id == selectedID,
-                                    ring: theme.accent.resolved(scheme), onPress: { selectThread(thread) }))
+                if theme.groupedChatList {
+                    GatherChatSections(threads: visibleThreads,
+                                       spaceApps: store.spaceApps, registry: store.registry,
+                                       showSpaceApps: showSpaceApps, selectedID: selectedID,
+                                       onOpen: { selectedID = "space:" + $0 },
+                                       threadContent: { railThreadRow($0) },
+                                       collapsed: true, railAccent: theme.accent.resolved(scheme))
+                } else {
+                    ForEach(visibleThreads) { thread in
+                        railThreadRow(thread)
+                        if thread.pinned && thread.id == visibleThreads.last(where: \.pinned)?.id {
+                            Divider().padding(.horizontal, 12)
                         }
-                    }
-                    .help(thread.title)
-                    .contextMenu { threadMenu(thread) }
-                    if thread.pinned && thread.id == lastPin {
-                        Divider().padding(.horizontal, 12)
                     }
                 }
             }
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity)
         }
+    }
+
+    private func railThreadRow(_ thread: ChatThread) -> some View {
+        Group {
+            if thread.pinned {
+                railAvatar(thread)
+                    .overlay { if thread.id == selectedID {
+                        Circle().strokeBorder(theme.accent.resolved(scheme), lineWidth: 2).padding(-3)
+                    } }
+                    .onTapGesture { selectThread(thread) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { selectThread(thread) }
+                    .modifier(PinnedChatDragModifier(id: thread.id, space: instance.id,
+                        enabled: isActive && !savingPinnedOrder, move: movePinned))
+            } else {
+                Button { selectThread(thread) } label: { railAvatar(thread) }
+                    .buttonStyle(RailRowButtonStyle(selected: thread.id == selectedID,
+                        ring: theme.accent.resolved(scheme), onPress: { selectThread(thread) }))
+            }
+        }
+        .help(thread.title)
+        .contextMenu { threadMenu(thread) }
     }
 
     private func railAvatar(_ thread: ChatThread) -> some View {
@@ -790,10 +807,12 @@ struct NativeChatView: View {
 
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId),
-                         onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil,
-                         onActivate: t.kind == "group" && store.isAdmin ? { editGroupSheetThread = t } : nil)
-                .accessibilityLabel(t.kind == "group" && store.isAdmin ? "Edit Group" : "\(t.title) avatar")
+            if themeName != "gather" || !collapsed {
+                ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId),
+                             onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil,
+                             onActivate: t.kind == "group" && store.isAdmin ? { editGroupSheetThread = t } : nil)
+                    .accessibilityLabel(t.kind == "group" && store.isAdmin ? "Edit Group" : "\(t.title) avatar")
+            }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
                     Text(t.title)
@@ -1153,10 +1172,12 @@ struct NativeChatView: View {
             // hover-highlight icon buttons (⋮ menu, new chat). Taller, with
             // its bottom border flush against the search box below.
             HStack(spacing: 10) {
-                ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
-                             onActivate: { showSpaceProfile = true })
-                    .help("Edit Profile")
-                    .accessibilityLabel("Edit Profile")
+                if themeName != "gather" {
+                    ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
+                                 onActivate: { showSpaceProfile = true })
+                        .help("Edit Profile")
+                        .accessibilityLabel("Edit Profile")
+                }
                 // The SPACE'S name, not a generic "Chats" — the sidebar
                 // header is the one place that says where you are (the web's
                 // side-head shows the group name the same way). "Chats" only
@@ -1552,27 +1573,25 @@ struct NativeChatView: View {
                 // silently vanished. Inline (scrolls with the rows), with a
                 // one-click way back to everything.
                 if filtering { filterChip }
-                ForEach(shown) { thread in
-                    ThreadRowCell(key: ThreadRowKey(thread: thread,
-                                                    selected: thread.id == selectedID,
-                                                    timeLabel: thread.lastAt > 0 ? relTime(thread.lastAt) : "",
-                                                    savingPinnedOrder: savingPinnedOrder, isActive: isActive),
-                                  content: { AnyView(threadRow(thread)) })
-                        .equatable()
-                    if thread.pinned && thread.id == lastPin {
-                        Divider().padding(.vertical, 5)
+                if theme.groupedChatList {
+                    GatherChatSections(threads: visibleThreads,
+                                       spaceApps: store.spaceApps, registry: store.registry,
+                                       showSpaceApps: showSpaceApps, selectedID: selectedID,
+                                       onOpen: { selectedID = "space:" + $0 },
+                                       threadContent: { cachedThreadRow($0) })
+                } else {
+                    ForEach(visibleThreads) { thread in
+                        cachedThreadRow(thread)
+                        if thread.pinned && thread.id == lastPin {
+                            Divider().padding(.vertical, 5)
+                        }
                     }
-                }
-                // The SPACE BAND (docs/native-apps.md phase 4): one row per
-                // space-wide install with an openable surface — the web
-                // sidebar's space rows, folded from the space thread
-                // (SpaceAppsStore) and filtered through the registry.
-                if search.trimmingCharacters(in: .whitespaces).isEmpty,
-                   (!filtering || filterApps), !filterOnline {
-                    SpaceBandSection(spaceApps: store.spaceApps,
-                                     registry: store.registry,
-                                     selectedID: selectedID) { app in
-                        selectedID = "space:" + app
+                    if showSpaceApps {
+                        SpaceBandSection(spaceApps: store.spaceApps,
+                                         registry: store.registry,
+                                         selectedID: selectedID) { app in
+                            selectedID = "space:" + app
+                        }
                     }
                 }
                 // The funnel emptied the list — say so instead of presenting
@@ -1592,6 +1611,21 @@ struct NativeChatView: View {
         .overlay(alignment: .top) {
             if searching { searchPanel }
         }
+    }
+
+    private var showSpaceApps: Bool {
+        search.trimmingCharacters(in: .whitespaces).isEmpty &&
+            (!filtering || filterApps) && !filterOnline
+    }
+
+    private func cachedThreadRow(_ thread: ChatThread) -> some View {
+        ThreadRowCell(key: ThreadRowKey(thread: thread,
+                                       selected: thread.id == selectedID,
+                                       themeName: themeName,
+                                       timeLabel: thread.lastAt > 0 ? relTime(thread.lastAt) : "",
+                                       savingPinnedOrder: savingPinnedOrder, isActive: isActive),
+                      content: { AnyView(threadRow(thread)) })
+            .equatable()
     }
 
     // The quiet capsule above the rows while the funnel narrows: what the
@@ -1651,6 +1685,7 @@ struct NativeChatView: View {
     private struct ThreadRowKey: Equatable {
         let thread: ChatThread
         let selected: Bool
+        let themeName: String
         let timeLabel: String
         let savingPinnedOrder: Bool
         let isActive: Bool
@@ -1671,6 +1706,7 @@ struct NativeChatView: View {
                 // A Button consumes the drag gesture on macOS. Pinned rows
                 // use a tappable surface with explicit keyboard/AX activation.
                 threadRowContent(t)
+                    .modifier(ChatListHover(enabled: themeName == "gather" && t.id != selectedID))
                     .background(RoundedRectangle(cornerRadius: 10).fill(
                         t.id == selectedID ? Color.accentColor.opacity(0.16) : .clear))
                     .onTapGesture { selectThread(t) }
@@ -1681,19 +1717,24 @@ struct NativeChatView: View {
             } else {
                 Button { selectThread(t) } label: { threadRowContent(t) }
                     .buttonStyle(ThreadRowButtonStyle(selected: t.id == selectedID,
-                                                      onPress: { selectThread(t) }))
+                                                      onPress: { selectThread(t) }, hoverEnabled: themeName == "gather"))
             }
         }
         .contextMenu { threadMenu(t) }
     }
 
     private func threadRowContent(_ t: ChatThread) -> some View {
-        HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
+        HStack(spacing: theme.compactChatList ? 8 : 10) {
+            if theme.chatListIcons {
+                threadListIcon(t)
+            } else {
+                ThreadAvatar(title: t.title, source: t.avatar, size: theme.compactChatList ? 28 : 40, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
+            }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(t.title)
-                        .font(.system(size: 14, weight: t.unread ? .bold : .semibold))
+                        .font(.system(size: themeName == "gather" ? 12 : 14,
+                                      weight: t.unread ? .bold : .semibold))
                         .lineLimit(1)
                     if let badge = t.badge {
                         AgentBadge(badge)
@@ -1706,7 +1747,7 @@ struct NativeChatView: View {
                             .font(.system(size: 8))
                             .foregroundStyle(.tertiary)
                     }
-                    if t.lastAt > 0 {
+                    if theme.chatListTimestamps && t.lastAt > 0 {
                         Text(relTime(t.lastAt))
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
@@ -1714,11 +1755,11 @@ struct NativeChatView: View {
                 }
                 // No recent message → no ghost preview block, so the
                 // title centres beside the avatar instead of floating top.
-                if !t.preview.isEmpty {
+                if theme.chatListPreviews && !t.preview.isEmpty {
                     Text(t.preview)
                         .font(.system(size: 12, weight: t.unread ? .medium : .regular))
                         .foregroundStyle(t.unread ? .primary : .secondary)
-                        .lineLimit(2, reservesSpace: true)
+                        .lineLimit(theme.compactChatList ? 1 : 2, reservesSpace: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -1734,9 +1775,34 @@ struct NativeChatView: View {
                 Circle().fill(Color.accentColor).frame(width: 8, height: 8)
             }
         }
-        .padding(8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, theme.compactChatList ? 3 : 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func threadListIcon(_ thread: ChatThread) -> some View {
+        let symbol = AppIdentity.symbol(for: thread.appId)
+            ?? (thread.isApp ? "square.grid.2x2"
+                : thread.kind == "group" ? "number"
+                : thread.kind == "self" ? "note.text"
+                : thread.badge == "AI" || thread.badge == "BOT" ? "cpu"
+                : "person")
+        return Group {
+            if let mark = AppIdentity.mark(for: thread.appId) {
+                Image(platform: mark)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 14, height: 14)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: .medium))
+            }
+        }
+        .foregroundStyle(.secondary)
+        .frame(width: 24, height: 24)
+        .accessibilityHidden(true)
     }
 
     // A chat's face for the list: the decrypted group/person photo, else the
@@ -2160,13 +2226,27 @@ private struct GroupThreadSurface: View {
 struct ThreadRowButtonStyle: ButtonStyle {
     let selected: Bool
     let onPress: () -> Void
+    var hoverEnabled = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .modifier(ChatListHover(enabled: hoverEnabled && !selected))
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(selected ? Color.accentColor.opacity(0.16) : .clear))
             .onChange(of: configuration.isPressed) { _, pressed in
                 if pressed { onPress() }
             }
+    }
+}
+
+private struct ChatListHover: ViewModifier {
+    let enabled: Bool
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(enabled && hovering ? 0.05 : 0)))
+            .onHover { hovering = $0 }
     }
 }
 
@@ -2192,11 +2272,120 @@ struct RailRowButtonStyle: ButtonStyle {
 // space-wide install with an openable surface — the native twin of the web's
 // space rows. Its own view so it observes the SpaceAppsStore and AppRegistry
 // directly (ThreadStore doesn't republish their changes).
+// Gather combines chat threads and shared app surfaces into one alphabetic
+// list per category. Observe both stores so installs and renamed apps stay live.
+private struct GatherChatSections<ThreadContent: View>: View {
+    let threads: [ChatThread]
+    @ObservedObject var spaceApps: SpaceAppsStore
+    @ObservedObject var registry: AppRegistry
+    let showSpaceApps: Bool
+    let selectedID: String?
+    let onOpen: (String) -> Void
+    let threadContent: (ChatThread) -> ThreadContent
+    var collapsed = false
+    var railAccent: Color = .accentColor
+
+    private enum Category: String, CaseIterable {
+        case pinned = "Pinned", groups = "Groups", people = "People", apps = "Apps", bots = "Bots"
+
+        static func of(_ thread: ChatThread) -> Self {
+            if thread.pinned { return .pinned }
+            if thread.isApp || thread.kind == "self" { return .apps }
+            if thread.kind == "group" { return .groups }
+            if thread.badge == "AI" || thread.badge == "BOT" { return .bots }
+            return .people
+        }
+    }
+
+    private enum Entry: Identifiable {
+        case thread(ChatThread)
+        case app(AppManifest)
+        var id: String {
+            switch self {
+            case .thread(let thread): return "thread:" + thread.id
+            case .app(let app): return "space:" + app.name
+            }
+        }
+        var title: String {
+            switch self {
+            case .thread(let thread): return thread.title
+            case .app(let app): return app.title
+            }
+        }
+    }
+
+    private func entries(in category: Category) -> [Entry] {
+        var entries = threads.filter { Category.of($0) == category }.map(Entry.thread)
+        if category == .apps && showSpaceApps {
+            entries += registry.knownSpace(spaceApps.installs)
+                .compactMap { registry.manifest($0.id) }
+                .filter { $0.surface ?? true }
+                .map(Entry.app)
+        }
+        if category == .pinned { return entries }
+        return entries.sorted {
+            let order = $0.title.localizedStandardCompare($1.title)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
+    var body: some View {
+        let sections = Category.allCases.map { (category: $0, entries: entries(in: $0)) }
+            .filter { !$0.entries.isEmpty }
+        ForEach(sections, id: \.category) { section in
+            if collapsed {
+                if section.category != sections.first?.category {
+                    Divider().frame(width: 40).padding(.vertical, 2)
+                }
+            } else {
+                Text(section.category.rawValue)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(EdgeInsets(top: 8, leading: 8, bottom: 2, trailing: 8))
+                    .accessibilityAddTraits(.isHeader)
+            }
+            ForEach(section.entries) { entry in
+                switch entry {
+                case .thread(let thread):
+                    threadContent(thread)
+                case .app(let app):
+                    if collapsed {
+                        Button { onOpen(app.name) } label: {
+                            NativeChatView.ThreadAvatar(title: app.title, source: nil,
+                                                        glyph: app.glyph,
+                                                        symbol: AppIdentity.symbol(for: app.name),
+                                                        mark: AppIdentity.mark(for: app.name))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(RailRowButtonStyle(selected: selectedID == "space:" + app.name,
+                                                       ring: railAccent,
+                                                       onPress: { onOpen(app.name) }))
+                        .help(app.title)
+                        .accessibilityLabel("\(app.title), space app")
+                    } else {
+                        SpaceBandSection(spaceApps: spaceApps, registry: registry,
+                                         selectedID: selectedID, onOpen: onOpen,
+                                         rowVerticalPadding: 3, hoverEnabled: true,
+                                         rowFontSize: 12, rowIconSize: 24, rowIconFontSize: 14)
+                            .row(app)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct SpaceBandSection: View {
     @ObservedObject var spaceApps: SpaceAppsStore
     @ObservedObject var registry: AppRegistry
     let selectedID: String?
     let onOpen: (String) -> Void
+    var rowVerticalPadding: CGFloat = 5
+    var hoverEnabled = false
+    var rowFontSize: CGFloat = 13
+    var rowIconSize: CGFloat = 30
+    var rowIconFontSize: CGFloat = 15
 
     private var apps: [AppManifest] {
         registry.knownSpace(spaceApps.installs)
@@ -2219,16 +2408,16 @@ private struct SpaceBandSection: View {
         }
     }
 
-    private func row(_ app: AppManifest) -> some View {
+    fileprivate func row(_ app: AppManifest) -> some View {
         let selected = selectedID == "space:" + app.name
         return Button { onOpen(app.name) } label: {
             HStack(spacing: 8) {
                 Text(app.glyph)
-                    .font(.system(size: 15))
-                    .frame(width: 30, height: 30)
+                    .font(.system(size: rowIconFontSize))
+                    .frame(width: rowIconSize, height: rowIconSize)
                     .background(Circle().fill(.primary.opacity(0.06)))
                 Text(app.title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: rowFontSize, weight: .medium))
                     .lineLimit(1)
                 Spacer()
                 Text("space")
@@ -2239,8 +2428,9 @@ private struct SpaceBandSection: View {
                     .background(Capsule().fill(.primary.opacity(0.08)))
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.vertical, rowVerticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(ChatListHover(enabled: hoverEnabled && !selected))
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(selected ? AnyShapeStyle(.selection) : AnyShapeStyle(.clear)))
             .contentShape(Rectangle())
