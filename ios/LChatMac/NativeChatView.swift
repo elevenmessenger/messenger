@@ -1608,7 +1608,8 @@ struct NativeChatView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(t.title)
-                            .font(.system(size: 14, weight: t.unread ? .bold : .semibold))
+                            .font(.system(size: themeName == "gather" ? 12 : 14,
+                                          weight: t.unread ? .bold : .semibold))
                             .lineLimit(1)
                         if let badge = t.badge {
                             AgentBadge(badge)
@@ -1673,14 +1674,14 @@ struct NativeChatView: View {
                     .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 16, height: 16)
+                    .frame(width: 14, height: 14)
             } else {
                 Image(systemName: symbol)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
             }
         }
         .foregroundStyle(.secondary)
-        .frame(width: 28, height: 28)
+        .frame(width: 24, height: 24)
         .accessibilityHidden(true)
     }
 
@@ -2191,14 +2192,14 @@ private struct GatherChatSections<ThreadContent: View>: View {
         ForEach(sections, id: \.category) { section in
             if collapsed {
                 if section.category != sections.first?.category {
-                    Divider().frame(width: 40).padding(.vertical, 4)
+                    Divider().frame(width: 40).padding(.vertical, 2)
                 }
             } else {
                 Text(section.category.rawValue)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(EdgeInsets(top: 12, leading: 8, bottom: 4, trailing: 8))
+                    .padding(EdgeInsets(top: 8, leading: 8, bottom: 2, trailing: 8))
                     .accessibilityAddTraits(.isHeader)
             }
             ForEach(section.entries) { entry in
@@ -2222,7 +2223,8 @@ private struct GatherChatSections<ThreadContent: View>: View {
                     } else {
                         SpaceBandSection(spaceApps: spaceApps, registry: registry,
                                          selectedID: selectedID, onOpen: onOpen,
-                                         rowVerticalPadding: 3, hoverEnabled: true)
+                                         rowVerticalPadding: 3, hoverEnabled: true,
+                                         rowFontSize: 12, rowIconSize: 24, rowIconFontSize: 14)
                             .row(app)
                     }
                 }
@@ -2238,6 +2240,9 @@ private struct SpaceBandSection: View {
     let onOpen: (String) -> Void
     var rowVerticalPadding: CGFloat = 5
     var hoverEnabled = false
+    var rowFontSize: CGFloat = 13
+    var rowIconSize: CGFloat = 30
+    var rowIconFontSize: CGFloat = 15
 
     private var apps: [AppManifest] {
         registry.knownSpace(spaceApps.installs)
@@ -2265,11 +2270,11 @@ private struct SpaceBandSection: View {
         return Button { onOpen(app.name) } label: {
             HStack(spacing: 8) {
                 Text(app.glyph)
-                    .font(.system(size: 15))
-                    .frame(width: 30, height: 30)
+                    .font(.system(size: rowIconFontSize))
+                    .frame(width: rowIconSize, height: rowIconSize)
                     .background(Circle().fill(.primary.opacity(0.06)))
                 Text(app.title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: rowFontSize, weight: .medium))
                     .lineLimit(1)
                 Spacer()
                 Text("space")
