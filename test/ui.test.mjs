@@ -464,5 +464,16 @@ await test("appOpenPlan routes App Studio's Open by the app's places", () => {
   assert.deepEqual(appOpenPlan([]), { ask: false, direct: "you" });
 });
 
+await test("pinnedFirst: saved ranks beat activity, including rank zero", () => {
+  const rows = [
+    {id: "a", pinned: true, pin_order: 0, at: 1},
+    {id: "b", pinned: true, pin_order: 1, at: 99},
+    {id: "new", pinned: true, at: 100},
+    {id: "x", at: 2}, {id: "y", at: 3},
+  ];
+  assert.deepEqual(pinnedFirst(rows.toReversed(), t => t.pinned, t => t.at).map(t => t.id),
+    ["a", "b", "new", "y", "x"]);
+});
+
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

@@ -50,5 +50,18 @@
 	<string>https://github.com/elevenmessenger/releases/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>TkXBJrY0JvTeeCaHbEZlT5v5apJaOsG1op8uq7n1TsM=</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Pinned chat</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.elevenmessenger.pinned-chat</string>
+		</dict>
+	</array>
 </dict>
 </plist>

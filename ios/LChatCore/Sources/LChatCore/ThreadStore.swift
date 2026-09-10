@@ -787,7 +787,8 @@ public final class ThreadStore: ObservableObject {
                 visibility: t.visibility,
                 openKey: t.open_key,
                 openTier: t.open_tier,
-                defaultJoin: t.default_join
+                defaultJoin: t.default_join,
+                pinOrder: t.pin_order
             ))
         }
         // Pinned chats first, then most-recent activity — mirrors the web list.
@@ -1136,7 +1137,11 @@ public final class ThreadStore: ObservableObject {
 
     // Pinned chats first, then most-recent activity — mirrors the web list.
     nonisolated public static func order(_ a: ChatThread, _ b: ChatThread) -> Bool {
-        (a.pinned != b.pinned) ? a.pinned : a.lastAt > b.lastAt
+        if a.pinned != b.pinned { return a.pinned }
+        if a.pinned, a.pinOrder != b.pinOrder {
+            return (a.pinOrder ?? Int.max) < (b.pinOrder ?? Int.max)
+        }
+        return a.lastAt > b.lastAt
     }
 
     // Whose presence a row's dot shows: yours on the Notes/self row, the other
@@ -1213,8 +1218,19 @@ public final class ThreadStore: ObservableObject {
     public func setPinned(_ thread: ChatThread, _ pinned: Bool) {
         guard let i = threads.firstIndex(where: { $0.id == thread.id }) else { return }
         threads[i].pinned = pinned
+        threads[i].pinOrder = pinned ? threads.filter { $0.pinned && $0.id != thread.id }.compactMap(\.pinOrder).max().map { $0 + 1 } : nil
         threads.sort(by: Self.order)
         Task { await api?.setPinned(thread: thread.id, pinned: pinned) }
+    }
+
+    /// Save a drop among the displayed pins. The server preserves omitted
+    /// pins (for example, hidden chats) and validates current membership.
+    public func reorderPinned(_ ids: [String]) async -> LChatAPI.PinOrderResult {
+        guard let api, ids.count > 1, Set(ids).count == ids.count,
+              ids.allSatisfy({ id in threads.contains { $0.id == id && $0.pinned } }) else { return .failed }
+        let result = await api.setPinnedOrder(ids)
+        await refresh()
+        return result
     }
 
     /// Mute or unmute a chat: no unread dot, no notifications — the server

@@ -7817,6 +7817,11 @@ function connectWS() {
       if (activeId === tid) renderActiveSurfaces();
       return;
     }
+    if (msg.type === "pinned_changed") {
+      await loadThreads();
+      renderThreadList();
+      return;
+    }
     if (msg.type === "read") {
       // Our own read watermark advanced on another of this user's devices (the
       // server routes this frame only to the owner's connections) — clear the
