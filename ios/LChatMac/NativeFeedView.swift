@@ -601,13 +601,22 @@ struct NativeFeedView: View {
                 // Keep the reader's latest position, including any scrolling
                 // they did while the page was being fetched and decrypted.
                 if let ref = frames.centreRef,
-                   model.feedMessages.contains(where: { $0.id == ref.rowID }) {
+                   visibleFeedMessages.contains(where: { $0.id == ref.rowID }) {
                     proxy.scrollTo(ref.rowID, anchor: UnitPoint(x: 0, y: ref.fraction))
                 } else {
                     proxy.scrollTo(oldest, anchor: .top)
                 }
             }
         }
+    }
+
+    static func showsMessage(_ message: ChatFeedModel.Message, themeName: String) -> Bool {
+        themeName != "gather" || !(message.raw.join?.isEmpty == false || message.raw.left == true)
+    }
+
+    private var visibleFeedMessages: [ChatFeedModel.Message] {
+        guard themeName == "gather" else { return model.feedMessages }
+        return model.feedMessages.filter { Self.showsMessage($0, themeName: themeName) }
     }
 
     private var feedAndComposer: some View {
@@ -618,7 +627,7 @@ struct NativeFeedView: View {
             // size changes and reports the actual height of tall messages.
             ScrollView {
                 VStack(spacing: 0) {
-                    if let appIntro, model.ready, model.exhausted || model.feedMessages.isEmpty {
+                    if let appIntro, model.ready, model.exhausted || visibleFeedMessages.isEmpty {
                         Text(appIntro)
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
@@ -628,14 +637,14 @@ struct NativeFeedView: View {
                             .padding(.horizontal, 16)
                             .frame(maxWidth: .infinity)
                     }
-                    // The MAIN FEED list (model.feedMessages): the fold minus
+                    // The MAIN FEED list (visibleFeedMessages): the fold minus
                     // thread-only replies — they live in the docked pane.
                     // `previous` is read off this same list, so sender-run
                     // grouping and day separators are computed over what's
                     // visible: two feed bubbles with a hidden reply between
                     // them in the fold still read as neighbours.
-                    ForEach(Array(model.feedMessages.enumerated()), id: \.element.id) { i, m in
-                        let previous = i > 0 ? model.feedMessages[i - 1] : nil
+                    ForEach(Array(visibleFeedMessages.enumerated()), id: \.element.id) { i, m in
+                        let previous = i > 0 ? visibleFeedMessages[i - 1] : nil
                         FeedRow(key: rowKey(m, previous: previous),
                                 content: { AnyView(row(m, previous: previous, proxy: proxy)) })
                             .equatable()
@@ -658,7 +667,7 @@ struct NativeFeedView: View {
                                 // current, minus the observation.
                                 let rect = g.frame(in: .named("feed"))
                                 let _ = (frames.rows[m.id] = rect)
-                                let _ = m.id == model.feedMessages.last?.id
+                                let _ = m.id == visibleFeedMessages.last?.id
                                     ? frames.recordTextLayout(size: chatFontSize, lastRow: rect) : ()
                                 Color.clear
                                     .onDisappear { frames.rows.removeValue(forKey: m.id) }
@@ -736,9 +745,9 @@ struct NativeFeedView: View {
             // unreadable. Keyed on the FEED's newest row, not the fold's: a
             // thread-only reply arriving (hidden here, shown in the pane)
             // must neither scroll nor pin the transcript.
-            .onChange(of: model.feedMessages.last?.id) { old, id in
+            .onChange(of: visibleFeedMessages.last?.id) { old, id in
                 guard id != nil else { return }
-                let mine = model.feedMessages.last?.mine == true
+                let mine = visibleFeedMessages.last?.mine == true
                 // Near-bottom only when the previous last row is MATERIALISED
                 // near the viewport. Defaulting the unknown case to true
                 // treated a reader deep in history (old row destroyed, no
@@ -786,7 +795,7 @@ struct NativeFeedView: View {
                 // row's TOP still counted a reader hundreds of points into
                 // scroll-back as "at the bottom" whenever the newest message
                 // was tall. Same correction as the viewport-resize gate above.
-                if !empty, !readerIsDriving(), let last = model.feedMessages.last?.id,
+                if !empty, !readerIsDriving(), let last = visibleFeedMessages.last?.id,
                    FeedGeometry.isNearBottom(lastRow: frames.rows[last],
                                              viewportHeight: frames.viewport.height) {
                     proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
@@ -805,7 +814,7 @@ struct NativeFeedView: View {
             // safeAreaInset shrinks this ScrollView's frame) catches all of
             // them.
             .onChange(of: viewportHeight) { old, new in
-                guard old > 0, new != old, let last = model.feedMessages.last?.id,
+                guard old > 0, new != old, let last = visibleFeedMessages.last?.id,
                       let f = frames.rows[last] else { return }
                 // Was the reader at the bottom BEFORE the viewport changed? The
                 // rows have not moved yet, so the OLD height is the honest
@@ -915,14 +924,14 @@ struct NativeFeedView: View {
             .onChange(of: chatFontSize) { oldSize, _ in
                 let nearBottom = frames.wasNearBottom(textSize: oldSize)
                     ?? FeedGeometry.isNearBottom(
-                        lastRow: model.feedMessages.last.flatMap { frames.rows[$0.id] },
+                        lastRow: visibleFeedMessages.last.flatMap { frames.rows[$0.id] },
                         viewportHeight: frames.viewport.height)
                 if nearBottom {
                     pinUntilSettled(proxy)
                     return
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    if frames.rows.isEmpty && !model.feedMessages.isEmpty { pinUntilSettled(proxy) }
+                    if frames.rows.isEmpty && !visibleFeedMessages.isEmpty { pinUntilSettled(proxy) }
                 }
             }
             .onAppear {
@@ -1145,7 +1154,7 @@ struct NativeFeedView: View {
     // "restored" away from arriving messages next time.
     private func captureAnchor() {
         guard instance != nil, frames.viewport.height > 0, !frames.rows.isEmpty else { return }
-        if FeedGeometry.isNearBottom(lastRow: model.feedMessages.last.flatMap { frames.rows[$0.id] },
+        if FeedGeometry.isNearBottom(lastRow: visibleFeedMessages.last.flatMap { frames.rows[$0.id] },
                                      viewportHeight: frames.viewport.height) {
             storeAnchor(nil)
             return
@@ -1187,7 +1196,7 @@ struct NativeFeedView: View {
             frames.pinGeneration &+= 1
             gen = frames.pinGeneration
         }
-        guard model.feedMessages.contains(where: { $0.id == anchor.rowID }) else {
+        guard visibleFeedMessages.contains(where: { $0.id == anchor.rowID }) else {
             storeAnchor(nil)
             pinUntilSettled(proxy, generation: gen)
             return
@@ -1251,7 +1260,7 @@ struct NativeFeedView: View {
     // newest message but has no row here — keying the verify on it would
     // never settle, and the feed would stay hidden.
     private func lastRowFlush() -> Bool {
-        guard let id = model.feedMessages.last?.id else { return false }
+        guard let id = visibleFeedMessages.last?.id else { return false }
         #if DEBUG
         if Self._testVerifyFailures > 0 {
             Self._testVerifyFailures -= 1
@@ -1260,7 +1269,7 @@ struct NativeFeedView: View {
         #endif
         return FeedGeometry.lastRowIsFlush(
             last: frames.rows[id],
-            first: model.feedMessages.first.flatMap { frames.rows[$0.id] },
+            first: visibleFeedMessages.first.flatMap { frames.rows[$0.id] },
             viewportHeight: frames.viewport.height)
     }
 
@@ -1314,7 +1323,7 @@ struct NativeFeedView: View {
         // function never reveals — so entering it unrevealed would retire the
         // loop that was going to reveal and leave the pane hidden. Preconditions
         // first, side effect second.
-        guard settled, model.ready, let id = model.feedMessages.last?.id else { return }
+        guard settled, model.ready, let id = visibleFeedMessages.last?.id else { return }
         // The newest correction wins and older ones stand down, so keystroke
         // after keystroke can't stack loops that fight each other.
         let gen: Int
@@ -1361,7 +1370,7 @@ struct NativeFeedView: View {
         // not more pins.
         let delay = attempts > 4 ? 0.05 : 0.3
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard gen == frames.pinGeneration, model.feedMessages.last?.id == id else { return }
+            guard gen == frames.pinGeneration, visibleFeedMessages.last?.id == id else { return }
             if lastRowFlush() {
                 // A verified bottom IS the no-anchor state (the heavy loop's
                 // rule too): the next open of this chat lands at the newest,
@@ -1449,7 +1458,7 @@ struct NativeFeedView: View {
             }
             return
         }
-        guard let id = model.feedMessages.last?.id else {
+        guard let id = visibleFeedMessages.last?.id else {
             settled = true // nothing to pin (empty chat)
             return
         }
@@ -1460,7 +1469,7 @@ struct NativeFeedView: View {
             // below the viewport, or none materialised) — rescue the offset
             // and retry on a slower cadence (bounded by `rescues`) rather than
             // revealing a blank pane.
-            if rescues > 0, !lastRowFlush(), !model.feedMessages.isEmpty {
+            if rescues > 0, !lastRowFlush(), !visibleFeedMessages.isEmpty {
                 let nudged = rescueStrandedOffset(proxy, wedgeNudged: wedgeNudged)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     pinUntilSettled(proxy, attempts: 6, rescues: rescues - 1, waits: waits,
@@ -1473,7 +1482,7 @@ struct NativeFeedView: View {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             guard gen == frames.pinGeneration else { return }
-            guard model.feedMessages.last?.id == id else {
+            guard visibleFeedMessages.last?.id == id else {
                 settled = true
                 return
             }
@@ -1493,7 +1502,7 @@ struct NativeFeedView: View {
                 // now finds a revealed feed and runs the gentle loop.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                     guard gen == frames.pinGeneration,
-                          model.feedMessages.last?.id == id, !lastRowFlush() else { return }
+                          visibleFeedMessages.last?.id == id, !lastRowFlush() else { return }
                     pinUntilSettled(proxy, attempts: max(attempts - 1, 2), rescues: rescues,
                                     waits: waits, wedgeNudged: wedgeNudged, generation: gen)
                 }
@@ -1540,7 +1549,7 @@ struct NativeFeedView: View {
     private func rescueStrandedOffset(_ proxy: ScrollViewProxy, wedgeNudged: Bool) -> Bool {
         let wedged = feedIsWedged()
         if !settled || (wedged && wedgeNudged) {
-            if let first = model.feedMessages.first?.id {
+            if let first = visibleFeedMessages.first?.id {
                 proxy.scrollTo(first, anchor: .top)
             }
             return wedgeNudged
@@ -1670,7 +1679,7 @@ struct NativeFeedView: View {
     // — always wins the offset back: there is nothing on screen for the reader
     // to be reading, so the rescue runs whatever their hands are doing.
     private func feedIsWedged() -> Bool {
-        frames.rows.isEmpty && !model.feedMessages.isEmpty
+        frames.rows.isEmpty && !visibleFeedMessages.isEmpty
     }
 
     // Bubble row with run-grouping, mirroring the web feed: the sender name
@@ -1841,7 +1850,7 @@ struct NativeFeedView: View {
                               // is the last row and the reader is at the
                               // bottom, re-pin so the posted link stays
                               // visible (verified, like every other pin).
-                              if card != nil, m.id == model.feedMessages.last?.id,
+                              if card != nil, m.id == visibleFeedMessages.last?.id,
                                  FeedGeometry.isNearBottom(lastRow: frames.rows[m.id],
                                                            viewportHeight: frames.viewport.height) {
                                   // Gentle, not the cold-open loop: a card
@@ -1893,7 +1902,7 @@ struct NativeFeedView: View {
     // VISIBLE list when no thread is open: a thread-only reply is never the
     // "latest message" in front of the reader.
     private var hotkeyMessages: [ChatFeedModel.Message] {
-        guard let rootID = threadRootID else { return model.feedMessages }
+        guard let rootID = threadRootID else { return visibleFeedMessages }
         return ChatFeedModel.threadItems(in: model.messages, root: rootID)
     }
 
@@ -2031,7 +2040,7 @@ struct NativeFeedView: View {
             onEditLatest: {
                 // ↑ edits the latest own message IN THE FEED — a thread
                 // reply of mine is edited from the pane (its own ↑).
-                guard let last = model.feedMessages.last(where: { $0.mine && !$0.action })
+                guard let last = visibleFeedMessages.last(where: { $0.mine && !$0.action })
                 else { return false }
                 startEdit(last)
                 return true
@@ -3135,11 +3144,12 @@ struct NativeFeedView: View {
             reveal(id, proxy: proxy)
             return
         }
+        guard Self.showsMessage(target, themeName: themeName) else { return }
         // Loaded but not in the transcript = a thread-only reply whose root
         // is loaded (mainFeedItems): its bubble is in the pane, so land
         // there. (With the root unloaded it degrades to an inline bubble and
         // the ordinary scroll below finds it.)
-        if !model.feedMessages.contains(where: { $0.id == id }) {
+        if !visibleFeedMessages.contains(where: { $0.id == id }) {
             jumpIntoThread(target)
             return
         }

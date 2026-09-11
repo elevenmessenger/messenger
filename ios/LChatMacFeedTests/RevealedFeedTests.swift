@@ -68,6 +68,40 @@ final class RevealedFeedTests: MacFeedTestCase {
                              "changing text size must not pull a history reader to the bottom")
     }
 
+    func testGatherHidesOnlyMarkedMembershipNotices() throws {
+        for payload in [#"{"text":"Someone added Alex","join":["alex"],"action":true}"#,
+                        #"{"text":"Someone left","left":true,"action":true}"#] {
+            var notice = message(900, "membership notice")
+            notice.raw = try JSONDecoder().decode(MessagePayload.self, from: Data(payload.utf8))
+            XCTAssertFalse(NativeFeedView.showsMessage(notice, themeName: "gather"))
+            XCTAssertTrue(NativeFeedView.showsMessage(notice, themeName: "classic"))
+        }
+        var action = message(901, "Alex left a note")
+        action.action = true
+        XCTAssertTrue(NativeFeedView.showsMessage(action, themeName: "gather"))
+        XCTAssertTrue(NativeFeedView.showsMessage(message(902, "I joined yesterday"), themeName: "gather"))
+    }
+
+    func testGatherPinsToLastVisibleMessageAfterMembershipNotice() {
+        let previousTheme = UserDefaults.standard.object(forKey: "nativeTheme")
+        UserDefaults.standard.set("gather", forKey: "nativeTheme")
+        defer {
+            if let previousTheme { UserDefaults.standard.set(previousTheme, forKey: "nativeTheme") }
+            else { UserDefaults.standard.removeObject(forKey: "nativeTheme") }
+        }
+        var notice = message(901, "Alex left")
+        notice.action = true
+        notice.raw.left = true
+        let (model, thread) = makeModel(history() + [message(900, wall(lines: 40)), notice])
+        knobs.fontSize = 11
+        let sv = mount(model, thread)
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 12)
+        knobs.fontSize = 16
+        pump(1.8)
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 12,
+                       "a hidden notice must not become the bottom-scroll target")
+    }
+
     // The rule itself, under duress. The pin verify is forced to fail three
     // times (the harness seam — an idle process cannot make a row land past
     // its estimate on cue, and that failed first verify is the measured
