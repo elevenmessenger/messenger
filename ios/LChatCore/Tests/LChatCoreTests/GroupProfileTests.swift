@@ -25,6 +25,13 @@ final class GroupProfileTests: XCTestCase {
         }
     }
 
+    func testRemovingGroupPhotoSendsEmptyBlobAndRequiresSuccess() async {
+        for status in [200, 403, 500] {
+            let removed = await api(status: status).setThreadAvatar(thread: "clear-photo", blobID: "")
+            XCTAssertEqual(removed, status == 200)
+        }
+    }
+
     func testLeaveRequiresServerSuccess() async {
         let success = await api(status: 200).leaveThread(thread: "group")
         let denied = await api(status: 403).leaveThread(thread: "group")
@@ -77,6 +84,8 @@ private final class GroupProfileProtocol: URLProtocol {
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         XCTAssertEqual(request.httpMethod, "POST")
         switch request.url!.path {
+        case "/api/threads/clear-photo/avatar":
+            XCTAssertEqual(body["blob_id"] as? String, "")
         case "/api/threads/first/visibility":
             XCTAssertEqual(body["visibility"] as? String, "open")
             XCTAssertEqual(body["open_key"] as? String, "wrapped-key")

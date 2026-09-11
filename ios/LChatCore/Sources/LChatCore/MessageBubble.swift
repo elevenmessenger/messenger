@@ -149,6 +149,8 @@ public struct MessageBubble: View {
     /// (ChatFeedModel.senderName). Nil falls back to the payload's snapshot.
     public let senderName: String?
     public let senderAvatar: AvatarSource?
+    /// Sender photos open on demand; the container owns the enlarged viewer.
+    public let onAvatarTap: ((AvatarSource, PlatformImage, CGRect) -> Void)?
     public let theme: ChatTheme
     /// Jump to another message (a quote's parent, or the first reply) — the
     /// container owns scrolling, the leaf just asks.
@@ -196,6 +198,7 @@ public struct MessageBubble: View {
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
                 senderName: String? = nil, senderAvatar: AvatarSource? = nil,
+                onAvatarTap: ((AvatarSource, PlatformImage, CGRect) -> Void)? = nil,
                 theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
                 onOpenThread: ((Int64) -> Void)? = nil,
                 blobSource: ((Attachment) -> AvatarSource?)? = nil,
@@ -212,6 +215,7 @@ public struct MessageBubble: View {
         self.showSender = showSender
         self.senderName = senderName
         self.senderAvatar = senderAvatar
+        self.onAvatarTap = onAvatarTap
         self.theme = theme
         self.onJump = onJump
         self.onOpenThread = onOpenThread
@@ -252,12 +256,12 @@ public struct MessageBubble: View {
             HStack(alignment: .top, spacing: 12) {
                 Group {
                     if showSender {
-                        SenderAvatar(source: senderAvatar, theme: theme)
+                        SenderAvatar(source: senderAvatar, theme: theme,
+                                     name: displaySender, onTap: onAvatarTap)
                     } else {
                         Color.clear.frame(width: 32, height: 0)
                     }
                 }
-                .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     if showSender {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -281,10 +285,51 @@ public struct MessageBubble: View {
     private struct SenderAvatar: View {
         let source: AvatarSource?
         let theme: ChatTheme
+        let name: String
+        let onTap: ((AvatarSource, PlatformImage, CGRect) -> Void)?
         @Environment(\.colorScheme) private var scheme
-        @State private var image: PlatformImage?
+        @State private var loadedAvatar: (source: AvatarSource, image: PlatformImage)?
+        @State private var liveFrame = LiveFrame()
+
+        private var image: PlatformImage? {
+            guard let loadedAvatar, loadedAvatar.source == source else { return nil }
+            return loadedAvatar.image
+        }
 
         var body: some View {
+            Group {
+                if let onTap, let source, let image {
+                    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                    avatar.overlay {
+                        AvatarClickTarget(label: "View \(name)’s photo") { frame in
+                            onTap(source, image, frame)
+                        }
+                    }
+                    #else
+                    Button { onTap(source, image, liveFrame.rect) } label: { avatar }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("View \(name)’s photo")
+                        .trackingFrame(into: liveFrame)
+                    #endif
+                } else {
+                    avatar.accessibilityHidden(true)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .task(id: source) {
+                loadedAvatar = nil
+                guard let source else { return }
+                if let cached = BlobImageLoader.shared.cached(source.blobID, maxPixel: avatarImageMaxPixel) {
+                    loadedAvatar = (source, cached)
+                    return
+                }
+                let loaded = await BlobImageLoader.shared.image(source, maxPixel: avatarImageMaxPixel)
+                guard !Task.isCancelled, let loaded else { return }
+                loadedAvatar = (source, loaded)
+            }
+        }
+
+        private var avatar: some View {
             ZStack {
                 if let image {
                     Image(platform: image).resizable().scaledToFill()
@@ -297,17 +342,7 @@ public struct MessageBubble: View {
             }
             .frame(width: 32, height: 32)
             .clipShape(Circle())
-            .task(id: source) {
-                image = nil
-                guard let source else { return }
-                if let cached = BlobImageLoader.shared.cached(source.blobID, maxPixel: avatarImageMaxPixel) {
-                    image = cached
-                    return
-                }
-                let loaded = await BlobImageLoader.shared.image(source, maxPixel: avatarImageMaxPixel)
-                guard !Task.isCancelled else { return }
-                image = loaded
-            }
+            .contentShape(Circle())
         }
     }
 

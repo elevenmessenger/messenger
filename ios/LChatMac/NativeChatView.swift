@@ -526,7 +526,7 @@ struct NativeChatView: View {
     }
 
     private func railAvatar(_ thread: ChatThread) -> some View {
-        ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph, symbol: AppIdentity.symbol(for: thread.appId), mark: AppIdentity.mark(for: thread.appId))
+        ThreadAvatar.chat(thread)
             .overlay(alignment: .topTrailing) {
                 if thread.unread {
                     Circle().fill(theme.accent.resolved(scheme))
@@ -688,7 +688,7 @@ struct NativeChatView: View {
                     .font(.system(size: 12, weight: .medium))
             }
             appModeButton(.interface, binding) {
-                ThreadAvatar(title: t.title, source: t.avatar, size: 16)
+                ThreadAvatar.chat(t, size: 16)
             }
         }
         .padding(2)
@@ -788,7 +788,7 @@ struct NativeChatView: View {
 
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId),
+            ThreadAvatar.chat(t, size: 34,
                          onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil,
                          onActivate: t.kind == "group" && store.isAdmin ? { editGroupSheetThread = t } : nil)
                 .accessibilityLabel(t.kind == "group" && store.isAdmin ? "Edit Group" : "\(t.title) avatar")
@@ -1350,7 +1350,7 @@ struct NativeChatView: View {
                     .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
                 ForEach(Array(convoMatches.enumerated()), id: \.element.id) { i, t in
                     searchRow(index: i) {
-                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
+                        ThreadAvatar.chat(t, size: 24)
                         Text(t.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
                     }
                 }
@@ -1363,10 +1363,7 @@ struct NativeChatView: View {
                     .padding(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 ForEach(Array(messageMatches.enumerated()), id: \.offset) { i, hit in
                     searchRow(index: convoMatches.count + i) {
-                        ThreadAvatar(title: hit.thread.title, source: hit.thread.avatar,
-                                     size: 24, glyph: hit.thread.glyph,
-                                     symbol: AppIdentity.symbol(for: hit.thread.appId),
-                                     mark: AppIdentity.mark(for: hit.thread.appId))
+                        ThreadAvatar.chat(hit.thread, size: 24)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(hit.thread.title)
                                 .font(.system(size: 12, weight: .medium)).lineLimit(1)
@@ -1687,7 +1684,7 @@ struct NativeChatView: View {
 
     private func threadRowContent(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
+            ThreadAvatar.chat(t)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(t.title)
@@ -1759,6 +1756,18 @@ struct NativeChatView: View {
         /// A primary action, including for the initials placeholder. Used by the
         /// space profile editor and admin group editor; other taps open the photo.
         var onActivate: (() -> Void)? = nil
+
+        /// Keep a chat's identity consistent in the list, rail, header, and search results.
+        static func chat(_ thread: ChatThread, size: CGFloat = 40,
+                         onTap: ((PlatformImage, CGRect) -> Void)? = nil,
+                         onActivate: (() -> Void)? = nil) -> Self {
+            let isNotes = thread.kind == "self" && !thread.isApp
+            return Self(title: thread.title, source: isNotes ? nil : thread.avatar, size: size,
+                        photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph,
+                        symbol: isNotes ? "note.text" : AppIdentity.symbol(for: thread.appId),
+                        mark: AppIdentity.mark(for: thread.appId),
+                        onTap: isNotes ? nil : onTap, onActivate: onActivate)
+        }
 
         @State private var loadedAvatar: (source: AvatarSource, image: PlatformImage)?
         // SwiftUI reuses the header across chats. Never render (or open in
