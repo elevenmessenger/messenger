@@ -374,9 +374,8 @@ struct NativeFeedView: View {
     // True while a horizontal swipe is actively dragging the gutter — the
     // zero-delta release event snaps only when a drag was in flight.
     @State private var draggingTimes = false
-    // The bubble stage is sized from the VIEWPORT (minus row padding 20, run
-    // spacer 48, and the gutter — reserved whether or not it's on screen, so
-    // revealing times never resizes a bubble), capped at a readable measure.
+    // Use the viewport minus equal 14pt margins on either side.
+    // Timestamp space is only needed while timestamps are revealed.
     // State, not a frame-store read: window resizes must re-render the rows.
     static let timeGutter: CGFloat = 44
     @State private var stageWidth: CGFloat = 368
@@ -384,11 +383,10 @@ struct NativeFeedView: View {
 
     private func updateStageWidth(_ viewport: CGSize) {
         viewportHeight = viewport.height
-        // Quantised to 16pt steps: a live divider drag fires per-pixel size
-        // changes, and re-wrapping every row each tick is the flashing/jumping
-        // Paul saw — most ticks now change nothing.
-        let raw = min(660, max(300, viewport.width - 20 - 48 - Self.timeGutter))
-        let stepped = (raw / 16).rounded(.down) * 16
+        // Quantise wider panes to 16pt steps to limit rewrapping during a
+        // divider drag. Narrow panes use every point to keep margins equal.
+        let raw = min(660, max(0, viewport.width - 28))
+        let stepped = viewport.width < 480 ? raw : (raw / 16).rounded(.down) * 16
         if stepped != stageWidth { stageWidth = stepped }
     }
 
@@ -1815,7 +1813,7 @@ struct NativeFeedView: View {
             separatorRow(separator, at: m.at)
         }
         HStack(spacing: 0) {
-            if m.mine && !theme.transcript { Spacer(minLength: 48) }
+            if m.mine && !theme.transcript { Spacer(minLength: 0) }
             MessageBubble(message: m, showSender: (isGroup || theme.transcript) && startsRun,
                           senderName: model.senderName(m),
                    senderAvatar: m.raw.uid.flatMap(mentionAvatar),
@@ -1869,18 +1867,14 @@ struct NativeFeedView: View {
                               app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                         sourceFrame: frame)
                           })
-                // A FIXED-width stage for the bubble (it aligns to its side
-                // within), sized as if the gutter were always present. Only
-                // YOUR bubbles slide (explicit offset) when times reveal —
-                // their bubbles are already clear of the gutter and never move.
-                .frame(width: stageWidth,
+                // Reclaim timestamp space when hidden, including in narrow
+                // app splits. Keep revealed times clear of the message text.
+                .frame(width: max(0, stageWidth - timesReveal),
                        alignment: m.mine && !theme.transcript ? .trailing : .leading)
                 .offset(x: m.mine && !theme.transcript ? -timesReveal : 0)
-            if !m.mine || theme.transcript { Spacer(minLength: 48) }
+            if !m.mine || theme.transcript { Spacer(minLength: 0) }
         }
-        // The time never participates in layout — it's a trailing overlay that
-        // slides/fades in place, so row widths are constant and the LazyVStack
-        // can't re-centre anything as the gutter reveals.
+        // Times occupy the trailing space released by the narrower bubble.
         .overlay(alignment: .trailing) {
             if timesReveal > 0 {
                 Text(chatTime(m.at))
@@ -1891,10 +1885,9 @@ struct NativeFeedView: View {
                     .opacity(timesReveal / Self.timeGutter)
             }
         }
-        // Leading 14 aligns the bubbles' left gutter with the chat header's
-        // (its avatar sits at 14pt).
+        // Match the chat header's 14pt inset on both sides.
         .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 14,
-                            bottom: 2, trailing: 10))
+                            bottom: 2, trailing: 14))
         .jumpWave(on: m.id == danceID, tick: danceTick)
     }
 

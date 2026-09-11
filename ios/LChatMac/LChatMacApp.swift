@@ -82,6 +82,7 @@ struct LChatMacApp: App {
         // draggable via an injected script (see ChatFeedWebView), and the top of the
         // rail drags via the system title-bar region. No title, toolbar, or toggle.
         .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
         .defaultSize(width: 1160, height: 820)
         .commands {
             CommandGroup(replacing: .newItem) {

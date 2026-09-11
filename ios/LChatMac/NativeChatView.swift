@@ -124,19 +124,25 @@ struct NativeChatView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                if collapsed {
-                    avatarRail
-                } else {
-                    listHeader
-                    threadList
+        GeometryReader { geometry in
+            let width = collapsed ? 76 : min(listWidth, max(170, geometry.size.width - 361))
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    if collapsed {
+                        avatarRail
+                    } else {
+                        listHeader
+                        threadList
+                    }
                 }
+                .frame(width: width)
+                .background(theme.sidebar.resolved(scheme))
+                resizeHandle(width: width)
+                feedColumn
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.appSplitStacked,
+                                 geometry.size.width - width - 1 < AppSplitSurface.minimumHorizontalWidth)
             }
-            .frame(width: collapsed ? 76 : listWidth)
-            .background(theme.sidebar.resolved(scheme))
-            resizeHandle
-            feedColumn
         }
         .background(theme.panel.resolved(scheme))
         // ⌘F focuses the sidebar search (expanding the rail if collapsed).
@@ -465,7 +471,7 @@ struct NativeChatView: View {
 
     // A slim grab area over the divider; dragging resizes the list, and going
     // under the threshold collapses it to the avatar rail.
-    private var resizeHandle: some View {
+    private func resizeHandle(width: Double) -> some View {
         Divider()
             .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()))
             .onHover { inside in
@@ -474,7 +480,7 @@ struct NativeChatView: View {
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { v in
-                        let start = dragStartWidth ?? (collapsed ? 76 : listWidth)
+                        let start = dragStartWidth ?? width
                         dragStartWidth = start
                         listWidth = min(420, max(76, start + v.translation.width))
                     }
@@ -615,18 +621,10 @@ struct NativeChatView: View {
     // the app's schema); anything else keeps the webview.
     @ViewBuilder private func companionSplit(_ thread: ChatThread) -> some View {
         let mode = appModes[thread.id] ?? .split
-        HStack(spacing: 0) {
-            if mode != .interface {
-                nativeFeed(thread)
-            }
-            if mode == .split {
-                appPaneResizeHandle
-            }
-            if mode != .chat {
-                appInterfacePane(thread)
-                    .frame(width: mode == .split ? appPaneWidth : nil)
-            }
-        }
+        AppSplitSurface(mode: mode, paneWidth: appPaneWidth,
+                        feed: { AnyView(nativeFeed(thread)) },
+                        handle: { AnyView(appPaneResizeHandle(width: $0)) },
+                        pane: { AnyView(appInterfacePane(thread)) })
     }
 
     @ViewBuilder private func appInterfacePane(_ thread: ChatThread) -> some View {
@@ -654,7 +652,7 @@ struct NativeChatView: View {
                            selection: groupAppSelBinding(thread),
                            paneWidth: appPaneWidth,
                            feed: { AnyView(nativeFeed(thread)) },
-                           handle: { AnyView(appPaneResizeHandle) },
+                           handle: { AnyView(appPaneResizeHandle(width: $0)) },
                            pane: { appID in
                                AnyView(groupAppPane(thread, app: appID))
                            })
@@ -686,7 +684,7 @@ struct NativeChatView: View {
                     .font(.system(size: 12, weight: .medium))
             }
             appModeButton(.split, binding) {
-                Image(systemName: "rectangle.split.2x1")
+                AppSplitModeIcon()
                     .font(.system(size: 12, weight: .medium))
             }
             appModeButton(.interface, binding) {
@@ -718,7 +716,7 @@ struct NativeChatView: View {
         .help(mode.rawValue)
     }
 
-    private var appPaneResizeHandle: some View {
+    private func appPaneResizeHandle(width: Double) -> some View {
         Divider()
             .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()))
             .onHover { inside in
@@ -727,7 +725,7 @@ struct NativeChatView: View {
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { v in
-                        let start = appPaneDragStart ?? appPaneWidth
+                        let start = appPaneDragStart ?? width
                         appPaneDragStart = start
                         // The sidebar sits on the RIGHT: dragging left grows it.
                         appPaneWidth = min(640, max(260, start - v.translation.width))
@@ -1050,7 +1048,7 @@ struct NativeChatView: View {
                         .font(.system(size: 12, weight: .medium))
                 }
                 appModeButton(.split, binding) {
-                    Image(systemName: "rectangle.split.2x1")
+                    AppSplitModeIcon()
                         .font(.system(size: 12, weight: .medium))
                 }
                 appModeButton(.interface, binding) {
@@ -2123,7 +2121,7 @@ private struct GroupThreadSurface: View {
     @Binding var selection: String?
     let paneWidth: Double
     let feed: () -> AnyView
-    let handle: () -> AnyView
+    let handle: (Double) -> AnyView
     let pane: (String) -> AnyView
 
     // The app the pane shows: the sticky pick while it's still added, else
@@ -2137,14 +2135,82 @@ private struct GroupThreadSurface: View {
 
     var body: some View {
         if let app = activeApp, mode != .chat {
-            HStack(spacing: 0) {
-                if mode != .interface { feed() }
-                if mode == .split { handle() }
-                pane(app)
-                    .frame(width: mode == .split ? paneWidth : nil)
-            }
+            AppSplitSurface(mode: mode, paneWidth: paneWidth,
+                            feed: feed, handle: handle, pane: { pane(app) })
         } else {
             feed()
+        }
+    }
+}
+
+private struct AppSplitStackedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var appSplitStacked: Bool {
+        get { self[AppSplitStackedKey.self] }
+        set { self[AppSplitStackedKey.self] = newValue }
+    }
+}
+
+private struct AppSplitModeIcon: View {
+    @Environment(\.appSplitStacked) private var stacked
+
+    var body: some View {
+        Image(systemName: stacked ? "rectangle.split.1x2" : "rectangle.split.2x1")
+    }
+}
+
+// Budget the split from its actual container, including parked space panes.
+// AnyLayout preserves feed/webview identity when resizing changes the axis.
+private struct AppSplitSurface: View {
+    static let minimumHorizontalWidth: CGFloat = 641
+    // Stable IDs retain the conversation and app state when their order changes.
+    private enum Part: Hashable { case chat, divider, interface }
+
+    let mode: NativeChatView.AppViewMode
+    let paneWidth: Double
+    let feed: () -> AnyView
+    let handle: (Double) -> AnyView
+    let pane: () -> AnyView
+
+    var body: some View {
+        GeometryReader { geometry in
+            let horizontal = geometry.size.width >= Self.minimumHorizontalWidth
+            let width = min(paneWidth, max(0, geometry.size.width - 321))
+            let layout = horizontal
+                ? AnyLayout(HStackLayout(spacing: 0))
+                : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                ForEach(horizontal ? [Part.chat, .divider, .interface]
+                                   : [Part.interface, .divider, .chat], id: \.self) { part in
+                    switch part {
+                    case .chat:
+                        if mode != .interface {
+                            feed()
+                                .frame(minWidth: 0, maxWidth: .infinity,
+                                       minHeight: 0, maxHeight: .infinity)
+                        }
+                    case .divider:
+                        if mode == .split {
+                            if horizontal {
+                                handle(width)
+                            } else {
+                                Divider()
+                            }
+                        }
+                    case .interface:
+                        if mode != .chat {
+                            pane()
+                                .frame(minWidth: 0, maxWidth: .infinity,
+                                       minHeight: 0, maxHeight: .infinity)
+                                .frame(width: mode == .split && horizontal ? width : nil)
+                        }
+                    }
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
         }
     }
 }
