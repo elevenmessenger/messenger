@@ -21,6 +21,7 @@ struct SpaceProfileSheet: View {
     @State private var levels: [TierRow] = []
     @State private var shownLevels: [String: Bool] = [:]
     @State private var photoData: Data?
+    @State private var removePhoto = false
     @State private var choosingPhoto = false
     @State private var showMembership = false
     @State private var loaded = false
@@ -157,6 +158,7 @@ struct SpaceProfileSheet: View {
                     }.value
                     guard let data else { error = "Couldn’t read that image. Try another file."; return }
                     photoData = data
+                    removePhoto = false
                     error = nil
                 }
             case .failure:
@@ -174,15 +176,28 @@ struct SpaceProfileSheet: View {
         }
     }
 
+    private var hasPhoto: Bool { photoData != nil || (!removePhoto && (me?.avatar?.isEmpty == false)) }
+
     private var photoEditor: some View {
         VStack(spacing: 8) {
-            if let photoData, let image = NSImage(data: photoData) {
-                Image(nsImage: image).resizable().scaledToFill()
-                    .frame(width: 72, height: 72).clipShape(Circle())
-            } else {
-                NativeChatView.ThreadAvatar(title: name, source: me.flatMap(store.avatarSource(for:)), size: 72)
+            Group {
+                if let photoData, let image = NSImage(data: photoData) {
+                    Image(nsImage: image).resizable().scaledToFill()
+                        .frame(width: 72, height: 72).clipShape(Circle())
+                } else {
+                    NativeChatView.ThreadAvatar(title: name, source: removePhoto ? nil : me.flatMap(store.avatarSource(for:)), size: 72)
+                }
             }
-            Button(me?.avatar == nil && photoData == nil ? "Add Photo…" : "Change Photo…") {
+            .overlay(alignment: .topTrailing) {
+                if hasPhoto {
+                    AvatarRemoveButton {
+                        photoData = nil
+                        removePhoto = true
+                        error = nil
+                    }
+                }
+            }
+            Button(!hasPhoto ? "Add Photo…" : "Change Photo…") {
                 choosingPhoto = true
             }
             .disabled(!hasKey)
@@ -226,7 +241,13 @@ struct SpaceProfileSheet: View {
         Task {
             defer { busy = false }
             // Record each completed step: retry only the settings still unsaved.
-            if let photoData {
+            if removePhoto {
+                guard await store.removeProfilePhoto() else {
+                    error = "Couldn’t remove your photo. Try again."
+                    return
+                }
+                removePhoto = false
+            } else if let photoData {
                 switch await store.setProfilePhoto(photoData, alt: me?.avatarAlt ?? "") {
                 case .published: self.photoData = nil
                 case .tooBig: error = "That photo is too large. Choose a smaller image."; return

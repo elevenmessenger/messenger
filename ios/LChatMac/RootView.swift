@@ -19,6 +19,23 @@ struct RailProfileAvatarKey: PreferenceKey {
     }
 }
 
+// The chat consumes the window's assigned size; it must not determine the
+// window's minimum/ideal size. In particular, the lazy transcript's minimum
+// height comes from its current viewport. Letting scene-window size queries
+// measure that same transcript feeds layout back into itself on focus changes.
+struct WindowViewport<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    var body: some View {
+        GeometryReader { geometry in
+            content.frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .ignoresSafeArea()
+    }
+}
+
 // Native layout: a fixed server rail on the left, the selected instance's
 // NATIVE chat surface on the right. A plain HStack (not NavigationSplitView)
 // keeps the rail always visible — no collapse / "Hide Sidebar" toggle. The
@@ -151,7 +168,7 @@ struct RootView: View {
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
         // The photo / video lightboxes, zooming out of their bubble over black.
-        .overlay { LightboxLayer(state: app.lightboxes) }
+        .overlay { LightboxLayer(state: app.lightboxes).ignoresSafeArea() }
         // Drop-to-attach for the WHOLE window. An AppKit catcher, not a
         // SwiftUI .onDrop: AppKit hands a drag to the deepest REGISTERED view
         // under the cursor, so the composer's NSTextView (whose default drop

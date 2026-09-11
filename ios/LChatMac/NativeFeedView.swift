@@ -105,6 +105,26 @@ struct NativeFeedView: View {
     private final class FrameStore: ObservableObject {
         var rows: [Int64: CGRect] = [:]
         var viewport: CGSize = .zero
+        // Keep the previous text size's bottom reading: onChange may run
+        // after geometry has already been replaced by the enlarged rows.
+        var textLayout: (size: CGFloat, nearBottom: Bool)?
+        var previousTextLayout: (size: CGFloat, nearBottom: Bool)?
+
+        func recordTextLayout(size: CGFloat, lastRow: CGRect) {
+            if let textLayout, textLayout.size != size {
+                previousTextLayout = textLayout
+            }
+            textLayout = (size, FeedGeometry.isNearBottom(
+                lastRow: lastRow, viewportHeight: viewport.height))
+        }
+
+        func wasNearBottom(textSize: CGFloat) -> Bool? {
+            if let textLayout, textLayout.size == textSize { return textLayout.nearBottom }
+            if let previousTextLayout, previousTextLayout.size == textSize {
+                return previousTextLayout.nearBottom
+            }
+            return nil
+        }
         // RootView keeps every opened instance's pane MOUNTED at opacity 0, so
         // hidden panes share the visible one's frame; the swipe monitor must
         // only act for the pane actually on screen. A box (not view state) so
@@ -374,9 +394,8 @@ struct NativeFeedView: View {
     // True while a horizontal swipe is actively dragging the gutter — the
     // zero-delta release event snaps only when a drag was in flight.
     @State private var draggingTimes = false
-    // The bubble stage is sized from the VIEWPORT (minus row padding 20, run
-    // spacer 48, and the gutter — reserved whether or not it's on screen, so
-    // revealing times never resizes a bubble), capped at a readable measure.
+    // Use the viewport minus equal 14pt margins on either side.
+    // Timestamp space is only needed while timestamps are revealed.
     // State, not a frame-store read: window resizes must re-render the rows.
     static let timeGutter: CGFloat = 44
     @State private var stageWidth: CGFloat = 368
@@ -384,11 +403,10 @@ struct NativeFeedView: View {
 
     private func updateStageWidth(_ viewport: CGSize) {
         viewportHeight = viewport.height
-        // Quantised to 16pt steps: a live divider drag fires per-pixel size
-        // changes, and re-wrapping every row each tick is the flashing/jumping
-        // Paul saw — most ticks now change nothing.
-        let raw = min(660, max(300, viewport.width - 20 - 48 - Self.timeGutter))
-        let stepped = (raw / 16).rounded(.down) * 16
+        // Quantise wider panes to 16pt steps to limit rewrapping during a
+        // divider drag. Narrow panes use every point to keep margins equal.
+        let raw = min(660, max(0, viewport.width - 28))
+        let stepped = viewport.width < 480 ? raw : (raw / 16).rounded(.down) * 16
         if stepped != stageWidth { stageWidth = stepped }
     }
 
@@ -570,13 +588,36 @@ struct NativeFeedView: View {
     // pane can sit BESIDE it (spec §6). The paneFrame tracking stays on this
     // column: the times-gutter swipe must never claim scrolls made over the
     // docked pane's own lists.
+    // Pagination follows the viewport, not row onAppear: all loaded rows now
+    // stay mounted, and mounting a page must not fetch every preceding page.
+    private func loadOlderAtStart(_ proxy: ScrollViewProxy) {
+        guard settled, isActive, model.ready, !model.exhausted,
+              let oldest = model.feedMessages.first?.id else { return }
+        refreshCentreRef()
+        Task {
+            await model.loadOlder()
+            guard model.feedMessages.first?.id != oldest else { return }
+            DispatchQueue.main.async {
+                // Keep the reader's latest position, including any scrolling
+                // they did while the page was being fetched and decrypted.
+                if let ref = frames.centreRef,
+                   model.feedMessages.contains(where: { $0.id == ref.rowID }) {
+                    proxy.scrollTo(ref.rowID, anchor: UnitPoint(x: 0, y: ref.fraction))
+                } else {
+                    proxy.scrollTo(oldest, anchor: .top)
+                }
+            }
+        }
+    }
+
     private var feedAndComposer: some View {
         ScrollViewReader { proxy in
-            // A ScrollView + LazyVStack, NOT a List: List's NSTableView-backed
-            // rows clip their bounds, which beheaded the wave animation — stack
-            // children can overdraw their row freely.
+            // Lay out the loaded page explicitly. SwiftUI's lazy-row phase
+            // cache was repeatedly invalidating row phases in the hang samples.
+            // A regular stack keeps row lifetimes stable through visibility and
+            // size changes and reports the actual height of tall messages.
             ScrollView {
-                LazyVStack(spacing: 0) {
+                VStack(spacing: 0) {
                     if let appIntro, model.ready, model.exhausted || model.feedMessages.isEmpty {
                         Text(appIntro)
                             .font(.system(size: 13))
@@ -615,56 +656,13 @@ struct NativeFeedView: View {
                                 // no @Published, so the write invalidates nothing
                                 // (see FrameStore) — this keeps `rows` just as
                                 // current, minus the observation.
-                                let _ = (frames.rows[m.id] = g.frame(in: .named("feed")))
+                                let rect = g.frame(in: .named("feed"))
+                                let _ = (frames.rows[m.id] = rect)
+                                let _ = m.id == model.feedMessages.last?.id
+                                    ? frames.recordTextLayout(size: chatFontSize, lastRow: rect) : ()
                                 Color.clear
                                     .onDisappear { frames.rows.removeValue(forKey: m.id) }
                             })
-                            // Scroll-back: the oldest row materialising means the
-                            // reader is nearing the top — fold the previous page,
-                            // then re-anchor it so history grows upward without
-                            // the viewport jumping (the web's prepend anchoring).
-                            .onAppear {
-                                // Fire while the reader is still ~8 rows from
-                                // the top: the page splices in off-screen and
-                                // the seam is never visible at reading pace.
-                                // model.loadOlder self-gates (ready flag +
-                                // cooldown), so a prepend can't cascade-load
-                                // the whole history. The `settled` gate stops
-                                // the opening pin-jump (which transiently
-                                // materialises top rows) from prefetching
-                                // pages nobody asked for.
-                                guard settled, i < 8, model.ready, !model.exhausted else { return }
-                                let anchorID = m.id
-                                // The trigger row often materialises while still
-                                // ABOVE the viewport (lazy lookahead), so its own
-                                // position is useless for restoring. Anchor on
-                                // whichever row is closest to the viewport's
-                                // centre instead — solidly on screen, valid
-                                // UnitPoint — and put IT back exactly where it
-                                // was, after the prepend has laid out.
-                                refreshCentreRef()
-                                Task {
-                                    await model.loadOlder()
-                                    guard model.feedMessages.first?.id != anchorID else { return }
-                                    // The reading is taken at the LAST moment the
-                                    // reader moved the feed (frames.centreRef),
-                                    // not at the moment this fetch started: a page
-                                    // is a network round-trip plus a decrypt, and
-                                    // whatever they scrolled or dragged through it
-                                    // would otherwise be undone — the feed
-                                    // scrolling itself back a screenful for no
-                                    // reason the reader can see.
-                                    DispatchQueue.main.async {
-                                        if let ref = frames.centreRef,
-                                           model.feedMessages.contains(where: { $0.id == ref.rowID }) {
-                                            proxy.scrollTo(ref.rowID,
-                                                           anchor: UnitPoint(x: 0, y: ref.fraction))
-                                        } else {
-                                            proxy.scrollTo(anchorID, anchor: .top)
-                                        }
-                                    }
-                                }
-                            }
                             // Optimistic send (web parity): the copy already shows
                             // instantly and the confirm swaps it in place; once it's
                             // gone slow (5s unconfirmed) the bubble dims, with a
@@ -685,41 +683,31 @@ struct NativeFeedView: View {
                         .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
                         .transition(.opacity)
                     }
-                    // The pin target: a fixed-height sentinel BELOW the last
-                    // row. scrollTo(lastRow) computes against the row's
-                    // ESTIMATED height while it's unmaterialised — a tall
-                    // final message lands the feed one message short, and
-                    // every retry redoes the same wrong math. The sentinel's
-                    // height is exact, so "sentinel at the bottom" is always
-                    // truly the bottom.
+                    // A fixed-height target below the last row keeps bottom
+                    // scrolling independent of that message's height.
                     Color.clear.frame(height: 1).id(Self.bottomSentinel)
                 }
                 .padding(.vertical, 6)
-                // settleBottomGently's stale-size unlock: a sub-point of
-                // padding, flipped on a failed verify, invalidates the column
-                // so the lazy stack reports a fresh content size — a row
-                // growing INSIDE it doesn't (measured; see that loop).
+                // A bounded fallback for a scroll correction whose size
+                // measurement has not caught up with the latest layout.
                 .padding(.bottom, layoutNudge)
                 // Short chats read from the TOP: without this the bottom
                 // anchor bottom-aligns content shorter than the viewport.
                 .frame(minHeight: max(0, viewportHeight), alignment: .top)
-                // Jump-button geometry probe: the CONTAINER's frame, not the
-                // bottom sentinel's — a leaf row gets pruned by LazyVStack
-                // once it's far enough off-screen (see the per-row probe
-                // above, which does exactly that on .onDisappear), so reading
-                // gap off the sentinel would freeze the wrong value the
-                // moment it's culled, well before a real "moderate scroll"
-                // threshold. The VStack's own extent is never culled — SwiftUI
-                // needs it for the scroll math regardless of which rows are
-                // realised — so its maxY always reflects the true content
-                // bottom. State only flips at the threshold crossing, so
-                // scrolling itself never re-renders the feed.
+                // Use the whole transcript extent for jump-button visibility
+                // and top-of-history pagination. State only changes when the
+                // relevant threshold is crossed.
                 .background(GeometryReader { g in
-                    let gap = g.frame(in: .named("feed")).maxY - frames.viewport.height
+                    let frame = g.frame(in: .named("feed"))
+                    let gap = frame.maxY - frames.viewport.height
+                    let nearStart = frame.minY > -400
                     Color.clear
                         .onAppear {
                             updateJumpButtonVisible(gap: gap)
                             updateScrollerInset(contentWidth: g.size.width)
+                        }
+                        .onChange(of: nearStart) { _, near in
+                            if near { loadOlderAtStart(proxy) }
                         }
                         .onChange(of: gap) { _, gap in updateJumpButtonVisible(gap: gap) }
                         .onChange(of: g.size.width) { _, w in updateScrollerInset(contentWidth: w) }
@@ -921,25 +909,14 @@ struct NativeFeedView: View {
                 // tracking loop, and this one is still inside a view update.
                 DispatchQueue.main.async { scope.popUpMenu(for: m.id) }
             }
-            // A Text Size change (⌘+/⌘−, Settings slider) relayouts every row
-            // at once; a shrink can leave the scroll offset clamped past the
-            // new content end — a fully blank feed, the same wedge the
-            // message-arrival handler guards against (and which un-wedged
-            // itself only on the next arrival). Re-pin immediately when the
-            // reader was at the bottom; from deep in history, give layout a
-            // beat and rescue only if the viewport actually came up empty, so
-            // a scrolled-back reader isn't yanked to the newest message.
-            .onChange(of: chatFontSize) { _, _ in
-                // Every row re-lays out at a new height. Through the one entry
-                // point, which hands a revealed feed to the gentle loop — its
-                // layout nudge is exactly the cure for a column whose content
-                // size just changed under the offset (a heavy loop here jolted
-                // a visible pane to the top of history on its first failed
-                // verify). The gate is the shared one, tall-newest-row
-                // included.
-                let nearBottom = FeedGeometry.isNearBottom(
-                    lastRow: model.feedMessages.last.flatMap { frames.rows[$0.id] },
-                    viewportHeight: frames.viewport.height)
+            // Decide from the old text size's geometry. The new row frames
+            // can arrive before onChange, making a reader who was at the
+            // bottom look as if they deliberately scrolled into history.
+            .onChange(of: chatFontSize) { oldSize, _ in
+                let nearBottom = frames.wasNearBottom(textSize: oldSize)
+                    ?? FeedGeometry.isNearBottom(
+                        lastRow: model.feedMessages.last.flatMap { frames.rows[$0.id] },
+                        viewportHeight: frames.viewport.height)
                 if nearBottom {
                     pinUntilSettled(proxy)
                     return
@@ -985,9 +962,7 @@ struct NativeFeedView: View {
                 let count = model.messages.count
                 DispatchQueue.main.async { span.end("\(count) messages") }
             }
-            // Anchor to the bottom BEFORE first layout — a parked/prewarmed
-            // model arrives with messages already folded, and the onAppear pin
-            // races layout and loses (the land-at-top bug, same as iOS).
+            // Start at the newest message before the first visible layout.
             .defaultScrollAnchor(.bottom)
             // The feed reveals only once history has folded AND the pin has
             // verifiably landed — a parked chat settles in a frame or two, a
@@ -1833,10 +1808,13 @@ struct NativeFeedView: View {
             separatorRow(separator, at: m.at)
         }
         HStack(spacing: 0) {
-            if m.mine && !theme.transcript { Spacer(minLength: 48) }
+            if m.mine && !theme.transcript { Spacer(minLength: 0) }
             MessageBubble(message: m, showSender: (isGroup || theme.transcript) && startsRun,
                           senderName: model.senderName(m),
                    senderAvatar: m.raw.uid.flatMap(mentionAvatar),
+                          onAvatarTap: { source, image, frame in
+                              openSenderAvatar(source, image: image, frame: frame, name: model.senderName(m))
+                          },
                           theme: theme,
                           onJump: { target in jump(to: target, proxy: proxy) },
                           onOpenThread: { root in openThread(root) },
@@ -1887,18 +1865,14 @@ struct NativeFeedView: View {
                               app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                         sourceFrame: frame)
                           })
-                // A FIXED-width stage for the bubble (it aligns to its side
-                // within), sized as if the gutter were always present. Only
-                // YOUR bubbles slide (explicit offset) when times reveal —
-                // their bubbles are already clear of the gutter and never move.
-                .frame(width: stageWidth,
+                // Reclaim timestamp space when hidden, including in narrow
+                // app splits. Keep revealed times clear of the message text.
+                .frame(width: max(0, stageWidth - timesReveal),
                        alignment: m.mine && !theme.transcript ? .trailing : .leading)
                 .offset(x: m.mine && !theme.transcript ? -timesReveal : 0)
-            if !m.mine || theme.transcript { Spacer(minLength: 48) }
+            if !m.mine || theme.transcript { Spacer(minLength: 0) }
         }
-        // The time never participates in layout — it's a trailing overlay that
-        // slides/fades in place, so row widths are constant and the LazyVStack
-        // can't re-centre anything as the gutter reveals.
+        // Times occupy the trailing space released by the narrower bubble.
         .overlay(alignment: .trailing) {
             if timesReveal > 0 {
                 Text(chatTime(m.at))
@@ -1909,10 +1883,9 @@ struct NativeFeedView: View {
                     .opacity(timesReveal / Self.timeGutter)
             }
         }
-        // Leading 14 aligns the bubbles' left gutter with the chat header's
-        // (its avatar sits at 14pt).
+        // Keep Gather's separator spacing and the header's 14pt side insets.
         .padding(EdgeInsets(top: themeName == "gather" && separator != nil ? 2 : (startsRun ? 8 : 2),
-                            leading: 14, bottom: 2, trailing: 10))
+                            leading: 14, bottom: 2, trailing: 14))
         .jumpWave(on: m.id == danceID, tick: danceTick)
     }
 
@@ -2618,6 +2591,19 @@ struct NativeFeedView: View {
         paneDraft = ""
     }
 
+    private func openSenderAvatar(_ source: AvatarSource, image: PlatformImage,
+                                  frame: CGRect, name: String) {
+        // A distinct presentation ID prevents a late decode from reopening a
+        // dismissed photo or replacing one clicked in the meantime.
+        let id = "avatar|" + UUID().uuidString
+        app.lightbox = LightboxItem(id: id, name: name, image: image, sourceFrame: frame)
+        Task {
+            guard let full = await BlobImageLoader.shared.image(source),
+                  app.lightbox?.id == id else { return }
+            app.lightbox = LightboxItem(id: id, name: name, image: full, sourceFrame: frame)
+        }
+    }
+
     // The feed hands the lightbox its downsampled thumbnail so the zoom opens
     // instantly; the full-fidelity decode (off-main, cached under its own size
     // class) swaps in underneath once it lands — unless the lightbox has
@@ -2722,6 +2708,9 @@ struct NativeFeedView: View {
         MessageBubble(message: m, showSender: showSender,
                       senderName: model.senderName(m),
                    senderAvatar: m.raw.uid.flatMap(mentionAvatar),
+                          onAvatarTap: { source, image, frame in
+                              openSenderAvatar(source, image: image, frame: frame, name: model.senderName(m))
+                          },
                       theme: theme,
                       blobSource: { att in model.blobSource(att) },
                       onImageTap: { att, image, frame in
@@ -3814,4 +3803,3 @@ struct MessageComposerBar<Panel: View>: View {
         .padding(.top, 6)
     }
 }
-

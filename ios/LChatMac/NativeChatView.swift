@@ -124,19 +124,25 @@ struct NativeChatView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                if collapsed {
-                    avatarRail
-                } else {
-                    listHeader
-                    threadList
+        GeometryReader { geometry in
+            let width = collapsed ? 76 : min(listWidth, max(170, geometry.size.width - 361))
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    if collapsed {
+                        avatarRail
+                    } else {
+                        listHeader
+                        threadList
+                    }
                 }
+                .frame(width: width)
+                .background(theme.sidebar.resolved(scheme))
+                resizeHandle(width: width)
+                feedColumn
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.appSplitStacked,
+                                 geometry.size.width - width - 1 < AppSplitSurface.minimumHorizontalWidth)
             }
-            .frame(width: collapsed ? 76 : listWidth)
-            .background(theme.sidebar.resolved(scheme))
-            resizeHandle
-            feedColumn
         }
         .background(theme.panel.resolved(scheme))
         .preference(key: RailProfileAvatarKey.self,
@@ -471,7 +477,7 @@ struct NativeChatView: View {
 
     // A slim grab area over the divider; dragging resizes the list, and going
     // under the threshold collapses it to the avatar rail.
-    private var resizeHandle: some View {
+    private func resizeHandle(width: Double) -> some View {
         Divider()
             .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()))
             .onHover { inside in
@@ -480,7 +486,7 @@ struct NativeChatView: View {
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { v in
-                        let start = dragStartWidth ?? (collapsed ? 76 : listWidth)
+                        let start = dragStartWidth ?? width
                         dragStartWidth = start
                         listWidth = min(420, max(76, start + v.translation.width))
                     }
@@ -537,7 +543,7 @@ struct NativeChatView: View {
     }
 
     private func railAvatar(_ thread: ChatThread) -> some View {
-        ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph, symbol: AppIdentity.symbol(for: thread.appId), mark: AppIdentity.mark(for: thread.appId))
+        ThreadAvatar.chat(thread)
             .overlay(alignment: .topTrailing) {
                 if thread.unread {
                     Circle().fill(theme.accent.resolved(scheme))
@@ -632,18 +638,10 @@ struct NativeChatView: View {
     // the app's schema); anything else keeps the webview.
     @ViewBuilder private func companionSplit(_ thread: ChatThread) -> some View {
         let mode = appModes[thread.id] ?? .split
-        HStack(spacing: 0) {
-            if mode != .interface {
-                nativeFeed(thread)
-            }
-            if mode == .split {
-                appPaneResizeHandle
-            }
-            if mode != .chat {
-                appInterfacePane(thread)
-                    .frame(width: mode == .split ? appPaneWidth : nil)
-            }
-        }
+        AppSplitSurface(mode: mode, paneWidth: appPaneWidth,
+                        feed: { AnyView(nativeFeed(thread)) },
+                        handle: { AnyView(appPaneResizeHandle(width: $0)) },
+                        pane: { AnyView(appInterfacePane(thread)) })
     }
 
     @ViewBuilder private func appInterfacePane(_ thread: ChatThread) -> some View {
@@ -671,7 +669,7 @@ struct NativeChatView: View {
                            selection: groupAppSelBinding(thread),
                            paneWidth: appPaneWidth,
                            feed: { AnyView(nativeFeed(thread)) },
-                           handle: { AnyView(appPaneResizeHandle) },
+                           handle: { AnyView(appPaneResizeHandle(width: $0)) },
                            pane: { appID in
                                AnyView(groupAppPane(thread, app: appID))
                            })
@@ -703,11 +701,11 @@ struct NativeChatView: View {
                     .font(.system(size: 12, weight: .medium))
             }
             appModeButton(.split, binding) {
-                Image(systemName: "rectangle.split.2x1")
+                AppSplitModeIcon()
                     .font(.system(size: 12, weight: .medium))
             }
             appModeButton(.interface, binding) {
-                ThreadAvatar(title: t.title, source: t.avatar, size: 16)
+                ThreadAvatar.chat(t, size: 16)
             }
         }
         .padding(2)
@@ -735,7 +733,7 @@ struct NativeChatView: View {
         .help(mode.rawValue)
     }
 
-    private var appPaneResizeHandle: some View {
+    private func appPaneResizeHandle(width: Double) -> some View {
         Divider()
             .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()))
             .onHover { inside in
@@ -744,7 +742,7 @@ struct NativeChatView: View {
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { v in
-                        let start = appPaneDragStart ?? appPaneWidth
+                        let start = appPaneDragStart ?? width
                         appPaneDragStart = start
                         // The sidebar sits on the RIGHT: dragging left grows it.
                         appPaneWidth = min(640, max(260, start - v.translation.width))
@@ -808,7 +806,7 @@ struct NativeChatView: View {
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
             if themeName != "gather" || !collapsed {
-                ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId),
+                ThreadAvatar.chat(t, size: 34,
                              onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil,
                              onActivate: t.kind == "group" && store.isAdmin ? { editGroupSheetThread = t } : nil)
                     .accessibilityLabel(t.kind == "group" && store.isAdmin ? "Edit Group" : "\(t.title) avatar")
@@ -1069,7 +1067,7 @@ struct NativeChatView: View {
                         .font(.system(size: 12, weight: .medium))
                 }
                 appModeButton(.split, binding) {
-                    Image(systemName: "rectangle.split.2x1")
+                    AppSplitModeIcon()
                         .font(.system(size: 12, weight: .medium))
                 }
                 appModeButton(.interface, binding) {
@@ -1373,7 +1371,7 @@ struct NativeChatView: View {
                     .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
                 ForEach(Array(convoMatches.enumerated()), id: \.element.id) { i, t in
                     searchRow(index: i) {
-                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
+                        ThreadAvatar.chat(t, size: 24)
                         Text(t.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
                     }
                 }
@@ -1386,10 +1384,7 @@ struct NativeChatView: View {
                     .padding(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                 ForEach(Array(messageMatches.enumerated()), id: \.offset) { i, hit in
                     searchRow(index: convoMatches.count + i) {
-                        ThreadAvatar(title: hit.thread.title, source: hit.thread.avatar,
-                                     size: 24, glyph: hit.thread.glyph,
-                                     symbol: AppIdentity.symbol(for: hit.thread.appId),
-                                     mark: AppIdentity.mark(for: hit.thread.appId))
+                        ThreadAvatar.chat(hit.thread, size: 24)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(hit.thread.title)
                                 .font(.system(size: 12, weight: .medium)).lineLimit(1)
@@ -1728,7 +1723,7 @@ struct NativeChatView: View {
             if theme.chatListIcons {
                 threadListIcon(t)
             } else {
-                ThreadAvatar(title: t.title, source: t.avatar, size: theme.compactChatList ? 28 : 40, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph, symbol: AppIdentity.symbol(for: t.appId), mark: AppIdentity.mark(for: t.appId))
+                ThreadAvatar.chat(t, size: theme.compactChatList ? 28 : 40)
             }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
@@ -1827,6 +1822,18 @@ struct NativeChatView: View {
         /// A primary action, including for the initials placeholder. Used by the
         /// space profile editor and admin group editor; other taps open the photo.
         var onActivate: (() -> Void)? = nil
+
+        /// Keep a chat's identity consistent in the list, rail, header, and search results.
+        static func chat(_ thread: ChatThread, size: CGFloat = 40,
+                         onTap: ((PlatformImage, CGRect) -> Void)? = nil,
+                         onActivate: (() -> Void)? = nil) -> Self {
+            let isNotes = thread.kind == "self" && !thread.isApp
+            return Self(title: thread.title, source: isNotes ? nil : thread.avatar, size: size,
+                        photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph,
+                        symbol: isNotes ? "note.text" : AppIdentity.symbol(for: thread.appId),
+                        mark: AppIdentity.mark(for: thread.appId),
+                        onTap: isNotes ? nil : onTap, onActivate: onActivate)
+        }
 
         @State private var loadedAvatar: (source: AvatarSource, image: PlatformImage)?
         // SwiftUI reuses the header across chats. Never render (or open in
@@ -2189,7 +2196,7 @@ private struct GroupThreadSurface: View {
     @Binding var selection: String?
     let paneWidth: Double
     let feed: () -> AnyView
-    let handle: () -> AnyView
+    let handle: (Double) -> AnyView
     let pane: (String) -> AnyView
 
     // The app the pane shows: the sticky pick while it's still added, else
@@ -2203,14 +2210,82 @@ private struct GroupThreadSurface: View {
 
     var body: some View {
         if let app = activeApp, mode != .chat {
-            HStack(spacing: 0) {
-                if mode != .interface { feed() }
-                if mode == .split { handle() }
-                pane(app)
-                    .frame(width: mode == .split ? paneWidth : nil)
-            }
+            AppSplitSurface(mode: mode, paneWidth: paneWidth,
+                            feed: feed, handle: handle, pane: { pane(app) })
         } else {
             feed()
+        }
+    }
+}
+
+private struct AppSplitStackedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var appSplitStacked: Bool {
+        get { self[AppSplitStackedKey.self] }
+        set { self[AppSplitStackedKey.self] = newValue }
+    }
+}
+
+private struct AppSplitModeIcon: View {
+    @Environment(\.appSplitStacked) private var stacked
+
+    var body: some View {
+        Image(systemName: stacked ? "rectangle.split.1x2" : "rectangle.split.2x1")
+    }
+}
+
+// Budget the split from its actual container, including parked space panes.
+// AnyLayout preserves feed/webview identity when resizing changes the axis.
+private struct AppSplitSurface: View {
+    static let minimumHorizontalWidth: CGFloat = 641
+    // Stable IDs retain the conversation and app state when their order changes.
+    private enum Part: Hashable { case chat, divider, interface }
+
+    let mode: NativeChatView.AppViewMode
+    let paneWidth: Double
+    let feed: () -> AnyView
+    let handle: (Double) -> AnyView
+    let pane: () -> AnyView
+
+    var body: some View {
+        GeometryReader { geometry in
+            let horizontal = geometry.size.width >= Self.minimumHorizontalWidth
+            let width = min(paneWidth, max(0, geometry.size.width - 321))
+            let layout = horizontal
+                ? AnyLayout(HStackLayout(spacing: 0))
+                : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                ForEach(horizontal ? [Part.chat, .divider, .interface]
+                                   : [Part.interface, .divider, .chat], id: \.self) { part in
+                    switch part {
+                    case .chat:
+                        if mode != .interface {
+                            feed()
+                                .frame(minWidth: 0, maxWidth: .infinity,
+                                       minHeight: 0, maxHeight: .infinity)
+                        }
+                    case .divider:
+                        if mode == .split {
+                            if horizontal {
+                                handle(width)
+                            } else {
+                                Divider()
+                            }
+                        }
+                    case .interface:
+                        if mode != .chat {
+                            pane()
+                                .frame(minWidth: 0, maxWidth: .infinity,
+                                       minHeight: 0, maxHeight: .infinity)
+                                .frame(width: mode == .split && horizontal ? width : nil)
+                        }
+                    }
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
         }
     }
 }

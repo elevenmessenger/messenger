@@ -126,6 +126,7 @@ targets:
         LCHAT_MAC_SPARKLE_AUTOCHECK: "YES"
         PRODUCT_NAME: $(LCHAT_MAC_DISPLAY_NAME)
         PRODUCT_BUNDLE_IDENTIFIER: com.elevenmessenger.messenger.mac$(LCHAT_MAC_ALT_SUFFIX)
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: LChatMac/LChatMac.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: $(LCHAT_MAC_APPICON)
