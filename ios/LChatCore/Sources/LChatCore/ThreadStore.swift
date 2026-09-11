@@ -1881,6 +1881,28 @@ public final class ThreadStore: ObservableObject {
         return .published
     }
 
+    public func removeProfilePhoto() async -> Bool {
+        guard let api, await api.postAvatar(blobID: "", altBlob: "") else { return false }
+        await refresh()
+        // Keep the confirmed removal visible even if the refresh failed.
+        if let index = roster.firstIndex(where: { $0.user_id == myUserId }) {
+            roster[index].avatar = nil
+            roster[index].avatar_alt_blob = nil
+            roster[index].avatarAlt = nil
+        }
+        return true
+    }
+
+    public func removeGroupPhoto(_ thread: ChatThread) async -> Bool {
+        guard thread.kind == "group", let api,
+              await api.setThreadAvatar(thread: thread.id, blobID: "") else { return false }
+        await refresh()
+        if let index = threads.firstIndex(where: { $0.id == thread.id }) {
+            threads[index].avatar = nil
+        }
+        return true
+    }
+
     // The label post itself (crypto off main): true only when the server took
     // the blob. Shared by setScreenName and the parked-name publish above.
     private func publishLabel(_ name: String, ikB64: String) async -> Bool {

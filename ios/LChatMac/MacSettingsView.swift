@@ -36,8 +36,10 @@ struct MacSettingsView: View {
     @State private var choosingPhoto = false
     @State private var pickedPhoto: NSImage?
     @State private var currentPhoto: NSImage?
+    @State private var hasStoredPhoto = false
     @State private var savingPhoto = false
     @State private var photoNote: String?
+    @State private var photoLoadID = UUID()
 
     private var instance: SavedInstance? {
         app.instances.first { $0.id == selectedInstanceID } ?? app.instances.first
@@ -60,6 +62,7 @@ struct MacSettingsView: View {
                         Text(inst.displayName).tag(Optional(inst.id))
                     }
                 }
+                .disabled(savingPhoto)
                 // No Save button: Return or leaving the field commits an edit
                 // (self-gated on actual changes).
                 TextField("Display name", text: $name)
@@ -80,6 +83,12 @@ struct MacSettingsView: View {
                 // rather than a Photos picker: a Mac member reaches for a file.
                 HStack(spacing: 12) {
                     photoWell
+                        .overlay(alignment: .topTrailing) {
+                            if hasPhoto {
+                                AvatarRemoveButton { Task { await removePhoto() } }
+                                    .disabled(savingPhoto)
+                            }
+                        }
                     VStack(alignment: .leading, spacing: 2) {
                         Button(hasPhoto ? "Change photo…" : "Add a photo…") { choosingPhoto = true }
                             .disabled(savingPhoto)
@@ -188,6 +197,7 @@ struct MacSettingsView: View {
             photoNote = nil
             pickedPhoto = nil
             currentPhoto = nil
+            hasStoredPhoto = false
             loadAway()
             loadDMPrivacy()
             loadPaidLevels()
@@ -197,7 +207,7 @@ struct MacSettingsView: View {
 
     // MARK: profile photo (#1522)
 
-    private var hasPhoto: Bool { pickedPhoto != nil || currentPhoto != nil }
+    private var hasPhoto: Bool { pickedPhoto != nil || currentPhoto != nil || hasStoredPhoto }
 
     @ViewBuilder private var photoWell: some View {
         ZStack {
@@ -215,18 +225,42 @@ struct MacSettingsView: View {
 
     private func loadPhoto() {
         guard let inst = instance else { return }
+        let loadID = UUID()
+        photoLoadID = loadID
         Task {
             let store = ThreadStore(instance: inst)
             await store.refresh()
-            guard let me = store.roster.first(where: { $0.user_id == store.myUserId }),
-                  let source = store.avatarSource(for: me) else { return }
-            currentPhoto = await BlobImageLoader.shared.image(source, maxPixel: 128)
+            guard photoLoadID == loadID, instance?.id == inst.id,
+                  let me = store.roster.first(where: { $0.user_id == store.myUserId }) else { return }
+            hasStoredPhoto = me.avatar?.isEmpty == false
+            guard let source = store.avatarSource(for: me) else { return }
+            let image = await BlobImageLoader.shared.image(source, maxPixel: 128)
+            guard photoLoadID == loadID, instance?.id == inst.id else { return }
+            currentPhoto = image
         }
+    }
+
+    private func removePhoto() async {
+        guard !savingPhoto, let inst = instance else { return }
+        savingPhoto = true
+        photoLoadID = UUID()
+        photoNote = nil
+        defer { savingPhoto = false }
+        let store = ThreadStore(instance: inst)
+        guard await store.removeProfilePhoto() else {
+            photoNote = "Couldn’t remove your photo. Try again."
+            return
+        }
+        pickedPhoto = nil
+        currentPhoto = nil
+        hasStoredPhoto = false
+        photoNote = "Photo removed."
     }
 
     private func applyPhoto(_ url: URL) async {
         guard let inst = instance else { return }
         savingPhoto = true
+        photoLoadID = UUID()
         photoNote = nil
         defer { savingPhoto = false }
         // A file panel hands back a security-scoped URL; without the access

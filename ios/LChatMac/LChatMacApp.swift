@@ -50,9 +50,11 @@ struct LChatMacApp: App {
         // copies of the whole app UI. Windows for breaking specific features
         // out (a lightbox, an app) can be their own scenes later.
         Window("Eleven", id: "main") {
-            RootView()
-                .environmentObject(app)
-                .environmentObject(appDelegate.gentleReminder)
+            WindowViewport {
+                RootView()
+                    .environmentObject(app)
+                    .environmentObject(appDelegate.gentleReminder)
+            }
                 .frame(minWidth: 820, minHeight: 560)
                 .onAppear { appDelegate.appState = app }
                 .onOpenURL { url in

@@ -238,9 +238,12 @@ struct EditGroupSheet: View {
     @State private var savedOpen = false
     @State private var savedDefaultJoin = false
     @State private var photoData: Data?
+    @State private var removePhoto = false
     @State private var choosingPhoto = false
     @State private var busy = false
     @State private var error: String?
+
+    private var hasPhoto: Bool { photoData != nil || (!removePhoto && (current.avatar != nil)) }
 
     private var current: ChatThread { store.threads.first { $0.id == thread.id } ?? thread }
     private var autoName: String {
@@ -254,15 +257,26 @@ struct EditGroupSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Edit group").font(.headline)
             VStack(spacing: 8) {
-                if let photoData, let image = NSImage(data: photoData) {
-                    Image(nsImage: image).resizable().scaledToFill()
-                        .frame(width: 72, height: 72).clipShape(Circle())
-                        .accessibilityLabel("Group photo preview")
-                } else {
-                    NativeChatView.ThreadAvatar(title: name.isEmpty ? autoName : name,
-                                                source: current.avatar, size: 72)
+                Group {
+                    if let photoData, let image = NSImage(data: photoData) {
+                        Image(nsImage: image).resizable().scaledToFill()
+                            .frame(width: 72, height: 72).clipShape(Circle())
+                            .accessibilityLabel("Group photo preview")
+                    } else {
+                        NativeChatView.ThreadAvatar(title: name.isEmpty ? autoName : name,
+                                                    source: removePhoto ? nil : current.avatar, size: 72)
+                    }
                 }
-                Button(current.avatar == nil && photoData == nil ? "Add photo…" : "Change photo…") {
+                .overlay(alignment: .topTrailing) {
+                    if hasPhoto {
+                        AvatarRemoveButton {
+                            photoData = nil
+                            removePhoto = true
+                            error = nil
+                        }
+                    }
+                }
+                Button(!hasPhoto ? "Add photo…" : "Change photo…") {
                     choosingPhoto = true
                 }
             }
@@ -336,6 +350,7 @@ struct EditGroupSheet: View {
                     return
                 }
                 photoData = data
+                removePhoto = false
                 error = nil
             case .failure:
                 error = "Couldn’t open that image. Try again."
@@ -357,7 +372,13 @@ struct EditGroupSheet: View {
             defer { busy = false }
             // Remember each successful step so a partial failure can be retried.
             // Photo changes are staged until Save, so Cancel discards the preview.
-            if let photoData {
+            if removePhoto {
+                guard await store.removeGroupPhoto(current) else {
+                    error = "Couldn’t remove the group photo. Try again."
+                    return
+                }
+                removePhoto = false
+            } else if let photoData {
                 switch await store.setGroupPhoto(current, imageData: photoData) {
                 case .published: self.photoData = nil
                 case .tooBig:

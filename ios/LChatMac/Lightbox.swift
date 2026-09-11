@@ -1,8 +1,10 @@
 import LChatCore
 import SwiftUI
 import AVKit
+import Combine
 
 final class LightboxState: ObservableObject {
+    @Published var dismissRequest = 0
     @Published var photo: LightboxItem?
     @Published var video: VideoLightboxItem?
     @Published var youtube: YouTubeLightboxItem?
@@ -10,25 +12,142 @@ final class LightboxState: ObservableObject {
     var isPresented: Bool { photo != nil || video != nil || youtube != nil }
 }
 
-// A separate hosting tree is intentional. Observation isolation alone does
-// not isolate layout: the avatar's spring could still make the window's
-// entire chat tree repeatedly negotiate sizes in SwiftUI's layout engine.
-// The viewer takes its size from the window, never the other way around.
+// The viewer has its own native window. A nested NSHostingView still shares
+// AppKit layout invalidation and hit testing with SwiftUI's scene hosting view.
+// A child window follows the chat window without participating in its layout.
 struct LightboxLayer: NSViewRepresentable {
     let state: LightboxState
 
-    func makeNSView(context: Context) -> LightboxContainerView {
-        LightboxContainerView(state: state)
+    func makeNSView(context: Context) -> LightboxMountView {
+        LightboxMountView(state: state)
     }
 
-    func updateNSView(_ view: LightboxContainerView, context: Context) {
+    func updateNSView(_ view: LightboxMountView, context: Context) {
         view.update(state: state)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LightboxContainerView,
+    static func dismantleNSView(_ view: LightboxMountView, coordinator: ()) {
+        view.detach()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LightboxMountView,
                      context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: .zero)
     }
+}
+
+final class LightboxPanel: NSPanel {
+    var onEscape: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.keyCode == 53, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
+            onEscape?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+final class LightboxMountView: NSView {
+    let viewer: LightboxContainerView
+    private(set) var panel: LightboxPanel?
+    private var state: LightboxState
+    private var observation: AnyCancellable?
+    private var resizeObservation: NSObjectProtocol?
+    private weak var previousResponder: NSResponder?
+
+    init(state: LightboxState) {
+        self.state = state
+        viewer = LightboxContainerView(state: state)
+        super.init(frame: .zero)
+        observeState()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(state: LightboxState) {
+        guard self.state !== state else { return }
+        self.state = state
+        viewer.update(state: state)
+        observeState()
+        syncPresentation()
+    }
+
+    private func observeState() {
+        observation = state.objectWillChange.sink { [weak self] in
+            // @Published sends before the new value is installed. Also leave
+            // the avatar button's AppKit tracking before presenting a window.
+            DispatchQueue.main.async { self?.syncPresentation() }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        detach()
+        guard let window else { return }
+        let panel = LightboxPanel(contentRect: .zero, styleMask: [.borderless],
+                                  backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.animationBehavior = .none
+        panel.collectionBehavior = [.fullScreenAuxiliary]
+        panel.onEscape = { [weak self] in self?.state.dismissRequest += 1 }
+        panel.contentView = viewer
+        self.panel = panel
+        resizeObservation = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: window, queue: .main
+        ) { [weak self] _ in self?.syncFrame() }
+        syncFrame()
+        syncPresentation()
+    }
+
+    private func syncFrame() {
+        guard let window, let content = window.contentView else { return }
+        let frame = window.convertToScreen(content.convert(content.bounds, to: nil))
+        panel?.setFrame(frame, display: true)
+    }
+
+    private func syncPresentation() {
+        guard let window, let panel else { return }
+        if state.isPresented {
+            guard !panel.isVisible else { return }
+            previousResponder = window.firstResponder
+            syncFrame()
+            window.addChildWindow(panel, ordered: .above)
+            panel.makeKeyAndOrderFront(nil)
+        } else if panel.isVisible {
+            let restoreFocus = panel.isKeyWindow
+            window.removeChildWindow(panel)
+            panel.orderOut(nil)
+            if restoreFocus {
+                window.makeKey()
+                window.makeFirstResponder(previousResponder)
+            }
+            previousResponder = nil
+        }
+    }
+
+    func detach() {
+        if let resizeObservation { NotificationCenter.default.removeObserver(resizeObservation) }
+        resizeObservation = nil
+        if let panel { panel.parent?.removeChildWindow(panel) }
+        panel?.orderOut(nil)
+        panel?.contentView = nil
+        panel = nil
+        previousResponder = nil
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 final class LightboxContainerView: NSView {
@@ -40,6 +159,9 @@ final class LightboxContainerView: NSView {
         host = NSHostingView(rootView: LightboxContent(state: state))
         super.init(frame: .zero)
         host.sizingOptions = []
+        // Source frames use the full content window, including the hidden
+        // title bar. Do not inset this independent hosting tree a second time.
+        host.safeAreaRegions = []
         host.frame = bounds
         host.autoresizingMask = [.width, .height]
         addSubview(host)
@@ -53,6 +175,10 @@ final class LightboxContainerView: NSView {
         host.rootView = LightboxContent(state: state)
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        state.isPresented && host.performKeyEquivalent(with: event)
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         state.isPresented ? super.hitTest(point) : nil
     }
@@ -64,13 +190,16 @@ private struct LightboxContent: View {
     var body: some View {
         ZStack {
             if let item = state.photo {
-                LightboxOverlay(item: item) { state.photo = nil }
+                LightboxOverlay(item: item, dismissRequest: state.dismissRequest) {
+                    if state.photo?.id == item.id { state.photo = nil }
+                }
+                .id(item.id)
             }
             if let item = state.video {
-                VideoLightboxOverlay(item: item) { state.video = nil }
+                VideoLightboxOverlay(item: item, dismissRequest: state.dismissRequest) { state.video = nil }
             }
             if let item = state.youtube {
-                YouTubeLightboxOverlay(item: item) { state.youtube = nil }
+                YouTubeLightboxOverlay(item: item, dismissRequest: state.dismissRequest) { state.youtube = nil }
             }
         }
     }
@@ -95,10 +224,12 @@ struct LightboxItem: Identifiable {
 
 struct LightboxOverlay: View {
     let item: LightboxItem
+    var dismissRequest: Int = 0
     let onClose: () -> Void
 
     // Drives both the scrim fade and the zoom; flipped on with a spring in
     // onAppear, off + delayed teardown on close (so the zoom-back is visible).
+    @State private var closing = false
     @State private var shown = false
     // Live gesture values plus what they settle to, so a second pinch picks
     // up where the last left off.
@@ -155,6 +286,7 @@ struct LightboxOverlay: View {
             }
         }
         .ignoresSafeArea()
+        .onChange(of: dismissRequest) { _, _ in close() }
         .onAppear {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { shown = true }
         }
@@ -222,6 +354,8 @@ struct LightboxOverlay: View {
     }
 
     private func close() {
+        guard !closing else { return }
+        closing = true
         // Unzoom as part of the dismissal, or the fly-back to the bubble
         // starts from a transform the thumbnail never had.
         withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
@@ -248,6 +382,7 @@ struct VideoLightboxItem: Identifiable {
 // with an AVKit player that autoplays on arrival and never touches disk.
 struct VideoLightboxOverlay: View {
     let item: VideoLightboxItem
+    var dismissRequest: Int = 0
     let onClose: () -> Void
 
     @State private var shown = false
@@ -288,6 +423,7 @@ struct VideoLightboxOverlay: View {
             }
         }
         .ignoresSafeArea()
+        .onChange(of: dismissRequest) { _, _ in close() }
         .onAppear {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { shown = true }
             item.player.play()
@@ -337,6 +473,7 @@ struct YouTubeLightboxItem: Identifiable {
 // the shared embed (YouTubeEmbedView) at 16:9 capped to the viewport.
 struct YouTubeLightboxOverlay: View {
     let item: YouTubeLightboxItem
+    var dismissRequest: Int = 0
     let onClose: () -> Void
 
     @State private var shown = false
@@ -381,6 +518,7 @@ struct YouTubeLightboxOverlay: View {
             }
         }
         .ignoresSafeArea()
+        .onChange(of: dismissRequest) { _, _ in close() }
         .onAppear {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { shown = true }
         }

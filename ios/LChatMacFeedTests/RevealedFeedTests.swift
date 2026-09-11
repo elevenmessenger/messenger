@@ -44,6 +44,30 @@ final class RevealedFeedTests: MacFeedTestCase {
                        "the newest row is flush at the new size (offset \(offset(sv)), end \(endOffset(sv)))")
     }
 
+    func testTextSizeDecreaseKeepsNewestMessageAtBottom() {
+        let (model, thread) = makeModel(history() + [message(900, wall(lines: 40))])
+        knobs.fontSize = 16
+        let sv = mount(model, thread)
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 12)
+
+        knobs.fontSize = 11
+        pump(1.8)
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 12)
+    }
+
+    func testTextSizeChangeDoesNotPullScrollbackToNewestMessage() {
+        let (model, thread) = makeModel(history() + [message(900, wall(lines: 40))])
+        knobs.fontSize = 11
+        let sv = mount(model, thread)
+        scrollUp(sv, by: 1600)
+        pump(0.3)
+
+        knobs.fontSize = 16
+        pump(1.8)
+        XCTAssertGreaterThan(endOffset(sv) - offset(sv), 500,
+                             "changing text size must not pull a history reader to the bottom")
+    }
+
     // The rule itself, under duress. The pin verify is forced to fail three
     // times (the harness seam — an idle process cannot make a row land past
     // its estimate on cue, and that failed first verify is the measured

@@ -26,6 +26,13 @@ final class SpaceProfileTests: XCTestCase {
         }
     }
 
+    func testRemovingPhotoClearsPhotoAndDescriptionAndRequiresSuccess() async {
+        for status in [200, 403, 500] {
+            let removed = await api(status: status).postAvatar(blobID: "", altBlob: "")
+            XCTAssertEqual(removed, status == 200)
+        }
+    }
+
     func testDescriptionAndPhotoAltOpenWithTheSpaceKey() throws {
         let key = try GroupKey(rawKey: ECIES.randomAESKey())
         let body: [String: String] = [
@@ -86,7 +93,9 @@ private final class SpaceProfileProtocol: URLProtocol {
         case "/api/tiers/level/show": XCTAssertEqual(body["show"] as? Bool, false)
         case "/api/dm-privacy": XCTAssertEqual(body["dm_privacy"] as? String, "nobody")
         case "/api/presence": XCTAssertEqual(body["away"] as? Bool, true)
-        case "/api/avatar": XCTAssertEqual(body["alt_blob"] as? String, "sealed-alt")
+        case "/api/avatar":
+            XCTAssertEqual(body["alt_blob"] as? String,
+                           body["blob_id"] as? String == "" ? "" : "sealed-alt")
         case "/api/label": XCTAssertEqual(body["label_blob"] as? String, "sealed-name")
         default: XCTFail("Unexpected profile endpoint")
         }
