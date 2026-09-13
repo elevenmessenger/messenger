@@ -31,6 +31,44 @@ final class ShortChatFeedTests: XCTestCase {
 
     // ---- harness --------------------------------------------------------
 
+    func testSendConfirmationDoesNotReplayArrival() {
+        let history = messages(["Earlier message"])
+        var pending = messages(["My message"], startID: 1 << 62)[0]
+        pending.mine = true
+        pending.pending = true
+        pending.cid = "send-1"
+        pending.raw._cid = "send-1"
+        XCTAssertTrue(StockChatFeed.newestMessageArrived(history + [pending], after: history))
+
+        var confirmed = pending
+        confirmed.id = 421
+        confirmed.pending = false
+        confirmed.cid = nil
+        XCTAssertFalse(StockChatFeed.newestMessageArrived(
+            history + [confirmed], after: history + [pending]))
+        XCTAssertFalse(StockChatFeed.newestMessageArrived(
+            history + [confirmed], after: history + [confirmed]))
+
+        var next = pending
+        next.id += 1
+        next.cid = "send-2"
+        next.raw._cid = "send-2"
+        XCTAssertTrue(StockChatFeed.newestMessageArrived(
+            history + [confirmed, next], after: history + [confirmed]),
+            "identical text with a different client id is a new send")
+        XCTAssertFalse(StockChatFeed.newestMessageArrived(
+            history + [confirmed, next], after: history + [pending, next]),
+            "confirming an earlier send must not replay the later send")
+    }
+
+    func testIncomingMessageStillArrivesAndDeletionDoesNotReplayArrival() {
+        let old = messages(["First"])
+        let new = messages(["First", "Second"])
+        XCTAssertTrue(StockChatFeed.newestMessageArrived(new, after: old))
+        XCTAssertFalse(StockChatFeed.newestMessageArrived(old, after: new))
+        XCTAssertFalse(StockChatFeed.newestMessageArrived([], after: old))
+    }
+
     private func makeModel(texts: [String]) -> ChatFeedModel {
         let inst = SavedInstance(origin: "https://example.invalid",
                                  deviceToken: "tok", screenName: "Paul",
