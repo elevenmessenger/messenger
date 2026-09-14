@@ -2128,7 +2128,7 @@ struct NativeFeedView: View {
             case .composerInsert(let text):
                 // A panel acting on the composer (an /emoji tap) — inserted at
                 // the caret, like the web's insertAtCaret.
-                composerController.insert(text, replacingUTF16: nil)
+                composerController.insert(emojiOnlyCount(text) > 0 ? EmojiSkinTone.preferred.applying(to: text) : text, replacingUTF16: nil)
                 composerFocused = true
             case .notice(let from, let text):
                 // A command's private "only visible to you" reply — the same
@@ -3307,6 +3307,7 @@ struct MessageComposerBar<Panel: View>: View {
     let focusOnActivate: Bool
     let settled: Bool
     let formatAsYouType: Bool
+    @AppStorage(EmojiSkinTone.preferenceKey) private var emojiSkinTone = EmojiSkinTone.standard.rawValue
     // Typeahead inputs (the web shell.js typeaheadItems' arguments).
     let roster: [RosterEntry]
     let myUserId: String
@@ -3456,6 +3457,7 @@ struct MessageComposerBar<Panel: View>: View {
         // The thread's live command rows landing re-ranks an open "/" menu —
         // this stands in for the direct refreshTypeahead() the container's
         // command-host sink used to make when the state all lived together.
+        .onChange(of: emojiSkinTone) { _, _ in refreshTypeahead() }
         .onChange(of: hostRows) { _, _ in refreshTypeahead() }
     }
 
