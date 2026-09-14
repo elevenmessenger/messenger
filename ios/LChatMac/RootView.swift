@@ -2,6 +2,23 @@ import LChatCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension Notification.Name {
+    static let gatherEditProfile = Notification.Name("gatherEditProfile")
+}
+
+struct RailProfileAvatar: Equatable {
+    let spaceID: String
+    let title: String
+    let source: AvatarSource?
+}
+
+struct RailProfileAvatarKey: PreferenceKey {
+    static var defaultValue: RailProfileAvatar? { nil }
+    static func reduce(value: inout RailProfileAvatar?, nextValue: () -> RailProfileAvatar?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
 // The chat consumes the window's assigned size; it must not determine the
 // window's minimum/ideal size. In particular, the lazy transcript's minimum
 // height comes from its current viewport. Letting scene-window size queries
@@ -26,6 +43,8 @@ struct WindowViewport<Content: View>: View {
 // as the drag region (NativeChatView's window-drag monitor).
 struct RootView: View {
     @EnvironmentObject var app: MacAppState
+    @AppStorage("nativeTheme") private var themeName = "classic"
+    @Environment(\.colorScheme) private var colorScheme
 
     // Chats whose pane has been created. Once opened, a pane stays mounted
     // (just hidden) so switching back is instant — models stay parked, sockets live.
@@ -75,11 +94,29 @@ struct RootView: View {
         HStack(spacing: 0) {
             Sidebar()
                 .frame(width: 76)
+                .padding(.bottom, themeName == "gather" ? 58 : 0)
+                .background(themeName == "gather"
+                    ? ChatTheme.gather.sidebar.resolved(colorScheme) : Color.clear)
             Divider()
             detail
         }
         .ignoresSafeArea()
         .coordinateSpace(.named(RailTooltip.space))
+        // Reserve a fixed footer below the scrolling spaces for the active
+        // space's profile. Parked panes publish no avatar preference.
+        .overlayPreferenceValue(RailProfileAvatarKey.self) { profile in
+            if themeName == "gather", let profile {
+                NativeChatView.ThreadAvatar(title: profile.title, source: profile.source, size: 34,
+                    onActivate: {
+                        NotificationCenter.default.post(name: .gatherEditProfile, object: profile.spaceID)
+                    })
+                    .help("Edit Profile")
+                    .accessibilityLabel("Edit Profile")
+                    .frame(width: 76)
+                    .padding(.bottom, 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            }
+        }
         // The rail is narrow and clips, so the hover label is drawn here, over the
         // whole window, positioned to the right of the hovered icon.
         .overlayPreferenceValue(RailTooltipKey.self) { info in

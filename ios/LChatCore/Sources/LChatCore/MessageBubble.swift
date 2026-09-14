@@ -750,7 +750,7 @@ public struct MessageBubble: View {
             MDBlockListView(
                 blocks: Self.cachedTree(message.text),
                 ctx: MDContext(fontSize: fontSize, ink: ink, mine: message.mine,
-                               mentions: mentionIndex))
+                               mentions: mentionIndex, lineSpacing: theme.messageLineSpacing))
             #if canImport(AppKit) && !targetEnvironment(macCatalyst)
             // Selectable AND right-clickable: the MessageRightClick catcher
             // above only claims right/ctrl-clicks, so left-drag selection
@@ -778,6 +778,7 @@ public struct MessageBubble: View {
         let ink: Color
         let mine: Bool
         let mentions: MentionIndex?
+        var lineSpacing: CGFloat = 2
     }
 
     // Blocks stack exactly as web's .bubble children do (6pt gaps). The two
@@ -809,7 +810,7 @@ public struct MessageBubble: View {
                    !(ctx.mentions?.mayMention(s) ?? false) {
                     Text(s)
                         .font(.system(size: ctx.fontSize))
-                        .lineSpacing(2)
+                        .lineSpacing(ctx.lineSpacing)
                 } else {
                     Text(MessageBubble.inlineText(children, ctx: ctx))
                         // The reading size comes from \.chatFontSize (web
@@ -817,7 +818,7 @@ public struct MessageBubble: View {
                         // or iOS's Dynamic Type body size; derived sizes keep
                         // the fixed ratios they've always had against it.
                         .font(.system(size: ctx.fontSize))
-                        .lineSpacing(2)
+                        .lineSpacing(ctx.lineSpacing)
                         .tint(ctx.ink) // links inherit the bubble's ink, underlined
                 }
             case .codeBlock(let text, _):
