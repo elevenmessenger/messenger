@@ -84,6 +84,7 @@ struct NativeChatView: View {
             matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
         ) { event in
             guard zones.isActive, let window = event.window,
+                  window === zones.feed.window || window === zones.list.window,
                   let content = window.contentView else { return event }
             // The viewer covers the header too. Its double-click zoom and
             // drag-to-pan must never become a window zoom or window drag.

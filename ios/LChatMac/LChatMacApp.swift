@@ -5,6 +5,7 @@ import WebKit
 import UserNotifications
 import Sparkle
 import os
+import Combine
 
 // Verification tap for the native-identity store (log stream --predicate
 // 'subsystem == "com.elevenmessenger.mac"'). Names, never keys.
@@ -64,11 +65,11 @@ struct LChatMacApp: App {
 #endif
     }
 
+    private var commandApp: MacAppState { SpaceWindows.shared.activeState ?? app }
+
     var body: some Scene {
-        // Window, NOT WindowGroup: the root surface is one window, full stop —
-        // WindowGroup let `open`/URL callbacks and reopen events spawn extra
-        // copies of the whole app UI. Windows for breaking specific features
-        // out (a lightbox, an app) can be their own scenes later.
+        // Keep one automatic root window so URL/reopen events cannot create
+        // duplicates. Additional Space windows are opened explicitly from the rail.
         Window("Eleven", id: "main") {
             WindowViewport {
                 RootView()
@@ -111,23 +112,23 @@ struct LChatMacApp: App {
                 // File → New Space: the goes-to-eleven create flow (the rail's
                 // "+"). ⇧⌘N, the new-container idiom. The Sidebar owns the
                 // sheet; it opens on the tick.
-                Button("New space") { app.requestCreateSpace() }
+                Button("New space") { commandApp.requestCreateSpace() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
-                    .disabled(app.instances.isEmpty)
+                    .disabled(commandApp.instances.isEmpty)
             }
             CommandGroup(after: .newItem) {
                 // A MENU shortcut, deliberately: a view-level hidden button
                 // lost ⌘F whenever a greedy first responder (a mini-app's
                 // WKWebView, a text view) swallowed the key equivalent — menu
                 // items win the same way ⌘C does.
-                Button("Find Chat…") { app.focusSearchTick += 1 }
+                Button("Find Chat…") { commandApp.focusSearchTick += 1 }
                     .keyboardShortcut("f", modifiers: .command)
                 // ⌘[ / ⌘] step through the chat list (Slack's ⌥↑/↓, in the
                 // bracket idiom Paul asked for). Ticks, not toggles — each
                 // press must fire even when the direction repeats.
-                Button("Previous Chat") { app.cycleChatTick -= 1 }
+                Button("Previous Chat") { commandApp.cycleChatTick -= 1 }
                     .keyboardShortcut("[", modifiers: .command)
-                Button("Next Chat") { app.cycleChatTick += 1 }
+                Button("Next Chat") { commandApp.cycleChatTick += 1 }
                     .keyboardShortcut("]", modifiers: .command)
             }
             // View → Make Text Bigger/Smaller (Messages' menu), stepping the
@@ -152,37 +153,37 @@ struct LChatMacApp: App {
             // either would swallow a view-level key equivalent — a menu item
             // wins first, the way ⌘C does.
             CommandMenu("Message") {
-                Button("Reply to Latest Message") { app.replyLatestTick += 1 }
+                Button("Reply to Latest Message") { commandApp.replyLatestTick += 1 }
                     .keyboardShortcut("r", modifiers: .command)
                 // ⌘R's thread-pane twin (thread-pane spec §3.5): opens the
                 // latest message's thread in the docked pane instead of
                 // staging a reply on the channel bar.
-                Button("Reply in Thread to Latest Message") { app.replyInThreadLatestTick += 1 }
+                Button("Reply in Thread to Latest Message") { commandApp.replyInThreadLatestTick += 1 }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
-                Button("React to Latest Message") { app.reactLatestTick += 1 }
+                Button("React to Latest Message") { commandApp.reactLatestTick += 1 }
                     .keyboardShortcut("t", modifiers: .command)
             }
             // ⌘1…⌘9 jump straight to a space, like browser/Slack tabs. The
             // menu mirrors the rail: favourites (else the first nine active),
             // the rest under More, and the two ways a space arrives.
             CommandMenu("Spaces") {
-                Button("Quick switch…") { app.showPalette = true }
+                Button("Quick switch…") { commandApp.showPalette = true }
                     .keyboardShortcut("k", modifiers: .command)
                 Divider()
-                ForEach(Array(app.menuSpaces.enumerated()), id: \.element.id) { index, chat in
-                    Button(app.serverName(chat)) { app.selection = chat.id }
+                ForEach(Array(commandApp.menuSpaces.enumerated()), id: \.element.id) { index, chat in
+                    Button(commandApp.serverName(chat)) { commandApp.selection = chat.id }
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
-                if !app.menuOverflow.isEmpty {
+                if !commandApp.menuOverflow.isEmpty {
                     Menu("More") {
-                        ForEach(app.menuOverflow) { chat in
-                            Button(app.serverName(chat)) { app.selection = chat.id }
+                        ForEach(commandApp.menuOverflow) { chat in
+                            Button(commandApp.serverName(chat)) { commandApp.selection = chat.id }
                         }
                     }
                 }
                 Divider()
-                Button("Create a space") { app.requestCreateSpace() }
-                Button("Add from link…") { app.requestAddFromLink() }
+                Button("Create a space") { commandApp.requestCreateSpace() }
+                Button("Add from link…") { commandApp.requestAddFromLink() }
             }
             // Our own About item, so the standard panel can carry the git SHA
             // the build was stamped with (BuildInfo). Same position and title
@@ -317,21 +318,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 // The saved chats (each a separate lchat instance) and which one is selected.
 // Mirrors the iOS AppState, trimmed to what the Mac shell needs.
 final class MacAppState: ObservableObject {
-    @Published var chats: [SavedChat]
+    var chats: [SavedChat] { get { shared.chats } set { shared.chats = newValue } }
     @Published var showPalette = false
     // Fetched group names (chat id -> name), shared by the rail and the ⌘K palette.
-    @Published var names: [String: String] = [:]
+    var names: [String: String] { get { shared.names } set { shared.names = newValue } }
     // Fetched per-instance server photos (chat id -> image). Public branding served
     // in the clear at /api/server-avatar; the rail shows it instead of the initial
     // when set. Only populated for instances whose /api/group reports one.
-    @Published var avatars: [String: NSImage] = [:]
+    var avatars: [String: NSImage] { get { shared.avatars } set { shared.avatars = newValue } }
     // Chat ids, most-recently-selected first — drives the ⌘K palette order. The rail
     // keeps its own manual (drag-reorderable) order in `chats`.
-    @Published var recent: [String] = []
+    var recent: [String] { get { shared.recent } set { shared.recent = newValue } }
     // Native identities, keyed by origin ({token, name, keypair}), parked in
     // the Keychain (InstancesStore) — arriving via the vault (sign-in +
     // foreground pulls); everything native reads from here.
-    @Published private(set) var instances: [SavedInstance]
+    private(set) var instances: [SavedInstance] { get { shared.instances } set { shared.instances = newValue } }
     // The photo / video the lightbox is showing (nil = closed). App-level state
     // because the overlay must cover the whole window, not the pane that
     // spawned it.
@@ -454,14 +455,22 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    init() {
-        chats = MacChatsStore.load()
-        recent = MacChatsStore.loadRecent()
-        instances = InstancesStore.load()
+    private let shared: SharedSpaceState
+    private var sharedChanges: AnyCancellable?
+    let windowID = UUID().uuidString
+    var feedScrollAnchors: [String: NativeFeedModelCache.FeedScrollAnchor] = [:]
+
+    func paneKey(_ origin: String) -> String { windowID + ":" + origin }
+
+    init(sharing source: MacAppState? = nil, selection initialSelection: SavedChat.ID? = nil) {
+        shared = source?.shared ?? SharedSpaceState()
         // Launch into the space last open on this Mac (recent[0] — selection's
         // didSet keeps it current), falling back to the top of the rail.
         let chatIDs = Set(chats.map(\.id))
-        selection = recent.first { chatIDs.contains($0) } ?? chats.first?.id
+        selection = initialSelection ?? recent.first { chatIDs.contains($0) } ?? chats.first?.id
+        sharedChanges = shared.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         // didSet doesn't fire during init. Restore before displaying windows.
         applyAppearance()
     }

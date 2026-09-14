@@ -101,6 +101,7 @@ struct RootView: View {
             detail
         }
         .ignoresSafeArea()
+        .background(SpaceWindowRegistration(app: app))
         .coordinateSpace(.named(RailTooltip.space))
         // Reserve a fixed footer below the scrolling spaces for the active
         // space's profile. Parked panes publish no avatar preference.
@@ -144,7 +145,7 @@ struct RootView: View {
                     // off, Esc must not leak to the webview underneath.
                     .onAppear {
                         createEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                            guard event.keyCode == 53 else { return event } // Esc
+                            guard event.keyCode == 53, SpaceWindows.shared.state(for: event.window) === app else { return event } // Esc
                             model.requestCancel()
                             return nil
                         }
@@ -274,6 +275,10 @@ struct RootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: app.chats.map(\.id)) { _, ids in
+            activated.formIntersection(ids)
+            if let selected = app.selection, !ids.contains(selected) { app.selection = ids.first }
+        }
         .onAppear { if let s = app.selection { activated.insert(s) } }
         .onChange(of: app.selection) { _, s in if let s { activated.insert(s) } }
         // SAFETY NET only — the window-wide AppKit catcher (WindowDropZone,
@@ -297,7 +302,7 @@ struct RootView: View {
 private func selectedPaneKey(_ app: MacAppState) -> String? {
     guard let sel = app.selection,
           let chat = app.chats.first(where: { $0.id == sel }) else { return nil }
-    return chat.origin?.absoluteString
+    return chat.origin.map { app.paneKey($0.absoluteString) }
 }
 
 // What drop-to-attach accepts: real files, promised files (how most apps vend

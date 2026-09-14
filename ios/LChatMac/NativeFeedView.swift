@@ -584,7 +584,7 @@ struct NativeFeedView: View {
             frames.anchorDebounce = nil
             captureAnchor()
             if let key = instance?.origin {
-                PaneDropRouter.shared.unregister(key, token: dropToken)
+                PaneDropRouter.shared.unregister(app.paneKey(key), token: dropToken)
             }
         }
         // Drop-to-attach is NOT a per-feed .onDrop: every visited space stays
@@ -1108,7 +1108,7 @@ struct NativeFeedView: View {
         // storage, not a snapshot): the window zone pre-empts the fields'
         // own onStageDrop backstops, so this closure is what decides which
         // composer a dropped file lands on.
-        PaneDropRouter.shared.register(key, token: dropToken) { pb, point in
+        PaneDropRouter.shared.register(app.paneKey(key), token: dropToken) { pb, point in
             let target = dropTarget(at: point)
             guard stageDrop(pb, into: target) else { return }
             // The caret follows the file into the bar it landed on — the same
@@ -1165,12 +1165,12 @@ struct NativeFeedView: View {
 
     private func savedAnchor() -> NativeFeedModelCache.FeedScrollAnchor? {
         guard let iid = instance?.id else { return nil }
-        return NativeFeedModelCache.shared.scrollAnchor(instance: iid, thread: threadID)
+        return app.feedScrollAnchors[iid + "|" + threadID]
     }
 
     private func storeAnchor(_ anchor: NativeFeedModelCache.FeedScrollAnchor?) {
         guard let iid = instance?.id else { return }
-        NativeFeedModelCache.shared.setScrollAnchor(anchor, instance: iid, thread: threadID)
+        app.feedScrollAnchors[iid + "|" + threadID] = anchor
     }
 
     // Read the current position out of the frame store. Near the bottom
@@ -1595,6 +1595,7 @@ struct NativeFeedView: View {
             // only the on-screen pane may claim the swipe.
             guard frames.isActive,
                   let window = event.window,
+                  window === paneFrame.window,
                   let content = window.contentView else { return event }
             // Window coords are bottom-left; SwiftUI's .global is top-left.
             let p = event.locationInWindow
@@ -1659,6 +1660,7 @@ struct NativeFeedView: View {
             if event.type == .leftMouseUp { frames.dragging = false; return event }
             guard frames.isActive,
                   let window = event.window,
+                  window === paneFrame.window,
                   let content = window.contentView else { return event }
             let p = event.locationInWindow
             let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
