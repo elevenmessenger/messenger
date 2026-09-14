@@ -2656,7 +2656,7 @@ struct NativeFeedView: View {
                 if !ids.isEmpty { convertTarget = ConvertTarget(root: m.id, ids: ids) }
             }
         }
-        if times {
+        if times && themeName != "gather" {
             actions.timesShown = timesShown
             actions.onToggleTimes = {
                 withAnimation(.easeOut(duration: 0.25)) {
