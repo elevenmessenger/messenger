@@ -790,7 +790,8 @@ public final class ThreadStore: ObservableObject {
                 openKey: t.open_key,
                 openTier: t.open_tier,
                 defaultJoin: t.default_join,
-                pinOrder: t.pin_order
+                pinOrder: t.pin_order,
+                replyTypes: t.reply_types
             ))
         }
         // Pinned chats first, then most-recent activity — mirrors the web list.
@@ -2052,6 +2053,16 @@ public final class ThreadStore: ObservableObject {
                                                openKey: openKey, openTier: thread.openTier)
         if ok { await refresh() }
         return ok
+    }
+
+    public func setGroupReplyTypes(_ thread: ChatThread, replyTypes: GroupReplyTypes) async -> Bool {
+        guard isAdmin, thread.kind == "group", let api,
+              await api.setThreadReplyTypes(thread: thread.id, replyTypes: replyTypes) else { return false }
+        await refresh()
+        if let i = threads.firstIndex(where: { $0.id == thread.id }) {
+            threads[i].replyTypes = replyTypes.rawValue
+        }
+        return true
     }
 
     public func setGroupDefaultJoin(_ thread: ChatThread, enabled: Bool) async -> Bool {

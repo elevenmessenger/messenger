@@ -86,6 +86,7 @@ public struct ServerThread: Codable {
     public var dm_closed: Bool?      // an ended DM — the server refuses new messages for BOTH parties (#578)
     public var muted: Bool?          // this user muted the chat (per-user, server-synced; server skips its pushes)
     public var last_read_at: Int64?  // this user's read watermark (per-user, server-synced)
+    public var reply_types: String?
     public var default_join: Bool?
     public var visibility: String?   // "open" for a community group anyone can join
     public var open_key: String?     // the thread key, encrypted under the instance key
@@ -471,6 +472,11 @@ public struct ChatThread: Identifiable, Equatable, Codable {
     public var openTier: String? = nil
     public var defaultJoin: Bool? = nil
     public var pinOrder: Int? = nil
+    public var replyTypes: String? = nil
+    public var allowedReplyTypes: GroupReplyTypes {
+        kind == "group" ? GroupReplyTypes(rawValue: replyTypes ?? "both") ?? .both : .both
+    }
+
 
     public var isMuted: Bool { muted ?? false }
 }
@@ -524,4 +530,17 @@ public func previewText(kind: String, payload: MessagePayload, mine: Bool = fals
     let who = actor.isEmpty ? (payload.name ?? "") : actor
     if kind == "group", !who.isEmpty, payload.action != true { return "\(who): \(body)" }
     return body
+}
+
+public enum GroupReplyTypes: String, CaseIterable, Sendable {
+    case quote, thread, both
+    public var title: String {
+        switch self {
+        case .quote: return "Quote replies"
+        case .thread: return "Threaded replies"
+        case .both: return "Both"
+        }
+    }
+    public var allowsQuote: Bool { self != .thread }
+    public var allowsThread: Bool { self != .quote }
 }

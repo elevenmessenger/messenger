@@ -443,11 +443,8 @@ public struct MessageBubble: View {
                 repliesTag
             }
         }
-        // Everything action lives behind right-click, Messages-style — no
-        // hover chrome on native (the web keeps its hover menus) except a
-        // quiet timestamp beside the bubble. On the Mac the menu is a real
-        // NSMenu via a catcher that lets left events through, so drag-to-select
-        // still works on bubble text; elsewhere it's a SwiftUI context menu.
+        // ActionsChrome provides the native right-click menu on Mac;
+        // touch surfaces keep their context menu. Gather rows own hover shortcuts.
     }
 
     // The action chrome, attached ONLY when this surface offers actions:
@@ -585,7 +582,7 @@ public struct MessageBubble: View {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     if let name = reply.name, !name.isEmpty {
                         Text(name)
-                            .fontWeight(.medium)
+                            .fontWeight(.bold)
                             .lineLimit(1)
                             .layoutPriority(1)
                     }
@@ -1450,5 +1447,12 @@ public struct MutedMessageStub: View {
         .buttonStyle(.plain)
         // One element, one act: the whole pill is the button, spoken as such.
         .accessibilityLabel("Muted message, show")
+    }
+}
+
+public extension MessageActions {
+    mutating func restrictReplies(to types: GroupReplyTypes, inThread: Bool = false) {
+        if inThread ? !types.allowsThread : !types.allowsQuote { onReply = nil }
+        if !types.allowsThread { onReplyInThread = nil; onConvertToThread = nil }
     }
 }

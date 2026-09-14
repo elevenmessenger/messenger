@@ -1726,6 +1726,7 @@ struct NativeFeedView: View {
         let mutedFold: Bool
         let senderName: String
         let senderAvatar: AvatarSource?
+        let replyTypes: GroupReplyTypes
         let canEdit: Bool                     // messageActions' one state read
         let isGroup: Bool
         let themeName: String
@@ -1752,6 +1753,7 @@ struct NativeFeedView: View {
                    mutedFold: model.foldsAsMuted(m),
                    senderName: model.senderName(m),
                    senderAvatar: m.raw.uid.flatMap(mentionAvatar),
+                   replyTypes: thread.allowedReplyTypes,
                    canEdit: model.canEdit(m),
                    isGroup: isGroup, themeName: themeName,
                    stageWidth: stageWidth, timesReveal: timesReveal,
@@ -1771,6 +1773,7 @@ struct NativeFeedView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
+                .modifier(MessageRowHover(enabled: themeName == "gather"))
         } else if model.foldsAsMuted(m) {
             mutedRow(m, previous: previous)
         } else {
@@ -1795,6 +1798,7 @@ struct NativeFeedView: View {
         }
         .padding(EdgeInsets(top: themeName == "gather" && separator != nil ? 2 : (startsRun ? 8 : 2),
                             leading: 14, bottom: 2, trailing: 10))
+        .modifier(MessageRowHover(enabled: themeName == "gather"))
     }
 
     // The dated/time-only run separator — one builder for bubble and muted rows.
@@ -1921,6 +1925,8 @@ struct NativeFeedView: View {
         .padding(EdgeInsets(top: themeName == "gather" && separator != nil ? 2 : (startsRun ? 8 : 2),
                             leading: 14, bottom: 2, trailing: 14))
         .jumpWave(on: m.id == danceID, tick: danceTick)
+        .modifier(MessageRowHover(enabled: themeName == "gather",
+                                  actions: messageActions(m, times: true)))
     }
 
     // The list ⌘R / ⌘T read — see the tick handlers above. The feed's
@@ -2231,6 +2237,10 @@ struct NativeFeedView: View {
         // hands the composer back to the thread's staged reply.
         if let id = editingID {
             if model.edit(id, text: wireDraft) { cancelEdit() }
+            return
+        }
+        if let replyTo, !(replyTo.thread == true ? thread.allowedReplyTypes.allowsThread : thread.allowedReplyTypes.allowsQuote) {
+            showFeedNote("This reply type is no longer enabled for this group.")
             return
         }
         guard hasContent else { return }
@@ -2585,6 +2595,10 @@ struct NativeFeedView: View {
             if model.edit(id, text: paneWireDraft) { cancelPaneEdit() }
             return
         }
+        guard thread.allowedReplyTypes.allowsThread else {
+            showFeedNote("Threaded replies are not enabled for this group.")
+            return
+        }
         guard paneHasContent, let rootID = threadRootID else { return }
         // Mid-upload, the send queues instead of blocking (web PR #269).
         guard !paneUploadsInFlight else {
@@ -2701,6 +2715,7 @@ struct NativeFeedView: View {
         if let onReport, !m.mine, let uid = m.raw.uid, !uid.isEmpty {
             actions.onReport = { onReport(m) }
         }
+        actions.restrictReplies(to: thread.allowedReplyTypes)
         return actions
     }
 
@@ -2723,6 +2738,7 @@ struct NativeFeedView: View {
         // feed. Tidying those is a thing you do while looking at the feed.
         actions.onConvertToThread = nil
         actions.onEdit = { startPaneEdit(m) }
+        actions.restrictReplies(to: thread.allowedReplyTypes, inThread: true)
         return actions
     }
 
@@ -2769,6 +2785,8 @@ struct NativeFeedView: View {
                       })
         // The jump wave, on the thread surface (jumpIntoThread's target).
         .jumpWave(on: m.id == threadDanceID, tick: threadDanceTick)
+        .modifier(MessageRowHover(enabled: themeName == "gather",
+                                  actions: pane ? paneMessageActions(m) : messageActions(m, times: false)))
     }
 
     // A jump whose target lives only in its thread — loaded, but absent from
@@ -2797,6 +2815,7 @@ struct NativeFeedView: View {
     // one of the pane's own bubbles. This verb is the ONLY way a thread ever
     // begins; nothing is absorbed into one by replying.
     private func replyInThread(_ m: ChatFeedModel.Message) {
+        guard thread.allowedReplyTypes.allowsThread else { return }
         guard let rootID = model.threadTarget(for: m).id, rootID > 0 else { return }
         if threadRootID == rootID {
             if threadDocked { paneFocused = true } else { stageThreadReply() }
@@ -2855,6 +2874,7 @@ struct NativeFeedView: View {
     // a send from an open thread view lives in the thread (the same flag the
     // docked pane's bar sets), never as a main-feed bubble.
     private func stageThreadReply() {
+        guard thread.allowedReplyTypes.allowsThread else { return }
         guard let rootID = threadRootID else { return }
         editingID = nil
         replyTo = model.threadReplyRef(root: rootID).inThread()
@@ -2898,6 +2918,7 @@ struct NativeFeedView: View {
     // ---- reply / edit staging (the composer banners) ----------------------
 
     private func startReply(_ m: ChatFeedModel.Message) {
+        guard thread.allowedReplyTypes.allowsQuote else { return }
         editingID = nil
         // Belt for the parked overlay path. Mac v1 always docks
         // (`threadDocked` is a constant true), and docked pane bubbles route

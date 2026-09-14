@@ -237,6 +237,8 @@ struct EditGroupSheet: View {
     @State private var savedName = ""
     @State private var savedOpen = false
     @State private var savedDefaultJoin = false
+    @State private var replyTypes = GroupReplyTypes.both
+    @State private var savedReplyTypes = GroupReplyTypes.both
     @State private var photoData: Data?
     @State private var removePhoto = false
     @State private var choosingPhoto = false
@@ -307,6 +309,14 @@ struct EditGroupSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if store.isAdmin {
+                Picker("Reply types", selection: $replyTypes) {
+                    ForEach(GroupReplyTypes.allCases, id: \.self) { type in
+                        Text(type.title).tag(type)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
             if canSetDefault {
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle("New members join automatically", isOn: $defaultJoin)
@@ -337,6 +347,8 @@ struct EditGroupSheet: View {
             savedName = name
             open = current.visibility == "open"
             savedOpen = open
+            replyTypes = current.allowedReplyTypes
+            savedReplyTypes = replyTypes
             savedDefaultJoin = current.defaultJoin ?? false
             defaultJoin = open && savedDefaultJoin
         }
@@ -402,6 +414,13 @@ struct EditGroupSheet: View {
                     return
                 }
                 savedOpen = open
+            }
+            if store.isAdmin && replyTypes != savedReplyTypes {
+                guard await store.setGroupReplyTypes(current, replyTypes: replyTypes) else {
+                    error = "Couldn’t save reply types. Your other changes were saved. Try again."
+                    return
+                }
+                savedReplyTypes = replyTypes
             }
             // Opening must finish before enabling automatic joining.
             if canSetDefault && defaultJoin != savedDefaultJoin {
