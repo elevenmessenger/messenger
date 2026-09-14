@@ -116,6 +116,10 @@ struct Sidebar: View {
         ) { app.selection = chat.id }
         .opacity(dragging?.id == chat.id ? 0.5 : 1)
         .contextMenu {
+            Button("Open in New Window") {
+                SpaceWindows.shared.open(chat, sharing: app, updates: updates)
+            }
+            Divider()
             // Star/Archive ride the native identity; a never-opened chat has
             // none yet, so the items only appear once there's something to pin.
             if app.canStar(chat) {

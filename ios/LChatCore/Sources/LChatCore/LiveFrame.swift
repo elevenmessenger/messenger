@@ -29,6 +29,7 @@ import UIKit
 public final class LiveFrame {
     #if canImport(AppKit) && !targetEnvironment(macCatalyst)
     weak var anchor: NSView?
+    public var window: NSWindow? { anchor?.window }
     /// The anchor's frame in SwiftUI `.global` space. AppKit window coords are
     /// bottom-left; SwiftUI `.global` is top-left — flip against the content
     /// view's height, exactly as the swipe / drag monitors flip their event
