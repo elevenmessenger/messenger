@@ -895,6 +895,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 		// never force-joined). Admin-set, meaningful only while visibility is
 		// 'open' — joining still needs no key material beyond open_key.
 		"ALTER TABLE threads ADD COLUMN default_join INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE threads ADD COLUMN reply_types TEXT NOT NULL DEFAULT 'both'",
 		"ALTER TABLE pinned_threads ADD COLUMN position INTEGER",
 		// Cohort invites (docs/community-and-tiers.md): an invite may carry an
 		// access level — its claimer is assigned the level on first-device
@@ -3019,7 +3020,8 @@ type Thread struct {
 	// OpenTier gates an open group to one access level ("" = every member).
 	OpenTier string `json:"open_tier,omitempty"`
 	// DefaultJoin marks an open group new members are auto-joined to.
-	DefaultJoin bool `json:"default_join,omitempty"`
+	DefaultJoin bool   `json:"default_join,omitempty"`
+	ReplyTypes  string `json:"reply_types"`
 }
 
 // ThreadMemberKey pairs a member with the thread key wrapped to their pubkey.
@@ -3180,7 +3182,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL ORDER BY id DESC LIMIT 1), ''),
 		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id AND tombstone_of IS NULL ORDER BY id DESC LIMIT 1), 0),
 		  COALESCE(t.avatar_blob, ''),
-		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.open_tier, ''), COALESCE(t.default_join, 0),
+		  COALESCE(t.visibility, 'invite'), COALESCE(t.open_key, ''), COALESCE(t.open_tier, ''), COALESCE(t.default_join, 0), COALESCE(t.reply_types, 'both'),
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
 		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned,
 		  (SELECT position FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pin_order,
@@ -3204,7 +3206,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.Hidden, &t.Pinned, &t.PinOrder, &t.Muted, &t.DMClosed, &t.LastReadAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Visibility, &t.OpenKey, &t.OpenTier, &t.DefaultJoin, &t.ReplyTypes, &t.Hidden, &t.Pinned, &t.PinOrder, &t.Muted, &t.DMClosed, &t.LastReadAt); err != nil {
 			return nil, err
 		}
 		if t.Visibility == "invite" {
@@ -5386,4 +5388,9 @@ func (db *DB) journalRowsForMsg(msgID int64) ([]JournalRow, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (db *DB) setThreadReplyTypes(threadID, replyTypes string) error {
+	_, err := db.sql.Exec("UPDATE threads SET reply_types = ? WHERE id = ?", replyTypes, threadID)
+	return err
 }

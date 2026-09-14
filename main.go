@@ -596,6 +596,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/threads/open", s.getOpenThreads)
 	mux.HandleFunc("POST /api/threads/{id}/join", s.postThreadJoin)
 	mux.HandleFunc("POST /api/threads/{id}/visibility", s.postThreadVisibility)
+	mux.HandleFunc("POST /api/threads/{id}/reply-types", s.postThreadReplyTypes)
 	mux.HandleFunc("POST /api/threads/{id}/default", s.postThreadDefault)
 	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
 	mux.HandleFunc("POST /api/threads/{id}/name", s.postThreadName)
@@ -4775,5 +4776,46 @@ func (s *Server) apnsUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.db.deleteAPNsToken(body.APNsToken)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// Reply types are group policy; only an admin who belongs to the group may edit them.
+func (s *Server) postThreadReplyTypes(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token      string `json:"token"`
+		ReplyTypes string `json:"reply_types"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || s.db.userRole(uid) != "admin" {
+		httpError(w, http.StatusForbidden, "admins only")
+		return
+	}
+	id := r.PathValue("id")
+	if !s.db.threadMember(id, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if s.db.threadKind(id) != "group" {
+		httpError(w, http.StatusBadRequest, "groups only")
+		return
+	}
+	if body.ReplyTypes != "quote" && body.ReplyTypes != "thread" && body.ReplyTypes != "both" {
+		httpError(w, http.StatusBadRequest, "invalid reply types")
+		return
+	}
+	if err := s.db.setThreadReplyTypes(id, body.ReplyTypes); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	out, _ := json.Marshal(map[string]any{"type": "thread_settings", "thread_id": id})
+	s.broadcastToThread(id, out)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

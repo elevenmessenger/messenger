@@ -970,6 +970,11 @@ public struct LChatAPI {
         return await postJSON("api/threads/\(thread)/visibility", body, requireSuccess: true)
     }
 
+    public func setThreadReplyTypes(thread: String, replyTypes: GroupReplyTypes) async -> Bool {
+        await postJSON("api/threads/\(thread)/reply-types",
+                       ["token": token, "reply_types": replyTypes.rawValue], requireSuccess: true)
+    }
+
     public func setThreadDefaultJoin(thread: String, enabled: Bool) async -> Bool {
         await postJSON("api/threads/\(thread)/default",
                        ["token": token, "default": enabled], requireSuccess: true)

@@ -10,6 +10,39 @@ final class GroupProfileTests: XCTestCase {
                         token: String(status), session: URLSession(configuration: config))
     }
 
+    func testReplyTypesRequestsRequireServerSuccess() async {
+        for type in GroupReplyTypes.allCases {
+            for status in [200, 403, 500] {
+                let saved = await api(status: status).setThreadReplyTypes(thread: "group", replyTypes: type)
+                XCTAssertEqual(saved, status == 200)
+            }
+        }
+    }
+
+    func testReplyActionsRespectGroupPolicyInFeedAndThreadPane() {
+        for type in GroupReplyTypes.allCases {
+            for inThread in [false, true] {
+                var actions = MessageActions(onReply: {}, onReplyInThread: {}, onReact: { _ in })
+                actions.restrictReplies(to: type, inThread: inThread)
+                XCTAssertEqual(actions.onReply != nil, inThread ? type.allowsThread : type.allowsQuote)
+                XCTAssertEqual(actions.onReplyInThread != nil, type.allowsThread)
+                XCTAssertNotNil(actions.onReact)
+            }
+        }
+    }
+
+    func testMissingOrFutureReplyTypesDefaultToBoth() throws {
+        let server = try JSONDecoder().decode(ServerThread.self, from: Data(#"{"id":"g","kind":"group"}"#.utf8))
+        XCTAssertNil(server.reply_types)
+        var group = ChatThread(id: "g", kind: "group", title: "G", preview: "", lastAt: 0,
+                               unread: false, pinned: false, hidden: false, members: [], threadKeyB64: "")
+        XCTAssertEqual(group.allowedReplyTypes, .both)
+        group.replyTypes = "future"
+        XCTAssertEqual(group.allowedReplyTypes, .both)
+        group.replyTypes = "thread"
+        XCTAssertEqual(group.allowedReplyTypes, .thread)
+    }
+
     func testGroupWritesRejectServerErrors() async {
         for status in [400, 403, 500] {
             let client = api(status: status)
@@ -84,6 +117,8 @@ private final class GroupProfileProtocol: URLProtocol {
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         XCTAssertEqual(request.httpMethod, "POST")
         switch request.url!.path {
+        case "/api/threads/group/reply-types":
+            XCTAssertNotNil(GroupReplyTypes(rawValue: body["reply_types"] as? String ?? ""))
         case "/api/threads/clear-photo/avatar":
             XCTAssertEqual(body["blob_id"] as? String, "")
         case "/api/threads/first/visibility":
