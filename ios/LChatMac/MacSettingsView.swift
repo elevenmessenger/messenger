@@ -124,6 +124,12 @@ struct MacSettingsView: View {
                 HomeSignInSection(model: homeSignIn)
             }
             Section("Theme") {
+                Picker("Appearance", selection: $app.appearance) {
+                    ForEach(MacAppearance.allCases, id: \.self) { appearance in
+                        Text(appearance.title).tag(appearance)
+                    }
+                }
+                .pickerStyle(.segmented)
                 Picker("Chat theme", selection: $themeName) {
                     ForEach(ChatTheme.presets, id: \.id) { preset in
                         Text(preset.title).tag(preset.id)
