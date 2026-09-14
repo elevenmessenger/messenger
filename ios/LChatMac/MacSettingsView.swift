@@ -7,6 +7,7 @@ import SwiftUI
 // uploadAvatar. The photo landed with #1522, alongside its iOS twin.
 struct MacSettingsView: View {
     @EnvironmentObject var app: MacAppState
+    @AppStorage(EmojiSkinTone.preferenceKey) private var emojiSkinTone = EmojiSkinTone.standard.rawValue
     @AppStorage("nativeTheme") private var themeName = "classic"
     @AppStorage("formatAsYouType") private var formatAsYouType = true
     @AppStorage(ChatTextSize.key) private var textSize = ChatTextSize.defaultSize
@@ -122,6 +123,17 @@ struct MacSettingsView: View {
                     Text(dmPrivacyNote).font(.footnote).foregroundStyle(.secondary)
                 }
                 HomeSignInSection(model: homeSignIn)
+            }
+            Section {
+                Picker("Emoji skin tone", selection: $emojiSkinTone) {
+                    ForEach(EmojiSkinTone.allCases, id: \.rawValue) { tone in
+                        Text("\(tone.applying(to: "👍"))  \(tone.title)").tag(tone.rawValue)
+                    }
+                }
+            } header: {
+                Text("Emoji")
+            } footer: {
+                Text("Used for emoji suggestions and reactions in every space on this Mac.")
             }
             Section("Theme") {
                 Picker("Appearance", selection: $app.appearance) {
