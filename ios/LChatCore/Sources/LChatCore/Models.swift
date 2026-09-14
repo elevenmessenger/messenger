@@ -171,6 +171,10 @@ public struct MessagePayload: Codable, Equatable, Sendable {
     public var text: String?
     public var ts: Int64?       // sender clock, ms (display uses the server's created_at)
     public var action: Bool?    // a /me-style app action line, not a bubble
+    // Membership notices retain their wire markers so themes can hide them
+    // without matching translated text or hiding ordinary app actions.
+    public var join: [String]?
+    public var left: Bool?
     public var attachments: [Attachment]?
     public var replyTo: ReplyRef?
     // A bot-authored card (Card.swift; web twin cards.js). Held as raw JSON
