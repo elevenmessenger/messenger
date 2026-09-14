@@ -194,7 +194,7 @@ let integrityCommand = (name: "/integrity", desc: "check this space's tamper-evi
 
 /// emoji.js emojiMatches: prefix hits first, then substring; shorter names win
 /// ties; aliases resolving to the same glyph de-duped keeping the first.
-public func emojiMatches(_ query: String, limit: Int = 8) -> [(code: String, emoji: String)] {
+public func emojiMatches(_ query: String, limit: Int = 8, skinTone: EmojiSkinTone = .preferred) -> [(code: String, emoji: String)] {
     let q = query.lowercased()
     guard !q.isEmpty else { return [] }
     let names = EMOJI.keys.filter { $0.contains(q) }.sorted { a, b in
@@ -207,7 +207,7 @@ public func emojiMatches(_ query: String, limit: Int = 8) -> [(code: String, emo
     var out: [(String, String)] = []
     var seen = Set<String>()
     for code in names {
-        let glyph = EMOJI[code]!
+        let glyph = skinTone.applying(to: EMOJI[code]!)
         if seen.contains(glyph) { continue }
         seen.insert(glyph)
         out.append((code, glyph))
@@ -221,14 +221,14 @@ private let shortcodeRE = try! NSRegularExpression(pattern: ":([a-z0-9_+-]+):", 
 /// emoji.js emojify: replace known :shortcodes: with their emoji on send, so
 /// the encrypted message stores the real glyph. Unknown names (and 10:30-style
 /// text) pass through untouched.
-public func emojify(_ text: String) -> String {
+public func emojify(_ text: String, skinTone: EmojiSkinTone = .preferred) -> String {
     let str = text as NSString
     var out = ""
     var last = 0
     for m in shortcodeRE.matches(in: text, range: NSRange(location: 0, length: str.length)) {
         let name = str.substring(with: m.range(at: 1)).lowercased()
         out += str.substring(with: NSRange(location: last, length: m.range.location - last))
-        out += EMOJI[name] ?? str.substring(with: m.range)
+        out += EMOJI[name].map { skinTone.applying(to: $0) } ?? str.substring(with: m.range)
         last = m.range.location + m.range.length
     }
     out += str.substring(from: last)

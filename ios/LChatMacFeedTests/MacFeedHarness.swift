@@ -100,13 +100,13 @@ class MacFeedTestCase: XCTestCase {
 
     // Mounts the feed and pumps until its opening pin has revealed it — the
     // offset resting at the content's end.
-    func mount(_ model: ChatFeedModel, _ thread: ChatThread) -> NSScrollView {
+    func mount(_ model: ChatFeedModel, _ thread: ChatThread, app: MacAppState? = nil, width: CGFloat = 520) -> NSScrollView {
         let feed = NativeFeedView(model: model, thread: thread, myUserId: "me",
                                   isGroup: false, isActive: true, roster: [],
                                   mentionAvatar: { _ in nil })
-            .environmentObject(MacAppState())
+            .environmentObject(app ?? MacAppState())
         let host = NSHostingView(rootView: FeedHost(knobs: knobs, feed: AnyView(feed)))
-        let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 520, height: 640),
+        let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: width, height: 640),
                          styleMask: [.titled], backing: .buffered, defer: false)
         w.contentView = host
         w.orderFront(nil)

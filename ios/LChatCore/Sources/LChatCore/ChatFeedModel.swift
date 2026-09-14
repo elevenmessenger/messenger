@@ -928,7 +928,7 @@ public final class ChatFeedModel: ObservableObject {
     /// targetText (its snippet) rides along so the sidebar can quote what was
     /// reacted to without loading the thread.
     public func toggleReaction(_ id: Int64, emoji: String) {
-        guard Self.allowedReactions.contains(emoji), key != nil,
+        guard Self.allowedReactions.contains(EmojiSkinTone.reactionBase(emoji)), key != nil,
               let socket, socket.isLive,
               let m = messages.first(where: { $0.id == id }) else { return }
         let mine = m.reactions.first { $0.emoji == emoji }?.isMine ?? false

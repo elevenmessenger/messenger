@@ -12,6 +12,26 @@ extension Logger {
     static let identity = Logger(subsystem: "com.elevenmessenger.mac", category: "identity")
 }
 
+enum MacAppearance: String, CaseIterable {
+    case system, light, dark
+
+    var title: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var appKitAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 // A genuinely native macOS app — NOT Mac Catalyst. The window, sidebar, toolbar
 // and menu bar are real AppKit-backed SwiftUI, so scrolling, the title bar and the
 // menu bar feel like a Mac app instead of an iPad app in a window.
@@ -431,7 +451,6 @@ final class MacAppState: ObservableObject {
             recent.removeAll { $0 == s }
             recent.insert(s, at: 0)
             MacChatsStore.saveRecent(recent)
-            applyAppearance()
         }
     }
 
@@ -443,7 +462,8 @@ final class MacAppState: ObservableObject {
         // didSet keeps it current), falling back to the top of the rail.
         let chatIDs = Set(chats.map(\.id))
         selection = recent.first { chatIDs.contains($0) } ?? chats.first?.id
-        // didSet doesn't fire during init
+        // didSet doesn't fire during init. Restore before displaying windows.
+        applyAppearance()
     }
 
     // Store (or refresh) the native identity for an origin, extracted from the
@@ -771,24 +791,20 @@ final class MacAppState: ObservableObject {
         syncHome()
     }
 
-    // Native appearance follows the web feed's light/dark: each webview reports its
-    // effective mode (setAppearance), and the *selected* instance's mode drives the
-    // whole app (rail, palette, title bar) so the chrome matches what's on screen.
-    private var appearanceMode: [String: String] = [:] // "light" | "dark" | "system"
-
-    func setAppearance(mode: String, for id: String) {
-        appearanceMode[id] = mode
-        if id == selection { applyAppearance() }
+    // App-wide preference, independent of the selected space and chat palette.
+    @Published var appearance = MacAppearance(rawValue:
+        UserDefaults.standard.string(forKey: "nativeAppearance") ?? "system") ?? .system {
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: "nativeAppearance")
+            applyAppearance()
+        }
     }
 
     private func applyAppearance() {
-        guard let sel = selection, let mode = appearanceMode[sel] else { return }
-        // "system" must UNPIN (nil = follow macOS): the webview's
-        // prefers-color-scheme reads NSApp.appearance, so a pinned value here is
-        // what the page's "follow my device" resolves against — pinning dark once
-        // would make system mode stick dark forever.
-        NSApp.appearance = mode == "system" ? nil : NSAppearance(named: mode == "dark" ? .darkAqua : .aqua)
+        // nil releases the override so System keeps following macOS changes.
+        NSApplication.shared.appearance = appearance.appKitAppearance
     }
+
 }
 
 // The Mac scaffold persists its server list to a JSON file in Application Support
