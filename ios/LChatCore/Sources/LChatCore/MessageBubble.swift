@@ -582,7 +582,7 @@ public struct MessageBubble: View {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     if let name = reply.name, !name.isEmpty {
                         Text(name)
-                            .fontWeight(.medium)
+                            .fontWeight(.bold)
                             .lineLimit(1)
                             .layoutPriority(1)
                     }
