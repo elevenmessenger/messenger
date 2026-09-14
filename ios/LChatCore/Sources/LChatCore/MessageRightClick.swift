@@ -48,7 +48,8 @@ struct MessageRightClick: NSViewRepresentable {
             // as the SwiftUI ControlGroup palette does on iOS.
             let palette = NSMenu()
             palette.presentationStyle = .palette
-            for (index, emoji) in ChatFeedModel.allowedReactions.enumerated() {
+            for (index, base) in ChatFeedModel.allowedReactions.enumerated() {
+                let emoji = EmojiSkinTone.preferred.applying(to: base)
                 let item = ClosureMenuItem(title: emoji, handler: { react(emoji) })
                 item.image = MessageBubble.emojiImage(emoji)
                 item.keyEquivalent = "\(index + 1)"

@@ -226,22 +226,19 @@ public struct ReplyThreadView<Row: View>: View {
     // the composer up — a thread is a chat window, so it opens like one: a
     // short one shows whole, a long one at its newest replies.
     @ViewBuilder private func messageList(_ items: [ChatFeedModel.Message]) -> some View {
-        if transcript {
-            GeometryReader { geometry in
-                messageScroll(items)
-                    .environment(\.chatMediaMaxWidth, min(260, max(1, geometry.size.width - 24 - 44)))
-            }
-        } else {
-            messageScroll(items)
+        GeometryReader { geometry in
+            messageScroll(items, width: geometry.size.width)
+                .environment(\.chatMediaMaxWidth, min(260, max(1, geometry.size.width - 24 - (transcript ? 44 : 0))))
         }
     }
 
-    private func messageScroll(_ items: [ChatFeedModel.Message]) -> some View {
+    private func messageScroll(_ items: [ChatFeedModel.Message], width: CGFloat) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, m in
                         messageRow(m, previous: i > 0 ? items[i - 1] : nil)
+                            .frame(width: max(0, width - 24), alignment: .leading)
                             .id(m.id)
                     }
                     // Fixed-height follow target, and the "at bottom" probe

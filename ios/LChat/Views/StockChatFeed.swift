@@ -32,6 +32,19 @@ import UIKit
 // diagnostic renderer; the LChatFeedTests harness + FeedMenuUITests rig
 // replaced everything it was for.)
 struct StockChatFeed: UIViewControllerRepresentable {
+    // Confirmation replaces a synthetic id with a server id, but the bubble
+    // has already arrived. Match the send's client id before replaying the
+    // entrance fade or pulling a reader back to the bottom.
+    static func newestMessageArrived(_ new: [ChatFeedModel.Message],
+                                     after old: [ChatFeedModel.Message]) -> Bool {
+        guard let newest = new.last else { return false }
+        let cid = newest.cid ?? newest.raw._cid
+        return !old.contains { message in
+            message.id == newest.id ||
+                (cid != nil && cid == (message.cid ?? message.raw._cid))
+        }
+    }
+
     let model: ChatFeedModel
     let interaction: FeedInteraction
     let controller: FeedScrollController
@@ -574,10 +587,9 @@ struct StockChatFeed: UIViewControllerRepresentable {
         }
 
         private func applyMessages(_ new: [ChatFeedModel.Message]) {
-            let oldNewest = current.last?.id
+            let newestChanged = StockChatFeed.newestMessageArrived(new, after: current)
             let oldOldest = current.first?.id
             current = new
-            let newestChanged = new.last?.id != oldNewest
             // A typer's arriving message retires their dots IN THIS apply:
             // items and heights change once, so the pin scroll + entrance
             // rise + dot removal play as one motion. Collapsing on the
