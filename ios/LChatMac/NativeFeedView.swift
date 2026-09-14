@@ -439,56 +439,81 @@ struct NativeFeedView: View {
         if inset != scrollerInset { scrollerInset = inset }
     }
 
+    // Both columns are bounded by the actual chat viewport. Content's old
+    // measured width must never enlarge the split during a thread transition.
+    static func columnWidths(available: CGFloat, hasDock: Bool) -> (feed: CGFloat, dock: CGFloat) {
+        let width = max(0, available)
+        guard hasDock else { return (width, 0) }
+        guard width >= 720 else { return (0, width) }
+        let dock = min(480, max(320, width * 0.4))
+        return (width - dock - 1, dock)
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
-            feedAndComposer
-            // The docked thread pane (thread-pane spec §6): a flush right
-            // column INSIDE the chat surface, beside the feed — never over
-            // it. Insertion/removal animates with openThread/closeThread's
-            // withAnimation; the lifted-overlay presentation is the kept
-            // !threadDocked path inside feedAndComposer.
-            // The Threads list takes the SAME dock: there is only one, so the
-            // list and a thread are never both readable (the web made exactly
-            // this trade). Opening a thread from a row therefore drops the
-            // list as the thread arrives — which is what you'd want anyway:
-            // you came to find a thread, you found it.
-            //
-            // The list only BORROWS the dock, though: it lays OVER the open
-            // pane rather than replacing it, so a thread you were mid-reply in
-            // keeps its half-typed text — bold runs, caret and undo included —
-            // while you look something up, and closing the list hands it
-            // straight back. (Replacing the pane looked equivalent because the
-            // draft string lives on THIS view, but the rich content lives in
-            // the composer's own text storage, which dies with the view: the
-            // reply would come back plain, with the caret at the end and the
-            // undo stack gone. The web's panel evicts the thread outright for
-            // the same reason — its pane composer dies with the DOM node.)
-            // ONE right column, whatever is standing in it. The list and the
-            // pane used to be separate branches, so opening a thread from a
-            // row removed one column and inserted another — and the feed
-            // reflowed wide and back in the gap between them. Kept as a single
-            // container, the column never leaves: only its contents cross-fade,
-            // and the transition below is just for the column itself arriving
-            // or leaving.
-            if threadRootID != nil || showThreadList {
-                Divider()
-                ZStack {
-                    if let rootID = threadRootID, threadDocked {
-                        threadPane(rootID)
-                            .accessibilityHidden(showThreadList) // covered: not in the reading order
-                            // Explicitly a FADE, not the default. Inserted
-                            // inside a withAnimation, SwiftUI otherwise
-                            // animates the new subtree's own geometry — the
-                            // composer measuring its field, the scroll view
-                            // taking its size — and the pane visibly grows
-                            // into place. The column is already the right
-                            // size; only the contents should change.
-                            .transition(.opacity)
+        GeometryReader { geometry in
+            let hasDock = (threadRootID != nil && threadDocked) || showThreadList
+            let widths = Self.columnWidths(available: geometry.size.width, hasDock: hasDock)
+            HStack(spacing: 0) {
+                feedAndComposer
+                    .frame(width: widths.feed)
+                    .clipped()
+                    .opacity(widths.feed > 0 ? 1 : 0)
+                    .allowsHitTesting(widths.feed > 0)
+                    .accessibilityHidden(widths.feed == 0)
+                // The docked thread pane (thread-pane spec §6): a flush right
+                // column INSIDE the chat surface, beside the feed — never over
+                // it. Insertion/removal animates with openThread/closeThread's
+                // withAnimation; the lifted-overlay presentation is the kept
+                // !threadDocked path inside feedAndComposer.
+                // The Threads list takes the SAME dock: there is only one, so the
+                // list and a thread are never both readable (the web made exactly
+                // this trade). Opening a thread from a row therefore drops the
+                // list as the thread arrives — which is what you'd want anyway:
+                // you came to find a thread, you found it.
+                //
+                // The list only BORROWS the dock, though: it lays OVER the open
+                // pane rather than replacing it, so a thread you were mid-reply in
+                // keeps its half-typed text — bold runs, caret and undo included —
+                // while you look something up, and closing the list hands it
+                // straight back. (Replacing the pane looked equivalent because the
+                // draft string lives on THIS view, but the rich content lives in
+                // the composer's own text storage, which dies with the view: the
+                // reply would come back plain, with the caret at the end and the
+                // undo stack gone. The web's panel evicts the thread outright for
+                // the same reason — its pane composer dies with the DOM node.)
+                // ONE right column, whatever is standing in it. The list and the
+                // pane used to be separate branches, so opening a thread from a
+                // row removed one column and inserted another — and the feed
+                // reflowed wide and back in the gap between them. Kept as a single
+                // container, the column never leaves: only its contents cross-fade,
+                // and the transition below is just for the column itself arriving
+                // or leaving.
+                if hasDock {
+                    if widths.feed > 0 { Divider().frame(width: 1) }
+                    ZStack {
+                        if let rootID = threadRootID, threadDocked {
+                            threadPane(rootID)
+                                .accessibilityHidden(showThreadList) // covered: not in the reading order
+                                // Explicitly a FADE, not the default. Inserted
+                                // inside a withAnimation, SwiftUI otherwise
+                                // animates the new subtree's own geometry — the
+                                // composer measuring its field, the scroll view
+                                // taking its size — and the pane visibly grows
+                                // into place. The column is already the right
+                                // size; only the contents should change.
+                                .transition(.opacity)
+                        }
+                        if showThreadList { threadListPane.transition(.opacity) }
                     }
-                    if showThreadList { threadListPane.transition(.opacity) }
+                    .frame(width: widths.dock)
+                    .clipped()
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
-                .frame(width: 340)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .onAppear { updateStageWidth(CGSize(width: widths.feed, height: viewportHeight)) }
+            .onChange(of: widths.feed) { _, width in
+                updateStageWidth(CGSize(width: width, height: viewportHeight))
             }
         }
         .alert("Integrity check", isPresented: .init(
@@ -721,11 +746,11 @@ struct NativeFeedView: View {
                 Color.clear
                     .onAppear {
                         frames.viewport = g.size
-                        updateStageWidth(g.size)
+                        viewportHeight = g.size.height
                     }
                     .onChange(of: g.size) { _, s in
                         frames.viewport = s
-                        updateStageWidth(s)
+                        viewportHeight = s.height
                     }
             })
             // Follow the newest message like the web feed's pin-to-bottom —
@@ -2294,7 +2319,7 @@ struct NativeFeedView: View {
 
     // ---- the Threads list (chat.js paintThreadList / the ▤ Threads row) -----
 
-    // This chat's threads as a right-hand column — the SAME 340pt dock the
+    // This chat's threads as a right-hand column — the same responsive dock the
     // thread pane uses, with the same chrome, because it is the same slot.
     // Rows open a thread, which swaps this column for that thread's pane.
     private var threadListPane: some View {
@@ -2303,7 +2328,7 @@ struct NativeFeedView: View {
         ReplyThreadListView(model: model, theme: theme,
                             onOpen: { root in openThread(root) },
                             onClose: closeThreadList)
-            .frame(width: 340)
+            .frame(minWidth: 0, maxWidth: .infinity)
             .background(theme.panel.resolved(scheme))
             // The list OWNS the focus while it's up (openThreadList claims it),
             // so Escape lands here rather than on the composer it covered —
@@ -2411,7 +2436,7 @@ struct NativeFeedView: View {
                 paneComposer
             }
         }
-        .frame(width: 340)
+        .frame(minWidth: 0, maxWidth: .infinity)
         // The web dock's background: var(--panel), not the overlay's frosted
         // material — a flush column sits on the window, not over the feed.
         .background(theme.panel.resolved(scheme))

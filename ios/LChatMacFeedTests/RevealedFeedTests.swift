@@ -17,6 +17,49 @@ import XCTest
 @MainActor
 final class RevealedFeedTests: MacFeedTestCase {
 
+    func testReplyColumnWidthsStayWithinAvailableSpace() {
+        for width: CGFloat in [0, 360, 600, 719, 720, 900, 1200, 1800] {
+            let split = NativeFeedView.columnWidths(available: width, hasDock: true)
+            XCTAssertEqual(split.feed + split.dock + (split.feed > 0 ? 1 : 0), width, accuracy: 0.01)
+            if width < 720 {
+                XCTAssertEqual(split.feed, 0)
+            } else {
+                XCTAssertGreaterThanOrEqual(split.feed, 360)
+                XCTAssertGreaterThanOrEqual(split.dock, 320)
+            }
+            XCTAssertEqual(NativeFeedView.columnWidths(available: width, hasDock: false).feed, width)
+        }
+    }
+
+    func testOpeningReplyDockDoesNotExpandOrOverlapTheFeed() {
+        let previousTheme = UserDefaults.standard.object(forKey: "nativeTheme")
+        UserDefaults.standard.set("gather", forKey: "nativeTheme")
+        defer {
+            if let previousTheme { UserDefaults.standard.set(previousTheme, forKey: "nativeTheme") }
+            else { UserDefaults.standard.removeObject(forKey: "nativeTheme") }
+        }
+        let (model, thread) = makeModel([message(1, wall(lines: 6))])
+        let app = MacAppState()
+        _ = mount(model, thread, app: app, width: 1000)
+        app.replyInThreadLatestTick += 1
+        pump(1.5)
+        guard let content = window?.contentView else { return XCTFail("missing window") }
+        func scrolls(_ view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls)
+        }
+        let columns = scrolls(content).filter { $0.frame.height > 150 && $0.frame.width > 100 }
+            .map { $0.convert($0.bounds, to: content) }.sorted { $0.minX < $1.minX }
+        XCTAssertEqual(columns.count, 2)
+        guard columns.count == 2 else { return }
+        XCTAssertGreaterThanOrEqual(columns[0].minX, -1)
+        XCTAssertLessThanOrEqual(columns[0].maxX, columns[1].minX + 1)
+        XCTAssertLessThanOrEqual(columns[1].maxX, content.bounds.maxX + 1)
+        window?.setContentSize(NSSize(width: 600, height: 640))
+        pump(1)
+        let reply = scrolls(content).filter { $0.frame.height > 150 && $0.frame.width > 100 }
+        XCTAssertEqual(reply.count, 1, "Narrow windows show the replies at full width")
+    }
+
     // A Text Size change re-lays every row at once — the content grows by
     // hundreds of points under a stale offset, so the newest row sits well
     // below the fold and the first verify fails. That trigger ran the heavy
