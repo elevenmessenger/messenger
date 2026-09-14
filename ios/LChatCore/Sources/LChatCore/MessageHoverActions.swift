@@ -43,7 +43,8 @@ struct MessageHoverActions: ViewModifier {
                             }
                             .popover(isPresented: $choosingReaction, arrowEdge: .top) {
                                 HStack(spacing: 4) {
-                                    ForEach(ChatFeedModel.allowedReactions, id: \.self) { emoji in
+                                    ForEach(ChatFeedModel.allowedReactions, id: \.self) { base in
+                                        let emoji = EmojiSkinTone.preferred.applying(to: base)
                                         Button {
                                             choosingReaction = false
                                             react(emoji)
