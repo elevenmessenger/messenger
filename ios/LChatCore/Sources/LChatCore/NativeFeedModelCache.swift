@@ -68,13 +68,22 @@ public final class NativeFeedModelCache {
     /// Verify the instance's checkpoint chain now — the app calls this on
     /// connect + foreground (the native twin of the web's poll on ws.onopen +
     /// slow interval). Silent on a network error; alerts surface via the
-    /// monitor's `unresolved` (the banner) and /integrity.
-    public func pollIntegrity(for instance: SavedInstance) async {
-        guard let base = instance.baseURL else { return }
+    /// monitor's `unresolved` (the banner) and /integrity. Returns whether the
+    /// checkpoint fetches all reached the server — the throttle below only
+    /// counts a poll that actually checked something.
+    @discardableResult
+    public func pollIntegrity(for instance: SavedInstance) async -> Bool {
+        guard let base = instance.baseURL else { return false }
         let api = LChatAPI(baseURL: base, token: instance.deviceToken)
         let monitor = integrityMonitor(for: instance)
-        await monitor.poll { after in await api.checkpoints(after: after) }
+        var reached = true
+        await monitor.poll { after in
+            let page = await api.checkpoints(after: after)
+            if page == nil { reached = false }
+            return page
+        }
         await sampleInclusion(instance: instance, api: api, monitor: monitor)
+        return reached
     }
 
     // The feed-mount poll's throttle. The Mac feed polls from `.task` on
@@ -90,11 +99,27 @@ public final class NativeFeedModelCache {
     /// connect or foreground.
     public func pollIntegrityIfDue(for instance: SavedInstance) async {
         guard mountPollThrottle.shouldRun(instance.id, now: Date()) else { return }
+        await runThrottledPoll(instance)
+    }
+
+    /// `pollIntegrity` now, whatever the throttle says — for the real
+    /// "things may have changed" moments (the app becoming active). A
+    /// successful run still resets the window, so the next mount skips.
+    public func pollIntegrityNow(for instance: SavedInstance) async {
+        mountPollThrottle.markRun(instance.id, now: Date())
+        await runThrottledPoll(instance)
+    }
+
+    private func runThrottledPoll(_ instance: SavedInstance) async {
         // Unstructured on purpose: the caller's view task is cancelled by the
         // next switch, and a poll cut short there would still hold the slot
         // for the whole interval. Awaiting `.value` doesn't forward the
         // cancellation, so the poll that took the slot always finishes.
-        await Task { await self.pollIntegrity(for: instance) }.value
+        let reached = await Task { await self.pollIntegrity(for: instance) }.value
+        // A poll that never reached the server checked nothing: give the slot
+        // back so the next mount tries again instead of waiting out a minute
+        // of unverified chain.
+        if !reached { mountPollThrottle.release(instance.id) }
     }
 
     /// Prove a few messages this device can see are committed to the verified
@@ -266,4 +291,10 @@ struct PollThrottle {
         lastRun[key] = now
         return true
     }
+
+    // Take the slot unconditionally (a forced run).
+    mutating func markRun(_ key: String, now: Date) { lastRun[key] = now }
+
+    // Hand the slot back — the run it covered failed, so the next caller runs.
+    mutating func release(_ key: String) { lastRun[key] = nil }
 }

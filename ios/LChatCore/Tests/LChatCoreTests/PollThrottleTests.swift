@@ -18,4 +18,15 @@ final class PollThrottleTests: XCTestCase {
         XCTAssertTrue(t.shouldRun("a", now: t0.addingTimeInterval(60)))
         XCTAssertFalse(t.shouldRun("a", now: t0.addingTimeInterval(90)))
     }
+
+    // A failed poll releases its slot; a forced run takes one.
+    func testReleaseAndMarkRun() {
+        var t = PollThrottle(interval: 60)
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        XCTAssertTrue(t.shouldRun("a", now: t0))
+        t.release("a")
+        XCTAssertTrue(t.shouldRun("a", now: t0.addingTimeInterval(1)))
+        t.markRun("b", now: t0)
+        XCTAssertFalse(t.shouldRun("b", now: t0.addingTimeInterval(30)))
+    }
 }

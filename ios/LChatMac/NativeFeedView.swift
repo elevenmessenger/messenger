@@ -567,6 +567,14 @@ struct NativeFeedView: View {
             // chat switch (see pollIntegrityIfDue).
             if let instance { await NativeFeedModelCache.shared.pollIntegrityIfDue(for: instance) }
         }
+        // The app coming back to the front is the Mac's "foreground" — iOS
+        // re-verifies the chain there (unthrottled), and so does this. Only the
+        // pane on screen asks: every instance's pane stays mounted.
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard isActive, let instance else { return }
+            Task { await NativeFeedModelCache.shared.pollIntegrityNow(for: instance) }
+        }
         .onAppear {
             model.start() // idempotent — a parked model is already live
             frames.isActive = isActive
