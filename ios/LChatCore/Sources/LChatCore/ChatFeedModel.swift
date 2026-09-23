@@ -1495,7 +1495,14 @@ public final class ChatFeedModel: ObservableObject {
         }
         list.sort { $0.id < $1.id }
         refreshRollup(&list)
-        messages = list
+        // Publish only a real change. The network reconcile after a cold open
+        // re-folds the page the store already showed and usually lands on the
+        // identical list; republishing it anyway re-derived the feed and
+        // re-rendered every row — a second layout (and pin check) under a chat
+        // that had just settled. Message is Equatable over every rendered
+        // field (text, edits, reactions, rollup stamps), so any real update
+        // still differs and still publishes.
+        if list != messages { messages = list }
         noteUnprojected(unprojectedRows)
     }
 
