@@ -1901,6 +1901,12 @@ struct NativeFeedView: View {
                               }
                               return card
                           },
+                          // A card already in the model's unfurl cache renders
+                          // at full height on the row's FIRST layout, instead of
+                          // a placeholder that grows a pass later and re-wraps
+                          // the feed under the open pin (iOS has always passed
+                          // this; the Mac never did).
+                          peekUnfurl: { model.cachedUnfurl($0) },
                           onYouTube: { videoID, start, frame in
                               app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                         sourceFrame: frame)
@@ -2781,6 +2787,8 @@ struct NativeFeedView: View {
                                                     fetch: { await model.blobData(att) })
                       },
                       unfurl: { url in await model.unfurl(url) },
+                      // Cached cards at full height on first layout (as above).
+                      peekUnfurl: { model.cachedUnfurl($0) },
                       onYouTube: { videoID, start, frame in
                           app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                     sourceFrame: frame)
