@@ -7369,7 +7369,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
   // replays everything after its horizon. Callers that need app state before
   // they act (the onboarding flows' resume steps) await appStateReady(id).
   if (appName === "chat" && !embed && threadKeys[id]) {
-    const rows = await storeRecentMessages(id, 100);
+    const rows = await storeRecentMessages(id, 100).catch(() => []); // never strand the claim
     if (gen !== openSeq) {
       cancelSeed(id, seed); // nothing folded yet — the next open starts over
       return;
