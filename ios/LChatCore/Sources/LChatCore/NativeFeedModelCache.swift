@@ -77,6 +77,26 @@ public final class NativeFeedModelCache {
         await sampleInclusion(instance: instance, api: api, monitor: monitor)
     }
 
+    // The feed-mount poll's throttle. The Mac feed polls from `.task` on
+    // mount, and a chat switch REBUILDS the feed — so every switch ran the
+    // whole poll (checkpoints, a threads() list, the latest page of two
+    // threads, their proofs) on the network while the new chat was trying to
+    // settle. Once a minute per instance keeps the monitor exactly as honest
+    // at a reading pace; explicit connect/foreground polls stay unthrottled.
+    private var mountPollThrottle = PollThrottle(interval: 60)
+
+    /// `pollIntegrity`, at most once per `PollThrottle.interval` per instance —
+    /// for triggers that fire on every view mount rather than on a real
+    /// connect or foreground.
+    public func pollIntegrityIfDue(for instance: SavedInstance) async {
+        guard mountPollThrottle.shouldRun(instance.id, now: Date()) else { return }
+        // Unstructured on purpose: the caller's view task is cancelled by the
+        // next switch, and a poll cut short there would still hold the slot
+        // for the whole interval. Awaiting `.value` doesn't forward the
+        // cancellation, so the poll that took the slot always finishes.
+        await Task { await self.pollIntegrity(for: instance) }.value
+    }
+
     /// Prove a few messages this device can see are committed to the verified
     /// chain (docs/tamper-evidence.md client sampling). Native doesn't cache raw
     /// ciphertext, so we re-fetch a couple of recent rows (ServerMessage.blob),
@@ -219,5 +239,21 @@ public final class NativeFeedModelCache {
             entries.removeValue(forKey: oldest.key)?.model.stop()
             anchors.removeValue(forKey: oldest.key)
         }
+    }
+}
+
+// A per-key "at most once per interval" gate. The slot is taken when a run
+// STARTS, so a run still in flight also holds off the next caller — two quick
+// mounts never overlap their network work.
+struct PollThrottle {
+    let interval: TimeInterval
+    private var lastRun: [String: Date] = [:]
+
+    init(interval: TimeInterval) { self.interval = interval }
+
+    mutating func shouldRun(_ key: String, now: Date) -> Bool {
+        if let last = lastRun[key], now.timeIntervalSince(last) < interval { return false }
+        lastRun[key] = now
+        return true
     }
 }

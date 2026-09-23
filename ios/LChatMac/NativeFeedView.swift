@@ -563,7 +563,9 @@ struct NativeFeedView: View {
             Text(ChatFeedModel.convertConfirm(target.ids.count))
         }
         .task(id: instance?.id) {
-            if let instance { await NativeFeedModelCache.shared.pollIntegrity(for: instance) }
+            // Throttled: this task re-runs on every feed mount, i.e. every
+            // chat switch (see pollIntegrityIfDue).
+            if let instance { await NativeFeedModelCache.shared.pollIntegrityIfDue(for: instance) }
         }
         .onAppear {
             model.start() // idempotent — a parked model is already live
