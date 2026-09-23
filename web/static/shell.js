@@ -7065,7 +7065,10 @@ function chatAppFor(id) {
 // mini-app event to its own app), plus the server-side trimmings (reactions,
 // edited flag). Shared by history open, scroll-back pages, and reconnect
 // catch-up; foldEvent's per-message-id dedupe makes repeats no-ops.
-async function chatAppFoldMessage(threadId, m) {
+// opts.appState=false folds only the conversation (bubbles, reactions, edits)
+// and skips reducing app events into app state — the pre-seed paint in
+// openAppThreadView, where app state must wait for its snapshot.
+async function chatAppFoldMessage(threadId, m, opts = {}) {
   // A delete tombstone (#583): the server hard-deleted this row's target and
   // left an empty marker so history/catch-up reads convey the delete. Fold it
   // through the exact event the live "delete" frame produces — same code path,
@@ -7089,7 +7092,7 @@ async function chatAppFoldMessage(threadId, m) {
       return;
     }
     if (isAppType(data.type)) {
-      foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      if (opts.appState !== false) foldEvent(threadId, data, { id: m.id, ts: data.ts });
       // The event also projects into the conversation — the same one-log-two-
       // views idea as a companion app-thread: an app-thread's own event in the
       // app's voice, a group/DM chat's in the group form (attributed action
@@ -7321,25 +7324,34 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
   }
   pane.textContent = "";
   resetThread(id);
-  await seedAppState(id);
-  if (gen !== openSeq) return;
   // Local-first for the chat app (#457): a thread we've seen before folds its
   // cached ciphertext rows — instant, offline-capable — then reconciles with a
   // background refetch (fold dedupe by id; edits refold via edited_at; deletes
   // replay via tombstone rows). First-ever opens still fetch below.
+  //
+  // The app-state snapshot (seedAppState — a /state round-trip plus catch-up
+  // pages) is NOT awaited before this paint: it only feeds the thread's added
+  // apps, never the conversation, and waiting on it made every first click
+  // after a reload sit on a blank pane. The cached rows fold with appState off
+  // (bubbles only), so no window-only app state can be marked dirty and saved
+  // over the real snapshot before the seed lands; the seed then installs the
+  // snapshot, and the catch-up it chains folds the window's app events on top.
   if (appName === "chat" && !embed && threadKeys[id]) {
     const rows = await storeRecentMessages(id, 100);
     if (gen !== openSeq) return;
     if (rows.length) {
-      for (const m of rows) await chatAppFoldMessage(id, m);
-      if (gen !== openSeq) return;
-      renderMiniApp(id, appName, pane);
-      appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
-      if (chatAppFor(id)) refreshGroupAppsUI(id);
-      catchUpActiveMessages();
+      seedingThreads.add(id);
+      for (const m of rows) await chatAppFoldMessage(id, m, { appState: false });
+      if (gen === openSeq) {
+        renderMiniApp(id, appName, pane);
+        appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+      }
+      seedInBackground(id);
       return;
     }
   }
+  await seedAppState(id);
+  if (gen !== openSeq) return;
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
@@ -7496,9 +7508,32 @@ function showConnStatus(text) {
 // (live messages that arrived for a background thread aren't appended to its
 // parked feed, so we reconcile on reopen). Incremental/append-only so it never
 // flashes or fights the scroll position when there's nothing new.
+// Threads painted from the local store whose app-state snapshot is still
+// loading (openAppThreadView → seedInBackground). A catch-up folds app events
+// into state, so it waits for the seed — which runs one itself when it lands.
+const seedingThreads = new Set();
+
+// Finish a local-first open: install the app-state snapshot, then reconcile.
+// Runs to completion even if the reader has already clicked away — the thread
+// is marked loaded, so a later reopen takes the parked-root path and would
+// otherwise never seed — but only repaints if it's still the open thread.
+async function seedInBackground(id) {
+  try {
+    await seedAppState(id);
+  } catch (e) {
+    console.error("seed app state", e);
+  } finally {
+    seedingThreads.delete(id);
+  }
+  if (id !== activeId) return;
+  if (chatAppFor(id)) refreshGroupAppsUI(id);
+  catchUpActiveMessages();
+}
+
 async function catchUpActiveMessages() {
   const id = activeId;
   if (!id || !threadKeys[id]) return;
+  if (seedingThreads.has(id)) return; // seedInBackground catches up when it lands
   // An app-rendered thread (the chat app, or a personal app-thread) catches up
   // through the fold: re-fetch the window, fold anything unseen (per-message-id
   // dedupe makes the rest no-ops), re-render. Without this, messages missed while

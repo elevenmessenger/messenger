@@ -4163,7 +4163,7 @@ function buildSkeleton(el, ctx) {
   // render() re-checks after every message-list update too — new messages
   // widen the gap (or a glide-to-bottom closes it) without firing "scroll".
   root._updateJumpBtn = updateFeedScrollState;
-  new ResizeObserver(() => {
+  const feedResize = new ResizeObserver(() => {
     if (!feedAtBottom) return;
     // WebKit restores the pre-resize scrollTop at *layout* time — which lands
     // after this callback AND after a single rAF — so one re-assert loses the
@@ -4180,7 +4180,22 @@ function buildSkeleton(el, ctx) {
       if (++frame < 4) requestAnimationFrame(pin);
     };
     pin();
-  }).observe(feed);
+  });
+  feedResize.observe(feed);
+  // Content growth too, not just the feed's own box: an image without stored
+  // dimensions, a link card or YouTube embed that lands (or collapses) after
+  // the first paint, all change the rows' heights without resizing the feed —
+  // and with nothing re-pinning, a feed opened at the bottom jerked up by the
+  // card's height a beat after the click. Observing each row runs the same
+  // at-bottom re-pin; a reader scrolled up is left alone (feedAtBottom false).
+  const watchRow = (n) => n.nodeType === 1 && feedResize.observe(n);
+  for (const c of feed.children) watchRow(c);
+  new MutationObserver((recs) => {
+    for (const r of recs) {
+      r.addedNodes.forEach(watchRow);
+      r.removedNodes.forEach((n) => n.nodeType === 1 && feedResize.unobserve(n));
+    }
+  }).observe(feed, { childList: true });
 
   if (inEmbed) root.classList.add("embed"); // the native shell draws the composer
   // The owning app declared its chat a read-only stream — no composer to draw.

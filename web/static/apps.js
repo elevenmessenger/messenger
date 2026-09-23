@@ -968,6 +968,19 @@ export function resetThread(threadId) {
 export function seedThread(threadId, states, upTo) {
   const m = new Map();
   for (const [app, state] of Object.entries(states || {})) m.set(app, state);
+  // Apps that never snapshot (chat above all — its state IS the message log)
+  // can't be in `states`, so the snapshot says nothing about them: carry their
+  // live state and dedupe ids across the reseed instead of wiping them. The
+  // chat open path paints from the local store BEFORE the snapshot lands
+  // (shell.js openAppThreadView); wiping here would blank that feed.
+  const prev = store.get(threadId);
+  const prevIds = foldedIds.get(threadId);
+  const keptIds = new Map();
+  for (const app of apps) {
+    if (app.snapshot !== false || m.has(app.name)) continue;
+    if (prev && prev.has(app.name)) m.set(app.name, prev.get(app.name));
+    if (prevIds && prevIds.has(app.name)) keptIds.set(app.name, prevIds.get(app.name));
+  }
   // Registry unification shim: snapshots written before the one `installs`
   // registry hold its state under the legacy per-family keys ("groupapps" in
   // group threads, "spaceapps" in the space thread — a thread only ever has
@@ -979,7 +992,8 @@ export function seedThread(threadId, states, upTo) {
   }
   store.set(threadId, m);
   seededUpTo.set(threadId, upTo || 0);
-  foldedIds.delete(threadId);
+  if (keptIds.size) foldedIds.set(threadId, keptIds);
+  else foldedIds.delete(threadId);
   maxFolded.delete(threadId);
   dirty.delete(threadId);
 }

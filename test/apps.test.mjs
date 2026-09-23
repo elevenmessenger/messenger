@@ -1752,6 +1752,18 @@ await test("chat: opts out of snapshots — its state IS the log", () => {
   assert.equal(snap.states.chat, undefined, "chat state excluded");
 });
 
+await test("seedThread keeps chat state painted before the snapshot landed", () => {
+  resetThread("c3");
+  // The local-first open paints chat from the store, THEN the snapshot seeds.
+  foldHostEvent("c3", "chat", { type: "chat.msg", text: "cached" }, { id: 40 });
+  seedThread("c3", { poll: { polls: [] } }, 100);
+  assert.equal(appStateFor("c3", "chat").msgs.length, 1, "chat survived the reseed");
+  // Its dedupe survives too, so the chained catch-up re-fold is a no-op.
+  foldHostEvent("c3", "chat", { type: "chat.msg", text: "cached" }, { id: 40 });
+  assert.equal(appStateFor("c3", "chat").msgs.length, 1, "no duplicate bubble");
+  assert.deepEqual(appStateFor("c3", "poll"), { polls: [] }, "snapshot installed");
+});
+
 await test("another app's snapshot horizon never blocks chat folds", () => {
   resetThread("c2");
   // A poll snapshot covers message ids <= 100 — chat isn't in any snapshot, so
