@@ -4188,14 +4188,28 @@ function buildSkeleton(el, ctx) {
   // and with nothing re-pinning, a feed opened at the bottom jerked up by the
   // card's height a beat after the click. Observing each row runs the same
   // at-bottom re-pin; a reader scrolled up is left alone (feedAtBottom false).
-  const watchRow = (n) => n.nodeType === 1 && feedResize.observe(n);
+  // A row's .chatapp-item wrapper is display:contents — no box, so a
+  // ResizeObserver on it never fires — so observe the wrapper's children (the
+  // .msg / .time-sep that actually take up space) instead, including ones a
+  // patch swaps in later (hence subtree, filtered to those two levels).
+  const watchRow = (n) => {
+    if (n.nodeType !== 1) return;
+    if (n.classList.contains("chatapp-item")) for (const c of n.children) feedResize.observe(c);
+    else if (n.parentElement === feed || n.parentElement?.classList.contains("chatapp-item")) feedResize.observe(n);
+  };
   for (const c of feed.children) watchRow(c);
   new MutationObserver((recs) => {
     for (const r of recs) {
+      if (r.target !== feed && !r.target.classList?.contains("chatapp-item")) continue;
       r.addedNodes.forEach(watchRow);
-      r.removedNodes.forEach((n) => n.nodeType === 1 && feedResize.unobserve(n));
+      // Removed rows must be unobserved, or the observer keeps them alive.
+      r.removedNodes.forEach((n) => {
+        if (n.nodeType !== 1) return;
+        feedResize.unobserve(n);
+        if (n.classList.contains("chatapp-item")) for (const c of n.children) feedResize.unobserve(c);
+      });
     }
-  }).observe(feed, { childList: true });
+  }).observe(feed, { childList: true, subtree: true });
 
   if (inEmbed) root.classList.add("embed"); // the native shell draws the composer
   // The owning app declared its chat a read-only stream — no composer to draw.

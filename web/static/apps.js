@@ -1003,6 +1003,7 @@ export function seedThread(threadId, states, upTo) {
 // caller is expected to save it (a failed save just means the next fold re-dirties).
 export function takeSnapshot(threadId) {
   if (!dirty.has(threadId)) return null;
+  if (snapshotHolds.has(threadId)) return null; // not authoritative yet — see holdSnapshots
   const upTo = Math.max(maxFolded.get(threadId) || 0, seededUpTo.get(threadId) || 0);
   if (!upTo) return null; // only events with real server ids can anchor a snapshot
   dirty.delete(threadId);
@@ -1022,8 +1023,27 @@ export function setStateSaver(fn) {
   stateSaver = fn;
 }
 const saveTimers = new Map();
+
+// holdSnapshots(threadId, true) suspends snapshot saves for a thread whose
+// authoritative snapshot hasn't been seeded yet. The chat open path paints
+// from the local store (and lets the reader page back) BEFORE seedAppState
+// lands; anything folded meanwhile is window-only app state, and saving it
+// would overwrite the real snapshot with a truncated one. seedThread replaces
+// that interim state anyway; on release, whatever is still dirty (a thread
+// with no snapshot yet, or the seed's catch-up) saves as normal.
+const snapshotHolds = new Set();
+export function holdSnapshots(threadId, on) {
+  if (on) {
+    snapshotHolds.add(threadId);
+    return;
+  }
+  snapshotHolds.delete(threadId);
+  if (dirty.has(threadId)) scheduleSnapshotSave(threadId);
+}
+
 function scheduleSnapshotSave(threadId) {
   if (!stateSaver || typeof setTimeout === "undefined") return;
+  if (snapshotHolds.has(threadId)) return; // holdSnapshots(…, false) reschedules
   clearTimeout(saveTimers.get(threadId));
   saveTimers.set(
     threadId,

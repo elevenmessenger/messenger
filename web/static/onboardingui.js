@@ -77,6 +77,7 @@ export async function maybeStartWelcome() {
         flowState: (active) => sendTypedPayload(id, { type: "flow.state", active: !!active }),
       };
       await verbs.openThreadById(id);
+      await verbs.appStateReady(id); // a local-first open seeds in the background
     } else {
       id = await verbs.resolveAppThread("welcome");
       if (!id) return;

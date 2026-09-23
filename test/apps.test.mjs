@@ -28,6 +28,7 @@ import {
   appUnread,
   foldHostEvent,
   seedThread,
+  holdSnapshots,
   takeSnapshot,
   addItem,
   updateItem,
@@ -1762,6 +1763,19 @@ await test("seedThread keeps chat state painted before the snapshot landed", () 
   foldHostEvent("c3", "chat", { type: "chat.msg", text: "cached" }, { id: 40 });
   assert.equal(appStateFor("c3", "chat").msgs.length, 1, "no duplicate bubble");
   assert.deepEqual(appStateFor("c3", "poll"), { polls: [] }, "snapshot installed");
+});
+
+await test("holdSnapshots: nothing saves until the authoritative seed releases the hold", () => {
+  resetThread("h1");
+  holdSnapshots("h1", true);
+  // Window-only app state folded before the snapshot lands (a local-first paint).
+  foldEvent("h1", { type: "todo.add", id: "w", text: "window" }, { id: 150 });
+  assert.equal(takeSnapshot("h1"), null, "held: the truncated state can't be saved");
+  seedThread("h1", { todo: { items: [{ id: "old", text: "snap", done: false, by: "" }] } }, 100);
+  foldEvent("h1", { type: "todo.add", id: "w", text: "window" }, { id: 150 }); // the seed's catch-up
+  holdSnapshots("h1", false);
+  const snap = takeSnapshot("h1");
+  assert.deepEqual(snap.states.todo.items.map((i) => i.id), ["old", "w"], "saves the full state once released");
 });
 
 await test("another app's snapshot horizon never blocks chat folds", () => {
