@@ -398,21 +398,27 @@ struct NativeFeedView: View {
     // Timestamp space is only needed while timestamps are revealed.
     // State, not a frame-store read: window resizes must re-render the rows.
     static let timeGutter: CGFloat = 44
-    // Seeded from the last geometry ANY feed measured (see Self.lastPaneWidth):
-    // a chat switch rebuilds this view, and a fixed first guess re-wrapped
-    // every row a pass after the first layout.
+    // Seeded from the last pane width ANY feed measured (see
+    // Self.lastPaneWidth): a chat switch rebuilds this view, and a fixed
+    // first guess re-wrapped every row a pass after the first layout.
     @State private var stageWidth: CGFloat = FeedGeometry.seededStageWidth(
         lastPaneWidth: NativeFeedView.lastPaneWidth)
-    @State private var viewportHeight: CGFloat = NativeFeedView.lastViewportHeight ?? 0
+    // NOT seeded, deliberately. 0 is the "never measured" marker the
+    // viewport-resize handler gates on (`old > 0`): a seeded height made the
+    // first real measurement read as a band resize and schedule a bottom pin
+    // that could land over a saved-anchor restore. The height also varies per
+    // chat (the composer band carries each chat's draft / reply banner), so a
+    // shared seed would often be wrong anyway; the width is what re-wraps rows.
+    @State private var viewportHeight: CGFloat = 0
 
-    // 🤖 The last pane width / scroll-viewport height any feed measured, shared
-    // across feeds so the next one built (a chat switch) starts at the right
-    // geometry instead of 368 × 0. Only ever a first guess: each feed still
-    // measures its own and overwrites these the moment it does. Every mounted
-    // pane (RootView keeps hidden instances mounted) shares the visible one's
-    // frame, so whichever writes last is still describing the real window.
+    // 🤖 The last pane width any feed measured, shared across feeds so the
+    // next one built (a chat switch) lays its rows out at the right width
+    // instead of 368. Only ever a first guess: each feed still measures its
+    // own and overwrites this the moment it does. Every mounted pane (RootView
+    // keeps hidden instances mounted) shares the visible one's frame, so
+    // whichever writes last is still describing the real window; a wrong
+    // guess costs one re-wrap — exactly what every open cost before.
     @MainActor static var lastPaneWidth: CGFloat?
-    @MainActor static var lastViewportHeight: CGFloat?
 
     private func updateStageWidth(_ viewport: CGSize) {
         viewportHeight = viewport.height
@@ -424,7 +430,6 @@ struct NativeFeedView: View {
     private func recordViewport(_ size: CGSize) {
         frames.viewport = size
         viewportHeight = size.height
-        if size.height > 0 { Self.lastViewportHeight = size.height }
     }
 
     private var timesShown: Bool { timesReveal > 0 }
