@@ -4165,19 +4165,16 @@ function buildSkeleton(el, ctx) {
   root._updateJumpBtn = updateFeedScrollState;
   let rowsHeight = feed.scrollHeight;
   const feedResize = new ResizeObserver((entries) => {
-    if (!feedAtBottom) return;
     // Row entries (below) only matter when the content actually grew or
     // shrank: a row's first observation, or a reader nudging up within the
     // 60px slack, leaves scrollHeight unchanged and must not yank the feed.
-    // A running glide already chases growth itself, so leave it be.
-    if (!entries.some((e) => e.target === feed)) {
-      const h = feed.scrollHeight;
-      if (h === rowsHeight || feedGlides.has(feed)) {
-        rowsHeight = h;
-        return;
-      }
-      rowsHeight = h;
-    }
+    // A running glide already chases growth itself, so leave it be. The
+    // baseline updates on EVERY callback so it's never stale.
+    const h = feed.scrollHeight;
+    const grew = h !== rowsHeight;
+    rowsHeight = h;
+    if (!feedAtBottom) return;
+    if (!entries.some((e) => e.target === feed) && (!grew || feedGlides.has(feed))) return;
     // WebKit restores the pre-resize scrollTop at *layout* time — which lands
     // after this callback AND after a single rAF — so one re-assert loses the
     // race and strands the feed the growth-delta (~one composer line) above the
