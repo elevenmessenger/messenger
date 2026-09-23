@@ -462,11 +462,15 @@ struct NativeChatView: View {
     // The outgoing cover's fallback cap (see the paneID switch): long for a
     // warm chat whose feed will mount and settle, short for everything else.
     private func outgoingCoverCap(for t: ChatThread) -> TimeInterval {
-        // A group showing its app full-pane mounts no feed, so never settles.
-        let feedWillSettle = t.kind != "group" || (appModes[t.id] ?? .chat) == .chat
-        let warm = feedWillSettle
-            && NativeFeedModelCache.shared.hasWarmModel(instance: instance.id, thread: t)
-        return warm ? 1.5 : 0.4
+        guard let model = NativeFeedModelCache.shared.warmModel(instance: instance.id, thread: t)
+        else { return 0.4 }
+        // A group showing its app full-pane mounts no feed, so never settles —
+        // asked of the SAME rule GroupThreadSurface renders by, so the two
+        // can't drift. Plain chats always mount theirs.
+        let feedMounts = t.kind != "group"
+            || GroupThreadSurface.mountsFeed(hasApps: !model.groupApps.isEmpty,
+                                             mode: appModes[t.id] ?? .chat)
+        return feedMounts ? 1.5 : 0.4
     }
 
     // A feed's position verifiably landed: record it as the last visible
@@ -2227,6 +2231,14 @@ private struct GroupThreadSurface: View {
         guard !apps.isEmpty else { return nil }
         if let sel = selection, apps.contains(where: { $0.id == sel }) { return sel }
         return apps.first?.id
+    }
+
+    // Whether this surface puts the conversation feed on screen: always,
+    // unless an added app is shown full-pane (.interface). No apps = the feed
+    // alone; .chat = the feed alone; .split = the feed beside the app. Mirrors
+    // the body below plus AppSplitSurface's own `mode != .interface`.
+    static func mountsFeed(hasApps: Bool, mode: NativeChatView.AppViewMode) -> Bool {
+        !hasApps || mode != .interface
     }
 
     var body: some View {
