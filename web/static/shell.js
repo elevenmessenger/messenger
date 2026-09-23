@@ -7348,6 +7348,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     if (folded) {
       renderMiniApp(id, appName, pane);
       appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+      refreshGroupAppsUI(id); // the opener that folded skipped its paint
       return;
     }
   }
