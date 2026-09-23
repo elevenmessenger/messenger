@@ -155,4 +155,23 @@ final class FeedGeometryTests: XCTestCase {
         // The reading the gates used to use would have said yes to that one.
         XCTAssertLessThan(scrolledBack.minY, viewport + 150)
     }
+
+    // The stage: margins taken, capped, 16pt steps once the pane is wide.
+    func testStageWidthQuantisesWidePanesOnly() {
+        XCTAssertEqual(FeedGeometry.stageWidth(paneWidth: 400), 372)   // narrow: every point
+        XCTAssertEqual(FeedGeometry.stageWidth(paneWidth: 530), 496)   // 502 → 496
+        XCTAssertEqual(FeedGeometry.stageWidth(paneWidth: 2000), 656)  // capped 660 → 656
+        XCTAssertEqual(FeedGeometry.stageWidth(paneWidth: 0), 0)
+    }
+
+    // A freshly-built feed starts at the last measured pane's stage, so a chat
+    // switch lays its rows out once — the fixed guess only on a cold launch.
+    func testSeededStageWidthFollowsTheLastMeasuredPane() {
+        XCTAssertEqual(FeedGeometry.seededStageWidth(lastPaneWidth: nil),
+                       FeedGeometry.fallbackStageWidth)
+        XCTAssertEqual(FeedGeometry.seededStageWidth(lastPaneWidth: 0),
+                       FeedGeometry.fallbackStageWidth)
+        XCTAssertEqual(FeedGeometry.seededStageWidth(lastPaneWidth: 900),
+                       FeedGeometry.stageWidth(paneWidth: 900))
+    }
 }

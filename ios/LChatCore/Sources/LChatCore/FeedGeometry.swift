@@ -87,4 +87,26 @@ public enum FeedGeometry {
         guard let lastRow else { return false }
         return lastRow.maxY <= viewportHeight + slack
     }
+
+    // 🤖 The Mac feed's bubble stage: the pane minus equal 14pt margins,
+    // capped at 660. Wider panes quantise to 16pt steps to limit rewrapping
+    // during a divider drag; narrow panes use every point to keep the margins
+    // equal.
+    public static func stageWidth(paneWidth: CGFloat) -> CGFloat {
+        let raw = min(660, max(0, paneWidth - 28))
+        return paneWidth < 480 ? raw : (raw / 16).rounded(.down) * 16
+    }
+
+    // 🤖 The stage width a freshly-built feed starts at, before it has measured
+    // its own pane. A chat switch rebuilds the feed view, and starting every
+    // new one at a fixed guess meant every row laid out at the wrong width and
+    // re-wrapped a pass later — under the open pin, whose first verify then
+    // failed. The last width any feed measured is almost always right (the
+    // window rarely changes between switches); the fixed guess stays as the
+    // cold-launch fallback.
+    public static let fallbackStageWidth: CGFloat = 368
+    public static func seededStageWidth(lastPaneWidth: CGFloat?) -> CGFloat {
+        guard let w = lastPaneWidth, w > 0 else { return fallbackStageWidth }
+        return stageWidth(paneWidth: w)
+    }
 }

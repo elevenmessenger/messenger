@@ -398,16 +398,33 @@ struct NativeFeedView: View {
     // Timestamp space is only needed while timestamps are revealed.
     // State, not a frame-store read: window resizes must re-render the rows.
     static let timeGutter: CGFloat = 44
-    @State private var stageWidth: CGFloat = 368
-    @State private var viewportHeight: CGFloat = 0
+    // Seeded from the last geometry ANY feed measured (see Self.lastPaneWidth):
+    // a chat switch rebuilds this view, and a fixed first guess re-wrapped
+    // every row a pass after the first layout.
+    @State private var stageWidth: CGFloat = FeedGeometry.seededStageWidth(
+        lastPaneWidth: NativeFeedView.lastPaneWidth)
+    @State private var viewportHeight: CGFloat = NativeFeedView.lastViewportHeight ?? 0
+
+    // 🤖 The last pane width / scroll-viewport height any feed measured, shared
+    // across feeds so the next one built (a chat switch) starts at the right
+    // geometry instead of 368 × 0. Only ever a first guess: each feed still
+    // measures its own and overwrites these the moment it does. Every mounted
+    // pane (RootView keeps hidden instances mounted) shares the visible one's
+    // frame, so whichever writes last is still describing the real window.
+    @MainActor static var lastPaneWidth: CGFloat?
+    @MainActor static var lastViewportHeight: CGFloat?
 
     private func updateStageWidth(_ viewport: CGSize) {
         viewportHeight = viewport.height
-        // Quantise wider panes to 16pt steps to limit rewrapping during a
-        // divider drag. Narrow panes use every point to keep margins equal.
-        let raw = min(660, max(0, viewport.width - 28))
-        let stepped = viewport.width < 480 ? raw : (raw / 16).rounded(.down) * 16
+        if viewport.width > 0 { Self.lastPaneWidth = viewport.width }
+        let stepped = FeedGeometry.stageWidth(paneWidth: viewport.width)
         if stepped != stageWidth { stageWidth = stepped }
+    }
+
+    private func recordViewport(_ size: CGSize) {
+        frames.viewport = size
+        viewportHeight = size.height
+        if size.height > 0 { Self.lastViewportHeight = size.height }
     }
 
     private var timesShown: Bool { timesReveal > 0 }
@@ -753,14 +770,8 @@ struct NativeFeedView: View {
             .environment(\.messageMenuScope, menuScope)
             .background(GeometryReader { g in
                 Color.clear
-                    .onAppear {
-                        frames.viewport = g.size
-                        viewportHeight = g.size.height
-                    }
-                    .onChange(of: g.size) { _, s in
-                        frames.viewport = s
-                        viewportHeight = s.height
-                    }
+                    .onAppear { recordViewport(g.size) }
+                    .onChange(of: g.size) { _, s in recordViewport(s) }
             })
             // Follow the newest message like the web feed's pin-to-bottom —
             // but only when the reader is AT the bottom (or it's their own
