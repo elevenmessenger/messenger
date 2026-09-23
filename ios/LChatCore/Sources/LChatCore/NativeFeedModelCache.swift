@@ -71,8 +71,30 @@ public final class NativeFeedModelCache {
     /// monitor's `unresolved` (the banner) and /integrity. Returns whether the
     /// checkpoint fetches all reached the server — the throttle below only
     /// counts a poll that actually checked something.
+    ///
+    /// One poll per instance at a time: a caller arriving while one is in
+    /// flight JOINS it and gets its answer. Two overlapping polls each read
+    /// the chain from the head the other is advancing, and a page answered
+    /// against the older head reads as a rollback — a false tamper alert. (Two
+    /// windows on one space both fire on activation; activation lands on a
+    /// mount poll.) The poll runs unstructured, so a caller's cancellation
+    /// (a view task torn down by a chat switch) never cuts it short.
     @discardableResult
     public func pollIntegrity(for instance: SavedInstance) async -> Bool {
+        if let running = pollsInFlight[instance.id] { return await running.task.value }
+        pollSerial &+= 1
+        let serial = pollSerial
+        let task = Task { await self.pollIntegrityOnce(for: instance) }
+        pollsInFlight[instance.id] = (serial, task)
+        let reached = await task.value
+        if pollsInFlight[instance.id]?.serial == serial { pollsInFlight[instance.id] = nil }
+        return reached
+    }
+
+    private var pollsInFlight: [String: (serial: UInt64, task: Task<Bool, Never>)] = [:]
+    private var pollSerial: UInt64 = 0
+
+    private func pollIntegrityOnce(for instance: SavedInstance) async -> Bool {
         guard let base = instance.baseURL else { return false }
         let api = LChatAPI(baseURL: base, token: instance.deviceToken)
         let monitor = integrityMonitor(for: instance)
@@ -98,28 +120,26 @@ public final class NativeFeedModelCache {
     /// for triggers that fire on every view mount rather than on a real
     /// connect or foreground.
     public func pollIntegrityIfDue(for instance: SavedInstance) async {
-        guard mountPollThrottle.shouldRun(instance.id, now: Date()) else { return }
-        await runThrottledPoll(instance)
+        guard let slot = mountPollThrottle.shouldRun(instance.id, now: Date()) else { return }
+        await runThrottledPoll(instance, slot: slot)
     }
 
     /// `pollIntegrity` now, whatever the throttle says — for the real
-    /// "things may have changed" moments (the app becoming active). A
-    /// successful run still resets the window, so the next mount skips.
+    /// "things may have changed" moments (the app becoming active). Joins a
+    /// poll already in flight rather than overlapping it. A successful run
+    /// still resets the window, so the next mount skips.
     public func pollIntegrityNow(for instance: SavedInstance) async {
-        mountPollThrottle.markRun(instance.id, now: Date())
-        await runThrottledPoll(instance)
+        let slot = mountPollThrottle.markRun(instance.id, now: Date())
+        await runThrottledPoll(instance, slot: slot)
     }
 
-    private func runThrottledPoll(_ instance: SavedInstance) async {
-        // Unstructured on purpose: the caller's view task is cancelled by the
-        // next switch, and a poll cut short there would still hold the slot
-        // for the whole interval. Awaiting `.value` doesn't forward the
-        // cancellation, so the poll that took the slot always finishes.
-        let reached = await Task { await self.pollIntegrity(for: instance) }.value
+    private func runThrottledPoll(_ instance: SavedInstance, slot: PollThrottle.Slot) async {
+        let reached = await pollIntegrity(for: instance)
         // A poll that never reached the server checked nothing: give the slot
         // back so the next mount tries again instead of waiting out a minute
-        // of unverified chain.
-        if !reached { mountPollThrottle.release(instance.id) }
+        // of unverified chain — but only OUR slot. A newer run that took it
+        // since keeps its window, whatever became of this one.
+        if !reached { mountPollThrottle.release(instance.id, slot: slot) }
     }
 
     /// Prove a few messages this device can see are committed to the verified
@@ -283,20 +303,32 @@ public final class NativeFeedModelCache {
 // STARTS, so a run still in flight also holds off the next caller — two quick
 // mounts never overlap their network work.
 struct PollThrottle {
+    // Who took a slot: release only frees the slot its own run took.
+    typealias Slot = UInt64
+
     let interval: TimeInterval
-    private var lastRun: [String: Date] = [:]
+    private var lastRun: [String: (at: Date, slot: Slot)] = [:]
+    private var nextSlot: Slot = 0
 
     init(interval: TimeInterval) { self.interval = interval }
 
-    mutating func shouldRun(_ key: String, now: Date) -> Bool {
-        if let last = lastRun[key], now.timeIntervalSince(last) < interval { return false }
-        lastRun[key] = now
-        return true
+    // The slot to run under, or nil while the last run's window is open.
+    mutating func shouldRun(_ key: String, now: Date) -> Slot? {
+        if let last = lastRun[key], now.timeIntervalSince(last.at) < interval { return nil }
+        return markRun(key, now: now)
     }
 
     // Take the slot unconditionally (a forced run).
-    mutating func markRun(_ key: String, now: Date) { lastRun[key] = now }
+    @discardableResult
+    mutating func markRun(_ key: String, now: Date) -> Slot {
+        nextSlot &+= 1
+        lastRun[key] = (now, nextSlot)
+        return nextSlot
+    }
 
-    // Hand the slot back — the run it covered failed, so the next caller runs.
-    mutating func release(_ key: String) { lastRun[key] = nil }
+    // Hand the slot back — the run it covered failed, so the next caller
+    // runs. A no-op once a newer run owns the slot.
+    mutating func release(_ key: String, slot: Slot) {
+        if lastRun[key]?.slot == slot { lastRun[key] = nil }
+    }
 }
