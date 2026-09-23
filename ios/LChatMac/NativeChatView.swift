@@ -224,7 +224,17 @@ struct NativeChatView: View {
             }
             // else: the old pane never became visible (mid-cycle) — keep the
             // current cover, which is still the last content on screen.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            //
+            // The cover's normal exit is feedDidSettle (the incoming feed's
+            // reveal); this timer is only the fallback. A fixed 0.4s cap used
+            // to fire before a WARM chat's settle beat had finished, dropping
+            // the cover onto a feed still at opacity 0 — a blank flash between
+            // two chats. So a warm chat whose feed will mount (a group showing
+            // its app full-pane never mounts one, so never settles) keeps the
+            // cover until it settles, with a longer cap only so a stuck settle
+            // can't wedge the old chat on screen. A cold chat keeps the short
+            // cap: its loading spinner is real feedback, never covered long.
+            DispatchQueue.main.asyncAfter(deadline: .now() + outgoingCoverCap(for: newThread)) {
                 if outgoingGen == gen { outgoingFeedThread = nil }
             }
         }
@@ -447,6 +457,16 @@ struct NativeChatView: View {
     // conversation) — the ones that take part in the outgoing-cover switch.
     private func isFeedSurface(_ t: ChatThread) -> Bool {
         !t.isApp && !isCompanion(t)
+    }
+
+    // The outgoing cover's fallback cap (see the paneID switch): long for a
+    // warm chat whose feed will mount and settle, short for everything else.
+    private func outgoingCoverCap(for t: ChatThread) -> TimeInterval {
+        // A group showing its app full-pane mounts no feed, so never settles.
+        let feedWillSettle = t.kind != "group" || (appModes[t.id] ?? .chat) == .chat
+        let warm = feedWillSettle
+            && NativeFeedModelCache.shared.hasWarmModel(instance: instance.id, thread: t)
+        return warm ? 1.5 : 0.4
     }
 
     // A feed's position verifiably landed: record it as the last visible

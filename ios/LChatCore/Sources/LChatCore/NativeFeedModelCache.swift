@@ -212,6 +212,16 @@ public final class NativeFeedModelCache {
         return model
     }
 
+    /// Whether the thread already has a parked model with messages to show —
+    /// read WITHOUT creating one. The Mac switcher's question: a warm chat
+    /// settles in a beat, so holding the outgoing chat over it until it does
+    /// is a clean cut; a cold one shows a spinner that must not be covered.
+    public func hasWarmModel(instance instanceID: String, thread: ChatThread) -> Bool {
+        guard let entry = entries[instanceID + "|" + thread.id],
+              entry.seedKey == thread.threadKeyB64 else { return false }
+        return entry.model.ready && !entry.model.messages.isEmpty
+    }
+
     /// Flip a parked model's ended-DM flag (#578): ThreadStore's own
     /// close/reopen reaches an open pane immediately, without waiting for the
     /// server's echo frame. A thread with no parked model is a no-op — the
