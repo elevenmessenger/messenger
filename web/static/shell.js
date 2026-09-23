@@ -5731,20 +5731,29 @@ async function chatAppLoadOlder(threadId, beforeSid) {
 
 const appStateVersion = {}; // threadId → last seen thread_state version
 
-async function loadAppSnapshot(threadId) {
+// strict: a failed request THROWS instead of reading as "no snapshot" — the
+// background seed must not mistake a network blip for an authoritative empty.
+async function loadAppSnapshot(threadId, strict = false) {
   const key = threadKeys[threadId];
   if (!key) return null;
+  let blob;
   try {
     const r = await fetch(
       `/api/threads/${encodeURIComponent(threadId)}/state?token=${encodeURIComponent(session.token)}&slot=apps`,
     );
-    if (!r.ok) return null;
-    const { blob, version } = await r.json();
-    appStateVersion[threadId] = version || 0;
-    if (!blob) return null;
+    if (!r.ok) throw new Error(`state ${r.status}`);
+    const j = await r.json();
+    appStateVersion[threadId] = j.version || 0;
+    blob = j.blob;
+  } catch (e) {
+    if (strict) throw e;
+    return null;
+  }
+  if (!blob) return null;
+  try {
     return await decrypt(key, blob);
   } catch {
-    return null;
+    return null; // undecryptable → treated as absent, as before
   }
 }
 
@@ -5761,7 +5770,7 @@ async function loadAppSnapshot(threadId) {
 // without this a fresh boot would miss every install (loadSpaceThread).
 async function seedAppState(threadId, opts = {}) {
   if (!threadKeys[threadId]) return;
-  const snap = await loadAppSnapshot(threadId);
+  const snap = await loadAppSnapshot(threadId, opts.strict);
   if (snap && snap.states) {
     seedAppThread(threadId, snap.states, snap.upTo || 0);
   } else if (!opts.full) {
@@ -5779,7 +5788,8 @@ async function seedAppState(threadId, opts = {}) {
         )
       ).json();
       msgs = r.messages || [];
-    } catch {
+    } catch (e) {
+      if (opts.strict) throw e;
       return;
     }
     for (const m of msgs) {
@@ -7322,6 +7332,15 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     return;
   }
   pane.textContent = "";
+  // A background seed still in flight (an earlier open was abandoned before
+  // it painted): the thread's state is already folded and being seeded — a
+  // reset + second seed would race it and let the older one clobber the newer
+  // one's catch-up. Paint what's there; the in-flight seed reconciles.
+  if (seedPromises.has(id)) {
+    renderMiniApp(id, appName, pane);
+    appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+    return;
+  }
   resetThread(id);
   // Local-first for the chat app (#457): a thread we've seen before folds its
   // cached ciphertext rows — instant, offline-capable — then reconciles with a
@@ -7525,22 +7544,29 @@ function appStateReady(id) {
 // Runs to completion even if the reader has already clicked away — the thread
 // is marked loaded, so a later reopen takes the parked-root path and would
 // otherwise never seed — but only repaints if it's still the open thread.
+//
+// The hold on snapshot saves is released ONLY on a seed that fully succeeded:
+// a failed /state or catch-up fetch retries, and if it keeps failing the hold
+// stays for the session — no snapshot saves for this thread beats saving a
+// truncated one over the real snapshot. (Readiness still resolves, so the
+// onboarding flows proceed exactly as a failed blocking seed always let them.)
 function seedInBackground(id) {
   const p = (async () => {
-    try {
-      await seedAppState(id);
-    } catch (e) {
-      console.error("seed app state", e);
-    } finally {
-      // A newer seed for the same thread (a second cold open while this one
-      // was in flight) owns the hold now — leave it to release.
-      if (seedPromises.get(id) === p) {
-        seedPromises.delete(id);
-        seedingThreads.delete(id);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await seedAppState(id, { strict: true });
         holdSnapshots(id, false);
+        return;
+      } catch (e) {
+        console.warn("seed app state: retrying", e);
+        await new Promise((r) => setTimeout(r, 1000 * 3 ** attempt));
       }
     }
-  })();
+    console.error("seed app state: giving up; snapshot saves stay held", id);
+  })().finally(() => {
+    seedPromises.delete(id);
+    seedingThreads.delete(id);
+  });
   seedPromises.set(id, p);
   p.then(() => afterBackgroundSeed(id));
   return p;

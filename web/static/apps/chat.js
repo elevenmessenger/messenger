@@ -4163,8 +4163,21 @@ function buildSkeleton(el, ctx) {
   // render() re-checks after every message-list update too — new messages
   // widen the gap (or a glide-to-bottom closes it) without firing "scroll".
   root._updateJumpBtn = updateFeedScrollState;
-  const feedResize = new ResizeObserver(() => {
+  let rowsHeight = feed.scrollHeight;
+  const feedResize = new ResizeObserver((entries) => {
     if (!feedAtBottom) return;
+    // Row entries (below) only matter when the content actually grew or
+    // shrank: a row's first observation, or a reader nudging up within the
+    // 60px slack, leaves scrollHeight unchanged and must not yank the feed.
+    // A running glide already chases growth itself, so leave it be.
+    if (!entries.some((e) => e.target === feed)) {
+      const h = feed.scrollHeight;
+      if (h === rowsHeight || feedGlides.has(feed)) {
+        rowsHeight = h;
+        return;
+      }
+      rowsHeight = h;
+    }
     // WebKit restores the pre-resize scrollTop at *layout* time — which lands
     // after this callback AND after a single rAF — so one re-assert loses the
     // race and strands the feed the growth-delta (~one composer line) above the
