@@ -7340,8 +7340,8 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
   // An earlier open of this thread still owns its seed (it was abandoned
   // before painting): a reset + second seed would race it and let the older
   // one clobber the newer one's catch-up. Once its fold is done, paint that
-  // state — the in-flight seed reconciles it; if it cancelled before folding
-  // anything, start over below.
+  // state — the in-flight seed reconciles it; if its fold failed, start over
+  // below (by then the claim has ended).
   for (let e; (e = seedPromises.get(id)); ) {
     const folded = await e.folded;
     if (gen !== openSeq) return;
@@ -7368,12 +7368,13 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
   // seed then installs the snapshot as the base (keeping chat's state) and
   // replays everything after its horizon. Callers that need app state before
   // they act (the onboarding flows' resume steps) await appStateReady(id).
-  if (appName === "chat" && !embed && threadKeys[id]) {
+  //
+  // A claimed open ALWAYS runs to an installed seed, even if the reader has
+  // clicked away — live events may already have folded into the reset thread,
+  // and only the seed makes that state safe to save. Only painting is gated
+  // on `gen`.
+  if (seed) {
     const rows = await storeRecentMessages(id, 100).catch(() => []); // never strand the claim
-    if (gen !== openSeq) {
-      cancelSeed(id, seed); // nothing folded yet — the next open starts over
-      return;
-    }
     if (rows.length) {
       for (const m of rows) await chatAppFoldMessage(id, m);
       seed.markFolded(true);
@@ -7381,10 +7382,33 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
         renderMiniApp(id, appName, pane);
         appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
       }
-      runSeed(id, seed); // even if abandoned: the folded state still needs its base
+      seedWithRetry(id).then((ok) => {
+        finishSeed(id, seed, ok);
+        if (ok) afterBackgroundSeed(id);
+      });
       return;
     }
-    cancelSeed(id, seed); // never seen locally: the blocking path below seeds
+    // Never seen locally: seed first, then fetch the window — the blocking
+    // order this path always had, now under the same claim throughout.
+    const ok = await seedWithRetry(id);
+    let folded = false;
+    try {
+      const r = await (
+        await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+      ).json();
+      if (!embed) storePutMessages(id, r.messages || []).catch(() => {});
+      for (const m of r.messages || []) await chatAppFoldMessage(id, m);
+      folded = true;
+    } catch (e) {
+      console.error("open app-thread", e);
+    }
+    seed.markFolded(folded);
+    finishSeed(id, seed, ok);
+    if (!folded || gen !== openSeq) return;
+    renderMiniApp(id, appName, pane);
+    appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+    refreshGroupAppsUI(id);
+    return;
   }
   await seedAppState(id);
   if (gen !== openSeq) return;
@@ -7545,7 +7569,7 @@ function showConnStatus(text) {
 // parked feed, so we reconcile on reopen). Incremental/append-only so it never
 // flashes or fights the scroll position when there's nothing new.
 // Threads painted from the local store whose app-state snapshot is still
-// loading (openAppThreadView → runSeed). A catch-up folds app events into
+// loading (openAppThreadView → seedWithRetry). A catch-up folds app events into
 // state, so it waits for the seed — which runs one itself when it lands.
 const seedingThreads = new Set();
 const seedPromises = new Map(); // threadId → { p, resolve } of the one in-flight seed
@@ -7553,20 +7577,21 @@ const seedPromises = new Map(); // threadId → { p, resolve } of the one in-fli
 // Resolves true once a thread's app state is authoritative (its background
 // seed, if any, has landed), false if that seed gave up. Immediate (true) for
 // threads opened the blocking way.
+const seedFailed = new Set(); // threads whose last claimed seed gave up
 function appStateReady(id) {
   const e = seedPromises.get(id);
-  return e ? e.p : Promise.resolve(true);
+  return e ? e.p : Promise.resolve(!seedFailed.has(id));
 }
 
-// beginSeed claims a thread's one background seed and holds its snapshot
-// saves; exactly one of runSeed / cancelSeed ends the claim.
+// beginSeed claims a thread's one seed and holds its snapshot saves; the
+// claimed open ends it with finishSeed once the seed has run.
 function beginSeed(id) {
   let resolve, markFolded;
   const entry = {
     p: new Promise((r) => (resolve = r)),
     resolve,
-    // Settles true once the cached rows are folded (the state is paintable),
-    // false if the open cancelled first — what a concurrent reopen waits on.
+    // Settles true once the thread's rows are folded (the state is paintable),
+    // false if that fold failed — what a concurrent reopen waits on.
     folded: new Promise((r) => (markFolded = r)),
   };
   entry.markFolded = markFolded;
@@ -7582,38 +7607,41 @@ function endSeed(id, entry, ok) {
   }
   entry.resolve(ok);
 }
-function cancelSeed(id, entry) {
-  entry.markFolded(false);
-  holdSnapshots(id, false);
-  endSeed(id, entry, true);
-}
 
-// runSeed finishes a local-first open: install the app-state snapshot, then reconcile.
-// Runs to completion even if the reader has already clicked away — the thread
-// is marked loaded, so a later reopen takes the parked-root path and would
-// otherwise never seed — but only repaints if it's still the open thread.
-//
-// The hold on snapshot saves is released ONLY on a seed that fully succeeded:
-// a failed /state or catch-up fetch retries, and if it keeps failing the hold
-// stays for the session — no snapshot saves for this thread beats saving a
-// truncated one over the real snapshot. Readiness then resolves false, and
-// the onboarding flows stand down rather than re-ask steps they can't see.
-async function runSeed(id, entry) {
+// seedWithRetry installs a claimed thread's app-state snapshot (strict: a
+// failed /state or catch-up fetch throws rather than reading as "no
+// snapshot"), retrying with backoff. Resolves whether it succeeded.
+async function seedWithRetry(id) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await seedAppState(id, { strict: true });
-      holdSnapshots(id, false);
-      endSeed(id, entry, true);
-      afterBackgroundSeed(id);
-      return;
+      return true;
     } catch (e) {
       console.warn("seed app state: retrying", e);
       await new Promise((r) => setTimeout(r, 1000 * 3 ** attempt));
     }
   }
   console.error("seed app state: giving up; snapshot saves stay held", id);
-  endSeed(id, entry, false);
+  return false;
 }
+
+// finishSeed ends a claim. The hold on snapshot saves is released ONLY on a
+// seed that succeeded: if it kept failing the hold stays for the session — no
+// snapshot saves for this thread beats saving a truncated one over the real
+// snapshot — and readiness reports false (remembered, so a later
+// appStateReady doesn't mistake "nothing in flight" for success) until a
+// later open seeds it successfully. The onboarding flows stand down on false
+// rather than re-ask steps they can't see.
+function finishSeed(id, entry, ok) {
+  if (ok) {
+    holdSnapshots(id, false);
+    seedFailed.delete(id);
+  } else seedFailed.add(id);
+  endSeed(id, entry, ok);
+}
+
+// After a local-first open's seed: repaint what the snapshot revealed and
+// reconcile — only if the reader is still here.
 
 function afterBackgroundSeed(id) {
   if (id !== activeId) return;
@@ -7624,7 +7652,7 @@ function afterBackgroundSeed(id) {
 async function catchUpActiveMessages() {
   const id = activeId;
   if (!id || !threadKeys[id]) return;
-  if (seedingThreads.has(id)) return; // runSeed catches up when it lands
+  if (seedingThreads.has(id)) return; // afterBackgroundSeed catches up when it lands
   // An app-rendered thread (the chat app, or a personal app-thread) catches up
   // through the fold: re-fetch the window, fold anything unseen (per-message-id
   // dedupe makes the rest no-ops), re-render. Without this, messages missed while
