@@ -345,6 +345,34 @@ final class FlowEngineTests: XCTestCase {
         XCTAssertEqual(io.records.last?.step, "finish")
         XCTAssertEqual(io.records.last?.value, "done")
         XCTAssertTrue(io.ended == false) // onEnd fires on env, not io — checked below
+        // 🤖 The web's get-the-app line + chips never render in the app itself.
+        XCTAssertFalse(io.transcript.contains { $0.extra.key == "q-app" })
+        XCTAssertFalse(io.lastChips?.contains { $0.label.hasSuffix(" app") } ?? false)
+    }
+
+    // 🤖 Twin of the JS "native signed out — the finish reminder speaks of this
+    // device": the parting reminder used to say "only in this browser" inside
+    // the app. A signed-out native run that waves the sign-in off gets the
+    // access step's device words, and the Sign in chip stays right there.
+    func testNativeSignedOutFinishReminderSpeaksOfTheDevice() async throws {
+        let flow = try moduleFlow("welcome")
+        let io = Harness()
+        let env = nativeEnv(homeSignedIn: false)
+        // Even an offer leaking into a native env must not surface the app line.
+        env.flags["appOffer"] = .object(["kind": .string("ios"), "device": .string("iPhone")])
+        let engine = FlowEngine(flow: flow, env: env, io: io)
+        engine.start()
+        await io.settle()
+        defer { withExtendedLifetime(engine) {} }
+
+        await io.tap("Not now")
+        await io.answer("Paul")
+        let fin = try XCTUnwrap(io.transcript.first { $0.extra.key == "q-finish" })
+        XCTAssertTrue(fin.text.contains("lives only on this device — if you lose it, there's no way back in"))
+        XCTAssertFalse(fin.text.contains("browser"), "no browser words in the app")
+        XCTAssertNotNil(io.lastChips?.first { $0.label == "Sign in" })
+        XCTAssertFalse(io.transcript.contains { $0.extra.key == "q-app" })
+        XCTAssertEqual(io.records.last?.step, "finish")
     }
 
     // MARK: the quick-form fast path (mirrors the JS trailing-chip test)
