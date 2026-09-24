@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# 🤖 ops native — mint the iPhone and Mac apps in one command, off main.
+#
+#   ./deploy/ops native [--version X.Y.Z] [--only ios|mac] [--external] [--dry-run]
+#
+# Before this verb a mint was: pick a version and a build number by hand (and
+# get the build wrong — Sparkle silently ignores a build at or below the live
+# head), export three keys from two password managers into files, set four
+# env vars, remember that notes paths must be absolute, run two scripts in the
+# right order, and hope xcode-select pointed at a usable Xcode. This does all
+# of it and asks only for the Bitwarden master password.
+#
+# What it decides for you, and how to override each:
+#   version  next patch after the live appcast's newest (0.9.12 -> 0.9.13);
+#            --version for a minor/major bump.
+#   build    one past the higher of the live appcast's head and App Store
+#            Connect's highest build, so both apps share one number.
+#   notes    changelog/*-native-<X-Y-Z>.md — the entry the mint PR lands
+#            (CLAUDE.md § Conventions). Missing entry = refusal: land it first.
+#   order    iPhone first, then Mac (CLAUDE.md: iOS comes first).
+#   keys     from Bitwarden (deploy/vault-items.sh). Pre-set env wins:
+#            LCHAT_ASC_KEY_PATH/_KEY_ID/_ISSUER_ID and LCHAT_SPARKLE_KEY_FILE.
+#   xcode    DEVELOPER_DIR, else /Applications/Xcode.app when xcode-select
+#            points at the Command Line Tools (which can't build apps). A
+#            beta Xcode can't upload to TestFlight, so it's never picked.
+#
+# The two scripts it drives — ios/release-ios.sh and ios/release-mac.sh —
+# still work on their own; this verb only removes the ceremony around them.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/.." && pwd)"
+# shellcheck source=deploy/bw-lib.sh
+. "$here/bw-lib.sh"
+# shellcheck source=deploy/vault-items.sh
+. "$here/vault-items.sh"
+
+RELEASES_REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
+
+usage() {
+  sed -n '3,4p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+VERSION="" ONLY="" EXTERNAL="" DRY=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) VERSION="${2:-}"; shift 2 ;;
+    --only) ONLY="${2:-}"; shift 2 ;;
+    --external) EXTERNAL="--external"; shift ;;
+    --dry-run) DRY=1; shift ;;
+    -h|--help) usage ;;
+    *) echo "ops native: unknown argument $1" >&2; usage ;;
+  esac
+done
+case "$ONLY" in ""|ios|mac) ;; *) echo "ops native: --only takes ios or mac" >&2; exit 2 ;; esac
+[ -z "$EXTERNAL" ] || [ "$ONLY" != mac ] || { echo "ops native: --external is an iPhone (TestFlight) flag" >&2; exit 2; }
+
+die() { echo "ops native: $*" >&2; exit 1; }
+
+# ── main only ────────────────────────────────────────────────────────────────
+# A shipped build must match the repo (CLAUDE.md § TestFlight) — same rule
+# and same check as `ops publish`.
+git -C "$root" fetch -q origin main 2>/dev/null \
+  || echo "ops native: warning: could not fetch origin/main — checking against the last-known ref" >&2
+[ "$(git -C "$root" rev-parse HEAD)" = "$(git -C "$root" rev-parse origin/main)" ] \
+  || die "HEAD is not origin/main — mint from an up-to-date, clean main (git switch main && git pull)"
+[ -z "$(git -C "$root" status --porcelain)" ] || die "working tree is dirty — mint from a clean main"
+
+# ── xcode ────────────────────────────────────────────────────────────────────
+if [ -z "${DEVELOPER_DIR:-}" ]; then
+  case "$(xcode-select -p 2>/dev/null)" in
+    *CommandLineTools*|"")
+      [ -d /Applications/Xcode.app ] || die "xcode-select points at the Command Line Tools and /Applications/Xcode.app is missing — install stable Xcode, or set DEVELOPER_DIR"
+      export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ;;
+  esac
+fi
+if [ "$ONLY" != mac ] && ! xcodebuild -showsdks 2>/dev/null | grep -q iphoneos; then
+  die "this Xcode has no iOS platform — run: xcodebuild -downloadPlatform iOS"
+fi
+command -v gh >/dev/null || die "gh is required"
+command -v node >/dev/null || die "node is required"
+[ "$ONLY" = ios ] || command -v dmgbuild >/dev/null || die "dmgbuild is required: pip install dmgbuild"
+
+# ── keys ─────────────────────────────────────────────────────────────────────
+# Written to a 0700 tmpdir wiped on exit: xcodebuild, notarytool and
+# Sparkle's tools only take key FILES. Nothing lands anywhere that outlives
+# the run, and nothing rides argv.
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+bw_item() {  # $1 = item name → the item's JSON on stdout (unlocking if needed)
+  local out
+  out="$(bw_run 30 get item "$1" 2>/dev/null || true)"
+  if [ -z "$out" ] && [ -z "${BW_SESSION:-}" ]; then
+    echo "ops native: unlocking Bitwarden…" >&2
+    BW_SESSION="$(bw_unlock_session)" && export BW_SESSION || die "couldn't unlock Bitwarden (or set the key env vars yourself — see the header)"
+    out="$(bw_run 30 get item "$1" 2>/dev/null || true)"
+  fi
+  [ -n "$out" ] || die "couldn't read '$1' from Bitwarden — run 'bw sync' and retry"
+  printf '%s' "$out"
+}
+field() { jq -r --arg n "$1" '.fields[]? | select(.name == $n).value' ; }
+
+if [ -z "${LCHAT_ASC_KEY_PATH:-}" ]; then
+  command -v bw >/dev/null && command -v jq >/dev/null \
+    || die "set LCHAT_ASC_KEY_PATH/_KEY_ID/_ISSUER_ID, or install bw + jq to read them from Bitwarden"
+  asc="$(bw_item "$BW_ITEM_ASC_KEY")"
+  printf '%s\n' "$(printf '%s' "$asc" | jq -r '.notes // empty')" > "$TMP/asc.p8"
+  grep -q 'BEGIN PRIVATE KEY' "$TMP/asc.p8" || die "'$BW_ITEM_ASC_KEY': no .p8 PEM in its notes (deploy/vault-items.sh)"
+  LCHAT_ASC_KEY_ID="$(printf '%s' "$asc" | field key_id)"
+  LCHAT_ASC_ISSUER_ID="$(printf '%s' "$asc" | field issuer_id)"
+  [ -n "$LCHAT_ASC_KEY_ID" ] && [ -n "$LCHAT_ASC_ISSUER_ID" ] \
+    || die "'$BW_ITEM_ASC_KEY': needs custom fields key_id and issuer_id (deploy/vault-items.sh)"
+  export LCHAT_ASC_KEY_PATH="$TMP/asc.p8" LCHAT_ASC_KEY_ID LCHAT_ASC_ISSUER_ID
+fi
+if [ "$ONLY" != ios ] && [ -z "${LCHAT_SPARKLE_KEY_FILE:-}" ]; then
+  command -v bw >/dev/null && command -v jq >/dev/null \
+    || die "set LCHAT_SPARKLE_KEY_FILE, or install bw + jq to read it from Bitwarden"
+  bw_item "$BW_ITEM_SPARKLE_KEY" | jq -r '.login.password // empty' > "$TMP/sparkle.key"
+  [ -s "$TMP/sparkle.key" ] && [ "$(wc -c < "$TMP/sparkle.key")" -gt 40 ] \
+    || die "'$BW_ITEM_SPARKLE_KEY': no key in its password slot (deploy/vault-items.sh)"
+  export LCHAT_SPARKLE_KEY_FILE="$TMP/sparkle.key"
+fi
+
+# ── version + build ──────────────────────────────────────────────────────────
+gh release download -R "$RELEASES_REPO" -p appcast.xml -O "$TMP/appcast.xml" 2>/dev/null \
+  || die "couldn't download the live appcast from $RELEASES_REPO"
+# The item with the highest build (sparkle:version) and its marketing version,
+# as "<build> <version>"; "0 " for an empty feed.
+live="$(python3 - "$TMP/appcast.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+S = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+best = (0, "")
+for item in ET.parse(sys.argv[1]).getroot().iter("item"):
+    b = item.findtext(S + "version") or ""
+    if b.isdigit() and int(b) > best[0]:
+        best = (int(b), item.findtext(S + "shortVersionString") or "")
+print(best[0], best[1])
+PY
+)" || die "couldn't parse the live appcast"
+mac_build="${live%% *}"; mac_version="${live#* }"
+asc_build="$(node "$root/ios/asc-latest-build.mjs")" || die "couldn't read App Store Connect's latest build"
+BUILD=$(( (mac_build > asc_build ? mac_build : asc_build) + 1 ))
+
+if [ -z "$VERSION" ]; then
+  [ -n "$mac_version" ] || die "couldn't read the live appcast's version — pass --version X.Y.Z"
+  IFS=. read -r ma mi pa <<< "$mac_version"
+  VERSION="$ma.$mi.$((pa + 1))"
+fi
+printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "version must be X.Y.Z (Apple caps it at three numbers), got $VERSION"
+
+# ── notes ────────────────────────────────────────────────────────────────────
+notes="$(ls "$root"/changelog/*-native-"$(printf '%s' "$VERSION" | tr . -)".md 2>/dev/null | tail -1 || true)"
+[ -n "$notes" ] || die "no changelog entry for $VERSION — land changelog/<date>-native-$(printf '%s' "$VERSION" | tr . -).md on main first (the mint PR's one file), then re-run"
+# The Mac's in-app "What's new" wants HTML: one <p> per paragraph, escaped,
+# minus the leading 🤖 authorship marker (it's for repo readers, not members).
+python3 - "$notes" > "$TMP/notes.html" <<'PY'
+import html, sys
+text = open(sys.argv[1], encoding="utf-8").read().strip()
+if text.startswith("🤖"):
+    text = text[len("🤖"):].lstrip()
+paras = [" ".join(p.split()) for p in text.split("\n\n") if p.strip()]
+print("\n".join(f"<p>{html.escape(p)}</p>" for p in paras))
+PY
+export LCHAT_RELEASE_NOTES_MD="$notes" LCHAT_RELEASE_NOTES_HTML="$TMP/notes.html"
+
+echo "ops native: Eleven $VERSION ($BUILD) from $(git -C "$root" rev-parse --short HEAD)"
+echo "  live Mac: ${mac_version:-none} ($mac_build) · App Store Connect build: $asc_build"
+echo "  notes:    ${notes#"$root/"}"
+echo "  apps:     ${ONLY:-ios + mac}${EXTERNAL:+ (iPhone to external testers + beta review)}"
+echo "  xcode:    ${DEVELOPER_DIR:-$(xcode-select -p)}"
+if [ -n "$DRY" ]; then
+  echo "ops native: --dry-run — stopping before any build"
+  exit 0
+fi
+
+# ── mint ─────────────────────────────────────────────────────────────────────
+if [ "$ONLY" != mac ]; then
+  "$root/ios/release-ios.sh" "$VERSION" "$BUILD" $EXTERNAL
+fi
+if [ "$ONLY" != ios ]; then
+  "$root/ios/release-mac.sh" "$VERSION" "$BUILD"
+fi
+echo "ops native: minted $VERSION ($BUILD)."

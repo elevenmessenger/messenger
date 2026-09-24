@@ -21,6 +21,18 @@ BW_ITEM_SIGNING_KEY="Eleven Messenger server release signing key"
 # and DNS-01 issuance. VALUE: the login PASSWORD slot, nothing else.
 BW_ITEM_DNSIMPLE="lchat DNSimple DNS-01 token (11ch.at — Eleven Messenger acct 176940)"
 
+# The App Store Connect API key — TestFlight uploads, notarization, and the
+# ASC REST scripts (`ops native`, ios/release-*.sh). VALUE: the .p8 PEM in
+# the item's NOTES; custom fields `key_id` and `issuer_id` (not secrets, but
+# they only mean anything beside the key, so they live with it). The key
+# needs the Admin role (ios/release-ios.sh header).
+BW_ITEM_ASC_KEY="Eleven Messenger App Store Connect API key"
+
+# The Sparkle EdDSA private key that signs Mac updates (`ops native`,
+# ios/release-mac.sh). VALUE: the base64 line `generate_keys -x` exports, in
+# the login PASSWORD slot.
+BW_ITEM_SPARKLE_KEY="Eleven Messenger Sparkle EdDSA key"
+
 # Per-operator dev agent credentials (docs/secrets.md § AWS): every operator
 # holds EXACTLY ONE item whose name starts with this prefix — theirs, named
 # for their revocable IAM identity (aws-dev-agent-<name>). VALUE: the sealed
