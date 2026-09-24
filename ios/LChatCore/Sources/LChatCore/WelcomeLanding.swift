@@ -39,7 +39,7 @@ public enum WelcomeLanding {
     /// already landed once, or the conversation is finished). Marks the flag
     /// when it answers, so callers can just open what they're handed.
     public static func threadToLand(instance: SavedInstance, threads: [ChatThread]) async -> ChatThread? {
-        guard let thread = threads.first(where: { $0.appId == "welcome" && !$0.threadKeyB64.isEmpty && !$0.hidden }) else {
+        guard let thread = welcomeThread(in: threads) else {
             return nil
         }
         let key = flagKey(instance)
@@ -50,6 +50,51 @@ public enum WelcomeLanding {
             return nil
         }
         return thread
+    }
+
+    /// The space's welcome app-thread, when it's one we can land in (keyed,
+    /// not closed). Pure — the shared first step of every landing decision.
+    static func welcomeThread(in threads: [ChatThread]) -> ChatThread? {
+        threads.first(where: { $0.appId == "welcome" && !$0.threadKeyB64.isEmpty && !$0.hidden })
+    }
+
+    /// 🤖 After a sign-in restores spaces onto a FRESH device: the one space
+    /// whose welcome is still unfinished (a landable welcome thread, finish
+    /// marker missing), or nil when none or more than one qualify — with
+    /// several half-started welcomes, guessing which one the member means is
+    /// worse than the spaces home. A peek: it never writes the landed flag;
+    /// entering the space runs threadToLand as usual, which lands (and flags)
+    /// it.
+    ///
+    /// Deliberately NOT gated on the landed flag: a fresh device has none,
+    /// except for a space whose pane mounted the moment the restore landed
+    /// (the Mac selects the rail's head at once, and its pane lands its own
+    /// welcome) — and that space must still COUNT, or a second unfinished
+    /// space would look like the only one.
+    ///
+    /// `threads` loads a space's thread list (the platform owns the stores);
+    /// `finished` reads the flow's finish marker — injected so the choice is
+    /// testable without a server. Walks in order and stops at the second
+    /// candidate, since "exactly one" is already lost by then.
+    public static func soleUnfinishedWelcome(
+        among instances: [SavedInstance],
+        threads: (SavedInstance) async -> [ChatThread],
+        finished: ((SavedInstance, ChatThread) async -> Bool)? = nil
+    ) async -> SavedInstance? {
+        var found: SavedInstance?
+        for inst in instances {
+            guard let thread = welcomeThread(in: await threads(inst)) else { continue }
+            let done: Bool
+            if let finished {
+                done = await finished(inst, thread)
+            } else {
+                done = await conversationFinished(instance: inst, thread: thread, app: "welcome")
+            }
+            if done { continue }
+            if found != nil { return nil } // a second one — ambiguous, stay home
+            found = inst
+        }
+        return found
     }
 
     // The flow's finish step records { steps: { finish: { done: true } } } into
