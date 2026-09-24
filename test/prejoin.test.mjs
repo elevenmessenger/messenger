@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   PREJOIN_STASH_KEY, offerPrejoin, prejoinStash, readPrejoinReturn, homeSigninURL,
-  autoEnrolOnClaim,
+  autoEnrolOnClaim, claimOnReturn, joinContextParams,
 } from "../web/static/prejoin.js";
 
 const HOME = "https://home.example.com";
@@ -38,36 +38,76 @@ test("offerPrejoin: a setup link from a signed-in home page never leads with sig
 // enrols itself at claim time, so nothing asks again later.
 test("autoEnrolOnClaim: the two already-signed-in arrivals, and nobody else", () => {
   const at = { homeOrigin: HOME, embed: false };
-  assert.equal(autoEnrolOnClaim({ ...at, signedUp: true }), true);
+  assert.equal(autoEnrolOnClaim({ ...at, signedUp: true, keyReady: true }), true);
+  // 🤖 Signed in through a door that can't open the list (Apple/email with
+  // the key step skipped): no silent save — it would only fail into
+  // /enroll's full card. Eleven's access step asks later instead.
+  assert.equal(autoEnrolOnClaim({ ...at, signedUp: true, keyReady: false }), false);
   assert.equal(autoEnrolOnClaim({ ...at, fromHome: true }), true);
   assert.equal(autoEnrolOnClaim({ ...at }), false, "a cold joiner still meets the ask");
   assert.equal(autoEnrolOnClaim({ ...at, fromHome: true, embed: true }), false);
   assert.equal(autoEnrolOnClaim({ signedUp: true, fromHome: true, homeOrigin: "", embed: false }), false);
-  assert.equal(autoEnrolOnClaim({ signedUp: true, homeOrigin: "__HOME_ORIGIN__", embed: false }), false);
+  assert.equal(autoEnrolOnClaim({ signedUp: true, keyReady: true, homeOrigin: "__HOME_ORIGIN__", embed: false }), false);
+});
+
+// 🤖 Back from home, a fresh join/setup claims without the classic card —
+// the choice (sign in, or not) was already made on the home card.
+test("claimOnReturn: only a genuine return, only fresh kinds", () => {
+  assert.equal(claimOnReturn({ kind: "join", returned: true }), true);
+  assert.equal(claimOnReturn({ kind: "setup", returned: true }), true);
+  assert.equal(claimOnReturn({ kind: "join", returned: false }), false);
+  for (const kind of ["device", "adopt", "adopt-admin"]) {
+    assert.equal(claimOnReturn({ kind, returned: true }), false);
+  }
 });
 
 test("round trip: stash then read back on a genuine return", () => {
   const now = 1_000_000;
   const stored = prejoinStash({ frag: "e1.SECRET~Ann~bkey", nonce: "n0nce", now });
   const r = readPrejoinReturn({ search: "?su=n0nce", storedJSON: stored, now: now + 5000 });
-  assert.deepEqual(r, { signedUp: true, frag: "e1.SECRET~Ann~bkey" });
+  assert.deepEqual(r, {
+    returned: true, signedUp: true, anon: false, keyReady: false, home: "", frag: "e1.SECRET~Ann~bkey",
+  });
 });
 
+// 🤖 The marks home adds beside the nonce: key readiness, which home they
+// signed in at, and the "Continue without signing in" choice.
+test("readPrejoinReturn: key, home and anon marks", () => {
+  const now = 1_000_000;
+  const stored = prejoinStash({ frag: "f", nonce: "n", now });
+  const at = (search) => readPrejoinReturn({ search, storedJSON: stored, now });
+  const signed = at("?su=n&key=1&home=" + encodeURIComponent("https://alt.example.org"));
+  assert.equal(signed.signedUp, true);
+  assert.equal(signed.keyReady, true);
+  assert.equal(signed.home, "https://alt.example.org");
+  // A home mark that isn't a bare https origin is dropped, never followed.
+  assert.equal(at("?su=n&home=" + encodeURIComponent("http://alt.example.org")).home, "");
+  assert.equal(at("?su=n&home=" + encodeURIComponent("https://alt.example.org/evil?x=1")).home, "");
+  assert.equal(at("?su=n&home=javascript:alert(1)").home, "");
+  // Anonymous: returned (claim), but not signed up, no key, no home.
+  const anon = at("?su=n&anon=1&key=1&home=" + encodeURIComponent("https://alt.example.org"));
+  assert.deepEqual(anon, { returned: true, signedUp: false, anon: true, keyReady: false, home: "", frag: "f" });
+  // Marks without the nonce count for nothing.
+  assert.equal(readPrejoinReturn({ search: "?anon=1&key=1", storedJSON: stored, now }).returned, false);
+  assert.equal(readPrejoinReturn({ search: "?su=forged&key=1", storedJSON: stored, now }).keyReady, false);
+});
+
+const NONE = { returned: false, signedUp: false, anon: false, keyReady: false, home: "", frag: "" };
 test("readPrejoinReturn: no marker, forged nonce, stale stash, clock skew", () => {
   const now = 1_000_000;
   const stored = prejoinStash({ frag: "f", nonce: "good", now });
   assert.deepEqual(readPrejoinReturn({ search: "", storedJSON: stored, now }),
-    { signedUp: false, frag: "" });
+    NONE);
   assert.deepEqual(readPrejoinReturn({ search: "?su=evil", storedJSON: stored, now }),
-    { signedUp: false, frag: "" });
+    NONE);
   assert.deepEqual(readPrejoinReturn({ search: "?su=good", storedJSON: stored, now: now + 61 * 60 * 1000 }),
-    { signedUp: false, frag: "" });
+    NONE);
   assert.deepEqual(readPrejoinReturn({ search: "?su=good", storedJSON: stored, now: now - 1000 }),
-    { signedUp: false, frag: "" });
+    NONE);
   assert.deepEqual(readPrejoinReturn({ search: "?su=good", storedJSON: "not json", now }),
-    { signedUp: false, frag: "" });
+    NONE);
   assert.deepEqual(readPrejoinReturn({ search: "?su=good", storedJSON: "", now }),
-    { signedUp: false, frag: "" });
+    NONE);
 });
 
 test("homeSigninURL: return URL rides the fragment, encoded, no invite secret", () => {
@@ -76,6 +116,19 @@ test("homeSigninURL: return URL rides the fragment, encoded, no invite secret", 
     HOME + "/#joinret=" + encodeURIComponent("https://chat.example.com/join/abc?su=" + encodeURIComponent("n+once")));
   assert.equal(homeSigninURL(HOME + "/", "https://c.example.com", "/join/x", "n"),
     HOME + "/#joinret=" + encodeURIComponent("https://c.example.com/join/x?su=n"));
+});
+
+// 🤖 The display-only invite context: capped name, data:image icons only.
+test("homeSigninURL: carries the space name and a small photo, display-only", () => {
+  const url = homeSigninURL(HOME, "https://c.example.com", "/join/x", "n", { name: "Book club & co", icon: "data:image/jpeg;base64,AAAA" });
+  assert.equal(url, HOME + "/#joinret=" + encodeURIComponent("https://c.example.com/join/x?su=n") +
+    "&jn=" + encodeURIComponent("Book club & co") + "&ji=" + encodeURIComponent("data:image/jpeg;base64,AAAA"));
+  assert.equal(joinContextParams({ name: "   " }), "");
+  assert.equal(joinContextParams({ name: "x".repeat(200) }), "&jn=" + "x".repeat(80));
+  assert.equal(joinContextParams({ icon: "https://evil.example.com/p.png" }), "");
+  assert.equal(joinContextParams({ icon: "data:image/svg+xml;base64,AAAA" }), "", "no SVG — scriptable");
+  assert.equal(joinContextParams({ icon: "data:image/png;base64," + "A".repeat(30000) }), "", "oversized dropped");
+  assert.equal(joinContextParams(), "");
 });
 
 test("stash key is stable", () => assert.equal(PREJOIN_STASH_KEY, "lchat_prejoin"));

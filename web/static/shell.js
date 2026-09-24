@@ -172,6 +172,7 @@ import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportShe
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
+import { homeOrigin } from "/static/homeorigin.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -8857,7 +8858,9 @@ function showNoInvite() {
   // also skips a dev page served without __HOME_ORIGIN__ substitution.
   const standalone =
     matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-  const home = window.__homeOrigin || "";
+  // 🤖 homeOrigin(): the sign-in page this person chose for this space when
+  // they joined ("Sign in somewhere else"), else the configured one.
+  const home = homeOrigin();
   const params = new URLSearchParams(location.search);
   if (autoRestoreRequested(location.search) && canRestore()) {
     // Links from an unlocked home vault land here first so this origin can

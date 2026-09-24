@@ -114,29 +114,17 @@
   <div class="row"><button id="error-signin" class="secondary hidden">Already a member? Sign in</button></div>
 </template>
 
-<!-- The signup-first lead card (docs/superpowers/specs/2026-07-31-signup-first-
-     join-design.md): fresh joiners see the sign-in door BEFORE the app/web
-     choice, so their access is saved to their account from the start. ONE path
-     — sign in — not a choice: the skip is deliberately small print (a quiet
-     link revealing the classic welcome card), never a competing button. -->
-<template id="prejoin-tpl">
-  <img id="prejoin-photo" class="onboard-photo hidden" alt="" />
-  <div class="onboard-icon" id="prejoin-icon">💬</div>
-  <h1 id="prejoin-title">You're invited to __GROUP_NAME__</h1>
-  <p id="prejoin-sub">Private, end-to-end encrypted chat.</p>
-  <p id="prejoin-desc" class="welcome-desc hidden"></p>
-  <div class="row"><button id="prejoin-signin">Sign in with Eleven</button></div>
-  <p class="welcome-caveat">
-    Signing in first keeps your access safe — get back into this space from any
-    device, with nothing to remember.
-  </p>
-  <div class="row"><button id="prejoin-skip" class="link-quiet">Continue without signing in</button></div>
-</template>
+<!-- 🤖 Sign-in first (docs/onboarding-and-home-server.md § Sign-in-first
+     invites): where a home server exists, a fresh join/setup link doesn't
+     render a card here at all — join.js parks the invite secret on this
+     origin and goes straight to the home sign-in page, which returns here to
+     claim. Joining without an account lives behind that page's "…" menu. -->
 
 <!-- The welcome card (deferred claim — see docs/onboarding-and-home-server.md).
      Nothing is claimed until a button is pressed; the one-time secret stays in
      the URL fragment. data-store-url is per-instance config (LCHAT_APP_STORE_URL),
-     empty when no app link is configured. -->
+     empty when no app link is configured. 🤖 Now the fallback: self-hosts with
+     no home server, and the device/adopt kinds. -->
 <template id="welcome-tpl" data-store-url="__APP_STORE_URL__">
   <img id="welcome-photo" class="onboard-photo hidden" alt="" />
   <div class="onboard-icon" id="welcome-icon">💬</div>

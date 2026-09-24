@@ -16,9 +16,12 @@ import {
 } from "/static/crypto.js";
 import { parseInviteFragment } from "/static/invite.js";
 import { appSchemeFrom } from "/static/ui.js";
-import { PREJOIN_STASH_KEY, offerPrejoin, prejoinStash, readPrejoinReturn, homeSigninURL, autoEnrolOnClaim } from "/static/prejoin.js";
+import {
+  PREJOIN_STASH_KEY, offerPrejoin, claimOnReturn, prejoinStash, readPrejoinReturn, homeSigninURL, autoEnrolOnClaim,
+} from "/static/prejoin.js";
 import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
-import { launchEnrol } from "/static/backup.js";
+import { launchEnrol, shrinkToDataURI } from "/static/backup.js";
+import { homeOrigin, rememberHomeOrigin } from "/static/homeorigin.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
@@ -53,15 +56,20 @@ const isStandalone =
 // before leaving (it never travels to the home origin). Verify the nonce,
 // recover the fragment (restoring it to the URL so "Open in the app" still
 // hands over a complete link), and scrub the marker.
+// 🤖 A signed-in return also names the home it came from (home=<origin>):
+// remembered for this space, so the save that follows — and every later
+// "Sign in" — goes to the home this person actually uses ("Sign in
+// somewhere else"), not blindly to the configured default.
 const prejoin = (() => {
   let stored = "";
   try { stored = localStorage.getItem(PREJOIN_STASH_KEY) || ""; } catch {}
   const r = readPrejoinReturn({ search: location.search, storedJSON: stored, now: Date.now() });
-  if (r.signedUp) {
+  if (r.returned) {
     try { localStorage.removeItem(PREJOIN_STASH_KEY); } catch {}
     try {
       if (!location.hash && r.frag) history.replaceState(null, "", location.pathname + "#" + r.frag);
     } catch {}
+    if (r.home) rememberHomeOrigin(r.home);
   }
   return r;
 })();
@@ -352,17 +360,22 @@ let cohortName = ""; // cohort invite: the level the joiner will be part of
 // `spaceDesc` is the space's admin-set description (from the invite lookup).
 function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
   if (window.__lchatEmbed) return onContinue();
-  // Signup-first: a fresh joiner leads with the sign-in door, not the app/web
-  // choice (skippable; established identities and native contexts never see it).
+  // 🤖 Back from the home sign-in page — signed in, or having chosen
+  // "Continue without signing in" there: the choice is made, so claim now and
+  // go straight into the chat, where Eleven's welcome conversation takes over.
+  if (claimOnReturn({ kind, returned: prejoin.returned })) return onceOnly(onContinue)();
+  // Sign-in first: a fresh joiner goes straight to the home sign-in page — no
+  // card here in between (established identities and native contexts never
+  // do). Joining without an account lives behind that page's "…" menu.
   if (!opts.skipPrejoin && offerPrejoin({
     kind,
-    homeOrigin: window.__homeOrigin || "",
+    homeOrigin: homeOrigin(),
     embed: !!window.__lchatEmbed,
     native: document.documentElement.classList.contains("native"),
-    signedUp: prejoin.signedUp,
+    signedUp: prejoin.returned,
     fromHome, // came straight from a signed-in home page — don't ask twice
   })) {
-    return showPrejoin(kind, onContinue, spaceDesc);
+    return goSignInFirst(kind, onContinue, spaceDesc);
   }
   card.classList.add("onboard");
   card.classList.remove("status");
@@ -384,13 +397,6 @@ function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
     c.textContent = `You'll be part of ${cohortName}.`.slice(0, 120);
     const sub = card.querySelector("#welcome-sub");
     if (sub) sub.after(c);
-  }
-  // Back from the pre-join sign-in: the browser-only caveat is no longer true —
-  // their access rides their account (finish() saves the session to it).
-  if (prejoin.signedUp) {
-    const cav = card.querySelector("#welcome-caveat");
-    if (cav) cav.textContent =
-      "Your access will be saved to your Eleven account — you can get back in from any device.";
   }
   if (kind === "device") {
     // document.title carries the substituted group name.
@@ -443,50 +449,35 @@ function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
   };
 }
 
-// The signup-first lead card: sign in with Eleven BEFORE anything is claimed.
-// The tap parks the invite fragment (and a fresh nonce) on THIS origin and
-// heads to the home server's doors; home returns to /join/<label>?su=<nonce>.
-// Skipping falls through to the classic welcome card — zero-friction stays.
-function showPrejoin(kind, onContinue, spaceDesc) {
-  card.classList.add("onboard");
-  card.classList.remove("status");
-  card.innerHTML = "";
-  showCard();
-  card.appendChild(document.getElementById("prejoin-tpl").content.cloneNode(true));
-  applyServerPhoto(card);
-  // The h1 was server-baked with the generic fallback on sealed instances.
-  if (brandingName) card.querySelector("#prejoin-title").textContent = `You're invited to ${brandingName}`;
-  if (kind === "setup") {
-    card.querySelector("#prejoin-title").textContent = "Welcome to your new space";
-    card.querySelector("#prejoin-sub").textContent =
-      "This one-time link makes you its administrator. Sign in first, and your access is saved from the start.";
+// 🤖 Sign in first: park the invite fragment (and a fresh nonce) on THIS
+// origin, then hand the whole page to the home sign-in page — no card here in
+// between. Home shows "Join <name>" with its one-door rule and returns to
+// /join/<label>?su=<nonce> (signed in, or with &anon=1 from its "…" menu).
+// location.replace, so Back from home can't land on this page and bounce
+// straight back — the stash, not the history entry, carries the invite.
+// The space's name and photo ride along display-only (never the secret,
+// never the description).
+async function goSignInFirst(kind, onContinue, spaceDesc) {
+  showLoader();
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  const nonce = bytesToB64url(b);
+  try {
+    localStorage.setItem(PREJOIN_STASH_KEY, prejoinStash({ frag: location.hash.slice(1), nonce, now: Date.now() }));
+  } catch {
+    // No storage: the fragment can't survive the round trip — fall back to
+    // the classic card rather than strand the secret.
+    return showWelcome(kind, onContinue, spaceDesc, { skipPrejoin: true });
   }
-  if (spaceDesc) {
-    const d = card.querySelector("#prejoin-desc");
-    d.textContent = spaceDesc.slice(0, 600);
-    d.classList.remove("hidden");
-  }
-  if (cohortName) {
-    const c = document.createElement("p");
-    c.className = "sub";
-    c.textContent = `You'll be part of ${cohortName}.`.slice(0, 120);
-    card.querySelector("#prejoin-sub").after(c);
-  }
-  card.querySelector("#prejoin-signin").onclick = () => {
-    const b = new Uint8Array(16);
-    crypto.getRandomValues(b);
-    const nonce = bytesToB64url(b);
+  // A setup link's space has no name yet (the setup conversation names it).
+  const name = kind === "setup" ? "" : (brandingName || document.title || "");
+  let icon = "";
+  if (serverHasAvatar) {
     try {
-      localStorage.setItem(PREJOIN_STASH_KEY, prejoinStash({ frag: location.hash.slice(1), nonce, now: Date.now() }));
-    } catch {
-      // No storage: the fragment can't survive the round trip — fall through to
-      // the classic card rather than strand the secret.
-      return showWelcome(kind, onContinue, spaceDesc, { skipPrejoin: true });
-    }
-    location.assign(homeSigninURL(window.__homeOrigin, location.origin, location.pathname, nonce));
-  };
-  card.querySelector("#prejoin-skip").onclick = () =>
-    showWelcome(kind, onContinue, spaceDesc, { skipPrejoin: true });
+      icon = (await shrinkToDataURI(await (await fetch(serverPhotoURL)).blob(), 96)) || "";
+    } catch { /* no photo — home shows the name alone */ }
+  }
+  location.replace(homeSigninURL(homeOrigin(), location.origin, location.pathname, nonce, { name, icon }));
 }
 
 async function finish(id, name, pub, priv, wrappedSelf = "") {
@@ -565,8 +556,8 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
   // If the session has gone stale, /enroll's own card stands (enroll.js
   // never runs a ceremony unprompted) — one honest ask, in one place.
   if (autoEnrolOnClaim({
-    signedUp: prejoin.signedUp, fromHome,
-    homeOrigin: window.__homeOrigin || "", embed: !!window.__lchatEmbed,
+    signedUp: prejoin.signedUp, keyReady: prejoin.keyReady, fromHome,
+    homeOrigin: homeOrigin(), embed: !!window.__lchatEmbed,
   })) {
     return launchEnrol({ token: claim.token, name, userPub: pub, userPriv: priv }, { auto: true });
   }
@@ -735,7 +726,7 @@ function showError(msg, opts = {}) {
   // (their account restores their spaces from home). Opt-in per call site so
   // unrelated errors ("couldn't reach the server") don't grow a misleading CTA.
   // The startsWith guard also covers a dev page served without substitution.
-  const home = window.__homeOrigin || "";
+  const home = homeOrigin();
   if (opts.signin && !window.__lchatEmbed && home.startsWith("http")) {
     const btn = card.querySelector("#error-signin");
     btn.classList.remove("hidden");
