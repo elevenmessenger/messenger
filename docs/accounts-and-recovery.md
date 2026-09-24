@@ -5,7 +5,10 @@ Status: **plan of record — phase 1 largely shipped** (decided with Paul
 home (passkey, email code, Apple, Google, Microsoft, GitHub — the #1112 card),
 identity anchors + ceremony proofs (`stateless.go`), the Sign-in options
 management step, account combine/merge (#1098), sealed anchor sessions, and
-the native passkey/Apple/email doors. Merged but dark: the synced DEK
+the native passkey/Apple/email doors. 🤖 **Built 2026-09-25 (PR
+`vault-device-key`): the web's device-held key** — rung 1 for browsers, so
+a passkey is an optional extra way to unlock, never required (§ The
+device-held key, below). Merged but dark: the synced DEK
 (#1144, flag off pending the device matrix). Not built yet: the `/invite`
 link redesign (the phase-0 locked-card rungs shipped on the Mac 2026-07-22;
 native add-device mint/QR still open), owner anchoring at creation,
@@ -128,7 +131,9 @@ What "no email, no social login, ever" weakens to — each line deliberate:
 Top rung first; each rung only matters when everything above it is gone:
 
 1. **Any surviving signed-in device** — everything, silently (the cached DEK;
-   today's silent sync).
+   today's silent sync). 🤖 On the web this is now the *device-held key*:
+   each browser keeps its own wrap of the DEK, so an identity sign-in there
+   opens the list with no ceremony (§ The device-held key).
 2. **A synced key anchor** — a passkey that synced, or the iCloud-synced DEK:
    new device + one identity ceremony = full restore, zero surviving devices
    needed.
@@ -182,9 +187,81 @@ The seamless path for the current (Apple-heavy) user base:
   rather than being eliminated. That is exactly what the seamless experience
   buys, and the identifier-less class is the opt-out.
 - **Web and non-Apple:** SiwA's web flow exists but presumes an Apple ID.
-  The web keeps passkey-PRF as its local mechanism and gains rung 3
-  (approve-from-phone). The email/successor anchor is the ecosystem-neutral
-  spine when it lands.
+  🤖 The web's local mechanism is now the device-held key (below) — the
+  browser plays the keychain's part — with passkey-PRF kept as an optional
+  extra way to unlock, and rung 3 (approve-from-phone) to move the key to a
+  new browser. The email/successor anchor is the ecosystem-neutral spine
+  when it lands.
+
+## 🤖 The device-held key (web rung 1)
+
+**Decision (Paul, 2026-09-24): a passkey becomes an optional extra way to
+unlock, never required.** Signing in with Apple/Google/Microsoft/GitHub/email
+proves who you are; the person's *devices* hold the key. Built for the web in
+`home/web/static/devicekey.js` (PR `vault-device-key`); the natives already
+work this way (the keychain-held DEK).
+
+- **Storage.** Each browser holds one ECDH P-256 keypair on the home origin;
+  the private half is a **non-extractable** `CryptoKey` in IndexedDB
+  (`home-device`), so script can derive with it but never read it out. The
+  DEK itself is never persisted (still `sessionStorage` for the tab only).
+- **Wire format — the keys map.** The blob's cleartext header gains one entry
+  per browser: `"device/<id>": base64url(ephPub(65) ‖ iv(12) ‖ AES-GCM(k,
+  rawDEK))`, `k = HKDF-SHA256(ECDH(eph, devicePub), salt "", info
+  "lchat-thread-wrap")` — the messenger's existing thread-key ECIES, not new
+  crypto. `<id>` is 16 random bytes, base64url (22 chars); `device/` can't
+  collide with a passkey entry (base64url credential ids have no `/`). The
+  browser's label ("Safari on Mac") and public key live **inside the
+  encrypted object** (`obj.devices[<id>] = {label, pub, added}`), never in
+  the header — the server learns neither which browsers you use nor any
+  device's public key. **The contract every implementation keeps: readers
+  skip entries they can't use; writers round-trip every entry and object
+  field they don't own.** Pinned by `home/test/vault-keys.vectors.json`,
+  read by both `home/test/devicekey.test.mjs` and LChatCore's
+  `VaultKeysVectorTests.swift` (the native write paths — `sealRawObject`
+  and, since this change, the typed `seal` — keep web device wraps and
+  labels).
+- **Flows.** A fresh account through any door mints its DEK in the browser
+  and wraps it to that browser; the first space enrolment saves the blob
+  with no ceremony (blob-existence stays the creation-eligibility gate). An
+  identity sign-in — or a cold open on the 30-day stay-signed-in token — on
+  a browser that has a wrap lands **unlocked**. Any legitimate unlock (a
+  passkey, this tab's own session) adds the browser's wrap automatically.
+  `/enroll`, session reuse and `/restore` (instance restores) all use it.
+  The join path rides `/enroll` (`auto`), so it needs no Face ID either.
+- **Substitution defence.** Anyone who knows a device's public key could
+  wrap a DEK *of their choosing* to it; a compromised server that also
+  served a vault sealed under that DEK would have the browser save new
+  spaces under a key the server knows. Two walls: the public key never
+  leaves the encrypted object, and each browser keeps a short list of **DEK
+  check values** (`SHA-256("eleven-home-dek-check-v1" ‖ DEK)`, 16 bytes)
+  recorded only on legitimate arrival (minted here, opened by a passkey, this
+  tab's session, an approved hand-over). A device wrap that opens to an
+  unlisted DEK is refused and the list stays sealed.
+- **The honest trade.** The previous web line — "a stolen disk yields
+  membership, never plaintext" — is deliberately relaxed to the native
+  posture: a stolen, unlocked browser profile *plus* its persisted sign-in
+  opens the saved list, exactly as a stolen unlocked phone does. OS disk
+  encryption and the browser profile are the boundary; signing out deletes
+  the key. Browsers that evict storage (Safari's 7-day rule for sites not
+  added to the Home Screen, private windows) simply fall back to landing
+  sealed — never to anything worse.
+- **Sign-out and removal.** Signing out deletes the device key and removes
+  its wrap from the header (a header-only rewrite — no DEK needed; best
+  effort, never blocking). Nothing ever removes the **last** entry, and when
+  this browser is the only way in, sign-out says so first, inline. *Your
+  devices* (account menu) lists every browser that can unlock, with Remove.
+  **Removal is not revocation:** a removed browser that kept a copy of the DEK
+  can still open blobs sealed under it until the DEK **rotates** — a follow-up,
+  because every passkey wrap needs its own ceremony to re-wrap (device wraps
+  can be re-made from the stored public keys without their devices present).
+- **Size.** Each device wrap costs ~200 header bytes; `devicekey.js` caps
+  them at 20 per vault (refuse, never evict) and the home blob cap rose from
+  18 to 24 KiB to fit them beside a handful of passkeys.
+- **The nudge.** While exactly one thing — this browser — can open the list,
+  the home page offers "Add another way to unlock" inline (snoozable), which
+  today means a key in a password manager or on a security key (rung 4) —
+  rung 3 (approve from another device) is the other route.
 
 ## Handoff: onboarding that travels
 
@@ -385,7 +462,9 @@ Status per item as of 2026-07-22:
    web-only today), and no `/invite` route exists.
 1. **SiwA + synced DEK** on iOS/Mac; web gains approve-from-phone.
    Identity-first onboarding lands with it — the vault becomes the handoff
-   bus and web↔native jumps stop losing fidelity. — **partially shipped**:
+   bus and web↔native jumps stop losing fidelity. — 🤖 **the web's
+   device-held key is built** (2026-09-25, rung 1 for browsers). **Partially
+   shipped** otherwise:
    SiwA is live on web + both natives; the synced DEK is merged behind an
    off flag (#1144, device matrix owed); approve-from-phone and the
    identity-first ordering are not built. The web doors overshot the plan —
