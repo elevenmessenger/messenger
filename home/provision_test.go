@@ -50,6 +50,28 @@ func seedMember(t *testing.T, s *Server) (userID, token string) {
 	return userID, token
 }
 
+// 🤖 A space's join page probes /api/features cross-origin before handing a
+// fresh joiner to this home with no card of its own; the contract version and
+// the CORS header are both load-bearing (a miss falls back to the classic card).
+func TestFeaturesAdvertisesJoinReturnCrossOrigin(t *testing.T) {
+	ts, _ := newTestServer(t)
+	req, _ := http.NewRequest("GET", ts.URL+"/api/features", nil)
+	req.Header.Set("Origin", "https://space.example.com")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("Access-Control-Allow-Origin = %q, want *", got)
+	}
+	var f map[string]any
+	json.NewDecoder(resp.Body).Decode(&f)
+	if f["join_return"] != float64(2) {
+		t.Errorf("join_return = %v, want 2", f["join_return"])
+	}
+}
+
 func TestFeaturesReflectsProvisioner(t *testing.T) {
 	ts, s := newTestServer(t)
 

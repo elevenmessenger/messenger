@@ -1348,6 +1348,18 @@ function ensureVaultKeyForJoin(mode) {
   $("join-key-title").focus();
 }
 
+// 🤖 The return is parked for an hour (joinreturn.js). If it lapses mid-step,
+// every "head back" would be a silent no-op — so instead of a dead button,
+// land them signed in on their spaces with a line saying how to finish.
+const JOIN_LAPSED = "That invite’s sign-in step timed out — open the invite link again to finish joining.";
+function joinLapsed() {
+  hideJoinSteps();
+  document.querySelector("main.card").classList.remove("joining");
+  $("join-head").classList.add("hidden");
+  if (vault) showVault(); else showSealedVault();
+  setStatus(JOIN_LAPSED, "error");
+}
+
 function joinKeyStatus(msg, kind) {
   const el = $("join-key-status");
   el.textContent = msg || "";
@@ -1367,7 +1379,7 @@ async function createJoinKey() {
   try {
     if (!begin) {
       const proof = freshProof();
-      if (!proof) { consumeJoinReturn(); return; } // the window lapsed — go on without
+      if (!proof) { if (!consumeJoinReturn()) joinLapsed(); return; } // the window lapsed — go on without
       begin = await apiJSON("/api/register/begin", { method: "POST", headers: { "X-Ceremony-Proof": proof } });
     }
     const reg = await runRegister(begin);
@@ -1378,7 +1390,8 @@ async function createJoinKey() {
     state.dek = await exportDEK(dekKey);
     vault = { obj: { v: 1, servers: [] }, keys: { [reg.credId]: await wrapDEK(dekKey, kek) }, version: "0" };
     joinKeyStatus("Done — taking you back…", "ok");
-    setTimeout(() => consumeJoinReturn(), 700); // a beat so the success registers
+    // A beat so the success registers.
+    setTimeout(() => { if (!consumeJoinReturn()) joinLapsed(); }, 700);
   } catch (e) {
     // Ready a retry; "Not now" stays right there.
     const proof = freshProof();
@@ -4450,14 +4463,19 @@ $("join-anon-back").addEventListener("click", () => closeJoinStep("join-anon-ste
 $("join-anon-go").addEventListener("click", () => {
   $("join-anon-go").disabled = true;
   $("join-anon-back").disabled = true;
-  consumeJoinReturn({ anon: true });
+  if (consumeJoinReturn({ anon: true })) return;
+  // The hour-long return lapsed while they read: say so, don't go dead.
+  $("join-anon-go").disabled = false;
+  $("join-anon-back").disabled = false;
+  setStatus(JOIN_LAPSED, "error");
 });
 $("join-elsewhere-back").addEventListener("click", () => closeJoinStep("join-elsewhere-step"));
 $("join-elsewhere-form").addEventListener("submit", goSignInElsewhere);
 $("join-key-skip").addEventListener("click", () => {
   $("join-key-go").disabled = true;
   $("join-key-skip").disabled = true;
-  consumeJoinReturn(); // no key — the space claims and Eleven offers the save later
+  // No key — the space claims and Eleven offers the save later.
+  if (!consumeJoinReturn()) joinLapsed();
 });
 
 // The SiwA web round trip lands back here as #siwa=<id_token>&state=web.<r>

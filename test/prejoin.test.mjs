@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   PREJOIN_STASH_KEY, offerPrejoin, prejoinStash, readPrejoinReturn, homeSigninURL,
-  autoEnrolOnClaim, claimOnReturn, joinContextParams,
+  autoEnrolOnClaim, claimOnReturn, joinContextParams, homeSupportsSigninFirst, JOIN_RETURN_VERSION,
 } from "../web/static/prejoin.js";
 
 const HOME = "https://home.example.com";
@@ -129,6 +129,18 @@ test("homeSigninURL: carries the space name and a small photo, display-only", ()
   assert.equal(joinContextParams({ icon: "data:image/svg+xml;base64,AAAA" }), "", "no SVG — scriptable");
   assert.equal(joinContextParams({ icon: "data:image/png;base64," + "A".repeat(30000) }), "", "oversized dropped");
   assert.equal(joinContextParams(), "");
+});
+
+// 🤖 No card on the space means home MUST speak the contract — anything but a
+// clear yes (older home, unreachable, junk) falls back to the classic card.
+test("homeSupportsSigninFirst: only a home that advertises the contract", () => {
+  assert.equal(homeSupportsSigninFirst({ join_return: JOIN_RETURN_VERSION }), true);
+  assert.equal(homeSupportsSigninFirst({ join_return: 3, spaces: true }), true);
+  assert.equal(homeSupportsSigninFirst({ join_return: 1 }), false, "the pre-\u2026-menu home");
+  assert.equal(homeSupportsSigninFirst({ spaces: true }), false, "an older home without the flag");
+  assert.equal(homeSupportsSigninFirst({ join_return: "2" }), false);
+  assert.equal(homeSupportsSigninFirst(null), false, "unreachable / timed out");
+  assert.equal(homeSupportsSigninFirst("nope"), false);
 });
 
 test("stash key is stable", () => assert.equal(PREJOIN_STASH_KEY, "lchat_prejoin"));

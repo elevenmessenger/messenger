@@ -34,6 +34,19 @@ export function offerPrejoin({ kind, homeOrigin, embed, native, signedUp, fromHo
   return typeof homeOrigin === "string" && homeOrigin.startsWith("http");
 }
 
+// 🤖 JOIN_RETURN_VERSION / homeSupportsSigninFirst: the space hands a fresh
+// joiner to home with NO card of its own, so it first asks home (GET
+// /api/features, cross-origin) whether it speaks this contract — the "Join
+// <space>" card with its "…" menu (anon=1) and key step (key=1, home=). An
+// older home, or one that can't be reached in time, would strand them: no
+// way back to the space and no way to join without an account. Anything but
+// a clear yes → the classic welcome card.
+export const JOIN_RETURN_VERSION = 2;
+export function homeSupportsSigninFirst(features) {
+  return !!features && typeof features === "object" &&
+    typeof features.join_return === "number" && features.join_return >= JOIN_RETURN_VERSION;
+}
+
 // 🤖 claimOnReturn: back from the home round trip (signed in, or having
 // chosen "Continue without signing in" there), a fresh join/setup claims at
 // once — the person already made their choice on the home card, so the

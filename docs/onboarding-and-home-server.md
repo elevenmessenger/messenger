@@ -121,7 +121,12 @@ path:
    rendered via `textContent` / `img.src`), and the host line under the heading
    — "You'll head straight back to <host>" — stays the guard.
    Self-hosts (no home), and the device/adopt kinds, keep the classic welcome
-   card.
+   card. So does any home that doesn't advertise this contract: before
+   handing over, the join page probes `GET <home>/api/features` (public,
+   CORS-open, 3-second timeout) for `join_return >= 2`. An older or
+   unreachable home would otherwise strand the joiner, with no way back and
+   no way to join without an account. So **deploy home first**; until it
+   answers 2, spaces keep showing the classic card.
 2. **The home card** reads "Join <name>" over the unchanged one-door rule
    (last-used door, else the platform's own account — Apple on Apple devices,
    Google on Android/ChromeOS, Microsoft on Windows; "Other ways to sign in"

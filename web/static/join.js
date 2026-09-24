@@ -18,10 +18,11 @@ import { parseInviteFragment } from "/static/invite.js";
 import { appSchemeFrom } from "/static/ui.js";
 import {
   PREJOIN_STASH_KEY, offerPrejoin, claimOnReturn, prejoinStash, readPrejoinReturn, homeSigninURL, autoEnrolOnClaim,
+  homeSupportsSigninFirst,
 } from "/static/prejoin.js";
 import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
 import { launchEnrol, shrinkToDataURI } from "/static/backup.js";
-import { homeOrigin, rememberHomeOrigin } from "/static/homeorigin.js";
+import { homeOrigin, rememberHomeOrigin, validHomeOrigin } from "/static/homeorigin.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
@@ -369,7 +370,10 @@ function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
   // do). Joining without an account lives behind that page's "…" menu.
   if (!opts.skipPrejoin && offerPrejoin({
     kind,
-    homeOrigin: homeOrigin(),
+    // The configured home, not a remembered alternative: it's the one this
+    // page's CSP lets goSignInFirst probe (and a fresh joiner has no
+    // remembered choice for this space anyway — its "…" menu offers one).
+    homeOrigin: validHomeOrigin(window.__homeOrigin || ""),
     embed: !!window.__lchatEmbed,
     native: document.documentElement.classList.contains("native"),
     signedUp: prejoin.returned,
@@ -459,6 +463,17 @@ function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
 // never the description).
 async function goSignInFirst(kind, onContinue, spaceDesc) {
   showLoader();
+  const home = validHomeOrigin(window.__homeOrigin || "");
+  // Handing over with no card here is only safe if home speaks this
+  // contract — an older (or unreachable) home would strand the joiner with no
+  // way back and no way to join without an account. Probe it; anything but a
+  // clear yes gets the classic welcome card.
+  let features = null;
+  try {
+    const r = await fetch(home + "/api/features", { credentials: "omit", signal: AbortSignal.timeout(3000) });
+    if (r.ok) features = await r.json();
+  } catch { /* unreachable, slow, or blocked — the classic card */ }
+  if (!homeSupportsSigninFirst(features)) return showWelcome(kind, onContinue, spaceDesc, { skipPrejoin: true });
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
   const nonce = bytesToB64url(b);
@@ -477,7 +492,7 @@ async function goSignInFirst(kind, onContinue, spaceDesc) {
       icon = (await shrinkToDataURI(await (await fetch(serverPhotoURL)).blob(), 96)) || "";
     } catch { /* no photo — home shows the name alone */ }
   }
-  location.replace(homeSigninURL(homeOrigin(), location.origin, location.pathname, nonce, { name, icon }));
+  location.replace(homeSigninURL(home, location.origin, location.pathname, nonce, { name, icon }));
 }
 
 async function finish(id, name, pub, priv, wrappedSelf = "") {
