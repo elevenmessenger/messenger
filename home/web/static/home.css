@@ -198,3 +198,17 @@ a.btn-link {
 a.btn-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .hidden { display: none; }
+
+/* 🤖 The enrolment page's one-moment face (enroll.html #enroll-wait): a ring
+   and a line while the page decides, and the whole of a silent save. */
+.enroll-wait { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 18px 0 6px; }
+.enroll-wait.hidden { display: none; }
+.enroll-wait p { margin: 0; color: var(--muted); font-size: 15px; }
+.enroll-spin {
+  width: 30px; height: 30px; border-radius: 50%;
+  border: 3px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  border-top-color: var(--accent);
+  animation: enroll-spin .7s linear infinite;
+}
+@keyframes enroll-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .enroll-spin { animation: none; opacity: .6; } }
