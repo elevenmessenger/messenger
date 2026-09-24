@@ -41,8 +41,18 @@ import (
 // (LCHAT_RELEASE_KEY_FILE); only the public key is baked in below.
 
 // releaseChannels is the fixed channel set, riskiest first. edge tracks main,
-// beta is near-stable, stable is the default every new instance starts on.
+// beta is near-stable, stable is the slowest (and longest-baked) rung.
 var releaseChannels = []string{"edge", "beta", "stable"}
+
+// defaultChannel is what an instance follows until its admin picks one, and
+// what the control plane (LCHAT_CONTROL_CHANNEL) follows unless a box says
+// otherwise. It is edge: with a handful of spaces, beta/stable's 24h/72h bake
+// windows (bake.go) turned every fix into a multi-day wait for the people it
+// was for, while the risk they hedge is carried by an operator who can pull a
+// release back in minutes. "edge IS production" is also the CARLOS platform's
+// default (docs/server-releases.md § Channels). beta and stable stay available,
+// bake windows intact, for anyone who explicitly opts into the slower rungs.
+const defaultChannel = "edge"
 
 func validChannel(c string) bool {
 	for _, v := range releaseChannels {

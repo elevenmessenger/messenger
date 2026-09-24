@@ -12,6 +12,10 @@ import (
 // delays (stable 72h / beta 24h) — everything else in updater_test.go runs
 // zeroBake()d so the two concerns stay separate.
 
+// stablePrefs is an instance whose admin explicitly chose stable — the bake
+// window only applies to the rungs an admin opts into (edge is the default).
+var stablePrefs = updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: "stable"}
+
 func TestUpdatePassBakeHoldsNewStableHead(t *testing.T) {
 	withTempOpt(t)
 	calls := stubSystemctl(t)
@@ -26,7 +30,7 @@ func TestUpdatePassBakeHoldsNewStableHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
+	s1 := startFakeInstance(t, "h1.example.com", http.StatusOK, stablePrefs, "")
 	seedInstance(t, reg, "h1.example.com", s1, "old1111")
 
 	// First sighting: the clock starts and NOTHING moves — no download, no
@@ -103,7 +107,7 @@ func TestUpdatePassBakePullBackIsImmediate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
+	s1 := startFakeInstance(t, "h1.example.com", http.StatusOK, stablePrefs, "")
 	seedInstance(t, reg, "h1.example.com", s1, "old1111")
 
 	// The fresh head is held...
@@ -141,7 +145,7 @@ func TestUpdatePassIgnoreBakeOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
+	s1 := startFakeInstance(t, "h1.example.com", http.StatusOK, stablePrefs, "")
 	seedInstance(t, reg, "h1.example.com", s1, "old1111")
 
 	if err := updatePass(reg, "lchat@", false, true); err != nil {
@@ -213,6 +217,9 @@ func TestUpdatePassBakeHoldsHibernating(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := db.setUpdateChannel("stable"); err != nil {
+		t.Fatal(err)
+	}
 	db.sql.Close()
 
 	if err := updatePass(reg, "lchat@", false, false); err != nil {
@@ -252,7 +259,7 @@ func TestUpdatePassBakeDryRunPersistsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
+	s1 := startFakeInstance(t, "h1.example.com", http.StatusOK, stablePrefs, "")
 	seedInstance(t, reg, "h1.example.com", s1, "old1111")
 
 	if err := updatePass(reg, "lchat@", true, false); err != nil {

@@ -116,9 +116,10 @@
     <section>
       <h2>Updates</h2>
       <p class="sub" style="margin:0 0 8px">
-        The server can keep itself up to date. Stable is well tested and what most
-        spaces should run; Beta gets features a little earlier; Edge is the bleeding
-        edge. Updates install in seconds and never touch your data.
+        The server can keep itself up to date. Edge gets every update as soon as it
+        ships; Beta and Stable wait about a day and about three days first, for
+        spaces that would rather let others go first. Updates install in seconds and
+        never touch your data.
       </p>
       <p id="updateStatus" class="sub" style="margin:0 0 8px"></p>
       <label class="toggle-row" style="margin:0 0 8px">
@@ -131,9 +132,9 @@
       </label>
       <label class="field-label" for="updateChannel">Release channel</label>
       <select id="updateChannel" style="display:block;width:100%;margin:0 0 8px">
-        <option value="stable">Stable — well tested (recommended)</option>
-        <option value="beta">Beta — near-stable, newer features</option>
-        <option value="edge">Edge — the bleeding edge</option>
+        <option value="edge">Edge — every update as it ships (recommended)</option>
+        <option value="beta">Beta — waits about a day</option>
+        <option value="stable">Stable — waits about three days</option>
       </select>
       <label class="field-label" for="updateMajor">Stay on major version</label>
       <input id="updateMajor" inputmode="numeric" placeholder="any" style="display:block;width:100%;margin:0 0 4px" />

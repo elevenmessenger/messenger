@@ -206,11 +206,11 @@ func (db *DB) updateDownload() bool {
 func (db *DB) setUpdateDownload(on bool) error { return db.setConfig("update_download", boolStr(on)) }
 
 // updateChannel is the release channel this instance tracks; anything unset or
-// unrecognised (e.g. a channel later renamed) falls back to stable.
+// unrecognised (e.g. a channel later renamed) falls back to defaultChannel.
 func (db *DB) updateChannel() string {
 	v, _, _ := db.getConfig("update_channel")
 	if !validChannel(v) {
-		return "stable"
+		return defaultChannel
 	}
 	return v
 }

@@ -53,7 +53,7 @@ func TestUpdatePinSettings(t *testing.T) {
 func TestUpdatePrefsDefaultsAndSettings(t *testing.T) {
 	ts, _ := newTestServer(t)
 
-	// Defaults: auto-update on, auto-download on, stable channel — un-authed,
+	// Defaults: auto-update on, auto-download on, edge channel — un-authed,
 	// this is what the box updater reads over the instance socket.
 	var prefs struct {
 		AutoUpdate   bool   `json:"auto_update"`
@@ -61,8 +61,8 @@ func TestUpdatePrefsDefaultsAndSettings(t *testing.T) {
 		Channel      string `json:"channel"`
 	}
 	json.NewDecoder(mustGet(t, ts.URL+"/api/update-prefs").Body).Decode(&prefs)
-	if !prefs.AutoUpdate || !prefs.AutoDownload || prefs.Channel != "stable" {
-		t.Fatalf("defaults = %+v, want on/on/stable", prefs)
+	if !prefs.AutoUpdate || !prefs.AutoDownload || prefs.Channel != "edge" {
+		t.Fatalf("defaults = %+v, want on/on/edge", prefs)
 	}
 
 	// An unknown channel is rejected, and rejected atomically — a combined
@@ -78,13 +78,13 @@ func TestUpdatePrefsDefaultsAndSettings(t *testing.T) {
 		t.Fatal("rejected request still flipped user_invites (partial write)")
 	}
 
-	// Partial update: flip auto-update off + move to edge; download untouched.
-	if resp := adminPost(t, ts.URL+"/api/admin/settings", `{"update_auto":false,"update_channel":"edge"}`); resp.StatusCode != http.StatusOK {
+	// Partial update: flip auto-update off + move to beta; download untouched.
+	if resp := adminPost(t, ts.URL+"/api/admin/settings", `{"update_auto":false,"update_channel":"beta"}`); resp.StatusCode != http.StatusOK {
 		t.Fatalf("set: %d", resp.StatusCode)
 	}
 	json.NewDecoder(mustGet(t, ts.URL+"/api/update-prefs").Body).Decode(&prefs)
-	if prefs.AutoUpdate || !prefs.AutoDownload || prefs.Channel != "edge" {
-		t.Fatalf("after set = %+v, want off/on/edge", prefs)
+	if prefs.AutoUpdate || !prefs.AutoDownload || prefs.Channel != "beta" {
+		t.Fatalf("after set = %+v, want off/on/beta", prefs)
 	}
 
 	// The admin console reads the same values (plus the availability block).
@@ -95,7 +95,7 @@ func TestUpdatePrefsDefaultsAndSettings(t *testing.T) {
 		Update         map[string]any `json:"update"`
 	}
 	json.NewDecoder(adminGet(t, ts.URL+"/api/admin/settings").Body).Decode(&settings)
-	if settings.UpdateAuto || !settings.UpdateDownload || settings.UpdateChannel != "edge" {
+	if settings.UpdateAuto || !settings.UpdateDownload || settings.UpdateChannel != "beta" {
 		t.Fatalf("settings = %+v", settings)
 	}
 	if settings.Update["build"] != buildVersion {
@@ -113,7 +113,7 @@ func TestUpdateCheckerSurfacesAvailableVersion(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	wrapper, err := signReleaseManifest(priv, &releaseManifest{
 		Channels: map[string]releaseEntry{
-			"stable": {Version: "new1234", URL: "https://example.com/lchat",
+			"edge": {Version: "new1234", URL: "https://example.com/lchat",
 				SHA256: strings.Repeat("ab", 32), Notes: "a better build"},
 		},
 	})
@@ -150,14 +150,14 @@ func TestUpdateCheckerSurfacesAvailableVersion(t *testing.T) {
 	}
 
 	// Switching channels reflects immediately from the cached manifest — and a
-	// channel with no entry (edge here) just shows nothing available.
-	adminPost(t, ts.URL+"/api/admin/settings", `{"update_channel":"edge"}`)
+	// channel with no entry (stable here) just shows nothing available.
+	adminPost(t, ts.URL+"/api/admin/settings", `{"update_channel":"stable"}`)
 	var after struct {
 		Update map[string]any `json:"update"`
 	}
 	json.NewDecoder(adminGet(t, ts.URL+"/api/admin/settings").Body).Decode(&after)
 	if _, ok := after.Update["available_version"]; ok {
-		t.Fatal("edge has no entry; available_version should be absent")
+		t.Fatal("stable has no entry; available_version should be absent")
 	}
 
 	// A tampered feed must not replace the cached good manifest.

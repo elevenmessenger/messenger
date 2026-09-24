@@ -212,14 +212,14 @@ func TestUpdatePassAppliesPerPrefs(t *testing.T) {
 		"new1234":  "new-binary-content",
 		"beta5555": "beta-binary-content",
 	})
-	setChannels(map[string]string{"stable": "new1234", "beta": "beta5555"})
+	setChannels(map[string]string{"stable": "new1234", "beta": "beta5555", defaultChannel: "new1234"})
 
 	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// h1: defaults-by-404 (old binary) — updates to stable.
+	// h1: defaults-by-404 (old binary) — updates on the default channel (edge).
 	// h2: auto-update off — downloaded + staged, never restarted.
 	// h3: everything off, beta channel — beta's binary must not even download.
 	// h4: explicit on/on/stable — updates.
@@ -298,7 +298,7 @@ func TestUpdatePassRollsBackAndPoisons(t *testing.T) {
 	t.Cleanup(func() { deployHealthTimeout = shrink })
 
 	_, setChannels := startFeed(t, map[string]string{"bad9999": "does-not-boot"})
-	setChannels(map[string]string{"stable": "bad9999"})
+	setChannels(map[string]string{defaultChannel: "bad9999"})
 
 	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
@@ -335,7 +335,7 @@ func TestUpdatePassRefusesReplayedManifest(t *testing.T) {
 	stubSystemctl(t)
 
 	_, setChannels := startFeed(t, map[string]string{"new1234": "x"})
-	setChannels(map[string]string{"stable": "new1234"})
+	setChannels(map[string]string{defaultChannel: "new1234"})
 
 	// Pretend we've already accepted a manifest from the future.
 	if err := writeManifestStamp(time.Now().Add(time.Hour)); err != nil {
@@ -356,7 +356,7 @@ func TestUpdatePassDryRunTouchesNothing(t *testing.T) {
 	calls := stubSystemctl(t)
 
 	_, setChannels := startFeed(t, map[string]string{"new1234": "content"})
-	setChannels(map[string]string{"stable": "new1234"})
+	setChannels(map[string]string{defaultChannel: "new1234"})
 
 	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
@@ -388,7 +388,7 @@ func TestUpdatePassStagesTheRightArch(t *testing.T) {
 	stubSystemctl(t)
 
 	_, setChannels := startFeed(t, map[string]string{"new1234": "binary-content"})
-	setChannels(map[string]string{"stable": "new1234"})
+	setChannels(map[string]string{defaultChannel: "new1234"})
 	// After startFeed (which pins amd64): this box is arm64.
 	updaterArch = "arm64"
 
@@ -424,7 +424,7 @@ func TestUpdatePassSkipsArchlessRelease(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wrapper, _ := signReleaseManifest(priv, &releaseManifest{Channels: map[string]releaseEntry{
-			"stable": {Version: "new1234", URL: "https://example.com/lchat", SHA256: strings.Repeat("ab", 32)},
+			defaultChannel: {Version: "new1234", URL: "https://example.com/lchat", SHA256: strings.Repeat("ab", 32)},
 		}})
 		w.Write(wrapper)
 	}))
@@ -816,7 +816,7 @@ func mirrorBinaryFeed(t *testing.T, binaryContent, mirrorContent string) {
 		SHA256:  hex.EncodeToString(sum[:]),
 	}
 	wrapper := signManifestAt(t, priv,
-		&releaseManifest{Channels: map[string]releaseEntry{"stable": entry}}, time.Now())
+		&releaseManifest{Channels: map[string]releaseEntry{defaultChannel: entry}}, time.Now())
 	primaryMux.HandleFunc("/manifest.json", func(w http.ResponseWriter, r *http.Request) { w.Write(wrapper) })
 
 	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -964,8 +964,8 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 		db.sql.Close()
 	}
 
-	// h1: parked DB with no update keys — defaults (stable/on/on) → repointed.
-	// h2: parked DB says edge → repointed to the edge head.
+	// h1: parked DB with no update keys — defaults (edge/on/on) → repointed.
+	// h2: parked DB says stable → repointed to the stable head.
 	// h3: pinned in the parked DB → untouched.
 	// h4: downloads+updates off → untouched.
 	// h5: NO parked DB — prefs unknowable, fail-closed → untouched.
@@ -973,7 +973,7 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 		seed(h)
 	}
 	seedDB("h1.hib", map[string]string{})
-	seedDB("h2.hib", map[string]string{"update_channel": "edge"})
+	seedDB("h2.hib", map[string]string{"update_channel": "stable"})
 	seedDB("h3.hib", map[string]string{"update_pin": "old1111"})
 	seedDB("h4.hib", map[string]string{"update_auto": "0", "update_download": "0"})
 
@@ -987,15 +987,15 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 			t.Errorf("%s live version = %q, want %q", host, v, want)
 		}
 	}
-	assertLive("h1.hib", "new1234")
-	assertLive("h2.hib", "edge777")
+	assertLive("h1.hib", "edge777")
+	assertLive("h2.hib", "new1234")
 	assertLive("h3.hib", "old1111")
 	assertLive("h4.hib", "old1111")
 	assertLive("h5.hib", "old1111")
 
 	// The registry records the move (and the previous version, for rollback).
 	rt, _ := reg.get("h1.hib")
-	if rt.Version != "new1234" || rt.PrevVersion != "old1111" {
+	if rt.Version != "edge777" || rt.PrevVersion != "old1111" {
 		t.Errorf("h1 registry = %q prev %q", rt.Version, rt.PrevVersion)
 	}
 
@@ -1008,7 +1008,7 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 	if err := updatePass(reg, "lchat@", false, false); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
-	assertLive("h1.hib", "new1234")
+	assertLive("h1.hib", "edge777")
 }
 
 func TestStatusPrefsReadsParkedDB(t *testing.T) {

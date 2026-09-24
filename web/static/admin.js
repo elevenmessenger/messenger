@@ -162,13 +162,13 @@ async function wireUpdates() {
     }
   };
 
-  let prevChannel = "stable";
+  let prevChannel = "edge";
   let prevMajor = "";
   try {
     const s = await (await api("GET", "/api/admin/settings")).json();
     auto.checked = !!s.update_auto;
     dl.checked = !!s.update_download;
-    chan.value = prevChannel = s.update_channel || "stable";
+    chan.value = prevChannel = s.update_channel || "edge";
     major.value = prevMajor = s.update_major || "";
     showPinned(s.update_pin);
     renderStatus(s);

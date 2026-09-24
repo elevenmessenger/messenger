@@ -68,9 +68,21 @@ releases repo, and the per-build wall made its page unreadable):
 
 | channel | meaning | moves when |
 |---------|---------|------------|
-| `edge`   | bleeding edge — tracks `main` | every `publish` |
-| `beta`   | near-stable, for people who want to test | `promote <ver> beta` |
-| `stable` | well tested, should work in all cases — the default channel | `promote <ver> stable` |
+| `edge`   | every release as it ships — tracks `main`; **the default channel** | every `publish` |
+| `beta`   | the same releases, after a ~24h hold | `promote <ver> beta` |
+| `stable` | the same releases, after a ~72h hold | `promote <ver> stable` |
+
+🤖 **edge is the default** (2026-09-25) — for instances whose admin never
+picked a channel, and for the control plane (`LCHAT_CONTROL_CHANNEL`, which the
+sibling services follow too). The fleet is a handful of spaces with an
+operator watching every release, so beta/stable's bake windows (below) were
+turning every fix into a multi-day wait for the people it was for, and every
+release into a publish → promote → promote → wait ritual. With edge the
+default, **`./deploy/ops publish && ./deploy/ops ship` is the whole release**;
+`promote` is only for spaces (or self-hosted boxes) that explicitly chose a
+slower rung, and their bake windows are unchanged. This matches the CARLOS
+platform's own rule — "edge IS production" — which Eleven is migrating onto.
+An admin's explicit choice always wins over the default.
 
 A channel is just a pointer in the manifest. Promotion re-signs the manifest;
 no rebuild, no new artifacts. A channel may lag (or be unset early on) — that's
