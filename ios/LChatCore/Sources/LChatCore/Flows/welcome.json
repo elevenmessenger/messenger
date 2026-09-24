@@ -428,13 +428,44 @@
               "if": {
                 "all": [
                   "!accessBackedUp",
-                  "bridge.canEnrol"
+                  "bridge.canEnrol",
+                  "native"
+                ]
+              },
+              "text": "\n\nOne more reminder before you go: you haven't signed in yet, so your access to this space lives only on this device — if you lose it, there's no way back in. Sign in any time and you're safe."
+            },
+            {
+              "if": {
+                "all": [
+                  "!accessBackedUp",
+                  "bridge.canEnrol",
+                  "!native"
                 ]
               },
               "text": "\n\nOne more reminder before you go: you haven't signed in yet, so your access to this space lives only in this browser — if it's cleared or lost, there's no way back in. Sign in any time and you're safe."
             }
           ],
           "key": "q-finish"
+        },
+        {
+          "if": {
+            "all": [
+              "!native",
+              "appOffer.kind"
+            ]
+          },
+          "text": [
+            "Eleven also has an app for your {appOffer.device}.",
+            {
+              "if": "accessBackedUp",
+              "text": " Install it and sign in with the same Eleven account, and you'll pick up right where you left off."
+            },
+            {
+              "if": "!accessBackedUp",
+              "text": " Once it's installed, tap Open the app and I'll hand this space straight over to it."
+            }
+          ],
+          "key": "q-app"
         },
         {
           "text": "Where would you like to start?"
@@ -494,6 +525,35 @@
           "advancing": false,
           "effect": {
             "verb": "startTour"
+          }
+        },
+        {
+          "if": {
+            "all": [
+              "!native",
+              "appOffer.kind"
+            ]
+          },
+          "label": "Get the {appOffer.device} app",
+          "advancing": false,
+          "effect": {
+            "verb": "getApp",
+            "args": [
+              "{appOffer.kind}"
+            ]
+          }
+        },
+        {
+          "if": {
+            "all": [
+              "!native",
+              "appOffer.kind"
+            ]
+          },
+          "label": "Open the app",
+          "advancing": false,
+          "effect": {
+            "verb": "openInApp"
           }
         },
         {

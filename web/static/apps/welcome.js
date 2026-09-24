@@ -15,6 +15,7 @@ import { makeSay, makeLiveSay, sayEvents, sayBubble } from "../eleven.js";
 import { runFlow } from "../flow.js";
 import WELCOME_FLOW from "../welcome.flow.js";
 import { startTour } from "../tutorial.js";
+import { APP_DOWNLOADS, appOfferFor } from "../ui.js";
 // The run-scoped timer ledger + record-echo wait live with the setup host —
 // one implementation, both conversations (#1377).
 import { delayFor, clearRunTimers, waitForRecordEchoes } from "./setup.js";
@@ -108,6 +109,19 @@ function makeVerb(env) {
         // The access step's fast path — the host owns the form sheet (web:
         // openWelcomeQuickForm in shell.js; native: the quick-form sheet).
         return env.openQuickForm && env.openQuickForm();
+      case "getApp": {
+        // 🤖 The finish's "Get the iPhone/Mac app" chip. The flow names only
+        // the KIND; the links live in ui.js (APP_DOWNLOADS), so a flow
+        // document can never point this verb at an arbitrary URL.
+        const url = APP_DOWNLOADS[args[0]];
+        if (url) openOutside(url);
+        return;
+      }
+      case "openInApp":
+        // 🤖 "Open the app": the host's hand-over (web: adddevice.js
+        // openInApp — a one-time add-device link fired over the app scheme,
+        // the same one the space menu's "Open in the Eleven app" uses).
+        return env.openInApp && env.openInApp();
       case "startTour":
         // Reached by "Take the tour" at the end of the welcome — the user has
         // just been talking to Eleven, so skip the tour's own "fancy a tour?"
@@ -119,11 +133,44 @@ function makeVerb(env) {
   };
 }
 
+// 🤖 Open a link in a new tab without leaving the conversation. A real <a>
+// click (not window.open): it runs inside the chip tap's gesture, and
+// blockers that silently swallow script-opened popups leave ordinary link
+// navigation alone (the same reasoning as shell.js's Upgrade link).
+function openOutside(url) {
+  const a = document.createElement("a");
+  a.href = url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.click();
+}
+
+// 🤖 Which native app this browser could install (ui.js appOfferFor) — read
+// once per run. A native wrapper (the `native` root class, or the WebKit
+// message bridge) is already the app, so it gets no offer.
+function detectAppOffer() {
+  try {
+    const inNative =
+      document.documentElement.classList.contains("native") ||
+      !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lchat);
+    return appOfferFor({
+      ua: navigator.userAgent || "",
+      platform: navigator.platform || "",
+      touchPoints: navigator.maxTouchPoints || 0,
+      native: inNative,
+    });
+  } catch {
+    return null; // no DOM/navigator — nothing to offer
+  }
+}
+
 // startWelcome(env): env = { threadId, respond, typing, suggested, inviterName,
 // adminName, openPendingThread } — the host supplies the notice sink, the
 // typing beat, the inviter's suggested name (from the invite fragment, never
 // the server), who invited them (decrypted roster label, "" if unknown), and a
-// callback opening the DM the invite created (null if none).
+// callback opening the DM the invite created (null if none). The host may also
+// supply openDiscover, openQuickForm and openInApp (the finish's hand-over to
+// the installed app).
 // One-Eleven mode: when env.live is supplied (the roster has a real agent
 // Eleven), the flow runs INSIDE that agent's DM — scripted lines persist as
 // ordinary "Eleven" chat messages, and env.live.flowState mutes the sidecar
@@ -144,6 +191,8 @@ export function startWelcome(env) {
     canEnrol: () => !!window.__homeOrigin,
   };
   env.hasPendingThread = !!env.openPendingThread;
+  // The finish's get-the-app line + chips key off this (null → absent).
+  env.appOffer = detectAppOffer();
   // Backed-up is real state, not run-local memory: enrolled now, or the access
   // step recorded a passkey in an earlier session — or "native", where access
   // is secured by Sign in with Eleven and there's no browser key to back up.

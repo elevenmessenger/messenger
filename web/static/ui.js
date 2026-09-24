@@ -57,6 +57,35 @@ export function appSchemeFrom(raw) {
     : "elevenmessenger";
 }
 
+// 🤖 Where the native apps come from — the ONE place the web names them
+// (Eleven's welcome points here; the server's own copy of the TestFlight link
+// is defaultAppStoreURL in main.go, behind the join page's "Get the app").
+// Public links: the iPhone/iPad app is a public TestFlight beta; the Mac app
+// is the notarised DMG attached to the latest release of the public
+// elevenmessenger/releases repo (the stable "latest/download" path, so the
+// link never needs bumping per release). Update both when either moves.
+export const APP_DOWNLOADS = Object.freeze({
+  ios: "https://testflight.apple.com/join/CZ71AmQV",
+  mac: "https://github.com/elevenmessenger/releases/releases/latest/download/Eleven.dmg",
+});
+
+// 🤖 appOfferFor: which native app (if any) this BROWSER could install —
+// { kind: "ios" | "mac", device: "iPhone" | "iPad" | "Mac" }, or null when
+// there's nothing to offer (Android, Windows, Linux) or we're already inside
+// a native shell. A page can't see installed apps, only the device, so this
+// reads the device the way shell.js's "Open in the Eleven app" gate does:
+// iPadOS Safari reports itself as a Mac ("MacIntel", Macintosh UA), and only
+// its touch points give it away — a real Mac has none. Pure: callers pass
+// navigator's fields in.
+export function appOfferFor({ ua = "", platform = "", touchPoints = 0, native = false } = {}) {
+  if (native) return null;
+  if (/iphone|ipod/i.test(ua)) return { kind: "ios", device: "iPhone" };
+  const macLike = /mac/i.test(platform) || /macintosh/i.test(ua);
+  if (/ipad/i.test(ua) || (macLike && touchPoints > 1)) return { kind: "ios", device: "iPad" };
+  if (macLike) return { kind: "mac", device: "Mac" };
+  return null;
+}
+
 // shouldSend decides whether a keydown in the composer should send the message.
 //
 // Desktop (precise pointer): Enter sends, Shift+Enter inserts a newline.
