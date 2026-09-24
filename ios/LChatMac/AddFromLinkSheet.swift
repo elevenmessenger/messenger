@@ -7,17 +7,37 @@ import SwiftUI
 // #fragment never reaches any server. addInstance persists the identity in
 // the Keychain, selects the space, and pushes it to the member's Eleven
 // account (home vault), so it follows them to every signed-in device.
+//
+// Signing in is the default path (Paul, 2026-09-24) — the iOS
+// AddFromLinkConfirm's twin. Signed out, the sheet leads with the sign-in
+// doors (the SAME MacSignInDoors the first-run pane runs, one door at a
+// time); the moment a sign-in lands, the join proceeds on its own. Joining
+// anonymously is the deliberate "…" choice and passes through an in-between
+// warning first: without an account the space lives on this Mac alone. The
+// copy (AddFromLinkCopy, shared with iOS) never claims a sync that won't
+// happen. An arrived link (browser handoff or universal link) pre-fills the
+// field; this sheet is always the confirming click — nothing joins silently.
 struct AddFromLinkSheet: View {
     @EnvironmentObject var app: MacAppState
+    /// RootView's first-run model — the one every Mac sign-in surface shares,
+    /// so a sign-in landing here is the sign-in the rail and Settings see.
+    @ObservedObject var signIn: MacHomeSignIn
     @Environment(\.dismiss) private var dismiss
     @State private var link = ""
     @State private var busy = false
     @State private var error: String?
     @State private var hint: String?
 
-    /// The browser handoff's pre-fill (onOpenURL stashes the validated link;
-    /// see LChatMacApp): consumed once, so a later manual open starts blank.
-    /// The locked pane's rungs stash contextual guidance the same way.
+    private enum Step { case confirm, signIn, withoutSigningIn }
+    @State private var step: Step = .confirm
+    // Set by the warning step's "Continue without signing in": the confirm
+    // step's copy then says what's true (this Mac only).
+    @State private var chosenAnonymous = false
+
+    /// The browser handoff's pre-fill (onOpenURL / the universal link stash
+    /// the validated link; see LChatMacApp): consumed once, so a later manual
+    /// open starts blank. The locked pane's rungs stash contextual guidance
+    /// the same way.
     private func consumePendingLink() {
         if let pending = app.pendingAddLink {
             link = pending
@@ -29,24 +49,57 @@ struct AddFromLinkSheet: View {
         }
     }
 
+    private var trimmed: String { link.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var linkValid: Bool { parseJoinLink(trimmed) != nil }
+    private var host: String {
+        parseJoinLink(trimmed).flatMap { URL(string: $0.origin)?.host } ?? "this space"
+    }
+    private var accountState: AddLinkAccountState {
+        AddLinkAccountState(sessionExists: signIn.sessionExists, sessionSealed: signIn.sessionSealed)
+    }
+
     var body: some View {
+        Group {
+            switch step {
+            case .confirm: confirmStep
+            case .signIn: signInStep
+            case .withoutSigningIn: withoutSigningInStep
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onAppear {
+            consumePendingLink()
+            // Another surface may have signed in or out since the model was
+            // made; the step must read the Keychain truth.
+            signIn.refreshSession()
+            step = signIn.sessionExists ? .confirm : .signIn
+        }
+        // A handoff can land while the sheet is already up (a second click
+        // in the browser) — take the newest link in place.
+        .onChange(of: app.pendingAddLink) { _, pending in
+            if pending != nil, !busy { consumePendingLink() }
+        }
+        // A sign-in landing through the doors carries straight on into the
+        // join — both signals, because a restore flips the session and
+        // settles the phase in one turn while an anchor sign-in settles its
+        // phase only after the account peek.
+        .onChange(of: signIn.sessionExists) { _, _ in proceedAfterSignIn() }
+        .onChange(of: signIn.phase) { _, _ in proceedAfterSignIn() }
+    }
+
+    // ---- the plain confirm (signed in, or anonymous by choice) --------------
+
+    private var confirmStep: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add a space from a link")
                 .font(.headline)
-            Text(hint ?? "Paste an invite link — the space joins this Mac and syncs to your Eleven account.")
+            Text(hint ?? confirmBody)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            TextField("https://…/join/…", text: $link)
-                .textFieldStyle(.roundedBorder)
-                .disabled(busy)
-                .onSubmit(add)
-            if let error {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            linkField
+            errorLine
             HStack {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -62,21 +115,155 @@ struct AddFromLinkSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(busy || parseJoinLink(link.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
+                .disabled(busy || !linkValid)
             }
-        }
-        .padding(20)
-        .frame(width: 440)
-        .onAppear(perform: consumePendingLink)
-        // A handoff can land while the sheet is already up (a second click
-        // in the browser) — take the newest link in place.
-        .onChange(of: app.pendingAddLink) { _, pending in
-            if pending != nil, !busy { consumePendingLink() }
         }
     }
 
+    private var confirmBody: String {
+        // Signed in: the standing pitch, now per account state. Only ever
+        // reached signed out by choosing to (the warning step), and then the
+        // copy says exactly that.
+        let state: AddLinkAccountState = chosenAnonymous ? .signedOut : accountState
+        return linkValid ? AddFromLinkCopy.body(host: host, device: "Mac", state: state)
+                         : AddFromLinkCopy.pasteBody(device: "Mac", state: state)
+    }
+
+    // ---- sign in first (the default when signed out) ------------------------
+
+    private var signInStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Add a space from a link")
+                    .font(.headline)
+                Spacer()
+                moreMenu
+            }
+            Text(hint ?? (linkValid ? AddFromLinkCopy.signInFirstBody(host: host)
+                                    : AddFromLinkCopy.signInFirstPasteBody))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            linkField
+            if case .failed(let msg) = signIn.phase {
+                Label(msg, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if signIn.phase == .browser {
+                Text("Finishing sign-in in your browser…")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Group {
+                if signIn.sessionExists || signIn.phase == .syncing {
+                    // Landed (or restoring) — the join is about to take over.
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Signing in")
+                } else {
+                    MacSignInDoors(model: signIn)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            HStack {
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(signIn.phase.busy)
+                Spacer()
+            }
+        }
+    }
+
+    // The "…" menu: the one way off the sign-in-first path — to the warning
+    // step, never straight into an anonymous join.
+    private var moreMenu: some View {
+        Menu {
+            Button(AddFromLinkCopy.continueWithoutSigningIn) {
+                step = .withoutSigningIn
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.title3) // a ≥24pt target (WCAG 2.2 target size)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(AddFromLinkCopy.moreOptionsLabel)
+        .accessibilityLabel(AddFromLinkCopy.moreOptionsLabel)
+        .disabled(signIn.phase.busy)
+    }
+
+    // ---- the in-between step before an anonymous join ----------------------
+
+    private var withoutSigningInStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(AddFromLinkCopy.withoutSigningInTitle, systemImage: "exclamationmark.triangle")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Text(AddFromLinkCopy.withoutSigningInBody(host: host, device: "Mac"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(AddFromLinkCopy.continueWithoutSigningIn) {
+                    // Onto the plain confirm step — its copy now says "this
+                    // Mac only", and it's where the join's progress and any
+                    // error land (with the field, if the link needs fixing).
+                    chosenAnonymous = true
+                    step = .confirm
+                    if linkValid { add() }
+                }
+                Spacer()
+                Button(AddFromLinkCopy.signInInstead) { step = .signIn }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
+    private var linkField: some View {
+        TextField("https://…/join/…", text: $link)
+            .textFieldStyle(.roundedBorder)
+            .disabled(busy)
+            .onSubmit { if step == .confirm { add() } }
+            .accessibilityLabel("Invite link")
+    }
+
+    @ViewBuilder private var errorLine: some View {
+        if let error {
+            Text(error)
+                .font(.footnote)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // ---- acts ---------------------------------------------------------------
+
+    /// A sign-in from this sheet landed: carry on into the join (waiting out
+    /// a busy phase so the restored rail is in hand). If the restore just
+    /// brought back the very space this invite is for, open it instead of
+    /// spending the invite on a duplicate member. A sealed account joins all
+    /// the same — the vault push parks until the member unlocks, and the
+    /// unlock's merge pushes this space up then.
+    private func proceedAfterSignIn() {
+        guard step == .signIn, signIn.sessionExists, !signIn.phase.busy, !busy else { return }
+        step = .confirm
+        guard linkValid else { return } // signed in now; the field still needs a link
+        if let existing = savedInstance(forInviteLink: trimmed, in: app.instances) {
+            app.selection = app.chats.first(where: { $0.origin?.absoluteString == existing.origin })?.id
+                ?? app.selection
+            dismiss()
+            return
+        }
+        add()
+    }
+
     private func add() {
-        let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = self.trimmed
         guard !busy, parseJoinLink(trimmed) != nil else {
             if !trimmed.isEmpty { error = "That doesn't look like an Eleven invite link." }
             return
@@ -90,7 +277,7 @@ struct AddFromLinkSheet: View {
                 let screenName = app.instancesInRailOrder().first(where: { !$0.isArchived })?.screenName
                     ?? app.instances.first?.screenName ?? ""
                 let inst = try await SpaceClaim.claim(setupLink: trimmed, screenName: screenName)
-                app.addInstance(inst) // Keychain + rail + select + vault push
+                app.addInstance(inst) // Keychain + rail + select + vault push (a no-op signed out)
                 dismiss()
             } catch {
                 self.error = (error as? LocalizedError)?.errorDescription

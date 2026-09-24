@@ -165,7 +165,17 @@ struct RootView: View {
         .onChange(of: app.pendingAddLink) { _, link in
             if link != nil { showAddFromLink = true }
         }
-        .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet() }
+        // Signed out, the sheet leads with the sign-in doors — the first-run
+        // model, so its sign-in is the one the rail and first-run pane see.
+        .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet(signIn: firstRunSignIn) }
+        // A sign-in that RESTORED spaces onto a fresh Mac (the whole rail
+        // arrived with it): when exactly one space has Eleven's welcome still
+        // unfinished, select it so the welcome lands (NativeChatView's
+        // WelcomeLanding pass) — iOS opens straight into it the same way.
+        .onChange(of: firstRunSignIn.phase) { _, phase in
+            guard case .restored(let n) = phase, n > 0, n == app.chats.count else { return }
+            landUnfinishedWelcome()
+        }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
         // The photo / video lightboxes, zooming out of their bubble over black.
@@ -188,6 +198,30 @@ struct RootView: View {
                 // invisibly into the pane underneath it.
                 canDrop: { createModel == nil && PaneDropRouter.shared.canDrop(over: selectedPaneKey(app)) },
                 perform: { PaneDropRouter.shared.deliver($0, at: $1, over: selectedPaneKey(app)) })
+        }
+    }
+
+    // The fresh-Mac welcome landing (see the .restored onChange). Probes each
+    // restored space's thread list with a throwaway store (the Settings
+    // pane's pattern — the pane's own store loads again on first open), and
+    // stands down if anything moved meanwhile: the add-from-link sheet is up
+    // (its join owns the selection), or the member already picked a space.
+    private func landUnfinishedWelcome() {
+        guard !showAddFromLink else { return }
+        let startedOn = app.selection
+        let candidates = app.instancesInRailOrder().filter { !$0.isArchived }
+        Task { @MainActor in
+            guard let inst = await WelcomeLanding.soleUnfinishedWelcome(
+                among: candidates,
+                threads: { inst in
+                    let store = ThreadStore(instance: inst)
+                    await store.refresh()
+                    return store.threads
+                }) else { return }
+            guard !showAddFromLink, app.selection == startedOn,
+                  let chat = app.chats.first(where: { $0.origin?.absoluteString == inst.origin })
+            else { return }
+            app.selection = chat.id
         }
     }
 
