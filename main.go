@@ -77,7 +77,8 @@ type Server struct {
 	changelog []ChangelogEntry
 	version   string // frontend build hash; clients reload when it changes (see frontendVersion)
 	// Where the welcome page's "Get the app" button points (TestFlight / App
-	// Store link). Empty hides the button — set LCHAT_APP_STORE_URL per instance.
+	// Store link). LCHAT_APP_STORE_URL overrides; unset means the public
+	// TestFlight beta (defaultAppStoreURL); set-but-empty hides the button.
 	appStoreURL string
 	// The home server that hosts passkey backup enrolment. The chat page opens
 	// <homeOrigin>/enroll as a user-initiated popup to back this instance up (see
@@ -335,7 +336,7 @@ func main() {
 		homeOrigin = defaultHomeOrigin
 	}
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
-		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
+		appStoreURL: appStoreURLFromEnv(os.LookupEnv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
 		fetchURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_FETCH_URL")), "/"),
 		entitlement: strings.TrimSpace(os.Getenv("LCHAT_ENTITLEMENT")),
 		maxUpload:   envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
@@ -850,6 +851,25 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 // The home server that hosts passkey backup enrolment when LCHAT_HOME_ORIGIN is
 // unset. See the enrolment cross-origin contract (web/static/backup.js).
 const defaultHomeOrigin = "https://home.elevenmessenger.com"
+
+// 🤖 The join page's "Get the app" link when LCHAT_APP_STORE_URL is unset:
+// the iPhone/iPad app's public TestFlight beta. The server's one copy — the
+// web client's twin (with the Mac DMG beside it) is APP_DOWNLOADS in
+// web/static/ui.js; update both when the link moves.
+const defaultAppStoreURL = "https://testflight.apple.com/join/CZ71AmQV"
+
+// appStoreURLFromEnv resolves LCHAT_APP_STORE_URL (os.LookupEnv's pair):
+// unset → the public TestFlight beta, so a fresh instance shows the button
+// without per-instance config; set → that value, trimmed — which makes an
+// explicitly EMPTY value (LCHAT_APP_STORE_URL=) the self-hoster's opt-out
+// that hides the button. (instanceEnvMap omits empty values, so the fleet's
+// generated env files always land on the default or a real override.)
+func appStoreURLFromEnv(v string, set bool) string {
+	if !set {
+		return defaultAppStoreURL
+	}
+	return strings.TrimSpace(v)
+}
 
 // The apps this deployment's instances associate with (team + bundle ids) —
 // public by definition (they ship in every AASA file and in the apps
