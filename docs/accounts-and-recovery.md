@@ -228,7 +228,11 @@ work this way (the keychain-held DEK).
   a browser that has a wrap lands **unlocked**. Any legitimate unlock (a
   passkey, this tab's own session) adds the browser's wrap automatically.
   `/enroll`, session reuse and `/restore` (instance restores) all use it.
-  The join path rides `/enroll` (`auto`), so it needs no Face ID either.
+  The sign-in-first invite's key step (`ensureVaultKeyForJoin`, #1555) goes
+  quiet: a fresh joiner's key was minted in the browser at sign-in, so the
+  join heads straight back and `/enroll` writes the first list silently —
+  no Face ID. Only a browser that can't keep a key, or a sealed list this
+  browser can't open, still sees a step.
 - **Substitution defence.** Anyone who knows a device's public key could
   wrap a DEK *of their choosing* to it; a compromised server that also
   served a vault sealed under that DEK would have the browser save new
