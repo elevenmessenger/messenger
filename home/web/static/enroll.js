@@ -12,13 +12,24 @@
 // in is one-way via the fragment, the handoff back is a redirect carrying only
 // the nonce. The single trust control on the entry is the confirmation card
 // below — the user sees what's being added before anything is written.
+//
+// 🤖 The device-held key (devicekey.js) makes the ceremony optional: a
+// browser signed in at home — any door, this tab or the 30-day
+// stay-signed-in token — saves with no prompt at all, because this
+// browser's own key opens (or, for a brand-new account, starts) the vault.
+// Every save also leaves this browser's wrap in the blob. The passkey
+// ceremony below remains for browsers with no session or no key.
 
 import {
-  b64urlToBytes, kekFromPRF, generateDEK, importDEK, wrapDEK, unwrapDEK,
+  b64urlToBytes, kekFromPRF, generateDEK, importDEK, exportDEK, wrapDEK, unwrapDEK,
   sealBlob, unpackBlob, openBlob,
 } from "/static/crypto.js";
 import { beginRegister, beginLogin, runRegister, runLogin, fetchBlob, putBlob } from "/static/backup-core.js";
-import { reuseCandidate, pendingKeysFor, PENDING_KEYS_KEY } from "/static/sessionreuse.js";
+import { reuseCandidate, liveToken, pendingKeysFor, PENDING_KEYS_KEY } from "/static/sessionreuse.js";
+import {
+  ensureDevice, trustDEK, unlockWithDevice, wrapDEKForDevice, withDeviceWrap, deviceEntryOf,
+  deviceWrapCount, MAX_DEVICE_WRAPS,
+} from "/static/devicekey.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { clearTombstone } from "/static/serverlist.js";
 
@@ -140,76 +151,171 @@ async function saveSecurely() {
     // NotAllowedError here means no sign-in on an authenticator (or the prompt
     // was dismissed). Offer to create one — with a way back to sign-in so a
     // returning user who dismissed doesn't accidentally start a second account.
-    if (e && e.name === "NotAllowedError") { offerCreate(); return; }
+    if (e && e.name === "NotAllowedError") {
+      if (sealedHere) { offerUnlockAtHome(); return; }
+      offerCreate();
+      return;
+    }
     throw e;
   }
   await addWithLogin(login);
 }
 
+// 🤖 offerUnlockAtHome: the person IS signed in here and HAS a saved list —
+// this browser just can't open it yet. Creating a sign-in would fork a
+// second account, so point home instead, where any way to unlock (or a
+// device they already use) opens it once for good.
+function offerUnlockAtHome() {
+  const actions = $("actions");
+  actions.textContent = "";
+  setStatus("You’re signed in, but this browser can’t open your saved spaces yet. Unlock them on your Eleven home page, then come back and try again.");
+  const home = document.createElement("a");
+  home.className = "btn-link";
+  home.href = "/";
+  home.target = "_blank";
+  home.rel = "noopener";
+  home.textContent = "Open Eleven home";
+  const retry = document.createElement("button");
+  retry.className = "secondary";
+  retry.textContent = "Try again";
+  retry.addEventListener("click", () => saveSecurely().catch((e) => onError(e, "signin")));
+  const back = document.createElement("button");
+  back.className = "secondary";
+  back.textContent = "Cancel";
+  back.addEventListener("click", () => goBack(false));
+  actions.append(home, retry, back);
+}
+
+// This browser's device-key record (devicekey.js), loaded on first need.
+// null = IndexedDB unavailable — the ceremony paths behave as before.
+let device = null;
+// sealedHere: the last fast-path attempt found a live sign-in and a saved
+// list that this browser can't open yet — so a failed ceremony must NOT
+// offer to create a second account (see saveSecurely).
+let sealedHere = false;
+
+// withThisDevice adds this browser's wrap to an { obj, keys } about to be
+// sealed — idempotent, capped (refuse, never evict) — and trusts the DEK,
+// which every caller here holds legitimately (a ceremony's PRF, this tab's
+// own session, this browser's own verified wrap, or one it just minted).
+async function withThisDevice(vault, dek) {
+  device = device || await ensureDevice();
+  if (!device) return vault;
+  await trustDEK(device, dek);
+  const have = deviceEntryOf(vault.keys, device);
+  const named = !!(vault.obj.devices && vault.obj.devices[device.id]);
+  if (have && named) return vault;
+  if (!have && deviceWrapCount(vault.keys) >= MAX_DEVICE_WRAPS) return vault;
+  // A wrap home already minted for this browser (the pending stash) just
+  // gains its label here; otherwise mint one.
+  const wrap = have || await wrapDEKForDevice(dek, device.pub);
+  return withDeviceWrap(vault, { id: device.id, label: device.label, pub: device.pub, added: Date.now() }, wrap);
+}
+
+// rememberSession leaves this tab signed in at home (same origin, same tab
+// as the home page in the create → setup → enrol journey), so home's list
+// opens with the very DEK this save used.
+async function rememberSession(token, dek) {
+  try {
+    sessionStorage.setItem("home_token", token);
+    sessionStorage.setItem("home_dek", await exportDEK(dek));
+    sessionStorage.removeItem(PENDING_KEYS_KEY);
+  } catch { /* no storage — home re-opens with this browser's key instead */ }
+}
+
 // trySessionReuse: false = no usable live session, run the ceremony. True =
 // the save was handled end-to-end (or genuinely failed — those errors
 // propagate to onError like the ceremony path's). Every soft failure —
-// missing halves, a dead token, a stale DEK that can't open the blob — falls
-// back to the ceremony rather than guessing.
+// no token, a dead token, a DEK that can't open the blob — falls back to
+// the ceremony rather than guessing.
 async function trySessionReuse() {
-  let cand = null;
-  try { cand = reuseCandidate(sessionStorage); } catch { return false; }
-  if (!cand) return false;
-  let got, dek, opened;
+  sealedHere = false;
+  let token = "", tabDEK = "";
+  try {
+    const cand = reuseCandidate(sessionStorage);
+    if (cand) ({ token, dek: tabDEK } = cand);
+    else token = liveToken(sessionStorage, localStorage);
+  } catch { return false; }
+  if (!token) return false;
+  let got;
   try {
     setStatus("Checking your sign-in…", "busy");
-    got = await fetchBlob(cand.token); // throws on a dead token (401)
-    // Signed in but no backup yet (a fresh sign-up — the first blob needs a
-    // ceremony's PRF, which reuse can't supply). Clear the busy status before
-    // falling back: in auto mode nothing else repaints, so "Checking your
-    // sign-in…" would sit under the re-enabled buttons like a stuck spinner.
-    // 🤖 …unless home parked the wrapped keys it made for this very DEK a
-    // moment ago (the sign-in-first join's key step, or a new passkey —
-    // sessionreuse.js § PENDING_KEYS_KEY): then the PRF work is already done,
-    // and this list's first write can happen here, silently.
-    if (!got) {
-      const keys = pendingKeysFor(sessionStorage, cand.dek);
-      if (!keys) { setStatus("", ""); return false; }
-      return await createBlobFromPending({ token: cand.token, dek: await importDEK(cand.dek), keys });
-    }
-    dek = await importDEK(cand.dek);
-    opened = await openBlob(got.bytes, dek);
+    got = await fetchBlob(token); // throws on a dead token (401)
   } catch {
     setStatus("", "");
     return false;
   }
-  await applyEntry({ token: cand.token, dek, got, opened });
+  if (!got) return startVaultHere(token, tabDEK);
+  let dek = null, opened = null;
+  // This tab's own DEK first (home just opened the list), then this
+  // browser's own wrap.
+  if (tabDEK) {
+    try { dek = await importDEK(tabDEK); opened = await openBlob(got.bytes, dek); } catch { dek = null; }
+  }
+  if (!dek) {
+    device = device || await ensureDevice();
+    dek = await unlockWithDevice(unpackBlob(got.bytes).keys, device);
+    if (dek) {
+      try { opened = await openBlob(got.bytes, dek); } catch { dek = null; }
+    }
+  }
+  if (!dek) {
+    // Signed in, the list exists, and this browser can't open it yet.
+    // Clear the busy status before falling back: in auto mode nothing else
+    // repaints, so "Checking your sign-in…" would sit under the re-enabled
+    // buttons like a stuck spinner.
+    sealedHere = true;
+    setStatus("", "");
+    return false;
+  }
+  await rememberSession(token, dek);
+  await applyEntry({ token, dek, got, opened });
+  return true;
+}
+
+// startVaultHere is a signed-in account's FIRST save with no ceremony: a
+// fresh account (any door) has no blob yet, so this browser starts one —
+// the tab's DEK when home already minted it (carrying the wraps home
+// stashed, e.g. a passkey added before any space), else a new DEK — sealed
+// to this browser's key. Blob-existence stays the server's
+// creation-eligibility gate: this is exactly "the first space enrols".
+// Never writes a blob nothing could open: no device key and no stashed wrap
+// → false, and the ceremony path takes over.
+async function startVaultHere(token, tabDEK) {
+  let dek = null, keys = {};
+  if (tabDEK) {
+    try { dek = await importDEK(tabDEK); keys = pendingKeysFor(sessionStorage, tabDEK) || {}; } catch { dek = null; keys = {}; }
+  }
+  if (!dek) dek = await generateDEK();
+  const vault = await withThisDevice({ obj: { v: 1, servers: [payload.entry] }, keys }, dek);
+  if (!Object.keys(vault.keys).length) { setStatus("", ""); return false; }
+  const sealed = await sealBlob(vault.obj, dek, vault.keys);
+  const v = await putBlob(token, sealed, "0");
+  if (v === null) {
+    // Another device created the list a moment ago — go round again, now
+    // down the existing-list path.
+    return trySessionReuse();
+  }
+  await rememberSession(token, dek);
+  succeed();
   return true;
 }
 
 // createBlobFor writes a fresh backup whose only server is this entry, keyed to
-// the given credential. Shared by "create a new passkey" and the "signed in but
-// no backup yet" case, so both start a backup rather than fragmenting.
+// the given credential (and this browser). Shared by "create a new passkey"
+// and the "signed in but no backup yet" case, so both start a backup rather
+// than fragmenting.
 async function createBlobFor({ token, credId, prf }) {
   const kek = await kekFromPRF(prf);
   const dek = await generateDEK();
-  const vault = {
+  const vault = await withThisDevice({
     obj: { v: 1, servers: [payload.entry] },
     keys: { [credId]: await wrapDEK(dek, kek) },
-    version: "0",
-  };
+  }, dek);
   const sealed = await sealBlob(vault.obj, dek, vault.keys);
-  const v = await putBlob(token, sealed, vault.version);
+  const v = await putBlob(token, sealed, "0");
   if (v === null) throw new Error("That's already set up — sign in instead.");
   succeed();
-}
-
-// 🤖 createBlobFromPending writes the account's FIRST list — just this entry —
-// under the wrapped keys home parked for this DEK. A version race (a list
-// appeared meanwhile, e.g. another tab) returns false: the ordinary paths
-// sort that out with a real unlock, never an overwrite.
-async function createBlobFromPending({ token, dek, keys }) {
-  const sealed = await sealBlob({ v: 1, servers: [payload.entry] }, dek, keys);
-  const v = await putBlob(token, sealed, "0");
-  if (v === null) { setStatus("", ""); return false; }
-  try { sessionStorage.removeItem(PENDING_KEYS_KEY); } catch { /* spent either way — pinned to the DEK */ }
-  succeed();
-  return true;
 }
 
 // createAndAdd: register a brand-new sign-in, then save this chat under it.
@@ -287,10 +393,13 @@ async function applyEntry({ token, dek, got, opened }) {
   // beats a removal tombstone (serverlist.js): re-enrolling a space the user
   // deleted on the home page must actually bring it back.
   for (let attempt = 0; attempt < 2; attempt++) {
-    const obj = { ...opened.obj, servers: upsert(opened.obj.servers, payload.entry) };
+    let obj = { ...opened.obj, servers: upsert(opened.obj.servers, payload.entry) };
     obj.removed = clearTombstone(obj.removed, payload.entry.url);
     if (!obj.removed) delete obj.removed;
-    const sealed = await sealBlob(obj, dek, opened.keys);
+    // 🤖 Every save leaves this browser able to open the list on its own.
+    const withDev = await withThisDevice({ obj, keys: opened.keys }, dek);
+    obj = withDev.obj;
+    const sealed = await sealBlob(obj, dek, withDev.keys);
     const v = await putBlob(token, sealed, cur.version);
     if (v !== null) return succeed();
     cur = await fetchBlob(token);
