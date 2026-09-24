@@ -1284,9 +1284,8 @@ function goSignInElsewhere(e) {
   status.className = "status busy";
   status.textContent = "Taking you there…";
   $("join-elsewhere-go").disabled = true;
-  // Leaving for good: this tab's copy of the return would only teleport a
-  // later sign-in here.
-  try { sessionStorage.removeItem("home_join_return"); } catch {}
+  // assign, and the return stays parked here: Back from the other server
+  // lands on a join card that still works (the stash's hour TTL bounds it).
   location.assign(forwardJoinURL(alt, c));
 }
 
@@ -4414,6 +4413,9 @@ window.addEventListener("pagehide", engageSiwaCover);
 window.addEventListener("pageshow", (e) => {
   if (!e.persisted) return;
   releaseApplePending();
+  // …nor a "Sign in somewhere else" that left for another server.
+  $("join-elsewhere-go").disabled = false;
+  $("join-elsewhere-status").textContent = "";
 });
 $("cookie-ask").addEventListener("click", () => $("cookie-dialog").showModal());
 $("cookie-close").addEventListener("click", () => $("cookie-dialog").close());

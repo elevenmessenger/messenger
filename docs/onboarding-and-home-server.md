@@ -101,6 +101,80 @@ only). Decision logic: `web/static/prejoin.js`; the home-side return guard:
 `home/web/static/joinreturn.js`. Design:
 `docs/superpowers/specs/2026-07-31-signup-first-join-design.md`.
 
+### 🤖 Sign-in-first invites (2026-09-25)
+
+Paul's call: signing in is the **default** way to open a member invite on
+the web, and joining without an account moves behind a "…" menu. The lead
+card above is gone — there is no card on the space origin at all for this
+path:
+
+1. **Invite link → home, directly.** A fresh `join`/`setup` link (same gates
+   as before: a home server is configured, not the native embed/wrapper, not
+   `?src=home`) parks the invite fragment in the space origin's
+   `localStorage` exactly as before (nonce-stamped, one-hour expiry — the
+   secret never leaves the space origin) and `location.replace`s itself with
+   the home sign-in page (`replace`, so Back from home can't bounce straight
+   back). Beside `#joinret=<url>` ride two **display-only** params: `jn=` the
+   space's name and `ji=` a small data-URI photo. Never the invite secret,
+   never the description. Home treats both as untrusted (`joinreturn.js`:
+   capped, control/bidi characters stripped, raster `data:` URIs only,
+   rendered via `textContent` / `img.src`), and the host line under the heading
+   — "You'll head straight back to <host>" — stays the guard.
+   Self-hosts (no home), and the device/adopt kinds, keep the classic welcome
+   card.
+2. **The home card** reads "Join <name>" over the unchanged one-door rule
+   (last-used door, else the platform's own account — Apple on Apple devices,
+   Google on Android/ChromeOS, Microsoft on Windows; "Other ways to sign in"
+   unfolds the rest). The Eleven lockup gives way to the space's heading
+   while the join is pending (`main.card.joining`).
+3. **The "…" menu** (top-right of the card) holds the two ways that aren't
+   signing in here:
+   - **Continue without signing in** → an inline step that says plainly what
+     that costs (access lives only in this browser; lose it and you need a new
+     invite). "Sign in instead" (primary) goes back to the card; "Continue
+     without signing in" returns to the space with `&anon=1`, which claims at
+     once and lands in the chat.
+   - **Sign in somewhere else** → the person types another Eleven sign-in
+     server's address; only a bare `https` origin is accepted
+     (`validAltHome`), and the same return + display context is forwarded to
+     its `/#joinret=`. That server adds `home=<its origin>` on the way back;
+     the space remembers it **per space, in this browser**
+     (`web/static/homeorigin.js`, `localStorage.lchat_home_origin`) and uses
+     it for the save, restore, and the signed-out landing instead of the
+     configured default. The enrolment poll stands down for an overridden home
+     (the page CSP pins `connect-src` to the configured one); the redirect's
+     own nonce marker carries completion instead.
+4. **The key step** (`ensureVaultKeyForJoin` in `home.js`). Apple / Google /
+   Microsoft / GitHub / email sign-ins prove identity but can never open the
+   encrypted list — only a passkey's PRF-derived key can (§ Crypto; nothing is
+   ever server-escrowed). So after a door lands without a key, and a join is
+   pending: a **fresh** account makes its first key right there ("One more
+   step: keep your access safe on this device"), registered with the verify's
+   fresh ceremony proof so it attaches to *this* account, never a second one;
+   an account with a **sealed** list gets the unlock prompt. "Not now" — and
+   any failure — still heads back to the space: the claim happens, and
+   Eleven's welcome conversation offers the save later. The sealed state used
+   to strand a returning Apple/email joiner on home (only the first *open*
+   vault render redirected); it now honours the pending return. A follow-up
+   (a device-held vault key, making passkeys optional) replaces this
+   function's body without touching the rest of the flow.
+5. **The trip back** is stamped by home (`withReturnMarks`), and the space
+   trusts every mark only behind its own nonce: `anon=1`, or `key=1` (this
+   tab holds the key that opens the list) plus `home=<origin>`. Back on the
+   space, a return claims immediately — no classic welcome card — and only
+   `key=1` triggers the hands-free `/enroll` bounce. That bounce is now
+   genuinely silent: `/enroll` shows a one-moment face instead of its card
+   while it tries the live session, and a fresh account's first list (which
+   home deliberately never writes empty — the creation gate) is written there
+   from wrapped keys home parked for that exact DEK
+   (`sessionreuse.js § PENDING_KEYS_KEY`). Without `key=1` the claim goes
+   straight to the chat.
+6. The error card's "Already a member? Sign in" is unchanged (it now follows
+   a remembered alternative home too).
+
+Web only: the native apps' add-chat flows own their sign-in and are handled
+separately.
+
 **Signed-out server root** (e.g. visiting `chat.paulca.com` with no session) is
 currently a dead end. It becomes the same card: **Restore with passkey** /
 **Open in the app** / *"I have an invite link"*. During restore the instance
@@ -118,8 +192,10 @@ not phase-one (it triggers a paste-permission prompt).
 ## 2. The home server
 
 A tiny, deployable-like-an-instance service (single Go binary, SQLite, one
-table that matters). Default `home.elevenmessenger.com`; the welcome page's
-cog lets a joiner point at a different one. Every instance gets it for free
+table that matters). Default `home.elevenmessenger.com`; 🤖 the invite's
+sign-in card has a "…" → **Sign in somewhere else** that hands the join to a
+different one, remembered per space in that browser (§ 1, Sign-in-first
+invites). Every instance gets it for free
 because instances aren't involved at all — the only relationship is
 **client ↔ home**.
 

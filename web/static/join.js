@@ -555,6 +555,9 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
   //
   // If the session has gone stale, /enroll's own card stands (enroll.js
   // never runs a ceremony unprompted) — one honest ask, in one place.
+  // 🤖 The signup-first joiner qualifies only with home's key=1 (the home tab
+  // holds the key that opens their list); signed in without one — the key
+  // step skipped — they go straight to the chat and Eleven asks later.
   if (autoEnrolOnClaim({
     signedUp: prejoin.signedUp, keyReady: prejoin.keyReady, fromHome,
     homeOrigin: homeOrigin(), embed: !!window.__lchatEmbed,
