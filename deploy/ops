@@ -25,6 +25,8 @@ ops — the operator command surface
   ./deploy/ops publish "notes"          build main -> release -> point edge at it
   ./deploy/ops promote <ver> <chan>     move beta/stable to a published version
   ./deploy/ops ship    [box...]         make every box's instances catch up NOW
+  ./deploy/ops carloku <deploy|status> [app] [--label "…"]
+                                        ship to Eleven's Carloku apps (edge = production)
   ./deploy/ops canary  <create|deploy|reset|destroy|list> [slug]
                                         per-session test instances (test-<slug>.11ch.at)
   ./deploy/ops dev     <plan|apply|deploy|rebuild>
@@ -63,6 +65,7 @@ case "$verb" in
   provision) exec "$here/ops-provision.sh" "$@" ;;
   publish|promote|ship)
            exec "$here/ops-release.sh" "$verb" "$@" ;;
+  carloku) exec "$here/ops-carloku.sh" "$@" ;;
   canary)  exec "$here/ops-canary.sh"  "$@" ;;
   dev)     exec "$here/ops-dev.sh"     "$@" ;;
   payments) exec "$here/ops-payments.sh" "$@" ;;

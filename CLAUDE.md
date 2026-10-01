@@ -603,6 +603,19 @@ operator surface`). The `Dockerfile` exists for self-hosters on container
 platforms (README § Docker); nothing in our production runs in Docker (the
 original Miren container path was retired 2026-07-15).
 
+🤖 **Eleven is moving onto Carloku** (the hosted CARLOS platform,
+console.carloku.com, account `eleven`; `docs/carlos-deploy.md`). The same
+binary runs as a CARLOS *instance app* — one process, one DB and one
+hibernating route per space, placed by writing a record rather than by
+touching a box. Everything there goes through the `carlos` CLI, wrapped by
+`./deploy/ops carloku deploy|status`; never SSH or a cloud console for
+day-to-day work, which is that platform's own standing rule. **`edge` is
+production there — never run `carlos pipeline init` on an Eleven app.** The
+contract it asks of us is three things — `-socket`, `-db`, and a 200 on
+`GET /healthz` — so keep `/healthz` untokened, database-free, and answering
+fast. Until every space has moved, the router fleet above keeps running on the
+signed feed (`ops publish && ops ship`).
+
 > Box addressing rides `~/.ssh/config` plus the `LCHAT_*` env overrides the
 > ops scripts read (defaults live in the scripts themselves); secrets live in
 > Bitwarden under the vault contract (`deploy/vault-items.sh`).
