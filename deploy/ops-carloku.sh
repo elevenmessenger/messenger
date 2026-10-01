@@ -12,7 +12,7 @@
 # On CARLOS a channel is just a pointer and `edge` IS production — Eleven's
 # apps never get a pipeline (no `carlos pipeline init`), so there's no
 # promote ladder and no bake window: deploy = build, ship, point edge at it,
-# watch every route serve it. Boxes adopt a promoted release within seconds.
+# watch every route serve it. Boxes adopt a promoted release within minutes.
 #
 # Why not plain `carlos deploy`: it ships ONE artifact, and Eleven runs on
 # both arm64 (the shared Carloku fleet) and amd64 (our own boxes, once they
