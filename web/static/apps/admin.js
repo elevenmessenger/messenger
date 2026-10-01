@@ -1287,7 +1287,7 @@ export const app = defineApp({
     const updDesc = document.createElement("p");
     updDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
     updDesc.textContent =
-      "The server can keep itself up to date. Stable is well tested; Beta gets features a little earlier; Edge is the bleeding edge. Updates install in seconds and never touch your data.";
+      "The server can keep itself up to date. Edge gets every update as soon as it ships; Beta and Stable wait about a day and about three days first, for spaces that would rather let others go first. Updates install in seconds and never touch your data.";
     updSec.appendChild(updDesc);
     const updInfo = document.createElement("p");
     updInfo.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
@@ -1300,9 +1300,9 @@ export const app = defineApp({
     chanLabel.textContent = "Channel";
     const chanSelect = document.createElement("select");
     for (const [value, text] of [
-      ["stable", "Stable — well tested (recommended)"],
-      ["beta", "Beta — near-stable"],
-      ["edge", "Edge — the bleeding edge"],
+      ["edge", "Edge — every update as it ships (recommended)"],
+      ["beta", "Beta — waits about a day"],
+      ["stable", "Stable — waits about three days"],
     ]) {
       const o = document.createElement("option");
       o.value = value;
@@ -1373,7 +1373,7 @@ export const app = defineApp({
       }
     };
 
-    const updState = { update: {}, channel: "stable", pin: "", major: "" };
+    const updState = { update: {}, channel: "edge", pin: "", major: "" };
     const saveUpdatePref = async (patch, revert, saved) => {
       if (await bridge.setUpdatePrefs(patch)) {
         flash(updStatus, saved);
@@ -1502,7 +1502,7 @@ export const app = defineApp({
       spaceCheck.checked = info.spaceInstallsAdmins === true;
       autoCheck.checked = !!info.updateAuto;
       dlCheck.checked = !!info.updateDownload;
-      updState.channel = info.updateChannel || "stable";
+      updState.channel = info.updateChannel || "edge";
       updState.update = info.update || {};
       updState.pin = info.updatePin || "";
       updState.major = info.updateMajor || "";

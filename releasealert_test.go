@@ -45,6 +45,10 @@ func TestReleaseAlertText(t *testing.T) {
 
 func TestNoteReleaseSightings(t *testing.T) {
 	_, s := newTestServer(t)
+	// Alerts are for the baked rungs; edge (the default) is covered below.
+	if err := s.db.setUpdateChannel("stable"); err != nil {
+		t.Fatal(err)
+	}
 	stable := func(ver, sv string) *releaseManifest {
 		return &releaseManifest{Channels: map[string]releaseEntry{"stable": {Version: ver, Semver: sv}}}
 	}

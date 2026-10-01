@@ -1073,7 +1073,8 @@ described here generically (no server addresses or operator specifics):
   already ciphertext, so the router sees exactly what the app sees: nothing
   readable.
 - **Updates ship through signed release channels, with a safety hold.**
-  Instances follow an admin-chosen channel and update themselves. Spaces on
+  Instances follow an admin-chosen channel (edge — every release as it
+  ships — unless the admin picks otherwise) and update themselves. Spaces on
   the beta and stable channels wait 24 and 72 hours after a release appears
   before installing it automatically — so a bad or tampered-with release
   caught in that window is withdrawn before they ever run it (withdrawal

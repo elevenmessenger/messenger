@@ -140,10 +140,10 @@ type updatePrefs struct {
 }
 
 // fetchUpdatePrefs reads an instance's prefs over its unix socket. A binary
-// too old to have the endpoint 404s — that means the defaults (on/on/stable),
+// too old to have the endpoint 404s — that means the defaults (on/on/edge),
 // which is exactly how a pre-feature fleet adopts auto-updating.
 func fetchUpdatePrefs(socket string) (updatePrefs, error) {
-	defaults := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: "stable"}
+	defaults := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: defaultChannel}
 	client := unixHTTPClient(socket)
 	resp, err := client.Get("http://lchat/api/update-prefs")
 	if err != nil {
@@ -161,7 +161,7 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 		return defaults, err
 	}
 	if !validChannel(p.Channel) {
-		p.Channel = "stable"
+		p.Channel = defaultChannel
 	}
 	if !validVersion(p.Pin) {
 		p.Pin = "" // a garbled pin must not freeze anything silently
@@ -182,7 +182,7 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 // is the failure that matters. A skipped host converges on the pass after
 // its first wake leaves a warm local DB.
 func hibernatingPrefs(host string) (updatePrefs, error) {
-	p := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: "stable"}
+	p := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: defaultChannel}
 	path := filepath.Join(instanceDataDir, host+".db")
 	if _, err := os.Stat(path); err != nil {
 		return p, err
@@ -212,7 +212,7 @@ func hibernatingPrefs(host string) (updatePrefs, error) {
 		return v, true, nil
 	}
 	// Same semantics as the instance's own readers: booleans default ON when
-	// absent, an unrecognised channel falls back to stable, a garbled pin
+	// absent, an unrecognised channel falls back to defaultChannel, a garbled pin
 	// must not freeze anything silently.
 	if v, ok, err := get("update_auto"); err != nil {
 		return p, err
@@ -578,8 +578,10 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 // bake window as every instance binary.
 //
 // LCHAT_CONTROL_CHANNEL (in the unit's /data/update.env) picks the channel;
-// "stable" is the default — the trust plane should be the LAST thing on a
-// box to take a new build — and "off" disables self-update entirely. The
+// defaultChannel (edge) is the default — the sibling services ride this
+// channel too, and a fix to home or push waiting out stable's 72h bake is the
+// release pain edge-by-default removed. A box that wants its trust plane to
+// take new builds last sets "stable" here; "off" disables self-update. The
 // swap is an atomic same-filesystem rename over the existing path (running
 // services keep their old inode until restarted; sudo never sees a missing
 // path), with the outgoing build kept beside it as .prev-<build>.
@@ -623,7 +625,7 @@ func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, poisoned map[st
 		// operator is hand-running. Only release-stamped builds converge.
 		return nil
 	}
-	channel := envOr("LCHAT_CONTROL_CHANNEL", "stable")
+	channel := envOr("LCHAT_CONTROL_CHANNEL", defaultChannel)
 	if channel == "off" {
 		return nil
 	}

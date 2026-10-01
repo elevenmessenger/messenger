@@ -6525,7 +6525,7 @@ setSetupBridge({
         spaceInstallsAdmins: s.space_installs_admins === true,
         updateAuto: !!s.update_auto,
         updateDownload: !!s.update_download,
-        updateChannel: s.update_channel || "stable",
+        updateChannel: s.update_channel || "edge",
         updatePin: s.update_pin || "",
         updateMajor: s.update_major || "",
         update: s.update || {},

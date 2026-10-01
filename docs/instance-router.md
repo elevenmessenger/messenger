@@ -527,7 +527,7 @@ described in `docs/server-releases.md`:
   enabled by `bootstrap`; root, like `lchat-control`) fetches and
   Ed25519-verifies the channel manifest, asks each *ready* instance what its
   admin chose (`GET /api/update-prefs` over its unix socket — a pre-feature
-  binary 404s, which reads as the defaults: auto-update on, stable channel),
+  binary 404s, which reads as the defaults: auto-update on, edge channel),
   then per instance: downloads + sha256-checks + stages the channel's binary
   and applies it with the exact `deploy --version` dance (repoint → restart →
   health-check → auto-rollback → **restart the host's bot sidecar** so it tracks
