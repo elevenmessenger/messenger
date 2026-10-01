@@ -6,6 +6,7 @@
 #
 #   ./deploy/ops carloku deploy [app] [--label "one line"]
 #   ./deploy/ops carloku status [app]
+#   ./deploy/ops carloku bots   [app]      (LCHAT_ADMIN_TOKEN=<the space's>)
 #
 # app defaults to `proving`, the throwaway proving-ground space.
 #
@@ -30,7 +31,7 @@ ACCOUNT="${CARLOKU_ACCOUNT:-eleven}"
 SCRATCH_APPS="${CARLOKU_SCRATCH_APPS:-proving}"
 
 die() { echo "ops carloku: $*" >&2; exit 1; }
-usage() { sed -n '7,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 APP="proving" LABEL=""
@@ -98,6 +99,64 @@ deploy)
   done
   [ "$fail" = 0 ] || exit 1
   echo "ops carloku: $APP is on $VER (edge). Undo: carlos rollback ${C[*]} edge"
+  ;;
+
+bots)
+  # Give the app's (one) space its Claude + Eleven bots, as a CARLOS sidecar:
+  # a worker that runs `lchat bot run` from the app's own release, holds the
+  # bots' keys in its OWN database (replicated by the platform, restored
+  # wherever it wakes — the "<db>#<name>" session paths), and only ever dials
+  # out to the space. Needs the space's admin token in LCHAT_ADMIN_TOKEN, to
+  # mint the two one-time agent invites.
+  #
+  # Two platform limits shape this, both filed rather than worked around:
+  #   - a sidecar can't yet bind its own config bundle, so its config is the
+  #     APP's — which the space's server process reads too. That rules out
+  #     ANTHROPIC_API_KEY (bots stay on the deterministic command floor) and
+  #     more than one space per app (LCHAT_BASE names one space).
+  #   - the bot's websocket reaches the space through the public edge, so it
+  #     counts as activity: a space with bots doesn't hibernate (true on our
+  #     router boxes today too — docs/planet-scale.md).
+  [ -n "${LCHAT_ADMIN_TOKEN:-}" ] || die "set LCHAT_ADMIN_TOKEN to the space's admin token (it mints the bots' invites)"
+  [ -z "${ANTHROPIC_API_KEY:-}" ] || die "refusing ANTHROPIC_API_KEY: a sidecar's config is app-wide today, so the space's server would hold it too"
+  spaces="$(hosts)"   # (no mapfile: macOS still ships bash 3.2)
+  n="$(printf '%s\n' "$spaces" | grep -c . || true)"
+  [ "$n" = 1 ] || die "$APP has $n spaces — bots need exactly one until sidecars get their own config bundle"
+  space="$spaces"
+  name="${space%%.*}-bots"
+
+  carlos sidecars enable -account "$ACCOUNT" -app "$APP" -args "bot run" -no-hibernate -channel edge
+  if ! carlos sidecars ls -account "$ACCOUNT" -app "$APP" 2>/dev/null | grep -qw "$name"; then
+    carlos sidecars create -account "$ACCOUNT" -app "$APP" -channel edge "$name"
+  fi
+  sh="$(carlos sidecars ls -account "$ACCOUNT" -app "$APP" -long 2>/dev/null | grep -o "$name\.[a-z0-9.-]*sidecar\.internal" | head -1)"
+  [ -n "$sh" ] || die "couldn't read the sidecar's host back (carlos sidecars ls -app $APP -long)"
+  db="/data/$sh.db"
+
+  # Invites are minted with this checkout's own lchat (the same HKDF walk the
+  # sidecar redeems with), then sealed; they're one-time, and unset below
+  # once both identities have claimed them. The sidecar runs the APP's
+  # release, so `ops carloku deploy` a build with "<db>#<name>" session
+  # support (internal/client/sessiondb.go) first.
+  TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+  (cd "$root" && go build -o "$TMP/lchat" .)
+  inv_claude="$("$TMP/lchat" bot invite -base "https://$space" Claude)"
+  inv_eleven="$("$TMP/lchat" bot invite -base "https://$space" Eleven)"
+  carlos env set "${C[@]}" "LCHAT_BASE=https://$space" \
+    "LCHAT_SESSION=$db#Claude" "LCHAT_ELEVEN_SESSION=$db#Eleven"
+  carlos secrets set "${C[@]}" "LCHAT_INVITE=$inv_claude" "LCHAT_ELEVEN_INVITE=$inv_eleven"
+  unset inv_claude inv_eleven
+
+  echo "ops carloku: waiting for $name to claim its invites…"
+  deadline=$(( $(date +%s) + 600 ))
+  # Both identities log "connected to <base>" once their session exists.
+  until [ "$(carlos sidecars logs -account "$ACCOUNT" -app "$APP" "$name" 2>/dev/null | grep -c "connected to https://$space")" -ge 2 ]; do
+    [ "$(date +%s)" -lt "$deadline" ] || die "$name didn't connect in 10m — carlos sidecars logs -app $APP $name (the invites stay sealed so a retry can still claim them)"
+    printf '.'; sleep 10
+  done
+  echo
+  carlos secrets unset "${C[@]}" LCHAT_INVITE LCHAT_ELEVEN_INVITE
+  echo "ops carloku: $space has its bots ($sh); invites spent and unset."
   ;;
 
 *) usage ;;
