@@ -83,15 +83,16 @@ deploy)
   carlos promote "${C[@]}" "$VER" edge
 
   # Watch every instance route serve the new build. A sleeping instance wakes
-  # for the request; the adopt pass lands within seconds, so 3 minutes is
-  # generous.
+  # for the request (on the OLD build if adoption hasn't landed yet — the
+  # adopt pass restarts it). The first proving deploy adopted ~3 minutes
+  # after promote on the shared fleet, so allow 10.
   fail=0
   for h in $(hosts); do
     printf 'ops carloku: %s ' "$h"
-    deadline=$(( $(date +%s) + 180 ))
+    deadline=$(( $(date +%s) + 600 ))
     until [ "$(curl -fsS --max-time 10 "https://$h/api/version" 2>/dev/null | sed -n 's/.*"build":"\([^"]*\)".*/\1/p')" = "$VER" ]; do
-      [ "$(date +%s)" -lt "$deadline" ] || { echo "— NOT serving $VER after 3m (carlos logs ${C[*]} --host $h)"; fail=1; continue 2; }
-      printf '.'; sleep 5
+      [ "$(date +%s)" -lt "$deadline" ] || { echo "— NOT serving $VER after 10m (carlos logs ${C[*]} --host $h)"; fail=1; continue 2; }
+      printf '.'; sleep 10
     done
     echo "— live on $VER"
   done
