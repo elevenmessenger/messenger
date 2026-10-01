@@ -46,6 +46,26 @@ admin token now logs the real host and **never the token** (a CARLOS host
 ships stdout to the console) — take a space over by seeding
 `LCHAT_ADMIN_TOKEN` as a sealed secret.
 
+**Bots on Carloku** run as a sidecar member: `./deploy/ops carloku bots
+[app]` (with the space's admin token in `LCHAT_ADMIN_TOKEN`) mints the two
+agent invites off-box (`lchat bot invite`), enables an always-on sidecar
+running `bot run` from the app's own release, and points the bots' sessions
+at the sidecar's own database (`LCHAT_SESSION=/data/<sidecar host>.db#Claude`,
+`internal/client/sessiondb.go`) — the one file the platform replicates and
+restores wherever the worker wakes, so a bot's identity survives a move. Two
+platform gaps hold it back, filed rather than worked around:
+[platform#424](https://github.com/carlosframework/platform/issues/424) — a
+provisioned sidecar never adopts a release, so it can't start at all yet —
+and [platform#425](https://github.com/carlosframework/platform/issues/425) —
+a sidecar can't bind its own config bundle, so its config is the app's,
+which the space's server process reads too. Until #425 lands the verb
+refuses `ANTHROPIC_API_KEY` and apps with more than one space.
+
+**Still open in Phase 1:** where webhooks go. `lchat hooks run` serves
+`in.<host>`, two labels under the zone, which CARLOS's one-label host rule
+refuses for instance records; a webhook URL is handed to third parties, so
+renaming it is a member-visible change, not a detail.
+
 The rest of this document is the original 2026-08-14 walk-through on
 `carlos.exciting.io`, kept for its reasoning; its commands are the
 `ops carloku` verb's ingredients.

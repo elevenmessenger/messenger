@@ -14,6 +14,9 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops publish "notes"     # build main -> release -> point edge at it
 ./deploy/ops promote <ver> beta  # move a channel pointer (edge|beta|stable)
 ./deploy/ops ship                # every fleet box catches up NOW
+./deploy/ops carloku deploy [app]   # Carloku: build arm64+amd64, ship, edge, watch (edge = production)
+./deploy/ops carloku status [app]   # channels + routes
+./deploy/ops carloku bots   [app]   # the space's bots as a sidecar (LCHAT_ADMIN_TOKEN=…)
 ./deploy/ops canary create x     # per-session test instance (test-x.11ch.at)
 ./deploy/ops canary deploy x     # build THIS branch onto it — always pinned
 ./deploy/ops canary reset x      # wipe back to first-run (iterate onboarding)
