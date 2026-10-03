@@ -454,7 +454,7 @@ func (db *cloudDB) revokeCallerToken(id string) (bool, error) {
 }
 
 // allocateSpace reserves the next id for a (caller, requester) if they're under
-// quota, atomically: the quota count and the insert share one transaction (and
+// quota (quota <= 0 = no limit, the default), atomically: the quota count and the insert share one transaction (and
 // SetMaxOpenConns(1) serializes writers), so two concurrent creates can't both
 // slip past the limit. The row is inserted with a NULL host — the caller turns
 // the returned id into a hostname via sqids, then finalizeSpace records it.
@@ -477,7 +477,7 @@ func (db *cloudDB) allocateSpace(callerID, requester string, quota int) (id int6
 	).Scan(&n); err != nil {
 		return 0, false, err
 	}
-	if n >= quota {
+	if quota > 0 && n >= quota {
 		return 0, true, nil
 	}
 	now := time.Now().Unix()
@@ -524,42 +524,6 @@ func (db *cloudDB) allocateDemoSpace(callerID, requester string) (int64, error) 
 		return 0, err
 	}
 	return id, tx.Commit()
-}
-
-// allocatePendingPaidSpace reserves a pay-first row (the tier picker's paid
-// branch): entitlement 'pending' keeps it outside the free quota and every
-// sweep, and the chosen display name waits here for the claim. It still feeds
-// creates_log — minting checkouts is a create for the budget breaker's
-// purposes, or session spam would sidestep it.
-func (db *cloudDB) allocatePendingPaidSpace(callerID, requester, name string) (int64, error) {
-	tx, err := db.sql.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	now := time.Now().Unix()
-	res, err := tx.Exec(
-		`INSERT INTO spaces(host, caller_id, requester, created_at, entitlement, pending_name) VALUES(NULL, ?, ?, ?, ?, ?)`,
-		callerID, requester, now, entPending, name,
-	)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := tx.Exec(`INSERT INTO creates_log(created_at) VALUES(?)`, now); err != nil {
-		return 0, err
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-	return id, tx.Commit()
-}
-
-// setCheckoutSession binds the Stripe Checkout Session to its pending row —
-// audit and debugging; the claim's authority is the session Stripe returns.
-func (db *cloudDB) setCheckoutSession(id int64, session string) error {
-	_, err := db.sql.Exec(`UPDATE spaces SET checkout_session_id = ? WHERE id = ?`, session, id)
-	return err
 }
 
 // pendingSpace reads the claim path's view of one allocation: who it belongs

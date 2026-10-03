@@ -25,7 +25,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -215,19 +214,15 @@ func (s *cloudServer) claimDemoHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusGone, "demo_expired", "this demo's 24 hours are up — it can no longer be claimed")
 		return
 	}
-	// The claim consumes the account's free slot, same rules as a create —
-	// including the create path's courtesy reclaim of their own dead weight.
-	if n, err := s.db.countFreeSpaces(callerID, req.Requester); err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
-		return
-	} else if n >= s.quota {
-		if !s.reclaimOwnSpace(callerID, req.Requester) {
-			noun := "spaces"
-			if s.quota == 1 {
-				noun = "space"
-			}
-			writeControlErr(w, http.StatusConflict, "quota_exceeded",
-				fmt.Sprintf("this account already has %d free %s (the limit) — upgrading a space frees its slot, and so does deleting one you no longer use", s.quota, noun))
+	// The claim makes a free space, so it obeys the same operator quota as a
+	// create (none by default) — including the create path's courtesy
+	// reclaim of the account's own dead weight.
+	if s.quota > 0 {
+		if n, err := s.db.countFreeSpaces(callerID, req.Requester); err != nil {
+			writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+			return
+		} else if n >= s.quota && !s.reclaimOwnSpace(callerID, req.Requester) {
+			writeControlErr(w, http.StatusConflict, "quota_exceeded", quotaExceededMsg(s.quota))
 			return
 		}
 	}

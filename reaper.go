@@ -222,6 +222,13 @@ func (s *cloudServer) reapLoop(interval time.Duration) {
 // A per-sweep cap (reapMax) bounds the blast radius of any future mis-classification
 // to a handful of recoverable archives before an operator would notice. Returns counts.
 func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
+	// The pay-first drain (billing.go): unpaid allocations from the retired
+	// checkout-create can never complete (Stripe sessions expire after 24h),
+	// so sweep them out here now that no create path prunes on the way in.
+	// A paid row is never pending, so money is never pruned.
+	if n, err := s.db.prunePendingCreates(now.Add(-48 * time.Hour).Unix()); err == nil && n > 0 {
+		log.Printf("cloud: reaper: pruned %d expired pending create(s)", n)
+	}
 	cutoff := now.Add(-s.reapAfter).Unix()
 	cands, err := s.db.spacesOlderThan(cutoff)
 	if err != nil {

@@ -60,7 +60,9 @@ func newTestCloud(t *testing.T, controlSocket string) (*httptest.Server, *cloudS
 		controlToken: "ctl-secret",
 		control:      controlClient(controlSocket),
 		baseDomain:   "example.com",
-		quota:        3,
+		// The OPERATOR quota knob, set so the quota tests have something to
+		// hit. Production's default is 0 = no limit (TestCloudNoQuotaByDefault).
+		quota: 3,
 	}
 	srv := httptest.NewServer(s.handler())
 	t.Cleanup(srv.Close)
@@ -161,6 +163,23 @@ func TestCloudCreateAndList(t *testing.T) {
 	}
 }
 
+// Creating a space is never gated on paying (Paul, 2026-10-03): with no
+// operator quota — the default — one account creates as many free spaces as
+// it likes (the creation budget, hashcash, pool gate and reaper are the abuse
+// controls, not a per-account count).
+func TestCloudNoQuotaByDefault(t *testing.T) {
+	srv, s := newTestCloud(t, okControl(t))
+	s.quota = 0
+	tok := mintCaller(t, srv, "home")
+	for i := 0; i < 6; i++ {
+		if resp := createSpace(t, srv, tok, "user-1"); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create %d with no quota: status %d, want 201", i, resp.StatusCode)
+		}
+	}
+}
+
+// An operator-set quota still refuses past its count — and its message never
+// points at paying: upgrading is not the way to create a space.
 func TestCloudQuota(t *testing.T) {
 	srv, s := newTestCloud(t, okControl(t))
 	tok := mintCaller(t, srv, "home")
@@ -174,8 +193,12 @@ func TestCloudQuota(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("over quota: status = %d, want 409", resp.StatusCode)
 	}
-	if m := decodeBody(t, resp); m["error"] != "quota_exceeded" {
+	m := decodeBody(t, resp)
+	if m["error"] != "quota_exceeded" {
 		t.Errorf("error = %v, want quota_exceeded", m["error"])
+	}
+	if msg, _ := m["message"].(string); msg != quotaExceededMsg(3) || strings.Contains(strings.ToLower(msg), "upgrad") || strings.Contains(strings.ToLower(msg), "pay") {
+		t.Errorf("message = %q, want the no-upgrade quota message", msg)
 	}
 	// Another user on the same home server is unaffected.
 	if resp := createSpace(t, srv, tok, "user-2"); resp.StatusCode != http.StatusCreated {
@@ -741,6 +764,28 @@ func TestPricebookHandler(t *testing.T) {
 	tiers, _ := b["tiers"].([]any)
 	if len(tiers) != 1 || tiers[0].(map[string]any)["key"] != "family" {
 		t.Fatalf("tiers = %v, want the configured family tier", tiers)
+	}
+	if _, ok := body["free_storage_bytes"]; ok {
+		t.Errorf("free_storage_bytes = %v with caps unconfigured, want absent", body["free_storage_bytes"])
+	}
+
+	// Storage caps on: each tier carries its allowance (flat or per seat) and
+	// the free tier's rides beside the book — so Eleven's plans beat never
+	// hardcodes a figure.
+	s.billing.tiers = append(s.billing.tiers, billingTier{Key: "business", Name: "Business", Label: "€11", Price: "price_b", PerSeat: true})
+	s.storageCaps = map[string]int64{"free": 1e9, "family": 5e9}
+	s.seatCaps = map[string]int64{"business": 11e9}
+	_, body = get()
+	if f, _ := body["free_storage_bytes"].(float64); f != 1e9 {
+		t.Errorf("free_storage_bytes = %v, want 1e9", body["free_storage_bytes"])
+	}
+	tiers, _ = body["billing"].(map[string]any)["tiers"].([]any)
+	fam, biz := tiers[0].(map[string]any), tiers[1].(map[string]any)
+	if fam["storage_bytes"] != float64(5e9) || fam["storage_bytes_per_seat"] != nil {
+		t.Errorf("family storage = %v / %v, want 5e9 flat", fam["storage_bytes"], fam["storage_bytes_per_seat"])
+	}
+	if biz["storage_bytes_per_seat"] != float64(11e9) || biz["storage_bytes"] != nil {
+		t.Errorf("business storage = %v / %v, want 11e9 per seat", biz["storage_bytes"], biz["storage_bytes_per_seat"])
 	}
 
 	// No caller token → the gate holds (this is not a public endpoint here;

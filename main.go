@@ -4335,6 +4335,13 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		// The fetch service this instance prefers for unfurls (docs/fetch.md).
 		// The web page gets it injected (__FETCH_URL__); native reads it here.
 		out["fetch_url"] = s.fetchURL
+		// The cloud plan flag + this space's home server, which the web page
+		// gets injected (__ENTITLEMENT__ / __HOME_ORIGIN__): the native setup
+		// conversation reads them to decide whether Eleven's closing plans
+		// beat applies (a free cloud space) and where its plans page lives.
+		// Display only — never an authorization input.
+		out["entitlement"] = s.entitlement
+		out["home_origin"] = s.homeOrigin
 	}
 	writeJSON(w, http.StatusOK, out)
 }
