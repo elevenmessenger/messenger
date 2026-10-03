@@ -43,7 +43,7 @@
 
 // Relative on purpose (the served path is /static/, same directory) so Node
 // tests can import this module directly.
-import { bytesToB64url, wrapToPublicKey, unwrapWithPrivateKey } from "./crypto.js";
+import { bytesToB64url, b64urlToBytes, wrapToPublicKey, unwrapWithPrivateKey } from "./crypto.js";
 
 export const DEVICE_PREFIX = "device/";
 // A generous ceiling on device wraps per vault. Each costs ~200 header bytes;
@@ -320,5 +320,122 @@ export async function unlockWithDevice(keys, rec) {
     const dek = await unwrapDEKForDevice(wrap, rec.priv);
     return (await trustsDEK(rec, dek)) ? dek : null;
   } catch { return null; }
+}
+
+// ---- 🤖 removal that sticks (docs/accounts-and-recovery.md § Removing a device) ----
+//
+// Removing a device in "Your devices" (1) drops its wrap and records an
+// encrypted tombstone inside the vault, obj.removedDevices[<id>] = <epoch
+// ms>, and (2) signs it out of home (home/devicesessions.go). The tombstone
+// is what stops a device that still holds the DEK (a native's keychain, a
+// tab's session) from quietly adding its wrap straight back: an AUTOMATIC
+// re-add (a cold open, a cached session) sees it and signs this device out
+// instead; only an EXPLICIT unlock — a person approving it from another
+// device, or a key in a password manager — clears it and re-adds.
+//
+// A tombstone is in force while it's at least as new as the device's own
+// `added` (the same newer-wins rule as a removed space's tombstone): a
+// re-add stamps a fresh `added`, so a merge that drags an old tombstone
+// back in can't undo it. Like every other object field, writers that don't
+// know it round-trip it. Pinned by home/test/device-removal.vectors.json
+// (read here and by LChatCore's DeviceRemovalVectorTests).
+
+export const MAX_TOMBSTONES = 20;
+
+function tombstones(obj) {
+  const t = obj && obj.removedDevices;
+  return t && typeof t === "object" && !Array.isArray(t) ? t : {};
+}
+
+// isTombstoned: has this device id been removed (and not re-added since)?
+export function isTombstoned(obj, id) {
+  const ts = tombstones(obj)[id];
+  if (typeof ts !== "number" || !(ts > 0)) return false;
+  const m = obj && obj.devices && obj.devices[id];
+  const added = m && typeof m.added === "number" ? m.added : 0;
+  return ts >= added;
+}
+
+// capTombstones keeps the newest MAX_TOMBSTONES valid entries.
+export function capTombstones(map) {
+  const rows = Object.entries(map || {})
+    .filter(([id, ts]) => validDeviceId(id) && typeof ts === "number" && ts > 0)
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+    .slice(0, MAX_TOMBSTONES);
+  return Object.fromEntries(rows);
+}
+
+function withTombstones(obj, map) {
+  const out = { ...obj };
+  const capped = capTombstones(map);
+  if (Object.keys(capped).length) out.removedDevices = capped; else delete out.removedDevices;
+  return out;
+}
+
+// withRemovedDevice: the removal edit — the wrap and label go, a tombstone
+// stays. Pure, never mutating its input.
+export function withRemovedDevice({ obj, keys }, id, now) {
+  const k = { ...keys };
+  delete k[DEVICE_PREFIX + id];
+  const pruned = pruneDeviceMeta(obj || {}, k);
+  return { obj: withTombstones(pruned, { ...tombstones(obj), [id]: now }), keys: k };
+}
+
+// withoutTombstone: an explicit unlock clears this device's tombstone (the
+// caller then re-adds its wrap with a fresh `added`).
+export function withoutTombstone(obj, id) {
+  const t = { ...tombstones(obj) };
+  delete t[id];
+  return withTombstones(obj || {}, t);
+}
+
+// mergeTombstones: the save-race union, newest per id.
+export function mergeTombstones(theirs, ours) {
+  const out = { ...tombstones(theirs) };
+  for (const [id, ts] of Object.entries(tombstones(ours))) {
+    if (!(out[id] >= ts)) out[id] = ts;
+  }
+  return capTombstones(out);
+}
+
+// reconcileTombstones applies a merged vault's tombstones: a tombstoned
+// device's wrap and label never ride back in through a merge, and a
+// tombstone that a newer re-add has outlived is dropped.
+export function reconcileTombstones({ obj, keys }) {
+  const t = {};
+  const k = { ...keys };
+  for (const [id, ts] of Object.entries(tombstones(obj))) {
+    if (!isTombstoned(obj, id)) continue; // re-added since — the tombstone is spent
+    t[id] = ts;
+    delete k[DEVICE_PREFIX + id];
+  }
+  return { obj: withTombstones(pruneDeviceMeta(obj || {}, k), t), keys: k };
+}
+
+// ---- the device-session derivation (home/devicesessions.go) ----------------------
+//
+//   revokeKey = SHA-256("eleven-home-device-revoke-v1" ‖ rawDEK ‖ utf8(deviceId))
+//   tag       = SHA-256("eleven-home-device-tag-v1" ‖ revokeKey)
+//
+// A device binds its home session to `tag`; whoever removes it (holding the
+// same DEK) presents `revokeKey`, which home hashes to the tag. Neither
+// reveals the DEK or the device id.
+
+async function sha256Of(...parts) {
+  const len = parts.reduce((n, p) => n + p.length, 0);
+  const buf = new Uint8Array(len);
+  let o = 0;
+  for (const p of parts) { buf.set(p, o); o += p.length; }
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+}
+
+export async function deviceRevokeKey(dek, id) {
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", dek));
+  const enc = new TextEncoder();
+  return bytesToB64url(await sha256Of(enc.encode("eleven-home-device-revoke-v1"), raw, enc.encode(id)));
+}
+
+export async function deviceSessionTag(revokeKeyB64) {
+  return bytesToB64url(await sha256Of(new TextEncoder().encode("eleven-home-device-tag-v1"), b64urlToBytes(revokeKeyB64)));
 }
 

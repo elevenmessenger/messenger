@@ -367,6 +367,10 @@
   ul.methods .method-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   ul.methods .method-name { font-weight: 600; line-height: 1.25; }
   ul.methods .method-added { color: var(--muted); font-size: .72rem; line-height: 1.3; }
+  /* 🤖 A device row armed for removal says what Remove does, on its own
+     line under the name — the buttons stay on the row. */
+  ul.methods li.armed { flex-wrap: wrap; }
+  ul.methods .row-confirm { order: 3; flex-basis: 100%; margin: 2px 0 0; color: var(--muted); font-size: .8rem; line-height: 1.35; }
   #methods-list > p.empty { color: var(--muted); font-size: .9rem; margin: 6px 0 14px; text-align: left; }
   /* The row's inline label editor (the sub-line become a small form). */
   ul.methods .label-edit { display: flex; gap: 6px; margin-top: 4px; }

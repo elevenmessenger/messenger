@@ -1,0 +1,206 @@
+{
+  "_about": "🤖 Removing a device so it sticks (devicekey.js § removal; home/devicesessions.go). Regenerate: node home/test/gen-device-removal-vector.mjs. session: revokeKey = SHA-256('eleven-home-device-revoke-v1' || rawDEK || utf8(deviceId)), tag = SHA-256('eleven-home-device-tag-v1' || revokeKey), base64url. A tombstone obj.removedDevices[id] = epoch ms is in force while it is >= obj.devices[id].added (0 when absent). Tombstones are capped at maxTombstones, newest kept.",
+  "maxTombstones": 20,
+  "session": {
+    "dekRaw": "AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK-2vcTL0tk",
+    "deviceId": "AAECAwQFBgcICQoLDA0ODw",
+    "revokeKey": "BIcMr0Pz5U0FRgaaf9uf6ni6Hih83odFtFzgL-eyXe4",
+    "tag": "7RvHLFrH0TJNZNBYPBay3ebn-fCRkuN6qENZHe50EFE"
+  },
+  "tombstoned": [
+    {
+      "note": "no tombstone",
+      "obj": {
+        "devices": {
+          "AAECAwQFBgcICQoLDA0ODw": {
+            "label": "Safari on Mac",
+            "pub": "BPUB",
+            "added": 1790000000000
+          }
+        }
+      },
+      "id": "AAECAwQFBgcICQoLDA0ODw",
+      "tombstoned": false
+    },
+    {
+      "note": "removed: tombstone, no label",
+      "obj": {
+        "removedDevices": {
+          "AAECAwQFBgcICQoLDA0ODw": 1790000100000
+        }
+      },
+      "id": "AAECAwQFBgcICQoLDA0ODw",
+      "tombstoned": true
+    },
+    {
+      "note": "tombstone newer than the label",
+      "obj": {
+        "devices": {
+          "AAECAwQFBgcICQoLDA0ODw": {
+            "label": "Safari on Mac",
+            "pub": "BPUB",
+            "added": 1790000000000
+          }
+        },
+        "removedDevices": {
+          "AAECAwQFBgcICQoLDA0ODw": 1790000100000
+        }
+      },
+      "id": "AAECAwQFBgcICQoLDA0ODw",
+      "tombstoned": true
+    },
+    {
+      "note": "a tie goes to the tombstone",
+      "obj": {
+        "devices": {
+          "AAECAwQFBgcICQoLDA0ODw": {
+            "label": "Safari on Mac",
+            "pub": "BPUB",
+            "added": 1790000000000
+          }
+        },
+        "removedDevices": {
+          "AAECAwQFBgcICQoLDA0ODw": 1790000000000
+        }
+      },
+      "id": "AAECAwQFBgcICQoLDA0ODw",
+      "tombstoned": true
+    },
+    {
+      "note": "re-added after the removal: spent",
+      "obj": {
+        "devices": {
+          "AAECAwQFBgcICQoLDA0ODw": {
+            "label": "Safari on Mac",
+            "pub": "BPUB",
+            "added": 1790000200000
+          }
+        },
+        "removedDevices": {
+          "AAECAwQFBgcICQoLDA0ODw": 1790000100000
+        }
+      },
+      "id": "AAECAwQFBgcICQoLDA0ODw",
+      "tombstoned": false
+    },
+    {
+      "note": "another device's tombstone",
+      "obj": {
+        "removedDevices": {
+          "EBESExQVFhcYGRobHB0eHw": 1790000100000
+        }
+      },
+      "id": "AAECAwQFBgcICQoLDA0ODw",
+      "tombstoned": false
+    },
+    {
+      "note": "junk value is ignored",
+      "obj": {
+        "removedDevices": {
+          "AAECAwQFBgcICQoLDA0ODw": "yes"
+        }
+      },
+      "id": "AAECAwQFBgcICQoLDA0ODw",
+      "tombstoned": false
+    }
+  ],
+  "remove": {
+    "before": {
+      "obj": {
+        "v": 1,
+        "servers": [
+          {
+            "url": "https://test.example.com"
+          }
+        ],
+        "devices": {
+          "AAECAwQFBgcICQoLDA0ODw": {
+            "label": "Safari on Mac",
+            "pub": "BPUB",
+            "added": 1790000000000
+          },
+          "EBESExQVFhcYGRobHB0eHw": {
+            "label": "Chrome on Windows",
+            "pub": "BPUB2",
+            "added": 1790000050000
+          }
+        },
+        "futureField": {
+          "kept": true
+        }
+      },
+      "keys": {
+        "cred-abc": "W1",
+        "device/AAECAwQFBgcICQoLDA0ODw": "W2",
+        "device/EBESExQVFhcYGRobHB0eHw": "W3",
+        "future/kind": "W4"
+      }
+    },
+    "id": "EBESExQVFhcYGRobHB0eHw",
+    "now": 1790000300000,
+    "after": {
+      "obj": {
+        "v": 1,
+        "servers": [
+          {
+            "url": "https://test.example.com"
+          }
+        ],
+        "devices": {
+          "AAECAwQFBgcICQoLDA0ODw": {
+            "label": "Safari on Mac",
+            "pub": "BPUB",
+            "added": 1790000000000
+          }
+        },
+        "futureField": {
+          "kept": true
+        },
+        "removedDevices": {
+          "EBESExQVFhcYGRobHB0eHw": 1790000300000
+        }
+      },
+      "keys": {
+        "cred-abc": "W1",
+        "device/AAECAwQFBgcICQoLDA0ODw": "W2",
+        "future/kind": "W4"
+      }
+    }
+  },
+  "readd": {
+    "id": "EBESExQVFhcYGRobHB0eHw",
+    "added": 1790000400000,
+    "wrap": "W5",
+    "after": {
+      "obj": {
+        "v": 1,
+        "servers": [
+          {
+            "url": "https://test.example.com"
+          }
+        ],
+        "devices": {
+          "AAECAwQFBgcICQoLDA0ODw": {
+            "label": "Safari on Mac",
+            "pub": "BPUB",
+            "added": 1790000000000
+          },
+          "EBESExQVFhcYGRobHB0eHw": {
+            "label": "Chrome on Windows",
+            "pub": "BPUB2",
+            "added": 1790000400000
+          }
+        },
+        "futureField": {
+          "kept": true
+        }
+      },
+      "keys": {
+        "cred-abc": "W1",
+        "device/AAECAwQFBgcICQoLDA0ODw": "W2",
+        "future/kind": "W4",
+        "device/EBESExQVFhcYGRobHB0eHw": "W5"
+      }
+    }
+  }
+}
