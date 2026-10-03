@@ -13,7 +13,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 // A fake io that mirrors the real engine surface: say dedupes by key||text
 // (like eleven.js) but always re-arms chips; verbs return scripted results.
-function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, canEnrol = true, myName = "", homeSignedIn = false, planBook = null, envExtra = {} } = {}) {
+function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, canEnrol = true, myName = "", homeSignedIn = false, plans = null, envExtra = {} } = {}) {
   const h = {
     transcript: [], // { text, chips: [labels], extra }
     verbLog: [],
@@ -47,18 +47,14 @@ function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, ca
       // Whether signing in is possible at all (#1377) — false on self-hosted
       // spaces with no home server; the flows skip the un-actionable pitch.
       canEnrol: () => h.canEnrol,
-      // The plan step's price book (#1374) — mirrors apps/setup.js's getters;
-      // absent (the default) skips the step, like a self-hosted space.
-      planPrices: () => !!planBook,
-      planTeam: () => !!(planBook && planBook.team),
-      planCommunity: () => !!(planBook && planBook.community),
-      planFamily: () => !!(planBook && planBook.family),
-      planNameTeam: () => (planBook && planBook.team && planBook.team.name) || "",
-      planPriceTeam: () => (planBook && planBook.team && planBook.team.price) || "",
-      planNameCommunity: () => (planBook && planBook.community && planBook.community.name) || "",
-      planPriceCommunity: () => (planBook && planBook.community && planBook.community.price) || "",
-      planNameFamily: () => (planBook && planBook.family && planBook.family.name) || "",
-      planPriceFamily: () => (planBook && planBook.family && planBook.family.price) || "",
+      // Eleven's closing plans beat — mirrors apps/setup.js's getters.
+      // plans = { list, freeStorage } on a free cloud space (list "" = no
+      // book reachable); absent (the default) = a paid or self-hosted space,
+      // which skips the beat whole.
+      plansOffered: () => !!plans,
+      planPrices: () => !!(plans && plans.list),
+      planList: () => (plans && plans.list) || "",
+      freeStorage: () => (plans && plans.freeStorage) || "",
     },
     space: { name: "Old Name", nameSet: false },
     onEnd: () => (h.ended = true),
@@ -535,7 +531,7 @@ await test("setup: keys answered-but-not-enrolled resumes to FINISH — never re
   assert.ok(h.transcript.find((t) => /One more reminder before you go/.test(t.text)));
   // And the finish bubble carries its stable dedup key (renames and backup
   // flips must not persist a second copy).
-  assert.equal(h.transcript.find((t) => /is ready! 🎉/.test(t.text)).extra.key, "q-finish");
+  assert.equal(h.transcript.find((t) => /is ready! 🎉/.test(t.text)).extra.key, "q-ready");
 });
 
 await test("setup: no home server — the sign-in pitch vanishes, recorded honestly (#1377)", async () => {
@@ -576,85 +572,96 @@ await test("engine: a re-derive consumes env.reentry — the NEXT resume greets 
   assert.equal(h.env.reentry, false, "consumed — a later genuine resume isn't silenced");
 });
 
-await test("setup: the plan step — asked with a price book, priced from it, recorded on 'plan'", async () => {
-  // #1374: "who is this space for?" lives in the conversation; the create
-  // slider is never pay-gated. Names + prices interpolate from the book.
-  const book = {
-    team: { key: "business", name: "Business", price: "€11 per person per year" },
-    community: { key: "community", name: "Community & Friends", price: "€0.11 per member per year (€11 minimum)" },
-    family: { key: "family", name: "Family", price: "€5.50 a year" },
-  };
-  const h = harness({
-    myName: "Paul",
-    planBook: book,
-    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true },
-  });
+// ---- Eleven's closing plans beat (Paul, 2026-10-03) -------------------------
+// Creating a space is never gated on paying; the plans come up LAST in the
+// setup conversation: the free tier said plainly, the paid plans talked
+// through from the live price book, and the choosing done on home's plans
+// page. The completion marker lands only after the beat is answered.
+
+const PLAN_LIST =
+  "• Family: €5.50 a year · 5 GB of storage\n" +
+  "• Business: €11 per person a year, excl. VAT · 11 GB of storage per person";
+const THROUGH_KEYS = { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true, keys: true };
+
+await test("setup: the plans beat is the last thing Eleven talks about — free first, then the paid plans", async () => {
+  const h = harness({ myName: "Paul", enrolled: true, plans: { list: PLAN_LIST, freeStorage: "1 GB" }, done: { ...THROUGH_KEYS } });
+  h.env.space = { name: "Book Club", nameSet: true };
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
 
-  const q = h.transcript.find((t) => t.extra.key === "q-plan");
-  assert.ok(q, "the plan question is asked");
-  assert.match(q.text, /who is this space for\?/);
-  assert.deepEqual(q.chips, ["A team", "A community", "Family & friends", "Keep it free"]);
+  const at = (key) => h.transcript.findIndex((t) => t.extra.key === key);
+  assert.ok(at("q-ready") >= 0 && at("q-ready") < at("q-plans-free") && at("q-plans-free") < at("q-plans-paid"),
+    "ready, then the free tier, then the paid plans");
+  const free = h.transcript[at("q-plans-free")].text;
+  assert.match(free, /Nothing: Book Club is free, and it stays free\./);
+  assert.match(free, /every feature and room for as many people as you like, with 1 GB of storage\./);
+  assert.match(free, /kept free by the spaces that pay/);
+  const paid = h.transcript[at("q-plans-paid")];
+  assert.ok(paid.text.includes(PLAN_LIST), "the list comes from the price book, not the script");
+  assert.deepEqual(paid.chips, ["See the paid plans", "Keep it free"]);
+  // Not complete until the beat is answered — an interruption resumes HERE.
+  assert.equal(h.verbLog.some((v) => v[0] === "markSetupComplete"), false);
+  assert.equal(h.records.some((r) => r.step === "finish"), false);
 
-  await h.tap("A team");
-  const price = h.transcript.find((t) => t.extra.key === "q-plan-team");
-  assert.match(price.text, /Business: €11 per person per year/, "name + price come from the book, not the script");
-  await h.tap("Choose Business");
-  assert.deepEqual(h.records.find((r) => r.step === "plan"), {
-    step: "plan",
-    label: "chose the Business plan — payment waits at the finish line",
-    value: "team",
-  });
-
-  // The keys pitch follows; decline through to finish — which carries the
-  // plan note and the payment chip (an action chip, never a side effect).
-  await h.tap("Not now");
-  await h.tap("I understand the risk");
-  assert.ok(h.transcript.find((t) => /the plan you picked — tap below/.test(t.text)));
-  await h.tap("Set up your plan");
-  assert.ok(h.verbLog.find((v) => v[0] === "openPlanCheckout"), "the chip fires the checkout verb");
-  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"), "the flow still completes");
+  await h.tap("See the paid plans");
+  assert.ok(h.verbLog.find((v) => v[0] === "openPlans"), "the chip opens the plans page");
+  assert.deepEqual(h.records.map((r) => r.step), ["plans", "finish"], "the beat records, then the completion marker");
+  assert.deepEqual(h.records[0], { step: "plans", label: "opened the paid plans", value: "opened" });
+  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
+  assert.match(h.lastText(), /^The plans page is open — take your time\. Book Club stays free, and fully working, until you pick one\.\n\nYou're all set\. 👍/);
+  assert.ok(h.ended);
 });
 
-await test("setup: the plan step — 'Keep it free' records free; a partial book trims its chips", async () => {
-  const h = harness({
-    myName: "Paul",
-    planBook: { family: { key: "family", name: "Family", price: "€5.50 a year" } },
-    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true },
-  });
+await test("setup: the plans beat — 'Keep it free' records free and signs off", async () => {
+  const h = harness({ myName: "Paul", enrolled: true, plans: { list: PLAN_LIST, freeStorage: "1 GB" }, done: { ...THROUGH_KEYS } });
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
-  const q = h.transcript.find((t) => t.extra.key === "q-plan");
-  assert.deepEqual(q.chips, ["Family & friends", "Keep it free"], "only tiers the book offers get chips");
-  await h.tap("Family & friends");
   await h.tap("Keep it free");
-  assert.deepEqual(h.records.find((r) => r.step === "plan"), { step: "plan", label: "kept this space free", value: "free" });
-  // No plan chosen → no payment note and no payment chip at the finish.
-  await h.tap("Not now");
-  await h.tap("I understand the risk");
-  assert.equal(h.transcript.some((t) => /the plan you picked/.test(t.text)), false);
-  assert.equal(h.transcript.flatMap((t) => t.chips || []).includes("Set up your plan"), false);
+  assert.deepEqual(h.records[0], { step: "plans", label: "kept this space free", value: "free" });
+  assert.equal(h.verbLog.some((v) => v[0] === "openPlans"), false);
+  assert.match(h.lastText(), /^Free it is\.\n\nYou're all set\. 👍/);
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
 });
 
-await test("setup: the plan step vanishes without a price book, on native, and once done", async () => {
-  // No book (self-hosted, billing off, unreachable): straight to keys.
-  const h = harness({ myName: "Paul", done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true } });
+await test("setup: the plans beat without a price book — the free line alone, recorded, then done", async () => {
+  const h = harness({ myName: "Paul", enrolled: true, plans: { list: "", freeStorage: "" }, done: { ...THROUGH_KEYS } });
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
-  assert.equal(h.transcript.some((t) => t.extra.key === "q-plan"), false);
-  assert.ok(h.transcript.find((t) => /Now the most important thing of all/.test(t.text)));
+  const free = h.transcript.find((t) => t.extra.key === "q-plans-free");
+  assert.ok(free, "the free tier is still said");
+  assert.match(free.text, /room for as many people as you like\. It's kept free/, "no allowance figure invented");
+  assert.equal(h.transcript.some((t) => t.extra.key === "q-plans-paid"), false);
+  // Recorded unlabelled, so every client resumes past it identically.
+  assert.deepEqual(h.records[0], { step: "plans", label: "", value: "free-only" });
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
+});
 
-  // Done (answered on another client): never re-asked, even with a book.
-  const book = { family: { key: "family", name: "Family", price: "€5.50 a year" } };
-  const h2 = harness({
-    myName: "Paul",
-    planBook: book,
-    done: { name: true, group: true, email: true, photo: true, invites: true, extras: true, "ai-optin": true, plan: true },
-  });
+await test("setup: the plans beat is skipped on a paid or self-hosted space, and once answered", async () => {
+  // Not offered (paid, demo, self-hosted): straight from ready to finish.
+  const h = harness({ myName: "Paul", enrolled: true, done: { ...THROUGH_KEYS } });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  assert.equal(h.transcript.some((t) => /^q-plans/.test(t.extra.key || "")), false);
+  assert.deepEqual(h.records, [{ step: "finish", label: "Your space is ready", value: "done" }]);
+  assert.match(h.lastText(), /^You're all set\. 👍/);
+
+  // Answered on another client: never re-asked, even with a book.
+  const h2 = harness({ myName: "Paul", enrolled: true, plans: { list: PLAN_LIST, freeStorage: "1 GB" }, done: { ...THROUGH_KEYS, plans: true } });
   runFlow(SETUP_FLOW, h2.env, h2.io);
   await tick();
-  assert.equal(h2.transcript.some((t) => t.extra.key === "q-plan"), false);
+  assert.equal(h2.transcript.some((t) => /^q-plans/.test(t.extra.key || "")), false);
+  assert.deepEqual(h2.records, [{ step: "finish", label: "Your space is ready", value: "done" }]);
+});
+
+await test("setup: the plans beat runs natively too (no native skip)", async () => {
+  const h = harness({ myName: "Paul", homeSignedIn: true, plans: { list: PLAN_LIST, freeStorage: "1 GB" }, envExtra: { native: true },
+    done: { name: true, group: true, email: true, invites: true, extras: true, "ai-optin": true } });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-plans-paid"), "native hears the plans");
+  await h.tap("See the paid plans");
+  assert.ok(h.verbLog.find((v) => v[0] === "openPlans"));
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
 });
 
 await test("engine: template + condition mini-language", () => {
@@ -888,19 +895,25 @@ await test("welcome: skip everything — nudge acks, photo skip disarms, nag on 
 
 // "Where would you like to start?" used to offer only destinations, so being
 // finished had no answer (Paul, 2026-08-29).
-await test("both finishes offer 'Done for now', which says you're set", async () => {
-  for (const [flow, label] of [[SETUP_FLOW, "setup"], [WELCOME_FLOW, "welcome"]]) {
-    const h = harness({ done: { name: true, group: true, email: true, photo: true, invites: true,
-                                extras: true, "ai-optin": true, plan: true, keys: true,
-                                access: true, nudge: true, tour: true },
-                        enrolled: true, envExtra: label === "welcome" ? welcomeEnv() : {} });
-    if (label === "welcome") h.env.accessBackedUp = () => true;
-    runFlow(flow, h.env, h.io);
-    await tick();
-    assert.ok(h.lastChips.map((c) => c.label).includes("Done for now"), `${label} offers it`);
-    await h.tap("Done for now");
-    assert.match(h.lastText(), /^You're all set\. 👍/, `${label} acknowledges it`);
-  }
+await test("both finishes end on 'You're all set' — welcome's via 'Done for now'", async () => {
+  // Welcome's finish asks "where next?" and offers a non-destination answer.
+  const h = harness({ done: { name: true, group: true, email: true, photo: true, invites: true,
+                              extras: true, "ai-optin": true, keys: true,
+                              access: true, nudge: true, tour: true },
+                      enrolled: true, envExtra: welcomeEnv() });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  assert.ok(h.lastChips.map((c) => c.label).includes("Done for now"), "welcome offers it");
+  await h.tap("Done for now");
+  assert.match(h.lastText(), /^You're all set\. 👍/, "welcome acknowledges it");
+  // Setup's sign-off is the closing line itself (after the plans beat, when
+  // there is one) — no chip to find, nothing outstanding.
+  const s = harness({ done: { name: true, group: true, email: true, photo: true, invites: true,
+                              extras: true, "ai-optin": true, keys: true }, enrolled: true });
+  runFlow(SETUP_FLOW, s.env, s.io);
+  await tick();
+  assert.match(s.lastText(), /^You're all set\. 👍/, "setup signs off");
 });
 
 await test("welcome: open groups get a finish mention + a Browse chip", async () => {
