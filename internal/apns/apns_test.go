@@ -135,3 +135,14 @@ func TestBuildAlertPayloadStable(t *testing.T) {
 		t.Errorf("alert envelope drift:\n got: %s\nwant: %s", got, want)
 	}
 }
+
+func TestBuildApprovalPayloadStable(t *testing.T) {
+	// 🤖 The approval banner (home/approvalpush.go): FIXED words, no
+	// mutable-content, an `approval` marker the app routes a tap on. Pinned so
+	// a caller can never get its own text onto a phone through this path.
+	got := string(BuildApprovalPayload())
+	want := `{"approval":true,"aps":{"alert":{"body":"A device is asking to open your spaces. Only approve it if you’re signing in there right now.","title":"Approve a new device?"},"sound":"default","thread-id":"eleven-approval"}}`
+	if got != want {
+		t.Errorf("approval envelope drift:\n got: %s\nwant: %s", got, want)
+	}
+}

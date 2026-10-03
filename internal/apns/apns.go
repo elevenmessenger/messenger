@@ -194,6 +194,37 @@ func BuildAlertPayload(title, body string) []byte {
 	return payload
 }
 
+// 🤖 The approval banner (home/approvalpush.go): "a new device is asking to
+// open your spaces" on the person's OTHER devices. The words are FIXED here
+// — the caller sends none — so the push carries no device name, no code and
+// nothing a caller chose, and a leaked relay token can't put its own text on
+// a phone through this path. No mutable-content (nothing to decrypt; the NSE
+// never runs). The `approval` marker routes a tap to the approval inbox.
+const (
+	ApprovalTitle = "Approve a new device?"
+	ApprovalBody  = "A device is asking to open your spaces. Only approve it if you’re signing in there right now."
+)
+
+// BuildApprovalPayload builds the approval banner's envelope. Exported so a
+// test pins it (the app routes on the `approval` key).
+func BuildApprovalPayload() []byte {
+	payload, _ := json.Marshal(map[string]any{
+		"aps": map[string]any{
+			"alert":     map[string]string{"title": ApprovalTitle, "body": ApprovalBody},
+			"sound":     "default",
+			"thread-id": "eleven-approval",
+		},
+		"approval": true,
+	})
+	return payload
+}
+
+// SendApproval posts the fixed approval banner to one device. Same
+// ErrGone/prune contract as Send.
+func (c *Client) SendApproval(deviceToken string, sandbox bool) error {
+	return c.post(deviceToken, sandbox, BuildApprovalPayload())
+}
+
 // Send posts one alert to one device, returning ErrGone when Apple says the
 // token is dead so the caller can prune it.
 func (c *Client) Send(deviceToken string, sandbox bool, threadID, blob string, id, at int64) error {

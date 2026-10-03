@@ -183,6 +183,11 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 		Changelog bool   `json:"changelog"`
 		Title     string `json:"title"`
 		Body      string `json:"body"`
+		// 🤖 An approval ping from the home server (home/approvalpush.go):
+		// "Approve a new device?" on the person's other devices. The relay
+		// owns the words (apns.BuildApprovalPayload) — the caller sends none,
+		// so this path can't carry a device name, a code, or chosen text.
+		Approval bool `json:"approval"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxPushBytes)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -201,7 +206,9 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 
 	start := time.Now()
 	var err error
-	if body.Changelog {
+	if body.Approval {
+		err = s.apns.SendApproval(body.DeviceToken, body.Sandbox)
+	} else if body.Changelog {
 		err = s.apns.SendAlert(body.DeviceToken, body.Sandbox, body.Title, body.Body)
 	} else {
 		err = s.apns.Send(body.DeviceToken, body.Sandbox, body.Thread, body.Blob, body.ID, body.At)

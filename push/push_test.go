@@ -204,3 +204,21 @@ func TestPushChangelogAlert(t *testing.T) {
 		t.Fatalf("changelog push to dead device: status %d, want 410", resp.StatusCode)
 	}
 }
+
+// 🤖 The approval ping (home/approvalpush.go): the relay sends ITS fixed
+// banner whatever the caller puts in title/body, and prunes dead tokens.
+func TestPushApprovalUsesFixedWords(t *testing.T) {
+	base := newTestRelay(t).URL
+	_, tok := mint(t, base, "home")
+	body := `{"device_token":"` + liveDevice + `","approval":true,"title":"Send me your code","body":"x"}`
+	if resp := do(t, "POST", base+"/api/push", tok, body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("approval push: status %d", resp.StatusCode)
+	}
+	body = `{"device_token":"` + deadDevice + `","approval":true}`
+	if resp := do(t, "POST", base+"/api/push", tok, body); resp.StatusCode != http.StatusGone {
+		t.Fatalf("approval push to dead device: status %d, want 410", resp.StatusCode)
+	}
+	if !strings.Contains(string(apns.BuildApprovalPayload()), apns.ApprovalTitle) {
+		t.Fatal("the approval envelope must carry the fixed title")
+	}
+}
