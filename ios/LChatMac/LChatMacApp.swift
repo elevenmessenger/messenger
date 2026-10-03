@@ -491,11 +491,16 @@ final class MacAppState: ObservableObject {
     // 🤖 This window's per-space stores + sockets (MacSpaceLive), outliving
     // the panes RootView mounts and unmounts. Not @Published — see MacSpaceLives.
     let spaceLives = MacSpaceLives()
+    // 🤖 The main window (not a Space window opened from the rail). Only it
+    // brings EVERY saved space live at launch — a second window doing the
+    // same would double every socket and every banner.
+    let isPrimaryWindow: Bool
 
     func paneKey(_ origin: String) -> String { windowID + ":" + origin }
 
     init(sharing source: MacAppState? = nil, selection initialSelection: SavedChat.ID? = nil) {
         shared = source?.shared ?? SharedSpaceState()
+        isPrimaryWindow = source == nil
         // Launch into the space last open on this Mac (recent[0] — selection's
         // didSet keeps it current), falling back to the top of the rail.
         let chatIDs = Set(chats.map(\.id))

@@ -244,6 +244,16 @@ struct RootView: View {
         Set(app.chats.compactMap { nativeInstance(for: $0)?.id })
     }
 
+    // 🤖 Every saved space gets its live object (store + socket) up front,
+    // not just once its pane is first visited — without this a space you
+    // hadn't opened this session never delivered a banner. Main window only
+    // (see MacAppState.isPrimaryWindow); Space windows stay lazy.
+    private func syncLiveSpaces() {
+        app.spaceLives.retain(only: liveSpaceIDs)
+        guard app.isPrimaryWindow else { return }
+        app.spaceLives.primeAll(app.chats.compactMap { nativeInstance(for: $0) })
+    }
+
     // 🤖 Selecting a space moves it to the front of the mounted LRU; whatever
     // falls off the end unmounts (its live object carries on).
     private func noteMounted(_ id: SavedChat.ID) {
@@ -337,9 +347,13 @@ struct RootView: View {
             if let selected = app.selection, !ids.contains(selected) { app.selection = ids.first }
         }
         // 🤖 A space whose chat or identity went (removed here, or dropped by a
-        // vault tombstone) has its live object torn down — its socket stops.
-        .onChange(of: liveSpaceIDs) { _, ids in app.spaceLives.retain(only: ids) }
-        .onAppear { if let s = app.selection { noteMounted(s) } }
+        // vault tombstone) has its live object torn down — its socket stops;
+        // one that arrived is brought live.
+        .onChange(of: liveSpaceIDs) { _, _ in syncLiveSpaces() }
+        .onAppear {
+            if let s = app.selection { noteMounted(s) }
+            syncLiveSpaces()
+        }
         .onChange(of: app.selection) { _, s in if let s { noteMounted(s) } }
         // SAFETY NET only — the window-wide AppKit catcher (WindowDropZone,
         // end of body) claims drags first everywhere it is consulted; this

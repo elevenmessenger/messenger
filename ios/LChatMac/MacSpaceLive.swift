@@ -22,6 +22,8 @@ final class MacSpaceLive {
     // (and never stops). Touched on the main thread like everything else here.
     nonisolated(unsafe) private var liveSocket: ChatSocket?
     private var refreshPending = false
+    private var priming = false
+    private var stopped = false
 
     // 🤖 The chat this space last had open, so a remounted pane lands back on it
     // instead of re-running the setup → welcome → first-thread pick.
@@ -45,7 +47,24 @@ final class MacSpaceLive {
         return nil
     }
 
+    // 🤖 Load the thread list, THEN open the socket — the order the pane always
+    // used: a banner needs the frame's thread (and its key) already in
+    // store.threads, or notifyIfBackgrounded drops it. For a space no pane
+    // has opened yet.
+    func prime() {
+        guard liveSocket == nil, !priming else { return }
+        priming = true
+        Task { [weak self] in
+            await self?.store.refresh()
+            self?.priming = false
+            self?.startLive()
+        }
+    }
+
     func stop() {
+        // 🤖 A prime still waiting on its refresh must not open a socket for a
+        // space that has since been removed (or whose window closed).
+        stopped = true
         liveSocket?.stop()
         liveSocket = nil
     }
@@ -56,7 +75,7 @@ final class MacSpaceLive {
     // thread's frames to us anyway, so any stored-message activity just
     // schedules a (debounced) roster/thread refresh for previews + unread.
     func startLive() {
-        guard liveSocket == nil, let base = instance.baseURL else { return }
+        guard liveSocket == nil, !stopped, let base = instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
         socket?.onFrame = { [weak self] frame in self?.handle(frame) }
         socket?.start()
@@ -295,6 +314,12 @@ final class MacSpaceLives {
         let l = MacSpaceLive(instance: instance)
         lives[instance.id] = l
         return l
+    }
+
+    /// 🤖 Bring every given space live now, opened or not — so each delivers
+    /// banners from launch, not only once its pane has been visited.
+    func primeAll(_ instances: [SavedInstance]) {
+        for inst in instances { live(for: inst).prime() }
     }
 
     /// 🤖 Tear down every space that's no longer saved here (removed, or dropped
