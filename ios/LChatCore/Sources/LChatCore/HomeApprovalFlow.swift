@@ -268,6 +268,9 @@ extension HomeClient {
         }
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse else { return ApprovalReply(status: 0, body: [:]) }
+        // 🤖 The inbox poll is often the first call to hear this device was
+        // removed in "Your devices".
+        HomeRemoval.heard(resp, token: token)
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         return ApprovalReply(status: http.statusCode, body: obj)
     }

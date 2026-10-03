@@ -197,6 +197,12 @@ public struct HomeDeviceKey: Codable, Equatable {
         Keychain.save(rec, account: account)
     }
 
+    /// 🤖 Delete this device's key — it was removed in "Your devices"
+    /// (HomeRemoval). The next unlock here mints a new one, a new id.
+    public static func forget() {
+        Keychain.clear(account: account)
+    }
+
     /// Test seam: a record built from known material (the vector's device).
     static func fixture(id: String, privPkcs8B64: String, pub: String, label: String,
                         checks: [String]) -> HomeDeviceKey {

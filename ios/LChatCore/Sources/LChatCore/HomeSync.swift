@@ -36,6 +36,10 @@ public struct HomeSession: Codable {
     /// account's first vault (on the first space save); if another device
     /// creates one first, this session demotes to sealed instead.
     public var fresh: Bool?
+    /// 🤖 The device-session tag this token was bound to at home
+    /// (HomeDeviceRemoval.sessionTag; home/devicesessions.go) — so binding
+    /// happens once per sign-in, not on every launch. Nil = not yet.
+    public var bound: String?
 
     public var dek: SymmetricKey? {
         guard !dekB64.isEmpty else { return nil }   // anchor sessions carry no DEK
@@ -127,6 +131,14 @@ public enum HomeSync {
             return nil
         }
         if session.fresh == true { markWritten(session) }
+        // 🤖 Removed in "Your devices" while this device kept the DEK: the
+        // vault carries its tombstone — sign out of home instead of syncing.
+        if let device = HomeDeviceKey.load(),
+           let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek),
+           HomeDeviceRemoval.isTombstoned(obj: obj, id: device.id) {
+            HomeRemoval.signOutRemoved()
+            return nil
+        }
         return contents
     }
 
@@ -169,6 +181,11 @@ public enum HomeSync {
                 return false
             }
             if session.fresh == true { markWritten(session) }
+            // 🤖 This device was removed in "Your devices": stop writing.
+            if let device = HomeDeviceKey.load(), HomeDeviceRemoval.isTombstoned(obj: obj, id: device.id) {
+                HomeRemoval.signOutRemoved()
+                return false
+            }
 
             let patched = patchedVault(obj, instances: instances)
             guard let sealed = try? HomeVault.sealRawObject(patched, existingEnvelope: fetch.bytes,

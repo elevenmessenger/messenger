@@ -70,6 +70,7 @@ public struct HomeClient {
         req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw HomeClientError.network }
+        HomeRemoval.heard(resp, token: token) // 🤖 removed in "Your devices"?
         if http.statusCode == 404 { return nil }
         try Self.ensureOK(resp, data)
         let version = (http.value(forHTTPHeaderField: "ETag") ?? "\"0\"")
@@ -88,10 +89,42 @@ public struct HomeClient {
         req.httpBody = bytes
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw HomeClientError.network }
+        HomeRemoval.heard(resp, token: token)
         if http.statusCode == 409 { return nil }
         try Self.ensureOK(resp, data)
         struct R: Decodable { let version: JSONValueString }
         return try JSONDecoder().decode(R.self, from: data).version.value
+    }
+
+    // ---- 🤖 device sessions (home/devicesessions.go) -------------------------------
+
+    /// POST /api/device-session — bind this token to this device's tag, so
+    /// removing the device elsewhere signs it out. True when bound.
+    public func bindDeviceSession(token: String, tag: String) async -> Bool {
+        var req = URLRequest(url: base.appending(path: "/api/device-session"))
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONEncoder().encode(["tag": tag])
+        guard let (_, resp) = try? await URLSession.shared.data(for: req) else { return false }
+        HomeRemoval.heard(resp, token: token)
+        return (resp as? HTTPURLResponse)?.statusCode == 204
+    }
+
+    /// POST /api/device-session/revoke — sign a removed device out (its
+    /// revokeKey can only be derived with the DEK). Returns how many of its
+    /// sessions went (0 = it never bound one — an older build).
+    public func revokeDeviceSession(token: String, revokeKey: String) async throws -> Int {
+        var req = URLRequest(url: base.appending(path: "/api/device-session/revoke"))
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(["key": revokeKey])
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        HomeRemoval.heard(resp, token: token)
+        try Self.ensureOK(resp, data)
+        struct R: Decodable { let revoked: Int? }
+        return (try? JSONDecoder().decode(R.self, from: data))?.revoked ?? 0
     }
 
     // ---- sign-in methods (anchors) -------------------------------------------

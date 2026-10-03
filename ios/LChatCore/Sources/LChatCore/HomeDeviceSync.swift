@@ -70,16 +70,26 @@ extension HomeSync {
         case unchanged           // already wrapped and named
         case atCap               // MAX device wraps already — refuse, never evict
         case sealed(Data)        // the envelope to write
+        case removed             // 🤖 this device was removed in "Your devices"
     }
 
     /// `envelope` with `device`'s wrap and label added (a missing label alone
     /// is just added — the wrap there is kept). Every other keys-map entry and
     /// object field rides through. Throws when `dek` doesn't open it.
+    /// 🤖 A device removed in "Your devices" (its tombstone is in force) is
+    /// `.removed` — unless `explicit` (a person just approved it, or used a
+    /// passkey here), which clears the tombstone and re-adds it with a fresh
+    /// `added`, outliving the tombstone in every other writer's copy.
     static func addingDeviceWrap(_ envelope: Data, dek: SymmetricKey, device: HomeDeviceKey,
-                                 now: Double) throws -> DeviceWrapEdit {
-        let obj = try HomeVault.openRawObject(envelope, dek: dek)
+                                 now: Double, explicit: Bool = false) throws -> DeviceWrapEdit {
+        var obj = try HomeVault.openRawObject(envelope, dek: dek)
         let keys = try HomeCrypto.unpack(envelope).keys
-        guard HomeDeviceKey.needsWrap(obj: obj, keys: keys, id: device.id) else { return .unchanged }
+        let removedHere = HomeDeviceRemoval.isTombstoned(obj: obj, id: device.id)
+        if removedHere {
+            guard explicit else { return .removed }
+            obj = HomeDeviceRemoval.withoutTombstone(obj: obj, id: device.id)
+        }
+        guard removedHere || HomeDeviceKey.needsWrap(obj: obj, keys: keys, id: device.id) else { return .unchanged }
         let have = keys[device.entryName]
         guard have != nil || HomeDeviceKey.deviceWrapCount(keys) < HomeDeviceKey.maxWraps else { return .atCap }
         let next = HomeDeviceKey.withDeviceWrap(obj: obj, keys: keys, id: device.id, label: device.label,
@@ -148,26 +158,110 @@ extension HomeSync {
     /// unlock moment (a passkey restore, an approved hand-over, launch with an
     /// unlocked session). Quiet and best effort: false just means "next
     /// unlock retries". At the cap it refuses rather than evicts.
+    /// 🤖 `explicit`: a person just unlocked here (a passkey, an approval
+    /// from another device) — the only kind of unlock that may bring back a
+    /// device removed in "Your devices". The launch-time call is automatic:
+    /// finding this device's tombstone signs it out instead (HomeRemoval).
     @discardableResult
     public static func ensureDeviceWrap(session: HomeSession? = HomeSessionStore.load(),
+                                        explicit: Bool = false,
                                         client: HomeClient = HomeClient()) async -> Bool {
         guard let session, let dek = session.dek, session.fresh != true,
               let device = HomeDeviceKey.ensure() else { return false }
         for _ in 0..<2 {
             guard let fetch = try? await client.fetchBlob(token: session.token),
-                  let edit = try? addingDeviceWrap(fetch.bytes, dek: dek, device: device, now: nowMS)
+                  let edit = try? addingDeviceWrap(fetch.bytes, dek: dek, device: device, now: nowMS,
+                                                   explicit: explicit)
             else { return false }
+            if edit == .removed {
+                HomeRemoval.signOutRemoved()
+                return false
+            }
             // The DEK opens the account's vault and this device's own session
             // holds it — a legitimate arrival, so this device may trust it.
             HomeDeviceKey.trust(dek)
-            guard case .sealed(let sealed) = edit else { return edit == .unchanged }
+            guard case .sealed(let sealed) = edit else {
+                if edit == .unchanged { await bindDevice(session: session, dek: dek, device: device, client: client) }
+                return edit == .unchanged
+            }
             // nil = a 409 (someone wrote meanwhile) or a transport error.
             if (try? await client.putBlob(token: session.token, bytes: sealed, ifMatch: fetch.version)) != nil {
+                await bindDevice(session: session, dek: dek, device: device, client: client)
                 return true
             }
             // 409 — someone wrote meanwhile; refetch and re-apply.
         }
         return false
+    }
+
+    /// 🤖 Bind this sign-in's home session to this device's tag
+    /// (home/devicesessions.go), once per token — so removing this device
+    /// elsewhere signs it out. Quiet and best effort.
+    static func bindDevice(session: HomeSession, dek: SymmetricKey, device: HomeDeviceKey,
+                           client: HomeClient) async {
+        let tag = HomeDeviceRemoval.sessionTag(
+            revokeKeyB64: HomeDeviceRemoval.revokeKey(dek: dek, deviceID: device.id))
+        if HomeSessionStore.load()?.bound == tag { return }
+        guard await client.bindDeviceSession(token: session.token, tag: tag),
+              var cur = HomeSessionStore.load(), cur.token == session.token else { return }
+        cur.bound = tag
+        HomeSessionStore.save(cur)
+    }
+
+    // ---- 🤖 "Your devices" (the web's account-menu list, natively) ---------------------
+
+    /// Every device whose own wrap can open the saved list (rows), plus how
+    /// many other ways in (passkeys, a newer build's kinds) exist.
+    public static func deviceRows(session: HomeSession? = HomeSessionStore.load(),
+                                  client: HomeClient = HomeClient()) async throws
+        -> (rows: [HomeDeviceRemoval.Row], others: Int) {
+        guard let session, let dek = session.dek,
+              let fetch = try await client.fetchBlob(token: session.token) else { return ([], 0) }
+        let obj = try HomeVault.openRawObject(fetch.bytes, dek: dek)
+        let keys = try HomeCrypto.unpack(fetch.bytes).keys
+        let rows = HomeDeviceRemoval.rows(obj: obj, keys: keys, currentID: HomeDeviceKey.load()?.id ?? "")
+        return (rows, keys.count - rows.count)
+    }
+
+    public enum RemoveError: LocalizedError, Equatable {
+        case lastWayIn, failed
+        public var errorDescription: String? {
+            switch self {
+            case .lastWayIn: return "That’s the only thing that can open your spaces — add another way to unlock before removing it."
+            case .failed: return "Couldn’t remove that device — try again."
+            }
+        }
+    }
+
+    /// Remove another device so it sticks: sign it out at home first (if
+    /// that fails nothing has changed and Remove can be tried again), then
+    /// drop its wrap and leave a tombstone in the vault — re-read and
+    /// re-applied on a save race. Never the last way in. True when a wrap
+    /// was removed (false = it was already gone).
+    public static func removeDevice(id: String, session: HomeSession? = HomeSessionStore.load(),
+                                    client: HomeClient = HomeClient()) async throws -> Bool {
+        guard let session, let dek = session.dek else { throw RemoveError.failed }
+        do {
+            _ = try await client.revokeDeviceSession(
+                token: session.token, revokeKey: HomeDeviceRemoval.revokeKey(dek: dek, deviceID: id))
+        } catch {
+            throw RemoveError.failed
+        }
+        for _ in 0..<3 {
+            guard let fetch = try? await client.fetchBlob(token: session.token) else { throw RemoveError.failed }
+            guard let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek),
+                  let keys = try? HomeCrypto.unpack(fetch.bytes).keys else { throw RemoveError.failed }
+            let had = keys[HomeDeviceKey.entryName(id)] != nil
+            if had && keys.count < 2 { throw RemoveError.lastWayIn }
+            let next = HomeDeviceRemoval.withRemovedDevice(obj: obj, keys: keys, id: id, now: nowMS)
+            guard let sealed = try? HomeVault.sealRawObject(next.obj, keys: next.keys, dek: dek) else {
+                throw RemoveError.failed
+            }
+            if (try? await client.putBlob(token: session.token, bytes: sealed, ifMatch: fetch.version)) != nil {
+                return had
+            }
+        }
+        throw RemoveError.failed
     }
 
     /// Sign-out's tidy-up: drop this device's wrap from the header (a
