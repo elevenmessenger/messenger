@@ -36,7 +36,11 @@ import {
   addTombstone, clearTombstone, mergeRemoved,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
-import { parseJoinReturn, validJoinReturn, stashJoinReturn, readJoinReturnStash } from "/static/joinreturn.js";
+import {
+  parseJoinContext, validJoinReturn, stashJoinReturn, readJoinContextStash,
+  withReturnMarks, validAltHome, forwardJoinURL,
+} from "/static/joinreturn.js";
+import { PENDING_KEYS_KEY, pendingKeysRecord } from "/static/sessionreuse.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 
@@ -176,22 +180,43 @@ let claimLinkHost = ((location.hash.match(/^#claim=([A-Za-z0-9.-]+)$/) || [])[1]
 // render after sign-in sends the person straight back to finish joining
 // instead of showing the space list. Guarded both ends: joinreturn.js pins
 // the destination to an https /join/ path.
+// 🤖 The space's name + photo ride beside it (display-only — the "Join
+// <name>" heading; renderJoinCard), parked with the URL for the same reason.
 {
-  const jr = parseJoinReturn(location.hash);
-  if (jr && validJoinReturn(jr)) {
-    try { sessionStorage.setItem("home_join_return", stashJoinReturn(jr, Date.now())); } catch { /* no storage — plain sign-in */ }
+  const jc = parseJoinContext(location.hash);
+  if (jc && validJoinReturn(jc.url)) {
+    try { sessionStorage.setItem("home_join_return", stashJoinReturn(jc.url, Date.now(), jc)); } catch { /* no storage — plain sign-in */ }
     history.replaceState(null, "", location.pathname + location.search);
   }
 }
+function joinContext() {
+  try { return readJoinContextStash(sessionStorage.getItem("home_join_return") || "", Date.now()); } catch { return null; }
+}
 function joinReturnURL() {
-  try { return readJoinReturnStash(sessionStorage.getItem("home_join_return") || "", Date.now()); } catch { return ""; }
+  const c = joinContext();
+  return c ? c.url : "";
 }
 // consumeJoinReturn: the redirect back. True = navigating; callers stop rendering.
-function consumeJoinReturn() {
+// 🤖 The trip back carries marks the space trusts only behind its own nonce
+// (joinreturn.js withReturnMarks): anon=1 for "Continue without signing in";
+// otherwise home=<this origin> (so the space remembers where this person
+// signs in) and key=1 when this tab holds the key that opens their list —
+// the space's silent save (/enroll's session reuse) only works then. A
+// fresh account's key that has no list written under it yet is parked
+// for that save (sessionreuse.js § PENDING_KEYS_KEY).
+function consumeJoinReturn({ anon = false } = {}) {
   const url = joinReturnURL();
   if (!url) return false;
+  const key = !anon && !!(state.token && state.dek && dekKey);
+  try {
+    if (key && vault && vault.version === "0" && Object.keys(vault.keys || {}).length) {
+      sessionStorage.setItem(PENDING_KEYS_KEY, pendingKeysRecord(state.dek, vault.keys));
+    } else {
+      sessionStorage.removeItem(PENDING_KEYS_KEY);
+    }
+  } catch { /* no storage — the save falls back to its own card */ }
   try { sessionStorage.removeItem("home_join_return"); } catch {}
-  location.replace(url);
+  location.replace(withReturnMarks(url, { anon, key, home: location.origin }));
   return true;
 }
 
@@ -1110,6 +1135,9 @@ async function enterAnchorSession(res) {
   }
   vault = { obj: { v: 1, servers: [] }, keys: {}, version: "0" };
   setStatus("");
+  // 🤖 Mid-join, a fresh account gets its key made before heading back, so
+  // the space's save completes silently (ensureVaultKeyForJoin).
+  if (joinReturnURL()) { ensureVaultKeyForJoin("create"); return; }
   showVault();
 }
 
@@ -1117,7 +1145,13 @@ async function enterAnchorSession(res) {
 // can't open here: the token works, the blob is real, and the DEK that opens
 // it lives behind a passkey's PRF. The prompt runs the ordinary sign-in
 // ceremony, which decrypts and takes over the view.
+// 🤖 Mid-join it honours the pending return instead: the key step in its
+// unlock form, whose unlock (signIn → showVault) and "Not now" both head
+// back to the space. It used to render the sealed list and strand a
+// returning Apple/email member here (only the first OPEN vault render
+// redirected).
 function showSealedVault() {
+  if (joinReturnURL()) { ensureVaultKeyForJoin("unlock"); return; }
   $("signed-out").classList.add("hidden");
   $("reassure").classList.add("hidden");
   resetEmailDoor(); // arriving from the email door hides it
@@ -1127,6 +1161,262 @@ function showSealedVault() {
   $("space-search").classList.add("hidden");
   $("spaces").textContent = "";
   $("vault-sealed").classList.remove("hidden");
+}
+
+// ---- 🤖 sign-in-first invites --------------------------------------------------
+//
+// A space's invite link lands here (#joinret=…) BEFORE anything is claimed:
+// docs/onboarding-and-home-server.md § Sign-in-first invites. The card keeps
+// its one-door rule (last-used, else the platform's own account) under a
+// "Join <name>" heading, and a "…" menu holds the two ways that aren't
+// signing in here. Once signed in, the key step (ensureVaultKeyForJoin) runs
+// where it's needed, then consumeJoinReturn heads back to the space.
+
+// renderJoinCard dresses the signed-out card for a pending join. The name and
+// photo are untrusted (anyone can craft the link): textContent and a
+// validated data: URI only, and the host line always says where this goes.
+function renderJoinCard() {
+  const c = joinContext();
+  if (!c) return;
+  const host = hostOf(c.url);
+  const name = c.name || host;
+  document.querySelector("main.card").classList.add("joining");
+  $("join-head").classList.remove("hidden");
+  $("join-title").textContent = c.name ? "Join " + c.name : "Continue to " + host;
+  if (c.icon) {
+    $("join-photo").src = c.icon; // validated data:image URI (joinreturn.js); never markup
+    $("join-photo").alt = name;
+  }
+  $("join-sub").textContent = "Sign in to join. You’ll head straight back to " + host + ".";
+  $("join-sub").classList.remove("hidden");
+  $("join-more-wrap").classList.remove("hidden");
+  $("join-anon-note").textContent = "Without signing in, your access to " + name +
+    " lives only in this browser. If it’s cleared or lost, you’ll need a new invite to get back in.";
+  $("demo-offer").classList.add("hidden");
+}
+
+function joinName() {
+  const c = joinContext();
+  return c ? (c.name || hostOf(c.url)) : "";
+}
+
+// The join steps swap the card like every other step (the doors hide, the
+// step shows, focus lands on its heading); Back reverses it.
+const JOIN_STEPS = ["join-anon-step", "join-elsewhere-step", "join-key-step"];
+function hideJoinSteps() {
+  for (const id of JOIN_STEPS) $(id).classList.add("hidden");
+}
+function openJoinStep(stepId, titleId) {
+  $("signed-out").classList.add("hidden");
+  $("reassure").classList.add("hidden");
+  resetEmailDoor();
+  resetOtherWays();
+  hideJoinSteps();
+  setStatus("");
+  $(stepId).classList.remove("hidden");
+  $(titleId).focus();
+}
+function closeJoinStep(stepId) {
+  $(stepId).classList.add("hidden");
+  $("join-elsewhere-status").textContent = "";
+  $("signed-out").classList.remove("hidden");
+  $("reassure").classList.remove("hidden");
+  $("join-more-btn").focus();
+}
+
+// The "…" menu: same hand-built menu semantics as the account menu — focus
+// moves in on open and back to the button on a keyboard close; Escape and
+// click-outside close it; arrow keys walk its two items.
+let joinMenuPointerOpen = false;
+function joinMenuOpen() {
+  return !$("join-more-menu").classList.contains("hidden");
+}
+function openJoinMenu() {
+  $("join-more-menu").classList.toggle("pointer-open", joinMenuPointerOpen);
+  joinMenuPointerOpen = false;
+  $("join-more-menu").classList.remove("hidden");
+  $("join-more-btn").setAttribute("aria-expanded", "true");
+  $("join-anon").focus();
+  addEventListener("pointerdown", joinMenuOutside, true);
+  addEventListener("keydown", joinMenuKey, true);
+}
+function closeJoinMenu(refocus) {
+  if (!joinMenuOpen()) return;
+  $("join-more-menu").classList.add("hidden");
+  $("join-more-btn").setAttribute("aria-expanded", "false");
+  removeEventListener("pointerdown", joinMenuOutside, true);
+  removeEventListener("keydown", joinMenuKey, true);
+  if (refocus) $("join-more-btn").focus();
+}
+function joinMenuOutside(e) {
+  if (!e.target.closest || !e.target.closest("#join-more-wrap")) closeJoinMenu(false);
+}
+function joinMenuKey(e) {
+  if (e.key === "Escape") { e.preventDefault(); closeJoinMenu(true); return; }
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    ($(document.activeElement && document.activeElement.id === "join-anon" ? "join-elsewhere" : "join-anon")).focus();
+  }
+}
+
+// "Sign in somewhere else": hand the same return to another Eleven sign-in
+// server. Only a bare https origin is accepted (joinreturn.js validAltHome) —
+// the address is the person's own typing, and it only ever becomes the ROOT
+// of that server's sign-in page. That server adds home=<itself> on the way
+// back, so the space remembers it for this person.
+function goSignInElsewhere(e) {
+  e.preventDefault();
+  const status = $("join-elsewhere-status");
+  const alt = validAltHome($("join-elsewhere-addr").value);
+  if (!alt) {
+    status.className = "status error";
+    status.textContent = "Enter the server’s web address, like home.example.com.";
+    $("join-elsewhere-addr").focus();
+    return;
+  }
+  if (alt === location.origin) {
+    status.className = "status error";
+    status.textContent = "That’s this page — sign in here instead.";
+    return;
+  }
+  const c = joinContext();
+  if (!c) { closeJoinStep("join-elsewhere-step"); return; }
+  status.className = "status busy";
+  status.textContent = "Taking you there…";
+  $("join-elsewhere-go").disabled = true;
+  // assign, and the return stays parked here: Back from the other server
+  // lands on a join card that still works (the stash's hour TTL bounds it).
+  location.assign(forwardJoinURL(alt, c));
+}
+
+// ensureVaultKeyForJoin — the join path's key step. The ONE place a join
+// decides how the person's encrypted list gets a key on this device.
+//
+// Why it exists: Apple / Google / Microsoft / GitHub / email sign-ins prove
+// WHO you are but can never decrypt — only a passkey's PRF-derived key opens
+// the list (the identity-vs-key split, header note; the server never holds a
+// usable key). Without a key in this tab the space's save can't complete
+// silently, so a fresh joiner used to meet /enroll's full card mid-join.
+//   mode "create" — fresh account, no list yet: make this account's first
+//     key now. The register options are fetched WITH the sign-in's fresh
+//     ceremony proof, so the new credential attaches to THIS account
+//     (webauthn.go registerBegin) — never a second one.
+//   mode "unlock" — a sealed list exists: the ordinary unlock (signIn),
+//     which lands in showVault → consumeJoinReturn.
+// Either way "Not now" (and every failure) still heads back to the space:
+// the claim happens, and Eleven's welcome conversation offers the save later.
+//
+// ⚠️ The device-held vault key follow-up (passkeys optional: the DEK wrapped
+// to a non-extractable per-device key on this origin) REPLACES THIS BODY —
+// a sign-in alone will then be able to hold the key, and the step can go
+// quiet. Keep the callers (enterAnchorSession / showSealedVault) and
+// consumeJoinReturn as they are.
+let joinKeyBegin = null;
+function ensureVaultKeyForJoin(mode) {
+  const ceremonyOK = !!window.PublicKeyCredential;
+  // No way to make or open a key here (no WebAuthn; or a cold-opened session
+  // with no fresh proof to attach a key to this account): head back without
+  // one rather than strand them.
+  if (!ceremonyOK || (mode === "create" && !freshProof())) { consumeJoinReturn(); return; }
+  renderJoinCard(); // the heading, in case this is a cold open
+  $("signed-out").classList.add("hidden");
+  $("reassure").classList.add("hidden");
+  resetEmailDoor();
+  resetOtherWays();
+  hideVault();
+  hideJoinSteps();
+  const name = joinName();
+  if (mode === "create") {
+    $("join-key-note").textContent = "Keep your access to " + name + " safe on this device. " +
+      "Your device will ask you to confirm with Face ID, Touch ID or your screen lock — then you can get back in from anywhere you sign in.";
+    $("join-key-go").textContent = "Continue";
+    joinKeyBegin = null;
+    apiJSON("/api/register/begin", { method: "POST", headers: { "X-Ceremony-Proof": freshProof() } })
+      .then((v) => { joinKeyBegin = v; })
+      .catch(() => { joinKeyBegin = null; });
+  } else {
+    $("join-key-note").textContent = "Unlock your spaces on this device to finish joining " + name +
+      ". Your device will ask you to confirm it’s you.";
+    $("join-key-go").textContent = "Unlock";
+    if (!loginBegin) prefetchLogin();
+  }
+  $("join-key-go").onclick = () => (mode === "create" ? createJoinKey() : unlockForJoin());
+  $("join-key-go").disabled = false;
+  $("join-key-skip").disabled = false;
+  joinKeyStatus("", "");
+  $("join-key-step").classList.remove("hidden");
+  $("join-key-title").focus();
+}
+
+// 🤖 The return is parked for an hour (joinreturn.js). If it lapses mid-step,
+// every "head back" would be a silent no-op — so instead of a dead button,
+// land them signed in on their spaces with a line saying how to finish.
+const JOIN_LAPSED = "That invite’s sign-in step timed out — open the invite link again to finish joining.";
+function joinLapsed() {
+  hideJoinSteps();
+  document.querySelector("main.card").classList.remove("joining");
+  $("join-head").classList.add("hidden");
+  if (vault) showVault(); else showSealedVault();
+  setStatus(JOIN_LAPSED, "error");
+}
+
+function joinKeyStatus(msg, kind) {
+  const el = $("join-key-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+
+// createJoinKey: the "create" half — register a credential on THIS account
+// (proof-carrying options), derive its key, start the vault in memory, and
+// head back. Like createPasskey, no list is written here (an empty one would
+// pass the creation gate); consumeJoinReturn parks the wrapped key so the
+// space's save writes the first list itself.
+async function createJoinKey() {
+  $("join-key-go").disabled = true;
+  joinKeyStatus("Waiting for your device…", "busy");
+  let begin = joinKeyBegin;
+  joinKeyBegin = null; // ceremony options are single-use
+  try {
+    if (!begin) {
+      const proof = freshProof();
+      if (!proof) { if (!consumeJoinReturn()) joinLapsed(); return; } // the window lapsed — go on without
+      begin = await apiJSON("/api/register/begin", { method: "POST", headers: { "X-Ceremony-Proof": proof } });
+    }
+    const reg = await runRegister(begin);
+    noteProof(reg.proof);
+    state.credId = reg.credId;
+    const kek = await kekFromPRF(reg.prf);
+    dekKey = await generateDEK();
+    state.dek = await exportDEK(dekKey);
+    vault = { obj: { v: 1, servers: [] }, keys: { [reg.credId]: await wrapDEK(dekKey, kek) }, version: "0" };
+    joinKeyStatus("Done — taking you back…", "ok");
+    // A beat so the success registers.
+    setTimeout(() => { if (!consumeJoinReturn()) joinLapsed(); }, 700);
+  } catch (e) {
+    // Ready a retry; "Not now" stays right there.
+    const proof = freshProof();
+    if (proof) {
+      apiJSON("/api/register/begin", { method: "POST", headers: { "X-Ceremony-Proof": proof } })
+        .then((v) => { joinKeyBegin = v; }).catch(() => { joinKeyBegin = null; });
+    }
+    joinKeyStatus(e && e.message === "no-prf"
+      ? "This device can’t keep your access safe here — tap Not now to carry on."
+      : formatCeremonyError(e, "create"), "error");
+    $("join-key-go").disabled = false;
+  }
+}
+
+// unlockForJoin: the "unlock" half — the ordinary sign-in ceremony, which on
+// success renders the vault and so heads back (showVault → consumeJoinReturn).
+async function unlockForJoin() {
+  $("join-key-go").disabled = true;
+  try {
+    await signIn();
+  } catch (e) {
+    onSignInError(e);
+  } finally {
+    $("join-key-go").disabled = false;
+  }
 }
 
 // ---- sign out -----------------------------------------------------------------
@@ -1162,6 +1452,7 @@ function signOut() {
   clearUndo();
   $("spaces").textContent = "";
   $("vault-sealed").classList.add("hidden");
+  hideJoinSteps();
   $("signed-out").classList.remove("hidden");
   $("newhere").classList.add("hidden"); // fresh signed-out state, no stale explainer
   resetEmailDoor(); // back to the doors, address step ready for next time
@@ -4106,11 +4397,10 @@ if (claimLinkHost && !(state.token && state.dek)) {
   setStatus("Sign in to keep your demo space.", "");
 }
 
-// Arriving from a join page's sign-in-first card while signed out: say where
-// this leads, host included (the display half of the redirect guard).
-if (joinReturnURL() && !(state.token && state.dek)) {
-  setStatus("Sign in, and you'll head straight back to " + hostOf(joinReturnURL()) + " to finish joining.", "");
-}
+// Arriving from a space's invite link while signed out: the join card —
+// "Join <name>", where it leads (host included — the display half of the
+// redirect guard), and the "…" menu (renderJoinCard).
+if (joinReturnURL()) renderJoinCard();
 
 if (window.PublicKeyCredential) {
   // The passkey controls get pre-fetched ceremony options, so a click reaches
@@ -4136,6 +4426,9 @@ window.addEventListener("pagehide", engageSiwaCover);
 window.addEventListener("pageshow", (e) => {
   if (!e.persisted) return;
   releaseApplePending();
+  // …nor a "Sign in somewhere else" that left for another server.
+  $("join-elsewhere-go").disabled = false;
+  $("join-elsewhere-status").textContent = "";
 });
 $("cookie-ask").addEventListener("click", () => $("cookie-dialog").showModal());
 $("cookie-close").addEventListener("click", () => $("cookie-dialog").close());
@@ -4159,6 +4452,31 @@ $("combine-oidc-go").addEventListener("click", (e) => {
 });
 $("otherways-email").addEventListener("click", openEmailDoor);
 $("otherways-passkey").addEventListener("click", () => signIn().catch(onSignInError));
+// 🤖 Sign-in-first invites: the "…" menu, its two steps, and the key step.
+$("join-more-btn").addEventListener("pointerdown", () => { joinMenuPointerOpen = true; });
+$("join-more-btn").addEventListener("click", () => {
+  if (joinMenuOpen()) closeJoinMenu(true); else openJoinMenu();
+});
+$("join-anon").addEventListener("click", () => { closeJoinMenu(false); openJoinStep("join-anon-step", "join-anon-title"); });
+$("join-elsewhere").addEventListener("click", () => { closeJoinMenu(false); openJoinStep("join-elsewhere-step", "join-elsewhere-title"); });
+$("join-anon-back").addEventListener("click", () => closeJoinStep("join-anon-step"));
+$("join-anon-go").addEventListener("click", () => {
+  $("join-anon-go").disabled = true;
+  $("join-anon-back").disabled = true;
+  if (consumeJoinReturn({ anon: true })) return;
+  // The hour-long return lapsed while they read: say so, don't go dead.
+  $("join-anon-go").disabled = false;
+  $("join-anon-back").disabled = false;
+  setStatus(JOIN_LAPSED, "error");
+});
+$("join-elsewhere-back").addEventListener("click", () => closeJoinStep("join-elsewhere-step"));
+$("join-elsewhere-form").addEventListener("submit", goSignInElsewhere);
+$("join-key-skip").addEventListener("click", () => {
+  $("join-key-go").disabled = true;
+  $("join-key-skip").disabled = true;
+  // No key — the space claims and Eleven offers the save later.
+  if (!consumeJoinReturn()) joinLapsed();
+});
 
 // The SiwA web round trip lands back here as #siwa=<id_token>&state=web.<r>
 // (siwa.go's trampoline — the fragment never reaches the server). The state
@@ -4369,7 +4687,8 @@ apiJSON("/api/features")
     spacesEnabled = !!f.spaces;
     // The no-account demo path — newcomers only: a browser that has ever
     // signed in (the #1112 marker) has outgrown the demo card.
-    $("demo-offer").classList.toggle("hidden", !f.demo || everSignedIn());
+    // …and never on an invite's sign-in card: they're joining a real space.
+    $("demo-offer").classList.toggle("hidden", !f.demo || everSignedIn() || !!joinReturnURL());
     if (vault) $("open-create").classList.toggle("hidden", !canCreateSpace());
     // If the list rendered before this answer, re-render: the lazy ledger read
     // (Upgrade affordance) only triggers once spacesEnabled is known.

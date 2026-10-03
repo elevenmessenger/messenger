@@ -10,6 +10,16 @@
 </head>
 <body>
 <main class="card">
+  <!-- 🤖 The one-moment face: shown until enroll.js decides what this visit is.
+       A silent save (payload.auto — the sign-in-first join, or a space
+       created from home) keeps it up the whole way and never paints the card
+       below; every other visit swaps straight to the card. Module scripts run
+       after first paint, so without this the card would flash mid-join. -->
+  <div id="enroll-wait" class="enroll-wait" role="status" aria-live="polite">
+    <div class="enroll-spin" aria-hidden="true"></div>
+    <p id="enroll-wait-msg">One moment…</p>
+  </div>
+  <div id="enroll-body" class="hidden">
   <!-- The tile names exactly what's about to be added, so an injected/spoofed
        entry is visible before anything is written (the confirmation gate). -->
   <div class="entry" id="entry">
@@ -41,6 +51,7 @@
     <div class="path-divider">New here?</div>
     <button id="create-new" class="secondary" type="button">I'm new — create my sign-in</button>
   </div>
+  </div><!-- #enroll-body -->
 
   <!-- Inline status only — never a floating toast (product-wide rule). -->
   <p class="status" id="status"></p>

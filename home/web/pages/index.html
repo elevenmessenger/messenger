@@ -133,6 +133,23 @@
   #email-flow input { flex: 1; min-width: 0; }
   #email-flow button { flex: none; }
   .anchor-note { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+  /* 🤖 Sign-in-first invites: the space's own heading replaces the Eleven
+     lockup while a join is pending (main.card.joining), on every join step. */
+  main.card.joining .brand { display: none; }
+  .join-head { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .join-head.hidden { display: none; }
+  .join-photo { width: 64px; height: 64px; border-radius: 15px; object-fit: cover; display: block; }
+  .join-title {
+    margin: 0; font-family: var(--font-display); font-size: 23px; font-weight: 400;
+    line-height: 1.2; letter-spacing: -0.015em; overflow-wrap: anywhere;
+  }
+  .join-sub { margin: 0 0 18px; overflow-wrap: anywhere; }
+  .join-sub.hidden, #join-more-wrap.hidden { display: none; }
+  #join-more-menu [role="menuitem"] { white-space: nowrap; }
+  #join-elsewhere-form { display: flex; gap: 8px; }
+  #join-elsewhere-form input { flex: 1; min-width: 0; }
+  #join-elsewhere-form button { flex: none; }
+  #join-anon-step .create-sub, #join-key-step .create-sub { margin-bottom: 18px; }
   /* The after-failure explainer: a quiet inset, left-aligned so the longer copy
      reads as a message rather than more hero text. It also hosts the ONLY
      create path — full-width like the doors above it. */
@@ -811,6 +828,18 @@
     <div class="brand-word">Eleven</div>
   </div>
 
+  <!-- 🤖 Sign-in-first invites (docs/onboarding-and-home-server.md § Sign-in-
+       first invites): a space's invite link sends a fresh joiner here with
+       #joinret=<its join page> plus its name and photo. While that return is
+       pending, main.card.joining swaps the Eleven lockup for this heading on
+       every join step (the doors, the "…" steps, the key step). Name and photo
+       are untrusted display text — set via textContent / a validated data:
+       URI, never markup; the host line under the doors is the guard. -->
+  <div id="join-head" class="join-head hidden">
+    <img id="join-photo" class="join-photo" src="/static/icon-512.png" width="64" height="64" alt="" />
+    <h1 id="join-title" class="join-title">Join this space</h1>
+  </div>
+
   <!-- The signed-out doors; hidden once you're in (see showVault). home.js
        composes them (#1112): ONE primary door — the last-used method when
        this browser has one, else the platform default — with the email door
@@ -820,6 +849,19 @@
        vs sign-up split. Create-a-passkey appears only after a failed
        ceremony (#newhere). -->
   <div id="signed-out">
+    <!-- 🤖 Join mode only: where this leads (the host — the display half of the
+         redirect guard) and the "…" menu holding the two ways that aren't
+         signing in here. Pinned to the card's top-right corner, like the
+         signed-in account menu. -->
+    <p id="join-sub" class="create-sub join-sub hidden"></p>
+    <div id="join-more-wrap" class="kebab-wrap hidden">
+      <button id="join-more-btn" class="icon-kebab" type="button" aria-label="More ways to join"
+              aria-haspopup="menu" aria-expanded="false" aria-controls="join-more-menu"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg></button>
+      <div id="join-more-menu" class="menu-pop hidden" role="menu" aria-label="More ways to join">
+        <button id="join-anon" type="button" role="menuitem">Continue without signing in</button>
+        <button id="join-elsewhere" type="button" role="menuitem">Sign in somewhere else</button>
+      </div>
+    </div>
     <div class="actions" id="main-doors">
       <button id="apple-signin" class="apple-btn" type="button"><svg viewBox="0 0 814 1000" width="14" height="17" fill="currentColor" aria-hidden="true"><path d="M788.1 340.9c-5.8 4.5-108.2 62.2-108.2 190.5 0 148.4 130.3 200.9 134.2 202.2-.6 3.2-20.7 71.9-68.7 141.9-42.8 61.6-87.5 123.1-155.5 123.1s-85.5-39.5-164-39.5c-76.5 0-103.7 40.8-165.9 40.8s-105.6-57-155.5-127C46.7 790.7 0 663 0 541.8c0-194.4 126.4-297.5 250.8-297.5 66.1 0 121.2 43.4 162.7 43.4 39.5 0 101.1-46 176.3-46 28.5 0 130.9 2.6 198.3 99.2zm-234-181.5c31.1-36.9 53.1-88.1 53.1-139.3 0-7.1-.6-14.3-1.9-20.1-50.6 1.9-110.8 33.7-147.1 75.8-28.5 32.4-55.1 83.6-55.1 135.5 0 7.8 1.3 15.6 1.9 18.1 3.2.6 8.4 1.3 13.6 1.3 45.4 0 102.5-30.4 135.5-71.3z"/></svg>Continue with Apple</button>
       <button id="google-signin" class="google-btn hidden" type="button"><svg viewBox="0 0 48 48" width="16" height="16" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>Continue with Google</button>
@@ -888,6 +930,49 @@
       <button id="otherways-microsoft" class="ms-btn" type="button"><svg viewBox="0 0 21 21" width="15" height="15" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#F25022"/><rect x="11" y="1" width="9" height="9" fill="#7FBA00"/><rect x="1" y="11" width="9" height="9" fill="#00A4EF"/><rect x="11" y="11" width="9" height="9" fill="#FFB900"/></svg>Continue with Microsoft</button>
       <button id="otherways-google" class="google-btn" type="button"><svg viewBox="0 0 48 48" width="16" height="16" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>Continue with Google</button>
     </div>
+  </div>
+
+  <!-- 🤖 "…" → Continue without signing in: say plainly what that costs,
+       then let them choose. Signing in stays the primary button. -->
+  <div id="join-anon-step" class="hidden screen">
+    <h2 class="create-title" id="join-anon-title" tabindex="-1">Continue without signing in?</h2>
+    <p class="create-sub" id="join-anon-note"></p>
+    <div class="actions">
+      <button id="join-anon-back" type="button">Sign in instead</button>
+      <button id="join-anon-go" class="secondary" type="button">Continue without signing in</button>
+    </div>
+  </div>
+
+  <!-- 🤖 "…" → Sign in somewhere else: another Eleven sign-in server's address.
+       The same return (never the invite secret — that stayed on the space)
+       is handed to it; it sends the person back to the space itself. -->
+  <div id="join-elsewhere-step" class="hidden screen">
+    <button id="join-elsewhere-back" class="icon-back" type="button" aria-label="Back to sign-in"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title" id="join-elsewhere-title" tabindex="-1">Sign in somewhere else</h2>
+    <p class="create-sub" id="join-elsewhere-note">Keep your Eleven sign-in on a different server? Enter its address and sign in there instead.</p>
+    <form id="join-elsewhere-form" novalidate>
+      <input id="join-elsewhere-addr" type="text" inputmode="url" autocomplete="url"
+             autocapitalize="off" autocorrect="off" spellcheck="false"
+             placeholder="home.example.com" aria-label="Sign-in server address"
+             aria-describedby="join-elsewhere-status">
+      <button id="join-elsewhere-go" type="submit">Continue</button>
+    </form>
+    <p class="status" id="join-elsewhere-status" aria-live="polite"></p>
+  </div>
+
+  <!-- 🤖 The join path's key step (home.js ensureVaultKeyForJoin): an Apple/
+       Google/Microsoft/GitHub/email sign-in proves who you are but can't open
+       your encrypted list — only your device's key can. Fresh account: make
+       that key now; existing list: unlock it. "Not now" always goes on to the
+       space — nobody is stranded here. -->
+  <div id="join-key-step" class="hidden screen">
+    <h2 class="create-title" id="join-key-title" tabindex="-1">One more step</h2>
+    <p class="create-sub" id="join-key-note"></p>
+    <div class="actions">
+      <button id="join-key-go" type="button">Continue</button>
+      <button id="join-key-skip" class="passkey-link" type="button">Not now</button>
+    </div>
+    <p class="status" id="join-key-status" aria-live="polite"></p>
   </div>
 
   <!-- Inline status only — never a floating toast (product-wide rule). -->

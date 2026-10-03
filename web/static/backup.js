@@ -20,6 +20,9 @@
 // — where it loads as /static/backup.js, making ./crypto.js == /static/crypto.js
 // — and in Node unit tests that import it from web/static/.
 import { bytesToB64url, b64urlToBytes, generateUserKeypair, unwrapThreadKey } from "./crypto.js";
+// 🤖 The home this space sends its person to: the configured default, or the
+// one they chose via "Sign in somewhere else" when they joined (homeorigin.js).
+import { homeOrigin, isHomeOverridden } from "./homeorigin.js";
 
 const SESSION_KEY = "lchat_session"; // where shell.js keeps the signed-in session
 
@@ -116,7 +119,7 @@ async function prefetchServerIcon() {
 // Shrink an image blob to a small JPEG data: URI for the handoff fragment (kept
 // tiny so the URL stays short — it's display-only chrome). Returns null on any
 // failure, so the icon is simply omitted.
-async function shrinkToDataURI(blob, maxDim) {
+export async function shrinkToDataURI(blob, maxDim) {
   try {
     const bitmap = await createImageBitmap(blob);
     const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
@@ -239,7 +242,7 @@ function renderBanner(el, session) {
 // fragment) makes that return signal unforgeable: another site can't send you
 // back with a fake success marker to suppress the backup reminder.
 export function launchEnrol(session, opts = {}) {
-  const home = window.__homeOrigin;
+  const home = homeOrigin();
   if (!home) return;
   const native = isNativeWrapper();
   // "Stay" contexts keep THIS page alive and run the ceremony elsewhere: the
@@ -320,8 +323,12 @@ function isStandalonePWA() {
 let enrolPollActive = false;
 
 export function startEnrolPoll() {
-  const home = window.__homeOrigin;
+  const home = homeOrigin();
   if (enrolPollActive || !home || isEnrolled() || !localStorage.getItem(PENDING_KEY)) return;
+  // 🤖 A home chosen via "Sign in somewhere else" is outside this page's CSP
+  // connect-src (pinned to the configured home), so the poll could only fail
+  // — stand down and rely on the redirect's own nonce marker.
+  if (isHomeOverridden()) return;
   enrolPollActive = true;
   const deadline = Date.now() + 10 * 60 * 1000; // long enough for a slow ceremony, not forever
   let timer = null;
@@ -409,7 +416,7 @@ export function autoRestoreRequested(search) {
 // real browser. In the native wrapper the passkey ceremony can't run in the
 // webview (native restore is a separate, later flow), so we don't offer it there.
 export function canRestore() {
-  return !!window.__homeOrigin && !isNativeWrapper();
+  return !!homeOrigin() && !isNativeWrapper();
 }
 
 // launchRestore navigates (same tab) to the home server's /restore page. We send
@@ -418,7 +425,7 @@ export function canRestore() {
 // that key so they never travel back in the clear; the private half stays here,
 // stashed across the navigation so we can unwrap on return.
 export async function launchRestore() {
-  const home = window.__homeOrigin;
+  const home = homeOrigin();
   if (!home) return;
   const nonce = randomNonce();
   const eph = await generateUserKeypair();
