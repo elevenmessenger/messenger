@@ -70,6 +70,16 @@ public final class ElevenConversationModel: ObservableObject {
     /// leaves it nil and the flows record the honest "this device holds the
     /// key" instead of pitching something that goes nowhere.
     public var signInToEleven: (() -> Void)?
+    /// The closing plans beat's "See the paid plans" chip: the host opens the
+    /// URL in the SYSTEM browser (iOS UIApplication.open, Mac NSWorkspace) —
+    /// the plans page is home's, outside the app, and that's where choosing
+    /// a plan happens (an accepted App Store trade, Paul 2026-10-03).
+    public var openExternalURL: ((URL) -> Void)?
+    /// Home's plans page for this space, settled before the setup flow runs
+    /// (nil = no plans beat: paid / demo / self-hosted, or no home origin).
+    var plansURL: URL?
+    /// The plans beat's words, fetched once per model (re-entries reuse it).
+    private var planBeat: (offered: Bool, words: PlanBook.Beat)?
 
     /// The welcome flow's name step just published a label — the host must
     /// also persist the name into the saved instance (outgoing payloads stamp
@@ -164,6 +174,17 @@ public final class ElevenConversationModel: ObservableObject {
         // than an honest line about where the key lives.
         env.live["bridge.canEnrol"] = { [weak self] in .bool(self?.signInToEleven != nil) }
         env.live["accessBackedUp"] = { .bool(HomeSessionStore.load() != nil) }
+        // Eleven's closing plans beat (setup only): a FREE cloud space hears
+        // the free tier said plainly and the paid plans talked through from
+        // the live price book — the web's apps/setup.js fetchPlanBook twin.
+        // Settled before the engine starts so every getter stays synchronous.
+        if appId == "setup" {
+            let beat = await loadPlanBeat(api: api)
+            env.live["bridge.plansOffered"] = { .bool(beat.offered) }
+            env.live["bridge.planPrices"] = { .bool(!beat.words.list.isEmpty) }
+            env.live["bridge.planList"] = { .string(beat.words.list) }
+            env.live["bridge.freeStorage"] = { .string(beat.words.freeStorage) }
+        }
         let hop = pendingThreadId
         pendingHop = hop
         self.env = env
@@ -173,6 +194,30 @@ public final class ElevenConversationModel: ObservableObject {
     }
 
     private var pendingHop: String?
+
+    /// Only a free cloud space hears the plans: the instance's own plan flag
+    /// ("free") plus a home origin to point at. The book is best-effort — no
+    /// book, and the beat keeps only its free-tier line.
+    private func loadPlanBeat(api: LChatAPI) async -> (offered: Bool, words: PlanBook.Beat) {
+        if let planBeat { return planBeat }
+        let ctx = await api.planContext()
+        var beat: (offered: Bool, words: PlanBook.Beat) = (false, PlanBook.Beat(list: "", freeStorage: ""))
+        if ctx.entitlement == "free", let home = ctx.home {
+            beat.offered = true
+            beat.words = PlanBook.beat(await HomeClient(base: home).pricebook(), locale: .current)
+            plansURL = PlanBook.plansPageURL(home: home, host: Self.hostOf(instance.baseURL))
+        }
+        planBeat = beat
+        return beat
+    }
+
+    /// host[:port] — the web's location.host: the space the plans page opens for.
+    static func hostOf(_ url: URL?) -> String {
+        guard let url, let host = url.host else { return "" }
+        if let port = url.port { return "\(host):\(port)" }
+        return host
+    }
+
     private var envRoster: [RosterEntry] = []
     private var envThreads: [ChatThread] = []
 
@@ -508,6 +553,13 @@ extension ElevenConversationModel: FlowIO {
     }
 
     public func verb(_ name: String, args: [FlowJSON]) async -> FlowJSON {
+        if name == "openPlans" {
+            // "See the paid plans": home's plans page for this space, in the
+            // system browser — no instance API involved. The chip records its
+            // step either way.
+            if let plansURL { openExternalURL?(plansURL) }
+            return .null
+        }
         guard let api else { return .bool(false) }
         switch name {
         case "setMyName":

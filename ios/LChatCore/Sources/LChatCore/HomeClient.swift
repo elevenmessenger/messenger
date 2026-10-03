@@ -287,6 +287,20 @@ public struct HomeClient {
         return try JSONDecoder().decode(SpaceCreation.self, from: data)
     }
 
+    // ---- the public price book ----------------------------------------------
+
+    /// GET /api/pricebook — the public price book (no auth: prices are public)
+    /// that Eleven's closing plans beat talks through (PlanBook). nil on any
+    /// failure — the beat then says only its free-tier line. Capped short so
+    /// a slow book never holds the conversation up (the web caps at 4s too).
+    public func pricebook() async -> PlanBook.Book? {
+        var req = URLRequest(url: base.appending(path: "/api/pricebook"))
+        req.timeoutInterval = 4
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(PlanBook.Book.self, from: data)
+    }
+
     // ---- plumbing -----------------------------------------------------------
 
     private func getJSON<T: Decodable>(_ method: String, _ path: String) async throws -> T {

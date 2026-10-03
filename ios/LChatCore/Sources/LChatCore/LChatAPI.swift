@@ -607,6 +607,18 @@ public struct LChatAPI {
                             fetchURL: r == nil ? nil : (r?.fetch_url ?? ""))
     }
 
+    /// The plan context Eleven's closing plans beat needs (the web page gets
+    /// both injected as __ENTITLEMENT__ / __HOME_ORIGIN__): the cloud plan
+    /// flag ("free" / "paid" / "demo"; "" on self-hosted or older servers)
+    /// and this space's home server. Member-gated /api/group, so authed.
+    /// Display only — nil home means "no plans page to point at".
+    public func planContext() async -> (entitlement: String, home: URL?) {
+        struct Resp: Codable { let entitlement: String?; let home_origin: String? }
+        let r = try? await getJSON("/api/group", Resp.self)
+        let home = (r?.home_origin).flatMap { $0.isEmpty ? nil : URL(string: $0) }
+        return (r?.entitlement ?? "", home)
+    }
+
     /// The instance's public branding photo bytes, or nil if none is set. Served
     /// in the clear (no key exists yet at add-a-chat time), so this needs no token.
     public func serverAvatar(refresh: Bool = false) async -> Data? {
