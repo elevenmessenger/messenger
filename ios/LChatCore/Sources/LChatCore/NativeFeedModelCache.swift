@@ -192,6 +192,16 @@ public final class NativeFeedModelCache {
         return model
     }
 
+    /// 🤖 Re-mark a thread's model recent without the reuse path's catch-up.
+    /// The iOS chat screen used to stay at the LRU's front by re-initing on
+    /// every ThreadStore publish (each init landing in model(for:)); now that
+    /// the re-inits are skipped, its gate calls this instead, so a long-open
+    /// chat — or one under a pushed chat — is never the model evicted (and
+    /// stopped) while still on screen.
+    public func touch(instance instanceID: String, thread threadID: String) {
+        entries[instanceID + "|" + threadID]?.lastUsed = Date()
+    }
+
     /// Flip a parked model's ended-DM flag (#578): ThreadStore's own
     /// close/reopen reaches an open pane immediately, without waiting for the
     /// server's echo frame. A thread with no parked model is a no-op — the

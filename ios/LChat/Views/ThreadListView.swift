@@ -681,6 +681,9 @@ struct NativeChatSurface: View, Equatable {
         displayLabels = store.displayLabelMap()
         instanceKey = store.instanceKey()
         myUserId = store.myUserId
+        // Keep the model at the cache's LRU front, as the re-inits this gate
+        // skips used to (see NativeFeedModelCache.touch).
+        NativeFeedModelCache.shared.touch(instance: store.instance.id, thread: thread.id)
     }
 
     var body: some View {
