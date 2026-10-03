@@ -1734,8 +1734,15 @@ struct NativeFeedView: View {
         let themeName: String
         let stageWidth: CGFloat
         let timesReveal: CGFloat
+        // 🤖 Per-row slices of feed-global state: only the row that owns the
+        // downloading attachment carries its id + progress, and only the dance
+        // target carries its tick; every other row holds nil. Keying on the
+        // globals would re-render EVERY built row on each progress tick, and
+        // leaving the dance out would stop the jump wave firing on a row that
+        // is already built (the wave reads danceID/danceTick in the body).
         let downloadingID: String?
         let downloadingProgress: Double?
+        let danceTick: Int?
     }
 
     private struct FeedRow: View, Equatable {
@@ -1751,16 +1758,22 @@ struct NativeFeedView: View {
 
     private func rowKey(_ m: ChatFeedModel.Message,
                         previous: ChatFeedModel.Message?) -> FeedRowKey {
-        FeedRowKey(message: m, previous: previous,
-                   mutedFold: model.foldsAsMuted(m),
-                   senderName: model.senderName(m),
-                   senderAvatar: m.raw.uid.flatMap(mentionAvatar),
-                   replyTypes: thread.allowedReplyTypes,
-                   canEdit: model.canEdit(m),
-                   isGroup: isGroup, themeName: themeName,
-                   stageWidth: stageWidth, timesReveal: timesReveal,
-                   downloadingID: videoDownload?.id,
-                   downloadingProgress: videoDownload?.progress)
+        // The download is keyed by ATTACHMENT id (MessageBubble matches it per
+        // attachment), so "is it mine" is whether this message carries it.
+        let ownsDownload = videoDownload.map { d in
+            m.attachments.contains { $0.id == d.id }
+        } ?? false
+        return FeedRowKey(message: m, previous: previous,
+                          mutedFold: model.foldsAsMuted(m),
+                          senderName: model.senderName(m),
+                          senderAvatar: m.raw.uid.flatMap(mentionAvatar),
+                          replyTypes: thread.allowedReplyTypes,
+                          canEdit: model.canEdit(m),
+                          isGroup: isGroup, themeName: themeName,
+                          stageWidth: stageWidth, timesReveal: timesReveal,
+                          downloadingID: ownsDownload ? videoDownload?.id : nil,
+                          downloadingProgress: ownsDownload ? videoDownload?.progress : nil,
+                          danceTick: m.id == danceID ? danceTick : nil)
     }
 
     @ViewBuilder
