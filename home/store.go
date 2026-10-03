@@ -151,7 +151,10 @@ type vaultStore interface {
 	// deleteDevice and revokeTaggedTokens drop it too.
 
 	// putPushReg sets (or replaces) the registration on one of uid's tokens.
-	// A token that isn't uid's is a silent no-op.
+	// A token that isn't uid's is a silent no-op. The same push address on
+	// another of uid's tokens (a reinstall, a fresh sign-in on the same
+	// device) is dropped, so one device never gets two pings — or one for
+	// its own request.
 	putPushReg(uid, tokenHash string, reg pushReg) error
 	// deletePushReg drops the registration on one of uid's tokens (if any).
 	deletePushReg(uid, tokenHash string) error

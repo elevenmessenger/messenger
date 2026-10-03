@@ -751,6 +751,16 @@ func (db *sqliteStore) putPushReg(userID, tokenHash string, reg pushReg) error {
 	if reg.Sandbox {
 		sandbox = 1
 	}
+	var owned int
+	if db.sql.QueryRow("SELECT COUNT(*) FROM link_tokens WHERE token_hash = ? AND user_id = ?", tokenHash, userID).Scan(&owned) != nil || owned == 0 {
+		return nil // not uid's token: a silent no-op
+	}
+	if _, err := db.sql.Exec(`DELETE FROM push_registrations
+		WHERE token_hash != ? AND token_hash IN (SELECT token_hash FROM link_tokens WHERE user_id = ?)
+		AND ((kind = 'apns' AND ? != '' AND device_token = ?) OR (kind = 'web' AND ? != '' AND endpoint = ?))`,
+		tokenHash, userID, reg.DeviceToken, reg.DeviceToken, reg.Endpoint, reg.Endpoint); err != nil {
+		return err
+	}
 	_, err := db.sql.Exec(`INSERT INTO push_registrations(token_hash, kind, device_token, sandbox, endpoint, p256dh, auth, updated_at)
 		SELECT token_hash, ?, ?, ?, ?, ?, ?, ? FROM link_tokens WHERE token_hash = ? AND user_id = ?
 		ON CONFLICT(token_hash) DO UPDATE SET kind = excluded.kind, device_token = excluded.device_token,

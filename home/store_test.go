@@ -474,6 +474,18 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 		if regs, _ := st.listPushRegs("u2"); len(regs) != 1 || regs[0].DeviceToken != "xx" {
 			t.Fatalf("other account touched: %+v", regs)
 		}
+		// A reinstall: the same APNs token under a new sign-in replaces the
+		// old registration (one device, one ping) — within the account only.
+		y, _ := st.createLinkToken("u2")
+		z, _ := st.createLinkToken("u1")
+		put("u1", z, "xx")
+		put("u2", y, "xx")
+		if regs, _ := st.listPushRegs("u2"); len(regs) != 1 || regs[0].TokenHash != hashToken(y) {
+			t.Fatalf("same address on a newer token should replace the older: %+v", regs)
+		}
+		if regs, _ := st.listPushRegs("u1"); len(regs) != 1 || regs[0].TokenHash != hashToken(z) {
+			t.Fatalf("another account's same address was touched: %+v", regs)
+		}
 	})
 
 	t.Run("AnchorListing", func(t *testing.T) {

@@ -47,7 +47,7 @@ const pushRegTTL = 60 * 24 * time.Hour
 
 // pushReg is one device's push address, stored under its link token.
 type pushReg struct {
-	TokenHash   string `json:"-"` // which link token registered it (store key)
+	TokenHash   string `json:"-"`    // which link token registered it (store key)
 	Kind        string `json:"kind"` // "apns" | "web"
 	DeviceToken string `json:"device_token,omitempty"`
 	Sandbox     bool   `json:"sandbox,omitempty"`
@@ -83,8 +83,12 @@ func newApprovalPush(relayURL, relayToken, vapidPub, vapidPriv, vapidSubject str
 		vapidPriv:    vapidPriv,
 		vapidSubject: strings.TrimPrefix(vapidSubject, "mailto:"), // webpush-go adds it
 		limiter:      newRateLimiter(3, 1.0/120),
-		http:         &http.Client{Timeout: 15 * time.Second},
-		allowHost:    knownPushHost,
+		// No redirects: push services (and the relay) answer directly, and a
+		// followed redirect would step around the endpoint allowlist.
+		http: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
+		allowHost: knownPushHost,
 	}
 }
 

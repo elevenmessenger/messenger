@@ -20,11 +20,11 @@ import (
 )
 
 type pushRig struct {
-	ts       *httptest.Server
-	s        *Server
-	mu       sync.Mutex
-	apnsHits []string // device tokens the relay was asked to ping
-	webHits  int
+	ts        *httptest.Server
+	s         *Server
+	mu        sync.Mutex
+	apnsHits  []string // device tokens the relay was asked to ping
+	webHits   int
 	relayGone map[string]bool
 }
 

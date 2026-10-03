@@ -1372,14 +1372,26 @@ func (s *s3Store) linkTokenRevoked(tokenHash string) bool {
 
 func (s *s3Store) putPushReg(uid, tokenHash string, reg pushReg) error {
 	return s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		idx := -1
 		for i := range doc.Devices {
 			if doc.Devices[i].TokenHash == tokenHash {
-				r := reg
-				doc.Devices[i].Push = &r
-				return true, nil
+				idx = i
 			}
 		}
-		return false, nil
+		if idx < 0 {
+			return false, nil // not uid's token: a silent no-op
+		}
+		// The same address on another of uid's tokens goes (one device, one ping).
+		for i := range doc.Devices {
+			p := doc.Devices[i].Push
+			if i != idx && p != nil && p.Kind == reg.Kind &&
+				((reg.Kind == "apns" && p.DeviceToken == reg.DeviceToken) || (reg.Kind == "web" && p.Endpoint == reg.Endpoint)) {
+				doc.Devices[i].Push = nil
+			}
+		}
+		r := reg
+		doc.Devices[idx].Push = &r
+		return true, nil
 	})
 }
 
