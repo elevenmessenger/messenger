@@ -30,6 +30,8 @@ import {
   DEFAULT_TEXT_SIZE,
   appReloadMessage,
   appSchemeFrom,
+  appOfferFor,
+  APP_DOWNLOADS,
 } from "../web/static/ui.js";
 
 let failures = 0;
@@ -446,6 +448,31 @@ await test("appSchemeFrom: the shipped scheme and dev alts pass, junk falls back
     "elevenmessenger.alt-UPPER", "elevenmessenger.alt-" + "x".repeat(33), null, undefined, 7]) {
     assert.equal(appSchemeFrom(junk), "elevenmessenger", `junk ${JSON.stringify(junk)} falls back`);
   }
+});
+
+// 🤖 Eleven's welcome offers the native app for THIS device (and nothing on
+// devices with no app) — iPadOS Safari's Mac disguise is the case to get right.
+await test("appOfferFor: iPhone, iPad (even disguised as a Mac), Mac, and nothing else", () => {
+  const iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15";
+  const macUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
+  assert.deepEqual(appOfferFor({ ua: iphone, platform: "iPhone", touchPoints: 5 }), { kind: "ios", device: "iPhone" });
+  assert.deepEqual(appOfferFor({ ua: "Mozilla/5.0 (iPad; CPU OS 12_0 like Mac OS X)", platform: "iPad", touchPoints: 5 }),
+    { kind: "ios", device: "iPad" });
+  // iPadOS 13+ Safari: a Mac UA and platform — only the touch points differ.
+  assert.deepEqual(appOfferFor({ ua: macUA, platform: "MacIntel", touchPoints: 5 }), { kind: "ios", device: "iPad" });
+  assert.deepEqual(appOfferFor({ ua: macUA, platform: "MacIntel", touchPoints: 0 }), { kind: "mac", device: "Mac" });
+  // No app to offer: Android, Windows, Linux — and never inside a native shell.
+  assert.equal(appOfferFor({ ua: "Mozilla/5.0 (Linux; Android 14; Pixel 8)", platform: "Linux armv8l", touchPoints: 5 }), null);
+  assert.equal(appOfferFor({ ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32" }), null);
+  assert.equal(appOfferFor({ ua: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64" }), null);
+  assert.equal(appOfferFor({ ua: iphone, platform: "iPhone", native: true }), null);
+  assert.equal(appOfferFor(), null);
+});
+
+await test("APP_DOWNLOADS names the public app links", () => {
+  assert.equal(APP_DOWNLOADS.ios, "https://testflight.apple.com/join/CZ71AmQV");
+  assert.equal(APP_DOWNLOADS.mac, "https://github.com/elevenmessenger/releases/releases/latest/download/Eleven.dmg");
+  assert.ok(Object.isFrozen(APP_DOWNLOADS));
 });
 
 await test("appOpenPlan routes App Studio's Open by the app's places", () => {

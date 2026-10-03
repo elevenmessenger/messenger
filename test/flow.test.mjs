@@ -916,6 +916,108 @@ await test("welcome: open groups get a finish mention + a Browse chip", async ()
   assert.ok(h.verbLog.find((v) => v[0] === "openDiscover"), "the chip hands over to the directory");
 });
 
+// 🤖 The finish points web members at the native app for their device
+// (Paul, 2026-09-24). It rides the finish — the completion marker is
+// recorded on arrival whatever the device, so no resume ever reads the
+// device-local offer — and the chips open outside without moving the flow.
+await test("welcome: finish offers the iPhone app, promising pick-up only when signed in", async () => {
+  const h = harness({ enrolled: true, envExtra: welcomeEnv({ appOffer: { kind: "ios", device: "iPhone" } }) });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Paul");
+  await h.tap("Skip for now"); // photo
+  const app = h.transcript.find((t) => t.extra.key === "q-app");
+  assert.ok(app, "the get-the-app line is said");
+  assert.equal(app.text,
+    "Eleven also has an app for your iPhone. Install it and sign in with the same Eleven account, and you'll pick up right where you left off.");
+  // Said after the all-set bubble and before the question the chips answer.
+  const at = (key) => h.transcript.findIndex((t) => t.extra.key === key);
+  assert.ok(at("q-finish") < at("q-app"), "after the all-set line");
+  assert.equal(h.lastText(), "Where would you like to start?");
+  assert.deepEqual(h.lastChips.map((c) => c.label),
+    ["Take the tour", "Get the iPhone app", "Open the app", "Done for now"]);
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "You're all set", value: "done" },
+    "finish recorded on arrival — before (and whatever) the member taps");
+
+  const recorded = h.records.length;
+  await h.tap("Get the iPhone app");
+  assert.deepEqual(h.verbLog.find((v) => v[0] === "getApp"), ["getApp", "ios"], "the flow names the kind, never a URL");
+  await h.tap("Open the app");
+  assert.ok(h.verbLog.find((v) => v[0] === "openInApp"));
+  assert.equal(h.records.length, recorded, "taps record nothing — the conversation is already over");
+  // Still live afterwards (finish-line chips), and leaving still works.
+  await h.tap("Get the iPhone app");
+  assert.equal(h.verbLog.filter((v) => v[0] === "getApp").length, 2);
+  await h.tap("Done for now");
+  assert.match(h.lastText(), /^You're all set\. 👍/);
+});
+
+await test("welcome: finish offers the Mac app without promising a pick-up when not signed in", async () => {
+  const h = harness({ envExtra: welcomeEnv({ appOffer: { kind: "mac", device: "Mac" } }) });
+  h.env.accessBackedUp = () => false;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.tap("Not now");
+  await h.answer("Paul");
+  await h.tap("Skip for now");
+  const app = h.transcript.find((t) => t.extra.key === "q-app");
+  assert.equal(app.text,
+    "Eleven also has an app for your Mac. Once it's installed, tap Open the app and I'll hand this space straight over to it.");
+  assert.equal(/same Eleven account|where you left off/.test(app.text), false, "no account promise without an account");
+  assert.deepEqual(h.lastChips.map((c) => c.label),
+    ["Sign in", "Take the tour", "Get the Mac app", "Open the app", "Done for now"]);
+  await h.tap("Get the Mac app");
+  assert.deepEqual(h.verbLog.find((v) => v[0] === "getApp"), ["getApp", "mac"]);
+});
+
+await test("welcome: no app line on devices without an app, nor natively", async () => {
+  // Android/Windows/Linux: the host sets no appOffer.
+  const h = harness({ enrolled: true, envExtra: welcomeEnv() });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Paul");
+  await h.tap("Skip for now");
+  assert.equal(h.transcript.some((t) => t.extra.key === "q-app"), false);
+  assert.equal(h.lastChips.some((c) => /app$/.test(c.label)), false);
+
+  // Native never offers the app it already is — even if an offer leaked in.
+  const n = harness({ homeSignedIn: true, envExtra: welcomeEnv({ native: true, appOffer: { kind: "ios", device: "iPhone" } }) });
+  n.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, n.env, n.io);
+  await tick();
+  await n.answer("Paul");
+  assert.equal(n.transcript.some((t) => t.extra.key === "q-app"), false);
+  assert.equal(n.lastChips.some((c) => /app$/.test(c.label)), false);
+  assert.ok(n.records.find((r) => r.step === "finish"));
+});
+
+// The parting reminder used to tell app users their access lived "only in
+// this browser" — native gets the access step's device words instead.
+await test("welcome: native signed out — the finish reminder speaks of this device", async () => {
+  const h = harness({ homeSignedIn: false, canEnrol: true, envExtra: welcomeEnv({ native: true }) });
+  h.env.accessBackedUp = () => false;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.tap("Not now");
+  await h.answer("Paul");
+  const fin = h.transcript.find((t) => t.extra.key === "q-finish");
+  assert.match(fin.text, /lives only on this device — if you lose it, there's no way back in/);
+  assert.equal(/browser/.test(fin.text), false, "no browser words in the app");
+  assert.ok(h.lastChips.find((c) => c.label === "Sign in"), "the way out is still right there");
+
+  // …and the web keeps its browser words.
+  const w = harness({ envExtra: welcomeEnv() });
+  w.env.accessBackedUp = () => false;
+  runFlow(WELCOME_FLOW, w.env, w.io);
+  await tick();
+  await w.tap("Not now");
+  await w.answer("Paul");
+  await w.tap("Skip for now");
+  assert.match(w.transcript.find((t) => t.extra.key === "q-finish").text, /lives only in this browser/);
+});
+
 await test("welcome: native embed — passkey step skipped, access secured by the sign-in, finish records completion", async () => {
   // A native shell WITH an Eleven session — what "secured by the sign-in"
   // actually rests on (a signed-out one gets the ask, see below).

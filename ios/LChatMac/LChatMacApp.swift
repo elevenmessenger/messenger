@@ -92,13 +92,17 @@ struct LChatMacApp: App {
                     // Validated here, then PRE-FILLS the Add-from-link sheet
                     // rather than joining — one confirming click, with the
                     // link visible, for any URL that arrived from outside.
-                    if url.host == "add",
-                       let link = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                           .queryItems?.first(where: { $0.name == "url" })?.value,
-                       parseJoinLink(link) != nil {
-                        app.pendingAddLink = link
-                        NSApp.activate(ignoringOtherApps: true)
-                    }
+                    // (An https invite that reaches here instead of as a
+                    // browsing activity takes the same path.)
+                    app.receiveOpenedURL(url)
+                }
+                // 🤖 A tapped https invite on a covered domain (applinks:
+                // *.11ch.at etc.; the server's AASA lists this app for
+                // /join/*) arrives as a browsing-web user activity, not a
+                // URL open — before this, the Mac launched and did nothing.
+                // Same gate, same pre-filled sheet, never a silent join.
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    if let url = activity.webpageURL { app.receiveOpenedURL(url) }
                 }
         }
         // Hide the title bar so the feed runs to the top; the web header is made
@@ -241,6 +245,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             startingUpdater: true, updaterDelegate: nil, userDriverDelegate: reminder)
         reminder.updater = updaterController.updater
         super.init()
+    }
+
+    // 🤖 The AppKit route for a tapped https invite (universal link): SwiftUI's
+    // onContinueUserActivity covers the window-scene case; this covers a
+    // delivery AppKit hands to the delegate instead (e.g. before the window's
+    // hooks exist). Both funnel into receiveOpenedURL, which is idempotent.
+    func application(_ application: NSApplication, continue userActivity: NSUserActivity,
+                     restorationHandler: @escaping ([NSUserActivityRestoring]) -> Void) -> Bool {
+        guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
+              let url = userActivity.webpageURL else { return false }
+        return appState?.receiveOpenedURL(url) ?? false
     }
 
     // Every activation pulls the vault — switching back from the browser or
@@ -386,6 +401,20 @@ final class MacAppState: ObservableObject {
     // from Your iPhone…" / "Ask for a New Invite…") — replaces the sheet's
     // generic subtitle for that one presentation. Consumed on sheet appear.
     @Published var addFromLinkHint: String?
+
+    /// An invite that arrived from outside — the custom scheme's add form or
+    /// an https universal link — reduced through the shared gate
+    /// (pendingInviteLink) and parked to pre-fill the Add-from-link sheet.
+    /// Anything else (a permalink, a stray URL) falls through untouched.
+    /// Idempotent for the same link, so the SwiftUI activity hook and the
+    /// AppKit delegate can both deliver one tap without harm.
+    @discardableResult
+    func receiveOpenedURL(_ url: URL) -> Bool {
+        guard let link = pendingInviteLink(fromOpenedURL: url) else { return false }
+        pendingAddLink = link
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
 
     func requestCreateSpace() { createSpaceTick += 1 }
     func requestAddFromLink(hint: String? = nil) {

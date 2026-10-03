@@ -10,7 +10,8 @@
     "The fold is the ONLY resume state. Nothing may advance the conversation that is not in this log: an answer or step held in memory and never persisted makes THIS run believe the question is done while the NEXT run asks it again (#1520). Native must therefore treat a failed write as a non-event — no step recorded, no waiter released.",
     "A step that arrives from ANOTHER client while the local engine is parked on a question must cancel the armed waiter and re-derive the run from folded state (#1521). Without that, the member's next sentence is filed as the answer to a question somebody else already answered. Web does this in welcome.js's `folded` hook; native's twin is the fold's step branch calling restartFlow().",
     "Our own echo is not news. Both sides ledger a record BEFORE writing it, so the socket echo of our own event hits the already-done guard and never reads as foreign.",
-    "The `finish` step (value \"done\") is the completion marker. A host with no local flag of its own — the native embed — reads it to know the conversation is over and must not re-arm."
+    "The `finish` step (value \"done\") is the completion marker. A host with no local flag of its own — the native embed — reads it to know the conversation is over and must not re-arm.",
+    "Finish records that marker on ARRIVAL, before anything device-specific it says. The web's parting get-the-app line (`q-app`, 2026-09-24) is chosen from the browser's device and is never shown natively, so it must never gate anything: it is an ordinary `welcome.say` in the log (native renders it as a plain Eleven bubble — chips never ride the wire), and its chips record no step."
   ],
   "vectors": [
     {
@@ -142,6 +143,31 @@
         "said": { "q-name": true }
       },
       "expected_chat_projection": { "text": "What should everyone here call you?" }
+    },
+    {
+      "name": "web_only_app_line_folds_as_an_ordinary_say",
+      "description": "The web finish's get-the-app line, said on an iPhone browser. It folds like any other line — keyed, so a resume never repeats it — and a native client opening the same conversation later shows it as a plain bubble. Nothing about it is resume state: finish was recorded before it was said.",
+      "initial_state": {
+        "steps": { "finish": { "done": true, "value": "done" } },
+        "said": { "q-finish": true }
+      },
+      "event": {
+        "type": "welcome.say",
+        "key": "q-app",
+        "text": "Eleven also has an app for your iPhone. Install it and sign in with the same Eleven account, and you'll pick up right where you left off."
+      },
+      "expected_state_update": {
+        "steps": { "finish": { "done": true, "value": "done" } },
+        "said": { "q-finish": true, "q-app": true }
+      },
+      "expected_chat_projection": {
+        "text": "Eleven also has an app for your iPhone. Install it and sign in with the same Eleven account, and you'll pick up right where you left off."
+      },
+      "expected_native_fields": {
+        "said[\"q-app\"]": true,
+        "row": "an .eleven bubble carrying the text, with no chips",
+        "restartFlow": "not called: a say is never a step"
+      }
     },
     {
       "name": "say_dedupes_on_the_same_key",

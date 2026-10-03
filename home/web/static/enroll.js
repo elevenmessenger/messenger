@@ -18,7 +18,7 @@ import {
   sealBlob, unpackBlob, openBlob,
 } from "/static/crypto.js";
 import { beginRegister, beginLogin, runRegister, runLogin, fetchBlob, putBlob } from "/static/backup-core.js";
-import { reuseCandidate } from "/static/sessionreuse.js";
+import { reuseCandidate, pendingKeysFor, PENDING_KEYS_KEY } from "/static/sessionreuse.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { clearTombstone } from "/static/serverlist.js";
 
@@ -163,7 +163,15 @@ async function trySessionReuse() {
     // ceremony's PRF, which reuse can't supply). Clear the busy status before
     // falling back: in auto mode nothing else repaints, so "Checking your
     // sign-in…" would sit under the re-enabled buttons like a stuck spinner.
-    if (!got) { setStatus("", ""); return false; }
+    // 🤖 …unless home parked the wrapped keys it made for this very DEK a
+    // moment ago (the sign-in-first join's key step, or a new passkey —
+    // sessionreuse.js § PENDING_KEYS_KEY): then the PRF work is already done,
+    // and this list's first write can happen here, silently.
+    if (!got) {
+      const keys = pendingKeysFor(sessionStorage, cand.dek);
+      if (!keys) { setStatus("", ""); return false; }
+      return await createBlobFromPending({ token: cand.token, dek: await importDEK(cand.dek), keys });
+    }
     dek = await importDEK(cand.dek);
     opened = await openBlob(got.bytes, dek);
   } catch {
@@ -189,6 +197,19 @@ async function createBlobFor({ token, credId, prf }) {
   const v = await putBlob(token, sealed, vault.version);
   if (v === null) throw new Error("That's already set up — sign in instead.");
   succeed();
+}
+
+// 🤖 createBlobFromPending writes the account's FIRST list — just this entry —
+// under the wrapped keys home parked for this DEK. A version race (a list
+// appeared meanwhile, e.g. another tab) returns false: the ordinary paths
+// sort that out with a real unlock, never an overwrite.
+async function createBlobFromPending({ token, dek, keys }) {
+  const sealed = await sealBlob({ v: 1, servers: [payload.entry] }, dek, keys);
+  const v = await putBlob(token, sealed, "0");
+  if (v === null) { setStatus("", ""); return false; }
+  try { sessionStorage.removeItem(PENDING_KEYS_KEY); } catch { /* spent either way — pinned to the DEK */ }
+  succeed();
+  return true;
 }
 
 // createAndAdd: register a brand-new sign-in, then save this chat under it.
@@ -281,6 +302,14 @@ async function applyEntry({ token, dek, got, opened }) {
 
 // ---- UI plumbing --------------------------------------------------------------
 
+// 🤖 showBody swaps the one-moment face (enroll.html #enroll-wait) for the
+// card. Every visit but a silent save does this at boot.
+function showBody() {
+  $("enroll-wait").classList.add("hidden");
+  $("enroll-body").classList.remove("hidden");
+  $("status").classList.remove("hidden");
+}
+
 // Disable/enable every button currently in #actions — the set changes as the
 // flow morphs (save → create/retry, or the replace prompt), so target them all.
 function setBusy(busy) {
@@ -369,6 +398,8 @@ function succeed() {
     } catch {}
   }
   setStatus("Saved. Taking you back to your chat…", "ok");
+  // A silent save never showed the card — say it on the face that's up.
+  $("enroll-wait-msg").textContent = "Saved — taking you back…";
   setTimeout(() => goBack(true), 700); // returns with the one-time nonce so the instance trusts it
 }
 
@@ -426,8 +457,14 @@ if (payload && !window.PublicKeyCredential) {
   // the buttons above do their usual work.
   if (payload.auto) {
     disable();
+    // 🤖 The silent save keeps the one-moment face up instead of the card —
+    // mid-join, a "Keep your access" card that then vanishes by itself reads
+    // as a glitch. Only a save that CAN'T complete silently shows the card.
+    $("enroll-wait-msg").textContent = "Saving your access…";
+    $("status").classList.add("hidden"); // the face speaks for the save
     trySessionReuse()
-      .then((done) => { if (!done) enable(); })
-      .catch((e) => onError(e, "signin"));
+      .then((done) => { if (!done) { showBody(); enable(); } })
+      .catch((e) => { showBody(); onError(e, "signin"); });
   }
 }
+if (!(payload && payload.auto && window.PublicKeyCredential)) showBody();

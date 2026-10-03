@@ -299,15 +299,7 @@ final class NavModel: ObservableObject {
         guard inst?.id != instanceID else { return }
         instanceID = inst?.id
         if let inst {
-            // Reuse unless the credentials changed underneath (a re-join
-            // replaces the SavedInstance in place with a fresh token/keypair).
-            if let cached = stores[inst.id], cached.instance.deviceToken == inst.deviceToken {
-                store = cached
-            } else {
-                let fresh = ThreadStore(instance: inst)
-                stores[inst.id] = fresh
-                store = fresh
-            }
+            store = threadStore(for: inst)
         } else {
             store = nil
             stores = [:] // sign-out: nothing decrypted survives in memory
@@ -317,6 +309,20 @@ final class NavModel: ObservableObject {
         if remember, let id = inst?.id {
             UserDefaults.standard.set(id, forKey: "lastInstanceID")
         }
+    }
+
+    /// The live store for a space, created on first ask and reused after —
+    /// unless the credentials changed underneath (a re-join replaces the
+    /// SavedInstance in place with a fresh token/keypair). Selection goes
+    /// through here, and so does the fresh-device welcome probe, so a space
+    /// it loaded opens already folded.
+    func threadStore(for inst: SavedInstance) -> ThreadStore {
+        if let cached = stores[inst.id], cached.instance.deviceToken == inst.deviceToken {
+            return cached
+        }
+        let fresh = ThreadStore(instance: inst)
+        stores[inst.id] = fresh
+        return fresh
     }
 }
 
@@ -441,7 +447,9 @@ struct RootView: View {
         // Sign-in restore populates instances while the first-run screen is
         // up — the root folds to the spaces home screen (the restored list),
         // with the head of it selected as context. Deliberately NOT pushed
-        // into a space: a fresh sign-in doesn't know where you live yet.
+        // into a space: a fresh sign-in doesn't know where you live yet —
+        // the one exception is a lone unfinished welcome (see the .restored
+        // onChange below), which is the member's obvious next step.
         .onChange(of: app.instances.map(\.id)) { _, _ in
             guard nav.instanceID == nil, let inst = fallbackInstance else { return }
             nav.selectInstance(inst, remember: false)
@@ -532,15 +540,27 @@ struct RootView: View {
         // than joined — one confirming tap for any URL that arrived from
         // outside. Non-invite URLs (e.g. message permalinks) fall through.
         .onOpenURL { url in
-            guard let link = inviteLink(fromOpenedURL: url),
-                  parseJoinLink(link) != nil else { return }
+            guard let link = pendingInviteLink(fromOpenedURL: url) else { return }
             app.pendingAddLink = PendingAddLink(link: link)
         }
+        // Signed out, the card leads with the sign-in doors — RootView's own
+        // model, so a sign-in landing there is the same sign-in every other
+        // surface sees (first-run folds, home's account menu updates).
         .sheet(item: $app.pendingAddLink) { pending in
-            AddFromLinkConfirm(link: pending.link) { inst in
+            AddFromLinkConfirm(link: pending.link, signIn: signIn) { inst in
                 app.pendingAddLink = nil
                 select(inst)
             }
+        }
+        // A sign-in that RESTORED spaces onto a fresh device: when exactly
+        // one of them has Eleven's welcome still unfinished, open straight
+        // into it so the welcome lands (ThreadListView's WelcomeLanding pass)
+        // instead of stopping on the spaces home. `.restored(n)` with n equal
+        // to the whole list is the fresh-device signal — every space here
+        // arrived with this sign-in.
+        .onChange(of: signIn.phase) { _, phase in
+            guard case .restored(let n) = phase, n > 0, n == app.instances.count else { return }
+            landUnfinishedWelcome()
         }
         // A features() fetch that failed once must not hide the affordance for
         // the whole session — re-check whenever you come back to the home
@@ -585,6 +605,30 @@ struct RootView: View {
     // (vault order — starred first), skipping archived.
     private var fallbackInstance: SavedInstance? {
         app.instances.first { !$0.isArchived } ?? app.instances.first
+    }
+
+    // The fresh-device welcome landing (see the .restored onChange). Probes
+    // each restored space's thread list through NavModel's store cache — the
+    // stores it loads are the very ones entering a space reuses, so the probe
+    // costs no extra fetch for the space you then open. Stands down if
+    // anything moved in the meantime: an invite sheet is up (its join owns
+    // the landing), or the member already opened something.
+    private func landUnfinishedWelcome() {
+        guard app.pendingAddLink == nil, path.isEmpty else { return }
+        let startedOn = nav.instanceID
+        let candidates = app.instances.filter { !$0.isArchived }
+        Task {
+            guard let inst = await WelcomeLanding.soleUnfinishedWelcome(
+                among: candidates,
+                threads: { inst in
+                    let store = nav.threadStore(for: inst)
+                    await store.refresh()
+                    return store.threads
+                }) else { return }
+            guard app.pendingAddLink == nil, path.isEmpty, nav.instanceID == startedOn,
+                  app.instances.contains(where: { $0.id == inst.id }) else { return }
+            select(inst)
+        }
     }
 
     // The silent vault pull (no-op when signed out or rate-limited).

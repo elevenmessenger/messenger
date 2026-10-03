@@ -4,6 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   parseJoinReturn, validJoinReturn, stashJoinReturn, readJoinReturnStash,
+  parseJoinContext, cleanSpaceName, validIconDataURI, readJoinContextStash,
+  withReturnMarks, validAltHome, forwardJoinURL,
 } from "../web/static/joinreturn.js";
 
 const OK = "https://chat.example.com/join/abc?su=n1";
@@ -36,4 +38,88 @@ test("stash round trip, expiry, tamper", () => {
   assert.equal(readJoinReturnStash("", now), "");
   // A stash whose URL fails the guard reads as absent — validated on BOTH ends.
   assert.equal(readJoinReturnStash(stashJoinReturn("https://evil.example.com/x", now), now), "");
+});
+
+// ---- 🤖 sign-in-first invites ------------------------------------------------
+
+const ICON = "data:image/jpeg;base64,/9j/AAAA+b==";
+
+test("parseJoinContext: the return URL plus display-only name and photo", () => {
+  const hash = "#joinret=" + encodeURIComponent(OK) + "&jn=" + encodeURIComponent("Book club & co") +
+    "&ji=" + encodeURIComponent(ICON);
+  assert.deepEqual(parseJoinContext(hash), { url: OK, name: "Book club & co", icon: ICON });
+  // parseJoinReturn still reads just the URL from the richer fragment.
+  assert.equal(parseJoinReturn(hash), OK);
+  // An old space page sends the URL alone.
+  assert.deepEqual(parseJoinContext("#joinret=" + encodeURIComponent(OK)), { url: OK, name: "", icon: "" });
+  assert.equal(parseJoinContext("#claim=x"), null);
+  // A hostile icon is dropped; the rest survives.
+  const bad = "#joinret=" + encodeURIComponent(OK) + "&ji=" + encodeURIComponent("https://evil.example.com/x.png");
+  assert.equal(parseJoinContext(bad).icon, "");
+});
+
+test("cleanSpaceName: untrusted text — no controls, no bidi tricks, capped", () => {
+  assert.equal(cleanSpaceName("  Book\n  club  "), "Book club");
+  assert.equal(cleanSpaceName("a\u202eb\u0000c"), "abc");
+  const long = cleanSpaceName("x".repeat(200));
+  assert.equal(long.length, 60);
+  assert.ok(long.endsWith("…"));
+  assert.equal(cleanSpaceName(null), "");
+  assert.equal(cleanSpaceName("<b>hi</b>"), "<b>hi</b>", "kept as text — rendered via textContent");
+});
+
+test("validIconDataURI: small raster data URIs only", () => {
+  assert.equal(validIconDataURI(ICON), ICON);
+  assert.equal(validIconDataURI("data:image/png;base64,AAAA"), "data:image/png;base64,AAAA");
+  assert.equal(validIconDataURI("data:image/svg+xml;base64,AAAA"), "");
+  assert.equal(validIconDataURI("data:image/png;base64,AA\"onerror=x"), "");
+  assert.equal(validIconDataURI("data:image/png;base64," + "A".repeat(30000)), "");
+  assert.equal(validIconDataURI("https://x.example.com/a.png"), "");
+});
+
+test("the context rides the stash, re-validated on read", () => {
+  const now = 5_000_000;
+  const s = stashJoinReturn(OK, now, { name: "Book club", icon: ICON });
+  assert.deepEqual(readJoinContextStash(s, now), { url: OK, name: "Book club", icon: ICON });
+  assert.equal(readJoinReturnStash(s, now), OK);
+  assert.equal(readJoinContextStash(s, now + 61 * 60 * 1000), null);
+  // A tampered stash can't smuggle an SVG or an overlong name through.
+  const forged = JSON.stringify({ v: 1, url: OK, at: now, name: "y".repeat(500), icon: "data:image/svg+xml;base64,AA" });
+  const c = readJoinContextStash(forged, now);
+  assert.equal(c.icon, "");
+  assert.equal(c.name.length, 60);
+});
+
+test("withReturnMarks: key + home when signed in, anon alone otherwise", () => {
+  const HOME = "https://home.example.org";
+  assert.equal(withReturnMarks(OK, { key: true, home: HOME }),
+    "https://chat.example.com/join/abc?su=n1&key=1&home=" + encodeURIComponent(HOME));
+  assert.equal(withReturnMarks(OK, { key: false, home: HOME }),
+    "https://chat.example.com/join/abc?su=n1&home=" + encodeURIComponent(HOME));
+  assert.equal(withReturnMarks(OK, { anon: true, key: true, home: HOME }),
+    "https://chat.example.com/join/abc?su=n1&anon=1");
+  assert.equal(withReturnMarks("not a url", { anon: true }), "not a url");
+});
+
+test("validAltHome: a typed host or address → a bare https origin", () => {
+  assert.equal(validAltHome("home.example.org"), "https://home.example.org");
+  assert.equal(validAltHome("  https://home.example.org/  "), "https://home.example.org");
+  assert.equal(validAltHome("home.example.org:8443"), "https://home.example.org:8443");
+  assert.equal(validAltHome("http://localhost:8090"), "http://localhost:8090");
+  assert.equal(validAltHome("http://home.example.org"), "", "no plain http off localhost");
+  assert.equal(validAltHome("https://home.example.org/enroll"), "");
+  assert.equal(validAltHome("https://home.example.org/?x=1"), "");
+  assert.equal(validAltHome("https://u:p@home.example.org"), "");
+  assert.equal(validAltHome("javascript:alert(1)"), "");
+  assert.equal(validAltHome("intranet"), "", "a bare word isn't an address");
+  assert.equal(validAltHome(""), "");
+});
+
+test("forwardJoinURL: the same return, handed to another home", () => {
+  const ctx = { url: OK, name: "Book club", icon: "" };
+  assert.equal(forwardJoinURL("https://alt.example.org", ctx),
+    "https://alt.example.org/#joinret=" + encodeURIComponent(OK) + "&jn=Book%20club");
+  // Round-trips through the other home's own parser.
+  const back = parseJoinContext(new URL(forwardJoinURL("https://alt.example.org/", { ...ctx, icon: ICON })).hash);
+  assert.deepEqual(back, { url: OK, name: "Book club", icon: ICON });
 });

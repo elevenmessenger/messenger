@@ -515,20 +515,7 @@ private final class WebAuthPresenter: NSObject, ASWebAuthenticationPresentationC
 // simply). The email door is a card step of its own, the web's screen-swap
 // pattern: address → code → session, serial, with a back affordance.
 struct SignInFirstRun: View {
-    @EnvironmentObject var app: AppState
     @ObservedObject var model: HomeSignInModel
-    @Environment(\.colorScheme) private var scheme
-
-    private enum EmailStep { case address, code }
-    @State private var emailStep: EmailStep?
-    @State private var email = ""
-    @State private var code = ""
-    // Which door the last tap opened — only so the promoted passkey button
-    // doesn't spin for an Apple verify that happens to share phase == .working.
-    @State private var tapped: HomeSignInModel.SignInMethod?
-    // One door at a time: the demoted doors unfold behind this.
-    @State private var showAllDoors = false
-    @FocusState private var focus: EmailStep?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -573,7 +560,70 @@ struct SignInFirstRun: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.bottom, 48)
-            } else if let step = emailStep {
+            } else {
+                SignInDoors(model: model)
+            }
+        }
+        .padding()
+    }
+
+    // ---- status -------------------------------------------------------------
+
+    @ViewBuilder private var statusLine: some View {
+        switch model.phase {
+        case .restored(let n):
+            Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
+                .font(.callout).foregroundStyle(.green)
+        case .emptyBackup:
+            Text("Signed in — nothing saved on this account yet. Join a space in your browser first.")
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        case .backedUp(let n):
+            Label("Saved \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
+                .font(.callout).foregroundStyle(.green)
+        case .working:
+            Text("Confirming it’s you…")
+                .font(.callout).foregroundStyle(.secondary)
+        case .failed(let msg):
+            Label(msg, systemImage: "exclamationmark.triangle")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        case .idle, .syncing, .sealed:
+            // Sealed deliberately says NOTHING here: "signed in but locked"
+            // reads as noise when no spaces are visible (Paul: if you can't
+            // see your spaces, you're not signed in). The unlock button — a
+            // passkey icon and five words — is the whole story.
+            EmptyView()
+        }
+    }
+}
+
+// 🤖 The door stack itself — one door at a time (last-used, else Apple), the
+// rest behind "Other ways to sign in", the email door's serial steps, and the
+// landed/sealed fold. Split out of SignInFirstRun so every surface that asks
+// for a sign-in (the first-run screen, the add-from-link sheet's sign-in-first
+// step) runs the SAME doors through the SAME model — never a second copy of
+// the ceremonies. The host owns the pitch and status around it.
+struct SignInDoors: View {
+    @EnvironmentObject var app: AppState
+    @ObservedObject var model: HomeSignInModel
+    /// Side inset for the stack — the first-run screen's generous 32; a
+    /// sheet that already pads its card passes less.
+    var inset: CGFloat = 32
+    @Environment(\.colorScheme) private var scheme
+
+    private enum EmailStep { case address, code }
+    @State private var emailStep: EmailStep?
+    @State private var email = ""
+    @State private var code = ""
+    // Which door the last tap opened — only so the promoted passkey button
+    // doesn't spin for an Apple verify that happens to share phase == .working.
+    @State private var tapped: HomeSignInModel.SignInMethod?
+    // One door at a time: the demoted doors unfold behind this.
+    @State private var showAllDoors = false
+    @FocusState private var focus: EmailStep?
+
+    var body: some View {
+        Group {
+            if let step = emailStep {
                 emailDoor(step)
             } else if model.phase.signedIn || model.sessionSealed {
                 landed
@@ -581,7 +631,6 @@ struct SignInFirstRun: View {
                 doors
             }
         }
-        .padding()
         // A landed sign-in (any door) folds the email door away; the doors
         // return beneath the status — sealed promotes the passkey to unlock.
         .onChange(of: model.phase) { _, p in
@@ -632,7 +681,7 @@ struct SignInFirstRun: View {
                 .foregroundStyle(.secondary)
                 .disabled(model.phase.busy) // never mid-ceremony
         }
-        .padding(.horizontal, 32)
+        .padding(.horizontal, inset)
         .padding(.bottom, 8)
     }
 
@@ -650,7 +699,7 @@ struct SignInFirstRun: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 32)
+        .padding(.horizontal, inset)
         .padding(.bottom, 8)
     }
 
@@ -832,7 +881,7 @@ struct SignInFirstRun: View {
                 .disabled(model.phase.busy || code.count != 6)
             }
         }
-        .padding(.horizontal, 32)
+        .padding(.horizontal, inset)
         .padding(.bottom, 8)
         .onAppear { focus = step }
     }
@@ -856,34 +905,6 @@ struct SignInFirstRun: View {
     private func verifyCode() {
         let addr = email.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { await model.verifyEmailCode(email: addr, code: code) }
-    }
-
-    // ---- status -------------------------------------------------------------
-
-    @ViewBuilder private var statusLine: some View {
-        switch model.phase {
-        case .restored(let n):
-            Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
-                .font(.callout).foregroundStyle(.green)
-        case .emptyBackup:
-            Text("Signed in — nothing saved on this account yet. Join a space in your browser first.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        case .backedUp(let n):
-            Label("Saved \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
-                .font(.callout).foregroundStyle(.green)
-        case .working:
-            Text("Confirming it’s you…")
-                .font(.callout).foregroundStyle(.secondary)
-        case .failed(let msg):
-            Label(msg, systemImage: "exclamationmark.triangle")
-                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        case .idle, .syncing, .sealed:
-            // Sealed deliberately says NOTHING here: "signed in but locked"
-            // reads as noise when no spaces are visible (Paul: if you can't
-            // see your spaces, you're not signed in). The unlock button — a
-            // passkey icon and five words — is the whole story.
-            EmptyView()
-        }
     }
 }
 

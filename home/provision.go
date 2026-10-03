@@ -193,6 +193,18 @@ func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
 		out["regions"] = regs
 		out["default_region"] = s.defaultRegion
 	}
+	// 🤖 join_return: the version of the sign-in-first invite contract this
+	// home speaks (docs/onboarding-and-home-server.md § Sign-in-first
+	// invites) — 2 = the "Join <space>" card with its "…" menu (anon=1) and
+	// the key step (key=1, home=). A space probes it before handing a fresh
+	// joiner over with no card of its own: a home that doesn't answer 2 would
+	// strand them (no way back, and no way to join without an account), so
+	// the space falls back to its classic welcome card instead.
+	out["join_return"] = 2
+	// Spaces probe this cross-origin from their join page. Everything here is
+	// public (booleans, region names, a public OAuth client id) and nothing
+	// is credentialed, so any origin may read it.
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	writeJSON(w, http.StatusOK, out)
 }
 

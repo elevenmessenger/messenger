@@ -2,7 +2,7 @@
 // Node. Same harness style as home/test/serverlist.test.mjs.
 //   node home/test/sessionreuse.test.mjs
 import assert from "node:assert/strict";
-import { reuseCandidate } from "../web/static/sessionreuse.js";
+import { reuseCandidate, PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor } from "../web/static/sessionreuse.js";
 
 const store = (entries) => ({ getItem: (k) => (k in entries ? entries[k] : null) });
 
@@ -30,6 +30,24 @@ test("either half missing → null (ceremony path)", () => {
 test("throwing or absent storage → null, never a crash", () => {
   assert.equal(reuseCandidate({ getItem: () => { throw new Error("denied"); } }), null);
   assert.equal(reuseCandidate(null), null);
+});
+
+// 🤖 The parked first key (sign-in-first join): usable only as a pair with
+// the DEK it was parked beside, and only when well-formed.
+test("pendingKeysFor: pinned to its DEK, well-formed maps only", () => {
+  const keys = { cred1: "wrappedA" };
+  const rec = pendingKeysRecord("dek64", keys);
+  assert.deepEqual(pendingKeysFor(store({ [PENDING_KEYS_KEY]: rec }), "dek64"), keys);
+  assert.equal(pendingKeysFor(store({ [PENDING_KEYS_KEY]: rec }), "otherDek"), null, "stale park from another sign-in");
+  assert.equal(pendingKeysFor(store({ [PENDING_KEYS_KEY]: rec }), ""), null);
+  assert.equal(pendingKeysFor(store({}), "dek64"), null);
+  assert.equal(pendingKeysFor(store({ [PENDING_KEYS_KEY]: "junk" }), "dek64"), null);
+  for (const bad of [{}, [], { a: 1 }, { "": "w" }, null]) {
+    assert.equal(pendingKeysFor(store({ [PENDING_KEYS_KEY]: pendingKeysRecord("dek64", bad) }), "dek64"), null);
+  }
+  const many = Object.fromEntries(Array.from({ length: 9 }, (_, i) => ["c" + i, "w"]));
+  assert.equal(pendingKeysFor(store({ [PENDING_KEYS_KEY]: pendingKeysRecord("dek64", many) }), "dek64"), null);
+  assert.equal(pendingKeysFor({ getItem: () => { throw new Error("denied"); } }, "dek64"), null);
 });
 
 console.log("\nALL PASSED (" + pass + ")");
