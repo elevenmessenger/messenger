@@ -44,12 +44,18 @@ public final class ApprovalRequester: ObservableObject {
     /// Open a request (commit only — the key and nonce stay hidden until an
     /// approver has committed its own).
     public func start() async {
+        // Re-entry guard: a fast double tap can call this twice before the
+        // button repaints disabled, and two overlapping opens would pin one
+        // request's id to the other's keys (a reveal the relay refuses, plus
+        // an orphaned request eating a slot). One open at a time, and never
+        // over a live one.
+        guard !starting, !state.isLive else { return }
+        starting = true
+        defer { starting = false }
         stopPolling()
         state = NewDeviceApproval()
         busyNote = false
         guard let token = HomeSessionStore.load()?.token else { set(.failed); return }
-        starting = true
-        defer { starting = false }
         let priv = P256.KeyAgreement.PrivateKey()
         let nonce = Self.random32()
         let commit = HomeApproval.commit(pubN: priv.publicKey.x963Representation, nonceN: nonce)
