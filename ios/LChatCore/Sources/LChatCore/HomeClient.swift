@@ -127,6 +127,32 @@ public struct HomeClient {
         return (try? JSONDecoder().decode(R.self, from: data))?.revoked ?? 0
     }
 
+    // ---- 🤖 approval pushes (home/approvalpush.go) -----------------------------------
+
+    /// POST /api/push/register — this device's APNs token, for "Approve a new
+    /// device?" pushes. True when home took it.
+    public func registerPush(token: String, apnsHex: String, sandbox: Bool) async -> Bool {
+        var req = URLRequest(url: base.appending(path: "/api/push/register"))
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "kind": "apns", "device_token": apnsHex, "sandbox": sandbox,
+        ])
+        guard let (_, resp) = try? await URLSession.shared.data(for: req) else { return false }
+        HomeRemoval.heard(resp, token: token)
+        return (resp as? HTTPURLResponse)?.statusCode == 204
+    }
+
+    /// POST /api/push/unregister — no more approval pushes to this device.
+    public func unregisterPush(token: String) async {
+        var req = URLRequest(url: base.appending(path: "/api/push/unregister"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5 // sign-out must not hang on it
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
     // ---- sign-in methods (anchors) -------------------------------------------
 
     /// One row of GET /api/anchors — a way into the account. The id is the
