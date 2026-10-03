@@ -1,0 +1,80 @@
+import Foundation
+
+// 🤖 The add-from-link sheets' words (iOS AddFromLinkConfirm + Mac
+// AddFromLinkSheet), kept in ONE place so the two platforms can't drift —
+// and so the promise the copy makes is tested against the account state it
+// describes. The load-bearing rule: a space joined while NOT signed in to
+// Eleven lives only on that device (HomeSync.pushSoon no-ops without a
+// session), so signed-out copy must never claim it syncs. Signing in is the
+// default path; joining anonymously is the deliberate "…" choice, and it
+// passes through an in-between warning first (withoutSigningIn*).
+//
+// Vocabulary rule for everything here: no "passkey", no "backup" — the member
+// hears about their Eleven account and unlocking their spaces, never the
+// mechanism.
+
+/// Where the member's Eleven account stands for this device — what decides
+/// the sheet's copy and whether sign-in leads.
+public enum AddLinkAccountState: Equatable {
+    /// A full session: the joined space syncs to the account right away.
+    case signedIn
+    /// Signed in through an identity door (Apple / email / OIDC) against an
+    /// account whose saved spaces are still locked: the join proceeds, and
+    /// the sync lands once the member unlocks (the unlock's vault merge
+    /// pushes device-only spaces up).
+    case sealed
+    /// No session at all — whatever joins stays on this device alone.
+    case signedOut
+
+    public init(sessionExists: Bool, sessionSealed: Bool) {
+        if !sessionExists { self = .signedOut } else { self = sessionSealed ? .sealed : .signedIn }
+    }
+}
+
+public enum AddFromLinkCopy {
+    /// The confirm card's explanation line under "Add this space?".
+    /// `device` is the platform's own noun ("iPhone", "iPad", "Mac").
+    public static func body(host: String, device: String, state: AddLinkAccountState) -> String {
+        switch state {
+        case .signedIn:
+            return "You opened an invite for \(host). It joins this \(device) and syncs to your Eleven account."
+        case .sealed:
+            return "You opened an invite for \(host). It joins this \(device), and syncs to your Eleven account once you unlock your spaces."
+        case .signedOut:
+            return "You opened an invite for \(host). It joins this \(device) only — you're not signed in to Eleven."
+        }
+    }
+
+    /// The Mac's paste form, before a valid link is in the field (iOS has no
+    /// paste-a-link, so no host to name yet).
+    public static func pasteBody(device: String, state: AddLinkAccountState) -> String {
+        switch state {
+        case .signedIn:
+            return "Paste an invite link — the space joins this \(device) and syncs to your Eleven account."
+        case .sealed:
+            return "Paste an invite link — the space joins this \(device), and syncs to your Eleven account once you unlock your spaces."
+        case .signedOut:
+            return "Paste an invite link — the space joins this \(device) only."
+        }
+    }
+
+    /// The sign-in-first card's line: why signing in leads.
+    public static func signInFirstBody(host: String) -> String {
+        "You opened an invite for \(host). Sign in to Eleven first, and this space stays with you on all your devices."
+    }
+
+    /// The same, on the Mac's paste form before a link is in the field.
+    public static let signInFirstPasteBody =
+        "Paste an invite link, then sign in to Eleven — your spaces stay with you on all your devices."
+
+    /// The "…" menu's one choice, and the in-between step it opens.
+    public static let continueWithoutSigningIn = "Continue without signing in"
+    public static let withoutSigningInTitle = "Continue without signing in?"
+    public static func withoutSigningInBody(host: String, device: String) -> String {
+        "Without signing in, your access to \(host) lives only on this \(device). If you lose it, you'll need a new invite to get back in."
+    }
+    public static let signInInstead = "Sign in instead"
+
+    /// VoiceOver label for the "…" (ellipsis) menu button.
+    public static let moreOptionsLabel = "More options"
+}

@@ -159,6 +159,20 @@ struct SpacesHomeView: View {
                 // affordances below that.
                 EmptyView()
             } else if signIn.sessionExists {
+                // 🤖 Signed in through Apple/email/etc. against an account
+                // whose saved spaces are still locked — reachable now that an
+                // invite can be joined straight after such a sign-in (the
+                // add-from-link sheet). The unlock restores the saved spaces
+                // and pushes the ones joined here up to the account.
+                if signIn.sessionSealed {
+                    Button {
+                        Task { await signIn.signIn(into: app) }
+                    } label: {
+                        Label(signIn.phase.busy ? "Unlocking…" : "Unlock your spaces",
+                              systemImage: "lock.open")
+                    }
+                    .disabled(signIn.phase.busy)
+                }
                 Button(role: .destructive, action: onSignOut) {
                     Label("Sign out", systemImage: "person.badge.key")
                 }
