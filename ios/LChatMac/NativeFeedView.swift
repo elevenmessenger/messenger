@@ -564,6 +564,10 @@ struct NativeFeedView: View {
         }
         .onAppear {
             model.start() // idempotent — a parked model is already live
+            // 🤖 A mounted feed never has its history trimmed under it: the
+            // stack keeps its offset from the top when rows above go, which
+            // is this file's wedge case. Released at park (onDisappear).
+            model.setTrimHold(mountTrimHoldKey, true)
             frames.isActive = isActive
             installSwipeMonitor()
             installDragMonitor()
@@ -597,6 +601,17 @@ struct NativeFeedView: View {
             frames.anchorDebounce?.cancel()
             frames.anchorDebounce = nil
             captureAnchor()
+            // 🤖 Park-time trim: with this feed gone and the reader's anchor
+            // just captured (a scrolled-away reader keeps an anchor hold —
+            // storeAnchor), the parked model sheds the history it no longer
+            // needs, so switching back renders a fresh-open-sized list.
+            // The model refuses while any hold, jump walk or page is live.
+            // The trim itself waits a turn: child teardown order isn't
+            // guaranteed, and a docked reply thread's hold may not have
+            // released yet (a same-thread remount re-holds before then).
+            model.setTrimHold(mountTrimHoldKey, false)
+            let parked = model
+            DispatchQueue.main.async { parked.trimHistoryIfIdle() }
             if let key = instance?.origin {
                 PaneDropRouter.shared.unregister(app.paneKey(key), token: dropToken)
             }
@@ -1196,7 +1211,14 @@ struct NativeFeedView: View {
     private func storeAnchor(_ anchor: NativeFeedModelCache.FeedScrollAnchor?) {
         guard let iid = instance?.id else { return }
         app.feedScrollAnchors[iid + "|" + threadID] = anchor
+        // 🤖 A saved anchor is a row this window will scroll back to, so it
+        // holds the model's history against trimming for exactly as long as
+        // it exists (every anchor write funnels through here). Keyed by
+        // window: the model is shared, the anchor is per window.
+        model.setTrimHold("anchor|" + app.windowID, anchor != nil)
     }
+
+    private var mountTrimHoldKey: String { "mount|" + dropToken.uuidString }
 
     // Read the current position out of the frame store. Near the bottom
     // (the newest row materialised by the viewport) counts as AT the bottom —
