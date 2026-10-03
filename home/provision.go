@@ -231,8 +231,9 @@ func (s *Server) challengeHandler(w http.ResponseWriter, r *http.Request) {
 
 // createSpaceHandler: POST /api/spaces — provision a new space for the
 // signed-in user. Auth is the device link token (creating a space is additive,
-// not destructive, so no fresh ceremony is demanded); the provisioner's
-// per-user quota and this endpoint's rate limit bound abuse.
+// not destructive, so no fresh ceremony is demanded); this endpoint's rate
+// limit, the proof of work, and the provisioner's own gates (creation budget,
+// pool, an optional operator quota) bound abuse. Never a payment.
 func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	uid, ok := s.linkUser(r)
 	if !ok {
@@ -310,8 +311,9 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// Relay the provisioner's stable codes as-is (201 created, 409 quota,
-	// 503 at-capacity with its member-facing message); anything unexpected is
+	// Relay the provisioner's stable codes as-is (201 created, 409 an
+	// operator quota, 503 at-capacity / pool-paused with its member-facing
+	// message); anything unexpected is
 	// flattened so a client never depends on an undocumented shape.
 	switch status {
 	case http.StatusCreated, http.StatusConflict, http.StatusServiceUnavailable:
@@ -418,107 +420,11 @@ func (s *Server) deleteSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// checkoutCreateHandler: POST /api/spaces/checkout-create {name, tier, band,
-// region, challenge, nonce} — start a PAID space: the provisioner mints a
-// Stripe Checkout link bound to a pending allocation, and the space is only
-// provisioned once the payment confirms (claimCreateHandler). Same gates as
-// the free create — link token, the member gate, and the proof of work: a
-// checkout mint is priced like a create, not like a read.
-func (s *Server) checkoutCreateHandler(w http.ResponseWriter, r *http.Request) {
-	uid, ok := s.linkUser(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if s.cloud == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]any{
-			"error": "unavailable", "message": "this home server does not offer space creation",
-		})
-		return
-	}
-	if _, _, hasBlob, err := s.store.getBlob(uid); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
-			"error": "create_failed", "message": "could not check your account",
-		})
-		return
-	} else if !hasBlob {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error":   "not_eligible",
-			"message": "You need at least one Eleven space before you can create a new one.",
-		})
-		return
-	}
-	var req struct {
-		Region    string `json:"region"`
-		Name      string `json:"name"`
-		Tier      string `json:"tier"`
-		Band      string `json:"band"`
-		Challenge string `json:"challenge"`
-		Nonce     string `json:"nonce"`
-	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req)
-	if s.pow != nil {
-		if req.Challenge == "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error": "pow_required", "message": "This home server asks for a little proof of work first — try again.",
-			})
-			return
-		}
-		if err := s.pow.verify(uid, req.Challenge, req.Nonce); err != nil {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error": "pow_failed", "message": "The proof of work didn't check out — try again.",
-			})
-			return
-		}
-	}
-	if strings.TrimSpace(req.Tier) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "bad_request", "message": "tier required",
-		})
-		return
-	}
-	name := strings.TrimSpace(req.Name)
-	if len(name) > 60 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "bad_request", "message": "The space name can be at most 60 characters.",
-		})
-		return
-	}
-	// Stripe substitutes {CHECKOUT_SESSION_ID} into the redirect, which is how
-	// the landing page knows what to claim; the region rides along so the claim
-	// dials the same cloud that minted the session.
-	successURL := s.origin + "/?paidcreate={CHECKOUT_SESSION_ID}"
-	if region := strings.TrimSpace(req.Region); region != "" {
-		successURL += "&pcregion=" + url.QueryEscape(region)
-	}
-	payload, _ := json.Marshal(map[string]string{
-		"requester":   uid,
-		"tier":        req.Tier,
-		"band":        req.Band,
-		"name":        name,
-		"success_url": successURL,
-		"cancel_url":  s.origin + "/",
-	})
-	status, body, err := s.cloudForRegion(req.Region).do("POST", "/api/instances/checkout-create", payload)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": "checkout_failed", "message": "could not reach the space provisioner",
-		})
-		return
-	}
-	switch status {
-	case http.StatusOK, http.StatusBadRequest, http.StatusNotImplemented, http.StatusServiceUnavailable:
-		writeJSON(w, status, body)
-	default:
-		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": "checkout_failed", "message": "couldn't start the checkout — please try again",
-		})
-	}
-}
-
 // claimCreateHandler: POST /api/spaces/claim-create {session_id, region} —
 // finish a pay-first create after the Stripe redirect (or any later visit:
-// the claim is idempotent downstream). Link-token auth: the session id is
+// the claim is idempotent downstream). A DRAIN: creating a space stopped
+// taking payment, so nothing mints these sessions any more; this stays only
+// until every checkout paid before that change has been claimed. Link-token auth: the session id is
 // worthless to anyone but the pending row's owner, which the provisioner
 // re-checks against its ledger.
 func (s *Server) claimCreateHandler(w http.ResponseWriter, r *http.Request) {
