@@ -140,6 +140,23 @@ struct RootView: View {
                     ? ChatTheme.gather.sidebar.resolved(colorScheme) : Color.clear)
             Divider()
             VStack(spacing: 0) {
+                // 🤖 Removed in "Your devices" elsewhere: signed out of
+                // Eleven, spaces kept — said plainly, inline, until the next
+                // sign-in (or "Got it").
+                if firstRunSignIn.removedNotice && !firstRunSignIn.sessionExists {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(HomeRemoval.notice(deviceNoun: "Mac"))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("Got it") { HomeRemoval.clearNotice() }
+                    }
+                    .frame(maxWidth: 560)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 30) // clears the hidden title bar's traffic lights
+                    .padding(.bottom, 10)
+                    .frame(maxWidth: .infinity)
+                    Divider()
+                }
                 // A device asking to open your spaces: inline above the pane
                 // (it takes layout space — nothing floats over the chat).
                 if approvals.hasRequest {

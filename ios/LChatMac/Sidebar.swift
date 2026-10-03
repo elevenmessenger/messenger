@@ -22,6 +22,7 @@ struct Sidebar: View {
     // on "…" while a request is open, and "Approve a new device…" in it).
     @ObservedObject private var approvals = MacApprovals.inbox
     @State private var showApprove = false
+    @State private var showDevices = false
     // Create-a-space: the rail's "+" (shown when home offers provisioning and
     // this Mac is signed in with at least one space — the web's gate). The
     // takeover itself is RootView's (app.requestCreateSpace bumps the tick).
@@ -110,6 +111,15 @@ struct Sidebar: View {
             }
         }
         .sheet(isPresented: $showApprove) { MacApproveDeviceSheet(inbox: approvals) }
+        .sheet(isPresented: $showDevices) {
+            MacYourDevicesSheet {
+                showDevices = false
+                Task {
+                    soleWayIn = await HomeSync.isSoleWayIn()
+                    confirmSignOut = true
+                }
+            }
+        }
     }
 
     private func icon(_ chat: SavedChat) -> some View {
@@ -208,6 +218,9 @@ struct Sidebar: View {
                 // 🤖 An unlocked Mac can approve this account's new devices.
                 if session.dek != nil {
                     Button("Approve a new device…") { showApprove = true }
+                    // 🤖 Every device that can open the saved spaces, with
+                    // Remove (it sticks: signed out, approve again).
+                    Button("Your devices…") { showDevices = true }
                 }
                 Button("Sign Out…") {
                     // Look first: if this Mac is the vault's only way in,
