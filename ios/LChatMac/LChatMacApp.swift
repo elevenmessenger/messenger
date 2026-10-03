@@ -262,6 +262,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // another Mac is exactly when a home-page change is freshest.
     func applicationDidBecomeActive(_ notification: Notification) {
         appState?.pullHome()
+        // 🤖 …and checks for a device asking to open your spaces (the web's
+        // visible-tab poll, in the Mac's terms: while Eleven is active).
+        MacApprovals.refresh()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        MacApprovals.refresh()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -273,6 +280,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // first unlocked launch — write-gated on the account holding a SiwA
         // anchor; a no-op for everyone else.
         Task { await DEKSync.writeIfEligible() }
+        // 🤖 The device-held key's: an unlocked install adds this Mac's own
+        // wrap + label to the vault (HomeDeviceSync), so the web lists it
+        // under "Your devices" and the account always has a way in. And the
+        // approval inbox follows every session change (sign-in, unlock,
+        // a fresh vault's first write, sign-out).
+        Task { await HomeSync.ensureDeviceWrap() }
+        NotificationCenter.default.addObserver(forName: HomeSessionStore.didChange, object: nil,
+                                               queue: .main) { _ in
+            MainActor.assumeIsolated { MacApprovals.refresh() }
+        }
         // "cmd and plus": the View menu's ⌘+ equivalent strictly needs the
         // shifted key (⌘⇧=), but people press ⌘= and expect bigger text —
         // Messages and Safari both accept it, so map it here. (⌘− needs no

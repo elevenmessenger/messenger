@@ -80,6 +80,9 @@ struct RootView: View {
     // Drives the first-run "Sign in" ceremony (empty rail only). Settings owns
     // its own MacHomeSignIn; both read the same Keychain session.
     @StateObject private var firstRunSignIn = MacHomeSignIn()
+    // 🤖 Approve from a device you already use — the app-wide inbox; its
+    // request shows inline above this window's detail pane.
+    @ObservedObject private var approvals = MacApprovals.inbox
 
     // The create-a-space takeover (the rail's + / File ▸ New Space, via
     // app.createSpaceTick). Non-nil = the instrument owns the window.
@@ -136,7 +139,20 @@ struct RootView: View {
                 .background(themeName == "gather"
                     ? ChatTheme.gather.sidebar.resolved(colorScheme) : Color.clear)
             Divider()
-            detail
+            VStack(spacing: 0) {
+                // A device asking to open your spaces: inline above the pane
+                // (it takes layout space — nothing floats over the chat).
+                if approvals.hasRequest {
+                    ApprovalInboxCard(inbox: approvals, primaryStyle: ApprovalPrimaryButtonStyle())
+                        .frame(maxWidth: 560)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 30) // clears the hidden title bar's traffic lights
+                        .padding(.bottom, 10)
+                        .frame(maxWidth: .infinity)
+                    Divider()
+                }
+                detail
+            }
         }
         .ignoresSafeArea()
         .background(SpaceWindowRegistration(app: app))
@@ -271,7 +287,15 @@ struct RootView: View {
         } description: {
             Text("This space can't be unlocked on this Mac yet. Sign in with Eleven to bring its key back, link it from another device, or ask a member for a fresh invite.")
         } actions: {
-            if firstRunSignIn.phase.busy {
+            if firstRunSignIn.sessionSealed {
+                // 🤖 Signed in, but the saved spaces (this one's key among
+                // them) are locked on this Mac: approve it from a device you
+                // already use.
+                MacApproveFromDeviceDoor(model: firstRunSignIn, requester: firstRunSignIn.approval) {
+                    EmptyView()
+                }
+                .frame(maxWidth: 320)
+            } else if firstRunSignIn.phase.busy {
                 ProgressView().controlSize(.small)
             } else {
                 Button("Sign In with Eleven…") {

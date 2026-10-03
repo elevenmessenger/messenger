@@ -17,6 +17,11 @@ struct Sidebar: View {
     // Settings button (MacHomeSignIn.signOut: final push, wipe, relaunch).
     @StateObject private var signOut = MacHomeSignIn()
     @State private var confirmSignOut = false
+    @State private var soleWayIn = false
+    // 🤖 Approve from a device you already use: the app-wide inbox (a badge
+    // on "…" while a request is open, and "Approve a new device…" in it).
+    @ObservedObject private var approvals = MacApprovals.inbox
+    @State private var showApprove = false
     // Create-a-space: the rail's "+" (shown when home offers provisioning and
     // this Mac is signed in with at least one space — the web's gate). The
     // takeover itself is RootView's (app.requestCreateSpace bumps the tick).
@@ -97,13 +102,14 @@ struct Sidebar: View {
             Task { spacesOffered = await HomeClient().features() }
         }
         .confirmationDialog(
-            "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back.",
+            MacSignOutCopy.title(soleWayIn: soleWayIn),
             isPresented: $confirmSignOut, titleVisibility: .visible
         ) {
             Button("Sign Out & Clear This Mac", role: .destructive) {
                 Task { await signOut.signOut(from: app) }
             }
         }
+        .sheet(isPresented: $showApprove) { MacApproveDeviceSheet(inbox: approvals) }
     }
 
     private func icon(_ chat: SavedChat) -> some View {
@@ -198,8 +204,19 @@ struct Sidebar: View {
             // content evaluates at open, and the flag went stale when sign-in
             // happened on another surface (the browser handoff) after the
             // rail's one onAppear refresh — hiding Sign Out entirely.
-            if HomeSessionStore.load() != nil {
-                Button("Sign Out…") { confirmSignOut = true }
+            if let session = HomeSessionStore.load() {
+                // 🤖 An unlocked Mac can approve this account's new devices.
+                if session.dek != nil {
+                    Button("Approve a new device…") { showApprove = true }
+                }
+                Button("Sign Out…") {
+                    // Look first: if this Mac is the vault's only way in,
+                    // the confirmation says so.
+                    Task {
+                        soleWayIn = await HomeSync.isSoleWayIn()
+                        confirmSignOut = true
+                    }
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -207,9 +224,17 @@ struct Sidebar: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(Color.secondary.opacity(0.12)))
+                // A device asking to open your spaces: a quiet dot (the
+                // detail pane carries the ask inline).
+                .overlay(alignment: .topTrailing) {
+                    if approvals.hasRequest {
+                        Circle().fill(Color.accentColor).frame(width: 9, height: 9)
+                    }
+                }
                 .frame(maxWidth: .infinity)
                 .contentShape(Circle())
         }
+        .accessibilityValue(approvals.hasRequest ? "A device is asking to open your spaces" : "")
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)

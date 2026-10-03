@@ -1,5 +1,6 @@
 import AppKit
 import AuthenticationServices
+import Combine
 import CryptoKit
 import LChatCore
 import Security
@@ -60,18 +61,62 @@ final class MacHomeSignIn: ObservableObject {
     /// vault stays sealed — surfaces present "unlock" instead of "synced".
     @Published private(set) var sessionSealed = HomeSessionStore.load().map { $0.dek == nil } ?? false
 
+    /// 🤖 Approve from a device you already use — the sealed landing's lead
+    /// unlock (LChatCore ApprovalRequester, the iOS twin's exact flow). The
+    /// verified DEK comes back through adoptApproved.
+    private(set) lazy var approval = ApprovalRequester { [weak self] dek in
+        try await self?.adoptApproved(dek)
+    }
+    /// Where an approved unlock restores to — set when the person asks.
+    private weak var approvalApp: MacAppState?
+    private var sessionWatch: AnyCancellable?
+
+    init() {
+        // Sync changes the stored session quietly too (a fresh vault's first
+        // write, a demotion to sealed when another device's vault won), and
+        // other surfaces' models sign in and out — follow the keychain.
+        sessionWatch = NotificationCenter.default.publisher(for: HomeSessionStore.didChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.refreshSession() } }
+    }
+
+    /// The sealed landing's "Approve from a device you already use".
+    func askForApproval(into app: MacAppState) {
+        approvalApp = app
+        Task { await approval.start() }
+    }
+
+    /// An approved hand-over: verified against the account's vault, adopted
+    /// like any unlock, merged vault-wins, and this Mac's own wrap added.
+    private func adoptApproved(_ dek: SymmetricKey) async throws {
+        guard let token = HomeSessionStore.load()?.token, let app = approvalApp else {
+            throw HomeClientError.network
+        }
+        let contents = try await HomeSync.openHandedOver(dek: dek, token: token)
+        adopt(HomeSession(token: token, credentialID: "", dek: dek), method: nil)
+        let added = app.applyVault(contents.servers, removed: contents.removed)
+        app.syncHome()
+        phase = added > 0 ? .restored(added) : .emptyBackup
+    }
+
     /// Session adoption — the ONE seam every door funnels a finished sign-in
     /// through (passkey ceremony finish, browser handoff, Apple verify, email
     /// verify): the same Keychain write, the published flags every surface
     /// watches, and the last-used marker the first-run doors re-order by.
-    private func adopt(_ session: HomeSession, method: SignInMethod) {
+    private func adopt(_ session: HomeSession, method: SignInMethod?) {
         HomeSessionStore.save(session)
         sessionExists = true
         sessionSealed = session.dek == nil
-        UserDefaults.standard.set(method.rawValue, forKey: Self.lastSignInKey)
+        if let method { UserDefaults.standard.set(method.rawValue, forKey: Self.lastSignInKey) }
         // The DEK-sync write-gate (#1089, flag-gated): a DEK-holding session
         // on a SiwA-anchored account adds/refreshes the synchronizable item.
         Task { await DEKSync.writeIfEligible() }
+        // 🤖 Every unlock is a moment to add this Mac's own wrap + label to
+        // the vault (HomeDeviceSync) — the web lists it under "Your devices"
+        // and the account is never keyless. Quiet, best effort.
+        if session.dek != nil, session.fresh != true {
+            Task { await HomeSync.ensureDeviceWrap(session: session) }
+        }
     }
 
     func signIn(into app: MacAppState) async {
@@ -125,7 +170,11 @@ final class MacHomeSignIn: ObservableObject {
     func signOut(from app: MacAppState) async {
         if let session = HomeSessionStore.load() {
             _ = await HomeSync.push(instances: app.instancesInRailOrder(), session: session)
+            // 🤖 This Mac's key is about to be wiped — take its wrap out of the
+            // vault too (never the last way in; best effort).
+            await HomeSync.retireDeviceWrap(token: session.token)
         }
+        MacApprovals.inbox.setActive(false)
         AppReset.wipeAll()
         ComposerDraftStore.shared.wipeAll() // 🤖 the in-memory half; the files went above
         sessionExists = false
@@ -299,7 +348,7 @@ final class MacHomeSignIn: ObservableObject {
                 app.syncHome()
                 phase = added > 0 ? .restored(added) : .emptyBackup
             } else {
-                phase = await finishAnchor(fin, method: .apple)
+                phase = await finishAnchor(fin, method: .apple, into: app)
             }
         } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
             phase = .idle // closing Apple's window is a choice, not an error
@@ -390,7 +439,7 @@ final class MacHomeSignIn: ObservableObject {
                 phase = .failed("That sign-in didn't complete — try again.")
                 return
             }
-            phase = await finishAnchor(fin, method: SignInMethod(rawValue: door.rawValue) ?? .email)
+            phase = await finishAnchor(fin, method: SignInMethod(rawValue: door.rawValue) ?? .email, into: app)
         } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
             phase = .idle // closing the provider's window is a choice, not an error
         } catch {
@@ -422,32 +471,50 @@ final class MacHomeSignIn: ObservableObject {
     /// Step two: redeem the code and adopt the session — the same seam as
     /// every other door. The floor is a touch longer than send's (the web's
     /// 1.2s): a landing that swaps in instantly never registers.
-    func verifyEmailCode(email: String, code: String) async {
+    func verifyEmailCode(email: String, code: String, into app: MacAppState) async {
         phase = .working
         let floor = Task { try? await Task.sleep(for: .seconds(1.2)) }
         do {
             let fin = try await HomeClient().emailVerify(email: email, code: code)
             await floor.value
-            phase = await finishAnchor(fin, method: .email)
+            phase = await finishAnchor(fin, method: .email, into: app)
         } catch {
             floor.cancel()
             phase = .failed(Self.anchorMessage(error))
         }
     }
 
-    /// An anchor's landing: adopt the token (no DEK — an Apple/email sign-in
-    /// proves who you are but can never decrypt; the backup's key lives
-    /// behind a passkey's PRF), then report what the account holds: fresh or
-    /// backup-less → the empty pitch; an existing sealed backup → point at
-    /// the passkey door, which is what actually opens it.
-    private func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod) async -> Phase {
-        adopt(HomeSession(token: fin.token), method: method)
-        if fin.created == true { return .emptyBackup }
+    /// An anchor's landing (🤖 the device-held key — HomeSync.landAnchor):
+    /// an Apple/email/OIDC sign-in proves who you are; THIS MAC holds the
+    /// key. A fresh or vault-less account mints its DEK here (the first space
+    /// save writes the vault, wrapped to this Mac); a vault this Mac already
+    /// has a wrap in opens silently; any other vault lands sealed, with
+    /// approve-from-a-device (or a passkey) as the unlock.
+    private func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod,
+                              into app: MacAppState) async -> Phase {
+        let landing: HomeSync.AnchorLanding
         do {
-            return try await HomeClient().fetchBlob(token: fin.token) == nil ? .emptyBackup : .sealed
+            landing = try await HomeSync.landAnchor(token: fin.token, created: fin.created == true)
         } catch {
             // Signed in either way — the peek only picks the pitch.
+            adopt(HomeSession(token: fin.token), method: method)
             return .failed("Signed in, but Eleven couldn't be reached to check your spaces — try again in a moment.")
+        }
+        adopt(landing.session, method: method)
+        switch landing {
+        case .fresh:
+            // Spaces joined on this Mac before signing in become the
+            // account's first vault now (HomeSync.push writes it).
+            app.syncHome()
+            return .emptyBackup
+        case .tokenOnly:
+            return .emptyBackup
+        case .sealed:
+            return .sealed
+        case .unlocked(_, let contents):
+            let added = app.applyVault(contents.servers, removed: contents.removed)
+            app.syncHome()
+            return added > 0 ? .restored(added) : .emptyBackup
         }
     }
 
@@ -526,15 +593,23 @@ struct HomeSignInSection: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
     @State private var confirmSignOut = false
+    @State private var soleWayIn = false
 
     var body: some View {
         Group {
             if model.sessionExists {
                 LabeledContent("Signed in") {
-                    Button("Sign Out…") { confirmSignOut = true }
+                    Button("Sign Out…") {
+                        // 🤖 Look first: if this Mac is the only way into the
+                        // saved spaces, the confirmation says so.
+                        Task {
+                            soleWayIn = await HomeSync.isSoleWayIn()
+                            confirmSignOut = true
+                        }
+                    }
                 }
                 .confirmationDialog(
-                    "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back.",
+                    MacSignOutCopy.title(soleWayIn: soleWayIn),
                     isPresented: $confirmSignOut, titleVisibility: .visible
                 ) {
                     Button("Sign Out & Clear This Mac", role: .destructive) {
@@ -547,18 +622,22 @@ struct HomeSignInSection: View {
                 }
                 if model.sessionSealed {
                     // An anchor session (Apple / email): signed in, but the
-                    // backup opens only under a passkey — #1132's .sealed
-                    // framing, the Settings register.
+                    // saved spaces can't open on this Mac yet — #1132's
+                    // .sealed framing, the Settings register. 🤖 The unlock
+                    // leads with approve-from-a-device; the passkey is the
+                    // demoted extra way in.
                     LabeledContent("Spaces locked") {
-                        if model.phase.busy {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Button("Unlock with Your Passkey…") {
-                                Task { await model.signIn(into: app) }
-                            }
-                        }
+                        if model.phase.busy { ProgressView().controlSize(.small) }
                     }
-                    Text("You're signed in with Apple or email — your saved spaces stay locked until you unlock them with your passkey.")
+                    MacApproveFromDeviceDoor(model: model, requester: model.approval) {
+                        Button("Unlock with Your Passkey…") {
+                            Task { await model.signIn(into: app) }
+                        }
+                        .buttonStyle(.link)
+                        .disabled(model.phase.busy)
+                    }
+                    .frame(maxWidth: 360)
+                    Text("You're signed in, but your saved spaces stay locked on this Mac until a device where they already open approves it.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
                     Text("Your space list syncs with Eleven — stars and order follow you between devices.")
@@ -752,10 +831,15 @@ struct MacSignInDoors: View {
     // sign-in options. Sealed keeps exactly one control, the passkey,
     // because it is the unlock rather than an alternative; the quiet escape
     // below it covers the wrong-account landing either way.
+    // 🤖 Sealed leads with approve-from-a-device (the device-held key); the
+    // passkey stays as the optional extra way in, demoted beneath it and
+    // hidden while a request is open.
     private var landed: some View {
         VStack(spacing: 10) {
             if model.sessionSealed {
-                door(.passkey, leading: true)
+                MacApproveFromDeviceDoor(model: model, requester: model.approval) {
+                    door(.passkey, leading: false)
+                }
             }
             Button("Sign in a different way") { model.switchAccount() }
                 .buttonStyle(.plain)
@@ -860,7 +944,7 @@ struct MacSignInDoors: View {
                 // still routes it — native ceremony where it can run,
                 // automatic browser failover everywhere else (no entitlement,
                 // 1Password's PRF mismatch, pre-15).
-                Button("Sign in with a passkey") {
+                Button(model.sessionSealed ? "Unlock with your passkey" : "Sign in with a passkey") {
                     tapped = .passkey
                     Task { await model.signIn(into: app) }
                 }
@@ -998,7 +1082,101 @@ struct MacSignInDoors: View {
 
     private func verifyCode() {
         let addr = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task { await model.verifyEmailCode(email: addr, code: code) }
+        Task { await model.verifyEmailCode(email: addr, code: code, into: app) }
+    }
+}
+
+// 🤖 The sealed landing's lead door on the Mac — "Approve from a device you
+// already use" in the door geometry, the live exchange (the shared LChatCore
+// panel) folding in beneath it, and the demoted passkey door riding along
+// via `alternative` (hidden while a request is open). iOS's
+// ApproveFromDeviceDoor in the Mac idiom.
+struct MacApproveFromDeviceDoor<Alternative: View>: View {
+    @EnvironmentObject var app: MacAppState
+    @ObservedObject var model: MacHomeSignIn
+    @ObservedObject var requester: ApprovalRequester
+    @ViewBuilder var alternative: () -> Alternative
+
+    var body: some View {
+        VStack(spacing: 10) {
+            let live = requester.state.isLive
+            if !live {
+                Button {
+                    model.askForApproval(into: app)
+                } label: {
+                    HStack(spacing: 6) {
+                        if requester.starting {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "macbook.and.iphone")
+                                .accessibilityHidden(true)
+                        }
+                        Text(requester.hasAttempted ? HomeApprovalCopy.askAgain : HomeApprovalCopy.startButton)
+                    }
+                }
+                .buttonStyle(MacDoorButtonStyle(prominent: true))
+                .disabled(requester.starting || model.phase.busy)
+            }
+            ApprovalRequestPanel(model: requester, deviceNoun: "Mac",
+                                 primaryStyle: MacDoorButtonStyle(prominent: true))
+            if !live {
+                alternative()
+            }
+        }
+    }
+}
+
+// 🤖 Sign-out's confirmation, shared by Settings and the rail's menu: when
+// this Mac is the vault's only way in (HomeSync.isSoleWayIn), say so first —
+// the web's inline guard, in the Mac's confirmation register.
+enum MacSignOutCopy {
+    static func title(soleWayIn: Bool) -> String {
+        soleWayIn
+            ? "This Mac is the only way into your saved spaces. If you sign out, they can't be brought back. To keep them, sign in on another device and approve it from here first."
+            : "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back."
+    }
+}
+
+// 🤖 The Mac's approve-from-device inbox: ONE for the whole app (every window
+// shows the same requests; one poll loop), polling while Eleven is the
+// active app and this Mac holds an unlocked, saved session.
+@MainActor
+enum MacApprovals {
+    static let inbox = ApprovalInbox()
+
+    static func refresh() {
+        let s = HomeSessionStore.load()
+        inbox.setActive(NSApp.isActive && s?.dek != nil && s?.fresh != true)
+    }
+}
+
+// 🤖 "Approve a new device…" from the rail's menu — the approver card in a
+// sheet (each window's detail also shows it inline while a request is open).
+struct MacApproveDeviceSheet: View {
+    @ObservedObject var inbox: ApprovalInbox
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Approve a new device")
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            if inbox.hasRequest {
+                ApprovalInboxCard(inbox: inbox, primaryStyle: ApprovalPrimaryButtonStyle())
+            } else {
+                Text("No device is asking to open your spaces right now. Sign in on the new device, choose “Approve from a device you already use”, and its request shows up here.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+        .task { await inbox.checkInbox() }
     }
 }
 
