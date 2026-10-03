@@ -488,6 +488,9 @@ final class MacAppState: ObservableObject {
     private var sharedChanges: AnyCancellable?
     let windowID = UUID().uuidString
     var feedScrollAnchors: [String: NativeFeedModelCache.FeedScrollAnchor] = [:]
+    // 🤖 This window's per-space stores + sockets (MacSpaceLive), outliving
+    // the panes RootView mounts and unmounts. Not @Published — see MacSpaceLives.
+    let spaceLives = MacSpaceLives()
 
     func paneKey(_ origin: String) -> String { windowID + ":" + origin }
 

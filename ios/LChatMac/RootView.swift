@@ -46,9 +46,17 @@ struct RootView: View {
     @AppStorage("nativeTheme") private var themeName = "classic"
     @Environment(\.colorScheme) private var colorScheme
 
-    // Chats whose pane has been created. Once opened, a pane stays mounted
-    // (just hidden) so switching back is instant — models stay parked, sockets live.
-    @State private var activated: Set<SavedChat.ID> = []
+    // 🤖 Chats whose pane is mounted, most-recently-selected first, capped at
+    // `mountedLimit` — the selected space plus the two before it. A parked
+    // pane stays mounted (just hidden) so hopping between a few spaces is
+    // instant; past that, each pane costs a feed + store observation per
+    // space visited, so older ones unmount. Unmounting silences nothing: the
+    // space's store + socket live on MacSpaceLive (app.spaceLives), and the
+    // pane comes back on the chat (and, via the feed cache, the scroll
+    // position) it left. Session-only and per window, deliberately not
+    // app.recent — that list is persisted and shared across windows.
+    @State private var mounted: [SavedChat.ID] = []
+    private let mountedLimit = 3
 
     // Drives the first-run "Sign in" ceremony (empty rail only). Settings owns
     // its own MacHomeSignIn; both read the same Keychain session.
@@ -230,6 +238,20 @@ struct RootView: View {
         return app.instances.first { $0.origin == origin }
     }
 
+    // 🤖 The spaces entitled to a live object: a rail entry WITH a native
+    // identity (the ones that render a NativeChatView, not the locked pane).
+    private var liveSpaceIDs: Set<String> {
+        Set(app.chats.compactMap { nativeInstance(for: $0)?.id })
+    }
+
+    // 🤖 Selecting a space moves it to the front of the mounted LRU; whatever
+    // falls off the end unmounts (its live object carries on).
+    private func noteMounted(_ id: SavedChat.ID) {
+        mounted.removeAll { $0 == id }
+        mounted.insert(id, at: 0)
+        if mounted.count > mountedLimit { mounted.removeLast(mounted.count - mountedLimit) }
+    }
+
     // A rail entry with no native identity: signing in again pulls the key
     // from the member's Eleven account; there is deliberately no web fallback.
     // Sign-in leads, but it is never the only rung — a one-rung ladder reads
@@ -271,14 +293,14 @@ struct RootView: View {
         }
     }
 
-    // Every opened instance stays alive in the ZStack; only the selected one is
-    // visible and interactive. A newly-selected instance is added to `activated`,
-    // so its webview is created once and then cached (its WebSocket stays live in
-    // the background, so switching back shows an up-to-date feed immediately).
+    // 🤖 The recently-used instances stay alive in the ZStack (see `mounted`);
+    // only the selected one is visible and interactive. Every space's live
+    // half (store + socket) is on app.spaceLives either way, so a parked or
+    // unmounted space still has an up-to-date list when you switch back.
     private var detail: some View {
         ZStack {
             ForEach(app.chats) { chat in
-                if activated.contains(chat.id) {
+                if mounted.contains(chat.id) {
                     Group {
                         // Native chat is the ONLY surface — the full-frame
                         // webview (and its paste-a-link join) is gone: the app
@@ -286,7 +308,8 @@ struct RootView: View {
                         // the vault. A chat without one is an out-of-sync
                         // remnant and says so, natively.
                         if let inst = nativeInstance(for: chat) {
-                            NativeChatView(instance: inst, isActive: chat.id == app.selection)
+                            NativeChatView(instance: inst, live: app.spaceLives.live(for: inst),
+                                           isActive: chat.id == app.selection)
                                 .id(inst.id)
                         } else {
                             lockedPane(chat)
@@ -310,11 +333,14 @@ struct RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: app.chats.map(\.id)) { _, ids in
-            activated.formIntersection(ids)
+            mounted.removeAll { !ids.contains($0) }
             if let selected = app.selection, !ids.contains(selected) { app.selection = ids.first }
         }
-        .onAppear { if let s = app.selection { activated.insert(s) } }
-        .onChange(of: app.selection) { _, s in if let s { activated.insert(s) } }
+        // 🤖 A space whose chat or identity went (removed here, or dropped by a
+        // vault tombstone) has its live object torn down — its socket stops.
+        .onChange(of: liveSpaceIDs) { _, ids in app.spaceLives.retain(only: ids) }
+        .onAppear { if let s = app.selection { noteMounted(s) } }
+        .onChange(of: app.selection) { _, s in if let s { noteMounted(s) } }
         // SAFETY NET only — the window-wide AppKit catcher (WindowDropZone,
         // end of body) claims drags first everywhere it is consulted; this
         // SwiftUI region keeps the pre-catcher behaviour alive for any drag
