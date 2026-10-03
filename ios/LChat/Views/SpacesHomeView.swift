@@ -35,6 +35,7 @@ struct SpacesHomeView: View {
     @State private var showProfile = false
     @State private var showUnlock = false
     @State private var showApprove = false
+    @State private var showDevices = false
     // The More group's disclosure, remembered across launches (Mimestream's
     // collapsible Favorites).
     @AppStorage("homeMoreExpanded") private var moreExpanded = true
@@ -55,6 +56,20 @@ struct SpacesHomeView: View {
 
     var body: some View {
         List {
+            // 🤖 Removed in "Your devices" elsewhere: signed out of Eleven,
+            // spaces kept — say so plainly, inline, until the next sign-in.
+            if signIn.removedNotice && !signIn.sessionExists {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(HomeRemoval.notice())
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Got it") { HomeRemoval.clearNotice() }
+                            .font(.callout.weight(.semibold))
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
             // A device asking to open your spaces — inline, above everything,
             // only while a request is open (never a floating toast).
             if inbox.hasRequest {
@@ -118,6 +133,12 @@ struct SpacesHomeView: View {
         }
         .sheet(isPresented: $showUnlock) { UnlockSpacesSheet(model: signIn) }
         .sheet(isPresented: $showApprove) { ApproveDeviceSheet(inbox: inbox) }
+        .sheet(isPresented: $showDevices) {
+            YourDevicesSheet {
+                showDevices = false
+                onSignOut()
+            }
+        }
     }
 
     private func row(_ inst: SavedInstance) -> some View {
@@ -200,6 +221,13 @@ struct SpacesHomeView: View {
                     } label: {
                         Label("Approve a new device",
                               systemImage: inbox.hasRequest ? "lock.shield.fill" : "lock.shield")
+                    }
+                    // 🤖 Your devices — every device that can open the saved
+                    // spaces, with Remove (it sticks: signed out, approve again).
+                    Button {
+                        showDevices = true
+                    } label: {
+                        Label("Your devices", systemImage: "laptopcomputer.and.iphone")
                     }
                 }
                 Button(role: .destructive, action: onSignOut) {
