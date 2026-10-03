@@ -466,7 +466,7 @@ final class MacAppState: ObservableObject {
         nativeReplyThreadList = .init(thread: thread, tick: threadListTick)
     }
 
-    struct NativePaletteChat {
+    struct NativePaletteChat: Equatable {
         let id: String
         let title: String
         let glyph: String?
