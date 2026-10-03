@@ -655,6 +655,9 @@ final class MacAppState: ObservableObject {
     /// home page or another device land here without a re-sign-in. applyVault
     /// is the same vault-wins merge sign-in uses.
     func pullHome() {
+        // 🤖 A fresh account whose first vault write didn't land (offline at
+        // the time): try again now — push writes it only with spaces to save.
+        if HomeSessionStore.load()?.fresh == true { syncHome() }
         Task { @MainActor in
             if let contents = await HomeSync.pull() {
                 _ = applyVault(contents.servers, removed: contents.removed)

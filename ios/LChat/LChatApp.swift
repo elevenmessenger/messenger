@@ -681,6 +681,9 @@ struct RootView: View {
 
     // The silent vault pull (no-op when signed out or rate-limited).
     private func pullHome() {
+        // 🤖 A fresh account whose first vault write didn't land (offline at
+        // the time): try again now — push writes it only with spaces to save.
+        if HomeSessionStore.load()?.fresh == true { HomeSync.pushSoon(instances: app.instances) }
         Task {
             if let contents = await HomeSync.pull() { app.merge(vault: contents) }
         }

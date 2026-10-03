@@ -216,7 +216,8 @@ public final class ApprovalInbox: ObservableObject {
         guard inboxLoop == nil else { return }
         inboxLoop = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.checkInbox()
+                guard let inbox = self else { return }
+                await inbox.checkInbox()
                 try? await Task.sleep(for: .seconds(15))
             }
         }
