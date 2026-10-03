@@ -682,8 +682,15 @@ struct NativeFeedView: View {
                     // grouping and day separators are computed over what's
                     // visible: two feed bubbles with a hidden reply between
                     // them in the fold still read as neighbours.
-                    ForEach(Array(visibleFeedMessages.enumerated()), id: \.element.id) { i, m in
-                        let previous = i > 0 ? visibleFeedMessages[i - 1] : nil
+                    // 🤖 Read once per body: under the gather theme
+                    // visibleFeedMessages re-filters the whole fold, and every
+                    // row's geometry probe asks for the last id — per-row
+                    // reads made each layout pass O(n²) in a long thread.
+                    let feed = visibleFeedMessages
+                    let lastFeedID = feed.last?.id
+                    ForEach(ChatFeedModel.Neighbours(feed)) { feedRow in
+                        let m = feedRow.message
+                        let previous = feedRow.previous
                         FeedRow(key: rowKey(m, previous: previous),
                                 content: { AnyView(row(m, previous: previous, proxy: proxy)) })
                             .equatable()
@@ -706,7 +713,7 @@ struct NativeFeedView: View {
                                 // current, minus the observation.
                                 let rect = g.frame(in: .named("feed"))
                                 let _ = (frames.rows[m.id] = rect)
-                                let _ = m.id == visibleFeedMessages.last?.id
+                                let _ = m.id == lastFeedID
                                     ? frames.recordTextLayout(size: chatFontSize, lastRow: rect) : ()
                                 Color.clear
                                     .onDisappear { frames.rows.removeValue(forKey: m.id) }
