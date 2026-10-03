@@ -1140,6 +1140,18 @@ func (s *s3Store) mergeAccounts(survivor, absorbed string) (mergeMoved, error) {
 				changed = true
 			}
 		}
+		// 🤖 Revoked-token markers follow too, so a device removed before
+		// the merge still hears "removed" after it (devicesessions.go).
+		for _, rv := range absDoc.RevokedTokens {
+			if !has["revoked/"+rv.TokenHash] {
+				doc.RevokedTokens = append(doc.RevokedTokens, rv)
+				has["revoked/"+rv.TokenHash] = true
+				changed = true
+			}
+		}
+		if len(doc.RevokedTokens) > revokedTokenCap {
+			doc.RevokedTokens = doc.RevokedTokens[len(doc.RevokedTokens)-revokedTokenCap:]
+		}
 		return changed, nil
 	})
 	if err != nil {
@@ -1154,6 +1166,11 @@ func (s *s3Store) mergeAccounts(survivor, absorbed string) (mergeMoved, error) {
 	}
 	for _, d := range absDoc.Devices {
 		if err := s.repointPointer(s.tokenKey(d.TokenHash), survivor); err != nil {
+			return mergeMoved{}, err
+		}
+	}
+	for _, rv := range absDoc.RevokedTokens {
+		if err := s.repointPointer(s.tokenKey(rv.TokenHash), survivor); err != nil {
 			return mergeMoved{}, err
 		}
 	}

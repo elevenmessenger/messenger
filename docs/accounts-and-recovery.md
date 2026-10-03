@@ -491,7 +491,12 @@ tampered client, a forensic copy) can still open blobs sealed under it until
 the DEK **rotates** — option C, a separate follow-up. A device that never
 bound a session (a build from before this change) can't be signed out
 remotely; its wrap and the tombstone still keep it from opening or quietly
-re-joining the list.
+re-joining the list. And once the synced DEK (#1144, flag off today) is
+switched on, an Apple device sharing the person's iCloud keychain can read
+the DEK back from that synced item after a removal — by design it's the same
+person's keychain, and deleting the synced item would also delete it from
+their other Apple devices, so removal doesn't touch it. Revisit alongside
+DEK rotation before that flag ships.
 
 ## Handoff: onboarding that travels
 

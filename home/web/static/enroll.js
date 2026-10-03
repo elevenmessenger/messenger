@@ -193,6 +193,11 @@ let device = null;
 // list that this browser can't open yet — so a failed ceremony must NOT
 // offer to create a second account (see saveSecurely).
 let sealedHere = false;
+// 🤖 removedHere: this page found this browser's removal tombstone on an
+// automatic (session-reuse) save and forgot its key. From then on nothing
+// here adds a wrap for this browser — not even a freshly minted key on a
+// retried save — until a ceremony (an explicit unlock) runs.
+let removedHere = false;
 
 // 🤖 Removed from "Your devices" (home/devicesessions.go): home answered with
 // "removed" — forget this browser's key and session; the save falls back to
@@ -203,6 +208,12 @@ onSessionRemoved(() => {
   forgetDevice().catch(() => {});
 });
 
+function removedError() {
+  const e = new Error("This browser was removed from your Eleven account.");
+  e.removed = true;
+  return e;
+}
+
 // withThisDevice adds this browser's wrap to an { obj, keys } about to be
 // sealed — idempotent, capped (refuse, never evict) — and trusts the DEK,
 // which every caller here holds legitimately (a ceremony's PRF, this tab's
@@ -211,15 +222,18 @@ onSessionRemoved(() => {
 // only an explicit unlock (the ceremony) clears its tombstone; a reused
 // session that finds it forgets this browser's key instead.
 async function withThisDevice(vault, dek, { explicit = false } = {}) {
+  if (removedHere && !explicit) throw removedError(); // before ensureDevice could mint a new key
   device = device || await ensureDevice();
   if (!device) return vault;
   const removed = isTombstoned(vault.obj, device.id);
   if (removed && !explicit) {
+    removedHere = true;
     forgetRemovedSession(sessionStorage, localStorage);
     await forgetDevice();
     device = null;
-    return vault;
+    throw removedError();
   }
+  if (explicit) removedHere = false;
   if (removed) vault = { obj: withoutTombstone(vault.obj, device.id), keys: vault.keys };
   await trustDEK(device, dek);
   const have = deviceEntryOf(vault.keys, device);
@@ -289,7 +303,14 @@ async function trySessionReuse() {
     return false;
   }
   await rememberSession(token, dek);
-  await applyEntry({ token, dek, got, opened });
+  try {
+    await applyEntry({ token, dek, got, opened });
+  } catch (e) {
+    // 🤖 This browser was removed in "Your devices": its session no longer
+    // speaks for it — fall back to the ceremony (an explicit unlock).
+    if (e && e.removed) { setStatus("", ""); return false; }
+    throw e;
+  }
   return true;
 }
 
