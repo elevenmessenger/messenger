@@ -531,7 +531,7 @@ await test("setup: keys answered-but-not-enrolled resumes to FINISH — never re
   assert.ok(h.transcript.find((t) => /One more reminder before you go/.test(t.text)));
   // And the finish bubble carries its stable dedup key (renames and backup
   // flips must not persist a second copy).
-  assert.equal(h.transcript.find((t) => /is ready! 🎉/.test(t.text)).extra.key, "q-ready");
+  assert.equal(h.transcript.find((t) => /is ready! 🎉/.test(t.text)).extra.key, "q-finish");
 });
 
 await test("setup: no home server — the sign-in pitch vanishes, recorded honestly (#1377)", async () => {
@@ -576,7 +576,8 @@ await test("engine: a re-derive consumes env.reentry — the NEXT resume greets 
 // Creating a space is never gated on paying; the plans come up LAST in the
 // setup conversation: the free tier said plainly, the paid plans talked
 // through from the live price book, and the choosing done on home's plans
-// page. The completion marker lands only after the beat is answered.
+// page. Setup is COMPLETE at "That's it" (finish), before the beat — an admin
+// who wanders off is never pulled back into a pricing conversation.
 
 const PLAN_LIST =
   "• Family: €5.50 a year · 5 GB of storage\n" +
@@ -590,7 +591,7 @@ await test("setup: the plans beat is the last thing Eleven talks about — free 
   await tick();
 
   const at = (key) => h.transcript.findIndex((t) => t.extra.key === key);
-  assert.ok(at("q-ready") >= 0 && at("q-ready") < at("q-plans-free") && at("q-plans-free") < at("q-plans-paid"),
+  assert.ok(at("q-finish") >= 0 && at("q-finish") < at("q-plans-free") && at("q-plans-free") < at("q-plans-paid"),
     "ready, then the free tier, then the paid plans");
   const free = h.transcript[at("q-plans-free")].text;
   assert.match(free, /Nothing: Book Club is free, and it stays free\./);
@@ -599,15 +600,15 @@ await test("setup: the plans beat is the last thing Eleven talks about — free 
   const paid = h.transcript[at("q-plans-paid")];
   assert.ok(paid.text.includes(PLAN_LIST), "the list comes from the price book, not the script");
   assert.deepEqual(paid.chips, ["See the paid plans", "Keep it free"]);
-  // Not complete until the beat is answered — an interruption resumes HERE.
-  assert.equal(h.verbLog.some((v) => v[0] === "markSetupComplete"), false);
-  assert.equal(h.records.some((r) => r.step === "finish"), false);
+  // Already complete: the plans beat never holds setup hostage.
+  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"), "complete before the beat");
+  assert.deepEqual(h.records, [{ step: "finish", label: "Your space is ready", value: "done" }]);
+  assert.equal(h.ended, undefined, "the flow waits on the beat's answer");
 
   await h.tap("See the paid plans");
   assert.ok(h.verbLog.find((v) => v[0] === "openPlans"), "the chip opens the plans page");
-  assert.deepEqual(h.records.map((r) => r.step), ["plans", "finish"], "the beat records, then the completion marker");
-  assert.deepEqual(h.records[0], { step: "plans", label: "opened the paid plans", value: "opened" });
-  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
+  assert.deepEqual(h.records.map((r) => r.step), ["finish", "plans"], "the completion marker, then the beat's answer");
+  assert.deepEqual(h.records[1], { step: "plans", label: "opened the paid plans", value: "opened" });
   assert.match(h.lastText(), /^The plans page is open — take your time\. Book Club stays free, and fully working, until you pick one\.\n\nYou're all set\. 👍/);
   assert.ok(h.ended);
 });
@@ -617,10 +618,10 @@ await test("setup: the plans beat — 'Keep it free' records free and signs off"
   runFlow(SETUP_FLOW, h.env, h.io);
   await tick();
   await h.tap("Keep it free");
-  assert.deepEqual(h.records[0], { step: "plans", label: "kept this space free", value: "free" });
+  assert.deepEqual(h.records.at(-1), { step: "plans", label: "kept this space free", value: "free" });
   assert.equal(h.verbLog.some((v) => v[0] === "openPlans"), false);
   assert.match(h.lastText(), /^Free it is\.\n\nYou're all set\. 👍/);
-  assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
+  assert.ok(h.ended);
 });
 
 await test("setup: the plans beat without a price book — the free line alone, recorded, then done", async () => {
@@ -631,9 +632,12 @@ await test("setup: the plans beat without a price book — the free line alone, 
   assert.ok(free, "the free tier is still said");
   assert.match(free.text, /room for as many people as you like\. It's kept free/, "no allowance figure invented");
   assert.equal(h.transcript.some((t) => t.extra.key === "q-plans-paid"), false);
-  // Recorded unlabelled, so every client resumes past it identically.
-  assert.deepEqual(h.records[0], { step: "plans", label: "", value: "free-only" });
-  assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
+  // Recorded unlabelled, so every client agrees the beat happened.
+  assert.deepEqual(h.records, [
+    { step: "finish", label: "Your space is ready", value: "done" },
+    { step: "plans", label: "", value: "free-only" },
+  ]);
+  assert.match(h.lastText(), /^You're all set\. 👍/);
 });
 
 await test("setup: the plans beat is skipped on a paid or self-hosted space, and once answered", async () => {
@@ -661,7 +665,7 @@ await test("setup: the plans beat runs natively too (no native skip)", async () 
   assert.ok(h.transcript.find((t) => t.extra.key === "q-plans-paid"), "native hears the plans");
   await h.tap("See the paid plans");
   assert.ok(h.verbLog.find((v) => v[0] === "openPlans"));
-  assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
+  assert.deepEqual(h.records.slice(-2).map((r) => r.step), ["finish", "plans"]);
 });
 
 await test("engine: template + condition mini-language", () => {

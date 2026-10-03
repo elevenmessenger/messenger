@@ -374,14 +374,14 @@ export default {
           if: { all: ["native", "bridge.homeSignedIn"] },
           set: { "vars.backedUp": true },
           recordIfNew: { label: "Your space's key is saved with your Eleven account", value: "native" },
-          goto: "ready",
+          goto: "finish",
         },
         {
           if: "bridge.enrolled",
           set: { "vars.backedUp": true },
           recordIfNew: { label: "Signed in — your space's key is safe", value: "passkey" },
           sayIfNew: "You're signed in — your space's key is safe. ✅",
-          goto: "ready",
+          goto: "finish",
         },
         // Answered in an earlier session, but this browser isn't enrolled
         // ("Continue" after a detour, "I understand the risk", a lost local
@@ -389,7 +389,7 @@ export default {
         // flow re-asked on every resume and never reached finish, so
         // markSetupComplete never ran (#1377). backedUp stays false, so the
         // finish line still carries the honest reminder.
-        { if: "done", goto: "ready" },
+        { if: "done", goto: "finish" },
         // Nowhere to sign in: a self-hosted space with no home server (#1377),
         // or a native host that wired no sign-in. The pitch would be a
         // dead-end chip — record where the key actually is and move on.
@@ -399,7 +399,7 @@ export default {
             label: { if: "native", then: "This device holds this space's key", else: "This browser holds this space's key" },
             value: "local",
           },
-          goto: "ready",
+          goto: "finish",
         },
         // Someone who created this space from their Eleven sign-in page already
         // holds an account — don't pitch signing in from scratch, offer to add
@@ -455,7 +455,7 @@ export default {
           set: { "vars.backedUp": true },
           recordIfNew: { label: "Signed in — your space's key is safe", value: "passkey" },
           sayIfNew: "You're signed in — your space's key is safe. ✅",
-          goto: "ready",
+          goto: "finish",
         },
       ],
       // Auto-detect the return from the home server's sign-in ceremony (same as
@@ -498,14 +498,14 @@ export default {
             value: "passkey",
           },
           set: { "vars.backedUp": true },
-          goto: "ready",
+          goto: "finish",
         },
         {
           label: "It didn't work — skip for now",
           spent: "Skipped",
           record: { step: "keys", label: "Skipped signing in for now", value: "skipped" },
           set: { "vars.backedUp": false },
-          goto: "ready",
+          goto: "finish",
         },
       ],
     },
@@ -531,17 +531,24 @@ export default {
           spent: "Understood",
           record: { step: "keys", label: "Skipped signing in for now", value: "skipped" },
           set: { "vars.backedUp": false },
-          goto: "ready",
+          goto: "finish",
         },
       ],
     },
     {
-      // "That's it" — the space is set up. Not the END any more: Eleven's
-      // closing plans beat follows, and the completion marker (finish) lands
-      // only after it, so a conversation interrupted at the plans beat
-      // resumes there on every surface (web gates on setup_complete, native
-      // on the recorded finish — both are written at the very end).
-      id: "ready",
+      id: "finish",
+      // The completion marker + markSetupComplete land HERE, the moment the
+      // space is set up — never held hostage to the plans beat that follows:
+      // an admin who wanders off after "That's it" (a tour, Admin, a closed
+      // tab) has a finished setup, the backup reminders on their normal
+      // schedule, and is never pulled back into a pricing conversation.
+      // Hosts without the server flag's context (the native embed gates on
+      // conversation state, not setup_complete — native sets that eagerly at
+      // claim as the reaper's not-abandoned signal) read this recorded step to
+      // know the conversation is over. Both surfaces therefore stop resuming
+      // at the same point; the plans beat is said once, live.
+      record: { label: "Your space is ready", value: "done" },
+      effects: [{ if: "!vars.backedUp", verb: "deferBackupReminders" }, { verb: "markSetupComplete" }],
       bubbles: [
         {
           text: [
@@ -557,16 +564,15 @@ export default {
                 "\n\nOne more reminder before you go: you haven't signed in, so this browser holds the only key to this space. If it's lost or cleared, the space is gone with it — for everyone. Sign in any time and it's safe.",
             },
           ],
-          // A stable dedup key: without one the dedupe rides the rendered
-          // text, and a renamed space or a flipped backup state persisted a
-          // second copy (#1377).
-          key: "q-ready",
+          // A stable dedup key (welcome has q-finish too): without one the
+          // dedupe rides the rendered text, and a renamed space or a flipped
+          // backup state persisted a second finish bubble (#1377).
+          key: "q-finish",
         },
       ],
       chips: [
-        // The reminder's action — these chips stay live (advancing:false),
-        // and the completion poll picks the sign-in up even after the flow
-        // has ended.
+        // These chips stay live (advancing:false) through the plans beat and
+        // after the flow ends; the completion poll picks a sign-in up even then.
         { if: { all: ["!vars.backedUp", "bridge.canEnrol"] }, label: "Sign in", advancing: false, effect: { verb: "savePasskey" } },
         // Native hops threads too (the conversation model's openAdmin verb).
         { label: "Open admin", advancing: false, effect: { verb: "openAdmin" } },
@@ -586,9 +592,9 @@ export default {
       // book (planbook.js / PlanBook.swift) — never this script.
       id: "plans-intro",
       entries: [
-        { if: "!bridge.plansOffered", goto: "finish" },
+        { if: "!bridge.plansOffered", goto: "farewell" },
         // Answered already (here or on another device): straight on.
-        { if: "done.plans", goto: "finish" },
+        { if: "done.plans", goto: "farewell" },
       ],
       bubbles: [
         {
@@ -607,12 +613,12 @@ export default {
       id: "plans",
       entries: [
         // No price book reachable: the free line above is the whole beat.
-        // Recorded (unlabelled — nothing to show) so every client resumes
-        // past it identically.
-        { if: "!bridge.planPrices", recordIfNew: { label: "", value: "free-only" }, goto: "finish" },
+        // Recorded (unlabelled — nothing to show) so every client agrees the
+        // beat happened.
+        { if: "!bridge.planPrices", recordIfNew: { label: "", value: "free-only" }, goto: "farewell" },
       ],
       skipIf: ["done"],
-      skipTo: "finish",
+      skipTo: "farewell",
       bubbles: [
         {
           text:
@@ -625,38 +631,33 @@ export default {
       chips: [
         {
           // Opens home's plans page for THIS space (#upgrade=<host>): a new
-          // tab on web, the system browser natively. Recorded, so the beat
-          // never re-asks — the space menu's Upgrade (web) reaches the same
-          // page later.
+          // tab on web, the system browser natively. Recorded on "plans" —
+          // the answer lands in the log, the same on every surface. The space
+          // menu's Upgrade (web) reaches the same page any time later.
           label: "See the paid plans",
           spent: "Opened",
           effect: { verb: "openPlans" },
           record: { label: "opened the paid plans", value: "opened" },
           ack: "The plans page is open — take your time. {space.name|Your space} stays free, and fully working, until you pick one.",
-          goto: "finish",
+          goto: "farewell",
         },
         {
           label: "Keep it free",
           spent: "Free",
           record: { label: "kept this space free", value: "free" },
           ack: "Free it is.",
-          goto: "finish",
+          goto: "farewell",
         },
       ],
     },
     {
-      id: "finish",
-      // The completion marker, written LAST: hosts without the server flag's
-      // context (the native embed gates on conversation state, not
-      // setup_complete — native sets that eagerly at claim as the reaper's
-      // not-abandoned signal) read this recorded step to know the
-      // conversation is over.
-      record: { label: "Your space is ready", value: "done" },
-      effects: [{ if: "!vars.backedUp", verb: "deferBackupReminders" }, { verb: "markSetupComplete" }],
+      // The sign-off. Nothing outstanding, nothing to tap: you're set up, and
+      // Eleven is here if you want it.
+      id: "farewell",
       bubbles: [
         {
           text: "{ack?}You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do.",
-          key: "q-finish",
+          key: "q-farewell",
         },
       ],
       end: true,

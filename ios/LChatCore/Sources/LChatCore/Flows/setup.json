@@ -551,7 +551,7 @@
             "label": "Your space's key is saved with your Eleven account",
             "value": "native"
           },
-          "goto": "ready"
+          "goto": "finish"
         },
         {
           "if": "bridge.enrolled",
@@ -563,11 +563,11 @@
             "value": "passkey"
           },
           "sayIfNew": "You're signed in — your space's key is safe. ✅",
-          "goto": "ready"
+          "goto": "finish"
         },
         {
           "if": "done",
-          "goto": "ready"
+          "goto": "finish"
         },
         {
           "if": "!bridge.canEnrol",
@@ -579,7 +579,7 @@
             },
             "value": "local"
           },
-          "goto": "ready"
+          "goto": "finish"
         },
         {
           "if": "bridge.fromHome",
@@ -657,7 +657,7 @@
             "value": "passkey"
           },
           "sayIfNew": "You're signed in — your space's key is safe. ✅",
-          "goto": "ready"
+          "goto": "finish"
         }
       ],
       "settle": {
@@ -732,7 +732,7 @@
           "set": {
             "vars.backedUp": true
           },
-          "goto": "ready"
+          "goto": "finish"
         },
         {
           "label": "It didn't work — skip for now",
@@ -745,7 +745,7 @@
           "set": {
             "vars.backedUp": false
           },
-          "goto": "ready"
+          "goto": "finish"
         }
       ]
     },
@@ -794,12 +794,25 @@
           "set": {
             "vars.backedUp": false
           },
-          "goto": "ready"
+          "goto": "finish"
         }
       ]
     },
     {
-      "id": "ready",
+      "id": "finish",
+      "record": {
+        "label": "Your space is ready",
+        "value": "done"
+      },
+      "effects": [
+        {
+          "if": "!vars.backedUp",
+          "verb": "deferBackupReminders"
+        },
+        {
+          "verb": "markSetupComplete"
+        }
+      ],
       "bubbles": [
         {
           "text": [
@@ -815,7 +828,7 @@
               "text": "\n\nOne more reminder before you go: you haven't signed in, so this browser holds the only key to this space. If it's lost or cleared, the space is gone with it — for everyone. Sign in any time and it's safe."
             }
           ],
-          "key": "q-ready"
+          "key": "q-finish"
         }
       ],
       "chips": [
@@ -855,11 +868,11 @@
       "entries": [
         {
           "if": "!bridge.plansOffered",
-          "goto": "finish"
+          "goto": "farewell"
         },
         {
           "if": "done.plans",
-          "goto": "finish"
+          "goto": "farewell"
         }
       ],
       "bubbles": [
@@ -887,13 +900,13 @@
             "label": "",
             "value": "free-only"
           },
-          "goto": "finish"
+          "goto": "farewell"
         }
       ],
       "skipIf": [
         "done"
       ],
-      "skipTo": "finish",
+      "skipTo": "farewell",
       "bubbles": [
         {
           "text": "If you'd like more room, there are paid plans — and each one helps keep free spaces free:\n\n{bridge.planList}\n\nYou choose one on the plans page, and nothing changes here until you do.",
@@ -912,7 +925,7 @@
             "value": "opened"
           },
           "ack": "The plans page is open — take your time. {space.name|Your space} stays free, and fully working, until you pick one.",
-          "goto": "finish"
+          "goto": "farewell"
         },
         {
           "label": "Keep it free",
@@ -922,29 +935,16 @@
             "value": "free"
           },
           "ack": "Free it is.",
-          "goto": "finish"
+          "goto": "farewell"
         }
       ]
     },
     {
-      "id": "finish",
-      "record": {
-        "label": "Your space is ready",
-        "value": "done"
-      },
-      "effects": [
-        {
-          "if": "!vars.backedUp",
-          "verb": "deferBackupReminders"
-        },
-        {
-          "verb": "markSetupComplete"
-        }
-      ],
+      "id": "farewell",
       "bubbles": [
         {
           "text": "{ack?}You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do.",
-          "key": "q-finish"
+          "key": "q-farewell"
         }
       ],
       "end": true

@@ -170,10 +170,10 @@ final class FlowEngineTests: XCTestCase {
     // MARK: Eleven's closing plans beat (twin of the JS plans-beat tests)
 
     /// A native free cloud space: after the keys, Eleven says the space is
-    /// ready, then — last — the free tier and the paid plans from the book.
-    /// Nothing completes until the beat is answered, and "See the paid plans"
-    /// fires openPlans, records the step, then the completion marker.
-    func testNativePlansBeatIsLastAndRecordsBeforeFinish() async throws {
+    /// ready (setup COMPLETE right there — never held hostage to the beat),
+    /// then — last — the free tier and the paid plans from the book. "See the
+    /// paid plans" fires openPlans and records the beat's answer.
+    func testNativePlansBeatIsLastAfterCompletion() async throws {
         let flow = try moduleFlow("setup")
         let io = Harness()
         for step in ["name", "group", "email", "invites", "extras", "ai-optin"] { io.doneSteps[step] = true }
@@ -189,21 +189,22 @@ final class FlowEngineTests: XCTestCase {
         defer { withExtendedLifetime(engine) {} }
 
         let keys = io.transcript.map { $0.extra.key ?? "" }
-        let ready = try XCTUnwrap(keys.firstIndex(of: "q-ready"))
+        let ready = try XCTUnwrap(keys.firstIndex(of: "q-finish"))
         let free = try XCTUnwrap(keys.firstIndex(of: "q-plans-free"))
         let paid = try XCTUnwrap(keys.firstIndex(of: "q-plans-paid"))
         XCTAssertTrue(ready < free && free < paid, "ready, then the free tier, then the paid plans")
         XCTAssertTrue(io.transcript[free].text.contains("with 1 GB of storage"))
         XCTAssertTrue(io.transcript[paid].text.contains(list))
         XCTAssertEqual(io.lastChips?.map(\.label), ["See the paid plans", "Keep it free"])
-        XCTAssertFalse(io.verbLog.contains { $0.0 == "markSetupComplete" }, "not complete until answered")
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "markSetupComplete" }, "complete before the beat")
+        XCTAssertEqual(io.records.last?.step, "finish")
 
         await io.tap("See the paid plans")
         XCTAssertTrue(io.verbLog.contains { $0.0 == "openPlans" })
         let steps = io.records.map(\.step)
-        XCTAssertEqual(steps.suffix(2), ["plans", "finish"])
+        XCTAssertEqual(Array(steps.suffix(2)), ["finish", "plans"])
         XCTAssertEqual(io.records.first { $0.step == "plans" }?.value, "opened")
-        XCTAssertTrue(io.verbLog.contains { $0.0 == "markSetupComplete" })
+        XCTAssertTrue(io.transcript.last?.text.hasPrefix("The plans page is open") ?? false)
     }
 
     /// Not offered (paid / self-hosted — the default nativeEnv has no plans

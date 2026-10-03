@@ -145,8 +145,9 @@ role-based auth):
    sidecar respects when one exists.
 6. **Can people invite other people?** → `user_invites` (exists).
 7. **The key ceremony** (next section).
-8. **"That's it — your space is ready"**, with the Admin hop (and, web, the
-   tour) as chips.
+8. **"That's it — your space is ready"** (step `finish`): the completion
+   marker is recorded and `setup_complete` set right here, with the Admin hop
+   (and, web, the tour) as chips.
 9. **The plans beat — always the last thing Eleven talks about** (Paul,
    2026-10-03; replaces #1374's mid-flow "who is this space for?" step).
    Creating a space is never gated on paying, so this is where cost comes up:
@@ -160,9 +161,14 @@ role-based auth):
    space (skipped when paid, a demo, or self-hosted); a free-tier line alone
    when the book is unreachable. The answer is recorded on step `plans`.
 
-On completion — after the plans beat — the script records `finish`, sets
-`setup_complete`, and signs off ("You're all set…"). Writing the completion
-marker last means an interrupted plans beat resumes on every surface.
+Setup is complete at step 8, BEFORE the plans beat, on purpose: an admin
+who wanders off after "That's it" (the tour, Admin, a closed tab) has a
+finished setup and their backup reminders on schedule, and is never pulled
+back into a pricing conversation on the next load. Web (gated on
+`setup_complete`) and native (gated on the recorded `finish`) therefore stop
+resuming at the same point; the plans beat is said once, live, and its
+answer — when there is one — still lands in the log. Eleven then signs off
+("You're all set…").
 
 Answers are captured the `/tutorial` way — the script asks, and either a chip
 tap or the next composer submit is consumed as the answer (deterministic
