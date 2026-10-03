@@ -109,7 +109,7 @@ type cloudServer struct {
 	// production's single provisioner, every self-hoster, any box without the flag
 	// — keeps today's cloud.db-PK hostname, byte for byte. Only the address's id
 	// source moves; the PK stays the ledger key.
-	ids        *idalloc.Allocator
+	ids *idalloc.Allocator
 	// quota is an OPERATOR abuse lever, off by default: the max FREE spaces
 	// per (caller, requester), 0 = no limit. Creating a space is never gated
 	// on paying (Paul, 2026-10-03), so nothing member-facing ever points at
@@ -169,7 +169,7 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/instances", s.callerAuth(s.createSpaceHandler))
 	mux.HandleFunc("GET /api/instances", s.callerAuth(s.listSpacesHandler))
 	// The price book alone, without a requester's ledger — home republishes it
-	// unauthenticated for the setup conversation's plan step (#1374).
+	// unauthenticated for Eleven's closing plans beat in the setup conversation.
 	mux.HandleFunc("GET /api/pricebook", s.callerAuth(s.pricebookHandler))
 	mux.HandleFunc("DELETE /api/instances/{host}", s.callerAuth(s.deleteSpaceHandler))
 	// Billing (optional — 501 unless Stripe is configured; see billing.go). The

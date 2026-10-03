@@ -506,7 +506,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/enroll-done", s.rateLimited(s.enrollDoneHandler))
 	mux.HandleFunc("GET /api/enroll-status", s.enrollStatusHandler)
 	// The public price book (pricebook.go): read by SPACE origins' browser JS
-	// (the setup conversation's plan step, #1374) — no auth, CORS-open.
+	// and the native apps (Eleven's closing plans beat in the setup
+	// conversation) — no auth, CORS-open.
 	mux.HandleFunc("GET /api/pricebook", s.pricebookHandler)
 
 	// The blob: read/write with a link token; delete only with a fresh ceremony.

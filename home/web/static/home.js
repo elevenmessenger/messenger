@@ -4781,7 +4781,7 @@ let sternSoleAdmin = false;
 let sternDestroyable = false;
 // sternShell: the provisioner's ledger says this owned space was never set up
 // and holds only its pre-seeded admin — an unusable shell nobody can enter.
-// Deleting access to one strands a quota slot forever, so destroy is promoted
+// Deleting access to one strands a running, unreachable space, so destroy is promoted
 // to the only action. Server truth (the meter sweep records claimed-ness), so
 // it works exactly where checkSoleAdmin can't: entries with no credentials.
 let sternShell = false;
@@ -4935,7 +4935,7 @@ function checkOwnership(s, host) {
         // set up and never joined is an unusable shell — and when the entry
         // carries no credentials (never enrolled), no live check could ever
         // say otherwise. Promote destroy; deleting access would only strand
-        // the quota slot.
+        // a running space nobody can reach.
         const token = s.credentials && s.credentials.token;
         sternShell = !token && !row.setup_complete && (row.members || 1) <= 1 && !!row.metered_at;
         prefetchLogin(); // the destroy ceremony needs fresh options (Safari gesture rule)
@@ -4995,17 +4995,16 @@ function updateSternHold() {
     const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
-      host, " was never set up — it has no members and no way in, but it still ",
-      "counts toward your space limit. Destroying it frees that slot. ", ...paidLine, noUndo,
+      host, " was never set up — it has no members and no way in, but it's still ",
+      "running. Destroying it removes it. ", ...paidLine, noUndo,
     );
   } else if (destroyOnly) {
     const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
       "This is the only admin key for ", host, " — deleting just your access would ",
-      "leave the space running with no admin, forever, and still counting toward ",
-      "your space limit. You created it, so you can destroy the space for everyone ",
-      "instead, which frees that slot: every message, photo, and member in it. ",
+      "leave the space running with no admin, forever. You created it, so you can ",
+      "destroy the space for everyone instead: every message, photo, and member in it. ",
       ...paidLine, noUndo,
     );
   } else {
