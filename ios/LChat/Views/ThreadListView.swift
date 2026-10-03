@@ -618,7 +618,10 @@ struct ThreadDestination: View {
         // only part a webview may carry) a toggle away. Chat never renders
         // in a webview.
         if !t.isApp {
-            NativeChatScreen(instance: store.instance, thread: t, store: store, path: $path)
+            // 🤖 Skipped when nothing the chat draws changed — this view
+            // re-runs on every ThreadStore publish (see NativeChatSurface).
+            NativeChatSurface(store: store, thread: t, path: $path)
+                .equatable()
         } else {
             switch store.registry.presentation(t.appId ?? "") {
             case .flow:
@@ -633,5 +636,79 @@ struct ThreadDestination: View {
                 AppThreadScreen(instance: store.instance, thread: t, store: store, path: $path)
             }
         }
+    }
+}
+
+// 🤖 The plain chat screen behind an Equatable gate. ThreadDestination
+// observes the whole ThreadStore, so every publish — a presence beat, the
+// debounced sidebar refresh after a message in ANY chat of the space —
+// re-inited NativeChatScreen and re-ran its body. The UIKit feed early-outs on
+// that, but the rest didn't: each re-init asks NativeFeedModelCache for the
+// model, which runs a throttled catch-up (a 200-row store read plus a pass
+// over every loaded message), and an open reply thread re-filtered the whole
+// loaded history and re-rendered every reply on each pass. `.equatable()`
+// skips this body — and so the screen's init — unless something drawn moved.
+//
+// The store is one live object on both sides of ==, so comparing through it
+// could never see a change: the store state the screen reads at body time is
+// snapshotted here at init instead (all copy-on-write, so cheap to hold).
+//
+// Deliberately NOT compared:
+// - The thread's preview, lastAt and lastMine — sidebar-only, and the screen
+//   resolves the live row wherever it needs them (markRead/markUnread).
+//   unread/pinned/muted/presence ARE compared: the ⋮ menu's labels and the DM
+//   avatar's online ring are built at body time.
+// - Roster presence — the group pill shows only the online COUNT, compared
+//   on its own, so other members' beats don't rebuild the chat.
+// - The path binding: it reads and writes the live navigation state.
+struct NativeChatSurface: View, Equatable {
+    let store: ThreadStore
+    let thread: ChatThread
+    @Binding var path: [Route]
+    private let roster: [RosterEntry]
+    private let onlineCount: Int
+    private let displayLabels: [String: String]
+    private let instanceKey: String?
+    private let myUserId: String
+
+    init(store: ThreadStore, thread: ChatThread, path: Binding<[Route]>) {
+        self.store = store
+        self.thread = thread
+        self._path = path
+        roster = store.roster
+        onlineCount = thread.kind == "group" || thread.members.count > 2
+            ? store.onlinePeopleCount(of: thread) : 0
+        displayLabels = store.displayLabelMap()
+        instanceKey = store.instanceKey()
+        myUserId = store.myUserId
+    }
+
+    var body: some View {
+        NativeChatScreen(instance: store.instance, thread: thread, store: store, path: $path)
+    }
+
+    static func == (lhs: NativeChatSurface, rhs: NativeChatSurface) -> Bool {
+        lhs.store === rhs.store
+            && lhs.onlineCount == rhs.onlineCount
+            && lhs.instanceKey == rhs.instanceKey
+            && lhs.myUserId == rhs.myUserId
+            && drawn(lhs.thread) == drawn(rhs.thread)
+            && lhs.displayLabels == rhs.displayLabels
+            && lhs.roster.count == rhs.roster.count
+            && zip(lhs.roster, rhs.roster).allSatisfy { drawn($0) == drawn($1) }
+    }
+
+    private static func drawn(_ t: ChatThread) -> ChatThread {
+        var t = t
+        t.preview = ""
+        t.lastAt = 0
+        t.lastMine = nil
+        return t
+    }
+
+    private static func drawn(_ e: RosterEntry) -> RosterEntry {
+        var e = e
+        e.presence = nil
+        return e
     }
 }
