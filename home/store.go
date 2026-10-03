@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 )
@@ -15,6 +16,16 @@ const blobKeepVersions = 5
 // lookup rewrites it (seconds). Day-coarse keeps the devices list honest while
 // sparing an object-store backend a write per authenticated read.
 const lastSeenGranularity = int64(24 * 60 * 60)
+
+// 🤖 revokedTokenKeep is how long a revoked link token's hash is remembered,
+// so the device that held it hears "removed" (and wipes its key) rather than
+// a plain 401. A year covers a phone left in a drawer; past it the device
+// just sees an ordinary sign-in failure. revokedTokenCap bounds the list per
+// account on the object store (oldest go first).
+const (
+	revokedTokenKeep = 365 * 24 * time.Hour
+	revokedTokenCap  = 50
+)
 
 // errBadVersion reports an If-Match version string the store cannot even
 // interpret (as opposed to one that merely mismatches, which is a conflict).
@@ -111,6 +122,26 @@ type vaultStore interface {
 	// deleteDevice revokes one of the user's link tokens. ok=false when the id
 	// doesn't exist or belongs to someone else.
 	deleteDevice(uid, id string) (ok bool, err error)
+
+	// ---- 🤖 device sessions (devicesessions.go — removal that sticks) ----
+	//
+	// A link token may carry ONE opaque device tag: SHA-256 of a key only a
+	// holder of the account's DEK can derive for a given device. The tag
+	// groups the link tokens of one browser/app so "Remove" in Your devices
+	// can sign that device out of home; it reveals nothing else (it is not
+	// the device id, and it can't be linked to a keys-map entry without the
+	// DEK).
+
+	// bindLinkTokenTag sets (or replaces) the tag on one of uid's tokens.
+	bindLinkTokenTag(uid, tokenHash, tag string) error
+	// revokeTaggedTokens deletes every one of uid's link tokens carrying tag
+	// and remembers their hashes as revoked (so a revoked device hears
+	// "removed", not a plain 401, on its next call). Returns the revoked
+	// token hashes; none is a success (an unbound device, or a repeat).
+	revokeTaggedTokens(uid, tag string, now time.Time) (revoked []string, err error)
+	// linkTokenRevoked reports whether a token hash was revoked by
+	// revokeTaggedTokens within the retention window (revokedTokenKeep).
+	linkTokenRevoked(tokenHash string) bool
 
 	// ---- Sign in with Apple anchors (siwa/<subHash> pointers) ----
 

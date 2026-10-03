@@ -68,7 +68,18 @@ DELETE /api/devices/<id>      X-Ceremony-Proof (fresh ceremony) — NOT a link t
 DELETE /api/credentials/<id>  X-Ceremony-Proof; refuses to remove the last
                               passkey (that would orphan the blob).
 DELETE /api/blob              X-Ceremony-Proof (fresh ceremony).
+POST /api/device-session      bearer link token; {tag} binds THIS token to its
+                              device's opaque tag (🤖 devicesessions.go).
+POST /api/device-session/revoke  bearer link token + {key}, a key only a DEK
+                              holder can derive; revokes the account's tokens
+                              bound to SHA-256(label ‖ key). A revoked token's
+                              next 401 carries X-Eleven-Session: removed.
 ```
+
+🤖 The device-session revoke is the one link-token route that signs a
+device out — but it also needs a key derived from the vault DEK, so a stolen
+link token alone still can't (docs/accounts-and-recovery.md § Removing a
+device).
 
 The asymmetry is deliberate: a link token authorises exactly blob read/write
 and the devices listing — nothing else. Anything that *changes who can get in*

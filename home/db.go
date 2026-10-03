@@ -116,6 +116,22 @@ CREATE TABLE IF NOT EXISTS oidc_anchors (
   user_id    TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (provider, sub_hash)
+);
+-- 🤖 Device sessions (devicesessions.go): a link token's opaque device tag —
+-- SHA-256 of a key only a holder of the account's DEK can derive for one
+-- device — so removing a device in "Your devices" signs that device out.
+-- Keyed by token hash alone (no user_id), so an account merge, which moves
+-- link_tokens rows, carries the tags along for free.
+CREATE TABLE IF NOT EXISTS link_token_tags (
+  token_hash TEXT PRIMARY KEY,
+  tag        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS link_token_tags_by_tag ON link_token_tags(tag);
+-- Revoked link tokens (hash + when), kept revokedTokenKeep so the removed
+-- device hears "removed" rather than a plain 401 on its next call.
+CREATE TABLE IF NOT EXISTS revoked_link_tokens (
+  token_hash TEXT PRIMARY KEY,
+  revoked_at INTEGER NOT NULL
 );`)
 	return err
 }
@@ -635,10 +651,76 @@ func (db *sqliteStore) linkTokenID(tokenHash string) string {
 // deleteDevice revokes one of the user's link tokens. ok=false when the id
 // doesn't exist or belongs to someone else.
 func (db *sqliteStore) deleteDevice(userID, id string) (bool, error) {
+	// 🤖 Its device tag goes with it (best effort — an orphaned tag row
+	// names no live token and is never consulted without one).
+	db.sql.Exec("DELETE FROM link_token_tags WHERE token_hash IN (SELECT token_hash FROM link_tokens WHERE user_id = ? AND id = ?)", userID, id)
 	res, err := db.sql.Exec("DELETE FROM link_tokens WHERE user_id = ? AND id = ?", userID, id)
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// ---- 🤖 device sessions (devicesessions.go) -----------------------------------
+
+func (db *sqliteStore) bindLinkTokenTag(userID, tokenHash, tag string) error {
+	_, err := db.sql.Exec(`INSERT INTO link_token_tags(token_hash, tag)
+		SELECT token_hash, ? FROM link_tokens WHERE token_hash = ? AND user_id = ?
+		ON CONFLICT(token_hash) DO UPDATE SET tag = excluded.tag`, tag, tokenHash, userID)
+	return err
+}
+
+// revokeTaggedTokens deletes the tagged tokens and records them revoked in
+// one transaction, then prunes revoked rows past the retention window.
+func (db *sqliteStore) revokeTaggedTokens(userID, tag string, now time.Time) ([]string, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT l.token_hash FROM link_tokens l
+		JOIN link_token_tags t ON t.token_hash = l.token_hash
+		WHERE l.user_id = ? AND t.tag = ?`, userID, tag)
+	if err != nil {
+		return nil, err
+	}
+	var hashes []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		hashes = append(hashes, h)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, h := range hashes {
+		if _, err := tx.Exec("DELETE FROM link_tokens WHERE token_hash = ?", h); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec("DELETE FROM link_token_tags WHERE token_hash = ?", h); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`INSERT INTO revoked_link_tokens(token_hash, revoked_at) VALUES(?, ?)
+			ON CONFLICT(token_hash) DO UPDATE SET revoked_at = excluded.revoked_at`, h, now.Unix()); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM revoked_link_tokens WHERE revoked_at < ?",
+		now.Add(-revokedTokenKeep).Unix()); err != nil {
+		return nil, err
+	}
+	return hashes, tx.Commit()
+}
+
+func (db *sqliteStore) linkTokenRevoked(tokenHash string) bool {
+	var at int64
+	if db.sql.QueryRow("SELECT revoked_at FROM revoked_link_tokens WHERE token_hash = ?", tokenHash).Scan(&at) != nil {
+		return false
+	}
+	return time.Unix(at, 0).After(time.Now().Add(-revokedTokenKeep))
 }
