@@ -129,6 +129,26 @@ public struct ApprovalInboxCard<Primary: ButtonStyle>: View {
     }
 }
 
+/// A plain accent-filled primary for hosts with no door geometry of their own
+/// (the inline approver banners): white on the accent colour, which holds
+/// contrast in light and dark.
+public struct ApprovalPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .fontWeight(.semibold)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .foregroundStyle(Color.white)
+            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .opacity((configuration.isPressed ? 0.75 : 1) * (enabled ? 1 : 0.55))
+            .contentShape(Rectangle())
+    }
+}
+
 /// The 6-digit code, grouped "123 456" for comparing by eye and read digit by
 /// digit to VoiceOver. Scales with Dynamic Type; shrinks rather than wraps.
 struct ApprovalCodeText: View {
