@@ -72,6 +72,25 @@ private — is `docs/secrets-vault.md`.
   GitHub OAuth flows as the Eleven app — no stored user material to read.
   *Rotate*: regenerate at the GitHub OAuth app, swap the env, restart; the
   per-provider pepper (covered above) is untouched.
+- 🤖 **Push relay token** (`LCHAT_PUSH_RELAY_TOKEN`, with
+  `LCHAT_PUSH_RELAY_URL`) — home's bearer auth to the APNs relay for
+  approval pings (approvalpush.go); minted with the relay's admin API under
+  the label `home`, exactly like an instance's. Both or neither. *Blast
+  radius*: fixed-word "Approve a new device?" banners to device tokens the
+  holder already knows (the relay owns the words). *Rotate*: mint a
+  replacement, swap home's env, restart, revoke the old.
+- 🤖 **VAPID keypair** (`LCHAT_HOME_VAPID_PUBLIC_KEY`,
+  `LCHAT_HOME_VAPID_PRIVATE_KEY`; optional `LCHAT_HOME_VAPID_SUBJECT`, the
+  contact address push services see, default admin@elevenmessenger.com) —
+  home's Web Push identity for approval pings to browsers. Unlike an
+  instance's self-minted keyfile, home takes it from env (it may run as
+  several replicas, and the S3 store carries no key file): mint once with
+  `home -gen-vapid` and seal both lines. Both or neither. *Blast radius*:
+  junk pushes to browsers subscribed to home; the service worker shows its
+  own fixed words whatever arrives. *Rotate*: mint a new pair, swap the
+  env, restart — existing browser subscriptions break and are re-made when
+  each person turns notifications on again (registrations of dead
+  subscriptions are pruned on the next ping).
 - **S3 backend credentials** (`AWS_*` when `LCHAT_HOME_STORE=s3`) — object
   access to the home bucket. *Blast radius*: read/overwrite vault ciphertext
   and WebAuthn public credentials; versioning keeps the last 5, so vandalism

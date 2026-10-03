@@ -389,7 +389,8 @@ in LChatCore and pinned; what's left is UI plus HTTP:
    v1.
 
 🤖 **Built natively (PR `native-approve-device`, stacked on this one): items
-1–3, iOS and Mac together; item 4 (push) is still owed.** LChatCore carries
+1–3, iOS and Mac together; 🤖 item 4 (push) is built in PR `approval-push` —
+§ Approval pushes, below.** LChatCore carries
 the shared logic so the two apps stay thin:
 
 - `HomeDeviceKey` — the app's own P-256 device key (keychain, ThisDeviceOnly,
@@ -420,6 +421,57 @@ inbox every 15 s while in the foreground (iOS) or active (Mac, one inbox for
 all windows) and shows a request inline — above the spaces list and the chat
 list on iOS, above the detail pane on the Mac — plus "Approve a new device"
 in the account menu (iOS) or the rail's menu (Mac), badged while one waits.
+
+## 🤖 Approval pushes
+
+**Decision (Paul, 2026-10-03):** home may store which devices' push
+registrations belong to an account, so a new device's approval request can
+ping the person's OTHER devices instead of waiting for one of them to have
+Eleven open. Built in PR `approval-push` (`home/approvalpush.go`,
+`homepush.js` + `home-sw.js`, LChatCore `HomePush`). The 15-second poll
+stays as the fallback for everything.
+
+- **Registering.** A signed-in, *unlocked* device registers its push
+  address with home under its link token (`POST /api/push/register`): the
+  iPhone app its APNs device token (at most daily, and on every new sign-in
+  or token); a browser its Web Push subscription, after the person taps
+  **Turn on notifications** in *Your devices*. One registration per link
+  token; it dies with the token — sign-out unregisters (`POST
+  /api/push/unregister`), a device removal's revocation drops it
+  (§ Removing a device), and home expires one it hasn't heard from in 60
+  days. Browser endpoints must be a known push service (FCM, Mozilla, Apple,
+  Windows) — the allowlist is home's SSRF guard.
+- **Pinging.** When a device opens a request (`POST /api/approvals`), home
+  pings every registered device of that account **except the one asking**
+  (matched by its link token), off the request path, at most a few times
+  per account before slowing to one every two minutes. iPhone: through the
+  central APNs relay with home's own relay token, asking for the relay's
+  fixed approval banner. Browser: a Web Push signed with home's VAPID pair,
+  shown by the home page's service worker (`/sw.js`). Dead addresses (410)
+  are pruned.
+- **Generic by construction.** "Approve a new device?" / "A device is asking
+  to open your spaces. Only approve it if you're signing in there right
+  now." — no device name, no code, nothing about the account. The words
+  live in `internal/apns` (APNs) and the service worker (web); **neither
+  reads anything from the push**, and the relay ignores any title/body a
+  caller sends on this path. Tapping opens the approval view: the app's
+  inbox (inline, as before), or the home page at `#approve`. The request
+  and its code are then fetched over the authenticated relay, exactly as
+  when polling.
+- **The Mac** has no APNs today (no push entitlement, and the relay signs
+  for the iPhone app's topic only), so it watches for requests itself —
+  every 15 s while Eleven is in front, every 60 s behind it — and raises the
+  same banner as a local notification when Eleven isn't frontmost, the way
+  it banners chat. Adding APNs to the Mac would need a Mac push entitlement
+  and a second relay topic; not in this change.
+- **What home newly holds (metadata, not content):** for each registered
+  device, its APNs device token (+ sandbox flag) or Web Push endpoint (+ the
+  subscription's two public encryption parameters), filed under the link
+  token that registered it — so home can tell which push addresses belong to
+  one account, and when an approval was asked for (it already knew that).
+  The APNs token is the same one every space the person is in already
+  holds. None of it opens anything. The relay, as before, sees a device
+  token and a fixed banner per push (`docs/push-relay.md`).
 
 ## 🤖 Removing a device (it sticks)
 
@@ -676,7 +728,7 @@ step, which is what makes this rung safe to gate on identity alone.
 |---|---|
 | Apple | that a SiwA user signs in, and when |
 | Mail provider | addresses + timing, at send time only (email class) |
-| Home server | blind indexes; one extra wrapped copy of the DEK per anchor; 🤖 an opaque device tag per link token and revoked-token hashes (§ Removing a device) |
+| Home server | blind indexes; one extra wrapped copy of the DEK per anchor; 🤖 an opaque device tag per link token and revoked-token hashes (§ Removing a device); each approving device's push address — APNs token or Web Push endpoint (§ Approval pushes) |
 | A guardian | everything their managed member can see (disclosed at creation) |
 | A found hardware key | nothing without its PIN — and the credential is revocable from the account |
 | A compromised home server | still nothing readable (invariant 4) |
@@ -701,7 +753,7 @@ Status per item as of 2026-07-22:
    device-held key is built** (2026-09-25, rung 1 for browsers), and
    **approve-from-another-device is built web↔web** (2026-10-03) and 🤖
    **natively** (PR `native-approve-device`: approve + consume on iOS and
-   Mac, any mix with the web; push still owed). **Partially shipped**
+   Mac, any mix with the web; 🤖 approval pushes in PR `approval-push`). **Partially shipped**
    otherwise:
    SiwA is live on web + both natives; the synced DEK is merged behind an
    off flag (#1144, device matrix owed). The web doors overshot the plan —
