@@ -12,6 +12,7 @@ import { appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/c
 import { planQuickForm } from "/static/quickform.js";
 import { startWelcome } from "/static/apps/welcome.js";
 import { showDiscover, createThread } from "/static/newchat.js";
+import { openInApp } from "/static/adddevice.js";
 
 // ---- one Eleven: the scripted flows and the live agent share a thread -------
 
@@ -148,6 +149,8 @@ export async function maybeStartWelcome() {
       openPendingThread,
       openGroups,
       openDiscover: () => showDiscover(),
+      // The finish's "Open the app" chip — the space menu's hand-over.
+      openInApp: () => openInApp(),
       openQuickForm: () => openWelcomeQuickForm(id, (pending.suggested || "").slice(0, 32)),
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);

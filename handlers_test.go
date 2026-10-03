@@ -1277,9 +1277,9 @@ func TestAppleAppSiteAssociation(t *testing.T) {
 	}
 }
 
-// The welcome page's "Get the app" URL is injected per instance; unset config
-// must substitute to empty (the page hides the button) — and the placeholder
-// must never leak to the client.
+// The welcome page's "Get the app" URL is injected per instance; an empty
+// value (the explicit opt-out) must substitute to empty (the page hides the
+// button) — and the placeholder must never leak to the client.
 func TestJoinPageAppStoreURL(t *testing.T) {
 	ts, s := newTestServer(t)
 	get := func() string {
@@ -1291,12 +1291,40 @@ func TestJoinPageAppStoreURL(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return string(b)
 	}
-	if body := get(); strings.Contains(body, "__APP_STORE_URL__") {
-		t.Fatal("join page leaks the __APP_STORE_URL__ placeholder")
+	if body := get(); strings.Contains(body, "__APP_STORE_URL__") || !strings.Contains(body, `data-store-url=""`) {
+		t.Fatal("an empty app store URL must substitute to empty, never leak the placeholder")
+	}
+	// Unset config: the public TestFlight beta, so the button shows by default.
+	s.appStoreURL = appStoreURLFromEnv("", false)
+	if body := get(); !strings.Contains(body, `data-store-url="`+defaultAppStoreURL+`"`) {
+		t.Fatal("join page missing the default (TestFlight) app store URL")
 	}
 	s.appStoreURL = "https://testflight.apple.com/join/xyz"
 	if body := get(); !strings.Contains(body, `data-store-url="https://testflight.apple.com/join/xyz"`) {
 		t.Fatal("join page missing configured app store URL")
+	}
+}
+
+// 🤖 LCHAT_APP_STORE_URL: unset → the public TestFlight beta; set → that
+// value (trimmed); set-but-empty → "" (the self-hoster's opt-out).
+func TestAppStoreURLFromEnv(t *testing.T) {
+	if defaultAppStoreURL != "https://testflight.apple.com/join/CZ71AmQV" {
+		t.Fatalf("defaultAppStoreURL = %q", defaultAppStoreURL)
+	}
+	for _, c := range []struct {
+		v    string
+		set  bool
+		want string
+	}{
+		{"", false, defaultAppStoreURL},
+		{"https://apps.apple.com/app/id1", true, "https://apps.apple.com/app/id1"},
+		{"  https://apps.apple.com/app/id1\n", true, "https://apps.apple.com/app/id1"},
+		{"", true, ""},
+		{"   ", true, ""},
+	} {
+		if got := appStoreURLFromEnv(c.v, c.set); got != c.want {
+			t.Errorf("appStoreURLFromEnv(%q, %v) = %q, want %q", c.v, c.set, got, c.want)
+		}
 	}
 }
 

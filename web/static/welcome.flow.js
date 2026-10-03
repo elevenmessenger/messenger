@@ -298,13 +298,41 @@ export default {
             },
             // The one honest parting warning for someone who chose "Not now":
             // plain consequences, no mechanism talk, and the way out right there.
+            // Device words natively, browser words on the web — the same split
+            // as the access step's pitch.
             {
-              if: { all: ["!accessBackedUp", "bridge.canEnrol"] },
+              if: { all: ["!accessBackedUp", "bridge.canEnrol", "native"] },
+              text:
+                "\n\nOne more reminder before you go: you haven't signed in yet, so your access to this space lives only on this device — if you lose it, there's no way back in. Sign in any time and you're safe.",
+            },
+            {
+              if: { all: ["!accessBackedUp", "bridge.canEnrol", "!native"] },
               text:
                 "\n\nOne more reminder before you go: you haven't signed in yet, so your access to this space lives only in this browser — if it's cleared or lost, there's no way back in. Sign in any time and you're safe.",
             },
           ],
           key: "q-finish",
+        },
+        // 🤖 Get the app: the web's parting pointer to the native app for THIS
+        // device (appOffer — the host's read of the browser: iPhone/iPad → the
+        // TestFlight beta, Mac → the DMG; unset on every other device, so the
+        // line simply isn't there). Never natively — they're already in it.
+        // It rides the finish rather than a step of its own on purpose: no
+        // extra question stands between a new member and their first chat,
+        // and because finish records its completion marker on ARRIVAL, no
+        // resume anywhere ever consults this device-local read (the #1179
+        // trap: a step skipped on a device signal, never recorded, so two
+        // clients disagree about where the conversation is).
+        // The promise goes only to members whose access is saved to their
+        // account — for anyone else "pick up where you left off" isn't true.
+        {
+          if: { all: ["!native", "appOffer.kind"] },
+          text: [
+            "Eleven also has an app for your {appOffer.device}.",
+            { if: "accessBackedUp", text: " Install it and sign in with the same Eleven account, and you'll pick up right where you left off." },
+            { if: "!accessBackedUp", text: " Once it's installed, tap Open the app and I'll hand this space straight over to it." },
+          ],
+          key: "q-app",
         },
         { text: "Where would you like to start?" },
       ],
@@ -327,6 +355,25 @@ export default {
         { if: "openGroups", label: "Browse open groups", advancing: false, effect: { verb: "openDiscover" } },
         // The tour is the web's guided overlay — web-only for now.
         { if: "!native", label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
+        // 🤖 The app chips (see the q-app bubble). Finish-line chips, so they
+        // stay live for a second try, and each opens OUTSIDE the conversation
+        // (a new tab for the download; the app's own confirm for the
+        // hand-over) — the chat never navigates away. They record nothing:
+        // the conversation is already over and recorded (finish, above), a
+        // download isn't conversation state, and a record needs a real step
+        // to name (the flow-purity test forbids dangling targets).
+        {
+          if: { all: ["!native", "appOffer.kind"] },
+          label: "Get the {appOffer.device} app",
+          advancing: false,
+          effect: { verb: "getApp", args: ["{appOffer.kind}"] },
+        },
+        {
+          if: { all: ["!native", "appOffer.kind"] },
+          label: "Open the app",
+          advancing: false,
+          effect: { verb: "openInApp" },
+        },
         // "Where would you like to start?" needs an answer that ISN'T a
         // destination: most people are finished, and every chip pointing
         // somewhere else made leaving feel like the one thing on offer.

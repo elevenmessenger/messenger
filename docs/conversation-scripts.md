@@ -141,7 +141,10 @@ Two engines, one spec. Each platform implements:
 - **The bridge verbs** — the closed set of side effects a script may name:
   `setMyName, setGroupName, setContactEmail, adoptServerPhoto,
   adoptProfilePhoto, setUserInvites, savePasskey, markSetupComplete,
-  markWelcomeDone, deferBackupReminders, openThread, startTour` — plus the
+  markWelcomeDone, deferBackupReminders, openThread, startTour` (and, web
+  only, welcome's finish-line `getApp(kind)` + `openInApp` — the flow names
+  an app *kind*, never a URL; the links live in `ui.js` `APP_DOWNLOADS`, and
+  native treats both as quiet no-ops) — plus the
   read-only **context bag**: `space.*`, `suggested`, `inviterName`,
   `adminName`, `bridge.enrolled`, `bridge.myName`. Each verb's result enum is
   part of the contract. A script can *only* name these verbs; an unknown verb
