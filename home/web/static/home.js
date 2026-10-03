@@ -59,6 +59,9 @@ import {
   PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
 } from "/static/sessionreuse.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
+import {
+  currentPushState, enableApprovalPush, refreshApprovalPush, disableApprovalPush,
+} from "/static/homepush.js";
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 
 // ---- session state ----------------------------------------------------------
@@ -398,6 +401,9 @@ async function ensureDeviceWrap({ explicit = false } = {}) {
 async function bindThisDevice() {
   if (!state.token || !dekKey || !device || !vault || vault.version === "0") return;
   if (!deviceEntryOf(vault.keys, device)) return;
+  // 🤖 An unlocked landing also keeps this browser's approval-push
+  // registration alive at home, if it has one (homepush.js; at most daily).
+  refreshApprovalPush(state.token);
   try {
     const tag = await deviceSessionTag(await deviceRevokeKey(dekKey, device.id));
     if (sessionStorage.getItem("home_bound") === tag) return;
@@ -1685,6 +1691,9 @@ function signOut({ removed = false } = {}) {
   const known = device;
   device = null;
   (async () => {
+    // 🤖 No more approval pushes here (homepush.js) — home forgets this
+    // browser's registration (a removal's revocation already did).
+    await disableApprovalPush(retiringToken).catch(() => {});
     const rec = known || await loadDevice();
     await forgetDevice();
     if (retiringToken && rec) await removeKeyEntry(retiringToken, DEVICE_PREFIX + rec.id);
@@ -1845,6 +1854,46 @@ function renderDevices() {
     ? (others === 1 ? "1 other way to unlock is set up, too." : others.toLocaleString() + " other ways to unlock are set up, too.")
     : "";
   $("devices-add").classList.toggle("hidden", !window.PublicKeyCredential || !(vault && dekKey));
+  paintPushRow();
+}
+
+// 🤖 Approval pushes on this browser (homepush.js): "Turn on notifications"
+// so a new device asking to open your spaces pings here, rather than
+// waiting for this page to be open. Only an unlocked browser offers it —
+// only it can approve.
+const PUSH_COPY = {
+  off: "Get a notification on this browser when a new device asks to open your spaces.",
+  on: "This browser gets a notification when a new device asks to open your spaces.",
+  blocked: "Notifications are blocked for this site in your browser’s settings.",
+};
+async function paintPushRow() {
+  const box = $("devices-push");
+  const st = vault && dekKey && vault.version !== "0" ? await currentPushState() : "unsupported";
+  box.classList.toggle("hidden", st === "unsupported");
+  if (st === "unsupported") return;
+  $("devices-push-note").textContent = PUSH_COPY[st];
+  $("devices-push-on").classList.toggle("hidden", st !== "off");
+  $("devices-push-off").classList.toggle("hidden", st !== "on");
+}
+async function turnOnPush() {
+  const btn = $("devices-push-on");
+  btn.disabled = true;
+  devicesStatus("");
+  try {
+    const ok = await enableApprovalPush(state.token);
+    if (!ok) devicesStatus("Notifications weren’t turned on — your browser may have said no.", "error");
+  } catch {
+    devicesStatus("Couldn’t turn on notifications — try again.", "error");
+  } finally {
+    btn.disabled = false;
+  }
+  await paintPushRow();
+  ($("devices-push-off").classList.contains("hidden") ? $("devices-push-on") : $("devices-push-off")).focus();
+}
+async function turnOffPush() {
+  await disableApprovalPush(state.token).catch(() => {});
+  await paintPushRow();
+  if (!$("devices-push-on").classList.contains("hidden")) $("devices-push-on").focus();
 }
 
 function deviceRow(d) {
@@ -2014,7 +2063,8 @@ function paintUnlockNudge() {
 // Two halves on one page. A SEALED browser (signed in, no key) asks: it opens
 // a request, shows the code, and adopts the DEK only once the person taps
 // "The codes match" AND the other device approved. An UNLOCKED browser
-// notices the request (a poll while the list is on screen — no push infra
+// notices the request (a poll while the list is on screen; 🤖 an approval
+// push from home — homepush.js — only makes it look sooner; no push infra
 // yet), pins the request's commitment BEFORE contributing, shows the code,
 // and on "Approve" wraps the DEK to the new browser's key. The relay
 // (home/approvals.go) only ever carries opaque values; the threat analysis
@@ -5477,6 +5527,18 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && canApprove() && ap.phase === "idle") scheduleInbox(0);
 });
 $("devices-back").addEventListener("click", closeDevices);
+$("devices-push-on").addEventListener("click", turnOnPush);
+$("devices-push-off").addEventListener("click", turnOffPush);
+// 🤖 An approval notification tapped while this page is already open: the
+// service worker focuses it and says so — look at the inbox now.
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    if (e.data && e.data.type === "eleven-approval" && canApprove() && ap.phase === "idle") scheduleInbox(0);
+  });
+}
+// …and opened from one: #approve has done its job once the list (which
+// checks the inbox as it appears) is up — drop it from the address.
+if (location.hash === "#approve") history.replaceState(null, "", location.pathname + location.search);
 $("devices-add").addEventListener("click", startAddUnlock);
 $("unlock-nudge-add").addEventListener("click", startAddUnlock);
 $("unlock-nudge-later").addEventListener("click", () => {
