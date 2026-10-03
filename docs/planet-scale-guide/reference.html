@@ -149,7 +149,7 @@
   <tr><td><code>LCHAT_CLOUD_BASE_DOMAIN</code></td><td>required</td><td>Domain new spaces are created under (needs wildcard DNS).</td></tr>
   <tr><td><code>LCHAT_CLOUD_REGION</code></td><td>unset (agnostic)</td><td>Stamps each newly-provisioned space&rsquo;s <code>home_region</code>, so it is placed in this region from first wake. <a href="mesh.html#region-neutral">Part 07</a>.</td></tr>
   <tr><td><code>LCHAT_CLOUD_ID_LEDGER</code></td><td><code>0</code> (local ids)</td><td>When truthy, mint hostnames from the shared S3-backed global id counter (so region-neutral names never collide across regions) instead of the local DB primary key. Explicit opt-in: enabling it for a namespace that already has spaces needs the counter seeded above the current max first. <a href="mesh.html#region-neutral">Part 07</a>.</td></tr>
-  <tr><td><code>LCHAT_CLOUD_QUOTA</code></td><td>3</td><td>Free spaces each requesting user may hold at once.</td></tr>
+  <tr><td><code>LCHAT_CLOUD_QUOTA</code></td><td>0 (no limit)</td><td>Operator abuse lever: free spaces each requesting user may hold at once. Off by default — creating a space is never gated on payment.</td></tr>
   <tr><td><code>LCHAT_CLOUD_MAX_CREATES_PER_DAY</code></td><td>0 (uncapped)</td><td>Fleet-wide daily creation circuit breaker.</td></tr>
   <tr><td><code>LCHAT_CLOUD_REAP_AFTER_DAYS</code></td><td>0 (reaper off)</td><td>Age before a never-claimed space is reclaimable. <a href="spaces.html#reaper">Part 05</a>.</td></tr>
   <tr><td><code>LCHAT_CLOUD_REAP_INTERVAL_HOURS</code> / <code>LCHAT_CLOUD_REAP_MAX_PER_SWEEP</code> / <code>LCHAT_CLOUD_REAP_DRY_RUN</code></td><td>6 / 5 / off</td><td>Reaper sweep cadence / per-sweep cap / log-only mode.</td></tr>

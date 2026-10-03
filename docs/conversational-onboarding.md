@@ -144,17 +144,25 @@ role-based auth):
    hosted instances it takes effect; on self-hosted it's a preference the
    sidecar respects when one exists.
 6. **Can people invite other people?** → `user_invites` (exists).
-7. **Who is this space for?** (#1374) — the plan question, moved here from the
-   create flow so creating is never pay-gated. Web-only, and only when home's
-   public `/api/pricebook` answers with tiers (native wrappers and self-hosted
-   spaces never see it); a paid answer becomes a "Set up your plan" chip on
-   the finish line that hands off to home's upgrade picker. The space runs
-   free until that tap.
-8. **The key ceremony** (next section) — deliberately near-last, so it's the
-   note the setup ends on.
+7. **The key ceremony** (next section).
+8. **"That's it — your space is ready"**, with the Admin hop (and, web, the
+   tour) as chips.
+9. **The plans beat — always the last thing Eleven talks about** (Paul,
+   2026-10-03; replaces #1374's mid-flow "who is this space for?" step).
+   Creating a space is never gated on paying, so this is where cost comes up:
+   the free tier said plainly (every feature, no member limit, the free
+   storage allowance, kept free by the spaces that pay), then the paid plans
+   talked through — names, prices and allowances rendered from home's public
+   `/api/pricebook` (`planbook.js` / `PlanBook.swift`; localised, never a
+   figure in the script). Chips: **See the paid plans** (opens home's upgrade
+   picker for this space — a new tab on web, the system browser on Mac and
+   iOS) and **Keep it free**. Runs on web, Mac and iOS; only for a free cloud
+   space (skipped when paid, a demo, or self-hosted); a free-tier line alone
+   when the book is unreachable. The answer is recorded on step `plans`.
 
-On completion the script sets `setup_complete` and hands over: "you can change
-any of this later — I've put an **Admin** app in your sidebar."
+On completion — after the plans beat — the script records `finish`, sets
+`setup_complete`, and signs off ("You're all set…"). Writing the completion
+marker last means an interrupted plans beat resumes on every surface.
 
 Answers are captured the `/tutorial` way — the script asks, and either a chip
 tap or the next composer submit is consumed as the answer (deterministic

@@ -86,9 +86,9 @@
         <tbody id="prices"></tbody>
       </table>
     </div>
-    <p class="note" style="margin-top:10px">What paying buys today: the space
-    stops counting toward the account’s free-space limit, it is never reclaimed
-    as unused, and it carries a larger storage allowance (below).</p>
+    <p class="note" style="margin-top:10px">What paying buys today: a larger
+    storage allowance (below), a space that is never reclaimed as unused, and
+    the margin that keeps free spaces free. Creating a space never needs a plan.</p>
   </section>
 
   <section aria-labelledby="h-storage">
@@ -278,10 +278,16 @@ function render(d) {
       cell("td", "num", gbFmt(s.gb) + (s.per_seat ? " per person (pooled)" : "")));
     storage.append(tr);
   }
+  // 0 = no per-account limit (the default since 2026-10-03: creating a space
+  // is never gated on paying); a positive figure is an operator abuse cap.
   const q = d.free_spaces_per_account;
-  $("quota-note").textContent = "Space creation is also gated by an account quota ("
-    + n1.format(q) + (q === 1 ? " free space" : " free spaces")
-    + "; paid spaces don’t count) and, when enabled, a proof-of-work per creation.";
+  $("quota-note").textContent = q > 0
+    ? "Space creation is also gated by an account quota ("
+      + n1.format(q) + (q === 1 ? " free space" : " free spaces")
+      + "; paid spaces don’t count) and, when enabled, a proof-of-work per creation."
+    : "Creating a space is free and never needs a plan — there’s no per-account limit. "
+      + "Creation is guarded instead by a proof-of-work per creation (when enabled), "
+      + "a fleet-wide daily budget, and the free pool’s pause when it runs short.";
 
   const rates = $("rates");
   rates.replaceChildren();

@@ -894,9 +894,16 @@ only that the space is upgraded; each space's subscription stands alone, so no
 billing identity links spaces together. What a plan changes today: the
 **storage allowance** (shown on the home page; a full space pauses new
 photo/file uploads — nothing is ever deleted, and messages keep working), the
-**off-server backup cadence** (§20), exemption from the free three-space
-limit, and never being reclaimed as unused. Self-hosted servers have none of
-this — there's nothing to upsell.
+**off-server backup cadence** (§20), and never being reclaimed as unused.
+Self-hosted servers have none of this — there's nothing to upsell.
+
+**Creating a space is always free** — no plan is needed and there's no limit
+on how many free spaces someone can make. A free space gets every feature and
+no limit on members; paying buys more storage and helps keep free spaces free.
+The plans come up at the **end of the setup conversation**: after the space is
+set up, the scripted setup explains the free tier, lists the paid plans with
+their prices, and offers a "See the paid plans" button that opens the plans
+page on the home server (the same Upgrade picker, for that space).
 
 **Your rule from §23 applies everywhere:** describe *where* upgrading happens;
 never paste a checkout, payment, or pricing link into chat.

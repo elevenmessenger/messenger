@@ -15,8 +15,8 @@ nothing) — that anyone can create **without an account**, and that the system
 `lchat try` trials (which mint `try-*.11relay.com` and die with the gateway):
 zero-commitment, self-destructing, honest about both.
 
-Why it exists when every account already gets one persistent free space
-(`LCHAT_CLOUD_QUOTA=1`): the demo is *try before passkey*. It removes the last
+Why it exists when every account can already create persistent free spaces
+(no per-account limit since 2026-10-03): the demo is *try before passkey*. It removes the last
 step between "curious" and "typing in a real space" — and its claim path is
 the conversion funnel.
 
@@ -38,10 +38,11 @@ is one passkey away.
    inline (never a floating toast) and survives every view.
 3. **Claim (the happy exit).** Claim = sign in / create a passkey account on
    home, which converts the row `demo → free` (or straight to paid): the TTL
-   is cleared, S3 replication turns on, the space starts counting against the
-   account's free quota. If the account's free slot is already taken, the
-   claim surface offers the same choices as a quota-blocked create today:
-   reclaim your own dead weight, or upgrade. Data is kept intact either way.
+   is cleared, S3 replication turns on, and the space is the account's like
+   any free space. (Only if an operator has set a free-space quota does a
+   claim count against it, offering the same way out as a quota-blocked
+   create: reclaim your own dead weight. Never "upgrade" — creating or
+   keeping a space is never gated on payment.) Data is kept intact either way.
 4. **Reap (the default exit).** At `created_at + 24h` the reaper deletes the
    instance. Unconditionally: content does not protect a demo (unlike the
    never-set-up rule for real spaces), because the 24h death was disclosed at

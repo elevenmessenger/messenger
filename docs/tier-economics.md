@@ -37,9 +37,11 @@ Living doc: the *formulas* are the contract; the *numbers* are a snapshot
 | Community & Friends | €0.11 per member per year, €11 minimum (first 100 members included) | annual only, per member |
 | Business | €11 per person per year | annual only, per seat |
 
-What paying buys today: the space stops counting toward the account's
-three-space creation limit, it is never reclaimed as unused, and it carries a
-larger storage allowance (below).
+What paying buys today: a larger storage allowance (below), a space that is
+never reclaimed as unused, and the margin that keeps free spaces free.
+**Creating a space never needs a plan** (decided 2026-10-03): there is no
+per-account limit on free spaces, and Eleven talks the paid plans through at
+the end of each new space's setup conversation instead.
 
 ## Per-seat Business (decided 2026-07-22)
 
@@ -78,9 +80,12 @@ continuously *becomes* the old plan. Mechanics, all held by the provisioner
 
 ## Storage allowances (as of 2026-07-14 — margin-derived)
 
-Space creation is also gated by an account quota (3 free spaces; paid spaces
-don't count) and, when the home server enables it, a hashcash proof-of-work
-per creation — the anti-Sybil cost that runs inside the create animation.
+Space creation is never gated on payment and has no per-account quota by
+default (`LCHAT_CLOUD_QUOTA` survives only as an operator abuse lever, 0 = no
+limit). What bounds it instead: when the home server enables it, a hashcash
+proof-of-work per creation — the anti-Sybil cost that runs inside the create
+animation — plus the fleet-wide daily creation budget, the free pool's pause
+under pressure (docs/free-pool.md), and the reaper for never-set-up spaces.
 
 Allowances are **a function of margin** (Paul's 80/20 rule, 2026-07-14): an
 allowance is the storage a space could fill *forever* with the tier still
