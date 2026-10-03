@@ -30,6 +30,12 @@ public struct HomeSession: Codable {
     public var token: String        // home link token — transport auth, NOT a key
     public var credentialID: String // which enrolled passkey wraps our DEK
     public var dekB64: String       // the backup blob's DEK (base64url raw bytes)
+    /// 🤖 True while this DEK was MINTED here for an account with no vault
+    /// and nothing has been written under it yet (a fresh Apple/email/OIDC
+    /// account — HomeSync.landAnchor). Only such a session may create the
+    /// account's first vault (on the first space save); if another device
+    /// creates one first, this session demotes to sealed instead.
+    public var fresh: Bool?
 
     public var dek: SymmetricKey? {
         guard !dekB64.isEmpty else { return nil }   // anchor sessions carry no DEK
@@ -67,11 +73,23 @@ public enum HomeSessionStore {
 
     @discardableResult
     public static func save(_ session: HomeSession) -> Bool {
-        Keychain.save(session, account: account)
+        defer { announce() }
+        return Keychain.save(session, account: account)
     }
 
     public static func clear() {
         Keychain.clear(account: account)
+        announce()
+    }
+
+    /// 🤖 Posted (on main) whenever the stored session changes — including
+    /// the quiet ones sync makes in the background (a fresh vault's first
+    /// write, a demotion to sealed), so every surface's published flags
+    /// follow without each one polling the keychain.
+    public static let didChange = Notification.Name("lchat.home.session.didChange")
+
+    private static func announce() {
+        DispatchQueue.main.async { NotificationCenter.default.post(name: didChange, object: nil) }
     }
 }
 
@@ -80,8 +98,12 @@ public enum HomeSync {
     /// Serialised on a single task chain so two quick star-taps can't interleave
     /// their read-modify-write cycles and drop one.
     public static func pushSoon(instances: [SavedInstance]) {
-        guard let session = HomeSessionStore.load() else { return }
+        guard HomeSessionStore.load() != nil else { return }
         queue = (queue ?? Task {}).then {
+            // 🤖 Read the session when the push RUNS, not when it was queued:
+            // an earlier push in the chain may have written the first vault
+            // (clearing `fresh`) or demoted the session to sealed.
+            guard let session = HomeSessionStore.load() else { return }
             await push(instances: instances, session: session)
         }
     }
@@ -97,8 +119,14 @@ public enum HomeSync {
         guard let session = HomeSessionStore.load(), let dek = session.dek else { return nil }
         if let last = lastPull, Date().timeIntervalSince(last) < minInterval { return nil }
         lastPull = Date()
-        guard let fetch = try? await HomeClient().fetchBlob(token: session.token),
-              let contents = try? HomeVault.open(fetch.bytes, dek: dek) else { return nil }
+        guard let fetch = try? await HomeClient().fetchBlob(token: session.token) else { return nil }
+        guard let contents = try? HomeVault.open(fetch.bytes, dek: dek) else {
+            // 🤖 A fresh DEK that doesn't open the vault: another device made
+            // the account's vault first — this one is sealed, not empty.
+            if session.fresh == true { demote(session) }
+            return nil
+        }
+        if session.fresh == true { markWritten(session) }
         return contents
     }
 
@@ -116,8 +144,31 @@ public enum HomeSync {
                             client: HomeClient = HomeClient()) async -> Bool {
         guard let dek = session.dek else { return false }
         for _ in 0..<2 {
-            guard let fetch = try? await client.fetchBlob(token: session.token),
-                  let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else { return false }
+            let fetched: HomeClient.BlobFetch?
+            do { fetched = try await client.fetchBlob(token: session.token) } catch { return false }
+            guard let fetch = fetched else {
+                // 🤖 No vault yet. Only a session that MINTED its DEK for this
+                // blob-less account may create one, and only once there's a
+                // space to save — nothing is written before that, so
+                // blob-existence stays home's creation-eligibility gate (the
+                // web's startVaultHere rule).
+                guard session.fresh == true, !instances.isEmpty else { return false }
+                switch await createFirstVault(instances: instances, session: session, dek: dek,
+                                              client: client) {
+                case .landed:
+                    markWritten(session)
+                    return true
+                case .raced:
+                    continue // another device wrote first — refetch (and likely demote)
+                case .failed:
+                    return false
+                }
+            }
+            guard let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else {
+                if session.fresh == true { demote(session) }
+                return false
+            }
+            if session.fresh == true { markWritten(session) }
 
             let patched = patchedVault(obj, instances: instances)
             guard let sealed = try? HomeVault.sealRawObject(patched, existingEnvelope: fetch.bytes,
