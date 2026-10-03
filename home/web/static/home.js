@@ -1691,11 +1691,12 @@ function signOut({ removed = false } = {}) {
   const known = device;
   device = null;
   (async () => {
-    // 🤖 No more approval pushes here (homepush.js) — home forgets this
-    // browser's registration (a removal's revocation already did).
-    await disableApprovalPush(retiringToken).catch(() => {});
     const rec = known || await loadDevice();
-    await forgetDevice();
+    await forgetDevice(); // first: nothing below may delay forgetting the key
+    // 🤖 No more approval pushes here (homepush.js) — home forgets this
+    // browser's registration (a removal's revocation already did). Runs
+    // beside the wrap retirement, never in front of it.
+    disableApprovalPush(retiringToken).catch(() => {});
     if (retiringToken && rec) await removeKeyEntry(retiringToken, DEVICE_PREFIX + rec.id);
   })().catch(() => {});
   sessionStorage.removeItem("home_bound");

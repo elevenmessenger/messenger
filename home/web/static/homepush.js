@@ -138,7 +138,11 @@ export async function disableApprovalPush(token) {
   try { localStorage.removeItem(LAST_KEY); } catch { /* nothing stored */ }
   if (token) {
     try {
-      await fetch("/api/push/unregister", { method: "POST", headers: { Authorization: "Bearer " + token } });
+      await fetch("/api/push/unregister", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token },
+        signal: AbortSignal.timeout(5000), // sign-out must not hang on it
+      });
     } catch { /* home expires it anyway */ }
   }
   const sub = await existingSubscription();
