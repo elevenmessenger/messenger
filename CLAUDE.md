@@ -693,6 +693,10 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 
 ```sh
 ./tools/dev build mac              # Build native Mac app (xcodebuild)
+./tools/dev build mac --release    # …Release config (Products/Release) — for judging
+                                   #  real speed; Debug SwiftUI is far slower. Real
+                                   #  bundle id: quit the installed app first, never
+                                   #  copy it to /Applications
 ./tools/dev build ios              # Build native iOS app (xcodebuild)
 ./tools/dev run mac                # Launch the Mac app
 ./tools/dev run ios                # Run iOS app on simulator
