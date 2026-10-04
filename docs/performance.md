@@ -228,8 +228,11 @@ rows:
   200 to 1,000 rows, against classic's ×6). The likely fix is one hover
   tracker for the whole feed that maps the pointer to a row through the row
   frames the feed already keeps — a change in LChatCore, not made here.
-- The render window bounds both: with it, gather's costs no longer grow with
-  loaded history (1,000 ÷ 200 ≈ 1.0–1.15 for every trigger).
+- The render window bounds both: with it, neither theme's costs grow with
+  loaded history. In the branch's final run (`ba1bc886`, all scenarios) the
+  1,000 ÷ 200 CPU ratio was 0.95–1.09 for every gather trigger and 0.88–1.14
+  for classic, with rows built and layout probes ×1.00; in the all-rows
+  layout the same triggers ran ×1.9–5.9 (classic) and ×2.8–8.3 (gather).
 
 ## Known costs, not yet fixed
 

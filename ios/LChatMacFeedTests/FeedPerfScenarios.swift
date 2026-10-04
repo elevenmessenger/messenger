@@ -46,21 +46,22 @@ final class FeedPerfScenarios: FeedPerfTestCase {
     func testClassicAllRows() throws { try requested(); matrix(theme: "classic", layout: "all") }
     func testGatherAllRows() throws { try requested(); matrix(theme: "gather", layout: "all") }
 
-    // What RootView's window-level modifiers cost over a feed with every row
-    // laid out — where a window-wide preference walk shows (see
-    // FeedPerfGateTests.testWindowLevelModifiersDoNotWalkTheFeed).
+    // The same feed WITHOUT RootView's window-level modifiers, every row laid
+    // out: set against testClassicAllRows' readings (chrome on, otherwise
+    // identical), the difference is what the window level costs — where a
+    // window-wide preference walk would show (see
+    // FeedPerfGateTests.testWindowLevelModifiersDoNotWalkTheFeed). Bare only,
+    // so no reading here shares a key with the matrix's.
     func testWindowChrome() throws {
         try requested()
         setTheme("classic")
         setLayout("all")
         for rows in [200, 1000] {
-            for chrome in [false, true] {
-                let f = mountStage(rows: rows, chrome: chrome)
-                report("keystroke", theme: "classic", layout: "all", rows: rows, chrome: chrome, keystroke(f))
-                report("arrival", theme: "classic", layout: "all", rows: rows, chrome: chrome, arrival(f))
-                report("switch", theme: "classic", layout: "all", rows: rows, chrome: chrome, switchThread(f))
-                retireWindow()
-            }
+            let f = mountStage(rows: rows, chrome: false)
+            report("keystroke", theme: "classic", layout: "all", rows: rows, chrome: false, keystroke(f))
+            report("arrival", theme: "classic", layout: "all", rows: rows, chrome: false, arrival(f))
+            report("switch", theme: "classic", layout: "all", rows: rows, chrome: false, switchThread(f))
+            retireWindow()
         }
     }
 }
