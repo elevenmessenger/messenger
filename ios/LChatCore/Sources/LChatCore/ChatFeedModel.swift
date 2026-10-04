@@ -356,6 +356,20 @@ public final class ChatFeedModel: ObservableObject {
         if let messages { self.messages = messages; ready = true }
         if let typing { self.typing = typing }
     }
+
+    // 🤖 The live-frame path without a socket, for FoldCostGateTests: feed a
+    // frame exactly as ChatSocket.onFrame would, then wait for its off-main
+    // decrypt and main-actor fold to land. The settle loops because a fold
+    // can enqueue more work behind itself; once the chain's tail stops
+    // changing, every frame handed in so far has folded.
+    public func _testApply(_ frame: ChatSocket.Frame) { apply(frame) }
+
+    public func _testSettle() async {
+        while let tail = offMainChain {
+            await tail.value
+            if offMainChain == tail { return }
+        }
+    }
     #endif
 
     /// Where an attachment's encrypted bytes live + the key to open them — an

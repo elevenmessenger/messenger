@@ -206,6 +206,9 @@ public final class NativeFeedModelCache {
             model.integrity = integrityMonitor(for: instance)
             if catchUp, Date().timeIntervalSince(entry.lastCatchUp) > 2 {
                 entry.lastCatchUp = Date()
+                #if DEBUG
+                _testCatchUps += 1
+                #endif
                 Task { await model.catchUpFromStore() }
             }
             entries[key] = entry
@@ -270,6 +273,39 @@ public final class NativeFeedModelCache {
         entries.removeValue(forKey: key)?.model.stop()
         anchors.removeValue(forKey: key)
     }
+
+    #if DEBUG
+    // 🤖 Seams for NativeFeedModelCacheGateTests. The cache is a process-wide
+    // singleton, so tests reset it around themselves; catch-ups are counted
+    // where they're scheduled because one on an unready model is a no-op
+    // nothing else can observe; and recency is set explicitly, both to beat
+    // the 2s catch-up throttle (which would otherwise hide a second catch-up)
+    // and so eviction order never rests on two Date() calls differing.
+    public private(set) var _testCatchUps = 0
+
+    public func _testReset() {
+        for entry in entries.values { entry.model.stop() }
+        entries.removeAll()
+        anchors.removeAll()
+        lastServedKey = nil
+        _testCatchUps = 0
+    }
+
+    public func _testIsParked(instance instanceID: String, thread threadID: String) -> Bool {
+        entries[instanceID + "|" + threadID] != nil
+    }
+
+    public func _testLastUsed(instance instanceID: String, thread threadID: String) -> Date? {
+        entries[instanceID + "|" + threadID]?.lastUsed
+    }
+
+    /// Backdate a parked entry: its recency, and its last catch-up past the throttle.
+    public func _testAge(instance instanceID: String, thread threadID: String, lastUsed: Date) {
+        let key = instanceID + "|" + threadID
+        entries[key]?.lastUsed = lastUsed
+        entries[key]?.lastCatchUp = .distantPast
+    }
+    #endif
 
     private func evictIfNeeded() {
         while entries.count > maxEntries,
