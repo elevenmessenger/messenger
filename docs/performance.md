@@ -1,0 +1,241 @@
+# 🤖 Mac feed performance: gates, measurements, profiles
+
+The Mac app got slow without anyone noticing, one reasonable change at a time:
+`sample` of the Debug app switching between long chats (October 2026) had the
+main thread ~98% busy. Nothing on a PR would have caught it — there is no CI,
+and "it feels fine on my machine" doesn't scale with history. This page is the
+protection that replaced hope: three tools, all run by hand, all readable in
+one sitting.
+
+| Tool | What it answers | When |
+|---|---|---|
+| `./tools/dev test macfeed` | Did the feed's work change *shape*? (counted, never timed) | every PR touching the feed |
+| `./tools/dev perf mac` | How much main-thread CPU does each trigger cost, and how did this branch move it? | PRs touching `NativeFeedView` / `ChatFeedModel` / `RootView` / a theme |
+| `./tools/dev perf sample` | Where is the running app spending its main thread right now? | when something feels slow |
+
+The convention (CLAUDE.md § Conventions): a PR touching `NativeFeedView`,
+`ChatFeedModel`, `RootView` or a theme runs `./tools/dev test macfeed` and
+pastes the `./tools/dev perf mac` table for base and branch into the PR body.
+
+## The gates (`./tools/dev test macfeed`)
+
+`ios/LChatMacFeedTests/FeedPerfGateTests.swift`, in the default suite. They
+mount the REAL `NativeFeedView` the way the app does — behind the container's
+`.equatable()`, re-initialised by container publishes, under RootView's own
+window-level modifiers — and assert **counts** read from DEBUG counters
+(`NativeFeedView._testRowBodies` / `_testFeedPasses` / `_testGatherFilters`,
+`WindowPreferenceCounters`). No clock is read, so a red gate means the work
+changed shape, never that the machine was busy.
+
+What they guarantee, for the shipping layout (60-row render window, classic
+theme):
+
+- a **thread switch** or **first open** builds about one window of rows
+  (≤ 120 — each row is built twice per mount, see below), and *the same
+  number* at 1,000 loaded rows as at 200;
+- an **arrival** builds the new row (≤ 2), not the feed;
+- a **keystroke**, a **presence/sidebar publish** and an **unrelated
+  MacAppState publish** build no rows and don't even re-run the feed's row
+  list;
+- a **Text Size change** rebuilds no row bodies (the size reaches rows through
+  the environment);
+- **scrolling back** to the window's top widens it by one window, not to the
+  top of history;
+- RootView's **window-level modifiers** combine no preference key across the
+  feed's rows.
+
+Every gate has been seen to fail; its comment says how, with the numbers. In
+short: turning the render window off sends the switch/first-open gates to
+2,000 rows; forcing `FeedRow.==` false sends arrival to 64 and Text Size to
+60; forcing `NativeFeedView.==` false makes presence and app publishes re-run
+the feed; reading `draft` in the row list makes keystrokes re-run it; widening
+to the top builds 940 rows; and the pre-#1572 rail-tooltip read at the window
+root combines `RailTooltipKey` 128× per arrival (0 today).
+
+Run just the gates while iterating: `./tools/dev test macfeed FeedPerfGateTests`.
+
+The full suite runs in two host processes: `WebFileUploadTests` gets its own.
+After the rest of the suite has mounted its long feeds in one process, that
+class's first test crashes (`EXC_BAD_ACCESS` in the test method as its
+`NSOpenPanel` subclass comes up) — seen after `FeedScaleTests` and again after
+the gates; every class passes alone and in pairs, and the cause is not yet
+found. Isolating it keeps a red run meaning a real failure.
+
+### Window-level modifiers live in one place
+
+A preference read (`overlayPreferenceValue`, `onPreferenceChange`) or a drop
+region (`onDrop`) high in the view tree makes SwiftUI combine that preference
+across *everything beneath it* — every row of every mounted feed — on each
+update. Those walks don't run any row bodies, so the feed-only harness could
+never see them. So RootView's window-level reads and drop surfaces are two
+shared ViewModifiers, `RootWindowChrome` and `DetailDropNet`
+(`ios/LChatMac/RootView.swift`): RootView applies them, and the harness applies
+the *same* ones over a long feed. **Anything new at window level that reads a
+preference or declares a drop region goes in one of them.**
+
+One gap, stated plainly: the drop net's walk combines a private SwiftUI
+preference (`DropDestinationCustomConfigurationPref`) that no counter can
+reach, and its CPU cost in the harness was inside the noise. It is covered by
+the rule above and by `perf sample` (below), not by a gate.
+
+## Measuring (`./tools/dev perf mac`)
+
+```sh
+git switch mac-feed-lazy-again && ./tools/dev perf mac   # the base
+git switch my-branch          && ./tools/dev perf mac   # the branch: prints Δ vs the base run
+```
+
+It runs `FeedPerfScenarios` in its own xcodebuild (a few minutes; Debug — the
+test host needs a testable build): every trigger × theme (classic, gather) ×
+layout (`window` = the shipping render window, `all` = every loaded row, a
+stand-in for the feed before #1573) × 200 and 1,000 loaded rows, plus
+RootView's window-level modifiers on/off over an all-rows feed. Narrow it with
+test names (`./tools/dev perf mac testGatherWindow`); compare against a
+specific earlier run with `--against <sha>`.
+
+Each run is appended (git sha, dirty flag, machine model, results) to
+`<git common dir>/lchat-perf/mac-history.jsonl` — inside `.git`, so it is
+never committed and every worktree of the clone shares it (a run on main and a
+run on a branch checked out elsewhere compare). `LCHAT_PERF_HISTORY` overrides
+the path. There are deliberately **no committed baseline numbers**: CPU time
+only compares on one machine.
+
+Reading the table:
+
+```
+scenario     theme    layout   rows  chrome    cpu ms   Δcpu  rows built     Δ  passes  filters
+switch       classic  window   1000  yes        320.7   +44%         120     0       5        0
+```
+
+- **cpu ms** — the median main-thread CPU time (`CLOCK_THREAD_CPUTIME_ID`)
+  over the trigger's repeats. CPU, not wall time: the settle loops wait on
+  `asyncAfter` beats, and wall time would mostly measure sleeps.
+- **Δcpu** — against the matched reading of the previous run on this machine.
+  Swings of ±20% are noise (a build or the real app running beside it);
+  believe a Δ that repeats.
+- **rows built / passes / filters** — the counts the gates use: row bodies
+  built, feed row-list passes, gather whole-history filters (worst repeat).
+  These are exact; a Δ here is real.
+- The **1,000 ÷ 200** block underneath is the machine-independent reading:
+  ≈1 means the trigger doesn't care how much history is loaded, ≈5 means it
+  scales with it.
+
+The harness holds both chats' history (`setTrimHold`): a parked model trims
+itself to a fresh-open size, which otherwise quietly turned the "1,000-row"
+chats into short ones after the first switch.
+
+## Profiling the running app (`./tools/dev perf sample`)
+
+```sh
+./tools/dev perf sample 8            # finds the running Eleven app; use it while it samples
+./tools/dev perf sample 8 --pid 1234 # when several Eleven apps are running
+./tools/dev perf sample --file s.txt # re-read a saved sample (--keep saves one)
+```
+
+It runs `/usr/bin/sample` and digests the call tree
+(`tools/perf/sample-analyze.mjs`): the main thread's busy %, the app's
+heaviest frames (inclusive), the heaviest SwiftUI / AttributeGraph frames, and
+**which `PreferenceKey.reduce()`s run under SwiftUI's preference combiners**
+(`DynamicPreferenceCombiner` for a `ForEach`, `PairPreferenceCombiner` for a
+stack, …) — a key with a big share there is a preference being combined
+across many views. SwiftUI's own keys (`HostPreferencesKey`,
+`ViewRespondersKey`, `DisplayList.Key`) are always there; one of *ours*, or a
+feature's (a drop or hover preference), near the top is the signal.
+Sampling slows the app while it runs, so compare samples with each other, not
+with a stopwatch. A notarized Release build may refuse to be sampled; a Debug
+build (`./tools/dev run mac`, `./tools/dev alt`) always can.
+
+### Worked example: how the #1572 walks were found
+
+1. Switching between two long chats felt sticky. A `sample` during the
+   switching showed the main thread ~98% busy.
+2. The heaviest frames were SwiftUI's, not ours — and under its preference
+   combiners two preference keys stood out:
+   `RailTooltipKey.reduce` (~23% of the main thread) and
+   `DropDestinationCustomConfigurationPref.reduce` (~26%). Neither has anything
+   to do with the feed — which was the clue.
+3. Who reads them? `RailTooltipKey` was read with `overlayPreferenceValue` at
+   the window root; the drop preference belonged to an `.onDrop` on the
+   container holding every pane. Both sat *above* the feeds, so each update
+   combined them across every row (an eager stack lays them all out).
+4. #1572 scoped both: the tooltip read moved onto the rail that publishes it;
+   the drop region moved onto an empty background leaf. Those keys dropped to
+   0%.
+5. This harness now reproduces it on demand: put the old root read back into
+   `RootWindowChrome` and `testWindowLevelModifiersDoNotWalkTheFeed` fails with
+   `RailTooltipKey combined 128×`. Sampling the test host while
+   `perf mac testWindowChrome` ran with that revert (a minute; `--pid` for the
+   host, trimmed) shows the same signature `sample` showed in the app:
+
+   ```
+   Eleven — main thread: 25088 samples, 85% busy
+
+   Heaviest app frames (inclusive):
+      12.6%  static RailTooltipKey.reduce(value:nextValue:)
+       4.1%  NativeFeedView.FeedRow.body.getter
+       …
+   PreferenceKey reduce() under a preference combiner (a key combined across many views):
+      14.4%  HostPreferencesKey
+      12.6%  RailTooltipKey
+       3.0%  ViewRespondersKey
+   ```
+
+   Over the feed's VStack the tooltip walk runs under `PairPreferenceCombiner`;
+   over the old `ForEach` of panes it was `DynamicPreferenceCombiner` — which
+   is why the listing watches every combiner.
+
+## What the data says about the gather theme (2026-10-04)
+
+The question was whether the gather theme made things slower. It did — about
+2–3× classic for every trigger at equal rows, and far worse in the all-rows
+layout. Main-thread CPU in ms (median), Debug, MacBookPro18,3, 1,000 loaded
+rows:
+
+| trigger | classic | gather | gather + filter fix | + row hover off |
+|---|---:|---:|---:|---:|
+| switch (window) | 321 | 830 | 693 | 329 |
+| first open (window) | 203 | 652 | 632 | 297 |
+| arrival (window) | 60 | 109 | 76 | 49 |
+| scroll-back widen (window) | 169 | 528 | 454 | 251 |
+| text size (window) | 76 | 139 | 129 | 91 |
+| keystroke (window) | 12 | 21 | 18 | 13 |
+| presence publish (window) | 10 | 19 | 16 | 12 |
+| switch (all rows) | 3,946 | 21,331 | 19,616 | 4,629 |
+| first open (all rows) | 2,981 | 9,113 | 9,603 | 3,172 |
+| arrival (all rows) | 242 | 1,019 | 970 | 260 |
+
+- **The known suspect was real but small.** `visibleFeedMessages` re-filtered
+  the whole history on every access: ~20 filters per switch, 7 per arrival.
+  Fixed on this branch (answer "newest shown row" / "is this row shown" with a
+  scan; build the list only for the rows): 5 per switch, 1 per arrival, and
+  −16% / −30% CPU.
+- **The big cost is the per-row hover region.** With gather's
+  `MessageRowHover` disabled (an experiment, not a change), gather measures the
+  same as classic. Each row then carries its own `NSViewRepresentable`
+  tracking view (`MessageHoverRegion`, `ios/LChatCore/…/MessageHoverActions.swift`),
+  so every layout commit syncs one AppKit view per laid-out row — which is why
+  gather costs ~2× even on triggers that build no rows (a keystroke), and why
+  in the all-rows layout it grows faster than the rows do (switch ×9.6 from
+  200 to 1,000 rows, against classic's ×6). The likely fix is one hover
+  tracker for the whole feed that maps the pointer to a row through the row
+  frames the feed already keeps — a change in LChatCore, not made here.
+- The render window bounds both: with it, gather's costs no longer grow with
+  loaded history (1,000 ÷ 200 ≈ 1.0–1.15 for every trigger).
+
+## Known costs, not yet fixed
+
+- **Every mount builds each laid-out row twice**: the first pass lays rows out
+  at the default `stageWidth` (368), then the measured width changes every
+  `FeedRowKey`. Seeding `stageWidth` from the last measured width would halve
+  switch/open row builds; the gate's `rowsPerSwitch = 2` should then drop to 1.
+- **Gather's per-row hover region** (above).
+- Fixed on the way: with the reply dock taking a narrow window's whole width,
+  the hidden feed column was squeezed to a zero-width frame — its ScrollView
+  then laid out at its ~160pt minimum, re-wrapping every row (a one-message
+  feed measured 7,064pt tall) and overlapping the dock's first 80pt. It now
+  parks at full width off the leading edge (`RevealedFeedTests`).
+- **Debug only.** `perf mac` measures the Debug build the test host needs;
+  Release is typically several times faster, so read the numbers relatively.
+- `FeedScaleTests` (the earlier scale measurements, `TEST_RUNNER_FEEDSCALE=1`)
+  still exists for its eager-vs-lazy-stack comparison; `perf mac` is the tool
+  to reach for first.
