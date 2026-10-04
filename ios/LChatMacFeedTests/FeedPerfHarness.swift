@@ -35,6 +35,10 @@ class FeedPerfTestCase: MacFeedTestCase {
         var gatherFilters = 0
         var tooltipReduces = 0
         var profileReduces = 0
+        // One per laid-out row per layout pass (the rows' geometry probes):
+        // the layout work a trigger costs, which a row Equatable skip doesn't
+        // hide — a Text Size change builds no rows but re-lays every one.
+        var probes = 0
 
         static func now() -> Tally {
             Tally(cpuMs: Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000,
@@ -42,14 +46,16 @@ class FeedPerfTestCase: MacFeedTestCase {
                   rowBodies: NativeFeedView._testRowBodies,
                   gatherFilters: NativeFeedView._testGatherFilters,
                   tooltipReduces: WindowPreferenceCounters.railTooltipReduces,
-                  profileReduces: WindowPreferenceCounters.railProfileReduces)
+                  profileReduces: WindowPreferenceCounters.railProfileReduces,
+                  probes: NativeFeedView._testProbeRuns)
         }
 
         static func - (a: Tally, b: Tally) -> Tally {
             Tally(cpuMs: a.cpuMs - b.cpuMs, feedPasses: a.feedPasses - b.feedPasses,
                   rowBodies: a.rowBodies - b.rowBodies, gatherFilters: a.gatherFilters - b.gatherFilters,
                   tooltipReduces: a.tooltipReduces - b.tooltipReduces,
-                  profileReduces: a.profileReduces - b.profileReduces)
+                  profileReduces: a.profileReduces - b.profileReduces,
+                  probes: a.probes - b.probes)
         }
     }
 
@@ -64,6 +70,9 @@ class FeedPerfTestCase: MacFeedTestCase {
         var gatherFilters: Int { runs.map(\.gatherFilters).max() ?? 0 }
         var tooltipReduces: Int { runs.map(\.tooltipReduces).max() ?? 0 }
         var profileReduces: Int { runs.map(\.profileReduces).max() ?? 0 }
+        // Layout passes vary by a settle round between repeats, so the probe
+        // count reads as the median, like CPU.
+        var probes: Int { let s = runs.map(\.probes).sorted(); return s.isEmpty ? 0 : s[s.count / 2] }
     }
 
     // ---- the stage: a stand-in for NativeChatView -------------------------
@@ -350,6 +359,7 @@ class FeedPerfTestCase: MacFeedTestCase {
             "cpuAll": r.runs.map { ($0.cpuMs * 10).rounded() / 10 },
             "rowBodies": r.rowBodies, "feedPasses": r.feedPasses, "gatherFilters": r.gatherFilters,
             "tooltipReduces": r.tooltipReduces, "profileReduces": r.profileReduces,
+            "probes": r.probes,
         ]
         let data = (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
         print("PERF " + (String(data: data, encoding: .utf8) ?? "{}"))

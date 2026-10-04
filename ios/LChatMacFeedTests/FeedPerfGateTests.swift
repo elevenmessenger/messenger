@@ -21,6 +21,8 @@ import XCTest
 //   rebuilds no rows; scrolling back widens by one window, not to the top;
 // - a keystroke, a presence/sidebar publish or an unrelated MacAppState
 //   publish builds no rows and doesn't re-run the feed's row list;
+// - the LAYOUT work of a switch, an arrival and a Text Size change is the
+//   same at 1,000 loaded rows as at 200 (the scaling gate);
 // - RootView's window-level modifiers combine no preference across the feed.
 //
 // Each gate's comment records how it was shown to FAIL: a gate nobody has
@@ -115,6 +117,31 @@ final class FeedPerfGateTests: FeedPerfTestCase {
         XCTAssertGreaterThan(r.rowBodies, 0, "scrolling back to the window's top never widened it")
         XCTAssertLessThanOrEqual(r.rowBodies, windowRows,
                                  "one scroll-back widen built \(r.rowBodies) rows — more than a window's worth")
+    }
+
+    // The scaling gate: the LAYOUT work a trigger costs (row geometry probes —
+    // one per laid-out row per layout pass) at 1,000 loaded rows against 200.
+    // Today it is identical: switch 360/360, arrival 126/126, Text Size
+    // 64/64. Seen red: the render window off — switch 1,224 → 6,024, arrival
+    // 406 → 2,006, Text Size 204 → 1,004 (×5, the history's own ratio).
+    // A keystroke and presence/app publishes run no row probes at all (0 at
+    // both sizes, window or not), so they're gated above on not re-running
+    // the row list; their CPU 1,000÷200 ratio is report-only (perf mac).
+    func testLayoutWorkDoesNotScaleWithHistory() {
+        var probes: [String: [Int: Int]] = [:]
+        for rows in [200, 1000] {
+            let f = mountStage(rows: rows)
+            probes["arrival", default: [:]][rows] = arrival(f).probes
+            probes["text-size", default: [:]][rows] = textSizeChange(f).probes
+            probes["switch", default: [:]][rows] = switchThread(f).probes
+            retireWindow()
+        }
+        for (trigger, at) in probes {
+            let small = at[200] ?? 0, large = at[1000] ?? 0
+            XCTAssertGreaterThan(small, 0, "\(trigger) laid out no rows at all — is the probe counter wired?")
+            XCTAssertLessThanOrEqual(large, 2 * small,
+                                     "\(trigger): layout work grew with loaded history (\(small) probes at 200 rows → \(large) at 1,000)")
+        }
     }
 
     // RootView's window-level modifiers (RootWindowChrome + DetailDropNet,
