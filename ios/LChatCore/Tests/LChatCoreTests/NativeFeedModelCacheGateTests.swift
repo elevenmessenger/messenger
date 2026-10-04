@@ -82,8 +82,8 @@ final class NativeFeedModelCacheGateTests: XCTestCase {
     }
 
     // With every slot held by a model the reader opened, warming adds nothing
-    // and evicts nothing. Proven red: the pre-fix warm created W1 and evicted
-    // the least recent used model (U1).
+    // and evicts nothing. Proven red: the pre-fix warm created W1…W5 and
+    // evicted one used model per warmed thread (U1…U5, least recent first).
     func testWarmNeverEvictsAUsedModel() {
         let used = (1...8).map { "U\($0)" }
         for (i, id) in used.enumerated() {
