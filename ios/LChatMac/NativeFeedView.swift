@@ -475,7 +475,17 @@ struct NativeFeedView: View {
             let widths = Self.columnWidths(available: geometry.size.width, hasDock: hasDock)
             HStack(spacing: 0) {
                 feedAndComposer
-                    .frame(width: widths.feed)
+                    // 🤖 Hidden (a narrow window gives the dock the whole
+                    // width), the column keeps a real width, parked wholly
+                    // off the leading edge, instead of a zero-width frame:
+                    // squeezed to 0, its ScrollView still took its ~160pt
+                    // minimum CENTRED on the frame — overlapping the dock's
+                    // first 80pt — and re-wrapped every row at that width (a
+                    // one-message feed measured 7,064pt tall), a layout pass
+                    // nobody could see. Caught by RevealedFeedTests'
+                    // testOpeningReplyDockDoesNotExpandOrOverlapTheFeed.
+                    .frame(width: widths.feed > 0 ? widths.feed : geometry.size.width)
+                    .frame(width: widths.feed, alignment: .trailing)
                     .clipped()
                     .opacity(widths.feed > 0 ? 1 : 0)
                     .allowsHitTesting(widths.feed > 0)
