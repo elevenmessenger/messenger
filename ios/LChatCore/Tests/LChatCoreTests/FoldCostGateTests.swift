@@ -152,7 +152,7 @@ final class FoldCostGateTests: XCTestCase {
 
     // An edit publishes ONCE and runs no rollup. Proven red: the old
     // three-field write straight into model.messages[i] (text, edited, raw)
-    // published 3.
+    // — reintroduced ahead of the existing write-back, it published 4.
     func testEditPublishesOnceWithoutRollup() async throws {
         let model = try makeModel()
         model._testInject(messages: seeded(200))
@@ -190,7 +190,7 @@ final class FoldCostGateTests: XCTestCase {
     // meaningful because the renderable frame queued behind it DOES publish
     // once — proof the settle drained the lane and the ignored frame really
     // folded first. Proven red: publishing `messages = list` regardless of
-    // the fold's outcome gave 2 where 1 was expected.
+    // the fold's outcome gave 1 for the ignored frame (2 in total).
     func testIgnoredPayloadPublishesNothing() async throws {
         let model = try makeModel()
         model._testInject(messages: seeded(200))
@@ -231,8 +231,13 @@ final class FoldCostGateTests: XCTestCase {
     // reverse-pointer scan, mainFeedItems' threadRoots walk and
     // threadListItems' walk), so the ratio grows with n by design today.
     // What the stack removed was the sort + dictionary-building full rollup
-    // on top of that. Run it to see where the floor is:
+    // on top of that. Measured 2026-10-04 (M1 Pro, release build,
+    // median of 5): 75µs / 279µs / 2.8ms per message at 200 / 2,000 /
+    // 20,000 rows — roughly 0.14µs per loaded row once n dominates. Debug
+    // builds run ~4–10× slower. Run it to see where the floor is:
     //   env LCHAT_PERF_REPORT=1 swift test --filter FoldCostGateTests/testReportLiveFoldCPU
+    // (release numbers: add `-c release -Xswiftc -enable-testing -Xswiftc -DDEBUG`
+    // — the test and its seams are DEBUG-only.)
     func testReportLiveFoldCPU() async throws {
         guard ProcessInfo.processInfo.environment["LCHAT_PERF_REPORT"] == "1" else {
             throw XCTSkip("report-only; set LCHAT_PERF_REPORT=1")
