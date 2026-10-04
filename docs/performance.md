@@ -234,6 +234,45 @@ rows:
   for classic, with rows built and layout probes ×1.00; in the all-rows
   layout the same triggers ran ×1.9–5.9 (classic) and ×2.8–8.3 (gather).
 
+## The shared model's gates (`swift test` in `ios/LChatCore`)
+
+The chat model (`ChatFeedModel`) and the feed-model cache are shared by the
+iOS and Mac apps, so their gates live in LChatCore's own suite and cover both.
+They are counts, read no clock, and each was seen to fail with the old
+behaviour put back (each gate's comment records that run):
+
+- **Publishes**: one `$messages` publish per plain live message, edit and
+  reaction (the old triple-write edit published 4); none for a payload the
+  fold ignores or a delete of an id that isn't loaded.
+- **No re-sort, no full rollup** for a plain new message or a plain delete —
+  detected with two planted markers rather than production counters: a stale
+  reply count nothing would correct except the full pass, and an
+  out-of-order prefix only a sort would fix. A thread reply is the positive
+  control: it *does* run the full pass.
+- **The cache**: asking again for the open chat's model schedules no catch-up
+  (switching back from another chat does); `warm` doesn't move the "open chat",
+  doesn't refresh a parked model's recency, and never evicts a used model.
+
+```sh
+cd ios/LChatCore && swift test --filter 'FoldCostGateTests|NativeFeedModelCacheGateTests'
+```
+
+The gates use DEBUG-only seams, so they vanish under `-c release` unless you
+add `-Xswiftc -DDEBUG`.
+
+What is *not* gated, deliberately: per-message cost is still **linear in
+loaded rows** (the `messages` copy, one scan, and the `mainFeedItems` /
+`threadListItems` walks the `messages` didSet runs on every publish) — about
+0.14µs per loaded row per message on an M1 Pro, release (2026-10-04). Old and
+new are both linear, so no ratio gate can tell them apart; it is small next to
+the view costs above, and the history trim keeps an open thread near 200 rows.
+Report-only measurement:
+`env LCHAT_PERF_REPORT=1 swift test --filter FoldCostGateTests/testReportLiveFoldCPU`.
+
+Not covered yet: ThreadStore's "publish only on a real change" (its refresh
+builds its own API client, so a test can't stub it without a small production
+seam), and the iOS app's UIKit feed views.
+
 ## Known costs, not yet fixed
 
 - **Every mount builds each laid-out row twice**: the first pass lays rows out
