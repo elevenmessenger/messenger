@@ -58,8 +58,11 @@ export function runContext(repoRoot) {
     at: new Date().toISOString(),
     sha: sh("git", ["rev-parse", "--short=10", "HEAD"], repoRoot),
     branch: sh("git", ["rev-parse", "--abbrev-ref", "HEAD"], repoRoot),
-    // Uncommitted changes make the sha a lie — say so in the record.
-    dirty: sh("git", ["status", "--porcelain", "--untracked-files=no"], repoRoot) !== "",
+    // Uncommitted changes make the sha a lie — say so in the record. (Not
+    // Package.resolved: every xcodebuild rewrites it, so it reads "changed"
+    // after the first build.)
+    dirty: sh("git", ["status", "--porcelain", "--untracked-files=no"], repoRoot).split("\n")
+      .some((l) => l.trim() && !l.endsWith("ios/LChatCore/Package.resolved")),
     machine: sh("sysctl", ["-n", "hw.model"]),
     cpu: sh("sysctl", ["-n", "machdep.cpu.brand_string"]),
     os: sh("sw_vers", ["-productVersion"]),
