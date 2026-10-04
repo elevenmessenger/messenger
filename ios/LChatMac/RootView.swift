@@ -45,6 +45,10 @@ struct RootView: View {
     @EnvironmentObject var app: MacAppState
     @AppStorage("nativeTheme") private var themeName = "classic"
     @Environment(\.colorScheme) private var colorScheme
+    // 🤖 The hovered rail icon's tooltip, lifted out of the Sidebar's own
+    // preference (see body). Held in @State as a plain reference so a hover
+    // re-renders only RailTooltipOverlay, never this whole window.
+    @State private var railTooltip = RailTooltipModel()
 
     // 🤖 Chats whose pane is mounted, most-recently-selected first, capped at
     // `mountedLimit` — the selected space plus the two before it. A parked
@@ -101,6 +105,17 @@ struct RootView: View {
     var body: some View {
         HStack(spacing: 0) {
             Sidebar()
+                // 🤖 Read the tooltip HERE, scoped to the rail that publishes
+                // it. Read at the window root (overlayPreferenceValue), SwiftUI
+                // combined the key across the whole window on every update —
+                // every row of every mounted feed (a plain VStack lays them
+                // all out) — which a chat-switch profile showed as ~23% of
+                // main-thread time in RailTooltipKey.reduce alone.
+                .onPreferenceChange(RailTooltipKey.self) { [railTooltip] info in
+                    MainActor.assumeIsolated {
+                        if railTooltip.info != info { railTooltip.info = info }
+                    }
+                }
                 .frame(width: 76)
                 .padding(.bottom, themeName == "gather" ? 58 : 0)
                 .background(themeName == "gather"
@@ -128,16 +143,7 @@ struct RootView: View {
         }
         // The rail is narrow and clips, so the hover label is drawn here, over the
         // whole window, positioned to the right of the hovered icon.
-        .overlayPreferenceValue(RailTooltipKey.self) { info in
-            Group {
-                if let info {
-                    RailTooltipLabel(text: info.text)
-                        .offset(x: 64, y: info.y - 13)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .allowsHitTesting(false)
-        }
+        .overlay { RailTooltipOverlay(model: railTooltip) }
         // Create-a-space takes over the WHOLE window (Paul's call — the sheet
         // read small; the haze and dust want the full stage). Item-based
         // (model != nil), so there's no present-before-content race.
@@ -347,8 +353,18 @@ struct RootView: View {
         // path that never reaches it. Still ONE region, never per-pane: the
         // keep-alive ZStack means overlapping regions, and drop targeting
         // picks the topmost one regardless of opacity or allowsHitTesting.
-        .onDrop(of: paneDroppableTypes,
-                delegate: PaneDropDelegate(app: app, detailFrame: detailFrame))
+        //
+        // 🤖 Attached to an empty background leaf filling the same frame, not
+        // to the container itself: on the container, SwiftUI combined the
+        // drop-configuration preference across every row of every mounted
+        // feed on each update (a chat-switch profile: ~26% of main-thread
+        // time in DropDestinationCustomConfigurationPref.reduce). The leaf
+        // has no children to combine; the region is the same.
+        .background {
+            Color.clear
+                .onDrop(of: paneDroppableTypes,
+                        delegate: PaneDropDelegate(app: app, detailFrame: detailFrame))
+        }
         // …and this net's drop point is region-LOCAL, so its own frame is
         // what converts it to the global point the router speaks.
         .trackingFrame(into: detailFrame)
@@ -491,6 +507,30 @@ struct RailTooltipKey: PreferenceKey {
     static let defaultValue: RailTooltipInfo? = nil
     static func reduce(value: inout RailTooltipInfo?, nextValue: () -> RailTooltipInfo?) {
         value = value ?? nextValue()
+    }
+}
+
+// 🤖 The rail's current tooltip, written by the Sidebar's onPreferenceChange
+// and observed only by RailTooltipOverlay — the window draws the flyout over
+// everything (the rail is narrow and clips) without the window itself
+// re-rendering on every hover.
+@MainActor
+final class RailTooltipModel: ObservableObject {
+    @Published var info: RailTooltipInfo?
+}
+
+private struct RailTooltipOverlay: View {
+    @ObservedObject var model: RailTooltipModel
+
+    var body: some View {
+        Group {
+            if let info = model.info {
+                RailTooltipLabel(text: info.text)
+                    .offset(x: 64, y: info.y - 13)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
     }
 }
 
