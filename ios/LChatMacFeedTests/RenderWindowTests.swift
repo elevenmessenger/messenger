@@ -47,7 +47,7 @@ final class RenderWindowTests: MacFeedTestCase {
         let all = makeModel(longHistory(600))
         let allSV = mount(all.0, all.1)
         let allHeight = allSV.documentView?.frame.height ?? 0
-        window?.orderOut(nil)
+        retireWindow()
 
         NativeFeedView._testWindowRows = 60
         let win = makeModel(longHistory(600))

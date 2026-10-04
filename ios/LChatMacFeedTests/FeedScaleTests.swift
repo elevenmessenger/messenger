@@ -228,7 +228,7 @@ final class FeedScaleTests: MacFeedTestCase {
                 scrollUp(sv, by: up)
                 pump(0.5)
                 report("scrollback tall=\(tall) up=\(Int(up)) drift=\(Int(offset(sv) - want))")
-                window?.orderOut(nil)
+                retireWindow()
             }
         }
     }
@@ -248,28 +248,35 @@ final class FeedScaleTests: MacFeedTestCase {
         mode("window")
     }
 
-    // The shipping layout always runs; the two comparison layouts double
-    // the suite's time, so they run only on request:
-    //   env TEST_RUNNER_FEEDSCALE_COMPARE=1 ./tools/dev test macfeed
+    // Measurements, not regressions: about a minute (three with the
+    // comparison layouts) of long feeds mounted back to back, so they run
+    // only on request:
+    //   env TEST_RUNNER_FEEDSCALE=1 ./tools/dev test macfeed
+    //   env TEST_RUNNER_FEEDSCALE=compare ./tools/dev test macfeed
     // (xcodebuild hands TEST_RUNNER_-prefixed variables to the test host.)
-    private func compare(_ name: String) throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["FEEDSCALE_COMPARE"] == "1",
-                          "comparison layouts run with TEST_RUNNER_FEEDSCALE_COMPARE=1")
+    // Run in the default suite they were also followed, three runs of
+    // three, by WebFileUploadTests crashing in its open-panel helper later
+    // in the same process — each class passes alone and together, cause
+    // not found (2026-10-04).
+    private func measuring(_ name: String = "window") throws {
+        let asked = ProcessInfo.processInfo.environment["FEEDSCALE"]
+        try XCTSkipUnless(asked == "compare" || (asked == "1" && name == "window"),
+                          "FeedScaleTests run with TEST_RUNNER_FEEDSCALE=1 (or =compare)")
         mode(name)
     }
 
-    func testWindow200() { measureSwitches(rows: 200) }
-    func testWindow1000() { measureSwitches(rows: 1000) }
-    func testWindowArrivals1000() { measureArrivals(rows: 1000) }
-    func testWindowScrollback() { measureScrollback() }
+    func testWindow200() throws { try measuring(); measureSwitches(rows: 200) }
+    func testWindow1000() throws { try measuring(); measureSwitches(rows: 1000) }
+    func testWindowArrivals1000() throws { try measuring(); measureArrivals(rows: 1000) }
+    func testWindowScrollback() throws { try measuring(); measureScrollback() }
 
-    func testAllRows200() throws { try compare("all"); measureSwitches(rows: 200) }
-    func testAllRows1000() throws { try compare("all"); measureSwitches(rows: 1000) }
-    func testAllRowsArrivals1000() throws { try compare("all"); measureArrivals(rows: 1000) }
-    func testAllRowsScrollback() throws { try compare("all"); measureScrollback() }
+    func testAllRows200() throws { try measuring("all"); measureSwitches(rows: 200) }
+    func testAllRows1000() throws { try measuring("all"); measureSwitches(rows: 1000) }
+    func testAllRowsArrivals1000() throws { try measuring("all"); measureArrivals(rows: 1000) }
+    func testAllRowsScrollback() throws { try measuring("all"); measureScrollback() }
 
-    func testLazy200() throws { try compare("lazy"); measureSwitches(rows: 200) }
-    func testLazy1000() throws { try compare("lazy"); measureSwitches(rows: 1000) }
-    func testLazyArrivals1000() throws { try compare("lazy"); measureArrivals(rows: 1000) }
-    func testLazyScrollback() throws { try compare("lazy"); measureScrollback() }
+    func testLazy200() throws { try measuring("lazy"); measureSwitches(rows: 200) }
+    func testLazy1000() throws { try measuring("lazy"); measureSwitches(rows: 1000) }
+    func testLazyArrivals1000() throws { try measuring("lazy"); measureArrivals(rows: 1000) }
+    func testLazyScrollback() throws { try measuring("lazy"); measureScrollback() }
 }

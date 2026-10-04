@@ -46,9 +46,17 @@ class MacFeedTestCase: XCTestCase {
     var window: NSWindow?
 
     override func tearDown() {
+        retireWindow()
+        super.tearDown()
+    }
+
+    // 🤖 Unmount the feed, not just hide it: an ordered-out window keeps its
+    // NativeFeedView alive — event monitors, settle loops and all — for the
+    // rest of the test process, and the scale tests mount dozens of them.
+    func retireWindow() {
+        window?.contentView = nil
         window?.orderOut(nil)
         window = nil
-        super.tearDown()
     }
 
     // ---- content -------------------------------------------------------
