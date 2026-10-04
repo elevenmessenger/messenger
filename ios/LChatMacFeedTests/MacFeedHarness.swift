@@ -100,10 +100,14 @@ class MacFeedTestCase: XCTestCase {
 
     // Mounts the feed and pumps until its opening pin has revealed it — the
     // offset resting at the content's end.
-    func mount(_ model: ChatFeedModel, _ thread: ChatThread, app: MacAppState? = nil, width: CGFloat = 520) -> NSScrollView {
+    // 🤖 `instance` turns on the per-space features (scroll memory among
+    // them) — nil keeps the mount minimal, as most tests want.
+    func mount(_ model: ChatFeedModel, _ thread: ChatThread, app: MacAppState? = nil, width: CGFloat = 520,
+               instance: SavedInstance? = nil) -> NSScrollView {
         let app = app ?? MacAppState()
         let feed = NativeFeedView(model: model, thread: thread, myUserId: "me",
-                                  isGroup: false, isActive: true, roster: [], app: app,
+                                  isGroup: false, isActive: true, roster: [],
+                                  instance: instance, app: app,
                                   mentionAvatar: { _ in nil })
             .environmentObject(app)
         let host = NSHostingView(rootView: FeedHost(knobs: knobs, feed: AnyView(feed)))

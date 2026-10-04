@@ -7,8 +7,9 @@ import XCTest
 
 // 🤖 What a long thread costs the feed: thread switches, arrivals, Text Size
 // changes and window resizes, timed against the number of LOADED rows — for
-// the eager VStack the app ships and, side by side, the LazyVStack it used
-// before fd890a5e (NativeFeedView._testLazyStack). `sample` of the Debug app
+// the shipping render window, the eager VStack over every loaded row it
+// replaced, and the LazyVStack the feed used before fd890a5e (see mode()),
+// plus how far each moves a reader who scrolls back. `sample` of the Debug app
 // switching between long chats (2026-10) put the main thread at ~98% busy,
 // with the big costs — ForEach diffing every row, the scroll commit, the
 // settle loop's layout passes — growing with loaded history rather than with
@@ -32,7 +33,7 @@ final class FeedScaleTests: MacFeedTestCase {
     }
 
     override func tearDown() {
-        NativeFeedView._testLazyStack = false
+        mode("window")
         super.tearDown()
     }
 
@@ -40,7 +41,7 @@ final class FeedScaleTests: MacFeedTestCase {
     // (sandboxed) temp dir — `./tools/dev test macfeed` keeps only the pass/
     // fail lines of xcodebuild's output, so a print alone never reaches you.
     private func report(_ line: String) {
-        let text = "FEEDSCALE \(NativeFeedView._testLazyStack ? "lazy " : "eager") \(line)"
+        let text = "FEEDSCALE \(modeName) \(line)"
         print(text)
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("feedscale.log")
         let data = Data((text + "\n").utf8)
@@ -214,20 +215,61 @@ final class FeedScaleTests: MacFeedTestCase {
         report("arrival rows=\(n) medianCPUms=\(fmt(median(costs))) all=\(costs.map { Int($0) })")
     }
 
-    func testEagerStack200() { measureSwitches(rows: 200) }
-    func testEagerStack1000() { measureSwitches(rows: 1000) }
-    func testEagerArrivals1000() { measureArrivals(rows: 1000) }
+    // How far the reader's spot moves when they scroll back — the cost a
+    // stack's height ESTIMATES impose. Sixty ordinary rows plus a tall
+    // newest message; the reader scrolls up `up` points and should stay
+    // exactly there. (A programmatic clip scroll, like scrollUp elsewhere.)
+    private func measureScrollback() {
+        for tall in [false, true] {
+            for up: CGFloat in [600, 1600] {
+                let (m, t) = makeModel(history() + (tall ? [message(900, wall(lines: 60))] : []))
+                let sv = mount(m, t)
+                let want = offset(sv) - up
+                scrollUp(sv, by: up)
+                pump(0.5)
+                report("scrollback tall=\(tall) up=\(Int(up)) drift=\(Int(offset(sv) - want))")
+                window?.orderOut(nil)
+            }
+        }
+    }
 
-    func testLazyStack200() {
-        NativeFeedView._testLazyStack = true
-        measureSwitches(rows: 200)
+    // Three layouts, one process: "all" is the eager VStack over every
+    // loaded row (the feed before the render window), "window" the shipping
+    // default, "lazy" the pre-fd890a5e LazyVStack over every loaded row.
+    private func mode(_ name: String) {
+        NativeFeedView._testLazyStack = name == "lazy"
+        NativeFeedView._testWindowRows = name == "window" ? 60 : Int.max
+        modeName = name
     }
-    func testLazyStack1000() {
-        NativeFeedView._testLazyStack = true
-        measureSwitches(rows: 1000)
+    private var modeName = "window"
+
+    override func setUp() {
+        super.setUp()
+        mode("window")
     }
-    func testLazyArrivals1000() {
-        NativeFeedView._testLazyStack = true
-        measureArrivals(rows: 1000)
+
+    // The shipping layout always runs; the two comparison layouts double
+    // the suite's time, so they run only on request:
+    //   env TEST_RUNNER_FEEDSCALE_COMPARE=1 ./tools/dev test macfeed
+    // (xcodebuild hands TEST_RUNNER_-prefixed variables to the test host.)
+    private func compare(_ name: String) throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["FEEDSCALE_COMPARE"] == "1",
+                          "comparison layouts run with TEST_RUNNER_FEEDSCALE_COMPARE=1")
+        mode(name)
     }
+
+    func testWindow200() { measureSwitches(rows: 200) }
+    func testWindow1000() { measureSwitches(rows: 1000) }
+    func testWindowArrivals1000() { measureArrivals(rows: 1000) }
+    func testWindowScrollback() { measureScrollback() }
+
+    func testAllRows200() throws { try compare("all"); measureSwitches(rows: 200) }
+    func testAllRows1000() throws { try compare("all"); measureSwitches(rows: 1000) }
+    func testAllRowsArrivals1000() throws { try compare("all"); measureArrivals(rows: 1000) }
+    func testAllRowsScrollback() throws { try compare("all"); measureScrollback() }
+
+    func testLazy200() throws { try compare("lazy"); measureSwitches(rows: 200) }
+    func testLazy1000() throws { try compare("lazy"); measureSwitches(rows: 1000) }
+    func testLazyArrivals1000() throws { try compare("lazy"); measureArrivals(rows: 1000) }
+    func testLazyScrollback() throws { try compare("lazy"); measureScrollback() }
 }
