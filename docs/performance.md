@@ -41,6 +41,9 @@ theme):
   the environment);
 - **scrolling back** to the window's top widens it by one window, not to the
   top of history;
+- the **layout work** of a switch, an arrival and a Text Size change (row
+  geometry probes: one per laid-out row per layout pass) is the same at 1,000
+  loaded rows as at 200 — the scaling gate;
 - RootView's **window-level modifiers** combine no preference key across the
   feed's rows.
 
@@ -49,8 +52,12 @@ short: turning the render window off sends the switch/first-open gates to
 2,000 rows; forcing `FeedRow.==` false sends arrival to 64 and Text Size to
 60; forcing `NativeFeedView.==` false makes presence and app publishes re-run
 the feed; reading `draft` in the row list makes keystrokes re-run it; widening
-to the top builds 940 rows; and the pre-#1572 rail-tooltip read at the window
-root combines `RailTooltipKey` 128× per arrival (0 today).
+to the top builds 940 rows; the render window off also sends the scaling
+gate's layout work ×5 (switch 1,224 → 6,024 probes); and the pre-#1572
+rail-tooltip read at the window root combines `RailTooltipKey` 128× per
+arrival (0 today). Keystrokes and presence/app publishes run no layout probes
+at all, window or not, so they are gated on not re-running the row list, and
+their CPU scaling is report-only.
 
 Run just the gates while iterating: `./tools/dev test macfeed FeedPerfGateTests`.
 
@@ -103,19 +110,21 @@ only compares on one machine.
 Reading the table:
 
 ```
-scenario     theme    layout   rows  chrome    cpu ms   Δcpu  rows built     Δ  passes  filters
-switch       classic  window   1000  yes        320.7   +44%         120     0       5        0
+scenario     theme    layout   rows  chrome    cpu ms   Δcpu  rows built     Δ  probes  passes  filters
+switch       classic  window   1000  yes        320.7   +44%         120     0     360       5        0
 ```
 
 - **cpu ms** — the median main-thread CPU time (`CLOCK_THREAD_CPUTIME_ID`)
   over the trigger's repeats. CPU, not wall time: the settle loops wait on
   `asyncAfter` beats, and wall time would mostly measure sleeps.
-- **Δcpu** — against the matched reading of the previous run on this machine.
-  Swings of ±20% are noise (a build or the real app running beside it);
-  believe a Δ that repeats.
-- **rows built / passes / filters** — the counts the gates use: row bodies
-  built, feed row-list passes, gather whole-history filters (worst repeat).
-  These are exact; a Δ here is real.
+- **Δcpu** — against the same reading in the latest earlier run on this
+  machine that has it, a run with no uncommitted changes preferred (so a
+  work-in-progress run never displaces the base you meant to compare with);
+  the header names the run(s). Swings of ±20% are noise (a build or the real
+  app running beside it); believe a Δ that repeats.
+- **rows built / probes / passes / filters** — the counts the gates use: row
+  bodies built (worst repeat), layout probes (median), feed row-list passes,
+  gather whole-history filters. These are exact; a Δ here is real.
 - The **1,000 ÷ 200** block underneath is the machine-independent reading:
   ≈1 means the trigger doesn't care how much history is loaded, ≈5 means it
   scales with it.
