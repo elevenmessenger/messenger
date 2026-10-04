@@ -241,7 +241,10 @@ class FeedPerfTestCase: MacFeedTestCase {
     }
 
     @discardableResult
-    func pumpUntilSettled(_ f: Fixture, timeout: TimeInterval = 15) -> Bool {
+    // 🤖 A generous deadline: gather over 1,000 laid-out rows (the all-rows
+    // matrix) spends ~20s of main-thread CPU on ONE switch in Debug — slow is
+    // the reading there, not a failure.
+    func pumpUntilSettled(_ f: Fixture, timeout: TimeInterval = 60) -> Bool {
         let until = Date().addingTimeInterval(timeout)
         while !f.settle.settled, Date() < until {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))

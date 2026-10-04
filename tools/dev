@@ -560,18 +560,22 @@ const commands = {
     const ctx = runContext(REPO_ROOT);
     console.log("Running the Mac feed perf scenarios (Debug, a few minutes)...");
     const result = macFeedXcodebuild(only, { TEST_RUNNER_PERF: "1" });
-    if (result.status !== 0) {
-      console.error("Perf scenarios failed!");
-      reportMacFeedFailures(result);
-      process.exit(result.status ?? 1);
-    }
     const results = parsePerfLines(result.stdout || "");
+    // A failed scenario (a feed that never settled, say) still leaves every
+    // other reading worth reading — say what failed, then show and record
+    // what was measured, flagged.
+    if (result.status !== 0) {
+      console.error("Some perf scenarios failed — their readings are missing or partial:");
+      reportMacFeedFailures(result);
+    }
     if (!results.length) {
       console.error("No PERF lines in the test output — did the scenarios skip?");
       reportMacFeedSkips();
       process.exit(1);
     }
-    recordAndReport(REPO_ROOT, results, { ctx, against, tests: tests.length ? tests : ["all"] });
+    recordAndReport(REPO_ROOT, results,
+                    { ctx: { ...ctx, failed: result.status !== 0 }, against, tests: tests.length ? tests : ["all"] });
+    if (result.status !== 0) process.exit(result.status ?? 1);
   },
 
   // A `sample` of the running Mac app, digested (tools/perf/sample-analyze.mjs).
