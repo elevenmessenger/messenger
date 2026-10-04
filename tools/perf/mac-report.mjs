@@ -4,14 +4,16 @@
 //
 //   1. parsePerfLines — every `PERF {json}` line the tests printed.
 //   2. a table: scenario × theme × layout × rows → main-thread CPU ms and the
-//      counts (rows built, feed passes, gather filters).
+//      counts (rows built, layout probes, feed passes, gather filters).
 //   3. one JSON record per run appended to a LOCAL history file — never
 //      committed, so there are no shared baseline numbers to go stale:
 //      <git common dir>/lchat-perf/mac-history.jsonl (shared by every
 //      worktree of this clone, so a run on main and a run on a branch
 //      checked out elsewhere compare), or $LCHAT_PERF_HISTORY.
-//   4. the delta against the previous run on this machine (or --against
-//      <sha>), matched reading by reading.
+//   4. the delta against earlier runs on this machine, reading by reading:
+//      each reading compares with the latest earlier run that HAS it (a
+//      narrowed run does not hide the rest), preferring runs with no
+//      uncommitted changes; --against <sha> restricts that to one commit.
 //
 // CPU numbers are only comparable on one machine, in one build configuration
 // (Debug), with nothing heavy running beside them; the counts are comparable
@@ -72,12 +74,20 @@ function readHistory(file) {
   });
 }
 
-// The run to compare against: --against <sha prefix> if given, else the most
-// recent earlier run on this machine model.
-function baseline(history, ctx, against) {
-  const same = history.filter((h) => h.machine === ctx.machine);
-  if (against) return [...same].reverse().find((h) => (h.sha || "").startsWith(against));
-  return same[same.length - 1];
+// Per reading key, the earlier result to compare with: the latest run on this
+// machine model that has it, a clean (non-dirty) run beating a dirty one;
+// with --against <sha prefix>, only that commit's runs.
+function baselines(history, ctx, against) {
+  const runs = history.filter((h) => h.machine === ctx.machine &&
+    (!against || (h.sha || "").startsWith(against)));
+  const byKey = new Map();
+  for (const run of runs) {
+    for (const r of run.results || []) {
+      const had = byKey.get(keyOf(r));
+      if (!had || !run.dirty || had.run.dirty) byKey.set(keyOf(r), { r, run });
+    }
+  }
+  return byKey;
 }
 
 const pad = (s, n) => String(s).padEnd(n);
@@ -89,11 +99,11 @@ function delta(now, then) {
   return `${pct >= 0 ? "+" : ""}${pct.toFixed(0)}%`;
 }
 
-export function printTable(results, base) {
-  const prev = new Map((base?.results || []).map((r) => [keyOf(r), r]));
+export function printTable(results, prevByKey) {
+  const prev = new Map([...prevByKey].map(([k, v]) => [k, v.r]));
   const head = [pad("scenario", 12), pad("theme", 8), pad("layout", 7), lpad("rows", 5),
     pad(" chrome", 7), lpad("cpu ms", 9), lpad("Δcpu", 6), lpad("rows built", 11), lpad("Δ", 5),
-    lpad("passes", 7), lpad("filters", 8)].join(" ");
+    lpad("probes", 7), lpad("passes", 7), lpad("filters", 8)].join(" ");
   console.log(head);
   console.log("-".repeat(head.length));
   const order = (r) => [r.theme, r.layout, r.chrome ? 1 : 0, r.scenario, r.rows].join("|");
@@ -103,7 +113,7 @@ export function printTable(results, base) {
     console.log([pad(r.scenario, 12), pad(r.theme, 8), pad(r.layout, 7), lpad(r.rows, 5),
       pad(r.chrome ? " yes" : " no", 7), lpad(r.cpuMs.toFixed(1), 9), lpad(delta(r.cpuMs, p?.cpuMs), 6),
       lpad(r.rowBodies, 11), lpad(dRows == null ? "" : (dRows > 0 ? `+${dRows}` : `${dRows}`), 5),
-      lpad(r.feedPasses, 7), lpad(r.gatherFilters, 8)].join(" "));
+      lpad(r.probes ?? "", 7), lpad(r.feedPasses, 7), lpad(r.gatherFilters, 8)].join(" "));
   }
 }
 
@@ -118,26 +128,35 @@ export function printRatios(results) {
     if (!small || small.cpuMs <= 0) continue;
     lines.push(`  ${pad(r.scenario, 12)} ${pad(r.theme, 8)} ${pad(r.layout, 7)}${r.chrome ? "" : " (bare)"}` +
       `  cpu ×${(r.cpuMs / small.cpuMs).toFixed(2)}` +
-      (small.rowBodies > 0 ? `   rows built ×${(r.rowBodies / small.rowBodies).toFixed(2)}` : ""));
+      (small.rowBodies > 0 ? `   rows built ×${(r.rowBodies / small.rowBodies).toFixed(2)}` : "") +
+      (small.probes > 0 ? `   probes ×${(r.probes / small.probes).toFixed(2)}` : ""));
   }
   if (!lines.length) return;
   console.log("\n1,000 rows ÷ 200 rows:");
   console.log(lines.join("\n"));
 }
 
-export function recordAndReport(repoRoot, results, { against, tests } = {}) {
+export function recordAndReport(repoRoot, results, { ctx, against, tests } = {}) {
   const file = historyPath(repoRoot);
-  const ctx = runContext(repoRoot);
-  const base = baseline(readHistory(file), ctx, against);
+  ctx = ctx || runContext(repoRoot);
+  const prev = baselines(readHistory(file), ctx, against);
   console.log(`\n${ctx.branch} @ ${ctx.sha}${ctx.dirty ? " (dirty)" : ""} — ${ctx.machine}, ${ctx.config}`);
-  if (base) {
-    console.log(`Δ vs ${base.branch} @ ${base.sha}${base.dirty ? " (dirty)" : ""}, ${base.at}`);
+  // Which earlier runs the Δ column draws on (usually just one).
+  const used = new Map();
+  for (const r of results) {
+    const p = prev.get(keyOf(r));
+    if (p) used.set(p.run.at, p.run);
+  }
+  if (used.size) {
+    for (const run of used.values()) {
+      console.log(`Δ vs ${run.branch} @ ${run.sha}${run.dirty ? " (dirty)" : ""}, ${run.at}`);
+    }
   } else {
     console.log(against ? `(no earlier run of ${against} on this machine — no delta)`
       : "(first run on this machine — no delta; run again on another commit to compare)");
   }
   console.log("");
-  printTable(results, base);
+  printTable(results, prev);
   printRatios(results);
   mkdirSync(path.dirname(file), { recursive: true });
   appendFileSync(file, JSON.stringify({ ...ctx, tests, results }) + "\n");

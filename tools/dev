@@ -45,7 +45,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { readFileSync, readdirSync, statSync, existsSync, rmSync } from "node:fs";
 import { readConfig } from "./dev-config.mjs";
-import { parsePerfLines, recordAndReport } from "./perf/mac-report.mjs";
+import { parsePerfLines, recordAndReport, runContext } from "./perf/mac-report.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const IOS_DIR = path.join(REPO_ROOT, "ios");
@@ -555,6 +555,9 @@ const commands = {
     const only = tests.length
       ? tests.map((t) => `LChatMacFeedTests/FeedPerfScenarios/${t}`)
       : ["LChatMacFeedTests/FeedPerfScenarios"];
+    // Read the commit BEFORE building: the build rewrites
+    // ios/LChatCore/Package.resolved, which would mark every run dirty.
+    const ctx = runContext(REPO_ROOT);
     console.log("Running the Mac feed perf scenarios (Debug, a few minutes)...");
     const result = macFeedXcodebuild(only, { TEST_RUNNER_PERF: "1" });
     if (result.status !== 0) {
@@ -568,7 +571,7 @@ const commands = {
       reportMacFeedSkips();
       process.exit(1);
     }
-    recordAndReport(REPO_ROOT, results, { against, tests: tests.length ? tests : ["all"] });
+    recordAndReport(REPO_ROOT, results, { ctx, against, tests: tests.length ? tests : ["all"] });
   },
 
   // A `sample` of the running Mac app, digested (tools/perf/sample-analyze.mjs).
