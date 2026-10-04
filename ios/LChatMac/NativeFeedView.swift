@@ -768,6 +768,7 @@ struct NativeFeedView: View {
 
     private var visibleFeedMessages: [ChatFeedModel.Message] {
         guard themeName == "gather" else { return model.feedMessages }
+        Self.noteGatherFilter()
         return model.feedMessages.filter { Self.showsMessage($0, themeName: themeName) }
     }
 
@@ -1177,6 +1178,7 @@ struct NativeFeedView: View {
     // the scroll view's modifier chain.
     @ViewBuilder
     private func feedRows(_ proxy: ScrollViewProxy) -> some View {
+        let _ = Self.noteFeedPass()
         // 🤖 Read once per body: under the gather theme
         // visibleFeedMessages re-filters the whole fold, and every
         // row's geometry probe asks for the last id — per-row
@@ -1469,10 +1471,34 @@ struct NativeFeedView: View {
     // invalidating its rows keeps running probes long after it has settled.
     nonisolated(unsafe) static var _testLazyStack = false
     nonisolated(unsafe) static var _testProbeRuns = 0
+    // 🤖 The perf gates' counters (FeedPerfGateTests, docs/performance.md):
+    // what a trigger made the feed DO, counted rather than timed, so a gate
+    // reads the same on any machine. feedPasses = the transcript's row list
+    // was rebuilt (the feed's body re-ran); rowBodies = a row's body actually
+    // built (an Equatable skip costs none); gatherFilters = the gather theme
+    // re-filtered the whole fold (visibleFeedMessages).
+    nonisolated(unsafe) static var _testFeedPasses = 0
+    nonisolated(unsafe) static var _testRowBodies = 0
+    nonisolated(unsafe) static var _testGatherFilters = 0
     #endif
     private static func noteProbeRun() {
         #if DEBUG
         _testProbeRuns &+= 1
+        #endif
+    }
+    private static func noteFeedPass() {
+        #if DEBUG
+        _testFeedPasses &+= 1
+        #endif
+    }
+    private static func noteRowBody() {
+        #if DEBUG
+        _testRowBodies &+= 1
+        #endif
+    }
+    private static func noteGatherFilter() {
+        #if DEBUG
+        _testGatherFilters &+= 1
         #endif
     }
 
@@ -1960,7 +1986,10 @@ struct NativeFeedView: View {
         // constructs nothing at all.
         let content: () -> AnyView
         static func == (a: Self, b: Self) -> Bool { a.key == b.key }
-        var body: some View { content() }
+        var body: some View {
+            NativeFeedView.noteRowBody()
+            return content()
+        }
     }
 
     private func rowKey(_ m: ChatFeedModel.Message,

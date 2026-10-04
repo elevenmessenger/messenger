@@ -15,9 +15,24 @@ struct RailProfileAvatar: Equatable {
 struct RailProfileAvatarKey: PreferenceKey {
     static var defaultValue: RailProfileAvatar? { nil }
     static func reduce(value: inout RailProfileAvatar?, nextValue: () -> RailProfileAvatar?) {
+        #if DEBUG
+        WindowPreferenceCounters.railProfileReduces &+= 1
+        #endif
         if let next = nextValue() { value = next }
     }
 }
+
+#if DEBUG
+// 🤖 How often SwiftUI combined the window-level preference keys — the perf
+// gates' counters (FeedPerfGateTests, docs/performance.md). A read at the
+// window root combines its key across every view beneath it, so with a long
+// feed mounted this count grows with the feed's rows: that is the signature
+// of #1572's rail-tooltip walk, readable as a number instead of a profile.
+enum WindowPreferenceCounters {
+    nonisolated(unsafe) static var railTooltipReduces = 0
+    nonisolated(unsafe) static var railProfileReduces = 0
+}
+#endif
 
 // The chat consumes the window's assigned size; it must not determine the
 // window's minimum/ideal size. In particular, the lazy transcript's minimum
@@ -125,25 +140,10 @@ struct RootView: View {
         }
         .ignoresSafeArea()
         .background(SpaceWindowRegistration(app: app))
-        .coordinateSpace(.named(RailTooltip.space))
-        // Reserve a fixed footer below the scrolling spaces for the active
-        // space's profile. Parked panes publish no avatar preference.
-        .overlayPreferenceValue(RailProfileAvatarKey.self) { profile in
-            if themeName == "gather", let profile {
-                NativeChatView.ThreadAvatar(title: profile.title, source: profile.source, size: 34,
-                    onActivate: {
-                        NotificationCenter.default.post(name: .gatherEditProfile, object: profile.spaceID)
-                    })
-                    .help("Edit Profile")
-                    .accessibilityLabel("Edit Profile")
-                    .frame(width: 76)
-                    .padding(.bottom, 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            }
-        }
-        // The rail is narrow and clips, so the hover label is drawn here, over the
-        // whole window, positioned to the right of the hovered icon.
-        .overlay { RailTooltipOverlay(model: railTooltip) }
+        // 🤖 The window's preference reads (the profile footer, the rail
+        // tooltip) — one modifier the perf harness mounts too (see
+        // RootWindowChrome).
+        .modifier(RootWindowChrome(railTooltip: railTooltip))
         // Create-a-space takes over the WHOLE window (Paul's call — the sheet
         // read small; the haze and dust want the full stage). Item-based
         // (model != nil), so there's no present-before-content race.
@@ -347,27 +347,79 @@ struct RootView: View {
         .onChange(of: liveSpaceIDs) { _, ids in app.spaceLives.retain(only: ids) }
         .onAppear { if let s = app.selection { noteMounted(s) } }
         .onChange(of: app.selection) { _, s in if let s { noteMounted(s) } }
-        // SAFETY NET only — the window-wide AppKit catcher (WindowDropZone,
-        // end of body) claims drags first everywhere it is consulted; this
-        // SwiftUI region keeps the pre-catcher behaviour alive for any drag
-        // path that never reaches it. Still ONE region, never per-pane: the
-        // keep-alive ZStack means overlapping regions, and drop targeting
-        // picks the topmost one regardless of opacity or allowsHitTesting.
-        //
-        // 🤖 Attached to an empty background leaf filling the same frame, not
-        // to the container itself: on the container, SwiftUI combined the
-        // drop-configuration preference across every row of every mounted
-        // feed on each update (a chat-switch profile: ~26% of main-thread
-        // time in DropDestinationCustomConfigurationPref.reduce). The leaf
-        // has no children to combine; the region is the same.
-        .background {
-            Color.clear
-                .onDrop(of: paneDroppableTypes,
-                        delegate: PaneDropDelegate(app: app, detailFrame: detailFrame))
-        }
-        // …and this net's drop point is region-LOCAL, so its own frame is
-        // what converts it to the global point the router speaks.
-        .trackingFrame(into: detailFrame)
+        .modifier(DetailDropNet(app: app, detailFrame: detailFrame))
+    }
+}
+
+// 🤖 RootView's WINDOW-LEVEL modifiers — the ones that sit above every
+// mounted feed — as shared ViewModifiers, so the perf harness
+// (LChatMacFeedTests/FeedPerfGateTests) mounts these exact modifiers over a
+// long feed instead of a copy that could drift. A preference read or a drop
+// region at this level makes SwiftUI combine preferences across EVERYTHING
+// beneath it, every row of every feed included: #1572's two fixes (the rail
+// tooltip and the drop safety net below) were each a quarter of the main
+// thread while switching chats, and the feed-only harness couldn't see them.
+// So: anything window-wide that reads a preference or declares a drop region
+// goes in one of these two, where FeedPerfGateTests measures it.
+// (docs/performance.md.)
+struct RootWindowChrome: ViewModifier {
+    let railTooltip: RailTooltipModel
+    @AppStorage("nativeTheme") private var themeName = "classic"
+
+    func body(content: Content) -> some View {
+        content
+            .coordinateSpace(.named(RailTooltip.space))
+            // Reserve a fixed footer below the scrolling spaces for the active
+            // space's profile. Parked panes publish no avatar preference.
+            .overlayPreferenceValue(RailProfileAvatarKey.self) { profile in
+                if themeName == "gather", let profile {
+                    NativeChatView.ThreadAvatar(title: profile.title, source: profile.source, size: 34,
+                        onActivate: {
+                            NotificationCenter.default.post(name: .gatherEditProfile, object: profile.spaceID)
+                        })
+                        .help("Edit Profile")
+                        .accessibilityLabel("Edit Profile")
+                        .frame(width: 76)
+                        .padding(.bottom, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                }
+            }
+            // The rail is narrow and clips, so the hover label is drawn here, over the
+            // whole window, positioned to the right of the hovered icon.
+            .overlay { RailTooltipOverlay(model: railTooltip) }
+    }
+}
+
+// The detail area's drop SAFETY NET, applied to the container holding every
+// mounted pane (RootView.detail).
+struct DetailDropNet: ViewModifier {
+    let app: MacAppState
+    let detailFrame: LiveFrame
+
+    func body(content: Content) -> some View {
+        content
+            // SAFETY NET only — the window-wide AppKit catcher (WindowDropZone,
+            // end of RootView.body) claims drags first everywhere it is
+            // consulted; this SwiftUI region keeps the pre-catcher behaviour
+            // alive for any drag path that never reaches it. Still ONE region,
+            // never per-pane: the keep-alive ZStack means overlapping regions,
+            // and drop targeting picks the topmost one regardless of opacity
+            // or allowsHitTesting.
+            //
+            // 🤖 Attached to an empty background leaf filling the same frame,
+            // not to the container itself: on the container, SwiftUI combined
+            // the drop-configuration preference across every row of every
+            // mounted feed on each update (a chat-switch profile: ~26% of
+            // main-thread time in DropDestinationCustomConfigurationPref.reduce).
+            // The leaf has no children to combine; the region is the same.
+            .background {
+                Color.clear
+                    .onDrop(of: paneDroppableTypes,
+                            delegate: PaneDropDelegate(app: app, detailFrame: detailFrame))
+            }
+            // …and this net's drop point is region-LOCAL, so its own frame is
+            // what converts it to the global point the router speaks.
+            .trackingFrame(into: detailFrame)
     }
 }
 
@@ -506,6 +558,9 @@ struct RailTooltipInfo: Equatable {
 struct RailTooltipKey: PreferenceKey {
     static let defaultValue: RailTooltipInfo? = nil
     static func reduce(value: inout RailTooltipInfo?, nextValue: () -> RailTooltipInfo?) {
+        #if DEBUG
+        WindowPreferenceCounters.railTooltipReduces &+= 1
+        #endif
         value = value ?? nextValue()
     }
 }
