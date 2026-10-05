@@ -94,7 +94,7 @@ final class LightboxTests: MacFeedTestCase {
         let app = MacAppState()
         let renders = Renders()
         let feed = NativeFeedView(model: model, thread: thread, myUserId: "me",
-                                  isGroup: false, isActive: true, roster: [],
+                                  isGroup: false, isActive: true, roster: [], app: app,
                                   mentionAvatar: { _ in nil })
         let host = NSHostingView(rootView: ChatSurface(renders: renders, feed: AnyView(feed))
             .environmentObject(app))
@@ -209,7 +209,7 @@ final class LightboxTests: MacFeedTestCase {
         let app = MacAppState()
         let measurements = Renders()
         let feed = NativeFeedView(model: model, thread: thread, myUserId: "me",
-                                  isGroup: false, isActive: true, roster: [],
+                                  isGroup: false, isActive: true, roster: [], app: app,
                                   mentionAvatar: { _ in nil })
         let host = NSHostingView(rootView: MeasuredLayout(measurements: measurements) {
             feed.ignoresSafeArea()
@@ -260,14 +260,15 @@ final class LightboxTests: MacFeedTestCase {
     func testWindowSizeProposalsDoNotMeasureTheFeed() {
         let (model, thread) = makeModel(history())
         let measurements = Renders()
+        let app = MacAppState()
         let feed = NativeFeedView(model: model, thread: thread, myUserId: "me",
-                                  isGroup: false, isActive: true, roster: [],
+                                  isGroup: false, isActive: true, roster: [], app: app,
                                   mentionAvatar: { _ in nil })
         let controller = NSHostingController(rootView:
             WindowViewport {
                 MeasuredLayout(measurements: measurements) { feed }
             }
-                .environmentObject(MacAppState())
+                .environmentObject(app)
                 .frame(minWidth: 820, minHeight: 560))
         let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 1801, height: 1071),
                          styleMask: [.titled, .resizable, .fullSizeContentView],
@@ -297,10 +298,12 @@ final class LightboxTests: MacFeedTestCase {
         let host = NSHostingView(rootView: WindowViewport {
             ZStack {
                 NativeFeedView(model: parkedModel, thread: parkedThread, myUserId: "me",
-                               isGroup: false, isActive: false, roster: [], mentionAvatar: { _ in nil })
+                               isGroup: false, isActive: false, roster: [], app: app,
+                               mentionAvatar: { _ in nil })
                     .opacity(0).allowsHitTesting(false)
                 NativeFeedView(model: model, thread: thread, myUserId: "me",
-                               isGroup: false, isActive: true, roster: [], mentionAvatar: { _ in nil })
+                               isGroup: false, isActive: true, roster: [], app: app,
+                               mentionAvatar: { _ in nil })
             }
             .overlay { LightboxLayer(state: app.lightboxes) }
         }.environmentObject(app))

@@ -236,7 +236,7 @@ struct NativeChatView: View {
                 // notification tap switches space first): act on it now.
                 consumeOpenThread()
             } else if app.nativeChatsOwner == instance.id {
-                app.nativeChats = []
+                if !app.nativeChats.isEmpty { app.nativeChats = [] }
                 app.nativeChatsOwner = nil
             }
         }
@@ -436,7 +436,11 @@ struct NativeChatView: View {
         items += store.registry.personalApps
             .filter { !openApps.contains($0.name) }
             .map { .init(id: "app:" + $0.name, title: $0.title, glyph: $0.glyph, avatar: nil, appId: $0.name) }
-        app.nativeChats = items
+        // 🤖 Only publish a real change. This runs on every threads emit, and
+        // every write fans out to everything observing MacAppState — each
+        // mounted space's chat view included — even when the ⌘K rows are the
+        // same as last time (a preview or unread flip changes none of them).
+        if app.nativeChats != items { app.nativeChats = items }
     }
 
     private var selectedThread: ChatThread? {
@@ -764,6 +768,7 @@ struct NativeChatView: View {
                               roster: store.roster,
                               instance: instance, instanceKeyB64: store.instanceKey(),
                               store: store,
+                              app: app,
                               mentionAvatar: { [weak store] uid in
                                   store.flatMap { s in
                                       s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
@@ -784,10 +789,14 @@ struct NativeChatView: View {
                               // Report a sender (#578) — this view owns the
                               // sheet (it holds the store that seals to the
                               // admins' keys).
+                              // 🤖 It files the LIVE row, not the captured
+                              // one: the feed can keep this closure across many
+                              // skipped re-inits (see NativeFeedView's ==).
                               onReport: { m in
                                   guard let uid = m.raw.uid, !uid.isEmpty else { return }
                                   reportTarget = ReportTarget(
-                                      thread: thread, uid: uid,
+                                      thread: store.threads.first { $0.id == thread.id } ?? thread,
+                                      uid: uid,
                                       evidence: ReportEvidence(message: m))
                               },
                               // The switch cover's drop signal: this feed is
@@ -797,6 +806,10 @@ struct NativeChatView: View {
                               // A tapped @mention opens the same profile card
                               // the DM header does (#577/#578).
                               onMemberProfile: { headerProfile = HeaderProfileTarget(id: $0) })
+            // 🤖 Skip the feed's body when none of its inputs changed (its
+            // == ignores the closures and the sidebar-only fields): this view
+            // re-runs on every ThreadStore and MacAppState publish.
+            .equatable()
             .id(thread.id + "|" + thread.threadKeyB64 + "|"
                 + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
             // The Text Size pref (View menu ⌘+/⌘−, Settings slider) drives the

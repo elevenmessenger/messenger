@@ -89,7 +89,14 @@ struct NativeFeedView: View {
     private let roster: [RosterEntry]
     private let myUserId: String
     // A bot in the thread is what makes /commands answerable (web threadHasBot).
-    private let hasBot: Bool
+    // 🤖 Derived on read, not in init: the container re-inits this view on
+    // every ThreadStore/MacAppState publish (most of which the Equatable
+    // conformance below then skips), so a roster scan there ran per publish
+    // per mounted feed. Agents are few, so filtering on them first keeps the
+    // read cheap.
+    private var hasBot: Bool {
+        roster.contains { $0.isAgent && thread.members.contains($0.user_id) }
+    }
     // The message a quote-tap jumped to does a little dance so the eye lands on
     // it. danceTick retriggers the animation even for the same target.
     @State private var danceID: Int64?
@@ -186,6 +193,7 @@ struct NativeFeedView: View {
          isActive: Bool = true, roster: [RosterEntry],
          instance: SavedInstance? = nil, instanceKeyB64: String? = nil,
          store: ThreadStore? = nil,
+         app: MacAppState,
          mentionAvatar: @escaping (String) -> AvatarSource?,
          onReopenDM: (() async -> LChatAPI.ReopenDM)? = nil,
          onMutePerson: ((String, Bool) -> Void)? = nil,
@@ -209,12 +217,7 @@ struct NativeFeedView: View {
         self.roster = roster
         self.myUserId = myUserId
         self.mentionAvatar = mentionAvatar
-        let members = Set(thread.members)
-        self.hasBot = roster.contains { members.contains($0.user_id) && $0.isAgent }
         self.appIntro = thread.appId.flatMap { AppChatProjection.intros[$0] }
-        // The app-thread's default command (To-do: plain text adds a to-do) —
-        // the web's defaultCommandFor, so every composer routes identically.
-        self.defaultCommand = AppDefaultCommand.spec(appID: thread.appId, hasBot: self.hasBot)
         // The thread's app-local verbs for the "/" typeahead (/add in To-do),
         // then the command-host verbs (/emoji) — every native composer offers
         // what the per-thread command webview can answer (see sendDraft).
@@ -226,6 +229,7 @@ struct NativeFeedView: View {
         self.instance = instance
         self.instanceKeyB64 = instanceKeyB64
         self.store = store
+        self.app = app
         self.onReopenDM = onReopenDM
         self.onMutePerson = onMutePerson
         self.onReport = onReport
@@ -233,7 +237,12 @@ struct NativeFeedView: View {
         self.onMemberProfile = onMemberProfile
     }
 
-    private let defaultCommand: AppDefaultCommand.Spec?
+    // The app-thread's default command (To-do: plain text adds a to-do) —
+    // the web's defaultCommandFor, so every composer routes identically.
+    private var defaultCommand: AppDefaultCommand.Spec? {
+        guard thread.appId != nil else { return nil } // skip the roster read
+        return AppDefaultCommand.spec(appID: thread.appId, hasBot: hasBot)
+    }
     private let appCommands: [(name: String, desc: String)]
 
     private let threadID: String
@@ -266,7 +275,12 @@ struct NativeFeedView: View {
     private let appIntro: String?
 
     // The lightbox lives on MacAppState (RootView overlays it window-wide).
-    @EnvironmentObject private var app: MacAppState
+    // 🤖 A plain reference, deliberately NOT observed: every MacAppState
+    // publish (⌘K rows, palette, selection, menu ticks) used to re-run this
+    // body — O(loaded history) — in every mounted space. Writes go straight
+    // through it; the few app values the feed reacts to are watched by the
+    // tiny FeedAppSignals child instead, whose body is all that re-runs.
+    private let app: MacAppState
     // Transient status-bar line while a video/file fetches ("nothing happened"
     // is worse than a quiet caption; the web shows a radial ring here).
     @State private var busyText: String?
@@ -890,59 +904,63 @@ struct NativeFeedView: View {
                 }
                 consumeJump(proxy)
             }
-            // Search hits land on their message: page history until the
-            // target is loaded, then jump-and-wave.
-            .onChange(of: app.nativeJump) { _, _ in consumeJump(proxy) }
-            // The header kebab's Threads row (a view up — see MacAppState).
-            .onChange(of: app.nativeReplyThreadList) { _, _ in consumeThreadListRequest() }
-            // ⌘R / ⌘T (Message ▸ Reply to / React to Latest Message, issue
-            // #392) — the web feed's two keyboard message verbs, which the Mac
-            // never had. Both act on the surface in FRONT of the reader: the
-            // reply-thread view's messages while it's open, the feed's
-            // otherwise.
-            .onChange(of: app.replyLatestTick) { _, _ in
-                guard isActive, !model.dmClosed,
-                      let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
-                // With the docked pane open the thread's composer IS the
-                // pane's bar — ⌘R just puts the caret there (its fixed reply
-                // already targets the root); the overlay path stages on the
-                // channel bar as before.
-                if threadDocked, threadRootID != nil {
-                    paneFocused = true
-                } else {
-                    startReply(m)
-                }
-            }
-            // ⇧⌘R (Message ▸ Reply in Thread to Latest Message) — ⌘R's
-            // thread-pane twin, same gate and same "latest" read: the pane's
-            // messages while it's open (so it resolves to the open thread and
-            // just refocuses), the feed's otherwise (opens that message's
-            // thread, root-resolved like the menu verb).
-            .onChange(of: app.replyInThreadLatestTick) { _, _ in
-                guard isActive, !model.dmClosed,
-                      let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
-                replyInThread(m)
-            }
-            .onChange(of: app.reactLatestTick) { _, _ in
-                guard isActive,
-                      let m = ChatFeedModel.latestReactionTarget(in: hotkeyMessages) else { return }
-                // The menu hangs off the bubble, so the bubble has to be on
-                // screen — and materialised at all, or there's no catcher to
-                // pop it from. A feed scrolled back into history scrolls first
-                // and pops once the row has landed. (The thread view scrolls
-                // itself and opens at the bottom, so it's exempt.)
-                let scope = threadRootID == nil ? menuScope : threadMenuScope
-                if threadRootID == nil, !rowOnScreen(m.id) {
-                    withAnimation { proxy.scrollTo(m.id, anchor: .bottom) }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        scope.popUpMenu(for: m.id)
+            // 🤖 The five MacAppState signals this feed answers, watched by a
+            // zero-size child (FeedAppSignals) so only IT observes MacAppState
+            // (see the app property). Same onChange semantics, just hosted there.
+            .background(FeedAppSignals(
+                // Search hits land on their message: page history until the
+                // target is loaded, then jump-and-wave.
+                onJump: { consumeJump(proxy) },
+                // The header kebab's Threads row (a view up — see MacAppState).
+                onThreadList: { consumeThreadListRequest() },
+                // ⌘R / ⌘T (Message ▸ Reply to / React to Latest Message, issue
+                // #392) — the web feed's two keyboard message verbs, which the Mac
+                // never had. Both act on the surface in FRONT of the reader: the
+                // reply-thread view's messages while it's open, the feed's
+                // otherwise.
+                onReplyLatest: {
+                    guard isActive, !model.dmClosed,
+                          let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
+                    // With the docked pane open the thread's composer IS the
+                    // pane's bar — ⌘R just puts the caret there (its fixed reply
+                    // already targets the root); the overlay path stages on the
+                    // channel bar as before.
+                    if threadDocked, threadRootID != nil {
+                        paneFocused = true
+                    } else {
+                        startReply(m)
                     }
-                    return
-                }
-                // Never straight from the onChange: popping runs a modal
-                // tracking loop, and this one is still inside a view update.
-                DispatchQueue.main.async { scope.popUpMenu(for: m.id) }
-            }
+                },
+                // ⇧⌘R (Message ▸ Reply in Thread to Latest Message) — ⌘R's
+                // thread-pane twin, same gate and same "latest" read: the pane's
+                // messages while it's open (so it resolves to the open thread and
+                // just refocuses), the feed's otherwise (opens that message's
+                // thread, root-resolved like the menu verb).
+                onReplyInThreadLatest: {
+                    guard isActive, !model.dmClosed,
+                          let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
+                    replyInThread(m)
+                },
+                onReactLatest: {
+                    guard isActive,
+                          let m = ChatFeedModel.latestReactionTarget(in: hotkeyMessages) else { return }
+                    // The menu hangs off the bubble, so the bubble has to be on
+                    // screen — and materialised at all, or there's no catcher to
+                    // pop it from. A feed scrolled back into history scrolls first
+                    // and pops once the row has landed. (The thread view scrolls
+                    // itself and opens at the bottom, so it's exempt.)
+                    let scope = threadRootID == nil ? menuScope : threadMenuScope
+                    if threadRootID == nil, !rowOnScreen(m.id) {
+                        withAnimation { proxy.scrollTo(m.id, anchor: .bottom) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            scope.popUpMenu(for: m.id)
+                        }
+                        return
+                    }
+                    // Never straight from the onChange: popping runs a modal
+                    // tracking loop, and this one is still inside a view update.
+                    DispatchQueue.main.async { scope.popUpMenu(for: m.id) }
+                }))
             // Decide from the old text size's geometry. The new row frames
             // can arrive before onChange, making a reader who was at the
             // bottom look as if they deliberately scrolled into history.
@@ -3345,6 +3363,76 @@ struct NativeFeedView: View {
             n += 1
         } while fm.fileExists(atPath: candidate.path)
         return candidate
+    }
+}
+
+// 🤖 Lets the container's `.equatable()` skip this body when nothing it draws
+// changed. NativeChatView re-inits the feed on every ThreadStore publish (a
+// presence beat, a sidebar preview after a message in ANOTHER chat) and every
+// MacAppState publish; without this, each one re-ran the O(loaded history)
+// body in every mounted feed. Only inputs are compared — the model, @State
+// and environment drive the body by themselves, as always.
+//
+// Deliberately NOT compared:
+// - The closures. A skipped update keeps the OLD view value, closures and
+//   all, so every closure the container passes must read live state at call
+//   time (weak store, @State) and never capture a value that can go stale.
+// - The thread's sidebar-only fields (preview, lastAt, unread, lastMine,
+//   presence) and the roster's presence — they change constantly and the
+//   feed shows none of them (sender names, mentions and mutes reach the
+//   model through NativeFeedModelCache instead).
+extension NativeFeedView: Equatable {
+    static func == (lhs: NativeFeedView, rhs: NativeFeedView) -> Bool {
+        lhs.isGroup == rhs.isGroup
+            && lhs.isActive == rhs.isActive
+            && lhs.myUserId == rhs.myUserId
+            && lhs.instance == rhs.instance
+            && lhs.instanceKeyB64 == rhs.instanceKeyB64
+            && lhs.store === rhs.store
+            && lhs.app === rhs.app
+            && feedFields(lhs.thread) == feedFields(rhs.thread)
+            && lhs.roster.count == rhs.roster.count
+            && zip(lhs.roster, rhs.roster).allSatisfy { feedFields($0) == feedFields($1) }
+    }
+
+    private static func feedFields(_ t: ChatThread) -> ChatThread {
+        var t = t
+        t.preview = ""
+        t.lastAt = 0
+        t.unread = false
+        t.lastMine = nil
+        t.presence = nil
+        return t
+    }
+
+    private static func feedFields(_ e: RosterEntry) -> RosterEntry {
+        var e = e
+        e.presence = nil
+        return e
+    }
+}
+
+// 🤖 The MacAppState values the feed reacts to, observed HERE rather than by
+// NativeFeedView: a MacAppState publish re-runs this empty body, not the
+// feed's. The handlers come from the feed's latest body pass, so they see the
+// same state the old in-feed onChange closures did.
+private struct FeedAppSignals: View {
+    @EnvironmentObject private var app: MacAppState
+    let onJump: () -> Void
+    let onThreadList: () -> Void
+    let onReplyLatest: () -> Void
+    let onReplyInThreadLatest: () -> Void
+    let onReactLatest: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: app.nativeJump) { _, _ in onJump() }
+            .onChange(of: app.nativeReplyThreadList) { _, _ in onThreadList() }
+            .onChange(of: app.replyLatestTick) { _, _ in onReplyLatest() }
+            .onChange(of: app.replyInThreadLatestTick) { _, _ in onReplyInThreadLatest() }
+            .onChange(of: app.reactLatestTick) { _, _ in onReactLatest() }
     }
 }
 
