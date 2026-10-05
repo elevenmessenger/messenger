@@ -210,7 +210,12 @@ final class WebFileUploadTests: XCTestCase {
             """, baseURL: nil)
         await fulfillment(of: [loaded], timeout: 10)
         _ = try await web.evaluateJavaScript("document.getElementById('upload').click()")
-        await fulfillment(of: [finished], timeout: 10)
+        // 🤖 The sheet's deliberate delay comes on top of the usual budget:
+        // a flat 10s left the 6s-delay case ~3.5s of slack (it takes ~6.5s
+        // alone, 12 runs of 12), and under a loaded machine — the full suite,
+        // a build beside it — the page's allocation pressure ate that and the
+        // test flaked.
+        await fulfillment(of: [finished], timeout: 10 + panel.delay)
         XCTAssertTrue(panel.presentedOn === window)
         if let replacement {
             XCTAssertNil(page.result?["error"])

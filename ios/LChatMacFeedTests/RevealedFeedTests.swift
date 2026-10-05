@@ -47,17 +47,29 @@ final class RevealedFeedTests: MacFeedTestCase {
         func scrolls(_ view: NSView) -> [NSScrollView] {
             (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls)
         }
-        let columns = scrolls(content).filter { $0.frame.height > 150 && $0.frame.width > 100 }
-            .map { $0.convert($0.bounds, to: content) }.sorted { $0.minX < $1.minX }
-        XCTAssertEqual(columns.count, 2)
-        guard columns.count == 2 else { return }
-        XCTAssertGreaterThanOrEqual(columns[0].minX, -1)
-        XCTAssertLessThanOrEqual(columns[0].maxX, columns[1].minX + 1)
-        XCTAssertLessThanOrEqual(columns[1].maxX, content.bounds.maxX + 1)
+        // 🤖 The column-sized scroll views ON SCREEN, in window points. A
+        // hidden column may stay mounted (the feed keeps its state while a
+        // narrow window gives the dock everything) — what must never happen
+        // is a hidden one still occupying part of the window, as the
+        // zero-width feed column did (its ScrollView's minimum width centred
+        // over the dock's leading edge).
+        func columns() -> [CGRect] {
+            scrolls(content).filter { $0.frame.height > 150 && $0.frame.width > 100 }
+                .map { $0.convert($0.bounds, to: content) }
+                .filter { $0.intersection(content.bounds).width > 1 }
+                .sorted { $0.minX < $1.minX }
+        }
+        let wide = columns()
+        XCTAssertEqual(wide.count, 2)
+        guard wide.count == 2 else { return }
+        XCTAssertGreaterThanOrEqual(wide[0].minX, -1)
+        XCTAssertLessThanOrEqual(wide[0].maxX, wide[1].minX + 1)
+        XCTAssertLessThanOrEqual(wide[1].maxX, content.bounds.maxX + 1)
         window?.setContentSize(NSSize(width: 600, height: 640))
         pump(1)
-        let reply = scrolls(content).filter { $0.frame.height > 150 && $0.frame.width > 100 }
-        XCTAssertEqual(reply.count, 1, "Narrow windows show the replies at full width")
+        let narrow = columns()
+        XCTAssertEqual(narrow.count, 1, "Narrow windows show the replies at full width (columns on screen: \(narrow))")
+        XCTAssertEqual(narrow.first?.minX ?? -99, 0, accuracy: 1, "the reply column starts at the window's edge")
     }
 
     // A Text Size change re-lays every row at once — the content grows by
