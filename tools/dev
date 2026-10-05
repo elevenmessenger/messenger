@@ -3,6 +3,10 @@
 //
 // Usage:
 //   ./tools/dev build mac          Build the native Mac app (LChatMac scheme)
+//   ./tools/dev build mac --release  …in the Release configuration (Products/Release),
+//                                  for judging real-world speed — Debug SwiftUI is
+//                                  far slower. Same real bundle id: quit the
+//                                  installed app before launching it.
 //   ./tools/dev build ios          Build the native iOS app (LChat scheme)
 //   ./tools/dev run mac            Launch the Mac app
 //   ./tools/dev alt [slug]         Build + launch a side-by-side dev alt of the Mac app
@@ -158,10 +162,16 @@ const commands = {
       console.log("Xcode project up-to-date");
     }
 
-    console.log("Building LChatMac (native macOS app)...");
+    // 🤖 --release only when typed on THIS command: run mac / seed-mac call
+    // build mac internally and launch the Debug product, so they must keep
+    // getting Debug whatever flags their own command line carries.
+    const release = cmd === "build mac" && cmdArgs.includes("--release");
+    const config = release ? "Release" : "Debug";
+    console.log(`Building LChatMac (native macOS app, ${config})...`);
     const result = spawnSync("xcodebuild", [
       "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
       "-scheme", "LChatMac",
+      "-configuration", config,
       "-destination", "generic/platform=macOS",
       "-derivedDataPath", path.join(IOS_DIR, "build"),
       "build",
@@ -179,6 +189,14 @@ const commands = {
     }
 
     console.log("✓ Mac app built successfully");
+    if (release) {
+      const dir = path.join(IOS_DIR, "build/Build/Products/Release");
+      for (const f of readdirSync(dir).filter((f) => f.endsWith(".app"))) {
+        console.log(`  ${path.join(dir, f)}`);
+      }
+      console.log("  Same bundle id as the installed app — quit that one first; never copy");
+      console.log("  this build into /Applications.");
+    }
   },
 
   "build ios": () => {
@@ -766,6 +784,7 @@ if (!cmd || wantsHelp) {
   console.log("dev — messenger dev CLI\n");
   console.log("Usage:");
   console.log("  ./tools/dev build mac          Build native Mac app");
+  console.log("  ./tools/dev build mac --release  …Release config, for judging real speed");
   console.log("  ./tools/dev build ios          Build native iOS app");
   console.log("  ./tools/dev run mac            Launch the Mac app");
   console.log("  ./tools/dev alt [slug] [--icon live]  Build + launch a side-by-side dev alt");
