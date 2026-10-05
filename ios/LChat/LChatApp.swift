@@ -690,6 +690,13 @@ struct RootView: View {
         // on screen (nothing re-appears there).
         let landOn = (stampedMessage ?? 0) > 0 ? stampedMessage : nil
         if let landOn { NativeChatScreen.pendingJump = (threadID, landOn) }
+        // 🤖 The chat already on screen keeps its screen — NativeChatSurface
+        // skips re-inits — so nothing would consume the tap's unread-anchor
+        // flag, which only an opening init acts on. Retire it here, or it
+        // would anchor the next ordinary open of this chat.
+        if path.last == .thread(threadID), PushManager.forceScrollThreadID == threadID {
+            PushManager.forceScrollThreadID = nil
+        }
         if path.last != .thread(threadID) { path = [.chats, .thread(threadID)] }
         if landOn != nil {
             NotificationCenter.default.post(name: .lchatJumpToMessage, object: nil)

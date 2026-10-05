@@ -28,6 +28,10 @@ struct NativeChatScreen: View {
     // feed — 34-88ms stalls mid-scroll. This screen only needs point-in-time
     // reads (roster for the typeahead, thread state for the ⋮ menu) and calls
     // methods; the feed itself renders from its own ChatFeedModel.
+    // 🤖 Plain chats are also mounted behind NativeChatSurface's Equatable
+    // gate, so a publish that changes nothing drawn doesn't even re-init this
+    // screen: anything read from `thread` that the gate ignores (preview,
+    // lastAt, lastMine) must be read off the live row instead.
     let store: ThreadStore
     // The app posts into this chat, the member doesn't (the manifest's
     // chatReadOnly — Admin's update stream): no composer at all, the web's
@@ -649,7 +653,12 @@ struct NativeChatScreen: View {
                                   systemImage: isMuted ? "bell" : "bell.slash")
                         }
                         Button {
-                            isUnread ? store.markRead(thread) : store.markUnread(thread)
+                            // 🤖 The LIVE row: both marks write its lastAt as
+                            // the watermark, and this screen can be kept across
+                            // many skipped re-inits (NativeChatSurface's ==
+                            // ignores lastAt), so the captured one may be old.
+                            let live = store.threads.first { $0.id == thread.id } ?? thread
+                            isUnread ? store.markRead(live) : store.markUnread(live)
                         } label: {
                             Label(isUnread ? "Mark as Read" : "Mark as Unread",
                                   systemImage: isUnread ? "envelope.open" : "envelope.badge")
