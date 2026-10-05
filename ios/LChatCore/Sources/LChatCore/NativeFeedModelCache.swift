@@ -153,10 +153,45 @@ public final class NativeFeedModelCache {
         }
     }
 
+    // 🤖 The thread whose model was handed out last. Asking again for that
+    // same model is the open chat's own screen re-running on a sidebar /
+    // presence publish, not an arrival back from somewhere else — so it skips
+    // the reuse catch-up below (a store page read plus a main-thread pass
+    // over every loaded message, re-run at most every 2s for as long as the
+    // space is busy). The model's own socket is what keeps an open chat
+    // current. Catch-up still runs when a DIFFERENT model was handed out in
+    // between, and (iOS) for the first hand-out after a suspension — see init.
+    private var lastServedKey: String?
+
+    private init() {
+        // 🤖 iOS: forget the open chat on the way into the background. While
+        // suspended the NSE files pushed messages to disk that no socket saw,
+        // and the scene-phase catch-up covers only the chat ON SCREEN — so
+        // "open A, back to the list, suspend, tap A's notification" must not
+        // read as the same screen re-running. The Mac has no NSE. The raw
+        // name keeps LChatCore free of app-only UIKit API (as BlobImageLoader).
+        #if !canImport(AppKit) || targetEnvironment(macCatalyst)
+        NotificationCenter.default.addObserver(
+            forName: Notification.Name("UIApplicationDidEnterBackgroundNotification"),
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lastServedKey = nil }
+        }
+        #endif
+    }
+
     /// The live model for a thread — reused (and re-marked recent) when parked,
     /// created and started when not.
     public func model(for instance: SavedInstance, thread: ChatThread, myUserId: String) -> ChatFeedModel {
         let key = instance.id + "|" + thread.id
+        let model = resolve(key, instance: instance, thread: thread, myUserId: myUserId,
+                            catchUp: key != lastServedKey)
+        lastServedKey = key
+        return model
+    }
+
+    private func resolve(_ key: String, instance: SavedInstance, thread: ChatThread,
+                         myUserId: String, catchUp: Bool) -> ChatFeedModel {
         if var entry = entries[key], entry.seedKey == thread.threadKeyB64 {
             entry.lastUsed = Date()
             // A parked model missed whatever the NSE / background refresh
@@ -169,7 +204,7 @@ public final class NativeFeedModelCache {
             // and foregrounding runs its own catchUpFromStore).
             let model = entry.model
             model.integrity = integrityMonitor(for: instance)
-            if Date().timeIntervalSince(entry.lastCatchUp) > 2 {
+            if catchUp, Date().timeIntervalSince(entry.lastCatchUp) > 2 {
                 entry.lastCatchUp = Date()
                 Task { await model.catchUpFromStore() }
             }
@@ -213,7 +248,20 @@ public final class NativeFeedModelCache {
     /// Warm the top of the sidebar so first taps land on already-folded feeds.
     public func warm(instance: SavedInstance, threads: [ChatThread], myUserId: String) {
         for thread in threads.prefix(Self.prewarmCount) where !thread.threadKeyB64.isEmpty {
-            _ = model(for: instance, thread: thread, myUserId: myUserId)
+            let key = instance.id + "|" + thread.id
+            // 🤖 Already parked: leave it be. Re-marking it recent here made
+            // every space open bump its top five to the LRU's front, evicting
+            // other spaces' models (and their saved scroll anchors) after a
+            // few space switches; nothing was opened, so nothing is "used".
+            if let entry = entries[key], entry.seedKey == thread.threadKeyB64 { continue }
+            // Warming only fills free slots, and a warmed model sorts as least
+            // recent: a guess about the next tap must never evict a model the
+            // reader actually used. Opening it re-marks it recent.
+            guard entries.count < maxEntries else { return }
+            // Not a hand-out: lastServedKey stays the chat actually on screen.
+            _ = resolve(key, instance: instance, thread: thread, myUserId: myUserId,
+                        catchUp: false)
+            entries[key]?.lastUsed = .distantPast
         }
     }
 
