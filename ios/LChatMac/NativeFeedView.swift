@@ -212,6 +212,12 @@ struct NativeFeedView: View {
         // round or two (~50–100ms of pane background), which reads as a fast
         // render; a visible jump reads as broken. No jumps > instant.
         _settled = State(initialValue: false)
+        // 🤖 Decided HERE, not in onAppear: the first body pass already lays
+        // out whatever the window admits, and a parked model hands us its
+        // whole history — onAppear would be one full-history layout too late.
+        let anchorRow = instance.flatMap { app.feedScrollAnchors[$0.id + "|" + thread.id]?.rowID }
+        _windowFloor = State(initialValue: Self.windowFloor(
+            ids: model.feedMessages.map(\.id), keeping: anchorRow, rows: Self.renderWindowRows))
         self.isGroup = isGroup
         self.isActive = isActive
         self.roster = roster
@@ -644,24 +650,116 @@ struct NativeFeedView: View {
     // docked pane's own lists.
     // Pagination follows the viewport, not row onAppear: all loaded rows now
     // stay mounted, and mounting a page must not fetch every preceding page.
+    // 🤖 Widening the render window comes first: rows already in memory are
+    // a free "page", and only a window that already reaches the oldest
+    // loaded row goes to the network.
     private func loadOlderAtStart(_ proxy: ScrollViewProxy) {
-        guard settled, isActive, model.ready, !model.exhausted,
-              let oldest = model.feedMessages.first?.id else { return }
+        guard settled, isActive, model.ready else { return }
+        if let firstShown = renderedFirstID, widenWindow() {
+            refreshCentreRef()
+            DispatchQueue.main.async { reanchorAfterPrepend(proxy, oldest: firstShown) }
+            return
+        }
+        guard !model.exhausted, let oldest = model.feedMessages.first?.id else { return }
         refreshCentreRef()
         Task {
             await model.loadOlder()
             guard model.feedMessages.first?.id != oldest else { return }
-            DispatchQueue.main.async {
-                // Keep the reader's latest position, including any scrolling
-                // they did while the page was being fetched and decrypted.
-                if let ref = frames.centreRef,
-                   visibleFeedMessages.contains(where: { $0.id == ref.rowID }) {
-                    proxy.scrollTo(ref.rowID, anchor: UnitPoint(x: 0, y: ref.fraction))
-                } else {
-                    proxy.scrollTo(oldest, anchor: .top)
-                }
-            }
+            DispatchQueue.main.async { reanchorAfterPrepend(proxy, oldest: oldest) }
         }
+    }
+
+    private func reanchorAfterPrepend(_ proxy: ScrollViewProxy, oldest: Int64) {
+        // Keep the reader's latest position, including any scrolling they
+        // did while the page was being fetched and decrypted.
+        if let ref = frames.centreRef,
+           visibleFeedMessages.contains(where: { $0.id == ref.rowID }) {
+            proxy.scrollTo(ref.rowID, anchor: UnitPoint(x: 0, y: ref.fraction))
+        } else {
+            proxy.scrollTo(oldest, anchor: .top)
+        }
+    }
+
+    // ---- the render window ---------------------------------------------------
+    // 🤖 The feed lays out a WINDOW of the loaded history, not all of it: the
+    // newest `renderWindowRows` rows (stretched back to keep a saved scroll
+    // anchor) in the same eager VStack, so everything fd890a5e bought — real
+    // heights for tall messages, row lifetimes that survive visibility and
+    // size changes — holds inside it. What it saves is the cost of the rows
+    // nobody is looking at: `sample` of the app switching between long chats
+    // had the main thread ~98% busy, ForEach diffing, the scroll commit and
+    // the settle loops' layout passes all growing with LOADED rows, because
+    // an eager stack builds and measures every one of them on every open.
+    // (A LazyVStack is cheaper still — FeedScaleTests measures it beside
+    // this — but it goes back to ESTIMATED heights: the harness's sixty-row
+    // chat lays out ~1,660pt taller than its real rows, which is the drift
+    // every scroll-back and pin had to fight before fd890a5e, and it reopens
+    // PR #1541's lazy-row hangs, which were never reproduced or ruled out.
+    // The window keeps the layout semantics shipping today.)
+    //
+    // The window is a FLOOR id: rows from it to the newest render. Arrivals
+    // append below it and never move it, so nothing above a reader shifts.
+    // It only ever widens while this feed is mounted — on scroll-back to its
+    // top (loadOlderAtStart), on a jump or a restore aimed below it — and
+    // every open starts narrow again, because the view is rebuilt per thread.
+    // nil = render everything loaded.
+    @State private var windowFloor: Int64?
+    #if DEBUG
+    // Harness seam (FeedScaleTests): Int.max renders every loaded row — the
+    // pre-window feed — so both can be measured in one process.
+    nonisolated(unsafe) static var _testWindowRows = 60
+    static var renderWindowRows: Int { _testWindowRows }
+    #else
+    static let renderWindowRows = 60
+    #endif
+
+    // The opening floor: the newest `rows` ids, reaching back to keep
+    // `anchor` (plus a margin of rows above it, so the restored spot has
+    // history to scroll into before the window has to widen). nil when the
+    // window would cover everything anyway.
+    static func windowFloor(ids: [Int64], keeping anchor: Int64?, rows: Int,
+                            margin: Int = 20) -> Int64? {
+        guard rows < ids.count else { return nil }
+        var start = ids.count - rows
+        if let anchor, let i = ids.firstIndex(of: anchor) { start = min(start, max(0, i - margin)) }
+        return start == 0 ? nil : ids[start]
+    }
+
+    // Where the rendered rows begin in `feed` (ids ascend — the fold keeps
+    // them sorted).
+    private func windowStart(in feed: [ChatFeedModel.Message]) -> Int {
+        guard let floor = windowFloor else { return 0 }
+        return feed.firstIndex { $0.id >= floor } ?? 0
+    }
+
+    private var renderedFirstID: Int64? {
+        let feed = visibleFeedMessages
+        let start = windowStart(in: feed)
+        return start < feed.count ? feed[start].id : nil
+    }
+
+    private func rowRendered(_ id: Int64) -> Bool {
+        guard let floor = windowFloor else { return true }
+        return id >= floor
+    }
+
+    // Lower the floor by a window's worth of rows (and far enough to take in
+    // `target`, with a few rows of headroom above it). False when there was
+    // nothing below the floor to add — the window already reaches the oldest
+    // loaded row, and from here on renders everything, so a page the network
+    // brings in is shown the moment it lands.
+    private func widenWindow(including target: Int64? = nil) -> Bool {
+        guard let floor = windowFloor else { return false }
+        let ids = model.feedMessages.map(\.id)
+        let current = ids.firstIndex { $0 >= floor } ?? 0
+        guard current > 0 else {
+            windowFloor = nil
+            return false
+        }
+        var next = max(0, current - Self.renderWindowRows)
+        if let target, let i = ids.firstIndex(of: target) { next = min(next, max(0, i - 10)) }
+        windowFloor = next == 0 ? nil : ids[next]
+        return true
     }
 
     static func showsMessage(_ message: ChatFeedModel.Message, themeName: String) -> Bool {
@@ -679,84 +777,10 @@ struct NativeFeedView: View {
             // cache was repeatedly invalidating row phases in the hang samples.
             // A regular stack keeps row lifetimes stable through visibility and
             // size changes and reports the actual height of tall messages.
+            // 🤖 "The loaded page" is the render window's rows (windowFloor),
+            // so an open costs the window, not the whole loaded history.
             ScrollView {
-                VStack(spacing: 0) {
-                    if let appIntro, model.ready, model.exhausted || visibleFeedMessages.isEmpty {
-                        Text(appIntro)
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 440)
-                            .padding(.vertical, 28)
-                            .padding(.horizontal, 16)
-                            .frame(maxWidth: .infinity)
-                    }
-                    // The MAIN FEED list (visibleFeedMessages): the fold minus
-                    // thread-only replies — they live in the docked pane.
-                    // `previous` is read off this same list, so sender-run
-                    // grouping and day separators are computed over what's
-                    // visible: two feed bubbles with a hidden reply between
-                    // them in the fold still read as neighbours.
-                    // 🤖 Read once per body: under the gather theme
-                    // visibleFeedMessages re-filters the whole fold, and every
-                    // row's geometry probe asks for the last id — per-row
-                    // reads made each layout pass O(n²) in a long thread.
-                    let feed = visibleFeedMessages
-                    let lastFeedID = feed.last?.id
-                    ForEach(ChatFeedModel.Neighbours(feed)) { feedRow in
-                        let m = feedRow.message
-                        let previous = feedRow.previous
-                        FeedRow(key: rowKey(m, previous: previous),
-                                content: { AnyView(row(m, previous: previous, proxy: proxy)) })
-                            .equatable()
-                            .id(m.id)
-                            // Deleted messages implode — a quick shrink-and-
-                            // fade where the bubble stood.
-                            .transition(.opacity) // plain fade — a scale-implosion removal blanked the whole feed on inset changes
-                            // Geometry probe for "is this row already in view?"
-                            // (jump-without-scroll). Writes to the frame store,
-                            // never to state.
-                            .background(GeometryReader { g in
-                                // Direct side-effect write on every layout pass —
-                                // NOT `.onChange(of: CGRect)`. Observing this
-                                // per-frame value fired SwiftUI's "onChange(of:
-                                // CGRect) action tried to update multiple times
-                                // per frame" churn (×every visible row) during a
-                                // window maximise/restore (#899). The store has
-                                // no @Published, so the write invalidates nothing
-                                // (see FrameStore) — this keeps `rows` just as
-                                // current, minus the observation.
-                                let rect = g.frame(in: .named("feed"))
-                                let _ = (frames.rows[m.id] = rect)
-                                let _ = m.id == lastFeedID
-                                    ? frames.recordTextLayout(size: chatFontSize, lastRow: rect) : ()
-                                Color.clear
-                                    .onDisappear { frames.rows.removeValue(forKey: m.id) }
-                            })
-                            // Optimistic send (web parity): the copy already shows
-                            // instantly and the confirm swaps it in place; once it's
-                            // gone slow (5s unconfirmed) the bubble dims, with a
-                            // VoiceOver cue so the delay isn't conveyed by opacity
-                            // alone.
-                            .opacity(m.pending && m.slow ? 0.55 : 1)
-                            .accessibilityHint(m.pending ? (m.slow ? "Still sending" : "Sending") : "")
-                    }
-                    // The web's typing bubble: three bouncing dots, them-side,
-                    // living IN the feed (the old composer-inset text line's
-                    // background clipped the bubble beneath it).
-                    if !model.typing.isEmpty {
-                        HStack(spacing: 0) {
-                            TypingBubble(theme: theme,
-                                         label: isGroup ? typingSummary(model.typing) : nil)
-                            Spacer(minLength: 48)
-                        }
-                        .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
-                        .transition(.opacity)
-                    }
-                    // A fixed-height target below the last row keeps bottom
-                    // scrolling independent of that message's height.
-                    Color.clear.frame(height: 1).id(Self.bottomSentinel)
-                }
+                feedStack { feedRows(proxy) }
                 .padding(.vertical, 6)
                 // A bounded fallback for a scroll correction whose size
                 // measurement has not caught up with the latest layout.
@@ -919,6 +943,14 @@ struct NativeFeedView: View {
             // row is actually flush with the viewport bottom.
             .onChange(of: model.ready) { _, ready in
                 guard ready else { return }
+                // 🤖 A cold open had nothing to window at init. Only while
+                // still unrevealed: a later ready flip narrowing the window
+                // would pull rows out from above a reader.
+                if !settled, windowFloor == nil {
+                    windowFloor = Self.windowFloor(ids: model.feedMessages.map(\.id),
+                                                   keeping: savedAnchor()?.rowID,
+                                                   rows: Self.renderWindowRows)
+                }
                 if let anchor = savedAnchor() {
                     restoreUntilSettled(proxy, anchor)
                 } else {
@@ -1031,6 +1063,15 @@ struct NativeFeedView: View {
             .onChange(of: settled) { _, isSettled in
                 guard isSettled else { return }
                 onSettled?()
+                // 🤖 The top-of-history trigger is an EDGE (nearStart
+                // flipping true), so a window whose rows don't reach 400pt
+                // above the viewport — a tall pane, a run of one-liners —
+                // would open already past it and never widen. Check once at
+                // the reveal.
+                if windowFloor != nil, let first = renderedFirstID,
+                   let f = frames.rows[first], f.minY > -400 {
+                    loadOlderAtStart(proxy)
+                }
                 guard let span = mountSpan else { return }
                 mountSpan = nil
                 let count = model.messages.count
@@ -1129,6 +1170,111 @@ struct NativeFeedView: View {
         // Track the feed's window frame so the swipe monitor only claims
         // scroll events that happen over it (read lazily — see paneFrame).
         .trackingFrame(into: paneFrame)
+    }
+
+    // 🤖 The transcript's rows, split out of feedAndComposer so the stack
+    // that lays them out is one decision (feedStack) rather than buried in
+    // the scroll view's modifier chain.
+    @ViewBuilder
+    private func feedRows(_ proxy: ScrollViewProxy) -> some View {
+        // 🤖 Read once per body: under the gather theme
+        // visibleFeedMessages re-filters the whole fold, and every
+        // row's geometry probe asks for the last id — per-row
+        // reads made each layout pass O(n²) in a long thread.
+        let feed = visibleFeedMessages
+        let lastFeedID = feed.last?.id
+        // 🤖 Only the render window's rows (see windowFloor).
+        let start = windowStart(in: feed)
+        // The intro sits above the oldest message, so it waits until the
+        // window has widened back to it.
+        if let appIntro, model.ready, start == 0, model.exhausted || feed.isEmpty {
+            Text(appIntro)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+                .padding(.vertical, 28)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+        }
+        // The MAIN FEED list (visibleFeedMessages): the fold minus
+        // thread-only replies — they live in the docked pane.
+        // `previous` is read off this same list, so sender-run
+        // grouping and day separators are computed over what's
+        // visible: two feed bubbles with a hidden reply between
+        // them in the fold still read as neighbours. Sliced AFTER
+        // pairing, so the window's first row still knows its real
+        // predecessor (no spurious name or day separator at the seam).
+        ForEach(ChatFeedModel.Neighbours(feed)[start...]) { feedRow in
+            let m = feedRow.message
+            let previous = feedRow.previous
+            FeedRow(key: rowKey(m, previous: previous),
+                    content: { AnyView(row(m, previous: previous, proxy: proxy)) })
+                .equatable()
+                .id(m.id)
+                // Deleted messages implode — a quick shrink-and-
+                // fade where the bubble stood.
+                .transition(.opacity) // plain fade — a scale-implosion removal blanked the whole feed on inset changes
+                // Geometry probe for "is this row already in view?"
+                // (jump-without-scroll). Writes to the frame store,
+                // never to state.
+                .background(GeometryReader { g in
+                    // Direct side-effect write on every layout pass —
+                    // NOT `.onChange(of: CGRect)`. Observing this
+                    // per-frame value fired SwiftUI's "onChange(of:
+                    // CGRect) action tried to update multiple times
+                    // per frame" churn (×every visible row) during a
+                    // window maximise/restore (#899). The store has
+                    // no @Published, so the write invalidates nothing
+                    // (see FrameStore) — this keeps `rows` just as
+                    // current, minus the observation.
+                    let rect = g.frame(in: .named("feed"))
+                    let _ = (frames.rows[m.id] = rect)
+                    let _ = Self.noteProbeRun()
+                    let _ = m.id == lastFeedID
+                        ? frames.recordTextLayout(size: chatFontSize, lastRow: rect) : ()
+                    Color.clear
+                        .onDisappear { frames.rows.removeValue(forKey: m.id) }
+                })
+                // Optimistic send (web parity): the copy already shows
+                // instantly and the confirm swaps it in place; once it's
+                // gone slow (5s unconfirmed) the bubble dims, with a
+                // VoiceOver cue so the delay isn't conveyed by opacity
+                // alone.
+                .opacity(m.pending && m.slow ? 0.55 : 1)
+                .accessibilityHint(m.pending ? (m.slow ? "Still sending" : "Sending") : "")
+        }
+        // The web's typing bubble: three bouncing dots, them-side,
+        // living IN the feed (the old composer-inset text line's
+        // background clipped the bubble beneath it).
+        if !model.typing.isEmpty {
+            HStack(spacing: 0) {
+                TypingBubble(theme: theme,
+                             label: isGroup ? typingSummary(model.typing) : nil)
+                Spacer(minLength: 48)
+            }
+            .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
+            .transition(.opacity)
+        }
+        // A fixed-height target below the last row keeps bottom
+        // scrolling independent of that message's height.
+        Color.clear.frame(height: 1).id(Self.bottomSentinel)
+    }
+
+    // 🤖 Which stack lays the rows out. Eager in the app (see the comment at
+    // the call site); the harness can flip it to compare the lazy stack
+    // under the same scenarios (FeedScaleTests) without a rebuild.
+    @ViewBuilder
+    private func feedStack<Rows: View>(@ViewBuilder _ rows: () -> Rows) -> some View {
+        #if DEBUG
+        if Self._testLazyStack {
+            LazyVStack(spacing: 0) { rows() }
+        } else {
+            VStack(spacing: 0) { rows() }
+        }
+        #else
+        VStack(spacing: 0) { rows() }
+        #endif
     }
 
     private func updateJumpButtonVisible(gap: CGFloat) {
@@ -1273,6 +1419,9 @@ struct NativeFeedView: View {
             pinUntilSettled(proxy, generation: gen)
             return
         }
+        // 🤖 A row outside the render window has no frame to scroll to; widen
+        // first and let the next round (a beat later) find it laid out.
+        if !rowRendered(anchor.rowID) { _ = widenWindow(including: anchor.rowID) }
         proxy.scrollTo(anchor.rowID, anchor: UnitPoint(x: 0, y: anchor.fraction))
         guard attempts > 0 else {
             settled = true // close enough — reveal rather than hide forever
@@ -1314,7 +1463,18 @@ struct NativeFeedView: View {
     // Forcing it is what lets the harness prove which loop a revealed feed
     // runs, and what that loop does when its verify fails.
     nonisolated(unsafe) static var _testVerifyFailures = 0
+    // 🤖 Harness seams for FeedScaleTests: lay the rows out in a LazyVStack
+    // instead (the pre-fd890a5e stack, for side-by-side measurement), and
+    // count how often the per-row geometry probe runs — a stack that keeps
+    // invalidating its rows keeps running probes long after it has settled.
+    nonisolated(unsafe) static var _testLazyStack = false
+    nonisolated(unsafe) static var _testProbeRuns = 0
     #endif
+    private static func noteProbeRun() {
+        #if DEBUG
+        _testProbeRuns &+= 1
+        #endif
+    }
 
     // Whether the newest row is genuinely resting at the viewport bottom (a
     // tall chat pinned) or, for a chat too short to fill the viewport, fully
@@ -1341,7 +1501,7 @@ struct NativeFeedView: View {
         #endif
         return FeedGeometry.lastRowIsFlush(
             last: frames.rows[id],
-            first: visibleFeedMessages.first.flatMap { frames.rows[$0.id] },
+            first: renderedFirstID.flatMap { frames.rows[$0] },
             viewportHeight: frames.viewport.height)
     }
 
@@ -1621,7 +1781,7 @@ struct NativeFeedView: View {
     private func rescueStrandedOffset(_ proxy: ScrollViewProxy, wedgeNudged: Bool) -> Bool {
         let wedged = feedIsWedged()
         if !settled || (wedged && wedgeNudged) {
-            if let first = visibleFeedMessages.first?.id {
+            if let first = renderedFirstID {
                 proxy.scrollTo(first, anchor: .top)
             }
             return wedgeNudged
@@ -3259,6 +3419,13 @@ struct NativeFeedView: View {
         // the ordinary scroll below finds it.)
         if !visibleFeedMessages.contains(where: { $0.id == id }) {
             jumpIntoThread(target)
+            return
+        }
+        // 🤖 Loaded but outside the render window: widen to take it in, then
+        // land on it once those rows have laid out (no frame, no scrollTo).
+        if !rowRendered(id) {
+            _ = widenWindow(including: id)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { jump(to: id, proxy: proxy) }
             return
         }
         // Already fully in view (with a little headroom for the wave)? Don't
