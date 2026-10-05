@@ -255,6 +255,7 @@ public struct ReplyThreadView<Row: View>: View {
                         .onDisappear { bottomVisible = false }
                 }
                 .padding(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
+                .threadHoverSurface()
             }
             .defaultScrollAnchor(.bottom)
             // Follow the newest reply like the feed does, but only when
@@ -352,5 +353,18 @@ public struct ReplyThreadView<Row: View>: View {
         if !Task.isCancelled, model.messages.contains(where: { $0.id == rootID }) {
             onRootPaged?()
         }
+    }
+}
+
+private extension View {
+    // 🤖 The Mac's gather rows in this list (the container's MessageRowHover)
+    // hover through one tracker for the list, like the feed's. Pointer hover
+    // is a Mac thing here; iOS (and iPad pointers) get the list unchanged.
+    @ViewBuilder func threadHoverSurface() -> some View {
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        messageHoverSurface()
+        #else
+        self
+        #endif
     }
 }

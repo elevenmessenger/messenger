@@ -23,7 +23,9 @@ import XCTest
 //   publish builds no rows and doesn't re-run the feed's row list;
 // - the LAYOUT work of a switch, an arrival and a Text Size change is the
 //   same at 1,000 loaded rows as at 200 (the scaling gate);
-// - RootView's window-level modifiers combine no preference across the feed.
+// - RootView's window-level modifiers combine no preference across the feed;
+// - under gather, the row hover is ONE AppKit tracking view per feed, and a
+//   hover move re-runs two rows' hover chrome — no feed row, no feed pass.
 //
 // Each gate's comment records how it was shown to FAIL: a gate nobody has
 // seen go red is a comment, not a test.
@@ -164,6 +166,90 @@ final class FeedPerfGateTests: FeedPerfTestCase {
             XCTAssertLessThanOrEqual(r.profileReduces, 4,
                                      "\(name): RailProfileAvatarKey combined \(r.profileReduces)× — read above the feed?")
         }
+    }
+
+    // ---- gather's row hover ----------------------------------------------
+
+    // 🤖 One AppKit tracking view for the whole transcript, whatever the
+    // rows — SwiftUI syncs every representable on every layout commit, which
+    // is what made gather ~2× classic on every trigger. Seen red (2026-10-04):
+    // a per-row MessageHoverTracker.TrackingView put back inside
+    // MessageRowHover — 61 views at 200 rows and at 1,000 (the render
+    // window's 60 rows plus the feed's one).
+    func testGatherFeedTracksHoverWithOneView() throws {
+        setTheme("gather")
+        for rows in [200, 1000] {
+            let f = mountStage(rows: rows)
+            let views = MessageHoverTests.trackingViews(in: f.host)
+            XCTAssertEqual(views.count, 1, "\(views.count) hover tracking views over a \(rows)-row gather feed")
+            let view = try XCTUnwrap(views.first)
+            XCTAssertTrue(view.observesScrolling,
+                          "the tracker isn't inside the feed's scroll view — a scroll under a still pointer would never re-hit-test")
+            XCTAssertGreaterThan(view.tracker?.rows.count ?? 0, windowRows / 2,
+                                 "the window's rows aren't reporting their rects to the tracker")
+            retireWindow()
+        }
+    }
+
+    // Moving the pointer between rows re-runs the two rows' hover chrome
+    // (the row left, the row entered) — never the feed, never a FeedRow.
+    // Seen red (2026-10-04): MessageRowHover observing ONE shared
+    // @Published hovered id (every row's chrome reading `tracker.hovered`
+    // through an @EnvironmentObject) — 60 chrome bodies per move, every row
+    // in the window. (FeedRow bodies and feed passes stayed 0 either way.)
+    func testHoverMoveRerunsOnlyTheTwoRows() throws {
+        setTheme("gather")
+        let f = mountStage(rows: 1000)
+        let view = try XCTUnwrap(MessageHoverTests.trackingViews(in: f.host).first)
+        let tracker = try XCTUnwrap(view.tracker)
+        let ids = tracker.rows.sorted { $0.value.minY < $1.value.minY }.map(\.key).suffix(6)
+        XCTAssertEqual(ids.count, 6)
+        try move(view, toRow: ids[ids.startIndex], of: tracker)
+        pump(0.3)
+        for id in ids.dropFirst() {
+            let chrome = MessageRowHover._testBodyRuns, before = Tally.now()
+            try move(view, toRow: id, of: tracker)
+            pump(0.2)
+            let after = Tally.now() - before
+            XCTAssertEqual(tracker.hovered, id)
+            XCTAssertLessThanOrEqual(MessageRowHover._testBodyRuns - chrome, 2,
+                                     "one hover move re-ran \(MessageRowHover._testBodyRuns - chrome) rows' hover chrome")
+            XCTAssertEqual(after.rowBodies, 0, "a hover move rebuilt \(after.rowBodies) feed rows")
+            XCTAssertEqual(after.feedPasses, 0, "a hover move re-ran the feed's row list")
+        }
+    }
+
+    // Content scrolling under a still pointer moves the hover to the row now
+    // under it (no mouse event fires — the clip view's bounds do).
+    func testScrollUnderAStillPointerMovesTheHover() throws {
+        setTheme("gather")
+        let f = mountStage(rows: 1000)
+        let sv = try XCTUnwrap(Self.feedScrollView(in: f.host))
+        let view = try XCTUnwrap(MessageHoverTests.trackingViews(in: f.host).first)
+        let tracker = try XCTUnwrap(view.tracker)
+        // A pointer resting mid-viewport, standing in for the real one.
+        let clip = sv.contentView
+        let still = clip.convert(NSPoint(x: clip.bounds.midX, y: clip.bounds.midY), to: nil)
+        view.stillPointer = { _ in still }
+        view.clipScrolled()
+        let first = try XCTUnwrap(tracker.hovered, "no row under a pointer mid-viewport")
+        scrollUp(sv, by: 600)
+        pump(0.3)
+        let now = try XCTUnwrap(tracker.hovered, "the scroll lost the hover")
+        XCTAssertNotEqual(now, first, "scrolling 600pt under the pointer left the hover on the old row")
+        let point = view.convert(still, from: nil)
+        XCTAssertTrue(tracker.rows[now]?.contains(point) == true, "the hovered row isn't the one under the pointer")
+    }
+
+    private func move(_ view: MessageHoverTracker.TrackingView, toRow id: Int64,
+                      of tracker: MessageHoverTracker) throws {
+        let rect = try XCTUnwrap(tracker.rows[id])
+        let window = try XCTUnwrap(view.window)
+        let at = view.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        view.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .mouseMoved, location: at, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+            clickCount: 0, pressure: 0)))
     }
 
     // A mount builds each laid-out row's body TWICE: the first pass lays the

@@ -45,7 +45,11 @@ theme):
   geometry probes: one per laid-out row per layout pass) is the same at 1,000
   loaded rows as at 200 — the scaling gate;
 - RootView's **window-level modifiers** combine no preference key across the
-  feed's rows.
+  feed's rows;
+- under **gather**, the row hover is **one** AppKit tracking view per feed
+  (whatever the rows), a hover move re-runs at most two rows' hover chrome
+  (no feed row, no feed pass), and a scroll under a still pointer moves the
+  hover to the row now under it.
 
 Every gate has been seen to fail; its comment says how, with the numbers. In
 short: turning the render window off sends the switch/first-open gates to
@@ -55,7 +59,9 @@ the feed; reading `draft` in the row list makes keystrokes re-run it; widening
 to the top builds 940 rows; the render window off also sends the scaling
 gate's layout work ×5 (switch 1,224 → 6,024 probes); and the pre-#1572
 rail-tooltip read at the window root combines `RailTooltipKey` 128× per
-arrival (0 today). Keystrokes and presence/app publishes run no layout probes
+arrival (0 today); a per-row hover tracking view put back makes 61 views over
+a gather feed (1 today), and every row's chrome observing one shared hovered
+id re-runs 60 chrome bodies per hover move (≤ 2 today). Keystrokes and presence/app publishes run no layout probes
 at all, window or not, so they are gated on not re-running the row list, and
 their CPU scaling is report-only.
 
@@ -225,14 +231,47 @@ rows:
   so every layout commit syncs one AppKit view per laid-out row — which is why
   gather costs ~2× even on triggers that build no rows (a keystroke), and why
   in the all-rows layout it grows faster than the rows do (switch ×9.6 from
-  200 to 1,000 rows, against classic's ×6). The likely fix is one hover
-  tracker for the whole feed that maps the pointer to a row through the row
-  frames the feed already keeps — a change in LChatCore, not made here.
+  200 to 1,000 rows, against classic's ×6). Fixed since — see below.
 - The render window bounds both: with it, neither theme's costs grow with
   loaded history. In the branch's final run (`ba1bc886`, all scenarios) the
   1,000 ÷ 200 CPU ratio was 0.95–1.09 for every gather trigger and 0.88–1.14
   for classic, with rows built and layout probes ×1.00; in the all-rows
   layout the same triggers ran ×1.9–5.9 (classic) and ×2.8–8.3 (gather).
+
+### Gather's row hover: one tracker per feed (fixed, 2026-10-04)
+
+`MessageRowHover` no longer carries its own tracking view. Each scrolling
+surface — the feed's content and the docked reply-thread pane's list — has
+ONE (`MessageHoverTracker`, `ios/LChatCore/…/MessageHoverTracker.swift`);
+each gather row reports its rect in that surface's content space and hears
+whether it is the hovered one, so a pointer move flips two rows' `@State` and
+nothing else. The action chip is built only while it shows (it was a hidden
+three-button strip plus popover on every bubble row). Behaviour is meant to
+be unchanged: native enter/move/exit that never takes a click, one chip per
+window, the open reaction picker closing when another message takes the
+hover, a scroll under a still pointer re-reading the row beneath it, nothing
+in an inactive window.
+
+Main-thread CPU ms (median), Debug, MacBookPro18,3, 1,000 loaded rows; each
+pair of columns is one `perf mac` run, so classic is the same-run yardstick
+(it drifted ~+15% between the two runs):
+
+| trigger | classic | gather (before) | classic | gather (after) |
+|---|---:|---:|---:|---:|
+| switch (window) | 225 | 647 (×2.9) | 266 | 336 (×1.3) |
+| first open (window) | 212 | 525 (×2.5) | 209 | 326 (×1.6) |
+| arrival (window) | 45 | 106 (×2.3) | 68 | 63 (×0.9) |
+| scroll-back widen (window) | 154 | 416 (×2.7) | 194 | 253 (×1.3) |
+| text size (window) | 79 | 154 (×2.0) | 86 | 138 (×1.6) |
+| keystroke (window) | 11 | 35 | 21 | 29 |
+| switch (all rows) | 3,513 | 17,739 (×5.0) | 3,604 | 4,722 (×1.3) |
+| first open (all rows) | 2,713 | 9,192 (×3.4) | 2,736 | 3,585 (×1.3) |
+| arrival (all rows) | 233 | 763 (×3.3) | 258 | 325 (×1.3) |
+
+After the change gather sits where the "row hover off" experiment above put
+it (switch 336 vs 329, first open 326 vs 297, scroll-back 253 vs 251): the
+hover is now close to free, and what remains between gather and classic is
+the theme's own rendering, not its hover.
 
 ## The shared model's gates (`swift test` in `ios/LChatCore`)
 
@@ -279,7 +318,11 @@ seam), and the iOS app's UIKit feed views.
   at the default `stageWidth` (368), then the measured width changes every
   `FeedRowKey`. Seeding `stageWidth` from the last measured width would halve
   switch/open row builds; the gate's `rowsPerSwitch = 2` should then drop to 1.
-- **Gather's per-row hover region** (above).
+- **Gather is still ~1.3–1.6× classic** on the row-building triggers, with
+  the hover out of the picture (above) — its own row rendering. Not yet
+  profiled.
+- Fixed: **gather's per-row hover region** — one tracker per feed now
+  (above).
 - Fixed on the way: with the reply dock taking a narrow window's whole width,
   the hidden feed column was squeezed to a zero-width frame — its ScrollView
   then laid out at its ~160pt minimum, re-wrapping every row (a one-message

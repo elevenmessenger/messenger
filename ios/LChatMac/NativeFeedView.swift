@@ -490,6 +490,10 @@ struct NativeFeedView: View {
                     .opacity(widths.feed > 0 ? 1 : 0)
                     .allowsHitTesting(widths.feed > 0)
                     .accessibilityHidden(widths.feed == 0)
+                    // 🤖 A hidden space's feed stays mounted under the
+                    // visible one (RootView's keep-alive ZStack): its row
+                    // hover must not answer the visible feed's pointer.
+                    .messageHoverActive(isActive)
                 // The docked thread pane (thread-pane spec §6): a flush right
                 // column INSIDE the chat surface, beside the feed — never over
                 // it. Insertion/removal animates with openThread/closeThread's
@@ -524,6 +528,8 @@ struct NativeFeedView: View {
                         if let rootID = threadRootID, threadDocked {
                             threadPane(rootID)
                                 .accessibilityHidden(showThreadList) // covered: not in the reading order
+                                // Nor does it hover rows from under the list.
+                                .messageHoverActive(isActive && !showThreadList)
                                 // Explicitly a FADE, not the default. Inserted
                                 // inside a withAnimation, SwiftUI otherwise
                                 // animates the new subtree's own geometry — the
@@ -823,6 +829,12 @@ struct NativeFeedView: View {
                 // Short chats read from the TOP: without this the bottom
                 // anchor bottom-aligns content shorter than the viewport.
                 .frame(minHeight: max(0, viewportHeight), alignment: .top)
+                // 🤖 Gather's row hover: one pointer tracker for the whole
+                // transcript, not a tracking view per row (the theme's
+                // measured cost — docs/performance.md). On the content, so
+                // it scrolls with the rows; installed in every theme so a
+                // theme switch never re-identifies the stack.
+                .messageHoverSurface()
                 // Use the whole transcript extent for jump-button visibility
                 // and top-of-history pagination. State only changes when the
                 // relevant threshold is crossed.
@@ -2058,7 +2070,7 @@ struct NativeFeedView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
-                .modifier(MessageRowHover(enabled: themeName == "gather"))
+                .modifier(MessageRowHover(enabled: themeName == "gather", id: m.id))
         } else if model.foldsAsMuted(m) {
             mutedRow(m, previous: previous)
         } else {
@@ -2083,7 +2095,7 @@ struct NativeFeedView: View {
         }
         .padding(EdgeInsets(top: themeName == "gather" && separator != nil ? 2 : (startsRun ? 8 : 2),
                             leading: 14, bottom: 2, trailing: 10))
-        .modifier(MessageRowHover(enabled: themeName == "gather"))
+        .modifier(MessageRowHover(enabled: themeName == "gather", id: m.id))
     }
 
     // The dated/time-only run separator — one builder for bubble and muted rows.
@@ -2210,7 +2222,7 @@ struct NativeFeedView: View {
         .padding(EdgeInsets(top: themeName == "gather" && separator != nil ? 2 : (startsRun ? 8 : 2),
                             leading: 14, bottom: 2, trailing: 14))
         .jumpWave(on: m.id == danceID, tick: danceTick)
-        .modifier(MessageRowHover(enabled: themeName == "gather",
+        .modifier(MessageRowHover(enabled: themeName == "gather", id: m.id,
                                   actions: messageActions(m, times: true)))
     }
 
@@ -3070,7 +3082,7 @@ struct NativeFeedView: View {
                       })
         // The jump wave, on the thread surface (jumpIntoThread's target).
         .jumpWave(on: m.id == threadDanceID, tick: threadDanceTick)
-        .modifier(MessageRowHover(enabled: themeName == "gather",
+        .modifier(MessageRowHover(enabled: themeName == "gather", id: m.id,
                                   actions: pane ? paneMessageActions(m) : messageActions(m, times: false)))
     }
 
