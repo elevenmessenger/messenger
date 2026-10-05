@@ -886,7 +886,22 @@ struct StockChatFeed: UIViewControllerRepresentable {
             flushPending()
             // Coming to rest on the tail re-arms the latch — the bottom is
             // sticky when you're on it (iMessage feel), free when you're not.
-            if gapFromBottom() < 44 { stickToBottom = true }
+            if gapFromBottom() < 44 {
+                stickToBottom = true
+                // 🤖 Resting on the tail is when the history scrolled back
+                // through stops earning its per-publish cost: let the model
+                // trim it (FeedTrim). Safe in place here — the structural
+                // apply re-pins a reader who was at the bottom, so dropping
+                // rows far above the viewport moves nothing on screen. A
+                // beat later, outside this delegate callback, and re-checked:
+                // a new drag may already have started.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let cv = self.collectionView,
+                          !cv.isTracking, !cv.isDecelerating,
+                          self.gapFromBottom() < 44 else { return }
+                    self.model.trimHistoryIfIdle()
+                }
+            }
             #if DEBUG
             auditHeights()
             #endif

@@ -243,6 +243,17 @@ public final class ChatFeedModel: ObservableObject {
     private var hasConnected = false
     private var loadingHistory = false
     private var lastHistoryLoad = Date.distantPast
+    // 🤖 The history trim's state (FeedTrim; trimHistoryIfIdle below). Holds
+    // are opaque keys from whoever needs the loaded rows to stay put — not
+    // @Published: nothing renders from them. pageBackDepth counts jump walks
+    // in flight (a counter, so two overlapping walks can't release each
+    // other). storeFloor is the oldest id a trim dropped: rows in
+    // [storeFloor, oldest loaded) were folded here and mirrored to the store,
+    // so scroll-back re-reads them from disk instead of the network; nil =
+    // never trimmed, every path behaves exactly as before.
+    private var trimHolds: Set<String> = []
+    private var pageBackDepth = 0
+    private var storeFloor: Int64?
 
     private let instance: SavedInstance
     /// The sender's screen name — stamped into every outgoing payload, and the
@@ -1173,6 +1184,23 @@ public final class ChatFeedModel: ObservableObject {
         }
         let rows = await api.messagesBefore(thread: threadID, before: oldest)
         guard !rows.isEmpty else {
+            // 🤖 Inside a range a trim dropped, an empty answer is far more
+            // likely offline than the true start of the chat — fall back to
+            // what the store holds for that range rather than marking a
+            // trimmed chat "beginning of chat" at its window's edge. Network
+            // FIRST, not the store: live edits/reactions to a message that
+            // isn't loaded never reach the store, so trimmed rows read back
+            // from disk can be stale; the server's page carries their current
+            // state. Nothing renderable there (a page of conversions, a wiped
+            // store) falls through to "beginning of chat" as before.
+            if let floor = storeFloor, oldest > floor {
+                folded = await foldStoredOlder(before: oldest, floor: floor)
+                if folded > 0 {
+                    status = "\(messages.count) messages"
+                    return
+                }
+            }
+            storeFloor = nil
             exhausted = true
             status = "beginning of chat · \(messages.count) messages"
             return
@@ -1180,6 +1208,75 @@ public final class ChatFeedModel: ObservableObject {
         folded = rows.count
         await foldPageDetached(rows)
         status = "\(messages.count) messages"
+    }
+
+    // 🤖 One scroll-back page from the local store, limited to the trimmed
+    // range (FeedTrim.withinTrimmedRange). Merges like catchUpFromStore —
+    // rows already held are left alone — and returns how many messages it
+    // added (0 = let the network answer instead).
+    private func foldStoredOlder(before oldest: Int64, floor: Int64) async -> Int {
+        let stored = await MessageStore.shared.page(instance: instance.id, thread: threadID,
+                                                    before: oldest, limit: 100)
+        let rows = FeedTrim.withinTrimmedRange(stored, floor: floor)
+        let beforeConverts = converts
+        claimStoredConverts(rows)
+        var list = messages
+        let known = Set(list.map(\.id))
+        var added = 0
+        for s in rows where !known.contains(s.id) {
+            guard let msg = viewMessage(s) else { continue }
+            list.append(msg)
+            added += 1
+        }
+        guard added > 0 || converts != beforeConverts else { return 0 }
+        list.sort { $0.id < $1.id }
+        // The FULL rollup: a prepended page can load roots (and conversion
+        // members) for replies already held — no incremental pass covers that.
+        refreshRollup(&list)
+        messages = list
+        return added
+    }
+
+    /// 🤖 Register (or release) a reason the loaded history must not be
+    /// trimmed — a mounted Mac feed, a Mac reader's saved scroll anchor, an
+    /// open reply-thread view. `key` is the caller's own; releasing a key
+    /// that isn't held is a no-op.
+    public func setTrimHold(_ key: String, _ held: Bool) {
+        if held { trimHolds.insert(key) } else { trimHolds.remove(key) }
+    }
+
+    /// 🤖 Drop history beyond the trim window (FeedTrim) when nothing needs
+    /// it — the platform feeds call this when the reader is verifiably at the
+    /// bottom (iOS: scroll settled on the tail; Mac: the feed parking with no
+    /// saved anchor). Returns whether anything was dropped.
+    ///
+    /// Leaves the order-independent fold state alone on purpose: conversion
+    /// claims, group-app events and revealed-muted ids must still apply when
+    /// the dropped rows page back in. Only queued app projections below the
+    /// boundary go — one landing later would fold under its old id, below
+    /// the window, with a gap above it.
+    @discardableResult
+    public func trimHistoryIfIdle() -> Bool {
+        let gate = FeedTrim.Gate(ready: ready, loadingOlder: loadingOlder,
+                                 loadingHistory: loadingHistory,
+                                 pagingBack: pageBackDepth > 0,
+                                 projecting: projectionTask != nil,
+                                 holds: trimHolds.count)
+        guard gate.isIdle,
+              let oldOldest = messages.first(where: { !$0.pending })?.id,
+              var list = FeedTrim.trimmed(messages),
+              let boundary = list.first(where: { !$0.pending })?.id else { return false }
+        storeFloor = min(storeFloor ?? oldOldest, oldOldest)
+        pendingProjection = pendingProjection.filter { $0.key >= boundary }
+        // The FULL rollup, deliberately: dropping rows changes which roots
+        // and conversions are loaded, so no incremental rollup may be
+        // trusted after a trim — every tally and movedTo is re-derived.
+        refreshRollup(&list)
+        messages = list
+        // There IS more above now, whatever the old page said.
+        exhausted = false
+        status = "\(messages.count) messages"
+        return true
     }
 
     /// What a jump found when it went looking for its target — three genuinely
@@ -1242,6 +1339,10 @@ public final class ChatFeedModel: ObservableObject {
     /// for a few passes of the same budget.
     public func pageBack(to id: Int64) async -> JumpReach {
         guard id > 0 else { return .gone }
+        // 🤖 A walk in flight blocks the history trim (trimHistoryIfIdle):
+        // every early return below releases it.
+        pageBackDepth += 1
+        defer { pageBackDepth -= 1 }
         var waited = 0
         for pass in 0..<Self.jumpPageCap {
             if messages.contains(where: { $0.id == id }) { return .found }
@@ -1328,8 +1429,13 @@ public final class ChatFeedModel: ObservableObject {
         let stored = await MessageStore.shared.page(instance: instance.id, thread: threadID)
         var list = messages
         let known = Set(list.map(\.id))
+        // 🤖 Trimmed (storeFloor set): the store's page reaches below what we
+        // hold, and those rows are the trimmed history, not missed arrivals —
+        // scroll-back re-reads them. Untrimmed admits everything, as before.
+        let oldestLoaded = storeFloor == nil ? nil : list.first(where: { !$0.pending })?.id
         var changed = false
-        for s in stored where !known.contains(s.id) {
+        for s in stored where !known.contains(s.id)
+            && FeedTrim.catchUpAdmits(s.id, oldestLoaded: oldestLoaded) {
             guard let msg = viewMessage(s) else { continue }
             list.append(msg)
             changed = true
