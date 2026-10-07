@@ -218,6 +218,21 @@ struct NativeFeedView: View {
         let anchorRow = instance.flatMap { app.feedScrollAnchors[$0.id + "|" + thread.id]?.rowID }
         _windowFloor = State(initialValue: Self.windowFloor(
             ids: model.feedMessages.map(\.id), keeping: anchorRow, rows: Self.renderWindowRows))
+        // 🤖 Whatever was left unsent here — this session or a previous
+        // one — comes back: the string for the binding, the styled runs for
+        // the field, the uploaded attachments as ready chips (their
+        // thumbnails load from the blob in onAppear).
+        if let instance,
+           let parked = ComposerDraftStore.shared.draft(instance: instance.id, thread: thread.id,
+                                                        keyB64: thread.threadKeyB64) {
+            _draft = State(initialValue: parked.text)
+            let controller = MacComposerController()
+            controller.restoring = parked.rich
+            _composerController = State(initialValue: controller)
+            _staged = State(initialValue: parked.attachments.map {
+                Staged(name: $0.name ?? "file", isImage: $0.isImage, progress: 1, attachment: $0)
+            })
+        }
         self.isGroup = isGroup
         self.isActive = isActive
         self.roster = roster
@@ -241,6 +256,34 @@ struct NativeFeedView: View {
         self.onReport = onReport
         self.onSettled = onSettled
         self.onMemberProfile = onMemberProfile
+    }
+
+    // 🤖 Park the main composer's draft for this thread (ComposerDraftStore),
+    // so switching chats and back finds it as you left it. An in-flight edit
+    // is an existing message's text, not a draft — never parked, or coming
+    // back would offer it as a new message.
+    private func parkDraft(_ text: String, rich: NSAttributedString?) {
+        guard editingID == nil, let instance else { return }
+        ComposerDraftStore.shared.save(text: text, rich: rich,
+                                       attachments: staged.compactMap(\.attachment),
+                                       instance: instance.id, thread: thread.id,
+                                       keyB64: thread.threadKeyB64)
+    }
+
+    // 🤖 A restored chip has its attachment but no local thumbnail (the
+    // picked file is long gone) — draw it from the uploaded blob instead,
+    // through the feed's own loader and cache. Video chips show the poster.
+    private func loadRestoredPreviews() {
+        for s in staged where s.preview == nil {
+            guard let att = s.attachment else { continue }
+            let target = att.isVideo ? att.poster.map { Attachment(id: $0, type: "image/jpeg") } : att
+            guard let target, att.isImage || att.isVideo, let source = model.blobSource(target) else { continue }
+            let id = s.id
+            Task {
+                let image = await BlobImageLoader.shared.image(source, maxPixel: feedImageMaxPixel)
+                if let i = staged.firstIndex(where: { $0.id == id }) { staged[i].preview = image }
+            }
+        }
     }
 
     // The app-thread's default command (To-do: plain text adds a to-do) —
@@ -595,6 +638,12 @@ struct NativeFeedView: View {
             installDragMonitor()
             registerForDrops()
             installProjector()
+            composerController.onEdited = { rich in parkDraft(rich.string, rich: rich) }
+            loadRestoredPreviews()
+        }
+        // An upload landing, a chip removed, the strip cleared by a send.
+        .onChange(of: staged.compactMap(\.attachment)) { _, _ in
+            parkDraft(draft, rich: composerController.view?.textStorage)
         }
         .onChange(of: isActive) { _, active in
             frames.isActive = active
@@ -2337,6 +2386,8 @@ struct NativeFeedView: View {
                 // A "/" draft pre-warms the command host, so the page has booted
                 // by the time Enter runs the command (a cold page queues it).
                 if text.first == "/", commandHost == nil { ensureCommandHost() }
+                // External sets too (cleared after a send forgets the draft).
+                parkDraft(text, rich: composerController.view?.textStorage)
             },
             onEscapeFallback: {
                 // An open command panel is the most recently summoned layer —

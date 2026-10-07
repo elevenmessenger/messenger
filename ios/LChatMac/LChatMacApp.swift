@@ -605,6 +605,7 @@ final class MacAppState: ObservableObject {
            instances.contains(where: { $0.origin == origin }) {
             instances.removeAll { $0.origin == origin }
             InstancesStore.save(instances)
+            Task { @MainActor in ComposerDraftStore.shared.removeAll(instance: origin) } // 🤖 its unsent drafts too
             Logger.identity.info("removed native identity for \(origin, privacy: .public)")
             syncHome()
         }
