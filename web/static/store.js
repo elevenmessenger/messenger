@@ -206,6 +206,32 @@ export function clearThread(threadId) {
     t.objectStore("msgs").delete(IDBKeyRange.bound([threadId, 0], [threadId, Infinity]));
     // Any per-thread bookkeeping (e.g. a future backfill watermark) goes too.
     t.objectStore("kv").delete("thread:" + threadId);
+    // 🤖 A left chat takes its unsent draft with it (drafts.js).
+    t.objectStore("kv").delete("draft:" + threadId);
+  });
+}
+
+// ---- composer drafts ------------------------------------------------------
+// 🤖 One sealed blob per thread under kv "draft:<id>" (drafts.js seals it with
+// the thread key — this store never sees plaintext). Same kv store, so no
+// schema bump; wipeStore() already clears it on sign-out.
+
+export function getDraftBlob(threadId) {
+  return tx(["kv"], "readonly", (t, done) => {
+    const req = t.objectStore("kv").get("draft:" + threadId);
+    req.onsuccess = () => done(typeof req.result === "string" ? req.result : null);
+  }, null);
+}
+
+export function putDraftBlob(threadId, blob) {
+  return tx(["kv"], "readwrite", (t) => {
+    t.objectStore("kv").put(blob, "draft:" + threadId);
+  });
+}
+
+export function deleteDraftBlob(threadId) {
+  return tx(["kv"], "readwrite", (t) => {
+    t.objectStore("kv").delete("draft:" + threadId);
   });
 }
 

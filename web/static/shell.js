@@ -198,12 +198,16 @@ import {
   applyEditRow as storeApplyEdit,
   deleteMessageRow as storeDeleteMessage,
   clearThread as storeClearThread,
+  getDraftBlob,
+  putDraftBlob,
+  deleteDraftBlob,
   cachedThreadIds as storeCachedThreadIds,
   wipeStore,
   allMessages as storeAllMessages,
   getBackfillMark as storeBackfillMark,
   runBackfill as storeRunBackfill,
 } from "/static/store.js";
+import { draftIsEmpty, sealDraft, openDraft } from "/static/drafts.js";
 import { anyComposerHasText, formatAsYouTypePref, setFormatAsYouType, classicComposerPref, setClassicComposer } from "/static/composer.js";
 
 // Populate the behaviour seam: the core verbs extracted modules call through
@@ -5358,6 +5362,7 @@ async function unfurl(url) {
   }
 }
 
+const draftSaves = new Map(); // threadId → tail of its chained draftSave calls (host bridge below)
 // The chat app's host bridge: everything that is a server mechanism or needs
 // the keys/token rather than an event. Reactions/unsend/edit ride the exact WS
 // frames the original feed sends (so author-verification and per-user dedupe
@@ -5448,6 +5453,29 @@ setChatAppHost({
   // original feed uses for thumbnails and downloads).
   loadBlob: (threadId, att, onProgress) => loadBlob(att.id, threadId, att.type, onProgress),
   upload: (threadId, file, onProgress) => chatAppUpload(threadId, file, onProgress),
+  // 🤖 Composer drafts (drafts.js): sealed with the thread key before they touch
+  // the local store, so a reload keeps a half-written message without the store
+  // ever holding plaintext. No key yet (or a draft we can't open) is simply no
+  // draft; nothing here logs content.
+  draftLoad: async (threadId) => {
+    const key = threadKeys[threadId];
+    if (!key) return null;
+    return openDraft(key, await getDraftBlob(threadId));
+  },
+  // Saves chain per thread: sealing is async, so an unchained "clear" right
+  // after a save could land first and the stale put would resurrect a draft
+  // that was just sent.
+  draftSave: (threadId, draft) => {
+    const run = async () => {
+      if (draftIsEmpty(draft)) return deleteDraftBlob(threadId);
+      const key = threadKeys[threadId];
+      if (!key) return;
+      return putDraftBlob(threadId, await sealDraft(key, draft));
+    };
+    const next = (draftSaves.get(threadId) || Promise.resolve()).then(run, run);
+    draftSaves.set(threadId, next);
+    return next;
+  },
   unfurl,
   loadOlder: (threadId, beforeSid) => chatAppLoadOlder(threadId, beforeSid),
   // A member's current (client-decrypted) roster name by uid, "" when unknown —
