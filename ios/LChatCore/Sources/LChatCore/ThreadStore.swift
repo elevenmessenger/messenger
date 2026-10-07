@@ -2020,6 +2020,7 @@ public final class ThreadStore: ObservableObject {
         await refresh()
         threads.removeAll { $0.id == thread.id }
         NativeFeedModelCache.shared.remove(instance: instance.id, thread: thread.id)
+        ComposerDraftStore.shared.remove(instance: instance.id, thread: thread.id)
         await MessageStore.shared.clear(instance: instance.id, thread: thread.id)
         let rows = threads
         let origin = instance.origin

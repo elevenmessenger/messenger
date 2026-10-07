@@ -3127,6 +3127,25 @@ function addLinkPreview(content, url) {
 
 // ---- composer block: banners, staging, typeahead, input, send ---------------
 
+// 🤖 Draft flush on the way out. One pair of window listeners for every
+// composer block; each primary block registers a flusher by thread id (a
+// rebuilt block overwrites its predecessor's entry). The async seal may not
+// finish before the page dies — best effort; the debounce keeps the window to
+// a few hundred ms of typing.
+const draftFlushers = new Map(); // threadId → () => void
+let draftFlushInstalled = false;
+function flushDrafts() {
+  for (const f of draftFlushers.values()) f();
+}
+function installDraftFlush() {
+  if (draftFlushInstalled || typeof window === "undefined") return;
+  draftFlushInstalled = true;
+  window.addEventListener("pagehide", flushDrafts);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushDrafts();
+  });
+}
+
 // buildComposerBlock builds one complete composer — the reply/edit banners,
 // the floating preview/typeahead anchor, attach + upload staging, the
 // plain/rich input facade, and send — as an instantiable unit. It exists so
@@ -3334,6 +3353,15 @@ function buildComposerBlock(ctx, host, cfg) {
   let pending = []; // staged attachments: { att | null (uploading), name, isImage }
   let sendQueued = false; // Enter landed mid-upload — auto-send once the uploads finish
   let staging = 0; // stageFiles batches in flight — a queued send waits for the whole batch
+  // 🤖 Draft persistence (drafts.js): only the primary, non-embedded composer —
+  // the docked reply pane is per-send scratch, and an embed's visible composer
+  // is the native shell's (which keeps its own drafts).
+  const draftsOn = primary && !inEmbed && !!(host && host.draftSave && host.draftLoad);
+  let draftTimer = 0;
+  // Saving is off until the stored draft has been read: an empty composer
+  // saving first would delete the very draft we are about to restore.
+  let draftReady = false;
+  let restoringDraft = false; // a restore is not typing — see onComposerInput
   // A remount mid-conversation must restore the inset label. The caller
   // appends the block in the same tick, and the one part that needs layout
   // (the width measure in applyFieldLabel) is rAF-deferred past that insert.
@@ -3395,7 +3423,13 @@ function buildComposerBlock(ctx, host, cfg) {
     if (inEmbed) host.native({ replying: null });
   };
   const cancelEdit = () => {
+    const wasEditing = !!editing;
     editing = null;
+    // 🤖 An edit held a message's text, not a draft, so saves were paused; the
+    // composer is emptied right around now, so persist whatever is left (the
+    // pending staged files, or nothing). Debounced because some callers clear
+    // the text just AFTER cancelling.
+    if (wasEditing) scheduleDraftSave();
     refreshBanners();
     if (inEmbed) host.native({ editing: null });
     // The pane may need to re-arm state the edit displaced (an open thread
@@ -3406,6 +3440,7 @@ function buildComposerBlock(ctx, host, cfg) {
   // Staged attachments as original .preview-chip tiles: a spinner while
   // uploading, then a thumbnail (image) or a file chip, each with its remove.
   const refreshStaged = () => {
+    scheduleDraftSave(); // an upload landed, or a chip was removed — the draft's attachments changed
     if (inEmbed) host.native({ staged: pending.length > 0 }); // enables the native send button
     if (primary) applyComposerHint(ctx.threadId); // an attach-gated hint appears/disappears with the staged files
     // The strip takes real layout space — the caller keeps its feed pinned
@@ -3745,6 +3780,11 @@ function buildComposerBlock(ctx, host, cfg) {
     if (cfg.onFieldGrow) cfg.onFieldGrow();
     if (sendQueued) setSendQueued(false); // still composing — don't auto-send under them
     refreshSend();
+    // 🤖 A draft restore fires this same pipeline (notify:true, for the resize
+    // and send button) but is not typing: no typing beat to the others, no
+    // typeahead popping open on a page load, nothing to re-save.
+    if (restoringDraft) return;
+    scheduleDraftSave();
     updateTypeahead();
     // A "/command" in progress is private — never announce typing for it (and
     // clear any beat already sent if the text just became a command).
@@ -3824,6 +3864,57 @@ function buildComposerBlock(ctx, host, cfg) {
     }
   }
 
+  // 🤖 ---- draft persistence --------------------------------------------
+  // The composer's text and its finished uploads survive a reload (drafts.js
+  // seals them to the thread key; shell.js's host.draftSave/draftLoad do the
+  // store I/O). Function declarations: hoisted, since refreshStaged /
+  // cancelEdit / onComposerInput call them from above.
+  function draftSnapshot() {
+    return { md: composer.getMarkdown(), atts: pending.filter((p) => p.att).map((p) => p.att) };
+  }
+  // Save now, cancelling any pending debounce. Paused while an edit holds the
+  // composer (that text belongs to an existing message, not to a draft).
+  function saveDraftNow() {
+    clearTimeout(draftTimer);
+    draftTimer = 0;
+    if (!draftsOn || !draftReady || editing) return;
+    Promise.resolve(host.draftSave(ctx.threadId, draftSnapshot())).catch(() => {}); // best-effort, like the store itself
+  }
+  function scheduleDraftSave() {
+    if (!draftsOn || !draftReady || editing) return;
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveDraftNow, 400);
+  }
+  if (draftsOn) {
+    // A reload or tab close inside the debounce window must not lose the last
+    // keystrokes. Keyed by thread so a rebuilt block replaces its predecessor
+    // instead of piling up (see flushDrafts).
+    draftFlushers.set(ctx.threadId, () => {
+      if (draftTimer) saveDraftNow();
+    });
+    installDraftFlush();
+    Promise.resolve(host.draftLoad(ctx.threadId))
+      .catch(() => null)
+      .then((d) => {
+        // Restore only into a still-pristine composer: anything typed, staged
+        // or edited while the read was in flight is newer than the stored draft.
+        if (d && composer.isEmpty() && !editing && !pending.length) {
+          restoringDraft = true;
+          try {
+            if (d.md) composer.setMarkdown(d.md, { notify: true }); // notify → resize + send button
+          } finally {
+            restoringDraft = false;
+          }
+          for (const att of d.atts || []) {
+            pending.push({ att, isImage: !!(att.type && att.type.startsWith("image/")), isVideo: !!(att.type && att.type.startsWith("video/")) });
+          }
+          refreshStaged();
+          refreshSend();
+        }
+        draftReady = true;
+      });
+  }
+
   compose.onsubmit = (ev) => {
     ev.preventDefault();
     if (pending.some((p) => !p.att)) {
@@ -3838,6 +3929,7 @@ function buildComposerBlock(ctx, host, cfg) {
     const resetInput = () => {
       composer.clear();
       refreshSend();
+      saveDraftNow(); // 🤖 the field is empty now — drop the stored text immediately (staged files stay until they are sent)
       stopTypingBeat(); // command / edit / send all clear the field — end the beat now
       if (primary) clearComposerHint(ctx.threadId); // the question was answered — back to "Message" now, not at the reply
     };
@@ -3928,6 +4020,7 @@ function buildComposerBlock(ctx, host, cfg) {
       if (!sent) return;
       resetInput();
       pending = [];
+      saveDraftNow(); // 🤖 sent — text and attachments both gone, so delete the stored draft now
       // The caller's post-send policy runs here — arming the next render's
       // scroll pin, re-staging an open thread view's reply — exactly where
       // the staged-reply/thread handoff always sat (before the strip repaint

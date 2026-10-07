@@ -136,6 +136,8 @@ final class AppState: ObservableObject {
         instances.removeAll { $0.id == inst.id }
         InstancesStore.save(instances)
         ThreadListSnapshot.clear(origin: inst.origin) // no keys linger for a space we left
+        let id = inst.id
+        Task { @MainActor in ComposerDraftStore.shared.removeAll(instance: id) } // 🤖 nor unsent drafts
         // The cached branding key goes too — it opens the (publicly served)
         // sealed avatar ciphertext, so it must not outlive membership here.
         if let base = inst.baseURL { SealedBrandingResolver.clearCache(origin: base.absoluteString) }
@@ -764,6 +766,7 @@ struct RootView: View {
             // them once the keys are gone).
             await push.unsubscribeAll()
             AppReset.wipeAll()
+            ComposerDraftStore.shared.wipeAll() // 🤖 the in-memory half; the files went above
             app.eraseAll()
             signIn.refreshSession()
             path = []

@@ -285,6 +285,20 @@ public struct Attachment: Codable, Hashable, Sendable {
     // BlurHash placeholder (blurha.sh) — derived from the image, so it's user
     // content and rides ONLY inside the encrypted payload, like w/h/name.
     public var bh: String?
+
+    public init(id: String, name: String? = nil, type: String? = nil, w: Int? = nil, h: Int? = nil,
+                size: Int64? = nil, poster: String? = nil, dur: Double? = nil, bh: String? = nil) {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.w = w
+        self.h = h
+        self.size = size
+        self.poster = poster
+        self.dur = dur
+        self.bh = bh
+    }
+
     public var isImage: Bool { type?.hasPrefix("image/") ?? false }
     public var isVideo: Bool { type?.hasPrefix("video/") ?? false }
     public var isGIF: Bool { type == "image/gif" }   // what /gif posts (gif.js)

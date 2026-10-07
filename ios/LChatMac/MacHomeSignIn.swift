@@ -127,6 +127,7 @@ final class MacHomeSignIn: ObservableObject {
             _ = await HomeSync.push(instances: app.instancesInRailOrder(), session: session)
         }
         AppReset.wipeAll()
+        ComposerDraftStore.shared.wipeAll() // 🤖 the in-memory half; the files went above
         sessionExists = false
         sessionSealed = false
         phase = .idle

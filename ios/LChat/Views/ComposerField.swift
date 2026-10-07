@@ -69,6 +69,15 @@ struct ComposerField: UIViewRepresentable {
         tv.allowsEditingTextAttributes = true
         tv.typingAttributes = tv.baseAttributes
         controller?.view = tv
+        // 🤖 A parked draft (ComposerDraftStore) comes back with its styling.
+        // Seeded HERE, before the first updateUIView: the binding already
+        // holds the same string, so that update's compare passes instead of
+        // flattening the draft to plain text. One use — a later remount
+        // falls back to the binding's plain text.
+        if let rich = controller?.restoring {
+            controller?.restoring = nil
+            if rich.string == text { tv.setStyledText(rich) }
+        }
         return tv
     }
 
@@ -132,6 +141,9 @@ struct ComposerField: UIViewRepresentable {
             parent.text = tv.text
             parent.caret?.wrappedValue = tv.selectedRange.location
             tv.placeholderLabel.isHidden = !tv.text.isEmpty
+            // Every user edit, style toggles included (they change no
+            // characters, so the binding alone would never notice them).
+            parent.controller?.onEdited?(tv.attributedText ?? NSAttributedString())
         }
 
         func textViewDidChangeSelection(_ tv: UITextView) {
@@ -194,6 +206,11 @@ struct ComposerField: UIViewRepresentable {
 @MainActor
 final class ComposerFieldController {
     weak var view: GrowingTextView?
+    // 🤖 The parked draft to seed the field with when it's made (consumed
+    // there), and the hook every user edit reports to so the draft can be
+    // parked again — see ComposerDraftStore.
+    var restoring: NSAttributedString?
+    var onEdited: ((NSAttributedString) -> Void)?
 
     func insert(_ text: String, replacingUTF16 range: NSRange?) {
         guard let tv = view else { return }
@@ -277,6 +294,17 @@ final class GrowingTextView: UITextView {
         typingAttributes = baseAttributes
         undoManager?.removeAllActions()
         placeholderLabel.isHidden = !s.isEmpty
+    }
+
+    /// 🤖 A restored draft: its .composerStyle runs, with this field's
+    /// rendering re-derived from them; caret at the end, no undo history.
+    func setStyledText(_ rich: NSAttributedString) {
+        attributedText = rich
+        rederiveStyles()
+        selectedRange = NSRange(location: rich.length, length: 0)
+        typingAttributes = baseAttributes
+        undoManager?.removeAllActions()
+        placeholderLabel.isHidden = rich.length > 0
     }
 
     /// A typed newline: the "\n" itself is plain (marked-break contract), the
@@ -462,6 +490,12 @@ final class GrowingTextView: UITextView {
         super.traitCollectionDidChange(previousTraitCollection)
         guard previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory else { return }
         baseBodyFont = .preferredFont(forTextStyle: .body)
+        rederiveStyles()
+    }
+
+    // Every run's rendering re-derived from its .composerStyle — the font
+    // changed, or the runs arrived without rendering (a restored draft).
+    private func rederiveStyles() {
         let full = NSRange(location: 0, length: textStorage.length)
         textStorage.beginEditing()
         textStorage.enumerateAttribute(.composerStyle, in: full) { value, range, _ in

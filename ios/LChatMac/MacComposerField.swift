@@ -90,6 +90,15 @@ struct MacComposerField: NSViewRepresentable {
         scroll.autohidesScrollers = true
 
         controller?.view = tv
+        // 🤖 A parked draft (ComposerDraftStore) comes back with its styling.
+        // Seeded HERE, before the first updateNSView: the binding already
+        // holds the same string, so that update's compare passes instead of
+        // flattening the draft to plain text. One use — a later remount
+        // falls back to the binding's plain text.
+        if let rich = controller?.restoring {
+            controller?.restoring = nil
+            if rich.string == text { tv.setStyledText(rich) }
+        }
         // Width changes (window resize) re-wrap the text — re-measure, since
         // SwiftUI won't ask (the attempt-one lesson).
         tv.postsFrameChangedNotifications = true
@@ -216,6 +225,9 @@ struct MacComposerField: NSViewRepresentable {
             tv.placeholderLabel.isHidden = !tv.string.isEmpty
             remeasure(tv, sync: true)
             tv.scrollRangeToVisible(tv.selectedRange())
+            // Every user edit, style toggles included (they change no
+            // characters, so the binding alone would never notice them).
+            if let storage = tv.textStorage { parent.controller?.onEdited?(storage) }
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -287,6 +299,11 @@ struct MacComposerField: NSViewRepresentable {
 @MainActor
 final class MacComposerController {
     weak var view: NSTextView?
+    // 🤖 The parked draft to seed the field with when it's made (consumed
+    // there), and the hook every user edit reports to so the draft can be
+    // parked again — see ComposerDraftStore.
+    var restoring: NSAttributedString?
+    var onEdited: ((NSAttributedString) -> Void)?
 
     // Replace the given UTF-16 range of the current text (nil = the selection)
     // with literal text; the caret lands after the insert.
@@ -559,6 +576,17 @@ final class ComposerTextView: NSTextView {
         applyBaseTypingAttributes()
         undoManager?.removeAllActions() // a cleared draft mustn't ⌘Z a sent message back
         placeholderLabel.isHidden = !text.isEmpty
+    }
+
+    /// 🤖 A restored draft: its .composerStyle runs, with this field's
+    /// rendering re-derived from them; caret at the end, no undo history.
+    func setStyledText(_ rich: NSAttributedString) {
+        textStorage?.setAttributedString(rich)
+        rederiveFonts()
+        setSelectedRange(NSRange(location: rich.length, length: 0))
+        applyBaseTypingAttributes()
+        undoManager?.removeAllActions()
+        placeholderLabel.isHidden = rich.length > 0
     }
 
     override func becomeFirstResponder() -> Bool {
