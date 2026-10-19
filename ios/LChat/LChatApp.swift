@@ -501,7 +501,11 @@ struct RootView: View {
             refreshInbox(when: phase == .active)
             // Foregrounding also pulls the vault: a star/archive made on the
             // home page (or another device) lands here without a re-sign-in.
-            if phase == .active { pullHome() }
+            if phase == .active {
+                routeNotificationTap()
+                routeChangelogTap()
+                pullHome()
+            }
             // …and lifts the store's suspension gate from the last background.
             if phase == .active { Task { await MessageStore.shared.resume() } }
             // Leaving for the background arms the next Background App Refresh
@@ -652,7 +656,10 @@ struct RootView: View {
     // chat. Idempotent — clears the pending id so re-firing (incl. our own nil-out)
     // is a no-op.
     private func routeNotificationTap() {
-        guard let threadID = push.pendingThreadID else { return }
+        // A notification response can arrive before foreground activation. Keep
+        // it pending until the stack is active; pushing during restoration can
+        // leave the visible list out of sync with its path (and row taps no-op).
+        guard scenePhase == .active, let threadID = push.pendingThreadID else { return }
         let stampedOrigin = push.pendingThreadOrigin
         let stampedMessage = push.pendingMessageID
         push.pendingThreadID = nil
@@ -699,7 +706,13 @@ struct RootView: View {
         if path.last == .thread(threadID), PushManager.forceScrollThreadID == threadID {
             PushManager.forceScrollThreadID = nil
         }
-        if path.last != .thread(threadID) { path = [.chats, .thread(threadID)] }
+        if path.last != .thread(threadID) {
+            // Replace the whole deep-link path without overlapping the launch
+            // restoration / foreground navigation transition.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { path = [.chats, .thread(threadID)] }
+        }
         if landOn != nil {
             NotificationCenter.default.post(name: .lchatJumpToMessage, object: nil)
         }
@@ -711,7 +724,7 @@ struct RootView: View {
     // Admin app-thread if it has one, else just land in the app. The banner
     // title names the space, so a multi-space admin can see which one updated.
     private func routeChangelogTap() {
-        guard push.pendingChangelogTap else { return }
+        guard scenePhase == .active, push.pendingChangelogTap else { return }
         push.pendingChangelogTap = false
         guard let admin = nav.store?.threads.first(where: { $0.appId == "admin" }) else { return }
         if path.last != .thread(admin.id) { path = [.chats, .thread(admin.id)] }
