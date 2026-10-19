@@ -15,6 +15,18 @@ final class NotificationTapUITests: XCTestCase {
     }
 
     func testColdLaunchNotificationTapLandsInThread() throws {
+        try checkNotificationTap(delay: "1.0")
+    }
+
+    func testNotificationTapBeforeFirstFrameLandsInThread() throws {
+        try checkNotificationTap(delay: "0")
+    }
+
+    func testBackgroundNotificationTapKeepsChatListInteractive() throws {
+        try checkNotificationTap(delay: nil)
+    }
+
+    private func checkNotificationTap(delay: String?) throws {
         let env = ProcessInfo.processInfo.environment
         guard let link = env["DEV_LINK"], !link.isEmpty,
               let threadID = env["THREAD_ID"], !threadID.isEmpty else {
@@ -27,6 +39,7 @@ final class NotificationTapUITests: XCTestCase {
         // resolves against, and opening the space stamps lastInstanceID.
         let app = XCUIApplication()
         app.launchEnvironment["LCHAT_DEV_JOIN"] = link
+        if delay == nil { app.launchEnvironment["LCHAT_TEST_RESUME_THREAD"] = threadID }
         app.launch()
         allowNotificationsIfAsked(app)
 
@@ -44,15 +57,22 @@ final class NotificationTapUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 20), "seeded bubble never rendered")
         shot(app, "tap-01-visited")
-        app.terminate()
-
-        // ---- run 2: cold launch with the tap waiting -----------------------
-        // The door fires 1s after launch — didReceive's timing on a cold
-        // launch (delivered right after the first frame).
-        app.launchEnvironment["LCHAT_TEST_TAP_THREAD"] = threadID
-        app.launchEnvironment["LCHAT_TEST_TAP_DELAY"] = "1.0"
-        app.launch()
-        shot(app, "tap-02-relaunched")
+        if let delay {
+            app.terminate()
+            app.launchEnvironment["LCHAT_TEST_TAP_THREAD"] = threadID
+            app.launchEnvironment["LCHAT_TEST_TAP_DELAY"] = delay
+            app.launch()
+            shot(app, "tap-02-relaunched")
+        } else {
+            // Leave the app on the chat list, then replay the response from
+            // willEnterForeground while the scene is still inactive.
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(devRow.waitForExistence(timeout: 10))
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+            app.activate()
+            shot(app, "tap-02-resumed")
+        }
 
         // The verdict: the tapped chat's feed is on screen — and stays there.
         let landed = bubble.waitForExistence(timeout: 20)
@@ -68,6 +88,9 @@ final class NotificationTapUITests: XCTestCase {
         let listAlive = row.waitForExistence(timeout: 10)
         shot(app, listAlive ? "tap-04-back-alive" : "tap-04-back-DEAD")
         XCTAssertTrue(listAlive, "back from the tapped chat never reached the list")
+        row.tap()
+        XCTAssertTrue(bubble.waitForExistence(timeout: 10),
+                      "chat list was visible but could not open a chat after the notification tap")
     }
 
     private func allowNotificationsIfAsked(_ app: XCUIApplication) {
