@@ -1,0 +1,464 @@
+package main
+
+// Open join links (docs/open-join-links.md): reusable "ask to join" links.
+//
+// The link grants the right to ASK, never the ability to decrypt. A joiner
+// knocks with a fresh public key plus their name and note sealed to each
+// admin, and gets a pending token that can only poll its own status. An admin
+// approving is a roster change, not a key handover: the server creates the
+// member (re-using the pending token's hash as their device token), and the
+// instance key reaches them the way it reaches every new member — a holder's
+// client wraps it to any keyed member who lacks a copy (grantInstanceKeyTo in
+// shell.js). No key ever passes through here.
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Queue ceilings: past these a link (or the space) stops taking knocks until
+// an admin works through the queue. Generous for a real sign-up surge, small
+// enough that a flood can't bloat the database.
+const (
+	maxPendingPerLink  = 100
+	maxPendingPerSpace = 500
+	maxJoinLinkLabel   = 80
+)
+
+// knockBucket is the per-IP rate-limit key. The router SetXForwarded()s every
+// request after Go's proxy strips the inbound forwarding headers, so the LAST
+// X-Forwarded-For entry is the hop nearest us and can't be forged by the
+// client. IPv6 buckets per /56, because rotating inside one delegation is free.
+//
+// Known gap (must close before the join page ships, docs/open-join-links.md
+// § Slices): every proxy hop re-stamps the header with its own peer, so a
+// mesh-forwarded request carries the edge router's IP and a relay space's
+// carries the tunnel's — all of those knocks share one bucket. The fix is in
+// the router and tunnel gateway (keep a trusted peer's X-Forwarded-For), not
+// here.
+func knockBucket(r *http.Request) string {
+	ip := ""
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		ip = strings.TrimSpace(parts[len(parts)-1])
+	} else if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		ip = h
+	} else {
+		ip = r.RemoteAddr
+	}
+	if addr := net.ParseIP(ip); addr != nil && addr.To4() == nil {
+		return addr.Mask(net.CIDRMask(56, 128)).String()
+	}
+	return ip
+}
+
+// joinLinkAdmins lists the admins a knock's intro is sealed to: those with a
+// public key (an admin who hasn't keyed yet can't open anything). Bots are
+// never admins in practice; the role check is the authority.
+func (s *Server) joinLinkAdmins() ([]map[string]string, error) {
+	ids, err := s.db.adminUserIDs()
+	if err != nil {
+		return nil, err
+	}
+	out := []map[string]string{}
+	for _, id := range ids {
+		if pk := s.db.userPublicKey(id); pk != "" {
+			out = append(out, map[string]string{"user_id": id, "public_key": pk})
+		}
+	}
+	return out, nil
+}
+
+// getJoinLinkHandler is the join page's first read: whether the link can take
+// a knock, the branding a link-holder may see, and the admin public keys to
+// seal the intro to. Public by design — a link id is a handle, not a secret.
+func (s *Server) getJoinLinkHandler(w http.ResponseWriter, r *http.Request) {
+	l, found, err := s.db.getJoinLink(r.PathValue("id"))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": "closed"})
+		return
+	}
+	if why := l.closedReason(time.Now().Unix()); why != "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": why})
+		return
+	}
+	admins, err := s.joinLinkAdmins()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if len(admins) == 0 {
+		// Nobody could read the intro, so nobody could approve it.
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": "closed"})
+		return
+	}
+	resp := map[string]any{"ok": true, "admins": admins}
+	s.addInviteBranding(resp)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// knockJoinLink records a request to join. The body is the joiner's public key
+// and their intro sealed once per admin; the reply carries the pending token,
+// which is shown exactly once (only its hash is stored).
+func (s *Server) knockJoinLink(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PublicKey string `json:"public_key"`
+		Blobs     []struct {
+			AdminID string `json:"admin_id"`
+			Blob    string `json:"blob"`
+		} `json:"blobs"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	linkID := r.PathValue("id")
+	l, found, err := s.db.getJoinLink(linkID)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !found || l.closedReason(time.Now().Unix()) != "" {
+		httpError(w, http.StatusGone, "this link isn't taking requests")
+		return
+	}
+	// Brakes before any write: per IP, then per link.
+	if !s.brake().knocksIP.allow(knockBucket(r)) || !s.brake().knocksLink.allow(linkID) {
+		httpError(w, http.StatusTooManyRequests, "too many requests — try again later")
+		return
+	}
+	if body.PublicKey == "" || len(body.PublicKey) > 500 {
+		httpError(w, http.StatusBadRequest, "bad public key")
+		return
+	}
+	// A banned key never reaches the queue (setPubkey would refuse it later
+	// anyway; refusing here keeps it out of admins' sight entirely).
+	if s.db.keyBanned(body.PublicKey) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	if s.db.joinKeyInUse(body.PublicKey) {
+		httpError(w, http.StatusConflict, "already requested")
+		return
+	}
+	// Every intro must be addressed to a current admin, and there must be at
+	// least one — a request nobody can read helps no one.
+	if len(body.Blobs) == 0 || len(body.Blobs) > 32 {
+		httpError(w, http.StatusBadRequest, "bad blobs")
+		return
+	}
+	blobs := map[string]string{}
+	for _, b := range body.Blobs {
+		if b.Blob == "" || len(b.Blob) > 16*1024 || s.db.userRole(b.AdminID) != "admin" {
+			httpError(w, http.StatusBadRequest, "bad blobs")
+			return
+		}
+		blobs[b.AdminID] = b.Blob
+	}
+	s.db.purgeJoinRequests()
+	if s.db.pendingJoinRequests(linkID) >= maxPendingPerLink || s.db.pendingJoinRequests("") >= maxPendingPerSpace {
+		httpError(w, http.StatusTooManyRequests, "this space has too many pending requests — try again later")
+		return
+	}
+	id, tok, err := s.db.createJoinRequest(linkID, body.PublicKey, blobs)
+	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+		// Lost a race with an identical knock (join_requests_pending_key).
+		httpError(w, http.StatusConflict, "already requested")
+		return
+	}
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	s.notifyAdmins(map[string]any{"type": "join_requested", "request_id": id})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "token": tok})
+}
+
+// joinRequestStatusHandler answers the joiner's poll. Once approved, the same
+// token is a working device token and the client carries on as a fresh
+// member (publish name, wait for the instance key). Declines are told plainly
+// and generically — no who, no why.
+func (s *Server) joinRequestStatusHandler(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if token == "" {
+		httpError(w, http.StatusBadRequest, "missing token")
+		return
+	}
+	status, uid, ok := s.db.joinRequestStatus(token)
+	if !ok {
+		httpError(w, http.StatusNotFound, "no such request")
+		return
+	}
+	resp := map[string]any{"status": status}
+	if status == "approved" {
+		resp["user_id"] = uid
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// notifyAdmins nudges admins' live clients so the queue updates without a
+// reload. Keyless metadata only, like report_filed.
+func (s *Server) notifyAdmins(msg map[string]any) {
+	admins, _ := s.db.adminUserIDs()
+	if len(admins) == 0 {
+		return
+	}
+	set := map[string]bool{}
+	for _, a := range admins {
+		set[a] = true
+	}
+	out, _ := json.Marshal(msg)
+	s.hub.broadcast <- outbound{members: set, data: out}
+}
+
+// ---- admin side ------------------------------------------------------------
+
+func (s *Server) adminJoinLinks(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	links, err := s.db.listJoinLinks()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"links": links})
+}
+
+// joinLinkPolicy is the editable part of a link. Pointers so an update can
+// touch one field without restating the rest.
+type joinLinkPolicy struct {
+	Label     *string `json:"label"`
+	ExpiresAt *int64  `json:"expires_at"`
+	MaxJoins  *int    `json:"max_joins"`
+	Paused    *bool   `json:"paused"`
+}
+
+// apply validates and folds the policy into l, or returns the message for a
+// 400. Validating everything before writing anything means a rejected update
+// never half-applies.
+func (p joinLinkPolicy) apply(l *JoinLink) string {
+	if p.Label != nil {
+		label := strings.TrimSpace(*p.Label)
+		if label == "" || len([]rune(label)) > maxJoinLinkLabel {
+			return "label must be 1–80 characters"
+		}
+		l.Label = label
+	}
+	if p.ExpiresAt != nil {
+		if *p.ExpiresAt < 0 {
+			return "bad expires_at"
+		}
+		l.ExpiresAt = *p.ExpiresAt
+	}
+	if p.MaxJoins != nil {
+		if *p.MaxJoins < 0 {
+			return "bad max_joins"
+		}
+		l.MaxJoins = *p.MaxJoins
+	}
+	if p.Paused != nil {
+		l.Paused = *p.Paused
+	}
+	return ""
+}
+
+func (s *Server) adminCreateJoinLink(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		joinLinkPolicy
+		Approval string `json:"approval"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	// Auto-approve ships later, with its seat-cap fallback (slice 4).
+	if body.Approval != "" && body.Approval != "manual" {
+		httpError(w, http.StatusBadRequest, "only manual approval is supported")
+		return
+	}
+	if body.Label == nil {
+		httpError(w, http.StatusBadRequest, "label must be 1–80 characters")
+		return
+	}
+	var l JoinLink
+	if msg := body.joinLinkPolicy.apply(&l); msg != "" {
+		httpError(w, http.StatusBadRequest, msg)
+		return
+	}
+	actor := s.adminActor(r)
+	id, err := s.db.createJoinLink(l.Label, actor, l.ExpiresAt, l.MaxJoins)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	s.db.addAudit(actor, "joinlink.created", "", "", "", id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) adminUpdateJoinLink(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body joinLinkPolicy
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	l, found, err := s.db.getJoinLink(r.PathValue("id"))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !found || l.RevokedAt != 0 {
+		httpError(w, http.StatusNotFound, "no such link")
+		return
+	}
+	was := l.Paused
+	if msg := body.apply(&l); msg != "" {
+		httpError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if err := s.db.updateJoinLink(l); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Pausing a link is the per-source panic lever during a spam wave, so its
+	// flips get a paper trail like the member-invite switch.
+	if was != l.Paused {
+		act := "joinlink.resumed"
+		if l.Paused {
+			act = "joinlink.paused"
+		}
+		s.db.addAudit(s.adminActor(r), act, "", "", "", l.ID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) adminRevokeJoinLink(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	ok, err := s.db.revokeJoinLink(id)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !ok {
+		httpError(w, http.StatusNotFound, "no such link")
+		return
+	}
+	s.db.addAudit(s.adminActor(r), "joinlink.revoked", "", "", "", id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) adminRotateJoinLink(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	actor := s.adminActor(r)
+	newID, ok, err := s.db.rotateJoinLink(id, actor)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !ok {
+		httpError(w, http.StatusNotFound, "no such link")
+		return
+	}
+	s.db.addAudit(actor, "joinlink.rotated", "", "", "", id+" → "+newID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": newID})
+}
+
+// adminJoinRequests lists the pending queue. Like the reports queue, each row
+// carries the CALLER's sealed intro; the break-glass console token sees
+// metadata only, by construction.
+func (s *Server) adminJoinRequests(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	s.db.purgeJoinRequests()
+	reqs, err := s.db.listJoinRequests(s.adminActor(r))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": reqs})
+}
+
+// adminApproveJoinRequest lets a knocker in. Manual approval overrides the
+// link's state on purpose: a request queued before a link was revoked, paused,
+// or filled is still the admin's call.
+func (s *Server) adminApproveJoinRequest(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	actor := s.adminActor(r)
+	uid, pub, err := s.db.approveJoinRequest(id, actor)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		httpError(w, http.StatusNotFound, "no such request")
+		return
+	case errors.Is(err, errJoinDecided):
+		httpError(w, http.StatusConflict, "already decided")
+		return
+	case errors.Is(err, errJoinBanned):
+		httpError(w, http.StatusConflict, "this person is banned")
+		return
+	case errors.Is(err, errJoinKeyTaken):
+		httpError(w, http.StatusConflict, "this key already belongs to a member")
+		return
+	case err != nil:
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// The rest mirrors a first-device invite claim plus setPubkey. Best-effort
+	// past the commit on purpose: the member exists and their token works, and
+	// their client re-registers the same key on boot if this write was lost.
+	if err := s.db.setUserPublicKey(uid, pub, ""); err == nil {
+		out, _ := json.Marshal(map[string]any{"type": "joined", "user_id": uid})
+		s.hub.broadcast <- outbound{data: out}
+	}
+	_ = s.db.joinDefaultThreads(uid)
+	s.db.addAudit(actor, "join.approved", uid, "", "", id)
+	s.notifyAdmins(map[string]any{"type": "join_request_decided", "request_id": id})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user_id": uid})
+}
+
+func (s *Server) adminDeclineJoinRequest(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	err := s.db.declineJoinRequest(id, s.adminActor(r))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		httpError(w, http.StatusNotFound, "no such request")
+		return
+	case errors.Is(err, errJoinDecided):
+		httpError(w, http.StatusConflict, "already decided")
+		return
+	case err != nil:
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	s.db.addAudit(s.adminActor(r), "join.declined", "", "", "", id)
+	s.notifyAdmins(map[string]any{"type": "join_request_decided", "request_id": id})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

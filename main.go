@@ -655,6 +655,19 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/key-invite/{id}", s.getKeyInvite)
 	mux.HandleFunc("POST /api/key-invite/{id}/claim", s.claimKeyInvite)
 	mux.HandleFunc("POST /api/key-invite/{id}/adopt", s.adoptKeyInvite)
+	// Open join links (joinlinks.go, docs/open-join-links.md): the public
+	// knock surface, then the admin side.
+	mux.HandleFunc("GET /api/join-link/{id}", s.getJoinLinkHandler)
+	mux.HandleFunc("POST /api/join-link/{id}/knock", s.knockJoinLink)
+	mux.HandleFunc("GET /api/join-request", s.joinRequestStatusHandler)
+	mux.HandleFunc("GET /api/admin/join-links", s.adminJoinLinks)
+	mux.HandleFunc("POST /api/admin/join-links", s.adminCreateJoinLink)
+	mux.HandleFunc("POST /api/admin/join-links/{id}", s.adminUpdateJoinLink)
+	mux.HandleFunc("POST /api/admin/join-links/{id}/revoke", s.adminRevokeJoinLink)
+	mux.HandleFunc("POST /api/admin/join-links/{id}/rotate", s.adminRotateJoinLink)
+	mux.HandleFunc("GET /api/admin/join-requests", s.adminJoinRequests)
+	mux.HandleFunc("POST /api/admin/join-requests/{id}/approve", s.adminApproveJoinRequest)
+	mux.HandleFunc("POST /api/admin/join-requests/{id}/decline", s.adminDeclineJoinRequest)
 	mux.HandleFunc("POST /api/admin/key-invites", s.createKeyInvite)
 	mux.HandleFunc("GET /api/admin/tiers", s.adminTiers)
 	mux.HandleFunc("GET /api/admin/users", s.listUsers)
@@ -3447,21 +3460,7 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// setup conversation asks instead). Only link-holders can derive the id, so
 		// this flags nothing to anyone who couldn't claim it anyway.
 		resp["grants_admin"] = ki.GrantsAdmin
-		// The space's description, so the welcome card can say what this place is
-		// before the joiner holds any key. Only link-holders can derive the invite
-		// id, so this stays "invited people only" — it's never on the public read.
-		if d := s.db.getGroupDescription(); d != "" {
-			resp["description"] = d
-		}
-		// Sealed branding: the invite link's #fragment carries B, so the join
-		// card decrypts the full branding set (name, description, avatar alt)
-		// from this blob instead of the plaintext fields above.
-		if s.db.brandingSealed() {
-			blob, _, _ := s.db.getConfig("branding_blob")
-			salt, _, _ := s.db.getConfig("branding_salt")
-			resp["branding_blob"] = blob
-			resp["branding_salt"] = salt
-		}
+		s.addInviteBranding(resp)
 		// A cohort invite says which access level the joiner lands in — the
 		// level NAME is branding-class by design (plaintext space policy), and
 		// like the description it's served to link-holders only.
@@ -3474,6 +3473,27 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// link's #fragment (never sent to the server), so the server never sees it.
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// addInviteBranding adds the branding a link-holder may see before they hold
+// any key. Shared by single-use invites and open join links: both are
+// "invited people only" reads, never the fully public one.
+func (s *Server) addInviteBranding(resp map[string]any) {
+	// The space's description, so the welcome card can say what this place is
+	// before the joiner holds any key. Only link-holders can derive the invite
+	// id, so this stays "invited people only" — it's never on the public read.
+	if d := s.db.getGroupDescription(); d != "" {
+		resp["description"] = d
+	}
+	// Sealed branding: the invite link's #fragment carries B, so the join
+	// card decrypts the full branding set (name, description, avatar alt)
+	// from this blob instead of the plaintext fields above.
+	if s.db.brandingSealed() {
+		blob, _, _ := s.db.getConfig("branding_blob")
+		salt, _, _ := s.db.getConfig("branding_salt")
+		resp["branding_blob"] = blob
+		resp["branding_salt"] = salt
+	}
 }
 
 // claimKeyInvite marks the invite used (single-use) and mints a device token for
@@ -3743,15 +3763,7 @@ func (s *Server) postReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Nudge admins' live clients so the queue updates without a reload.
-	admins, _ := s.db.adminUserIDs()
-	if len(admins) > 0 {
-		set := map[string]bool{}
-		for _, a := range admins {
-			set[a] = true
-		}
-		out, _ := json.Marshal(map[string]any{"type": "report_filed", "report_id": id})
-		s.hub.broadcast <- outbound{members: set, data: out}
-	}
+	s.notifyAdmins(map[string]any{"type": "report_filed", "report_id": id})
 	// And their away devices, throttled — one push per burst, not one per report.
 	go s.pushReportNotice()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})

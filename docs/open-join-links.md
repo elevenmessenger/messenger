@@ -1,6 +1,6 @@
 # 🤖 Open join links — a knock, not a key
 
-Status: **designed, not built.**
+Status: **partially built** — slice 1 (server API, `joinlinks.go`) is in; web, native and auto-approve are not.
 
 ## Goal
 
@@ -39,12 +39,15 @@ that joiner's public key, and that device is a person's or the space's bot.
 
 The admin creates an **open join link** in the Admin app and gives it a label
 ("newsletter", "conference"). A space can have several, so admins can see where
-joiners came from and revoke one source without touching the others. Their
-browser mints a random link id `L` and the server stores the link's policy row:
+joiners came from and revoke one source without touching the others. The
+server mints a random link id `L` and stores the link's policy row:
 `join_links(id, label, created_by, created_at, expires_at, max_joins, joins,
-approval, revoked_at)`. The link is `…/join/<space>#l=<L>`. `L` is a plain
-lookup handle, not a secret: it can't decrypt anything. It still rides in the
-fragment, which keeps it out of referrer headers and server access logs.
+approval, paused, revoked_at)`. The link is `…/join/<space>#l=<L>`. `L` is a
+plain lookup handle, not a secret: it can't decrypt anything. It still rides in
+the fragment, which keeps it out of referrer headers and server access logs.
+When the space's branding is sealed, the fragment also carries the branding key
+`B`, the same as on a single-use invite, so the join card can decrypt the name
+and description.
 
 The label is admin-set and shown only to admins, so it's plaintext in the same
 narrow way the group name is. It must never carry a joiner's details.
@@ -134,9 +137,13 @@ new plaintext, and no usable key.
 
 ## Guardrails
 
-- **Off by default.** Only admins can turn it on. It reuses the existing
-  invite-pause switch, so pausing invites also pauses the link (and records
-  that in the moderation audit log).
+- **Off by default.** A space has no open links until an admin creates one.
+- **Pause per link.** Pausing stops knocks on one link without killing its URL,
+  and every flip is recorded in the moderation audit log. That makes it the panic
+  lever when one leaked link draws a spam wave. Links deliberately don't follow
+  the existing "invite pause" (the "Members can invite people" switch): that
+  switch is off by default, so tying links to it would disable them in most
+  spaces.
 - **Revoke and rotate.** Each link is revoked on its own: revoking kills that
   `L` at once and leaves the others alone. Rotating a link mints a new `L` with
   the same label and policy, then revokes the old one. Pending requests on a
@@ -173,10 +180,14 @@ the intro, which goes through `LChatCore` the same as the web.
 1. Server: `join_links` + `join_requests` tables (additive), admin
    mint/list/revoke/rotate endpoints, the public link lookup (branding) and
    knock endpoint, the scoped pending token and its status poll, admin
-   approve/decline, the invite-pause gate, rate limits. Manual approval only.
+   approve/decline, per-link pause, rate limits. Manual approval only.
    Go tests.
 2. Web: the join page's knock mode + the Admin app's links list and request
-   queue.
+   queue. **Prerequisite:** the per-IP knock brake needs the real client IP on
+   mesh-forwarded and relay spaces. Today every proxy hop re-stamps
+   `X-Forwarded-For` with its own peer, so all of those knocks share one
+   bucket. The router and tunnel gateway must keep a trusted peer's header
+   first (`knockBucket` in `joinlinks.go`).
 3. iOS, then Mac parity.
 4. Auto-approve: the per-link `approval = 'auto'` policy on the server, the
    seat-cap fallback (including teaching the instance its paid seat count), and
