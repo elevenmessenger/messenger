@@ -34,6 +34,18 @@ import (
 // verbatim by home servers and shown by clients.
 const spaceUnavailableMsg = "We can't create a new Eleven space right now — please try again later."
 
+// quotaExceededMsg is the member-facing refusal when an operator has set a
+// free-space quota (LCHAT_CLOUD_QUOTA; none by default). It deliberately
+// never mentions upgrading: creating a space is never gated on paying, so
+// the only way past an operator's cap is tidying up spaces you don't use.
+func quotaExceededMsg(quota int) string {
+	noun := "free spaces"
+	if quota == 1 {
+		noun = "free space"
+	}
+	return fmt.Sprintf("This account already has %d %s — the most this server allows for now. Deleting one you no longer use makes room.", quota, noun)
+}
+
 // Space subdomains are sqids of the space's integer id (its DB primary key), so
 // the hostname is short AND reversibly encodes the id — given a4f.<domain> you
 // can recover "server 42". Lowercase base36 keeps labels DNS-safe (case-
@@ -97,8 +109,13 @@ type cloudServer struct {
 	// production's single provisioner, every self-hoster, any box without the flag
 	// — keeps today's cloud.db-PK hostname, byte for byte. Only the address's id
 	// source moves; the PK stays the ledger key.
-	ids        *idalloc.Allocator
-	quota      int            // max spaces per (caller, requester)
+	ids *idalloc.Allocator
+	// quota is an OPERATOR abuse lever, off by default: the max FREE spaces
+	// per (caller, requester), 0 = no limit. Creating a space is never gated
+	// on paying (Paul, 2026-10-03), so nothing member-facing ever points at
+	// an upgrade as the way past it — the creation budget, hashcash, the
+	// pool gate and the reaper are the standing abuse controls.
+	quota      int
 	reapAfter  time.Duration  // reclaim never-claimed spaces older than this (0 = reaper off)
 	reapDryRun bool           // log what the reaper would reclaim, delete nothing
 	reapMax    int            // max reclaims per sweep (blast-radius cap; 0 = unlimited)
@@ -152,15 +169,16 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/instances", s.callerAuth(s.createSpaceHandler))
 	mux.HandleFunc("GET /api/instances", s.callerAuth(s.listSpacesHandler))
 	// The price book alone, without a requester's ledger — home republishes it
-	// unauthenticated for the setup conversation's plan step (#1374).
+	// unauthenticated for Eleven's closing plans beat in the setup conversation.
 	mux.HandleFunc("GET /api/pricebook", s.callerAuth(s.pricebookHandler))
 	mux.HandleFunc("DELETE /api/instances/{host}", s.callerAuth(s.deleteSpaceHandler))
 	// Billing (optional — 501 unless Stripe is configured; see billing.go). The
 	// webhook is signature-gated rather than token-gated: Stripe calls it.
 	mux.HandleFunc("POST /api/instances/{host}/checkout", s.callerAuth(s.checkoutHandler))
-	// Pay-before-create (billing.go): mint a checkout for a space that doesn't
-	// exist yet, then provision it once the payment confirms.
-	mux.HandleFunc("POST /api/instances/checkout-create", s.callerAuth(s.checkoutCreateHandler))
+	// The pay-before-create claim (billing.go), kept only to DRAIN: creating a
+	// space never takes payment any more (checkout-create is gone), but a
+	// checkout paid just before that change must still turn into its space.
+	// Remove once no paid row with a NULL host remains in cloud.db.
 	mux.HandleFunc("POST /api/instances/claim-create", s.callerAuth(s.claimCreateHandler))
 	// Claiming a demo (demo.go) — additive, so caller-token gated like creation.
 	mux.HandleFunc("POST /api/instances/{host}/claim", s.callerAuth(s.claimDemoHandler))
@@ -293,16 +311,16 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 
 	// The free pool's admission gate (pool.go): new free creates pause while
 	// the last gauge reading shows red pressure. Fails open on any
-	// uncertainty; paid creates are never gated (they fund the pool), and
-	// existing spaces are never touched.
+	// uncertainty, and existing spaces (and upgrades of them) are never
+	// touched.
 	if !s.poolAdmitFree() {
 		writeControlErr(w, http.StatusServiceUnavailable, "free_pool_full", freePoolFullMsg)
 		return
 	}
 
-	// Reserve the id (fails closed if over quota). The row is pending (NULL host)
-	// until the instance is up; on any failure below we delete it so it doesn't
-	// hold a quota slot.
+	// Reserve the id (fails closed if over an operator-set quota; no quota by
+	// default). The row is pending (NULL host) until the instance is up; on any
+	// failure below we delete it so it doesn't hold a quota slot.
 	id, overQuota, err := s.db.allocateSpace(callerID, req.Requester, s.quota)
 	if err != nil {
 		writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
@@ -323,12 +341,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if overQuota {
-		noun := "spaces"
-		if s.quota == 1 {
-			noun = "space"
-		}
-		writeControlErr(w, http.StatusConflict, "quota_exceeded",
-			fmt.Sprintf("this account already has %d free %s (the limit) — upgrading a space frees its slot, and so does deleting one you no longer use", s.quota, noun))
+		writeControlErr(w, http.StatusConflict, "quota_exceeded", quotaExceededMsg(s.quota))
 		return
 	}
 
@@ -537,14 +550,34 @@ func (s *cloudServer) listSpacesHandler(w http.ResponseWriter, r *http.Request) 
 
 // pricebookHandler: GET /api/pricebook — the public price book, same shape as
 // the listing's billing key ({tiers} or false when billing is off). It exists
-// so home can serve the book WITHOUT a signed-in requester: the conversational
-// plan step (#1374) runs on the space origin, which holds no home session.
+// so home can serve the book WITHOUT a signed-in requester: Eleven's closing
+// plans beat in the setup conversation runs on the space origin (and in the
+// native apps), which hold no home session.
+//
+// The book also carries the storage allowances (LCHAT_CLOUD_STORAGE_CAPS) so
+// the conversation can say what each plan holds without a hardcoded figure:
+// storage_bytes (flat) or storage_bytes_per_seat on each tier, and
+// free_storage_bytes beside the book — present even with billing off, since
+// the free tier exists either way. Absent = caps unconfigured, say nothing.
 func (s *cloudServer) pricebookHandler(w http.ResponseWriter, r *http.Request) {
 	billing := any(false)
 	if s.billing != nil {
-		billing = map[string]any{"tiers": s.billing.publicTiers()}
+		tiers := s.billing.publicTiers()
+		for _, t := range tiers {
+			key, _ := t["key"].(string)
+			if per, ok := s.seatCaps[key]; ok {
+				t["storage_bytes_per_seat"] = per
+			} else if flat, ok := s.storageCaps[key]; ok {
+				t["storage_bytes"] = flat
+			}
+		}
+		billing = map[string]any{"tiers": tiers}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"billing": billing})
+	out := map[string]any{"billing": billing}
+	if free, ok := s.storageCaps["free"]; ok {
+		out["free_storage_bytes"] = free
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ---- admin: caller tokens ---------------------------------------------------
@@ -650,7 +683,7 @@ func runCloud(args []string) {
 	dbPath := fs.String("db", envOr("LCHAT_CLOUD_DB", "cloud.db"), "provisioner SQLite path")
 	baseDomain := fs.String("base-domain", os.Getenv("LCHAT_CLOUD_BASE_DOMAIN"), "domain spaces are created under (required; needs wildcard DNS at this box)")
 	region := fs.String("region", os.Getenv("LCHAT_CLOUD_REGION"), "placement region stamped as every new space's home_region (multi-edge, docs/multi-edge.md); empty = the single implicit region (home_region stays \"\")")
-	quota := fs.Int("quota", envInt("LCHAT_CLOUD_QUOTA", 1), "max free spaces per caller+requester (paid spaces never count)")
+	quota := fs.Int("quota", envInt("LCHAT_CLOUD_QUOTA", 0), "operator abuse lever: max free spaces per caller+requester (0 = no limit, the default; paid spaces never count)")
 	controlSocket := fs.String("control-socket", envOr("LCHAT_CONTROL_SOCKET", "/run/lchat/control.sock"), "the control daemon's unix socket")
 	reapAfterDays := fs.Int("reap-after-days", envInt("LCHAT_CLOUD_REAP_AFTER_DAYS", 0), "reclaim never-claimed (zero-member) spaces older than this many days; 0 disables the reaper")
 	reapIntervalHours := fs.Int("reap-interval-hours", envInt("LCHAT_CLOUD_REAP_INTERVAL_HOURS", 6), "how often the reaper sweeps")
@@ -824,7 +857,7 @@ func runCloud(args []string) {
 	if err != nil {
 		die("cloud: listen: %v", err)
 	}
-	log.Printf("cloud: provisioning %s spaces on %s (db %s, quota %d)", *baseDomain, where, *dbPath, *quota)
+	log.Printf("cloud: provisioning %s spaces on %s (db %s, free-space quota %d; 0 = no limit)", *baseDomain, where, *dbPath, *quota)
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		log.Fatal(err)

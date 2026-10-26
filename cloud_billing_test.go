@@ -426,8 +426,8 @@ func TestNewStripeBillingConfig(t *testing.T) {
 	}
 }
 
-// TestQuotaExemptsPaidSpaces pins the point of the tier system: paid spaces
-// don't count toward the creation quota, so upgrading one frees a slot.
+// TestQuotaExemptsPaidSpaces: when an operator sets a free-space quota (off
+// by default), paid spaces still don't count toward it.
 func TestQuotaExemptsPaidSpaces(t *testing.T) {
 	srv, s, _ := billingTestCloud(t)
 	tok := mintCaller(t, srv, "home")
@@ -630,69 +630,39 @@ func paidSessionFor(id int64) map[string]any {
 	}
 }
 
-func TestCheckoutCreateMintsPendingSession(t *testing.T) {
-	srv, s, form, _, _, _ := payFirstRig(t)
+// Creating a space never takes payment any more: the pay-first mint is gone
+// (only the draining claim remains), so nothing can reserve a paid create.
+func TestCheckoutCreateIsGone(t *testing.T) {
+	srv, s, _, _, _, _ := payFirstRig(t)
 	tok := mintCaller(t, srv, "home")
-
 	r := postCloud(t, srv, tok, "/api/instances/checkout-create", map[string]string{
-		"requester": "user-1", "tier": "family", "name": " Book Club ",
-		"success_url": "https://home.example.com/?paidcreate={CHECKOUT_SESSION_ID}",
-		"cancel_url":  "https://home.example.com/",
+		"requester": "user-1", "tier": "family",
+		"success_url": "https://h/?paidcreate={CHECKOUT_SESSION_ID}", "cancel_url": "https://h/",
 	})
-	if r.StatusCode != http.StatusOK {
-		t.Fatalf("checkout-create: %d, want 200", r.StatusCode)
+	if r.StatusCode == http.StatusOK {
+		t.Fatalf("checkout-create answered 200 — the pay-first create must be gone")
 	}
-	rb := decodeBody(t, r)
-	if u, _ := rb["url"].(string); !strings.Contains(u, "checkout.stripe.com") {
-		t.Errorf("url = %q", u)
+	if _, ok, _ := s.db.pendingSpaceByID(1); ok {
+		t.Error("a pending allocation was reserved")
 	}
-	if sid, _ := rb["session_id"].(string); sid != "cs_pf_1" {
-		t.Errorf("session_id = %q, want cs_pf_1 (the client's closed-tab marker needs it)", sid)
-	}
-	f := *form
-	if f.Get("metadata[pending_create]") != "1" || f.Get("client_reference_id") != "1" || f.Get("line_items[0][price]") != "price_family_m" {
-		t.Errorf("session form = %v", f)
-	}
-	// No name in Stripe's metadata — it stays in OUR ledger, on the pending row.
-	for k, vs := range f {
-		for _, v := range vs {
-			if strings.Contains(v, "Book Club") {
-				t.Errorf("space name leaked to Stripe via %s=%q", k, v)
-			}
-		}
-	}
-	row, ok, err := s.db.pendingSpaceByID(1)
-	if err != nil || !ok {
-		t.Fatalf("pending row: %v %v", ok, err)
-	}
-	if row.Entitlement != entPending || row.PendingName != "Book Club" || row.Host != "" {
-		t.Errorf("row = %+v, want a pending, host-less allocation named Book Club", row)
-	}
+}
 
-	// Validation: an oversized name and an unknown tier never reach Stripe.
-	if r := postCloud(t, srv, tok, "/api/instances/checkout-create", map[string]string{
-		"requester": "user-1", "tier": "family", "name": strings.Repeat("x", 61),
-		"success_url": "https://h/", "cancel_url": "https://h/",
-	}); r.StatusCode != http.StatusBadRequest {
-		t.Errorf("61-char name: %d, want 400", r.StatusCode)
+// seedPendingCreate stands in for the retired checkout-create: a pending,
+// host-less allocation owned by the "home" caller's user-1 — the shape a
+// checkout paid just before the change left behind for the drain to claim.
+func seedPendingCreate(t *testing.T, s *cloudServer, name string) int64 {
+	t.Helper()
+	id, err := s.db.allocatePendingPaidSpace(mustCallerID(t, s, "home"), "user-1", name)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if r := postCloud(t, srv, tok, "/api/instances/checkout-create", map[string]string{
-		"requester": "user-1", "tier": "platinum",
-		"success_url": "https://h/", "cancel_url": "https://h/",
-	}); r.StatusCode != http.StatusBadRequest {
-		t.Errorf("unknown tier: %d, want 400", r.StatusCode)
-	}
+	return id
 }
 
 func TestClaimCreateProvisions(t *testing.T) {
 	srv, s, _, sess, lastCreate, _ := payFirstRig(t)
 	tok := mintCaller(t, srv, "home")
-	if r := postCloud(t, srv, tok, "/api/instances/checkout-create", map[string]string{
-		"requester": "user-1", "tier": "family", "name": "Book Club",
-		"success_url": "https://h/?paidcreate={CHECKOUT_SESSION_ID}", "cancel_url": "https://h/",
-	}); r.StatusCode != http.StatusOK {
-		t.Fatalf("checkout-create: %d", r.StatusCode)
-	}
+	seedPendingCreate(t, s, "Book Club")
 	*sess = paidSessionFor(1)
 
 	r := postCloud(t, srv, tok, "/api/instances/claim-create", map[string]string{
@@ -732,14 +702,9 @@ func TestClaimCreateProvisions(t *testing.T) {
 }
 
 func TestClaimCreateGates(t *testing.T) {
-	srv, _, _, sess, _, _ := payFirstRig(t)
+	srv, s, _, sess, _, _ := payFirstRig(t)
 	tok := mintCaller(t, srv, "home")
-	if r := postCloud(t, srv, tok, "/api/instances/checkout-create", map[string]string{
-		"requester": "user-1", "tier": "family",
-		"success_url": "https://h/", "cancel_url": "https://h/",
-	}); r.StatusCode != http.StatusOK {
-		t.Fatalf("checkout-create: %d", r.StatusCode)
-	}
+	seedPendingCreate(t, s, "")
 
 	// Unpaid session → 402, nothing provisioned.
 	unpaid := paidSessionFor(1)
@@ -774,12 +739,7 @@ func TestClaimCreateGates(t *testing.T) {
 func TestClaimCreateRetriesAfterControlFailure(t *testing.T) {
 	srv, s, _, sess, _, ctlFails := payFirstRig(t)
 	tok := mintCaller(t, srv, "home")
-	if r := postCloud(t, srv, tok, "/api/instances/checkout-create", map[string]string{
-		"requester": "user-1", "tier": "family", "name": "Book Club",
-		"success_url": "https://h/", "cancel_url": "https://h/",
-	}); r.StatusCode != http.StatusOK {
-		t.Fatalf("checkout-create: %d", r.StatusCode)
-	}
+	seedPendingCreate(t, s, "Book Club")
 	*sess = paidSessionFor(1)
 
 	// First claim hits a control failure: 502, but the PAID row survives —

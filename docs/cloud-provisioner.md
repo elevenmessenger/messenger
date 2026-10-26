@@ -159,10 +159,13 @@ subdomains land on the fallback over https too.
 ```
 POST /api/instances          bearer: caller token   {requester: <opaque id>}
   201 {host, url, setup_link}
-  409 {error: quota_exceeded}          per (caller, requester) FREE-space quota,
-                                       default 1 (LCHAT_CLOUD_QUOTA; paid spaces
-                                       never count, and upgrading frees the slot)
+  409 {error: quota_exceeded}          only when an operator sets a per (caller,
+                                       requester) FREE-space quota
+                                       (LCHAT_CLOUD_QUOTA; default 0 = no limit;
+                                       paid spaces never count). Its message
+                                       never mentions upgrading.
   503 {error: at_capacity, message}    the box is full
+  503 {error: free_pool_full, message} the free pool is paused (pool.go)
 GET  /api/instances?requester=…        this requester's spaces (+ entitlement/tier,
                                        and a top-level billing price book)
 POST /api/instances/{host}/checkout    bearer: caller token
@@ -220,7 +223,9 @@ the choice; single-region home omits the key. (The create-page region control is
 a follow-on; today the choice rides the `region` field.)
 
 Creation and listing are link-token-authed (additive/reads) and creation is
-rate-limited per IP; the real abuse bound is the provisioner's quota. **With
+rate-limited per IP; the real abuse bounds are the provisioner's gates (the
+fleet-wide creation budget, the free pool's pause, an optional operator
+quota) — creating a space is never gated on payment. **With
 `LCHAT_POW_BITS` set on home (default off), creation also demands hashcash**:
 `POST /api/spaces/challenge` mints a sealed, expiring, single-use challenge
 bound to the account; the client grinds SHA-256(challenge:nonce) to that many
@@ -312,7 +317,9 @@ instances (family.…, home, push, …) are never candidates.
 
 ### Self-reclaim: a quota-blocked create frees the account's own dead weight
 
-With the free quota at 1, a fumbled create (made a space, lost the tab, never
+*Only matters when an operator sets `LCHAT_CLOUD_QUOTA`* — the default (0,
+since 2026-10-03) is no per-account limit, so a create is never quota-blocked.
+With a tight operator quota, a fumbled create (made a space, lost the tab, never
 set it up) must not lock the account out until the reaper's 14-day sweep. So
 when a create hits `quota_exceeded`, the cloud first tries to reclaim **one of
 the requester's own abandoned allocations** and, if that frees a slot, proceeds
@@ -328,7 +335,8 @@ with the create instead of failing:
   (never set up, nobody joined, zero content); it archives to `/data/trash`
   through the same controld delete. A stats error is a skip, never a reclaim.
 - Anything in real use stays untouched and the 409 stands — the way out then
-  is upgrading a space (paid spaces don't count) or deleting one from home.
+  is deleting a space from home. (Never "upgrade to create": creating a space
+  is never gated on payment, and the refusal's copy says so by omission.)
 
 **Hibernating spaces never wake for the reaper.** Stats always come from local
 state, not from the instance: an *asleep* space is read from its on-disk DB (the
@@ -401,8 +409,9 @@ countdown/claim banner (an instance-side surface).
 **Claiming** (`POST /api/instances/{host}/claim`, caller-token): the happy
 exit — a signed-in account adopts a demo, transferring ownership and
 flipping `entitlement` to `free` in one guarded UPDATE (a racing claim or
-reaper loses cleanly). The claim consumes the account's free-quota slot
-(same rules as a create, including the courtesy self-reclaim), refuses
+reaper loses cleanly). The claim obeys an operator free-space quota when one
+is set (none by default; same rules as a create, including the courtesy
+self-reclaim), refuses
 expired demos (`410 demo_expired` — past-TTL is dead by contract even
 before the sweep), and re-pushes the instance's entitlement env + free
 storage cap + replication class. Claims are never pool-gated: the space's
@@ -519,11 +528,11 @@ third. Budget + pressure now use revenue **smoothed over the trailing ~90
 days** of stored readings (one big churn shrinks the pool gradually); each
 `pool_meter` row still records the instantaneous figure.
 
-## Billing (Stripe) — tiers, quota exemption, no metering
+## Billing (Stripe) — tiers, upgrades of existing spaces, no metering
 
 Optional space upgrades (`billing.go`): a person who created a space can pay a
-subscription to upgrade it at one of a small set of **tiers** (Family / Friends /
-Business — config, not code). Per-tier powers (storage, member counts, bots) and
+subscription to upgrade it at one of a small set of **tiers** (Family /
+Community & Friends / Business — config, not code). Per-tier powers (storage, member counts, bots) and
 metering are #561/#562 and layer on later; today a paid space of ANY tier gets
 the same two things.
 
@@ -540,24 +549,36 @@ deletion drops the space back to `free`). The row's numeric ledger id rides in
 the session's `client_reference_id` and the subscription's metadata, the tier
 key in both metadata blobs — that's how events route back to a space.
 
-Creating a space itself is **never pay-gated** (#1374): the create step is
-just the name, and "who is this space for?" is asked by Eleven inside the
-space, priced from the cloud's `GET /api/pricebook` (caller-token'd; home
+Creating a space itself is **never pay-gated** — not even as a fallback
+(Paul, 2026-10-03). There is no free-space quota by default, the pool-paused
+and capacity refusals never offer paying as the way through, and the old
+pay-first create (`checkout-create`, which reserved a pending allocation and
+provisioned it once Stripe said paid) is gone. `claim-create` survives only as
+a **drain**, so a checkout paid just before the change still becomes its
+space; the reaper prunes expired unpaid pending rows. Delete the drain (cloud
++ home + the home page's claim landing) once no paid row with a NULL host
+remains in `cloud.db`.
+
+The plans come up **at the end of Eleven's setup conversation**, inside the
+new space (web, Mac and iOS): Eleven says the free tier plainly, talks the
+paid plans through from the live price book, and offers **See the paid
+plans**, which opens home's upgrade picker for that space (`#upgrade=<host>`).
+The book comes from the cloud's `GET /api/pricebook` (caller-token'd; home
 republishes it unauthenticated and CORS-open at its own `/api/pricebook`,
-cached, for space origins to read). The create screen's tier cards appear
-only when a create bounces off the free quota or the pool gate — the two
-errors paying genuinely fixes; picking one there runs the pay-first
-checkout-create path below.
+cached, for space origins and the native apps to read). Beside the prices it
+carries the storage allowances from `LCHAT_CLOUD_STORAGE_CAPS` —
+`storage_bytes` or `storage_bytes_per_seat` per tier, and
+`free_storage_bytes` at the top level (present even with billing off) — so
+the conversation never hardcodes a figure.
 
 **What paying does today:**
 
-- a paid space **doesn't count toward the creation quota** (`allocateSpace`
-  counts only free spaces — upgrading a space frees its slot, and every extra
-  space carries itself);
+- a paid space carries a **larger storage allowance** (`LCHAT_CLOUD_STORAGE_CAPS`);
 - a paid space is **never a reap candidate** (excluded in the ledger query
   itself, the strongest of the guards above);
+- it never counts toward an operator free-space quota, should one be set;
 - the entitlement + tier come back on space listings so clients render the
-  badge. Per-space limits read the same columns when #561 lands.
+  badge.
 
 **Privacy (the point):** the ledger stores two opaque Stripe ids
 (`stripe_customer_id`, `stripe_subscription_id`), the `entitlement` flag, and
@@ -608,7 +629,7 @@ switch automatically. **Cancelling** is at-period-end: the space keeps its
 tier until the paid time runs out, then the deletion event drops it to free —
 the space survives, its storage cap returns to the free allowance (existing
 content is never deleted; only new uploads pause if over), and it counts
-toward the creation quota again. Portals are per-space by
+toward an operator free-space quota again, if one is set. Portals are per-space by
 construction — every space is a separate Stripe customer, deliberately (no
 cross-space identity exists to merge). `LCHAT_STRIPE_PORTAL_CONFIG` optionally
 pins a portal configuration id; unset uses the account's default (which must

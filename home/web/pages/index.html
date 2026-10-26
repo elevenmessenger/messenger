@@ -580,16 +580,9 @@
     font-size: .62rem; font-weight: 600; color: var(--muted);
     padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px;
   }
-  /* Plan screen: the who-pays picker, shown only when a create bounces off a
-     gate paying fixes. Selection mirrors the band chips — border + weight,
-     never colour alone. */
-  #create-plan { text-align: center; }
-  #plan-tiers-wrap { margin-top: 16px; }
-  #plan-tiers { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  /* A deep link's chosen tier in the upgrade picker. Selection mirrors the
+     band chips — border + weight, never colour alone. */
   .tier-btn.selected { border-color: var(--accent); border-width: 2px; padding: 11px 13px; font-weight: 600; }
-  .tier-btn .tier-sub { color: var(--muted); font-size: .78rem; flex-basis: 100%; text-align: left; }
-  .tier-btn.wrap { flex-wrap: wrap; }
-  #create-plan .actions { margin-top: 16px; }
 
   /* The honor-band row: four open prices, one selected — selection is shown
      by weight + border, never colour alone. */
@@ -1256,34 +1249,13 @@
     <p class="status" id="combine-status"></p>
   </div>
 
-  <!-- The plan screen: NOT part of the happy path. Creating a space is the
-       slider and nothing else — no name asked (Eleven asks inside the space,
-       where the answer is a message in a conversation, not a form field), no
-       plan asked (always free at birth, #1374). This screen appears only when
-       a create bounces off a gate paying genuinely fixes (the free quota, or
-       the pool under budget pressure); picking a tier hands off to Stripe and
-       the space is created the moment it's paid. -->
-  <div id="create-plan" class="hidden screen">
-    <button id="plan-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-    <h2 class="create-title">Create a space</h2>
-    <div id="plan-tiers-wrap" class="hidden">
-      <p class="create-sub" id="plan-tiers-lead">Pick a plan to create it now:</p>
-      <div id="plan-tiers" role="group" aria-label="Pick a plan"></div>
-      <p class="fx-note hidden" id="plan-fx"></p>
-    </div>
-    <div class="actions">
-      <button id="plan-continue" class="secondary" type="button">Continue</button>
-    </div>
-    <p class="status" id="plan-status"></p>
-  </div>
-
   <!-- Create a space: a focused screen — one line, one button. On success the
        pitch is replaced by a single-serve confirmation with a Done. -->
   <div id="create" class="hidden screen">
     <button id="create-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <div id="create-pitch">
       <h2 class="create-title">Slide to create</h2>
-      <p class="create-sub" id="create-sub-line">Your new space will be created immediately.</p>
+      <p class="create-sub">Your new space will be created immediately.</p>
       <!-- The goes-to-eleven fader (fader.js): slide 1→10, hold the pull for a
            beat and it snaps to eleven — which fires the real create. -->
       <div class="strip">
@@ -1312,7 +1284,7 @@
   <div id="upgrade" class="hidden screen">
     <button id="upgrade-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <h2 class="create-title">Upgrade <span id="upgrade-host"></span></h2>
-    <p class="create-sub">An upgraded space doesn't count toward your space limit.
+    <p class="create-sub">An upgraded space gets a bigger storage allowance, and helps keep free spaces free.
        You'll pay on Stripe's secure page — we never see your card, name, or email.</p>
     <!-- The honor-band row (docs/pricing-bands.md): four open prices, any
          selectable, no questions asked. Hidden while the price book has no
@@ -1379,8 +1351,8 @@
            left, so home.js promotes this from a footnote link to THE button. -->
       <div id="destroy-zone" class="hidden">
         <p class="create-sub stern-copy" id="destroy-note">You created this space — deleting just
-           your access keeps it <b>counting toward your space limit</b>, with nobody able to manage
-           it. Destroying it for everyone frees that slot: every message, photo, and member in
+           your access <b>leaves it running</b>, with nobody able to manage it. Destroying it for
+           everyone removes it entirely: every message, photo, and member in
            it.<span id="destroy-paid" class="hidden"> Its subscription is cancelled with it —
            no further charges.</span></p>
         <button id="destroy-forever" type="button" class="linkish danger-link" disabled>Destroy the space for everyone…</button>

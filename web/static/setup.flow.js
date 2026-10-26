@@ -353,118 +353,15 @@ export default {
           spent: "On",
           effect: { verb: "setFeature", args: ["ai", true] },
           record: { label: "invited Eleven's AI in", value: "on" },
-          goto: "plan",
+          goto: "keys",
         },
         {
           label: "Not now",
           spent: "Off",
           effect: { verb: "setFeature", args: ["ai", false] },
           record: { label: "kept AI off", value: "off" },
-          goto: "plan",
-        },
-      ],
-    },
-    {
-      // The plan question, moved HERE from the create flow (#1374): creating
-      // a space is never pay-gated — the conversation is where "who is this
-      // space for?" gets asked, with real prices from the price book, and a
-      // paid answer becomes an upgrade chip on the finish line (the space
-      // already exists, free, and stays free until that tap). Web-only, like
-      // the photo: native wrappers must not surface an external purchase
-      // (App Store rules — the same gate as the ⋮ Upgrade item), and with no
-      // reachable price book (self-hosted, billing off, already paid) the
-      // step vanishes. Whichever client asks, the record lands on THIS step.
-      id: "plan",
-      skipIf: ["done", "native"],
-      skipTo: "keys",
-      entries: [{ if: "!bridge.planPrices", goto: "keys" }],
-      bubbles: [
-        {
-          text:
-            "One more question — who is this space for?\n\n" +
-            "Every space starts free, and free is a real home — kept that way by the spaces that pay. " +
-            "If this one's for a team, a community, or family, there's a plan that backs it (and the free spaces too).",
-          key: "q-plan",
-        },
-      ],
-      chips: [
-        { if: "bridge.planTeam", label: "A team", goto: "plan-team" },
-        { if: "bridge.planCommunity", label: "A community", goto: "plan-community" },
-        { if: "bridge.planFamily", label: "Family & friends", goto: "plan-family" },
-        {
-          label: "Keep it free",
-          spent: "Free",
-          trailing: true,
-          record: { label: "kept this space free", value: "free" },
           goto: "keys",
         },
-      ],
-    },
-    {
-      // The three per-audience price cards. Names and prices interpolate from
-      // the price book (config, never code — docs/tier-economics.md); the
-      // record's value is the AUDIENCE, which openPlanCheckout maps back to
-      // the book's tier key at tap time.
-      id: "plan-team",
-      bubbles: [
-        {
-          text:
-            "For a team that's {bridge.planNameTeam}: {bridge.planPriceTeam} — it scales with the team, and bots are free.\n\n" +
-            "A paid space never counts against your space limit, is never reclaimed as unused, and carries a bigger storage allowance.",
-          key: "q-plan-team",
-        },
-      ],
-      chips: [
-        {
-          label: "Choose {bridge.planNameTeam}",
-          spent: "Chosen",
-          set: { "vars.planTier": "team" },
-          record: { step: "plan", label: "chose the {bridge.planNameTeam} plan — payment waits at the finish line", value: "team" },
-          goto: "keys",
-        },
-        { label: "Keep it free", spent: "Free", record: { step: "plan", label: "kept this space free", value: "free" }, goto: "keys" },
-      ],
-    },
-    {
-      id: "plan-community",
-      bubbles: [
-        {
-          text:
-            "For a community that's {bridge.planNameCommunity}: {bridge.planPriceCommunity}.\n\n" +
-            "A paid space never counts against your space limit, is never reclaimed as unused, and carries a bigger storage allowance.",
-          key: "q-plan-community",
-        },
-      ],
-      chips: [
-        {
-          label: "Choose {bridge.planNameCommunity}",
-          spent: "Chosen",
-          set: { "vars.planTier": "community" },
-          record: { step: "plan", label: "chose the {bridge.planNameCommunity} plan — payment waits at the finish line", value: "community" },
-          goto: "keys",
-        },
-        { label: "Keep it free", spent: "Free", record: { step: "plan", label: "kept this space free", value: "free" }, goto: "keys" },
-      ],
-    },
-    {
-      id: "plan-family",
-      bubbles: [
-        {
-          text:
-            "For family and friends that's {bridge.planNameFamily}: {bridge.planPriceFamily}.\n\n" +
-            "A paid space never counts against your space limit, is never reclaimed as unused, and carries a bigger storage allowance.",
-          key: "q-plan-family",
-        },
-      ],
-      chips: [
-        {
-          label: "Choose {bridge.planNameFamily}",
-          spent: "Chosen",
-          set: { "vars.planTier": "family" },
-          record: { step: "plan", label: "chose the {bridge.planNameFamily} plan — payment waits at the finish line", value: "family" },
-          goto: "keys",
-        },
-        { label: "Keep it free", spent: "Free", record: { step: "plan", label: "kept this space free", value: "free" }, goto: "keys" },
       ],
     },
     {
@@ -640,10 +537,16 @@ export default {
     },
     {
       id: "finish",
-      // The completion marker: hosts without the server flag's context (the
-      // native embed gates on conversation state, not setup_complete — native
-      // sets that eagerly at claim as the reaper's not-abandoned signal) read
-      // this recorded step to know the conversation is over.
+      // The completion marker + markSetupComplete land HERE, the moment the
+      // space is set up — never held hostage to the plans beat that follows:
+      // an admin who wanders off after "That's it" (a tour, Admin, a closed
+      // tab) has a finished setup, the backup reminders on their normal
+      // schedule, and is never pulled back into a pricing conversation.
+      // Hosts without the server flag's context (the native embed gates on
+      // conversation state, not setup_complete — native sets that eagerly at
+      // claim as the reaper's not-abandoned signal) read this recorded step to
+      // know the conversation is over. Both surfaces therefore stop resuming
+      // at the same point; the plans beat is said once, live.
       record: { label: "Your space is ready", value: "done" },
       effects: [{ if: "!vars.backedUp", verb: "deferBackupReminders" }, { verb: "markSetupComplete" }],
       bubbles: [
@@ -660,39 +563,102 @@ export default {
               text:
                 "\n\nOne more reminder before you go: you haven't signed in, so this browser holds the only key to this space. If it's lost or cleared, the space is gone with it — for everyone. Sign in any time and it's safe.",
             },
-            // The plan they chose mid-conversation (#1374): the payment is a
-            // chip below, never a side effect — and the space stays free (and
-            // fully working) until that tap.
-            {
-              if: "vars.planTier",
-              text: "\n\nAnd the plan you picked — tap below whenever you're ready to set up the payment. Your space runs free until then.",
-            },
           ],
           // A stable dedup key (welcome has q-finish too): without one the
           // dedupe rides the rendered text, and a renamed space or a flipped
           // backup state persisted a second finish bubble (#1377).
           key: "q-finish",
         },
-        { text: "Where would you like to start?" },
       ],
       chips: [
-        // The parting reminder's action — finish-line chips stay live, and the
-        // completion poll picks the sign-in up even after the flow has ended.
+        // These chips stay live (advancing:false) through the plans beat and
+        // after the flow ends; the completion poll picks a sign-in up even then.
         { if: { all: ["!vars.backedUp", "bridge.canEnrol"] }, label: "Sign in", advancing: false, effect: { verb: "savePasskey" } },
-        // The chosen plan's payment (#1374): hands off to the home page's
-        // upgrade picker with the tier pre-highlighted. Same tab — setup is
-        // complete, and home brings you back to your list.
-        { if: "vars.planTier", label: "Set up your plan", advancing: false, effect: { verb: "openPlanCheckout" } },
         // Native hops threads too (the conversation model's openAdmin verb).
         { label: "Open admin", advancing: false, effect: { verb: "openAdmin" } },
         // The tour is the web's guided overlay — web-only for now.
         { if: "!native", label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
-        // "Where would you like to start?" needs an answer that ISN'T a
-        // destination: most people are finished, and every chip pointing
-        // somewhere else made leaving feel like the one thing on offer.
-        // Advancing (so it spends itself), and it says the thing out loud —
-        // you're set up, nothing is outstanding, Eleven is here if you want it.
-        { label: "Done for now", spent: "Done", say: "You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do." },
+      ],
+      auto: "plans-intro",
+    },
+    {
+      // Eleven's closing plans beat — the LAST thing it talks about. Creating
+      // a space is never gated on paying (Paul, 2026-10-03): every space is
+      // born free, and this is where the free tier is said plainly and the
+      // paid plans are talked through, with the choosing done on home's
+      // plans page. Runs on web AND native. Only for a FREE cloud space
+      // (bridge.plansOffered): a paid space, a demo, or a self-hosted space
+      // with no plans page skips it whole. Figures come from the live price
+      // book (planbook.js / PlanBook.swift) — never this script.
+      id: "plans-intro",
+      entries: [
+        { if: "!bridge.plansOffered", goto: "farewell" },
+        // Answered already (here or on another device): straight on.
+        { if: "done.plans", goto: "farewell" },
+      ],
+      bubbles: [
+        {
+          text: [
+            "One last thing — what this costs. Nothing: {space.name|your space} is free, and it stays free.\n\n",
+            "A free space gets every feature and room for as many people as you like",
+            { if: "bridge.freeStorage", text: ", with {bridge.freeStorage} of storage" },
+            ". It's kept free by the spaces that pay.",
+          ],
+          key: "q-plans-free",
+        },
+      ],
+      auto: "plans",
+    },
+    {
+      id: "plans",
+      entries: [
+        // No price book reachable: the free line above is the whole beat.
+        // Recorded (unlabelled — nothing to show) so every client agrees the
+        // beat happened.
+        { if: "!bridge.planPrices", recordIfNew: { label: "", value: "free-only" }, goto: "farewell" },
+      ],
+      skipIf: ["done"],
+      skipTo: "farewell",
+      bubbles: [
+        {
+          text:
+            "If you'd like more room, there are paid plans — and each one helps keep free spaces free:\n\n" +
+            "{bridge.planList}\n\n" +
+            "You choose one on the plans page, and nothing changes here until you do.",
+          key: "q-plans-paid",
+        },
+      ],
+      chips: [
+        {
+          // Opens home's plans page for THIS space (#upgrade=<host>): a new
+          // tab on web, the system browser natively. Recorded on "plans" —
+          // the answer lands in the log, the same on every surface. The space
+          // menu's Upgrade (web) reaches the same page any time later.
+          label: "See the paid plans",
+          spent: "Opened",
+          effect: { verb: "openPlans" },
+          record: { label: "opened the paid plans", value: "opened" },
+          ack: "The plans page is open — take your time. {space.name|Your space} stays free, and fully working, until you pick one.",
+          goto: "farewell",
+        },
+        {
+          label: "Keep it free",
+          spent: "Free",
+          record: { label: "kept this space free", value: "free" },
+          ack: "Free it is.",
+          goto: "farewell",
+        },
+      ],
+    },
+    {
+      // The sign-off. Nothing outstanding, nothing to tap: you're set up, and
+      // Eleven is here if you want it.
+      id: "farewell",
+      bubbles: [
+        {
+          text: "{ack?}You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do.",
+          key: "q-farewell",
+        },
       ],
       end: true,
     },

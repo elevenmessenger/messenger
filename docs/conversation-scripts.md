@@ -141,12 +141,18 @@ Two engines, one spec. Each platform implements:
 - **The bridge verbs** — the closed set of side effects a script may name:
   `setMyName, setGroupName, setContactEmail, adoptServerPhoto,
   adoptProfilePhoto, setUserInvites, savePasskey, markSetupComplete,
-  markWelcomeDone, deferBackupReminders, openThread, startTour` (and, web
-  only, welcome's finish-line `getApp(kind)` + `openInApp` — the flow names
-  an app *kind*, never a URL; the links live in `ui.js` `APP_DOWNLOADS`, and
-  native treats both as quiet no-ops) — plus the
+  markWelcomeDone, deferBackupReminders, openThread, startTour, openPlans`
+  (and, web only, welcome's finish-line `getApp(kind)` + `openInApp` — the
+  flow names an app *kind*, never a URL; the links live in `ui.js`
+  `APP_DOWNLOADS`, and native treats both as quiet no-ops). `openPlans` is
+  setup's closing plans beat: home's plans page for THIS space
+  (`<home>/#upgrade=<host>` — a new tab on web, the system browser natively);
+  like `getApp`, the flow never carries the URL. Plus the
   read-only **context bag**: `space.*`, `suggested`, `inviterName`,
-  `adminName`, `bridge.enrolled`, `bridge.myName`. Each verb's result enum is
+  `adminName`, `bridge.enrolled`, `bridge.myName`, and the plans beat's
+  `bridge.plansOffered` / `planPrices` / `planList` / `freeStorage` (rendered
+  by `planbook.js` / `PlanBook.swift` from home's public price book — never
+  figures in the script). Each verb's result enum is
   part of the contract. A script can *only* name these verbs; an unknown verb
   fails closed (see fallback). This is the capability boundary — a script is
   data and can never do anything the contract doesn't offer.

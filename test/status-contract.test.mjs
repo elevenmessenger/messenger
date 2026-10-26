@@ -238,7 +238,7 @@ await test("economics snapshot arithmetic + structurally-profitable claim hold",
   assert.match(economics.as_of, /^\d{4}-\d{2}-\d{2}$/, "as_of is a date");
   assert.equal(economics.currency, "eur");
   const q = economics.free_spaces_per_account;
-  assert.ok(Number.isInteger(q) && q >= 1, "free-space quota is a positive integer");
+  assert.ok(Number.isInteger(q) && q >= 0, "free-space quota is a whole number (0 = no per-account limit)");
   assert.ok(economics.price_book.length > 0 && economics.storage_allowances.length > 0
     && economics.input_rates.length > 0 && economics.estimates.length > 0, "all four tables non-empty");
   for (const p of economics.price_book) {

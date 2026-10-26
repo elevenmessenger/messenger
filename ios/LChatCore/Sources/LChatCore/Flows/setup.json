@@ -514,7 +514,7 @@
             "label": "invited Eleven's AI in",
             "value": "on"
           },
-          "goto": "plan"
+          "goto": "keys"
         },
         {
           "label": "Not now",
@@ -529,155 +529,6 @@
           "record": {
             "label": "kept AI off",
             "value": "off"
-          },
-          "goto": "plan"
-        }
-      ]
-    },
-    {
-      "id": "plan",
-      "skipIf": [
-        "done",
-        "native"
-      ],
-      "skipTo": "keys",
-      "entries": [
-        {
-          "if": "!bridge.planPrices",
-          "goto": "keys"
-        }
-      ],
-      "bubbles": [
-        {
-          "text": "One more question — who is this space for?\n\nEvery space starts free, and free is a real home — kept that way by the spaces that pay. If this one's for a team, a community, or family, there's a plan that backs it (and the free spaces too).",
-          "key": "q-plan"
-        }
-      ],
-      "chips": [
-        {
-          "if": "bridge.planTeam",
-          "label": "A team",
-          "goto": "plan-team"
-        },
-        {
-          "if": "bridge.planCommunity",
-          "label": "A community",
-          "goto": "plan-community"
-        },
-        {
-          "if": "bridge.planFamily",
-          "label": "Family & friends",
-          "goto": "plan-family"
-        },
-        {
-          "label": "Keep it free",
-          "spent": "Free",
-          "trailing": true,
-          "record": {
-            "label": "kept this space free",
-            "value": "free"
-          },
-          "goto": "keys"
-        }
-      ]
-    },
-    {
-      "id": "plan-team",
-      "bubbles": [
-        {
-          "text": "For a team that's {bridge.planNameTeam}: {bridge.planPriceTeam} — it scales with the team, and bots are free.\n\nA paid space never counts against your space limit, is never reclaimed as unused, and carries a bigger storage allowance.",
-          "key": "q-plan-team"
-        }
-      ],
-      "chips": [
-        {
-          "label": "Choose {bridge.planNameTeam}",
-          "spent": "Chosen",
-          "set": {
-            "vars.planTier": "team"
-          },
-          "record": {
-            "step": "plan",
-            "label": "chose the {bridge.planNameTeam} plan — payment waits at the finish line",
-            "value": "team"
-          },
-          "goto": "keys"
-        },
-        {
-          "label": "Keep it free",
-          "spent": "Free",
-          "record": {
-            "step": "plan",
-            "label": "kept this space free",
-            "value": "free"
-          },
-          "goto": "keys"
-        }
-      ]
-    },
-    {
-      "id": "plan-community",
-      "bubbles": [
-        {
-          "text": "For a community that's {bridge.planNameCommunity}: {bridge.planPriceCommunity}.\n\nA paid space never counts against your space limit, is never reclaimed as unused, and carries a bigger storage allowance.",
-          "key": "q-plan-community"
-        }
-      ],
-      "chips": [
-        {
-          "label": "Choose {bridge.planNameCommunity}",
-          "spent": "Chosen",
-          "set": {
-            "vars.planTier": "community"
-          },
-          "record": {
-            "step": "plan",
-            "label": "chose the {bridge.planNameCommunity} plan — payment waits at the finish line",
-            "value": "community"
-          },
-          "goto": "keys"
-        },
-        {
-          "label": "Keep it free",
-          "spent": "Free",
-          "record": {
-            "step": "plan",
-            "label": "kept this space free",
-            "value": "free"
-          },
-          "goto": "keys"
-        }
-      ]
-    },
-    {
-      "id": "plan-family",
-      "bubbles": [
-        {
-          "text": "For family and friends that's {bridge.planNameFamily}: {bridge.planPriceFamily}.\n\nA paid space never counts against your space limit, is never reclaimed as unused, and carries a bigger storage allowance.",
-          "key": "q-plan-family"
-        }
-      ],
-      "chips": [
-        {
-          "label": "Choose {bridge.planNameFamily}",
-          "spent": "Chosen",
-          "set": {
-            "vars.planTier": "family"
-          },
-          "record": {
-            "step": "plan",
-            "label": "chose the {bridge.planNameFamily} plan — payment waits at the finish line",
-            "value": "family"
-          },
-          "goto": "keys"
-        },
-        {
-          "label": "Keep it free",
-          "spent": "Free",
-          "record": {
-            "step": "plan",
-            "label": "kept this space free",
-            "value": "free"
           },
           "goto": "keys"
         }
@@ -975,16 +826,9 @@
                 ]
               },
               "text": "\n\nOne more reminder before you go: you haven't signed in, so this browser holds the only key to this space. If it's lost or cleared, the space is gone with it — for everyone. Sign in any time and it's safe."
-            },
-            {
-              "if": "vars.planTier",
-              "text": "\n\nAnd the plan you picked — tap below whenever you're ready to set up the payment. Your space runs free until then."
             }
           ],
           "key": "q-finish"
-        },
-        {
-          "text": "Where would you like to start?"
         }
       ],
       "chips": [
@@ -1002,14 +846,6 @@
           }
         },
         {
-          "if": "vars.planTier",
-          "label": "Set up your plan",
-          "advancing": false,
-          "effect": {
-            "verb": "openPlanCheckout"
-          }
-        },
-        {
           "label": "Open admin",
           "advancing": false,
           "effect": {
@@ -1023,11 +859,92 @@
           "effect": {
             "verb": "startTour"
           }
+        }
+      ],
+      "auto": "plans-intro"
+    },
+    {
+      "id": "plans-intro",
+      "entries": [
+        {
+          "if": "!bridge.plansOffered",
+          "goto": "farewell"
         },
         {
-          "label": "Done for now",
-          "spent": "Done",
-          "say": "You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do."
+          "if": "done.plans",
+          "goto": "farewell"
+        }
+      ],
+      "bubbles": [
+        {
+          "text": [
+            "One last thing — what this costs. Nothing: {space.name|your space} is free, and it stays free.\n\n",
+            "A free space gets every feature and room for as many people as you like",
+            {
+              "if": "bridge.freeStorage",
+              "text": ", with {bridge.freeStorage} of storage"
+            },
+            ". It's kept free by the spaces that pay."
+          ],
+          "key": "q-plans-free"
+        }
+      ],
+      "auto": "plans"
+    },
+    {
+      "id": "plans",
+      "entries": [
+        {
+          "if": "!bridge.planPrices",
+          "recordIfNew": {
+            "label": "",
+            "value": "free-only"
+          },
+          "goto": "farewell"
+        }
+      ],
+      "skipIf": [
+        "done"
+      ],
+      "skipTo": "farewell",
+      "bubbles": [
+        {
+          "text": "If you'd like more room, there are paid plans — and each one helps keep free spaces free:\n\n{bridge.planList}\n\nYou choose one on the plans page, and nothing changes here until you do.",
+          "key": "q-plans-paid"
+        }
+      ],
+      "chips": [
+        {
+          "label": "See the paid plans",
+          "spent": "Opened",
+          "effect": {
+            "verb": "openPlans"
+          },
+          "record": {
+            "label": "opened the paid plans",
+            "value": "opened"
+          },
+          "ack": "The plans page is open — take your time. {space.name|Your space} stays free, and fully working, until you pick one.",
+          "goto": "farewell"
+        },
+        {
+          "label": "Keep it free",
+          "spent": "Free",
+          "record": {
+            "label": "kept this space free",
+            "value": "free"
+          },
+          "ack": "Free it is.",
+          "goto": "farewell"
+        }
+      ]
+    },
+    {
+      "id": "farewell",
+      "bubbles": [
+        {
+          "text": "{ack?}You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do.",
+          "key": "q-farewell"
         }
       ],
       "end": true

@@ -178,16 +178,19 @@ if (upgradedHost) history.replaceState(null, "", location.pathname + location.ha
 // (Stripe fills the session id into the template). Consumed by the first
 // vault render after sign-in, which claims the space into existence; a
 // localStorage marker backs it up so a closed tab can still finish later.
+// A DRAIN: creating a space stopped taking payment (every space is born
+// free), so nothing starts a pay-first create any more — this landing stays
+// only so a checkout paid just before that change still becomes its space.
 let paidCreateSession = new URLSearchParams(location.search).get("paidcreate") || "";
 let paidCreateRegion = new URLSearchParams(location.search).get("pcregion") || "";
 if (paidCreateSession) history.replaceState(null, "", location.pathname + location.hash);
 // A space's own menu deep-links here as #upgrade=<host>; consumed once the
 // provisioner ledger is in hand (before sign-in it just waits in the fragment).
-// Optional &band=<band> and &tier=<key> ride along (the space menu doesn't
-// send them, but shared links and the setup conversation's plan chip do).
+// Optional &band=<band> and &tier=<key> ride along (the space menu and
+// Eleven's "See the paid plans" chip don't send them; shared links may).
 let upgradeLinkHost = ((location.hash.match(/^#upgrade=([A-Za-z0-9.-]+)((?:&(?:band=[a-z]+|tier=[a-z0-9_-]+))*)$/) || [])[1] || "").toLowerCase();
-// The conversation's chosen tier (#1374): highlights that card in the picker —
-// a nudge, never a commitment; every card stays one tap from checkout.
+// A link's chosen tier: highlights that card in the picker — a nudge, never
+// a commitment; every card stays one tap from checkout.
 let tierLink = ((location.hash.match(/[#&]tier=([a-z0-9_-]+)/) || [])[1] || "").toLowerCase();
 // A shared link pre-selects an honor band (docs/pricing-bands.md § The
 // picker — "click a link, get the lower price, instantly"): #band=reduced,
@@ -1710,7 +1713,6 @@ function signOut({ removed = false } = {}) {
   provisioned = null; // the ledger read is per-sign-in
   hideVault();
   $("create").classList.add("hidden");
-  $("create-plan").classList.add("hidden");
   $("upgrade").classList.add("hidden");
   $("claim").classList.add("hidden");
   $("archive").classList.add("hidden");
@@ -3780,9 +3782,6 @@ function refreshProvisioned() {
       provisioned = {};
       for (const sp of r.spaces || []) provisioned[sp.host] = sp;
       if (vault && !$("vault").classList.contains("hidden")) showVault();
-      // The create plan step renders its picker from this book — fill it in
-      // if the screen opened before the ledger answered.
-      if (!$("create-plan").classList.contains("hidden")) renderPlanTiers();
       consumeUpgradeLink();
     })
     .catch(() => { /* ledger unreachable — render without the affordance */ });
@@ -4299,8 +4298,8 @@ function renderUpgrade(s) {
       std.textContent = "standard price";
       btn.append(std);
     }
-    // The deep link's chosen tier (the setup conversation's plan chip):
-    // highlighted, not auto-bought — checkout stays the user's tap.
+    // The deep link's chosen tier (a shared link's &tier=): highlighted,
+    // not auto-bought — checkout stays the user's tap.
     if (tierLink && tierLink === t.key) {
       btn.classList.add("selected");
       btn.setAttribute("aria-pressed", "true");
@@ -4498,12 +4497,10 @@ async function requestSpace() {
   });
   const reply = await res.json().catch(() => ({}));
   if (!res.ok) {
-    // Structured errors carry a member-facing message (quota, at-capacity).
-    // The code rides along so the fader's error path can tell "paying would
-    // fix this" (quota, pool pressure) from a plain failure (#1374).
-    const err = new Error(reply.message || reply.error || `Couldn't create a space (HTTP ${res.status}).`);
-    err.code = reply.error || "";
-    throw err;
+    // Structured errors carry a member-facing message (at capacity, the free
+    // pool paused, an operator quota) — shown as-is. None of them is ever
+    // "pay to create": every space is born free.
+    throw new Error(reply.message || reply.error || `Couldn't create a space (HTTP ${res.status}).`);
   }
   const url = reply.url;
   const host = new URL(url).host;
@@ -4519,40 +4516,16 @@ async function requestSpace() {
   return { host, setupLink: reply.setup_link };
 }
 
-// requestPaidSpace is the paid branch behind the fader: mint the Checkout for
-// the chosen plan and hand the tab to Stripe. The space is only created on
-// return (claimPaidCreate); a localStorage marker means even a closed tab can
-// finish next visit. The returned promise never resolves — navigation is the
-// resolution.
-async function requestPaidSpace() {
-  if (!vault) throw new Error("Sign in first — your new space is saved into your account.");
-  const proof = await solveCreateChallenge();
-  const res = await fetch("/api/spaces/checkout-create", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
-    body: JSON.stringify({ ...(proof || {}), tier: planChoice.tier }),
-  });
-  const reply = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(reply.message || reply.error || `Couldn't start the checkout (HTTP ${res.status}).`);
-  if (!reply.url) throw new Error("The checkout link didn't come back — try again.");
-  if (reply.session_id) {
-    rememberPendingCreate({ session: reply.session_id, at: Date.now() });
-  }
-  location.href = reply.url;
-  return new Promise(() => {});
-}
+// ---- the pay-first claim (a drain) ----------------------------------------------
 
-// ---- the pay-first marker + claim ---------------------------------------------
-
-// The localStorage marker for a checkout in flight: {session, at}. It
-// exists so a tab closed on Stripe's page still finishes the create on the
-// next visit here — the claim is idempotent, so over-firing is safe.
+// The localStorage marker a pay-first checkout parked before leaving for
+// Stripe: {session, at}. Nothing writes it any more (creating a space never
+// takes payment now); it's still READ so a tab that closed on Stripe's page
+// before that change finishes its create on the next visit. Remove with the
+// claim landing once the drain is done (billing.go § pay-before-create).
 const PENDING_CREATE_KEY = "lchat-pending-create";
 const claimedSessions = new Set(); // auto-claim once per page life; Try again drives retries
 
-function rememberPendingCreate(m) {
-  try { localStorage.setItem(PENDING_CREATE_KEY, JSON.stringify(m)); } catch { /* private mode — the redirect still carries the session */ }
-}
 function pendingCreateMarker() {
   try { return JSON.parse(localStorage.getItem(PENDING_CREATE_KEY) || "null"); } catch { return null; }
 }
@@ -4567,7 +4540,6 @@ function clearPendingCreate() {
 // return to the list; the pending allocation prunes itself server-side.
 async function claimPaidCreate(session, region) {
   hideVault();
-  $("create-plan").classList.add("hidden");
   $("create").classList.remove("hidden");
   $("create-back").classList.add("hidden");
   $("create-pitch").classList.add("hidden");
@@ -4755,18 +4727,13 @@ function ensureFader() {
     // and can't be cancelled; error/ready each restore a way out.
     onEleven: () => {
       $("create-back").classList.add("hidden");
-      return planChoice && planChoice.tier ? requestPaidSpace() : requestSpace();
+      return requestSpace();
     },
     onReady: (r) => showNewSpaceResult(r.host, r.setupLink),
+    // Every failure is a plain inline error with a way back — never a plan
+    // screen: creating a space is never gated on paying. (Plans come up at
+    // the END of Eleven's setup conversation, inside the new space.)
     onError: (err) => {
-      // The two errors paying genuinely fixes — the free quota and the free
-      // pool's budget gate — reopen the plan screen with the paid tiers
-      // showing (#1374). Everything else stays a plain inline error.
-      const code = (err && err.code) || "";
-      if ((code === "quota_exceeded" || code === "free_pool_full") && billingTiers.length) {
-        openPlanBounce((err && err.message) || "");
-        return;
-      }
       $("create-back").classList.remove("hidden");
       spaceStatus((err && err.message) || String(err), "error");
     },
@@ -4774,144 +4741,21 @@ function ensureFader() {
   return fader;
 }
 
-// The plan behind the slider — consumed by the fader's onEleven to pick the
-// free create or the Stripe handoff. tier "" = free, which is every create
-// that didn't bounce off a paid gate.
-let planChoice = null;
-let planTier = "free";
-// planPaidRequired: the create bounced off a gate paying genuinely fixes
-// (the free quota, or the pool under budget pressure) — the plan screen
-// re-opens showing the paid tiers. The HAPPY path never shows them: every
-// space is born free, the slider creates it immediately, and "who is this
-// space for?" is Eleven's question inside the space (#1374).
-let planPaidRequired = false;
-
 // openCreate opens the create: the slider, and nothing before it. Nothing is
 // asked on the way in — not a name (Eleven asks inside the space), not a plan
-// (every space is born free, #1374) — so the fastest path from "I want a
-// space" to having one is a single gesture. The plan screen exists only for
-// the bounce (openPlanBounce).
+// (every space is born free, and Eleven talks the paid plans through at the
+// end of its setup conversation) — so the fastest path from "I want a space"
+// to having one is a single gesture.
 function openCreate() {
   clearUndo();
-  planChoice = null;
-  planTier = "free";
-  planPaidRequired = false;
-  planStatus("");
-  // The ledger read warms the price book — the paid-required error path needs
-  // it in hand (renderPlanTiers fills in when it answers).
-  if (spacesEnabled && provisioned === null && state.token) refreshProvisioned();
   hideVault();
   openCreateFader();
 }
 
-function closePlan() {
-  $("create-plan").classList.add("hidden");
-  showVault();
-}
-
-// openPlanBounce shows the plan screen — the ONLY thing that does. The create
-// hit a gate paying genuinely fixes (the free quota, the pool under budget
-// pressure), so the paid tiers are the way through, with the gate's own
-// message above them.
-function openPlanBounce(message) {
-  fader?.stop();
-  $("create").classList.add("hidden");
-  planPaidRequired = true;
-  planTier = billingTiers[0].key;
-  renderPlanTiers();
-  $("create-plan").classList.remove("hidden");
-  planStatus(message, "error");
-}
-
-function planStatus(msg, kind) {
-  const el = $("plan-status");
-  el.textContent = msg || "";
-  el.className = "status" + (kind ? " " + kind : "");
-}
-
-// renderPlanTiers paints the who-pays picker from the provisioner's price
-// book — but ONLY in paid-required mode (#1374): the happy path asks nothing
-// at all, and the plan question lives in Eleven's setup conversation. Here the
-// create bounced off the quota or the pool gate, so the paid tiers (no Free
-// card — free is exactly what bounced) are the way through, at base price
-// with the ≈ local figure the upgrade picker also shows.
-function renderPlanTiers() {
-  const wrap = $("plan-tiers-wrap");
-  const showing = planPaidRequired && billingTiers.length;
-  wrap.classList.toggle("hidden", !showing);
-  if (!showing) return;
-  $("plan-tiers-lead").textContent = "Pick a plan to create it now:";
-  // The ≈ rates ride the same one-fetch-per-page-life snapshot as the
-  // upgrade picker; render now, again when they land.
-  if (!fxSnapshot) {
-    fxSnapshot = { date: "", rates: null };
-    apiJSON("/api/fx")
-      .then((b) => {
-        fxSnapshot = { date: b.date || "", rates: b.rates || null };
-        if (!$("create-plan").classList.contains("hidden")) renderPlanTiers();
-      })
-      .catch(() => { /* no rates — the EUR stickers stand alone */ });
-  }
-  const currency = approxCurrency || regionCurrency(navigator.language);
-  const rates = fxSnapshot && fxSnapshot.rates;
-  const box = $("plan-tiers");
-  box.textContent = "";
-  const card = (key, title, priceLine, subLine, approx) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "tier-btn wrap" + (key === planTier ? " selected" : "");
-    btn.setAttribute("aria-pressed", key === planTier ? "true" : "false");
-    const name = document.createElement("span");
-    name.className = "tier-name";
-    name.textContent = title;
-    const price = document.createElement("span");
-    price.className = "tier-price";
-    price.textContent = priceLine;
-    btn.append(name, price);
-    if (approx) {
-      const a = document.createElement("span");
-      a.className = "tier-approx";
-      a.textContent = approx;
-      btn.append(a);
-    }
-    if (subLine) {
-      const sub = document.createElement("span");
-      sub.className = "tier-sub";
-      sub.textContent = subLine;
-      btn.append(sub);
-    }
-    btn.addEventListener("click", () => {
-      planTier = key;
-      renderPlanTiers();
-    });
-    box.append(btn);
-  };
-  for (const t of billingTiers) {
-    const view = tierForBand(t, "base");
-    const approx = currency === "EUR" ? "" : approxLocal(view.eur, currency, rates, navigator.language);
-    card(t.key, t.name, view.label + (t.business ? " excl. VAT" : ""), "", approx);
-  }
-  const fxNote = $("plan-fx");
-  fxNote.classList.toggle("hidden", !(rates && currency && currency !== "EUR"));
-  fxNote.textContent = rates && fxSnapshot.date ? "Billed in euros — ≈ at the ECB rate of " + fxSnapshot.date + "." : "";
-}
-
-// planContinue commits the bounce's chosen plan and returns to the slider —
-// the same commit as the free path, with a Stripe handoff behind it.
-function planContinue() {
-  planChoice = { tier: planTier === "free" ? "" : planTier };
-  $("create-plan").classList.add("hidden");
-  openCreateFader();
-}
-
-// openCreateFader opens step 2, the goes-to-eleven slider — the commit for
-// both branches; only the promise behind it differs.
+// openCreateFader opens the goes-to-eleven slider — the create's one commit.
 function openCreateFader() {
   $("new-space-result").classList.add("hidden");
   $("create-back").classList.remove("hidden");
-  $("create-sub-line").textContent = planChoice && planChoice.tier
-    ? "Slide, and we'll take you to the payment — your space is created the moment it's paid."
-    : "Your new space will be created immediately.";
   spaceStatus("");
   $("create").classList.remove("hidden");
   const f = ensureFader();
@@ -4937,7 +4781,7 @@ let sternSoleAdmin = false;
 let sternDestroyable = false;
 // sternShell: the provisioner's ledger says this owned space was never set up
 // and holds only its pre-seeded admin — an unusable shell nobody can enter.
-// Deleting access to one strands a quota slot forever, so destroy is promoted
+// Deleting access to one strands a running, unreachable space, so destroy is promoted
 // to the only action. Server truth (the meter sweep records claimed-ness), so
 // it works exactly where checkSoleAdmin can't: entries with no credentials.
 let sternShell = false;
@@ -5091,7 +4935,7 @@ function checkOwnership(s, host) {
         // set up and never joined is an unusable shell — and when the entry
         // carries no credentials (never enrolled), no live check could ever
         // say otherwise. Promote destroy; deleting access would only strand
-        // the quota slot.
+        // a running space nobody can reach.
         const token = s.credentials && s.credentials.token;
         sternShell = !token && !row.setup_complete && (row.members || 1) <= 1 && !!row.metered_at;
         prefetchLogin(); // the destroy ceremony needs fresh options (Safari gesture rule)
@@ -5151,17 +4995,16 @@ function updateSternHold() {
     const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
-      host, " was never set up — it has no members and no way in, but it still ",
-      "counts toward your space limit. Destroying it frees that slot. ", ...paidLine, noUndo,
+      host, " was never set up — it has no members and no way in, but it's still ",
+      "running. Destroying it removes it. ", ...paidLine, noUndo,
     );
   } else if (destroyOnly) {
     const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
       "This is the only admin key for ", host, " — deleting just your access would ",
-      "leave the space running with no admin, forever, and still counting toward ",
-      "your space limit. You created it, so you can destroy the space for everyone ",
-      "instead, which frees that slot: every message, photo, and member in it. ",
+      "leave the space running with no admin, forever. You created it, so you can ",
+      "destroy the space for everyone instead: every message, photo, and member in it. ",
       ...paidLine, noUndo,
     );
   } else {
@@ -5582,19 +5425,8 @@ $("combine-skip").addEventListener("click", combineSkip);
 $("combine-skip-yes").addEventListener("click", combineSkipYes);
 $("combine-skip-no").addEventListener("click", combineVaultStage);
 $("open-create").addEventListener("click", openCreate);
-$("plan-back").addEventListener("click", closePlan);
-$("plan-continue").addEventListener("click", planContinue);
-// Back from the slider: the list normally (it's the only step there was), or
-// the plan screen when a bounce put one behind us — the chosen tier survives.
-$("create-back").addEventListener("click", () => {
-  if (planPaidRequired) {
-    fader?.stop();
-    $("create").classList.add("hidden");
-    $("create-plan").classList.remove("hidden");
-    return;
-  }
-  closeCreate();
-});
+// Back from the slider: the list (it's the only step there is).
+$("create-back").addEventListener("click", closeCreate);
 $("create-done").addEventListener("click", closeCreate);
 // (Creating a space is the fader now — mounted in openCreate; see fader.js.)
 $("archive-back").addEventListener("click", closeArchive);

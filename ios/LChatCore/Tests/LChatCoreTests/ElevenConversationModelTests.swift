@@ -162,4 +162,27 @@ final class ElevenConversationModelTests: XCTestCase {
         await model.send("here you go")
         XCTAssertEqual(answered, ["here you go"], "and the armed waiter still works")
     }
+
+    // 🤖 The closing plans beat's "See the paid plans": the host's system
+    // browser opens home's plans page for this space — and with no plans page
+    // settled (paid / self-hosted), the verb is a quiet no-op.
+    func testOpenPlansHandsThePlansPageToTheSystemBrowser() async throws {
+        let model = try makeModel()
+        var opened: [URL] = []
+        model.openExternalURL = { opened.append($0) }
+
+        _ = await model.verb("openPlans", args: [])
+        XCTAssertEqual(opened, [], "no plans page, nothing opened")
+
+        model.plansURL = PlanBook.plansPageURL(home: try XCTUnwrap(URL(string: "https://home.example.com")),
+                                               host: "abc.11ch.at")
+        _ = await model.verb("openPlans", args: [])
+        XCTAssertEqual(opened.map(\.absoluteString), ["https://home.example.com/#upgrade=abc.11ch.at"])
+    }
+
+    func testHostOfMirrorsLocationHost() {
+        XCTAssertEqual(ElevenConversationModel.hostOf(URL(string: "https://abc.11ch.at/")), "abc.11ch.at")
+        XCTAssertEqual(ElevenConversationModel.hostOf(URL(string: "http://localhost:1747/")), "localhost:1747")
+        XCTAssertEqual(ElevenConversationModel.hostOf(nil), "")
+    }
 }

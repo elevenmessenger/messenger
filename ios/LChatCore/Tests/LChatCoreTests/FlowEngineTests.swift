@@ -167,6 +167,60 @@ final class FlowEngineTests: XCTestCase {
         XCTAssertTrue(allChips.contains("Open admin"))
     }
 
+    // MARK: Eleven's closing plans beat (twin of the JS plans-beat tests)
+
+    /// A native free cloud space: after the keys, Eleven says the space is
+    /// ready (setup COMPLETE right there — never held hostage to the beat),
+    /// then — last — the free tier and the paid plans from the book. "See the
+    /// paid plans" fires openPlans and records the beat's answer.
+    func testNativePlansBeatIsLastAfterCompletion() async throws {
+        let flow = try moduleFlow("setup")
+        let io = Harness()
+        for step in ["name", "group", "email", "invites", "extras", "ai-optin"] { io.doneSteps[step] = true }
+        let env = nativeEnv(name: "Paul", space: "Book Club")
+        let list = "• Family: €5.50 a year · 5 GB of storage"
+        env.live["bridge.plansOffered"] = { .bool(true) }
+        env.live["bridge.planPrices"] = { .bool(true) }
+        env.live["bridge.planList"] = { .string(list) }
+        env.live["bridge.freeStorage"] = { .string("1 GB") }
+        let engine = FlowEngine(flow: flow, env: env, io: io)
+        engine.start()
+        await io.settle()
+        defer { withExtendedLifetime(engine) {} }
+
+        let keys = io.transcript.map { $0.extra.key ?? "" }
+        let ready = try XCTUnwrap(keys.firstIndex(of: "q-finish"))
+        let free = try XCTUnwrap(keys.firstIndex(of: "q-plans-free"))
+        let paid = try XCTUnwrap(keys.firstIndex(of: "q-plans-paid"))
+        XCTAssertTrue(ready < free && free < paid, "ready, then the free tier, then the paid plans")
+        XCTAssertTrue(io.transcript[free].text.contains("with 1 GB of storage"))
+        XCTAssertTrue(io.transcript[paid].text.contains(list))
+        XCTAssertEqual(io.lastChips?.map(\.label), ["See the paid plans", "Keep it free"])
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "markSetupComplete" }, "complete before the beat")
+        XCTAssertEqual(io.records.last?.step, "finish")
+
+        await io.tap("See the paid plans")
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "openPlans" })
+        let steps = io.records.map(\.step)
+        XCTAssertEqual(Array(steps.suffix(2)), ["finish", "plans"])
+        XCTAssertEqual(io.records.first { $0.step == "plans" }?.value, "opened")
+        XCTAssertTrue(io.transcript.last?.text.hasPrefix("The plans page is open") ?? false)
+    }
+
+    /// Not offered (paid / self-hosted — the default nativeEnv has no plans
+    /// bridge): no plans bubbles, straight to the completion marker.
+    func testNativePlansBeatSkippedWhenNotOffered() async throws {
+        let flow = try moduleFlow("setup")
+        let io = Harness()
+        for step in ["name", "group", "email", "invites", "extras", "ai-optin"] { io.doneSteps[step] = true }
+        let engine = FlowEngine(flow: flow, env: nativeEnv(name: "Paul"), io: io)
+        engine.start()
+        await io.settle()
+        defer { withExtendedLifetime(engine) {} }
+        XCTAssertFalse(io.transcript.contains { ($0.extra.key ?? "").hasPrefix("q-plans") })
+        XCTAssertEqual(io.records.last?.step, "finish")
+    }
+
     // MARK: native without an Eleven session
 
     // Twin of "setup: native without an Eleven session says where the key

@@ -11,7 +11,8 @@ import (
 func TestPricebookServesTiersCORSOpenAndCached(t *testing.T) {
 	tiers := []map[string]any{{"key": "family", "name": "Family", "label": "€5.50 a year"}}
 	cloud, _, _ := fakeCloud(t, http.StatusOK, map[string]any{
-		"billing": map[string]any{"tiers": tiers},
+		"billing":            map[string]any{"tiers": tiers},
+		"free_storage_bytes": 1e9,
 	})
 	ts, s := newTestServer(t)
 	s.cloud = newCloudProvisioner(cloud.URL, "caller-token")
@@ -29,13 +30,18 @@ func TestPricebookServesTiersCORSOpenAndCached(t *testing.T) {
 		t.Errorf("Access-Control-Allow-Origin = %q, want *", got)
 	}
 	var body struct {
-		Tiers []map[string]any `json:"tiers"`
+		Tiers     []map[string]any `json:"tiers"`
+		FreeBytes int64            `json:"free_storage_bytes"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
 	if len(body.Tiers) != 1 || body.Tiers[0]["key"] != "family" {
 		t.Fatalf("tiers = %v, want the fake cloud's family tier", body.Tiers)
+	}
+	// The free tier's allowance passes through — Eleven's plans beat says it.
+	if body.FreeBytes != 1e9 {
+		t.Errorf("free_storage_bytes = %d, want 1e9", body.FreeBytes)
 	}
 
 	// Cached: kill the upstream; the answer must not change within the TTL.

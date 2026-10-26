@@ -573,7 +573,9 @@ func TestGroupNameEscapedInHTML(t *testing.T) {
 }
 
 func TestAdminIdentity(t *testing.T) {
-	ts, _ := newTestServer(t)
+	ts, srv := newTestServer(t)
+	srv.entitlement = "free"
+	srv.homeOrigin = "https://home.example.com"
 
 	// Set the space name + the optional administrator identity.
 	if resp := adminPost(t, ts.URL+"/api/admin/group", `{"name":"Fam","admin_name":"Paul Campbell","admin_email":"paul@example.com"}`); resp.StatusCode != http.StatusOK {
@@ -596,6 +598,9 @@ func TestAdminIdentity(t *testing.T) {
 	if _, ok := pub["admin_name"]; ok {
 		t.Fatal("public /api/group leaked admin_name")
 	}
+	if _, ok := pub["entitlement"]; ok {
+		t.Fatal("public /api/group carries entitlement — it's a member read")
+	}
 
 	// A valid member token gets it (used by Eleven's tour).
 	adminPost(t, ts.URL+"/api/admin/key-invites", `{"label":"Paul","id":"inv-1","wrapped":"w1","claim_hash":"`+testClaimHash+`"}`)
@@ -605,12 +610,19 @@ func TestAdminIdentity(t *testing.T) {
 	}
 	json.NewDecoder(r.Body).Decode(&claim)
 	var member struct {
-		AdminName  string `json:"admin_name"`
-		AdminEmail string `json:"admin_email"`
+		AdminName   string `json:"admin_name"`
+		AdminEmail  string `json:"admin_email"`
+		Entitlement string `json:"entitlement"`
+		HomeOrigin  string `json:"home_origin"`
 	}
 	json.NewDecoder(mustGet(t, ts.URL+"/api/group?token="+claim.Token).Body).Decode(&member)
 	if member.AdminName != "Paul Campbell" || member.AdminEmail != "paul@example.com" {
 		t.Fatalf("member identity = %q / %q", member.AdminName, member.AdminEmail)
+	}
+	// The native setup conversation's plans beat reads these two (the web
+	// page has them injected): is this a free cloud space, and where's home.
+	if member.Entitlement != "free" || member.HomeOrigin != "https://home.example.com" {
+		t.Fatalf("member plan context = %q / %q", member.Entitlement, member.HomeOrigin)
 	}
 
 	// Both are optional: empty clears them.

@@ -65,6 +65,9 @@ struct ElevenConversationPane: View {
                 }
             }
             m?.openDiscover = { showDiscover = true }
+            // The closing plans beat's "See the paid plans": home's plans
+            // page, in the default browser — choosing a plan happens there.
+            m?.openExternalURL = { url in NSWorkspace.shared.open(url) }
             // The key step's "Sign in": open Settings, where Sign in with
             // Eleven lives (the same window /themes opens for the theme
             // picker). The conversation doesn't run the ceremony itself —

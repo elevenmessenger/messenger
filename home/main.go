@@ -506,7 +506,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/enroll-done", s.rateLimited(s.enrollDoneHandler))
 	mux.HandleFunc("GET /api/enroll-status", s.enrollStatusHandler)
 	// The public price book (pricebook.go): read by SPACE origins' browser JS
-	// (the setup conversation's plan step, #1374) — no auth, CORS-open.
+	// and the native apps (Eleven's closing plans beat in the setup
+	// conversation) — no auth, CORS-open.
 	mux.HandleFunc("GET /api/pricebook", s.pricebookHandler)
 
 	// The blob: read/write with a link token; delete only with a fresh ceremony.
@@ -515,15 +516,15 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/blob", s.deleteBlobHandler)
 
 	// Space provisioning (optional: 501 unless a cloud provisioner is
-	// configured). Link-token auth + rate limit; the provisioner adds a quota.
+	// configured). Link-token auth + rate limit; creating a space never takes
+	// payment (every space is born free — upgrades are a separate checkout).
 	// /api/features lets the page hide the "create a space" UI when this home
 	// server doesn't offer it (public — it reveals only whether the feature is on).
 	mux.HandleFunc("GET /api/features", s.featuresHandler)
 	mux.HandleFunc("POST /api/spaces", s.rateLimited(s.createSpaceHandler))
-	// Pay-before-create (provision.go): mint the Checkout for a paid space,
-	// then claim it into existence once Stripe confirms. Both rate-limited —
-	// one mints sessions, the other dials Stripe + can provision.
-	mux.HandleFunc("POST /api/spaces/checkout-create", s.rateLimited(s.checkoutCreateHandler))
+	// The pay-before-create claim (provision.go), kept only to DRAIN checkouts
+	// paid before creation stopped taking payment — the mint is gone.
+	// Rate-limited: it dials Stripe and can provision.
 	mux.HandleFunc("POST /api/spaces/claim-create", s.rateLimited(s.claimCreateHandler))
 	// The proof-of-work challenge behind creation (cheap to mint; rate-limited
 	// with the same budget as the creates it gates).

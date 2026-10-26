@@ -132,12 +132,14 @@ and the demo TTL — pre-declared lifecycle, not budget enforcement.
 
 At red, a free create answers `503 free_pool_full`:
 
-> "The free pool is full right now. Paying supports free spaces for those
-> who can't — as more people upgrade, the pool grows. Check back soon, or
-> upgrade to create a space now."
+> "New spaces are paused for a little while — the free pool is full right
+> now. Please check back soon."
 
-- Paid creates are never pool-gated (they *fund* the pool); the upgrade path
-  stays open at red.
+- The refusal never offers paying as the way through (2026-10-03): creating a
+  space is never gated on payment, so a pause is simply a pause. (The earlier
+  copy — "…or upgrade to create a space now" — and the pay-first create it
+  pointed at are gone.) Upgrading an *existing* space is never pool-gated —
+  that's what funds the pool — and stays open at red.
 - **No waitlist** (decided): accounts are anonymous passkeys with no contact
   channel, and the survey found no product running a free-tier waitlist.
   Honest-no + the live public gauge instead — a refusal that's a checkable
@@ -184,7 +186,8 @@ are net-of-VAT approximations; the pool tolerates that error comfortably.
 | router/activator | hibernation; (phase 4) per-entitlement idle-window override |
 
 Existing knobs keep their jobs: `LCHAT_CLOUD_MAX_CREATES_PER_DAY` (blunt
-spike breaker), `LCHAT_CLOUD_QUOTA`, the physical caps, `LCHAT_POW_BITS`,
+spike breaker), `LCHAT_CLOUD_QUOTA` (an operator abuse lever, 0 = no
+per-account limit by default), the physical caps, `LCHAT_POW_BITS`,
 the reaper family, storage caps.
 
 ## Interfaces

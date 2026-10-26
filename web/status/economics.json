@@ -1,7 +1,7 @@
 {
  "as_of": "2026-07-27",
  "currency": "eur",
- "free_spaces_per_account": 3,
+ "free_spaces_per_account": 0,
  "price_book": [
   {
    "tier": "Family",

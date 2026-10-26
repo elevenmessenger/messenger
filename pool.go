@@ -259,16 +259,18 @@ func (s *cloudServer) poolSweep(now time.Time) {
 }
 
 // freePoolFullMsg is the honest register for a paused free create — relayed
-// verbatim by home (its 503 passthrough) and shown by clients.
-const freePoolFullMsg = "The free pool is full right now. Paying supports free spaces for those who can't — as more people upgrade, the pool grows. Check back soon, or upgrade to create a space now."
+// verbatim by home (its 503 passthrough) and shown by clients. It never
+// offers paying as the way through: creating a space is never gated on
+// payment, so a pause is simply a pause.
+const freePoolFullMsg = "New spaces are paused for a little while — the free pool is full right now. Please check back soon."
 
 // poolAdmitFree answers whether a new FREE space may be created right now —
 // the pool's only actuator (docs/free-pool.md § the control loop). Fails OPEN
 // on any uncertainty: pool off, dry-run, no reading yet, or a read error
 // never blocks a create — refusing must be a deliberate, measured state.
 // Demos are exempt (their carve-out + TTL bound them; docs/demo-spaces.md
-// wants the try-it path alive even at red); paid creates are never gated
-// (they fund the pool); existing spaces are never touched, ever.
+// wants the try-it path alive even at red); upgrades are never gated (they
+// fund the pool); existing spaces are never touched, ever.
 func (s *cloudServer) poolAdmitFree() bool {
 	if !s.pool.enabled() {
 		return true

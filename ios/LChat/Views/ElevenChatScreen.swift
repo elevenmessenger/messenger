@@ -77,6 +77,9 @@ struct ElevenChatScreen: View {
                 }
             }
             m?.openDiscover = { showDiscover = true }
+            // The closing plans beat's "See the paid plans": home's plans
+            // page, in Safari — choosing a plan happens there, not in-app.
+            m?.openExternalURL = { url in UIApplication.shared.open(url) }
             if #available(iOS 18.0, *) {
                 m?.signInToEleven = { showSignIn = true }
             }

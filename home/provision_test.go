@@ -477,8 +477,8 @@ func TestCreateSpaceForwardsName(t *testing.T) {
 	}
 }
 
-// The pay-first pair forwards with the session-id template in the redirect and
-// relays the provisioner's answers (including the claim's retriable message).
+// The pay-first mint is gone (creating a space never takes payment); the
+// draining claim still forwards and relays the provisioner's answers.
 func TestCheckoutCreateAndClaimForward(t *testing.T) {
 	ts, s := newTestServer(t)
 	uid, token := seedMember(t, s)
@@ -498,25 +498,16 @@ func TestCheckoutCreateAndClaimForward(t *testing.T) {
 		return resp
 	}
 
-	if r := post("/api/spaces/checkout-create", `{"tier":"family","band":"base","name":"Book Club"}`); r.StatusCode != http.StatusOK {
-		t.Fatalf("checkout-create: %d, want 200", r.StatusCode)
+	// No mint: the route is gone, nothing is forwarded.
+	if r := post("/api/spaces/checkout-create", `{"tier":"family","band":"base","name":"Book Club"}`); r.StatusCode == http.StatusOK {
+		t.Fatalf("checkout-create: %d — the pay-first create must be gone", r.StatusCode)
 	}
-	if captured.URL.Path != "/api/instances/checkout-create" {
-		t.Errorf("forwarded to %s", captured.URL.Path)
+	if captured.URL != nil {
+		t.Errorf("checkout-create reached the provisioner at %s", captured.URL.Path)
 	}
 	var sent map[string]string
-	json.Unmarshal(*capturedBody, &sent)
-	if sent["requester"] != uid || sent["tier"] != "family" || sent["name"] != "Book Club" {
-		t.Errorf("forwarded body = %v", sent)
-	}
-	if !strings.Contains(sent["success_url"], "?paidcreate={CHECKOUT_SESSION_ID}") {
-		t.Errorf("success_url = %q, want the session-id template", sent["success_url"])
-	}
 
-	// Missing tier → 400 before any dial; claim without a session likewise.
-	if r := post("/api/spaces/checkout-create", `{"name":"X"}`); r.StatusCode != http.StatusBadRequest {
-		t.Errorf("no tier: %d, want 400", r.StatusCode)
-	}
+	// Claim without a session → 400 before any dial.
 	if r := post("/api/spaces/claim-create", `{}`); r.StatusCode != http.StatusBadRequest {
 		t.Errorf("no session: %d, want 400", r.StatusCode)
 	}

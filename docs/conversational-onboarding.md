@@ -144,17 +144,31 @@ role-based auth):
    hosted instances it takes effect; on self-hosted it's a preference the
    sidecar respects when one exists.
 6. **Can people invite other people?** → `user_invites` (exists).
-7. **Who is this space for?** (#1374) — the plan question, moved here from the
-   create flow so creating is never pay-gated. Web-only, and only when home's
-   public `/api/pricebook` answers with tiers (native wrappers and self-hosted
-   spaces never see it); a paid answer becomes a "Set up your plan" chip on
-   the finish line that hands off to home's upgrade picker. The space runs
-   free until that tap.
-8. **The key ceremony** (next section) — deliberately near-last, so it's the
-   note the setup ends on.
+7. **The key ceremony** (next section).
+8. **"That's it — your space is ready"** (step `finish`): the completion
+   marker is recorded and `setup_complete` set right here, with the Admin hop
+   (and, web, the tour) as chips.
+9. **The plans beat — always the last thing Eleven talks about** (Paul,
+   2026-10-03; replaces #1374's mid-flow "who is this space for?" step).
+   Creating a space is never gated on paying, so this is where cost comes up:
+   the free tier said plainly (every feature, no member limit, the free
+   storage allowance, kept free by the spaces that pay), then the paid plans
+   talked through — names, prices and allowances rendered from home's public
+   `/api/pricebook` (`planbook.js` / `PlanBook.swift`; localised, never a
+   figure in the script). Chips: **See the paid plans** (opens home's upgrade
+   picker for this space — a new tab on web, the system browser on Mac and
+   iOS) and **Keep it free**. Runs on web, Mac and iOS; only for a free cloud
+   space (skipped when paid, a demo, or self-hosted); a free-tier line alone
+   when the book is unreachable. The answer is recorded on step `plans`.
 
-On completion the script sets `setup_complete` and hands over: "you can change
-any of this later — I've put an **Admin** app in your sidebar."
+Setup is complete at step 8, BEFORE the plans beat, on purpose: an admin
+who wanders off after "That's it" (the tour, Admin, a closed tab) has a
+finished setup and their backup reminders on schedule, and is never pulled
+back into a pricing conversation on the next load. Web (gated on
+`setup_complete`) and native (gated on the recorded `finish`) therefore stop
+resuming at the same point; the plans beat is said once, live, and its
+answer — when there is one — still lands in the log. Eleven then signs off
+("You're all set…").
 
 Answers are captured the `/tutorial` way — the script asks, and either a chip
 tap or the next composer submit is consumed as the answer (deterministic
