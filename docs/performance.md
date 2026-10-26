@@ -12,6 +12,9 @@ one sitting.
 | `./tools/dev test macfeed` | Did the feed's work change *shape*? (counted, never timed) | every PR touching the feed |
 | `./tools/dev perf mac` | How much main-thread CPU does each trigger cost, and how did this branch move it? | PRs touching `NativeFeedView` / `ChatFeedModel` / `RootView` / a theme |
 | `./tools/dev perf sample` | Where is the running app spending its main thread right now? | when something feels slow |
+| `./tools/dev perf web` | How long does switching chats take in the **web** app, per theme? | PRs touching `shell.js`'s open path, `apps/chat.js` rendering, or a theme's CSS |
+
+(The web app's tools are in [§ The web app](#the-web-app) below.)
 
 The convention (CLAUDE.md § Conventions): a PR touching `NativeFeedView`,
 `ChatFeedModel`, `RootView` or a theme runs `./tools/dev test macfeed` and
@@ -333,3 +336,82 @@ seam), and the iOS app's UIKit feed views.
 - `FeedScaleTests` (the earlier scale measurements, `TEST_RUNNER_FEEDSCALE=1`)
   still exists for its eager-vs-lazy-stack comparison; `perf mac` is the tool
   to reach for first.
+
+## The web app
+
+Native has signposts, a slow-event ledger and MetricKit (docs/native-perf.md).
+Until October 2026 the web app had nothing: a slow chat switch on a real space
+left no trace. Two pieces fix that.
+
+### In the app: `web/static/perf.js` (always on)
+
+The web twin of `Perf.swift`. Spans around the seams that hurt, each a User
+Timing measure (`lchat:<name>`: a DevTools Performance recording shows them on
+the Timings track) plus an entry in an in-memory ring for this page load. A
+long-frame watcher records any frame that blocks the main thread for 200ms or
+more as `main.longframe`, attributed to the script function that ran longest
+(Long Animation Frames, Chromium). Safari and Firefox get a heartbeat watchdog
+instead (`main.hang`). Nothing leaves the device. Entries carry a name,
+durations, and at most a count or a code location: never content, names, ids
+or keys.
+
+| Span | Where | Budget |
+|---|---|---|
+| `thread.open` | `openThread` click → the frame that shows the chat. `detail` = the path: `restore` (parked pane re-attached), `store` (local cache), `network` (first fetch), `companion`; phases `stash · chrome · seed · store · fetch · fold · render · paint` | 300ms |
+| `boot.firstChat` | navigation start → the first chat painted | 2500ms |
+| `main.longframe` / `main.hang` | any ≥200ms main-thread block | — |
+
+**Reading it on a real space** (the case it exists for). Do the slow thing,
+then in the browser console:
+
+```js
+lchatPerf.report()               // per-span count / p50 / p95 / max + the slowest entries' phases
+lchatPerf.recent("thread.open")  // the raw entries
+lchatPerf.enable()               // also keep over-budget entries across reloads (localStorage)
+lchatPerf.log()                  // …and read them back; lchatPerf.enable(false) to stop
+```
+
+The phase breakdown says which step is slow (a fat `render` is DOM work in
+`apps/chat.js`; a fat `fetch` is the network; a fat `paint` is style and
+layout, which is where a theme's CSS shows up). The long frames name the
+function. The ledger only persists after `enable()`, the same consent gate as
+the native ledger in Release builds.
+
+### On a PR: `./tools/dev perf web`
+
+`tools/perf/web-switch.mjs` builds `./lchat`, starts a throwaway server on a
+temp DB, and seeds a space through the real protocol: 12 members with
+encrypted profile photos and 6 group chats of 300 messages. It signs headless
+Chromium in, then for each theme times a cold reload and three rounds of
+switching through every chat. It prints the bench's own click → painted
+timings, the worst long frame, how many `/api/blob` downloads boot and the
+switches made, and the app's own `thread.open` spans by path and phase (the
+same entries a real device records).
+
+```sh
+./tools/dev perf web                                    # classic + gather
+./tools/dev perf web --themes gather --messages 1000 --rounds 5
+```
+
+Playwright must be importable (`npm i --no-save playwright`, or
+`LCHAT_PLAYWRIGHT=<path to its index.mjs>`). Timings compare only on one
+machine. The download counts compare anywhere.
+
+### What it found first (2026-10-26)
+
+**Photos were downloaded once per sender header, not once per photo.** Gather
+(#1530) builds a header with an avatar for every sender run, in *every* theme,
+so that switching themes updates history without a re-render. `avatarFor`
+cached the decrypted photo only after its download finished, so a chat's first
+paint asked for the same few photos dozens of times and every request made its
+own download and decrypt. The bench measured 52 boot downloads for 12 photos.
+On a real space with long history the count grows with the number of sender
+runs. `avatars.js` now shares one in-flight load per photo: 12 downloads for 12
+photos.
+
+On the bench's synthetic space no switch is slow: about 12ms (classic) and
+27ms (gather) to restore a parked chat, and about 65ms for a first open from
+the network. Gather's restore costs about 2× classic, nearly all of it in
+`render` and `paint`. A real space that is slower than that is the case the
+in-app spans are for.
+

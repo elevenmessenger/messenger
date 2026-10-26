@@ -255,6 +255,10 @@ Frontend module layout:
   `lchat-store`, deliberately separate from the SW's version-pinned `lchat` DB.
 - `apps.js` + `apps/*.js` — the mini-app framework and the apps themselves (one
   self-contained file each). See `web/static/apps/README.md`.
+- 🤖 `perf.js` — the always-on web perf layer (Perf.swift's twin): User
+  Timing spans (`thread.open`, `boot.firstChat`), a long-frame watcher, an
+  opt-in local slow ledger; read with `lchatPerf.report()` in the console.
+  Never content, never off-device. `docs/performance.md § The web app`.
 - `push.js` / `sw.js` — push subscription + service worker.
 - `admin.js` — admin console (invites, group name, server photo, encryption key).
 
@@ -724,6 +728,9 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev test web               # Run web tests only
 ./tools/dev test go [args]         # Run Go tests only (args go to `go test`,
                                    #  e.g. -run TestFoo ./internal/bot)
+./tools/dev perf web [flags]       # Web chat-switch bench per theme: throwaway seeded
+                                   #  server + headless Chromium + the app's own
+                                   #  thread.open spans (docs/performance.md § The web app)
 ./tools/dev test macfeed [T…]      # In-process Mac feed tests (ios/LChatMacFeedTests):
                                    #  the REAL NativeFeedView off-screen over a fake
                                    #  model, offset read from its NSScrollView. The
