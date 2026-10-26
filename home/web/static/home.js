@@ -15,17 +15,25 @@
 //
 // The identity-vs-key split, made visible: an Apple or email sign-in proves
 // who you are (siwa.go / email.go answer with a device link token, exactly
-// like a passkey ceremony) but can never decrypt — the vault blob only opens
-// under a passkey's PRF-derived KEK. So an anchor sign-in lands signed in
-// either empty (fresh account, no blob yet) or sealed, with a quiet
-// unlock-with-your-passkey prompt. "Sign in" is the friendly name for
-// unlocking the encrypted key vault; the server only ever holds opaque
-// ciphertext, never a usable key.
+// like a passkey ceremony) but can never decrypt anything by itself.
+// 🤖 The KEY lives on your devices (devicekey.js, rung 1 of the recovery
+// ladder): a browser that has opened the vault once keeps its own wrap of
+// the DEK, so an anchor sign-in there — or a cold open on the stay-signed-in
+// token — lands UNLOCKED. A fresh account via any door mints the DEK right
+// here and wraps it to this browser; a passkey is an optional extra way to
+// unlock, never required. Only a browser with no wrap yet lands sealed.
+// "Sign in" is the friendly name for unlocking the encrypted key vault; the
+// server only ever holds opaque ciphertext, never a usable key.
 
 import {
   kekFromPRF, generateDEK, exportDEK, importDEK, wrapDEK, unwrapDEK,
-  sealBlob, unpackBlob, openBlob,
+  sealBlob, unpackBlob, openBlob, rekeyEnvelope,
 } from "/static/crypto.js";
+import {
+  DEVICE_PREFIX, MAX_DEVICE_WRAPS, ensureDevice, loadDevice, forgetDevice, trustDEK,
+  unlockWithDevice, wrapDEKForDevice, withDeviceWrap, deviceEntryOf, deviceWrapCount,
+  listUnlockDevices, mergeDeviceMeta, pruneDeviceMeta, unlockCount,
+} from "/static/devicekey.js";
 import {
   apiJSON, beginLogin, beginRegister, runLogin, runRegister, fetchBlob, putBlob,
 } from "/static/backup-core.js";
@@ -40,17 +48,20 @@ import {
   parseJoinContext, validJoinReturn, stashJoinReturn, readJoinContextStash,
   withReturnMarks, validAltHome, forwardJoinURL,
 } from "/static/joinreturn.js";
-import { PENDING_KEYS_KEY, pendingKeysRecord } from "/static/sessionreuse.js";
+import { PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor } from "/static/sessionreuse.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 
 // ---- session state ----------------------------------------------------------
 // The identity-vs-key split, applied to persistence (stay signed in, Option
 // A): the link TOKEN outlives the tab — it also lives in localStorage with a
-// 30-day rolling expiry, so a cold open lands signed in — but the DEK never
-// does: it stays sessionStorage-only, so closing the tab always re-seals the
-// list and a stolen disk yields membership, never plaintext. Cold opens land
-// on the sealed-vault prompt; the passkey ceremony stays the only way in.
+// 30-day rolling expiry, so a cold open lands signed in — but the DEK itself
+// never does: it stays sessionStorage-only. 🤖 What persists instead is this
+// browser's non-extractable device key (devicekey.js), which re-opens its
+// own wrap of the DEK on a cold open — so a set-up browser lands unlocked,
+// like the native apps' keychain. (The old "a stolen disk yields membership,
+// never plaintext" line is deliberately relaxed to that native posture;
+// sign-out deletes the device key and its wrap.)
 const state = {
   get token() { return sessionStorage.getItem("home_token") || ""; },
   set token(v) { sessionStorage.setItem("home_token", v); },
@@ -61,6 +72,7 @@ const state = {
 };
 let vault = null;     // { obj, keys, version } once unlocked
 let dekKey = null;    // the imported CryptoKey
+let device = null;    // this browser's device-key record (devicekey.js), once loaded
 
 // The persisted session, two localStorage keys: home_session (JSON {token,
 // method}) and home_session_expires (plain epoch-ms, a separate key so the
@@ -239,7 +251,13 @@ function prefetchRegister() {
 // race (re-fetch, re-apply our object over the merge base, re-seal). The list
 // is tiny, so last-writer-wins per entry is fine at this stage.
 async function saveVault() {
+  // 🤖 Never write a vault nothing can open: a keys map with no entries
+  // would strand the spaces behind a DEK that lives only in this tab.
+  if (!dekKey || !Object.keys(vault.keys || {}).length) {
+    throw new Error("This browser can’t keep your spaces safe here — add a way to unlock them first.");
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
+    vault.obj = pruneDeviceMeta(vault.obj, vault.keys); // labels follow the wraps
     const sealed = await sealBlob(vault.obj, dekKey, vault.keys);
     const v = await putBlob(state.token, sealed, vault.version);
     if (v !== null) {
@@ -267,7 +285,128 @@ async function saveVault() {
     };
     if (removed.length) obj.removed = removed; else delete obj.removed;
     if (Object.keys(methods).length) obj.methods = methods; else delete obj.methods;
-    vault = { obj, keys: opened.keys, version: cur.version };
+    // 🤖 The keys map is theirs (a removal elsewhere must stick), except
+    // this browser's own wrap, which only this browser adds or retires.
+    const keys = { ...opened.keys };
+    const mine = deviceEntryOf(vault.keys, device);
+    if (mine) keys[DEVICE_PREFIX + device.id] = mine;
+    const devices = mergeDeviceMeta(opened.obj, vault.obj, keys);
+    if (devices) obj.devices = devices; else delete obj.devices;
+    vault = { obj, keys, version: cur.version };
+  }
+  throw new Error("could not save after retry");
+}
+
+// ---- the device-held key (🤖 rung 1 — devicekey.js) -----------------------------
+
+// adoptDEK is every LEGITIMATE arrival of the DEK in this tab: minted here,
+// opened by a passkey, restored from this tab's own session, or (the
+// approve-from-device rung) handed over after a code check. Only these
+// teach this browser's key to trust a DEK — a device wrap that unwraps to
+// anything else is refused (devicekey.js header).
+async function adoptDEK(dek) {
+  dekKey = dek;
+  state.dek = await exportDEK(dek);
+  device = device || await ensureDevice();
+  await trustDEK(device, dek);
+}
+
+// stashPendingKeys parks an UNSAVED vault's wrapped keys (ciphertext only,
+// pinned to this tab's DEK — sessionreuse.js § PENDING_KEYS_KEY) for the
+// enrolment page: the first blob is written there, and it must carry every
+// way in this tab already minted — a passkey's wrap included.
+function stashPendingKeys() {
+  try {
+    if (vault && vault.version === "0" && state.dek && Object.keys(vault.keys || {}).length) {
+      sessionStorage.setItem(PENDING_KEYS_KEY, pendingKeysRecord(state.dek, vault.keys));
+    } else {
+      sessionStorage.removeItem(PENDING_KEYS_KEY);
+    }
+  } catch { /* no storage — enrolment wraps this browser only */ }
+}
+
+// ensureDeviceWrap makes sure this browser's own wrap is in the vault (and
+// that this browser trusts the tab's DEK) — quietly, never blocking the list: an unsaved vault just carries it in
+// memory (and the pending stash); a saved one is re-sealed and saved. The
+// cap refuses rather than evicts (devicekey.js MAX_DEVICE_WRAPS).
+async function ensureDeviceWrap() {
+  if (!vault || !dekKey) return;
+  device = device || await ensureDevice();
+  if (device) {
+    // Every caller holds dekKey legitimately (adoptDEK's list, or this
+    // tab's own session) — so this browser may trust it from now on.
+    await trustDEK(device, dekKey);
+    const have = deviceEntryOf(vault.keys, device);
+    const named = !!(vault.obj.devices && vault.obj.devices[device.id]);
+    // A wrap with no label yet (minted on the enrolment page, or before a
+    // reload) just gains its label; a missing wrap is minted, under the cap.
+    if (!(have && named) && (have || deviceWrapCount(vault.keys) < MAX_DEVICE_WRAPS)) {
+      const wrap = have || await wrapDEKForDevice(dekKey, device.pub);
+      const next = withDeviceWrap(vault, { id: device.id, label: device.label, pub: device.pub, added: Date.now() }, wrap);
+      vault.obj = next.obj;
+      vault.keys = next.keys;
+      if (vault.version !== "0") {
+        try { await saveVault(); } catch { /* the next unlock here retries */ }
+      }
+    }
+  }
+  stashPendingKeys();
+}
+
+// openWithThisDevice tries this browser's wrap on a fetched blob; true once
+// the vault is open (and the tab holds the DEK), false to stay sealed.
+async function openWithThisDevice(got) {
+  device = device || await loadDevice();
+  if (!device) return false;
+  const dek = await unlockWithDevice(unpackBlob(got.bytes).keys, device);
+  if (!dek) return false;
+  let opened;
+  try { opened = await openBlob(got.bytes, dek); } catch { return false; }
+  dekKey = dek;
+  state.dek = await exportDEK(dek);
+  vault = { obj: opened.obj, keys: opened.keys, version: got.version };
+  return true;
+}
+
+// startFreshVault begins an account's first (unsaved) vault: a new DEK,
+// wrapped to this browser plus whatever makeKeys adds (a new passkey's
+// wrap). Nothing is written until the first space enrols — blob-existence
+// stays the server's creation-eligibility gate (see createPasskey). No
+// device key AND no other wrap (IndexedDB blocked, anchor sign-in) keeps
+// the old behaviour: no DEK at all, so nothing can ever seal a vault that
+// nothing could open again.
+async function startFreshVault(makeKeys) {
+  const dek = await generateDEK();
+  const keys = makeKeys ? await makeKeys(dek) : {};
+  device = device || await ensureDevice();
+  if (!device && !Object.keys(keys).length) {
+    dekKey = null;
+    try { sessionStorage.removeItem("home_dek"); } catch { /* nothing stored */ }
+    vault = { obj: { v: 1, servers: [] }, keys: {}, version: "0" };
+    stashPendingKeys();
+    return;
+  }
+  await adoptDEK(dek);
+  vault = { obj: { v: 1, servers: [] }, keys, version: "0" };
+  await ensureDeviceWrap();
+}
+
+// removeKeyEntry drops one wrap from the stored blob's header — no DEK
+// needed (rekeyEnvelope reuses the body byte-for-byte), so sign-out can do
+// it from a sealed tab too. It never removes the LAST way in: a vault with
+// an empty keys map can't be opened by anyone, ever. Returns the new
+// { bytes, keys, version }, or null when there was nothing to do.
+async function removeKeyEntry(token, name) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const got = await fetchBlob(token);
+    if (!got) return null;
+    const { keys } = unpackBlob(got.bytes);
+    if (!(name in keys) || Object.keys(keys).length < 2) return null;
+    const next = { ...keys };
+    delete next[name];
+    const bytes = rekeyEnvelope(got.bytes, next);
+    const v = await putBlob(token, bytes, got.version);
+    if (v !== null) return { bytes, keys: next, version: v };
   }
   throw new Error("could not save after retry");
 }
@@ -387,17 +526,10 @@ async function signIn() {
   if (!got) {
     // Zero spaces is a SUCCESS state, not a dead end: land in the normal
     // signed-in view, empty, with the create affordance. A PRF result lets
-    // this passkey seal future saves (same shape as createPasskey — and like
-    // there, nothing is written until the first space enrols).
-    if (prf) {
-      const kek = await kekFromPRF(prf);
-      dekKey = await generateDEK();
-      state.dek = await exportDEK(dekKey);
-      vault = { obj: { v: 1, servers: [] }, keys: { [credId]: await wrapDEK(dekKey, kek) }, version: "0" };
-    } else {
-      dekKey = null;
-      vault = { obj: { v: 1, servers: [] }, keys: {}, version: "0" };
-    }
+    // this passkey seal future saves beside this browser's own wrap (same
+    // shape as createPasskey — and like there, nothing is written until
+    // the first space enrols).
+    await startFreshVault(prf ? async (dek) => ({ [credId]: await wrapDEK(dek, await kekFromPRF(prf)) }) : null);
     setStatus("");
     showVault();
     return;
@@ -415,12 +547,15 @@ async function signIn() {
     setSignedOutBusy(false);
     return;
   }
-  dekKey = await unwrapDEK(wrapped, kek);
-  state.dek = await exportDEK(dekKey);
-  const opened = await openBlob(got.bytes, dekKey);
+  const dek = await unwrapDEK(wrapped, kek);
+  const opened = await openBlob(got.bytes, dek);
+  await adoptDEK(dek);
   vault = { obj: opened.obj, keys: opened.keys, version: got.version };
   setStatus(""); // "Signed in" is obvious — the list appearing says it
   showVault();
+  // 🤖 A passkey sign-in on a new browser teaches it to open the vault on
+  // its own from now on — the passkey is never needed here again.
+  ensureDeviceWrap().then(showVaultIfVisible).catch(() => {});
 }
 
 // ---- create a sign-in (the up-front "Create your sign-in" action) --------------
@@ -452,18 +587,13 @@ async function createPasskey() {
   persistSession(reg.token, "passkey");
 
   const kek = await kekFromPRF(reg.prf);
-  dekKey = await generateDEK();
-  state.dek = await exportDEK(dekKey);
   // Deliberately NOT persisted: no blob is written until the first space is
-  // enrolled (enroll.js starts one under this passkey). Blob-existence is the
-  // server's creation-eligibility gate — "has at least one space" — and an
-  // empty vault saved here would quietly turn every fresh passkey into an
-  // eligible account (the + stays hidden, but the API wouldn't 403).
-  vault = {
-    obj: { v: 1, servers: [] },
-    keys: { [reg.credId]: await wrapDEK(dekKey, kek) },
-    version: "0",
-  };
+  // enrolled (enroll.js starts one under this passkey + this browser).
+  // Blob-existence is the server's creation-eligibility gate — "has at least
+  // one space" — and an empty vault saved here would quietly turn every
+  // fresh passkey into an eligible account (the + stays hidden, but the API
+  // wouldn't 403).
+  await startFreshVault(async (dek) => ({ [reg.credId]: await wrapDEK(dek, kek) }));
   setSignedOutBusy(false);
   setStatus("Your sign-in is ready — next time it's one tap.", "ok");
   showVault();
@@ -928,6 +1058,7 @@ async function resumeAfterLinkReturn() {
         const opened = await openBlob(got.bytes, dekKey);
         vault = { obj: opened.obj, keys: opened.keys, version: got.version };
         showVault();
+        ensureDeviceWrap().then(showVaultIfVisible).catch(() => {});
         return true;
       }
     }
@@ -1120,25 +1251,38 @@ async function finishEmailLink(email, code) {
 // enterAnchorSession lands an email/Apple sign-in. The token is held exactly
 // like the passkey path holds its own (sessionStorage, this tab only); the
 // ceremony proof is not kept, matching the passkey path, which only ever uses
-// one transiently. An anchor authenticates but can never decrypt (no PRF), so:
-// fresh account or no blob yet → the normal signed-in view, empty; an
-// existing sealed blob → the quiet unlock-with-your-passkey prompt.
+// one transiently. An anchor authenticates but can never decrypt by itself
+// (no PRF). 🤖 The KEY comes from this browser: a blob with this device's
+// wrap opens silently (the cold-open stay-signed-in path lands here too);
+// a fresh account (no blob) mints its DEK here, wrapped to this browser;
+// only a browser with no wrap yet lands on the sealed prompt.
 async function enterAnchorSession(res) {
   state.token = res.token;
   dekKey = null;
   const got = res.created ? null : await fetchBlob(res.token);
   if (got) {
+    if (await openWithThisDevice(got)) {
+      setStatus("");
+      showVault();
+      return;
+    }
     vault = null;
     setStatus("");
     showSealedVault();
     return;
   }
-  vault = { obj: { v: 1, servers: [] }, keys: {}, version: "0" };
+  await startFreshVault(null);
   setStatus("");
   // 🤖 Mid-join, a fresh account gets its key made before heading back, so
   // the space's save completes silently (ensureVaultKeyForJoin).
   if (joinReturnURL()) { ensureVaultKeyForJoin("create"); return; }
   showVault();
+}
+
+// showVaultIfVisible re-renders the list after a quiet background change
+// (a device wrap landing) without yanking anyone off another screen.
+function showVaultIfVisible() {
+  if (vault && !$("vault").classList.contains("hidden")) showVault();
 }
 
 // showSealedVault is the signed-in view for an account whose list exists but
@@ -1160,6 +1304,9 @@ function showSealedVault() {
   $("open-create").classList.add("hidden");
   $("space-search").classList.add("hidden");
   $("spaces").textContent = "";
+  $("devices").classList.add("hidden");
+  $("unlock-nudge").classList.add("hidden");
+  $("signout-guard").classList.add("hidden");
   $("vault-sealed").classList.remove("hidden");
 }
 
@@ -1306,13 +1453,19 @@ function goSignInElsewhere(e) {
 // Either way "Not now" (and every failure) still heads back to the space:
 // the claim happens, and Eleven's welcome conversation offers the save later.
 //
-// ⚠️ The device-held vault key follow-up (passkeys optional: the DEK wrapped
-// to a non-extractable per-device key on this origin) REPLACES THIS BODY —
-// a sign-in alone will then be able to hold the key, and the step can go
-// quiet. Keep the callers (enterAnchorSession / showSealedVault) and
-// consumeJoinReturn as they are.
+// 🤖 With the device-held key (devicekey.js — passkeys optional) the step is
+// normally QUIET: a sign-in alone now holds the key on this browser.
+//   "create" — enterAnchorSession already minted the fresh account's DEK
+//     here, wrapped to this browser (startFreshVault): nothing to ask, head
+//     straight back; consumeJoinReturn parks the wraps, and the space's save
+//     writes the first list silently (enroll.js startVaultHere).
+//   "unlock" — enterAnchorSession already tried this browser's own wrap, so
+//     reaching here means it genuinely can't open the list yet.
+// What's left of the old step is the fallback: "create" when this browser
+// can't keep a key (IndexedDB blocked → no DEK was minted), and "unlock".
 let joinKeyBegin = null;
 function ensureVaultKeyForJoin(mode) {
+  if (mode === "create" && dekKey && vault) { consumeJoinReturn(); return; }
   const ceremonyOK = !!window.PublicKeyCredential;
   // No way to make or open a key here (no WebAuthn; or a cold-opened session
   // with no fresh proof to attach a key to this account): head back without
@@ -1386,9 +1539,7 @@ async function createJoinKey() {
     noteProof(reg.proof);
     state.credId = reg.credId;
     const kek = await kekFromPRF(reg.prf);
-    dekKey = await generateDEK();
-    state.dek = await exportDEK(dekKey);
-    vault = { obj: { v: 1, servers: [] }, keys: { [reg.credId]: await wrapDEK(dekKey, kek) }, version: "0" };
+    await startFreshVault(async (dek) => ({ [reg.credId]: await wrapDEK(dek, kek) }));
     joinKeyStatus("Done — taking you back…", "ok");
     // A beat so the success registers.
     setTimeout(() => { if (!consumeJoinReturn()) joinLapsed(); }, 700);
@@ -1428,9 +1579,23 @@ async function unlockForJoin() {
 // last-used marker deliberately survives: a returning person is still
 // returning.
 function signOut() {
+  // 🤖 Signing out retires this browser as a way to unlock: its device key
+  // is deleted and its wrap leaves the blob. Best effort and never
+  // blocking — the header-only removal needs no DEK (removeKeyEntry), and a
+  // failed write just leaves a wrap nothing can open any more (the private
+  // key is gone), which the next unlock elsewhere prunes from the list.
+  const retiringToken = state.token;
+  const known = device;
+  device = null;
+  (async () => {
+    const rec = known || await loadDevice();
+    await forgetDevice();
+    if (retiringToken && rec) await removeKeyEntry(retiringToken, DEVICE_PREFIX + rec.id);
+  })().catch(() => {});
   sessionStorage.removeItem("home_token");
   sessionStorage.removeItem("home_dek");
   sessionStorage.removeItem("home_cred");
+  sessionStorage.removeItem(PENDING_KEYS_KEY);
   clearPersistedSession();
   vault = null;
   dekKey = null;
@@ -1442,6 +1607,10 @@ function signOut() {
   $("claim").classList.add("hidden");
   $("archive").classList.add("hidden");
   for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
+  $("devices").classList.add("hidden");
+  $("unlock-nudge").classList.add("hidden");
+  $("signout-guard").classList.add("hidden");
+  armedDevice = "";
   resetMethodsSteps();
   pendingIntent = null;
   combine = null;
@@ -1507,6 +1676,158 @@ function accountMenuOutside(e) {
 
 function accountMenuKey(e) {
   if (e.key === "Escape") { e.preventDefault(); closeAccountMenu(true); }
+}
+
+// ---- your devices (🤖 rung 1's management surface) -------------------------------
+
+// The browsers whose own wrap is in the vault — the keys map is the source of
+// truth, obj.devices only names them (devicekey.js listUnlockDevices).
+// Removing one drops its wrap: it can't open the saved list on its next
+// cold open. Honest limit, stated in docs/accounts-and-recovery.md: a
+// removed device that kept a copy of the DEK is not cryptographically
+// revoked until the DEK rotates (a follow-up — passkey wraps need a
+// ceremony to re-wrap).
+let armedDevice = "";
+
+function devicesStatus(msg, kind) {
+  const el = $("devices-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+
+function openDevices() {
+  hideVault();
+  armedDevice = "";
+  devicesStatus("");
+  $("devices").classList.remove("hidden");
+  renderDevices();
+  $("devices-title").focus();
+}
+
+function closeDevices() {
+  armedDevice = "";
+  $("devices").classList.add("hidden");
+  if (vault) showVault(); else showSealedVault();
+}
+
+// startAddUnlock is every "Add another way to unlock" button: today that's
+// a new passkey (in a password manager or on a security key), through the
+// Sign-in options step family — which confirms it's you first when needed.
+function startAddUnlock() {
+  hideVault();
+  $("devices").classList.add("hidden");
+  $("unlock-nudge").classList.add("hidden");
+  $("signout-guard").classList.add("hidden");
+  startAddPasskey();
+}
+
+function renderDevices() {
+  const box = $("devices-list");
+  box.textContent = "";
+  const rows = vault ? listUnlockDevices(vault.obj, vault.keys, device ? device.id : "") : [];
+  if (!rows.length) {
+    box.append(emptyLine("No browsers keep a key to your spaces yet."));
+  } else {
+    const ul = document.createElement("ul");
+    ul.className = "methods";
+    for (const d of rows) ul.append(deviceRow(d));
+    box.append(ul);
+  }
+  const others = unlockCount(vault && vault.keys) - rows.length;
+  $("devices-note").textContent = others > 0
+    ? (others === 1 ? "1 other way to unlock is set up, too." : others.toLocaleString() + " other ways to unlock are set up, too.")
+    : "";
+  $("devices-add").classList.toggle("hidden", !window.PublicKeyCredential || !(vault && dekKey));
+}
+
+function deviceRow(d) {
+  const li = document.createElement("li");
+  li.dataset.key = d.id;
+  const main = document.createElement("div");
+  main.className = "method-main";
+  const name = document.createElement("span");
+  name.className = "method-name";
+  name.textContent = d.label;
+  const sub = document.createElement("span");
+  sub.className = "method-added";
+  sub.textContent = d.current ? "This browser" : (d.added ? methodAdded(Math.floor(d.added / 1000)) : "");
+  main.append(name);
+  if (sub.textContent) main.append(sub);
+  li.append(main);
+  if (d.current) return li; // this browser leaves by signing out
+  const longName = d.label + (sub.textContent ? ", " + sub.textContent : "");
+  if (armedDevice === d.id) {
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "pill danger-ink";
+    yes.textContent = "Remove";
+    yes.setAttribute("aria-label", "Yes, remove " + longName);
+    yes.addEventListener("click", () => removeDevice(d));
+    const no = document.createElement("button");
+    no.type = "button";
+    no.className = "pill";
+    no.textContent = "Keep";
+    no.setAttribute("aria-label", "Keep " + longName);
+    no.addEventListener("click", () => { armedDevice = ""; renderDevices(); focusDeviceRow(d.id); });
+    li.append(yes, no);
+  } else {
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "pill";
+    rm.textContent = "Remove";
+    rm.setAttribute("aria-label", "Remove " + longName);
+    rm.addEventListener("click", () => { armedDevice = d.id; renderDevices(); focusDeviceRow(d.id); });
+    li.append(rm);
+  }
+  return li;
+}
+
+function focusDeviceRow(id) {
+  const li = $("devices-list").querySelector('li[data-key="' + id + '"]');
+  const btn = li && li.querySelector("button");
+  if (btn) btn.focus(); else $("devices-title").focus();
+}
+
+async function removeDevice(d) {
+  armedDevice = "";
+  if (unlockCount(vault && vault.keys) < 2) {
+    // removeKeyEntry would refuse anyway: nothing may remove the last way in.
+    renderDevices();
+    devicesStatus("That’s the only thing that can open your spaces — add another way to unlock before removing it.", "error");
+    return;
+  }
+  devicesStatus("Removing…", "busy");
+  try {
+    const res = await removeKeyEntry(state.token, DEVICE_PREFIX + d.id);
+    if (res && dekKey) {
+      // Re-read the body too: another device may have saved since we opened.
+      const opened = await openBlob(res.bytes, dekKey);
+      vault = { obj: pruneDeviceMeta(opened.obj, res.keys), keys: res.keys, version: res.version };
+    }
+    renderDevices();
+    devicesStatus(res
+      ? d.label + " is removed. It won’t open your spaces the next time it’s used."
+      : "That device was already gone.", "ok");
+  } catch (e) {
+    renderDevices();
+    devicesStatus(e.message || "Couldn’t remove that device — try again.", "error");
+  }
+  $("devices-title").focus();
+}
+
+// The nudge shows while exactly one thing — this browser — can open the
+// saved list. "Not now" snoozes it for two weeks on this browser.
+const NUDGE_SNOOZE_MS = 14 * 24 * 60 * 60 * 1000;
+function nudgeSnoozed() {
+  try { return Number(localStorage.getItem("home_unlock_nudge_until") || "0") > Date.now(); } catch { return false; }
+}
+function soleUnlockIsThisBrowser() {
+  return !!(vault && dekKey && vault.version !== "0" && device &&
+    deviceEntryOf(vault.keys, device) && unlockCount(vault.keys) === 1);
+}
+function paintUnlockNudge() {
+  $("unlock-nudge").classList.toggle("hidden",
+    !soleUnlockIsThisBrowser() || nudgeSnoozed() || !window.PublicKeyCredential);
 }
 
 // ---- sign-in options (issue #1098) ----------------------------------------------
@@ -2406,16 +2727,18 @@ async function addPasskeyCeremony() {
     }
     const reg = await runRegister(begin);
     noteProof(reg.proof);
-    // When this tab holds the DEK and a blob already exists, wrap it for the
-    // new credential too — the passkey then OPENS the list, not just signs
-    // in. Sealed/anchor tabs (and blob-less accounts — an empty vault save
-    // would trip the creation-eligibility gate, see createPasskey) skip it:
-    // identity-only is still a real way in under the anchor model.
-    if (dekKey && vault && vault.version !== "0" && reg.prf) {
+    // When this tab holds the DEK, wrap it for the new credential too — the
+    // passkey then OPENS the list, not just signs in. A saved vault saves
+    // now; 🤖 an unsaved one (a fresh account, no space yet — an empty
+    // vault save would trip the creation-eligibility gate, see
+    // createPasskey) carries the wrap to its first enrolment via the
+    // pending stash. Sealed tabs skip it: identity-only is still a real way
+    // in under the anchor model.
+    if (dekKey && vault && reg.prf) {
       try {
         const kek = await kekFromPRF(reg.prf);
         vault.keys[reg.credId] = await wrapDEK(dekKey, kek);
-        await saveVault();
+        if (vault.version !== "0") await saveVault(); else stashPendingKeys();
       } catch { /* the passkey works for sign-in; the wrap can land later */ }
     }
     backToMethodsList("Passkey added — one tap next time on this device.", "ok");
@@ -2802,8 +3125,10 @@ function showVault() {
   $("create").classList.add("hidden");
   $("archive").classList.add("hidden");
   $("vault-sealed").classList.add("hidden");
+  $("devices").classList.add("hidden");
   $("vault").classList.remove("hidden");
   $("open-create").classList.toggle("hidden", !canCreateSpace()); // the + to create
+  paintUnlockNudge();
 
   const box = $("spaces");
   box.textContent = "";
@@ -4603,14 +4928,44 @@ $("account-menu-btn").addEventListener("click", () => {
 // Sign out is technically instant (local state clears) — the ~700ms beat
 // makes it read as the event it is (Paul's rule: meaningful transitions
 // earn a working state; case-by-case, not universal).
-$("signout").addEventListener("click", () => {
-  closeAccountMenu(false);
+function signOutWithBeat() {
+  $("signout-guard").classList.add("hidden");
   const card = document.querySelector("main.card");
   card.classList.add("waiting");
   setTimeout(() => {
     card.classList.remove("waiting");
     signOut();
   }, 700);
+}
+$("signout").addEventListener("click", () => {
+  closeAccountMenu(false);
+  // 🤖 Signing out deletes this browser's key. When it is the ONLY thing
+  // that opens the saved list, that would lock it for good — ask first,
+  // inline (never a browser confirm()).
+  if (soleUnlockIsThisBrowser()) {
+    $("unlock-nudge").classList.add("hidden");
+    $("signout-guard").classList.remove("hidden");
+    $("signout-guard-add").classList.toggle("hidden", !window.PublicKeyCredential);
+    ($("signout-guard-add").classList.contains("hidden") ? $("signout-guard-cancel") : $("signout-guard-add")).focus();
+    return;
+  }
+  signOutWithBeat();
+});
+$("signout-guard-go").addEventListener("click", signOutWithBeat);
+$("signout-guard-add").addEventListener("click", startAddUnlock);
+$("signout-guard-cancel").addEventListener("click", () => {
+  $("signout-guard").classList.add("hidden");
+  paintUnlockNudge();
+  $("account-menu-btn").focus();
+});
+$("open-devices").addEventListener("click", () => { closeAccountMenu(false); openDevices(); });
+$("devices-back").addEventListener("click", closeDevices);
+$("devices-add").addEventListener("click", startAddUnlock);
+$("unlock-nudge-add").addEventListener("click", startAddUnlock);
+$("unlock-nudge-later").addEventListener("click", () => {
+  try { localStorage.setItem("home_unlock_nudge_until", String(Date.now() + NUDGE_SNOOZE_MS)); } catch { /* shows again next time */ }
+  $("unlock-nudge").classList.add("hidden");
+  $("account-menu-btn").focus(); // the nudge's own buttons just vanished
 });
 // Sign-in options (issue #1098): the kebab's serial step family. The list's
 // own controls (row kebabs, first-add buttons) are wired per render.
@@ -4724,6 +5079,20 @@ if (state.token && state.dek) {
         vault = { obj: opened.obj, keys: opened.keys, version: got.version };
         setStatus("");
         showVault();
+        // 🤖 A session from before device keys (or one whose wrap was
+        // removed) gets this browser's wrap back, quietly.
+        ensureDeviceWrap().then(showVaultIfVisible).catch(() => {});
+      } else {
+        // A fresh, still-unsaved vault reloaded: the tab kept its DEK and
+        // the pending wraps (stashPendingKeys) — pick up where it was.
+        dekKey = await importDEK(state.dek);
+        let keys = {};
+        keys = pendingKeysFor(sessionStorage, state.dek) || {};
+        vault = { obj: { v: 1, servers: [] }, keys, version: "0" };
+        device = device || await loadDevice();
+        setStatus("");
+        showVault();
+        ensureDeviceWrap().catch(() => {});
       }
     } catch { /* token or DEK went stale; the button still works */ }
     finally { finishHomeLoader(); }

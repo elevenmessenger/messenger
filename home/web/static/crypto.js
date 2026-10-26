@@ -73,6 +73,27 @@ export async function wrapToPublicKey(bytesB64, recipientPubB64) {
   return bytesToB64url(out);
 }
 
+// 🤖 unwrapWithPrivateKey is wrapToPublicKey's inverse — the messenger's
+// unwrapThreadKey, but taking a CryptoKey so the private half can live
+// NON-EXTRACTABLE (a device key in IndexedDB: deriveBits works on it, export
+// never does). Returns the raw plaintext bytes. Callers that need to know
+// WHO wrapped (the approve-from-device exchange binds the sender's key into
+// its code) read the first 65 bytes of the wrap themselves (senderPubOf).
+export async function unwrapWithPrivateKey(wrappedB64, privKey) {
+  const bytes = b64urlToBytes(wrappedB64);
+  if (bytes.length < 65 + 12 + 16) throw new Error("wrapped value too short");
+  const sender = await crypto.subtle.importKey("raw", bytes.slice(0, 65), EC, false, []);
+  const aes = await eciesKey(privKey, sender);
+  return decryptBytes(aes, bytes.slice(65));
+}
+
+// senderPubOf returns the base64url raw public key an ECIES wrap was made
+// with — ephemeral for an ordinary wrap, the approver's committed key for an
+// approve-from-device hand-over (see approvals.js).
+export function senderPubOf(wrappedB64) {
+  return bytesToB64url(b64urlToBytes(wrappedB64).slice(0, 65));
+}
+
 // ---- PRF -> KEK -----------------------------------------------------------
 
 // The PRF eval input is a fixed, public constant: the secrecy lives entirely in
@@ -148,6 +169,11 @@ export function unpad(bytes) {
 // enrolled passkey. The header is in clear, but holds nothing the server
 // doesn't already know (it stores the credentials) and nothing usable without
 // an authenticator: wrapped DEKs are ciphertext under per-passkey KEKs.
+// 🤖 Device wraps share the map under "device/<id>" names (devicekey.js — a
+// "/" can never appear in a base64url credential id, so the two can't
+// collide): the DEK ECIES-wrapped to a browser's own non-extractable key.
+// Every reader ignores entries it can't use; every writer round-trips the
+// ones it doesn't own (home/test/vault-keys.vectors.json pins this).
 
 const MAGIC = new TextEncoder().encode("EHB1");
 
@@ -174,6 +200,21 @@ export function unpackBlob(bytes) {
   const headerLen = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4);
   const header = JSON.parse(new TextDecoder().decode(bytes.slice(8, 8 + headerLen)));
   return { keys: header.keys || {}, body: bytes.slice(8 + headerLen) };
+}
+
+// 🤖 rekeyEnvelope swaps an envelope's wrapped-key header and keeps its body
+// byte-for-byte — removing a device's wrap (sign-out, the devices list)
+// needs no DEK, because the header is the only part that changes. The
+// ciphertext is reused, never re-encrypted.
+export function rekeyEnvelope(bytes, keys) {
+  const { body } = unpackBlob(bytes);
+  const header = new TextEncoder().encode(JSON.stringify({ keys }));
+  const out = new Uint8Array(4 + 4 + header.length + body.length);
+  out.set(MAGIC, 0);
+  new DataView(out.buffer).setUint32(4, header.length);
+  out.set(header, 8);
+  out.set(body, 8 + header.length);
+  return out;
 }
 
 // openBlob decrypts an envelope with an already-unwrapped DEK.

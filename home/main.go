@@ -31,10 +31,11 @@ import (
 // maxBlobBytes caps a blob upload. The client pads the plaintext to a fixed
 // 16 KiB before encrypting (see web/static/crypto.js), so every blob's
 // ciphertext is the same size; the extra headroom here is the envelope header
-// (one wrapped DEK per enrolled passkey) plus AES-GCM overhead. The cap is a
-// hard abuse control, not a privacy boundary — sizes below it are already
-// uniform by construction.
-const maxBlobBytes = 18 << 10
+// (one wrapped DEK per enrolled passkey, and 🤖 one ~200-byte ECIES wrap per
+// browser that holds a device key — devicekey.js caps those at 20) plus
+// AES-GCM overhead. The cap is a hard abuse control, not a privacy boundary —
+// sizes below it are already uniform by construction.
+const maxBlobBytes = 24 << 10
 
 //go:embed web/pages/*.html web/static/*
 var webFS embed.FS

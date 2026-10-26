@@ -220,11 +220,22 @@ public struct HomeVault {
     // ---- write back, preserving every other passkey's wrapped DEK -----------
 
     /// Re-seal `contents` under the same DEK, keeping the existing wrapped-key
-    /// header so other enrolled passkeys still open the blob.
+    /// header so every other way in still opens the blob — other passkeys AND
+    /// 🤖 the web's per-browser device wraps ("device/<id>" entries, see
+    /// home/web/static/devicekey.js): a native writer must never drop an
+    /// entry it doesn't own. The typed fields (v, servers, removed) are
+    /// overlaid on the existing raw object, so top-level fields this build
+    /// doesn't model (the web's `devices` labels, `methods`) survive too.
+    /// Read-modify-write sync should still prefer openRawObject/sealRawObject,
+    /// which also keeps unknown per-server fields.
     public static func seal(_ contents: Contents, existingEnvelope: Data, dek: SymmetricKey)
         throws -> Data {
         let (keys, _) = try HomeCrypto.unpack(existingEnvelope)
-        let objJSON = try JSONEncoder().encode(contents)
+        var raw = (try? openRawObject(existingEnvelope, dek: dek)) ?? [:]
+        let typed = (try JSONSerialization.jsonObject(with: JSONEncoder().encode(contents))
+                     as? [String: Any]) ?? [:]
+        for key in ["v", "servers", "removed"] { raw[key] = typed[key] } // nil removes
+        let objJSON = try JSONSerialization.data(withJSONObject: raw)
         return try HomeCrypto.sealBlob(objJSON: objJSON, dek: dek, keys: keys)
     }
 

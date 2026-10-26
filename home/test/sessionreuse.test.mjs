@@ -2,7 +2,7 @@
 // Node. Same harness style as home/test/serverlist.test.mjs.
 //   node home/test/sessionreuse.test.mjs
 import assert from "node:assert/strict";
-import { reuseCandidate, PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor } from "../web/static/sessionreuse.js";
+import { reuseCandidate, PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, liveToken } from "../web/static/sessionreuse.js";
 
 const store = (entries) => ({ getItem: (k) => (k in entries ? entries[k] : null) });
 
@@ -48,6 +48,20 @@ test("pendingKeysFor: pinned to its DEK, well-formed maps only", () => {
   const many = Object.fromEntries(Array.from({ length: 9 }, (_, i) => ["c" + i, "w"]));
   assert.equal(pendingKeysFor(store({ [PENDING_KEYS_KEY]: pendingKeysRecord("dek64", many) }), "dek64"), null);
   assert.equal(pendingKeysFor({ getItem: () => { throw new Error("denied"); } }, "dek64"), null);
+});
+
+// 🤖 liveToken: the token half for the device-key fast path — this tab's,
+// else the persisted stay-signed-in one while it's inside its window.
+test("liveToken prefers the tab, then a live persisted session", () => {
+  const now = 1_000_000;
+  const persisted = (token, exp) => store({ home_session: JSON.stringify({ token, method: "apple" }), home_session_expires: String(exp) });
+  assert.equal(liveToken(store({ home_token: "tab" }), persisted("disk", now + 1), now), "tab");
+  assert.equal(liveToken(store({}), persisted("disk", now + 1), now), "disk");
+  assert.equal(liveToken(store({}), persisted("disk", now - 1), now), "", "expired");
+  assert.equal(liveToken(store({}), store({ home_session: "{not json", home_session_expires: String(now + 1) }), now), "");
+  assert.equal(liveToken(store({}), store({}), now), "");
+  assert.equal(liveToken(null, null, now), "");
+  assert.equal(liveToken({ getItem: () => { throw new Error("denied"); } }, persisted("disk", now + 1), now), "disk");
 });
 
 console.log("\nALL PASSED (" + pass + ")");
