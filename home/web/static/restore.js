@@ -17,6 +17,8 @@ import {
 import { beginLogin, runLogin, fetchBlob } from "/static/backup-core.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { validRestorePayload, cliReturnURL } from "/static/restore-payload.js";
+import { liveToken } from "/static/sessionreuse.js";
+import { loadDevice, unlockWithDevice } from "/static/devicekey.js";
 
 const $ = (id) => document.getElementById(id);
 function setStatus(msg, kind) {
@@ -76,21 +78,38 @@ function prefetch() {
 // passkey prompt. Both are still browser-only secrets; the server sees neither
 // the DEK nor any decrypted vault content. A stale session simply falls back to
 // the normal ceremony below.
+// 🤖 Beyond the same-tab session, this browser's own device key
+// (devicekey.js) opens the list too — with the stay-signed-in token — so a
+// set-up browser restores a space with no prompt at all.
 async function unlockedHomeSession() {
-  const token = sessionStorage.getItem("home_token") || "";
+  const tabToken = sessionStorage.getItem("home_token") || "";
   const rawDEK = sessionStorage.getItem("home_dek") || "";
   // The credential id rides along for the handoff session (the app stores
   // which passkey wraps its DEK); missing is fine — "" decodes downstream.
   const credId = sessionStorage.getItem("home_cred") || "";
-  if (!token || !rawDEK) return null;
+  if (tabToken && rawDEK) {
+    try {
+      const dek = await importDEK(rawDEK);
+      const got = await fetchBlob(tabToken);
+      if (got) {
+        // Validate the saved DEK now and let the instance restore reuse the
+        // opened vault instead of decrypting it twice.
+        const opened = await openBlob(got.bytes, dek);
+        return { token: tabToken, credId, dek, got, opened };
+      }
+    } catch { /* stale — try this browser's key below */ }
+  }
+  const token = liveToken(sessionStorage, localStorage);
+  if (!token) return null;
   try {
-    const dek = await importDEK(rawDEK);
+    const device = await loadDevice();
+    if (!device) return null;
     const got = await fetchBlob(token);
     if (!got) return null;
-    // Validate the saved DEK now and let the instance restore reuse the opened
-    // vault instead of decrypting it twice.
+    const dek = await unlockWithDevice(unpackBlob(got.bytes).keys, device);
+    if (!dek) return null;
     const opened = await openBlob(got.bytes, dek);
-    return { token, credId, dek, got, opened };
+    return { token, credId: "", dek, got, opened };
   } catch {
     return null;
   }

@@ -1,4 +1,5 @@
 import AuthenticationServices
+import Combine
 import CryptoKit
 import LChatCore
 import SwiftUI
@@ -19,6 +20,11 @@ import UIKit
 // passkey's PRF can derive the key that opens the backup — an anchor sign-in
 // against an account with a sealed backup lands signed in with the passkey
 // door promoted to "unlock".
+//
+// 🤖 Since the device-held key (docs/accounts-and-recovery.md), the DEVICE
+// holds the key: a fresh account's DEK is minted here and wrapped to this
+// device's own key, and a sealed landing leads with "Approve from a device
+// you already use" — the passkey is an optional extra way to unlock.
 //
 // The PRF output never leaves the device: HomeAuth returns it, HomeVault derives
 // the unwrap key from it in memory, and it's dropped when this model deallocates.
@@ -70,7 +76,51 @@ final class HomeSignInModel: ObservableObject {
     /// .idle after a cancelled sheet) instead of bouncing to the doors.
     @Published private(set) var sessionSealed = HomeSessionStore.load().map { $0.dek == nil } ?? false
 
-    init() {}
+    /// 🤖 Approve from a device you already use — the sealed landing's lead
+    /// unlock (LChatCore ApprovalRequester; the exchange + threat analysis
+    /// are docs/accounts-and-recovery.md § Approve from another device). The
+    /// verified DEK comes back through adoptApproved, the same session seam
+    /// every other unlock uses.
+    private(set) lazy var approval = ApprovalRequester { [weak self] dek in
+        try await self?.adoptApproved(dek)
+    }
+    /// Where an approved unlock restores to — set when the person asks.
+    private weak var approvalApp: AppState?
+    private var sessionWatch: AnyCancellable?
+
+    init() {
+        // Sync changes the stored session quietly too (a fresh vault's first
+        // write, a demotion to sealed when another device's vault won) —
+        // follow it so every surface shows the true state.
+        sessionWatch = NotificationCenter.default.publisher(for: HomeSessionStore.didChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.reloadSessionFlags() } }
+    }
+
+    private func reloadSessionFlags() {
+        let session = HomeSessionStore.load()
+        sessionExists = session != nil
+        sessionSealed = session.map { $0.dek == nil } ?? false
+    }
+
+    /// The sealed landing's "Approve from a device you already use".
+    func askForApproval(into app: AppState) {
+        approvalApp = app
+        Task { await approval.start() }
+    }
+
+    /// An approved hand-over: the DEK must open the account's vault as it
+    /// stands (HomeSync.openHandedOver), then it's adopted like any unlock —
+    /// the vault-wins merge, the device-only spaces pushed up, and this
+    /// device's own wrap added so it never has to ask again.
+    private func adoptApproved(_ dek: SymmetricKey) async throws {
+        guard let token = HomeSessionStore.load()?.token, let app = approvalApp else {
+            throw HomeClientError.network
+        }
+        let contents = try await HomeSync.openHandedOver(dek: dek, token: token)
+        adopt(HomeSession(token: token, credentialID: "", dek: dek), method: nil)
+        phase = mergeVault(contents, into: app)
+    }
 
     /// Run the discoverable passkey ceremony and restore whatever servers the
     /// backup holds onto this device (adding them to `app`).
@@ -130,14 +180,20 @@ final class HomeSignInModel: ObservableObject {
     /// the last-used marker the first-run doors re-order by. The ceremony
     /// proof is only ever used transiently by its caller and never stored,
     /// matching the web.
-    private func adopt(_ session: HomeSession, method: SignInMethod) {
+    private func adopt(_ session: HomeSession, method: SignInMethod?) {
         HomeSessionStore.save(session)
         sessionExists = true
         sessionSealed = session.dek == nil
-        UserDefaults.standard.set(method.rawValue, forKey: Self.lastSignInKey)
+        if let method { UserDefaults.standard.set(method.rawValue, forKey: Self.lastSignInKey) }
         // The DEK-sync write-gate (#1089, flag-gated): a DEK-holding session
         // on a SiwA-anchored account adds/refreshes the synchronizable item.
         Task { await DEKSync.writeIfEligible() }
+        // 🤖 Every unlock is a moment to add this device's own wrap + label
+        // to the vault (HomeDeviceSync) — so the web lists this app under
+        // "Your devices" and the account is never keyless. Quiet, best effort.
+        if session.dek != nil, session.fresh != true {
+            Task { await HomeSync.ensureDeviceWrap(session: session) }
+        }
     }
 
     // (No partial sign-out exists: with a passkey there's nothing to be half
@@ -232,7 +288,7 @@ final class HomeSignInModel: ObservableObject {
                     adopt(released.session, method: .apple)
                     phase = mergeVault(released.contents, into: app)
                 } else {
-                    phase = await finishAnchor(fin, method: .apple)
+                    phase = await finishAnchor(fin, method: .apple, into: app)
                 }
             } catch {
                 phase = .failed(Self.anchorMessage(error))
@@ -272,13 +328,13 @@ final class HomeSignInModel: ObservableObject {
     /// Step two: redeem the code and adopt the session — the same seam as
     /// every other door. The floor is a touch longer than send's (the web's
     /// 1.2s): a landing that swaps in instantly never registers.
-    func verifyEmailCode(email: String, code: String) async {
+    func verifyEmailCode(email: String, code: String, into app: AppState) async {
         phase = .working
         let floor = Task { try? await Task.sleep(for: .seconds(1.2)) }
         do {
             let fin = try await HomeClient().emailVerify(email: email, code: code)
             await floor.value
-            phase = await finishAnchor(fin, method: .email)
+            phase = await finishAnchor(fin, method: .email, into: app)
         } catch {
             floor.cancel()
             phase = .failed(Self.anchorMessage(error))
@@ -332,7 +388,7 @@ final class HomeSignInModel: ObservableObject {
                 phase = .failed("That sign-in didn't complete — try again.")
                 return
             }
-            phase = await finishAnchor(fin, method: SignInMethod(rawValue: door.rawValue) ?? .email)
+            phase = await finishAnchor(fin, method: SignInMethod(rawValue: door.rawValue) ?? .email, into: app)
         } catch let e as ASWebAuthenticationSessionError where e.code == .canceledLogin {
             // Closing the browser sheet is a choice, not an error — the same
             // quiet return as Apple's cancel.
@@ -369,19 +425,35 @@ final class HomeSignInModel: ObservableObject {
         }
     }
 
-    /// An anchor's landing: adopt the token (no DEK — an Apple/email sign-in
-    /// proves who you are but can never decrypt; the backup's key lives
-    /// behind a passkey's PRF), then report what the account holds: fresh or
-    /// backup-less → the empty pitch; an existing sealed backup → point at
-    /// the passkey door, which is what actually opens it.
-    private func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod) async -> Phase {
-        adopt(HomeSession(token: fin.token), method: method)
-        if fin.created == true { return .emptyBackup }
+    /// An anchor's landing (🤖 the device-held key — HomeSync.landAnchor):
+    /// an Apple/email/OIDC sign-in proves who you are; THIS DEVICE holds the
+    /// key. A fresh or vault-less account mints its DEK here (the first space
+    /// save writes the vault, wrapped to this device); a vault this device
+    /// already has a wrap in opens silently; any other vault lands sealed,
+    /// with approve-from-a-device (or a passkey) as the unlock.
+    private func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod,
+                              into app: AppState) async -> Phase {
+        let landing: HomeSync.AnchorLanding
         do {
-            return try await HomeClient().fetchBlob(token: fin.token) == nil ? .emptyBackup : .sealed
+            landing = try await HomeSync.landAnchor(token: fin.token, created: fin.created == true)
         } catch {
             // Signed in either way — the peek only picks the pitch.
+            adopt(HomeSession(token: fin.token), method: method)
             return .failed("Signed in, but Eleven couldn't be reached to check your spaces — try again in a moment.")
+        }
+        adopt(landing.session, method: method)
+        switch landing {
+        case .fresh:
+            // Spaces joined on this device before signing in become the
+            // account's first vault now (HomeSync.push writes it).
+            HomeSync.pushSoon(instances: app.instances)
+            return .emptyBackup
+        case .tokenOnly:
+            return .emptyBackup
+        case .sealed:
+            return .sealed
+        case .unlocked(_, let contents):
+            return mergeVault(contents, into: app)
         }
     }
 
@@ -608,6 +680,10 @@ struct SignInDoors: View {
     /// Side inset for the stack — the first-run screen's generous 32; a
     /// sheet that already pads its card passes less.
     var inset: CGFloat = 32
+    /// The sealed landing's "Sign in a different way" escape — off where
+    /// dropping the session would strand what's on screen (the spaces
+    /// home's "Unlock your spaces" sheet).
+    var offersSwitchAccount = true
     @Environment(\.colorScheme) private var scheme
 
     private enum EmailStep { case address, code }
@@ -671,15 +747,23 @@ struct SignInDoors: View {
     // sign-in options. Sealed keeps exactly one control, the passkey,
     // because it is the unlock rather than an alternative; the quiet escape
     // below it covers the wrong-account landing either way.
+    // 🤖 Sealed leads with approve-from-a-device (the device-held key: a
+    // device you already use holds the key); the passkey stays as the
+    // optional extra way in, demoted beneath it and hidden while a request
+    // is open.
     private var landed: some View {
         VStack(spacing: 12) {
             if model.sessionSealed {
-                door(.passkey, leading: true)
+                ApproveFromDeviceDoor(model: model, requester: model.approval) {
+                    door(.passkey, leading: false)
+                }
             }
-            Button("Sign in a different way") { model.switchAccount() }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
-                .disabled(model.phase.busy) // never mid-ceremony
+            if offersSwitchAccount {
+                Button("Sign in a different way") { model.switchAccount() }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .disabled(model.phase.busy) // never mid-ceremony
+            }
         }
         .padding(.horizontal, inset)
         .padding(.bottom, 8)
@@ -766,7 +850,7 @@ struct SignInDoors: View {
                         // carries what the trimmed copy no longer spells out.
                         Image(systemName: "person.badge.key.fill")
                     }
-                    Text(leading ? passkeyLeadLabel : "Sign in with a passkey")
+                    Text(leading || model.sessionSealed ? passkeyLeadLabel : "Sign in with a passkey")
                 }
             }
             .buttonStyle(DoorButtonStyle(prominent: leading))
@@ -904,7 +988,123 @@ struct SignInDoors: View {
 
     private func verifyCode() {
         let addr = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task { await model.verifyEmailCode(email: addr, code: code) }
+        Task { await model.verifyEmailCode(email: addr, code: code, into: app) }
+    }
+}
+
+// 🤖 The sealed landing's lead door — "Approve from a device you already
+// use" — in the door geometry, with the live exchange (code, "The codes
+// match", Cancel — the shared LChatCore panel) folding in beneath it. The
+// demoted extra way in (the passkey door) rides along via `alternative` and
+// hides while a request is open, like the web's sealed card.
+struct ApproveFromDeviceDoor<Alternative: View>: View {
+    @EnvironmentObject var app: AppState
+    @ObservedObject var model: HomeSignInModel
+    @ObservedObject var requester: ApprovalRequester
+    @ViewBuilder var alternative: () -> Alternative
+
+    var body: some View {
+        VStack(spacing: 12) {
+            let live = requester.state.isLive
+            if !live {
+                Button {
+                    model.askForApproval(into: app)
+                } label: {
+                    HStack(spacing: 8) {
+                        if requester.starting {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "iphone.and.arrow.forward")
+                                .accessibilityHidden(true)
+                        }
+                        Text(requester.hasAttempted ? HomeApprovalCopy.askAgain : HomeApprovalCopy.startButton)
+                    }
+                }
+                .buttonStyle(DoorButtonStyle(prominent: true))
+                .disabled(requester.starting || model.phase.busy)
+            }
+            ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
+                                 primaryStyle: DoorButtonStyle(prominent: true))
+            if !live {
+                alternative()
+            }
+        }
+    }
+}
+
+// 🤖 The spaces home's "Unlock your spaces" (account menu, sealed session):
+// the same sealed landing as first run, in a sheet — approve from a device
+// you already use, or the passkey — that closes itself once unlocked.
+struct UnlockSpacesSheet: View {
+    @ObservedObject var model: HomeSignInModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Text("Your spaces are saved in your Eleven account. Open them here from a device where they already open.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 8)
+                    if case .failed(let msg) = model.phase {
+                        Label(msg, systemImage: "exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+                    SignInDoors(model: model, offersSwitchAccount: false)
+                }
+            }
+            .navigationTitle("Unlock your spaces")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") {
+                        model.approval.cancel()
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .onChange(of: model.sessionSealed) { _, sealed in
+            if !sealed { dismiss() }
+        }
+    }
+}
+
+// 🤖 Approve a new device — the account menu's way to the approver card (the
+// spaces home also shows it inline while a request is open).
+struct ApproveDeviceSheet: View {
+    @ObservedObject var inbox: ApprovalInbox
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    if inbox.hasRequest {
+                        ApprovalInboxCard(inbox: inbox, primaryStyle: DoorButtonStyle(prominent: true))
+                    } else {
+                        Text("No device is asking to open your spaces right now.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("Approve a new device")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .task { await inbox.checkInbox() }
     }
 }
 

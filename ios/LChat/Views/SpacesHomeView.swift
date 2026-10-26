@@ -15,6 +15,11 @@ struct SpacesHomeView: View {
     /// Shared with the first-run screen (owned by RootView): a device that has
     /// spaces but no Eleven session yet can sign in / back up from here.
     @ObservedObject var signIn: HomeSignInModel
+    /// 🤖 Approve from a device you already use — this device's inbox of
+    /// requests (RootView polls it while the app is in the foreground and
+    /// unlocked). Shown inline at the top of the list while one is open, and
+    /// from the account menu.
+    @ObservedObject var inbox: ApprovalInbox
     /// The space you actually live in (stamped by opening one) — nil on a
     /// device that doesn't know yet (fresh sign-in). Distinct from
     /// nav.instanceID, which may be a context-only selection.
@@ -28,6 +33,8 @@ struct SpacesHomeView: View {
 
     @State private var showAllSpaces = false
     @State private var showProfile = false
+    @State private var showUnlock = false
+    @State private var showApprove = false
     // The More group's disclosure, remembered across launches (Mimestream's
     // collapsible Favorites).
     @AppStorage("homeMoreExpanded") private var moreExpanded = true
@@ -48,6 +55,15 @@ struct SpacesHomeView: View {
 
     var body: some View {
         List {
+            // A device asking to open your spaces — inline, above everything,
+            // only while a request is open (never a floating toast).
+            if inbox.hasRequest {
+                Section {
+                    ApprovalInboxCard(inbox: inbox, primaryStyle: ApprovalPrimaryButtonStyle())
+                        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                        .listRowBackground(Color.clear)
+                }
+            }
             if let cur = app.instances.first(where: { $0.id == currentID }) {
                 Section("Current") { row(cur) }
             }
@@ -100,6 +116,8 @@ struct SpacesHomeView: View {
                 ServerSettingsSheet(store: store)
             }
         }
+        .sheet(isPresented: $showUnlock) { UnlockSpacesSheet(model: signIn) }
+        .sheet(isPresented: $showApprove) { ApproveDeviceSheet(inbox: inbox) }
     }
 
     private func row(_ inst: SavedInstance) -> some View {
@@ -164,14 +182,25 @@ struct SpacesHomeView: View {
                 // invite can be joined straight after such a sign-in (the
                 // add-from-link sheet). The unlock restores the saved spaces
                 // and pushes the ones joined here up to the account.
+                // 🤖 …which now opens the sealed landing in a sheet: approve
+                // from a device you already use, or the passkey.
                 if signIn.sessionSealed {
                     Button {
-                        Task { await signIn.signIn(into: app) }
+                        showUnlock = true
                     } label: {
                         Label(signIn.phase.busy ? "Unlocking…" : "Unlock your spaces",
                               systemImage: "lock.open")
                     }
                     .disabled(signIn.phase.busy)
+                } else {
+                    // 🤖 Approve a new device (badged on the avatar while a
+                    // request is open).
+                    Button {
+                        showApprove = true
+                    } label: {
+                        Label("Approve a new device",
+                              systemImage: inbox.hasRequest ? "lock.shield.fill" : "lock.shield")
+                    }
                 }
                 Button(role: .destructive, action: onSignOut) {
                     Label("Sign out", systemImage: "person.badge.key")
@@ -198,8 +227,20 @@ struct SpacesHomeView: View {
             }
         } label: {
             Avatar(name: current?.screenName ?? "?", size: 30, source: myAvatarSource)
+                // A device asking to open your spaces: a quiet badge, never a
+                // pop-up — the inline card above the list carries the ask.
+                .overlay(alignment: .topTrailing) {
+                    if inbox.hasRequest {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 10, height: 10)
+                            .overlay(Circle().strokeBorder(Color(.systemBackground), lineWidth: 1.5))
+                            .offset(x: 2, y: -2)
+                    }
+                }
         }
         .accessibilityLabel("Account")
+        .accessibilityValue(inbox.hasRequest ? "A device is asking to open your spaces" : "")
     }
 
     // My profile photo in the current space — the store must have loaded its
@@ -226,7 +267,7 @@ struct SpacesHomeView: View {
         case .emptyBackup: return "Signed in — no spaces saved yet."
         case .backedUp(let n): return "Saved \(n) space\(n == 1 ? "" : "s") to Eleven."
         case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
-        case .sealed: return "Signed in — your spaces unlock with your passkey."
+        case .sealed: return "Signed in — unlock your spaces from a device you already use."
         case .syncing: return "Syncing your spaces…"
         case .idle, .working: return nil
         }

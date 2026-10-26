@@ -5,11 +5,17 @@ Status: **plan of record — phase 1 largely shipped** (decided with Paul
 home (passkey, email code, Apple, Google, Microsoft, GitHub — the #1112 card),
 identity anchors + ceremony proofs (`stateless.go`), the Sign-in options
 management step, account combine/merge (#1098), sealed anchor sessions, and
-the native passkey/Apple/email doors. Merged but dark: the synced DEK
+the native passkey/Apple/email doors. 🤖 **Built 2026-09-25 (PR
+`vault-device-key`): the web's device-held key** — rung 1 for browsers, so
+a passkey is an optional extra way to unlock, never required (§ The
+device-held key, below) — and 🤖 **approve from another device** for the
+web (PR `approve-from-device`, rung 3; natively in PR
+`native-approve-device`, with fresh anchor accounts' vaults — §
+Approve from another device). Merged but dark: the synced DEK
 (#1144, flag off pending the device matrix). Not built yet: the `/invite`
 link redesign (the phase-0 locked-card rungs shipped on the Mac 2026-07-22;
 native add-device mint/QR still open), owner anchoring at creation,
-approve-from-another-device, the recovery-passkey offer, and the native OIDC
+native approve-from-another-device, the recovery-passkey offer, and the native OIDC
 doors (server legs done, client work open) — see *Phasing* below, per-item.
 (The **paper recovery kit** that used to sit in this list was cut on
 2026-07-25 — Paul: recovery is a passkey, never a passphrase or a printed
@@ -128,7 +134,9 @@ What "no email, no social login, ever" weakens to — each line deliberate:
 Top rung first; each rung only matters when everything above it is gone:
 
 1. **Any surviving signed-in device** — everything, silently (the cached DEK;
-   today's silent sync).
+   today's silent sync). 🤖 On the web this is now the *device-held key*:
+   each browser keeps its own wrap of the DEK, so an identity sign-in there
+   opens the list with no ceremony (§ The device-held key).
 2. **A synced key anchor** — a passkey that synced, or the iCloud-synced DEK:
    new device + one identity ceremony = full restore, zero surviving devices
    needed.
@@ -137,6 +145,9 @@ Top rung first; each rung only matters when everything above it is gone:
    the DEK is re-wrapped to the new device's ephemeral key. This is the
    add-device flow wearing mainstream clothes (WhatsApp/Signal/Apple trained
    everyone on it) and is the workhorse for web and non-Apple platforms.
+   🤖 Built for web↔web (§ Approve from another device): no push yet — an
+   unlocked home page notices the request — and the person compares a
+   6-digit code on both screens.
 4. **A recovery passkey outside the ecosystem** — a passkey in a
    cross-platform manager or on a hardware security key, enrolled as one
    more way in. This is what survives losing a whole vendor account: it is
@@ -182,9 +193,230 @@ The seamless path for the current (Apple-heavy) user base:
   rather than being eliminated. That is exactly what the seamless experience
   buys, and the identifier-less class is the opt-out.
 - **Web and non-Apple:** SiwA's web flow exists but presumes an Apple ID.
-  The web keeps passkey-PRF as its local mechanism and gains rung 3
-  (approve-from-phone). The email/successor anchor is the ecosystem-neutral
-  spine when it lands.
+  🤖 The web's local mechanism is now the device-held key (below) — the
+  browser plays the keychain's part — with passkey-PRF kept as an optional
+  extra way to unlock, and rung 3 (approve-from-phone) to move the key to a
+  new browser. The email/successor anchor is the ecosystem-neutral spine
+  when it lands.
+
+## 🤖 The device-held key (web rung 1)
+
+**Decision (Paul, 2026-09-24): a passkey becomes an optional extra way to
+unlock, never required.** Signing in with Apple/Google/Microsoft/GitHub/email
+proves who you are; the person's *devices* hold the key. Built for the web in
+`home/web/static/devicekey.js` (PR `vault-device-key`); the natives already
+work this way (the keychain-held DEK).
+
+- **Storage.** Each browser holds one ECDH P-256 keypair on the home origin;
+  the private half is a **non-extractable** `CryptoKey` in IndexedDB
+  (`home-device`), so script can derive with it but never read it out. The
+  DEK itself is never persisted (still `sessionStorage` for the tab only).
+- **Wire format — the keys map.** The blob's cleartext header gains one entry
+  per browser: `"device/<id>": base64url(ephPub(65) ‖ iv(12) ‖ AES-GCM(k,
+  rawDEK))`, `k = HKDF-SHA256(ECDH(eph, devicePub), salt "", info
+  "lchat-thread-wrap")` — the messenger's existing thread-key ECIES, not new
+  crypto. `<id>` is 16 random bytes, base64url (22 chars); `device/` can't
+  collide with a passkey entry (base64url credential ids have no `/`). The
+  browser's label ("Safari on Mac") and public key live **inside the
+  encrypted object** (`obj.devices[<id>] = {label, pub, added}`), never in
+  the header — the server learns neither which browsers you use nor any
+  device's public key. **The contract every implementation keeps: readers
+  skip entries they can't use; writers round-trip every entry and object
+  field they don't own.** Pinned by `home/test/vault-keys.vectors.json`,
+  read by both `home/test/devicekey.test.mjs` and LChatCore's
+  `VaultKeysVectorTests.swift` (the native write paths — `sealRawObject`
+  and, since this change, the typed `seal` — keep web device wraps and
+  labels).
+- **Flows.** A fresh account through any door mints its DEK in the browser
+  and wraps it to that browser; the first space enrolment saves the blob
+  with no ceremony (blob-existence stays the creation-eligibility gate). An
+  identity sign-in — or a cold open on the 30-day stay-signed-in token — on
+  a browser that has a wrap lands **unlocked**. Any legitimate unlock (a
+  passkey, this tab's own session) adds the browser's wrap automatically.
+  `/enroll`, session reuse and `/restore` (instance restores) all use it.
+  The sign-in-first invite's key step (`ensureVaultKeyForJoin`, #1555) goes
+  quiet: a fresh joiner's key was minted in the browser at sign-in, so the
+  join heads straight back and `/enroll` writes the first list silently —
+  no Face ID. Only a browser that can't keep a key, or a sealed list this
+  browser can't open, still sees a step.
+- **Substitution defence.** Anyone who knows a device's public key could
+  wrap a DEK *of their choosing* to it; a compromised server that also
+  served a vault sealed under that DEK would have the browser save new
+  spaces under a key the server knows. Two walls: the public key never
+  leaves the encrypted object, and each browser keeps a short list of **DEK
+  check values** (`SHA-256("eleven-home-dek-check-v1" ‖ DEK)`, 16 bytes)
+  recorded only on legitimate arrival (minted here, opened by a passkey, this
+  tab's session, an approved hand-over). A device wrap that opens to an
+  unlisted DEK is refused and the list stays sealed.
+- **The honest trade.** The previous web line — "a stolen disk yields
+  membership, never plaintext" — is deliberately relaxed to the native
+  posture: a stolen, unlocked browser profile *plus* its persisted sign-in
+  opens the saved list, exactly as a stolen unlocked phone does. OS disk
+  encryption and the browser profile are the boundary; signing out deletes
+  the key. Browsers that evict storage (Safari's 7-day rule for sites not
+  added to the Home Screen, private windows) simply fall back to landing
+  sealed — never to anything worse.
+- **Sign-out and removal.** Signing out deletes the device key and removes
+  its wrap from the header (a header-only rewrite — no DEK needed; best
+  effort, never blocking). Nothing ever removes the **last** entry, and when
+  this browser is the only way in, sign-out says so first, inline. *Your
+  devices* (account menu) lists every browser that can unlock, with Remove.
+  **Removal is not revocation:** a removed browser that kept a copy of the DEK
+  can still open blobs sealed under it until the DEK **rotates** — a follow-up,
+  because every passkey wrap needs its own ceremony to re-wrap (device wraps
+  can be re-made from the stored public keys without their devices present).
+- **Size.** Each device wrap costs ~200 header bytes; `devicekey.js` caps
+  them at 20 per vault (refuse, never evict) and the home blob cap rose from
+  18 to 24 KiB to fit them beside a handful of passkeys.
+- **The nudge.** While exactly one thing — this browser — can open the list,
+  the home page offers "Add another way to unlock" inline (snoozable), which
+  today means a key in a password manager or on a security key (rung 4) —
+  rung 3 (approve from another device) is the other route: signing in on a
+  second browser and approving it from this one makes two ways in.
+
+## 🤖 Approve from another device (rung 3)
+
+Built for the web in PR `approve-from-device` (`home/approvals.go` — the
+relay; `home/web/static/approvals.js` — the exchange; `home.js` — both
+screens). A browser signed in with an identity anchor that can't open the
+list ("sealed") asks; a browser where the list is already open approves; the
+DEK crosses wrapped to a key only the new browser holds, which then adds its
+own device wrap (rung 1) so it never needs asking again.
+
+**The exchange** (one-shot P-256 keys on both sides, private halves
+non-extractable; byte strings base64url; `H1`/`H2` are SHA-256 with the
+labels `eleven-approve-commit-v1` / `eleven-approve-sas-v1` prefixed):
+
+1. New device N: `POST /api/approvals {commit = H1(pubN ‖ nonceN)}`.
+2. Approver A, on the person's "Review": pins that commitment, then
+   `POST …/contribute {pubA, nonceA}`.
+3. N sees pubA/nonceA and `POST …/reveal {pubN, nonceN, label}` — its name
+   ("Safari on Mac") ECIES-sealed to pubA, so the relay never reads it.
+4. A checks `H1(pubN ‖ nonceN)` against the commitment it pinned in step 2
+   (never anything the relay says later); a mismatch is refused outright —
+   there is no Approve button for it.
+5. Both screens show `code = uint32be(H2(pubN ‖ nonceN ‖ pubA ‖ nonceA)[0..4])
+   mod 10⁶`, as "123 456".
+6. On A, the person taps **Approve** (codes match): `POST …/approve {wrap}`,
+   `wrap = pubA ‖ iv ‖ AES-GCM(HKDF(ECDH(privA, pubN), "", "lchat-thread-wrap"), DEK)`
+   — the existing ECIES layout, with the approver's *committed* key standing
+   in for the ephemeral one.
+7. On N, the person taps **The codes match**; only once that tap AND the
+   approval are both in does N `POST …/claim` (single use — the request is
+   deleted), check `wrap[0..65] == pubA`, unwrap, open the blob, and add its
+   own device wrap.
+
+**Threat analysis — a compromised home server (the relay).** It sees every
+value in transit and can drop, delay, replay or forge any of them. It never
+receives a usable key: pubN/pubA are public, nonces are public once revealed,
+the label and the DEK only ever travel ECIES-encrypted to keys whose private
+halves never leave the browsers. To get the DEK it must make A wrap to a key
+*it* holds; to plant a DEK it knows (so N later saves new spaces under it) it
+must make N accept a wrap *it* made. Both mean sitting in the middle with its
+own keys — and then the two screens show codes computed over different
+inputs:
+
+- **Why naive codes fail.** If the code were just `H(pubN)` truncated, the
+  relay could generate keys offline until its own key's code collides with
+  the real one (~10⁶ tries — seconds). That's grinding; the commitment
+  removes it.
+- **Why commit-then-reveal holds.** Toward A, the relay must present a
+  commitment (its fake N) *before* A picks nonceA; A pins it, so the relay
+  can't change pubN′/nonceN′ after seeing nonceA — A's code is then fixed by
+  a random value the relay didn't control. Toward N, the relay must present
+  pubA′/nonceA′ *before* N reveals nonceN (hidden behind the commitment, 256
+  bits) — so N's code is random from the relay's view when it commits. The
+  two codes agree with probability 10⁻⁶ per attempt, and every attempt is a
+  visible mismatch on a person's two screens, on a single-use request.
+  (This is the standard MANA-IV / Vaudenay SAS construction.)
+- **Why both taps.** A's Approve guards the DEK going *out* to a key the
+  person can't see. N's "The codes match" guards N against adopting a DEK the
+  relay chose by impersonating an approver (it could answer N on its own with
+  any pubA′ it likes; only the person's comparison catches that). N's wrap
+  check (`wrap[0..65] == pubA`) ties what N adopts to the pubA its code
+  covered, so the relay can't swap the wrap after the codes matched.
+- **What the relay CAN do:** deny service (drop requests, decline them,
+  expire them) — it can do that to the whole account already; learn that an
+  approval happened and when (timing metadata, like any sign-in); and show A
+  a bogus request — harmless, because a request nobody is making shows a code
+  nobody can match (the card says "Only approve it if you're signing in there
+  right now").
+- **A stolen sign-in.** Someone who passed an identity anchor (a phished
+  email code) can *ask*. They still need the person to approve on a device
+  they hold and to read them the code — the same social-engineering surface
+  as every approve-on-your-phone flow; the copy names the risk.
+- **The relay's own limits:** link-token auth for every call, requests scoped
+  to one account (another account's id reads as 404), a device can't approve
+  itself, the first approver wins and only it can approve, the commitment is
+  re-checked server-side (hygiene, not trust), 10-minute TTL, at most 3 live
+  requests per account, opening throttled per account (5, then one per two
+  minutes — per account, not per IP, because behind the router every caller
+  shares one address), 2 KiB bodies, points validated on-curve, the wrap's
+  length and sender checked. State is in memory only (a restart means asking
+  again; ciphertext never touches disk). Polls authenticate through a 30-second
+  cache so an object-store backend doesn't pay two reads per poll; writes
+  always authenticate against the store.
+
+**Wire contract** — `home/test/approve.vectors.json`, read by the web
+(`home/test/approvals.test.mjs`), the relay (`home/approvals_test.go`) and
+LChatCore (`ApproveVectorTests.swift`, against `HomeApproval.swift`).
+
+**Owed — natives (iOS first, Mac in the same change).** The wire helpers are
+in LChatCore and pinned; what's left is UI plus HTTP:
+
+1. *Approve* on iOS/Mac: while the spaces list is visible, poll `GET
+   /api/approvals` (15 s, and on foreground); show "A browser is asking to
+   open your spaces" → Review → contribute → wait for the reveal → verify the
+   commitment you pinned → show the code + "Approve <label>?" → wrap with
+   `HomeApproval.wrapForNewDevice(dek:pubN:privA:)` from the keychain DEK.
+2. *Consume* on iOS/Mac (a native that signed in with Apple/email/OIDC and
+   finds a sealed list): open a request, show the code and "The codes match",
+   claim, `HomeApproval.openHandover`, then store the DEK in the keychain as
+   any other unlock does.
+3. *Fresh anchor accounts* (the open question from #1556): a brand-new
+   Apple/email/OIDC account on iOS/Mac has no vault, and nothing native
+   creates one. The natives must mirror the web: mint the DEK in the app,
+   keep it in the keychain, write the first blob when the first space is
+   saved — and also add a `device/<id>` entry (the DEK `ECIES.wrap`ped to an
+   app-held P-256 key, plus an `obj.devices[id] = {label, pub, added}`
+   label) so the account is never keyless and the web lists the app under
+   *Your devices*. Format: `home/test/vault-keys.vectors.json`.
+4. Push ("Approve this Mac?") instead of polling, once there's a home → device
+   push path. A device-local notification while the app is open is enough for
+   v1.
+
+🤖 **Built natively (PR `native-approve-device`, stacked on this one): items
+1–3, iOS and Mac together; item 4 (push) is still owed.** LChatCore carries
+the shared logic so the two apps stay thin:
+
+- `HomeDeviceKey` — the app's own P-256 device key (keychain, ThisDeviceOnly,
+  wiped at sign-out), the keys-map naming, the DEK check value and its
+  trusted list (the same substitution refusal as the web), and the label —
+  "Eleven on iPhone" / "Eleven on Mac", parallel to "Safari on Mac".
+- `HomeDeviceSync` — `landAnchor` (the web's `enterAnchorSession`: a fresh or
+  vault-less account mints its DEK on the device, marked `fresh` on the
+  session; a vault holding this device's trusted wrap opens silently; else
+  sealed), the first vault (written by the first space save with
+  `If-Match: 0`, this device's wrap + label as its one way in; if another
+  device's vault won the race the fresh session demotes to sealed instead of
+  overwriting anything), the device wrap added at every unlock moment (cap
+  20, refuse never evict), and sign-out's header-only retirement of it
+  (never the last way in — sign-out warns inline when this device IS the
+  only way in).
+- `HomeApprovalFlow` / `HomeApprovalModels` / `HomeApprovalViews` — the two
+  state machines (twins of `approvals.js`, ported test for test), the relay
+  calls, and the shared SwiftUI surfaces. The approver's copy names an app by
+  its device ("Approve this iPhone?") and a browser by its name ("Approve
+  Safari on Mac?").
+
+Where it shows: the sealed landing leads with "Approve from a device you
+already use" (iOS first run and the add-from-link sign-in step; the spaces
+home's "Unlock your spaces" sheet; the Mac's first run, Settings and the
+locked pane), with the passkey demoted beneath it. An unlocked app polls its
+inbox every 15 s while in the foreground (iOS) or active (Mac, one inbox for
+all windows) and shows a request inline — above the spaces list and the chat
+list on iOS, above the detail pane on the Mac — plus "Approve a new device"
+in the account menu (iOS) or the rail's menu (Mac), badged while one waits.
 
 ## Handoff: onboarding that travels
 
@@ -385,10 +617,14 @@ Status per item as of 2026-07-22:
    web-only today), and no `/invite` route exists.
 1. **SiwA + synced DEK** on iOS/Mac; web gains approve-from-phone.
    Identity-first onboarding lands with it — the vault becomes the handoff
-   bus and web↔native jumps stop losing fidelity. — **partially shipped**:
+   bus and web↔native jumps stop losing fidelity. — 🤖 **the web's
+   device-held key is built** (2026-09-25, rung 1 for browsers), and
+   **approve-from-another-device is built web↔web** (2026-10-03) and 🤖
+   **natively** (PR `native-approve-device`: approve + consume on iOS and
+   Mac, any mix with the web; push still owed). **Partially shipped**
+   otherwise:
    SiwA is live on web + both natives; the synced DEK is merged behind an
-   off flag (#1144, device matrix owed); approve-from-phone and the
-   identity-first ordering are not built. The web doors overshot the plan —
+   off flag (#1144, device matrix owed). The web doors overshot the plan —
    Google/Microsoft/GitHub ship too; natively their server legs
    (`elevenmessenger://home-oidc`) are done and the client halves are open.
 2. **Guardian-managed members + the recovery-passkey offer** (the family

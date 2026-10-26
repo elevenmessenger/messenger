@@ -31,10 +31,11 @@ import (
 // maxBlobBytes caps a blob upload. The client pads the plaintext to a fixed
 // 16 KiB before encrypting (see web/static/crypto.js), so every blob's
 // ciphertext is the same size; the extra headroom here is the envelope header
-// (one wrapped DEK per enrolled passkey) plus AES-GCM overhead. The cap is a
-// hard abuse control, not a privacy boundary — sizes below it are already
-// uniform by construction.
-const maxBlobBytes = 18 << 10
+// (one wrapped DEK per enrolled passkey, and 🤖 one ~200-byte ECIES wrap per
+// browser that holds a device key — devicekey.js caps those at 20) plus
+// AES-GCM overhead. The cap is a hard abuse control, not a privacy boundary —
+// sizes below it are already uniform by construction.
+const maxBlobBytes = 24 << 10
 
 //go:embed web/pages/*.html web/static/*
 var webFS embed.FS
@@ -106,6 +107,9 @@ type Server struct {
 	// so the page that launched one can poll for the finish. In-memory: if this
 	// server ever runs replicated, move the marks into the store.
 	enrol *enrolMarks
+	// approvals relays approve-from-another-device requests (approvals.go):
+	// opaque values between two browsers of one account, in memory only.
+	approvals *approvals
 	// infrastructureDir is an optional on-disk directory serving the
 	// planet-scale operations guide (docs/planet-scale-guide/ in the repo) at
 	// /infrastructure/ — read from disk, not embedded: go:embed can't reach
@@ -357,6 +361,7 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 		pageHashes:  inlineScriptHashes(page),
 		origin:      strings.TrimRight(origin, "/"),
 		enrol:       newEnrolMarks(),
+		approvals:   newApprovals(),
 	}, nil
 }
 
@@ -525,6 +530,21 @@ func (s *Server) handler() http.Handler {
 	// surface (#1098) builds on these.
 	mux.HandleFunc("GET /api/anchors", s.listAnchorsHandler)
 	mux.HandleFunc("DELETE /api/anchors/{kind}/{id}", s.deleteAnchorHandler)
+
+	// 🤖 Approve from a device you already use (approvals.go, rung 3): a
+	// link-token-authenticated relay between two browsers of one account.
+	// Deliberately OUTSIDE the shared ceremony limiter (behind the router
+	// every caller is one address, and polls would drain it): opening a
+	// request is throttled per ACCOUNT instead, and the live-request cap plus
+	// the one-way state machine bound everything else.
+	mux.HandleFunc("POST /api/approvals", s.approvalCreate)
+	mux.HandleFunc("GET /api/approvals", s.approvalList)
+	mux.HandleFunc("GET /api/approvals/{id}", s.approvalGet)
+	mux.HandleFunc("POST /api/approvals/{id}/contribute", s.approvalContribute)
+	mux.HandleFunc("POST /api/approvals/{id}/reveal", s.approvalReveal)
+	mux.HandleFunc("POST /api/approvals/{id}/approve", s.approvalApprove)
+	mux.HandleFunc("POST /api/approvals/{id}/claim", s.approvalClaim)
+	mux.HandleFunc("DELETE /api/approvals/{id}", s.approvalCancel)
 
 	// Account merge (merge.go, #1098): both-sides-proofs-gated. The client
 	// unions the vaults and empties the absorbed one FIRST; this then moves

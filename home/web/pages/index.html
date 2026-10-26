@@ -164,6 +164,29 @@
   /* The sealed-list prompt (an email/Apple sign-in that can't decrypt yet). */
   #vault-sealed { margin-top: 6px; }
   #vault-sealed button { width: 100%; }
+  #vault-sealed .create-sub { margin: 0 0 12px; text-align: left; }
+  /* 🤖 The quiet "only this browser can open your spaces" nudge and the
+     sign-out guard: inline cards that take layout space (never floating),
+     under the list they're about. */
+  .unlock-card {
+    margin-top: 16px; padding: 12px 14px; border-radius: 14px;
+    background: var(--quiet); color: var(--ink); font-size: 14px; line-height: 1.45;
+  }
+  .unlock-card.hidden { display: none; }
+  .unlock-card p { margin: 0 0 10px; }
+  .unlock-card .actions { gap: 8px; }
+  #devices { text-align: center; }
+  #devices .devices-foot { margin-top: 14px; }
+  /* 🤖 Approve from a device you already use: both screens show the same
+     6-digit code, big and monospaced so it's easy to compare at a glance. */
+  .sas-code {
+    margin: 4px 0 12px; text-align: center; font-size: 30px; font-weight: 650;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    letter-spacing: .08em; font-variant-numeric: tabular-nums; color: var(--ink);
+  }
+  .sas-code.hidden { display: none; }
+  .approve-title { font-weight: 600; }
+  #vault-sealed #approve-start { margin-top: 10px; }
   /* The reassurance sits OUTSIDE the card, under it. */
   /* The invite card is a guest, not the host: veiled with the rest during
      boot/compose, and its fade TRAILS the main card's reveal by a beat. */
@@ -970,6 +993,7 @@
     <p class="create-sub" id="join-key-note"></p>
     <div class="actions">
       <button id="join-key-go" type="button">Continue</button>
+      <button id="join-key-approve" class="secondary hidden" type="button">Approve from a device you already use</button>
       <button id="join-key-skip" class="passkey-link" type="button">Not now</button>
     </div>
     <p class="status" id="join-key-status" aria-live="polite"></p>
@@ -992,20 +1016,87 @@
                 aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="8" cy="3" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="8" cy="13" r="1.5"/></svg></button>
         <div id="account-menu" class="menu-pop hidden" role="menu" aria-label="Account menu">
           <button id="how-signin" type="button" role="menuitem">Sign-in options</button>
+          <button id="open-devices" type="button" role="menuitem">Your devices</button>
           <button id="signout" type="button" role="menuitem">Sign out</button>
         </div>
       </div>
     </div>
     <input id="space-search" class="hidden" type="search" inputmode="search"
            autocomplete="off" spellcheck="false" placeholder="Search spaces" aria-label="Search your spaces">
-    <!-- The sealed-list state (an email/Apple sign-in): the account is real and
-         the token works, but the list only opens under a passkey's PRF — the
-         identity-vs-key split, made visible. The prompt IS the trigger. -->
+    <!-- The sealed-list state (an email/Apple sign-in on a browser that
+         can't open the list yet): the account is real and the token works,
+         but the key lives on the person's devices — the identity-vs-key
+         split, made visible. 🤖 Once any way unlocks it here, this browser
+         keeps its own wrap and never lands sealed again. -->
     <div id="vault-sealed" class="hidden">
+      <p class="create-sub" id="sealed-note">Your spaces are saved, but this browser can’t open them yet. Approve it from a device you already use, or unlock with another way you’ve set up — once, and it’ll remember.</p>
+      <button id="approve-start" type="button">Approve from a device you already use</button>
+      <!-- 🤖 The new-browser half of approve-from-device (approvals.js):
+           the waiting line, then the code to compare, then "The codes
+           match" — this browser only adopts the key after that tap AND the
+           other device's approval. -->
+      <div id="approve-new" class="unlock-card hidden" role="region" aria-labelledby="approve-new-title">
+        <p id="approve-new-title" class="approve-title" aria-live="polite"></p>
+        <p class="sas-code hidden" id="approve-new-code"></p>
+        <div class="actions">
+          <button id="approve-new-match" class="hidden" type="button">The codes match</button>
+          <button id="approve-new-cancel" class="passkey-link" type="button">Cancel</button>
+        </div>
+      </div>
       <button id="unlock-passkey" type="button" class="secondary"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>Unlock your spaces with your passkey</button>
     </div>
+    <!-- 🤖 The approving half (approvals.js): an unlocked list notices another
+         browser of this account asking, and — after the person compares the
+         code on both screens — hands it the key. -->
+    <div id="approve-card" class="unlock-card hidden" role="region" aria-labelledby="approve-card-title">
+      <p id="approve-card-title" class="approve-title" aria-live="polite"></p>
+      <p id="approve-card-note"></p>
+      <p class="sas-code hidden" id="approve-card-code"></p>
+      <div class="actions">
+        <button id="approve-card-go" type="button"></button>
+        <button id="approve-card-no" class="secondary" type="button"></button>
+      </div>
+    </div>
     <div id="spaces"></div>
+    <!-- 🤖 The gentle nudge: shown while exactly one thing can open this
+         vault (this browser). Dismissable for a while; never blocking. -->
+    <div id="unlock-nudge" class="unlock-card hidden" role="region" aria-label="Another way to unlock">
+      <p>Only this browser can open your saved spaces. Add another way to unlock them, so losing it never locks you out.</p>
+      <div class="actions">
+        <button id="unlock-nudge-add" class="secondary" type="button">Add another way to unlock</button>
+        <button id="unlock-nudge-later" class="passkey-link" type="button">Not now</button>
+      </div>
+    </div>
+    <!-- 🤖 The sign-out guard: signing out deletes this browser's key, and
+         when it's the ONLY thing that opens the vault that would lock the
+         saved list for good — so say so first, inline. -->
+    <div id="signout-guard" class="unlock-card hidden" role="region" aria-labelledby="signout-guard-text">
+      <p id="signout-guard-text">This browser is the only thing that can open your saved spaces. If you sign out now, they can’t be opened again.</p>
+      <div class="actions">
+        <button id="signout-guard-add" class="secondary" type="button">Add another way to unlock first</button>
+        <button id="signout-guard-go" class="btn-danger" type="button">Sign out anyway</button>
+        <button id="signout-guard-cancel" class="passkey-link" type="button">Cancel</button>
+      </div>
+    </div>
     <p class="status" id="vault-status"></p>
+  </div>
+
+  <!-- 🤖 Your devices: every browser that can open the saved list on its
+       own (its wrap is in the vault — devicekey.js), newest last, this one
+       marked. Rows come from the decrypted vault; labels are E2EE. Remove
+       arms an inline are-you-sure, like Sign-in options. -->
+  <div id="devices" class="hidden screen">
+    <button id="devices-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title" id="devices-title" tabindex="-1">Your devices</h2>
+    <p class="create-sub">Signing in proves it’s you. These devices hold the key that opens your saved spaces.</p>
+    <div id="devices-list"></div>
+    <p class="anchor-note devices-foot" id="devices-note"></p>
+    <div class="actions devices-foot">
+      <button id="devices-add" class="secondary" type="button">Add another way to unlock</button>
+    </div>
+    <p class="anchor-note devices-foot">A key in your password manager or on a security key works too — and keeps working even if you lose every device.</p>
+    <p class="anchor-note devices-foot">Signing in on another browser? Approve it from here when it asks — you’ll see the same code on both screens.</p>
+    <p class="status" id="devices-status"></p>
   </div>
 
   <!-- Sign-in options (issue #1098): every way into this account, reached

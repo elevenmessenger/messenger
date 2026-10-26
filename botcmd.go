@@ -22,6 +22,7 @@ func runBotCmd(args []string) {
 
 commands:
   provision   claim an agent invite and write the bot's session file
+  invite      mint an agent invite for Claude or Eleven, from anywhere (prints T)
   run         run the live sidecar: connect each identity and follow its recipe
               (command floor + model + connected-services; the standard pair zero-config)`)
 		os.Exit(2)
@@ -29,6 +30,8 @@ commands:
 	switch args[0] {
 	case "provision":
 		runBotProvision(args[1:])
+	case "invite":
+		runBotInvite(args[1:])
 	case "announce":
 		// Retired: the server announces its own changelog now (announce.go) —
 		// admins get a push and read the notes in the Admin app's update stream.
@@ -38,6 +41,39 @@ commands:
 	default:
 		die("bot: unknown command %q", args[0])
 	}
+}
+
+// runBotInvite mints one agent invite against an instance's admin API and
+// prints the bare invite secret T (what LCHAT_INVITE / LCHAT_ELEVEN_INVITE
+// hold) on stdout — nothing else goes to stdout, so it pipes straight into a
+// secret store. `add-bot` does the same minting on a router box, where it can
+// read the admin token from the instance's env file; this is the off-box
+// door, for hosts with no box to stand on (a CARLOS sidecar is configured
+// entirely through `carlos env`/`carlos secrets` — deploy/ops-carloku.sh).
+// The admin token comes from the environment, never a flag (process table).
+func runBotInvite(args []string) {
+	fs := flag.NewFlagSet("bot invite", flag.ExitOnError)
+	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
+	model := fs.String("model", "", "LCHAT_MODEL the bot advertises (optional)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	admin := strings.TrimSpace(os.Getenv("LCHAT_ADMIN_TOKEN"))
+	if *base == "" || admin == "" {
+		die("bot invite: set -base (or LCHAT_BASE) and LCHAT_ADMIN_TOKEN")
+	}
+	var spec botIdentitySpec
+	switch fs.Arg(0) {
+	case "Claude":
+		spec = claudeIdentity
+	case "Eleven":
+		spec = elevenIdentity
+	default:
+		die("bot invite: name the identity — Claude or Eleven")
+	}
+	t, err := mintAgentInvite(strings.TrimRight(*base, "/"), admin, spec.label, spec.desc, *model)
+	if err != nil {
+		die("bot invite: %v", err)
+	}
+	fmt.Println(t)
 }
 
 // runBotRun is the live runtime (agent/runtime.mjs's core in Go): connect over

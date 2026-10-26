@@ -187,11 +187,28 @@ To go live (needs a paid Apple Developer membership):
 
 Both apps are one product and mint together, from the same version and build
 number, off `main` (never a feature branch — a shipped build must match the
-repo). Each has one committed script; neither takes a secret on argv:
+repo). 🤖 The whole mint is one command:
+
+```sh
+# 1. land the release's changelog entry on main:
+#    changelog/<date>-native-0-9-13.md  (one file covering everything in the build)
+# 2. from an up-to-date, clean main:
+./deploy/ops native --dry-run     # shows the version, build, notes and Xcode it will use
+./deploy/ops native               # iPhone to TestFlight (internal), then the Mac to Sparkle
+./deploy/ops native --external    # …and submit the iPhone build for external beta review
+```
+
+It picks the next patch version after the live Mac release (`--version` for a
+bigger bump), the next build number past both the Mac appcast and App Store
+Connect, the notes from that changelog entry, a stable Xcode, and the App Store
+Connect + Sparkle keys from Bitwarden (`deploy/vault-items.sh`) — asking only
+for the master password. `--only ios|mac` mints one app. Underneath it drives
+the two committed scripts, which still work alone; neither takes a secret on
+argv:
 
 ```sh
 export LCHAT_ASC_KEY_PATH=... LCHAT_ASC_KEY_ID=... LCHAT_ASC_ISSUER_ID=...
-export LCHAT_RELEASE_NOTES_MD=changelog/<the entry for this build>.md
+export LCHAT_RELEASE_NOTES_MD=/absolute/path/to/changelog/<the entry>.md
 
 ios/release-ios.sh 0.9.0 1 --external   # archive -> TestFlight -> review
 LCHAT_SPARKLE_KEY_FILE=... ios/release-mac.sh 0.9.0 1   # notarize -> DMG -> appcast

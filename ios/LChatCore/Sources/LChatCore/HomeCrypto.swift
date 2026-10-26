@@ -105,7 +105,19 @@ public enum HomeCrypto {
     /// Seal a JSON obj (raw bytes) under the DEK, packed with the wrapped-key
     /// header. `keys` is [credentialId: wrappedDEK].
     public static func sealBlob(objJSON: Data, dek: SymmetricKey, keys: [String: String]) throws -> Data {
-        let body = try encryptBytes(key: dek, pad(objJSON))
+        try pack(keys: keys, body: encryptBytes(key: dek, pad(objJSON)))
+    }
+
+    /// 🤖 Re-header an envelope: the same encrypted body under a new keys map
+    /// — the web's rekeyEnvelope. Needs no DEK, so a sign-out can retire this
+    /// device's wrap without opening anything.
+    public static func rekey(_ bytes: Data, keys: [String: String]) throws -> Data {
+        try pack(keys: keys, body: unpack(bytes).body)
+    }
+
+    static func pack(keys: [String: String], body: Data) throws -> Data {
+        // Never a keyless envelope: nothing could ever open it again.
+        guard !keys.isEmpty else { throw HomeCryptoError.noKeys }
         let header = try JSONSerialization.data(withJSONObject: ["keys": keys],
                                                 options: [.sortedKeys])
         var out = magic
@@ -119,4 +131,4 @@ public enum HomeCrypto {
     public static func generateDEK() -> SymmetricKey { SymmetricKey(size: .bits256) }
 }
 
-public enum HomeCryptoError: Error { case badBlob, tooLarge }
+public enum HomeCryptoError: Error { case badBlob, tooLarge, noKeys }

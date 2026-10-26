@@ -92,6 +92,9 @@ public enum DEKSync {
     public static func writeIfEligible(client: HomeClient = HomeClient()) async {
         guard enabled else { return }
         guard let session = HomeSessionStore.load(), session.dek != nil else { return }
+        // 🤖 A DEK minted for a vault not written yet may still lose the race
+        // to another device's vault — sync it once it's real (the launch call).
+        guard session.fresh != true else { return }
         guard let anchors = try? await client.anchors(token: session.token) else { return }
         guard let siwa = anchors.first(where: { $0.kind == "siwa" }) else {
             clear() // the gate is gone — the key must not keep travelling

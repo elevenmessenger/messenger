@@ -24,7 +24,8 @@ export function reuseCandidate(store) {
 // ceremony card mid-join. Parking the wrapped keys lets it write the FIRST
 // list itself, under exactly those keys — silently.
 //
-// The wrapped keys are ciphertext (each opens only under its passkey's PRF),
+// The wrapped keys are ciphertext (each opens only under its passkey's PRF,
+// or — a device wrap — only under this browser's own non-extractable key),
 // and the DEK they wrap already sits beside them in this tab's
 // sessionStorage; the record is pinned to that DEK so a stale park from an
 // earlier sign-in in this tab can never seal a list under the wrong keys.
@@ -46,4 +47,24 @@ export function pendingKeysFor(store, dek) {
   if (entries.length < 1 || entries.length > 8) return null;
   if (!entries.every(([id, w]) => typeof id === "string" && id && typeof w === "string" && w)) return null;
   return Object.fromEntries(entries);
+}
+
+// 🤖 liveToken finds a signed-in home session for this browser: this tab's
+// token first, else the stay-signed-in token home.js persists (localStorage
+// home_session + home_session_expires, still inside its 30 days). A token
+// alone never unlocks anything — enroll.js pairs it with this browser's
+// device key (devicekey.js), or falls back to the ceremony — and it's
+// validated against the server before any use. "" when there's none.
+export function liveToken(sessionStore, localStore, now = Date.now()) {
+  try {
+    const tab = (sessionStore && sessionStore.getItem("home_token")) || "";
+    if (tab) return tab;
+  } catch { /* fall through to the persisted session */ }
+  try {
+    const exp = Number((localStore && localStore.getItem("home_session_expires")) || "");
+    const s = JSON.parse((localStore && localStore.getItem("home_session")) || "null");
+    return s && typeof s.token === "string" && s.token && exp > now ? s.token : "";
+  } catch {
+    return "";
+  }
 }
