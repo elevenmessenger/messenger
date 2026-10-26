@@ -346,10 +346,14 @@ public final class ThreadStore: ObservableObject {
         if roster != folded.people { roster = folded.people }
         verifyInviteBindings() // KT: check any invitees we hold bind keys for (#573)
         rosterLabels = folded.rosterLabels
-        nicknames = folded.nicknames
+        // 🤖 Same rule for the two per-viewer maps below: they almost never
+        // change between passes, but a bare assignment still fires
+        // objectWillChange — which re-ran every mounted chat screen (and the
+        // Mac feed it rebuilds) after every message anywhere in the space.
+        if nicknames != folded.nicknames { nicknames = folded.nicknames }
         if let nf = nickFetch, nf.version >= nicknamesVersion { nicknamesVersion = nf.version }
         displayLabels = folded.displayLabels
-        mutedPeople = folded.mutedPeople
+        if mutedPeople != folded.mutedPeople { mutedPeople = folded.mutedPeople }
         if let pf = prefsFetch, pf.version >= prefsVersion { prefsVersion = pf.version }
         pushMutedPeople()
         // A save that failed earlier left ops queued — retry off this refresh
@@ -1058,7 +1062,8 @@ public final class ThreadStore: ObservableObject {
             switch await api.postPrefs(blob: built.sealed, version: version) {
             case .ok(let v):
                 prefsVersion = v
-                mutedPeople = built.merged // adopt another device's writes too
+                // Adopt another device's writes too — publishing only a real change.
+                if mutedPeople != built.merged { mutedPeople = built.merged }
                 // Clear only what this save wrote — an op re-set mid-save stays.
                 for (uid, on) in included where mutedOps[uid] == on {
                     mutedOps.removeValue(forKey: uid)
@@ -2015,6 +2020,7 @@ public final class ThreadStore: ObservableObject {
         await refresh()
         threads.removeAll { $0.id == thread.id }
         NativeFeedModelCache.shared.remove(instance: instance.id, thread: thread.id)
+        ComposerDraftStore.shared.remove(instance: instance.id, thread: thread.id)
         await MessageStore.shared.clear(instance: instance.id, thread: thread.id)
         let rows = threads
         let origin = instance.origin

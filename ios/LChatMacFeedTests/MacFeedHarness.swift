@@ -46,9 +46,17 @@ class MacFeedTestCase: XCTestCase {
     var window: NSWindow?
 
     override func tearDown() {
+        retireWindow()
+        super.tearDown()
+    }
+
+    // 🤖 Unmount the feed, not just hide it: an ordered-out window keeps its
+    // NativeFeedView alive — event monitors, settle loops and all — for the
+    // rest of the test process, and the scale tests mount dozens of them.
+    func retireWindow() {
+        window?.contentView = nil
         window?.orderOut(nil)
         window = nil
-        super.tearDown()
     }
 
     // ---- content -------------------------------------------------------
@@ -100,11 +108,16 @@ class MacFeedTestCase: XCTestCase {
 
     // Mounts the feed and pumps until its opening pin has revealed it — the
     // offset resting at the content's end.
-    func mount(_ model: ChatFeedModel, _ thread: ChatThread, app: MacAppState? = nil, width: CGFloat = 520) -> NSScrollView {
+    // 🤖 `instance` turns on the per-space features (scroll memory among
+    // them) — nil keeps the mount minimal, as most tests want.
+    func mount(_ model: ChatFeedModel, _ thread: ChatThread, app: MacAppState? = nil, width: CGFloat = 520,
+               instance: SavedInstance? = nil) -> NSScrollView {
+        let app = app ?? MacAppState()
         let feed = NativeFeedView(model: model, thread: thread, myUserId: "me",
                                   isGroup: false, isActive: true, roster: [],
+                                  instance: instance, app: app,
                                   mentionAvatar: { _ in nil })
-            .environmentObject(app ?? MacAppState())
+            .environmentObject(app)
         let host = NSHostingView(rootView: FeedHost(knobs: knobs, feed: AnyView(feed)))
         let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: width, height: 640),
                          styleMask: [.titled], backing: .buffered, defer: false)

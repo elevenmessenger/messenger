@@ -68,6 +68,11 @@ public struct ReplyThreadView<Row: View>: View {
     // re-aim at a target the reader has since scrolled away from. A fresh
     // tick (the container re-aiming) is a new request and lands again.
     @State private var landedJump: (id: Int64, tick: Int)?
+    // 🤖 This view's key on the model's history-trim hold: it renders from
+    // model.messages (and may have paged its root in), so a trim while it is
+    // open would pull the thread out from under the reader. One key per
+    // mount, so two open views can't release each other's hold.
+    @State private var trimHoldKey = "replythread|" + UUID().uuidString
 
     public init(model: ChatFeedModel, rootID: Int64,
                 isGroup: Bool, transcript: Bool = false, swipeDownCloses: Bool = false,
@@ -120,6 +125,8 @@ public struct ReplyThreadView<Row: View>: View {
             if empty, !paging { onClose() }
         }
         .task(id: rootID) { await pageInRoot() }
+        .onAppear { model.setTrimHold(trimHoldKey, true) }
+        .onDisappear { model.setTrimHold(trimHoldKey, false) }
     }
 
     // The overlay's floating card: the shared content wrapped in the frosted
@@ -248,6 +255,7 @@ public struct ReplyThreadView<Row: View>: View {
                         .onDisappear { bottomVisible = false }
                 }
                 .padding(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
+                .threadHoverSurface()
             }
             .defaultScrollAnchor(.bottom)
             // Follow the newest reply like the feed does, but only when
@@ -345,5 +353,18 @@ public struct ReplyThreadView<Row: View>: View {
         if !Task.isCancelled, model.messages.contains(where: { $0.id == rootID }) {
             onRootPaged?()
         }
+    }
+}
+
+private extension View {
+    // 🤖 The Mac's gather rows in this list (the container's MessageRowHover)
+    // hover through one tracker for the list, like the feed's. Pointer hover
+    // is a Mac thing here; iOS (and iPad pointers) get the list unchanged.
+    @ViewBuilder func threadHoverSurface() -> some View {
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        messageHoverSurface()
+        #else
+        self
+        #endif
     }
 }

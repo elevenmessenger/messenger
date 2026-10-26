@@ -15,9 +15,24 @@ struct RailProfileAvatar: Equatable {
 struct RailProfileAvatarKey: PreferenceKey {
     static var defaultValue: RailProfileAvatar? { nil }
     static func reduce(value: inout RailProfileAvatar?, nextValue: () -> RailProfileAvatar?) {
+        #if DEBUG
+        WindowPreferenceCounters.railProfileReduces &+= 1
+        #endif
         if let next = nextValue() { value = next }
     }
 }
+
+#if DEBUG
+// 🤖 How often SwiftUI combined the window-level preference keys — the perf
+// gates' counters (FeedPerfGateTests, docs/performance.md). A read at the
+// window root combines its key across every view beneath it, so with a long
+// feed mounted this count grows with the feed's rows: that is the signature
+// of #1572's rail-tooltip walk, readable as a number instead of a profile.
+enum WindowPreferenceCounters {
+    nonisolated(unsafe) static var railTooltipReduces = 0
+    nonisolated(unsafe) static var railProfileReduces = 0
+}
+#endif
 
 // The chat consumes the window's assigned size; it must not determine the
 // window's minimum/ideal size. In particular, the lazy transcript's minimum
@@ -45,10 +60,22 @@ struct RootView: View {
     @EnvironmentObject var app: MacAppState
     @AppStorage("nativeTheme") private var themeName = "classic"
     @Environment(\.colorScheme) private var colorScheme
+    // 🤖 The hovered rail icon's tooltip, lifted out of the Sidebar's own
+    // preference (see body). Held in @State as a plain reference so a hover
+    // re-renders only RailTooltipOverlay, never this whole window.
+    @State private var railTooltip = RailTooltipModel()
 
-    // Chats whose pane has been created. Once opened, a pane stays mounted
-    // (just hidden) so switching back is instant — models stay parked, sockets live.
-    @State private var activated: Set<SavedChat.ID> = []
+    // 🤖 Chats whose pane is mounted, most-recently-selected first, capped at
+    // `mountedLimit` — the selected space plus the two before it. A parked
+    // pane stays mounted (just hidden) so hopping between a few spaces is
+    // instant; past that, each pane costs a feed + store observation per
+    // space visited, so older ones unmount. Unmounting silences nothing: the
+    // space's store + socket live on MacSpaceLive (app.spaceLives), and the
+    // pane comes back on the chat (and, via the feed cache, the scroll
+    // position) it left. Session-only and per window, deliberately not
+    // app.recent — that list is persisted and shared across windows.
+    @State private var mounted: [SavedChat.ID] = []
+    private let mountedLimit = 3
 
     // Drives the first-run "Sign in" ceremony (empty rail only). Settings owns
     // its own MacHomeSignIn; both read the same Keychain session.
@@ -93,6 +120,17 @@ struct RootView: View {
     var body: some View {
         HStack(spacing: 0) {
             Sidebar()
+                // 🤖 Read the tooltip HERE, scoped to the rail that publishes
+                // it. Read at the window root (overlayPreferenceValue), SwiftUI
+                // combined the key across the whole window on every update —
+                // every row of every mounted feed (a plain VStack lays them
+                // all out) — which a chat-switch profile showed as ~23% of
+                // main-thread time in RailTooltipKey.reduce alone.
+                .onPreferenceChange(RailTooltipKey.self) { [railTooltip] info in
+                    MainActor.assumeIsolated {
+                        if railTooltip.info != info { railTooltip.info = info }
+                    }
+                }
                 .frame(width: 76)
                 .padding(.bottom, themeName == "gather" ? 58 : 0)
                 .background(themeName == "gather"
@@ -102,34 +140,10 @@ struct RootView: View {
         }
         .ignoresSafeArea()
         .background(SpaceWindowRegistration(app: app))
-        .coordinateSpace(.named(RailTooltip.space))
-        // Reserve a fixed footer below the scrolling spaces for the active
-        // space's profile. Parked panes publish no avatar preference.
-        .overlayPreferenceValue(RailProfileAvatarKey.self) { profile in
-            if themeName == "gather", let profile {
-                NativeChatView.ThreadAvatar(title: profile.title, source: profile.source, size: 34,
-                    onActivate: {
-                        NotificationCenter.default.post(name: .gatherEditProfile, object: profile.spaceID)
-                    })
-                    .help("Edit Profile")
-                    .accessibilityLabel("Edit Profile")
-                    .frame(width: 76)
-                    .padding(.bottom, 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            }
-        }
-        // The rail is narrow and clips, so the hover label is drawn here, over the
-        // whole window, positioned to the right of the hovered icon.
-        .overlayPreferenceValue(RailTooltipKey.self) { info in
-            Group {
-                if let info {
-                    RailTooltipLabel(text: info.text)
-                        .offset(x: 64, y: info.y - 13)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .allowsHitTesting(false)
-        }
+        // 🤖 The window's preference reads (the profile footer, the rail
+        // tooltip) — one modifier the perf harness mounts too (see
+        // RootWindowChrome).
+        .modifier(RootWindowChrome(railTooltip: railTooltip))
         // Create-a-space takes over the WHOLE window (Paul's call — the sheet
         // read small; the haze and dust want the full stage). Item-based
         // (model != nil), so there's no present-before-content race.
@@ -230,6 +244,20 @@ struct RootView: View {
         return app.instances.first { $0.origin == origin }
     }
 
+    // 🤖 The spaces entitled to a live object: a rail entry WITH a native
+    // identity (the ones that render a NativeChatView, not the locked pane).
+    private var liveSpaceIDs: Set<String> {
+        Set(app.chats.compactMap { nativeInstance(for: $0)?.id })
+    }
+
+    // 🤖 Selecting a space moves it to the front of the mounted LRU; whatever
+    // falls off the end unmounts (its live object carries on).
+    private func noteMounted(_ id: SavedChat.ID) {
+        mounted.removeAll { $0 == id }
+        mounted.insert(id, at: 0)
+        if mounted.count > mountedLimit { mounted.removeLast(mounted.count - mountedLimit) }
+    }
+
     // A rail entry with no native identity: signing in again pulls the key
     // from the member's Eleven account; there is deliberately no web fallback.
     // Sign-in leads, but it is never the only rung — a one-rung ladder reads
@@ -271,14 +299,14 @@ struct RootView: View {
         }
     }
 
-    // Every opened instance stays alive in the ZStack; only the selected one is
-    // visible and interactive. A newly-selected instance is added to `activated`,
-    // so its webview is created once and then cached (its WebSocket stays live in
-    // the background, so switching back shows an up-to-date feed immediately).
+    // 🤖 The recently-used instances stay alive in the ZStack (see `mounted`);
+    // only the selected one is visible and interactive. Every space's live
+    // half (store + socket) is on app.spaceLives either way, so a parked or
+    // unmounted space still has an up-to-date list when you switch back.
     private var detail: some View {
         ZStack {
             ForEach(app.chats) { chat in
-                if activated.contains(chat.id) {
+                if mounted.contains(chat.id) {
                     Group {
                         // Native chat is the ONLY surface — the full-frame
                         // webview (and its paste-a-link join) is gone: the app
@@ -286,7 +314,8 @@ struct RootView: View {
                         // the vault. A chat without one is an out-of-sync
                         // remnant and says so, natively.
                         if let inst = nativeInstance(for: chat) {
-                            NativeChatView(instance: inst, isActive: chat.id == app.selection)
+                            NativeChatView(instance: inst, live: app.spaceLives.live(for: inst),
+                                           isActive: chat.id == app.selection)
                                 .id(inst.id)
                         } else {
                             lockedPane(chat)
@@ -310,22 +339,87 @@ struct RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: app.chats.map(\.id)) { _, ids in
-            activated.formIntersection(ids)
+            mounted.removeAll { !ids.contains($0) }
             if let selected = app.selection, !ids.contains(selected) { app.selection = ids.first }
         }
-        .onAppear { if let s = app.selection { activated.insert(s) } }
-        .onChange(of: app.selection) { _, s in if let s { activated.insert(s) } }
-        // SAFETY NET only — the window-wide AppKit catcher (WindowDropZone,
-        // end of body) claims drags first everywhere it is consulted; this
-        // SwiftUI region keeps the pre-catcher behaviour alive for any drag
-        // path that never reaches it. Still ONE region, never per-pane: the
-        // keep-alive ZStack means overlapping regions, and drop targeting
-        // picks the topmost one regardless of opacity or allowsHitTesting.
-        .onDrop(of: paneDroppableTypes,
-                delegate: PaneDropDelegate(app: app, detailFrame: detailFrame))
-        // …and this net's drop point is region-LOCAL, so its own frame is
-        // what converts it to the global point the router speaks.
-        .trackingFrame(into: detailFrame)
+        // 🤖 A space whose chat or identity went (removed here, or dropped by a
+        // vault tombstone) has its live object torn down — its socket stops.
+        .onChange(of: liveSpaceIDs) { _, ids in app.spaceLives.retain(only: ids) }
+        .onAppear { if let s = app.selection { noteMounted(s) } }
+        .onChange(of: app.selection) { _, s in if let s { noteMounted(s) } }
+        .modifier(DetailDropNet(app: app, detailFrame: detailFrame))
+    }
+}
+
+// 🤖 RootView's WINDOW-LEVEL modifiers — the ones that sit above every
+// mounted feed — as shared ViewModifiers, so the perf harness
+// (LChatMacFeedTests/FeedPerfGateTests) mounts these exact modifiers over a
+// long feed instead of a copy that could drift. A preference read or a drop
+// region at this level makes SwiftUI combine preferences across EVERYTHING
+// beneath it, every row of every feed included: #1572's two fixes (the rail
+// tooltip and the drop safety net below) were each a quarter of the main
+// thread while switching chats, and the feed-only harness couldn't see them.
+// So: anything window-wide that reads a preference or declares a drop region
+// goes in one of these two, where FeedPerfGateTests measures it.
+// (docs/performance.md.)
+struct RootWindowChrome: ViewModifier {
+    let railTooltip: RailTooltipModel
+    @AppStorage("nativeTheme") private var themeName = "classic"
+
+    func body(content: Content) -> some View {
+        content
+            .coordinateSpace(.named(RailTooltip.space))
+            // Reserve a fixed footer below the scrolling spaces for the active
+            // space's profile. Parked panes publish no avatar preference.
+            .overlayPreferenceValue(RailProfileAvatarKey.self) { profile in
+                if themeName == "gather", let profile {
+                    NativeChatView.ThreadAvatar(title: profile.title, source: profile.source, size: 34,
+                        onActivate: {
+                            NotificationCenter.default.post(name: .gatherEditProfile, object: profile.spaceID)
+                        })
+                        .help("Edit Profile")
+                        .accessibilityLabel("Edit Profile")
+                        .frame(width: 76)
+                        .padding(.bottom, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                }
+            }
+            // The rail is narrow and clips, so the hover label is drawn here, over the
+            // whole window, positioned to the right of the hovered icon.
+            .overlay { RailTooltipOverlay(model: railTooltip) }
+    }
+}
+
+// The detail area's drop SAFETY NET, applied to the container holding every
+// mounted pane (RootView.detail).
+struct DetailDropNet: ViewModifier {
+    let app: MacAppState
+    let detailFrame: LiveFrame
+
+    func body(content: Content) -> some View {
+        content
+            // SAFETY NET only — the window-wide AppKit catcher (WindowDropZone,
+            // end of RootView.body) claims drags first everywhere it is
+            // consulted; this SwiftUI region keeps the pre-catcher behaviour
+            // alive for any drag path that never reaches it. Still ONE region,
+            // never per-pane: the keep-alive ZStack means overlapping regions,
+            // and drop targeting picks the topmost one regardless of opacity
+            // or allowsHitTesting.
+            //
+            // 🤖 Attached to an empty background leaf filling the same frame,
+            // not to the container itself: on the container, SwiftUI combined
+            // the drop-configuration preference across every row of every
+            // mounted feed on each update (a chat-switch profile: ~26% of
+            // main-thread time in DropDestinationCustomConfigurationPref.reduce).
+            // The leaf has no children to combine; the region is the same.
+            .background {
+                Color.clear
+                    .onDrop(of: paneDroppableTypes,
+                            delegate: PaneDropDelegate(app: app, detailFrame: detailFrame))
+            }
+            // …and this net's drop point is region-LOCAL, so its own frame is
+            // what converts it to the global point the router speaks.
+            .trackingFrame(into: detailFrame)
     }
 }
 
@@ -464,7 +558,34 @@ struct RailTooltipInfo: Equatable {
 struct RailTooltipKey: PreferenceKey {
     static let defaultValue: RailTooltipInfo? = nil
     static func reduce(value: inout RailTooltipInfo?, nextValue: () -> RailTooltipInfo?) {
+        #if DEBUG
+        WindowPreferenceCounters.railTooltipReduces &+= 1
+        #endif
         value = value ?? nextValue()
+    }
+}
+
+// 🤖 The rail's current tooltip, written by the Sidebar's onPreferenceChange
+// and observed only by RailTooltipOverlay — the window draws the flyout over
+// everything (the rail is narrow and clips) without the window itself
+// re-rendering on every hover.
+@MainActor
+final class RailTooltipModel: ObservableObject {
+    @Published var info: RailTooltipInfo?
+}
+
+private struct RailTooltipOverlay: View {
+    @ObservedObject var model: RailTooltipModel
+
+    var body: some View {
+        Group {
+            if let info = model.info {
+                RailTooltipLabel(text: info.text)
+                    .offset(x: 64, y: info.y - 13)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
     }
 }
 

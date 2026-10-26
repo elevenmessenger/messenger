@@ -3,6 +3,10 @@
 //
 // Usage:
 //   ./tools/dev build mac          Build the native Mac app (LChatMac scheme)
+//   ./tools/dev build mac --release  …in the Release configuration (Products/Release),
+//                                  for judging real-world speed — Debug SwiftUI is
+//                                  far slower. Same real bundle id: quit the
+//                                  installed app before launching it.
 //   ./tools/dev build ios          Build the native iOS app (LChat scheme)
 //   ./tools/dev run mac            Launch the Mac app
 //   ./tools/dev alt [slug]         Build + launch a side-by-side dev alt of the Mac app
@@ -19,10 +23,19 @@
 //   ./tools/dev link               Print the sign-in link for the dev server
 //   ./tools/dev test               Run the test suite (Go + Node)
 //   ./tools/dev test web           Run web tests only
-//   ./tools/dev test macfeed       Run the in-process Mac feed tests (real
-//                                  NativeFeedView, isolated host identity)
+//   ./tools/dev test macfeed [T…]  Run the in-process Mac feed tests (real
+//                                  NativeFeedView, isolated host identity); T narrows
+//                                  it: a class (FeedPerfGateTests) or Class/testName
 //   ./tools/dev test go [args]     Run Go tests only (args forwarded to go test,
 //                                  e.g. -run TestFoo ./internal/bot)
+//   ./tools/dev perf mac [T…] [--against <sha>]
+//                                  Mac feed perf matrix (docs/performance.md): main-
+//                                  thread CPU + rows built per trigger × theme × rows,
+//                                  recorded locally, Δ vs this machine's previous run
+//   ./tools/dev perf sample [s] [--pid N]
+//                                  `sample` the running Mac app for s seconds (5) and
+//                                  digest it: main-thread busy %, heaviest frames,
+//                                  PreferenceKey reduces under preference combiners
 //   ./tools/dev shots <verb>       Marketing-screenshot kit (docs/marketing-screenshots.md):
 //                                  up | tunnel | mac | web-check <png>. Stands up an
 //                                  isolated, fictional demo space ("The Commons") for
@@ -34,8 +47,9 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, existsSync, rmSync } from "node:fs";
 import { readConfig } from "./dev-config.mjs";
+import { parsePerfLines, recordAndReport, runContext } from "./perf/mac-report.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const IOS_DIR = path.join(REPO_ROOT, "ios");
@@ -158,10 +172,16 @@ const commands = {
       console.log("Xcode project up-to-date");
     }
 
-    console.log("Building LChatMac (native macOS app)...");
+    // 🤖 --release only when typed on THIS command: run mac / seed-mac call
+    // build mac internally and launch the Debug product, so they must keep
+    // getting Debug whatever flags their own command line carries.
+    const release = cmd === "build mac" && cmdArgs.includes("--release");
+    const config = release ? "Release" : "Debug";
+    console.log(`Building LChatMac (native macOS app, ${config})...`);
     const result = spawnSync("xcodebuild", [
       "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
       "-scheme", "LChatMac",
+      "-configuration", config,
       "-destination", "generic/platform=macOS",
       "-derivedDataPath", path.join(IOS_DIR, "build"),
       "build",
@@ -179,6 +199,14 @@ const commands = {
     }
 
     console.log("✓ Mac app built successfully");
+    if (release) {
+      const dir = path.join(IOS_DIR, "build/Build/Products/Release");
+      for (const f of readdirSync(dir).filter((f) => f.endsWith(".app"))) {
+        console.log(`  ${path.join(dir, f)}`);
+      }
+      console.log("  Same bundle id as the installed app — quit that one first; never copy");
+      console.log("  this build into /Applications.");
+    }
   },
 
   "build ios": () => {
@@ -499,44 +527,78 @@ const commands = {
   },
 
   // In-process Mac feed tests (ios/LChatMacFeedTests): the REAL NativeFeedView
-  // in an off-screen window, hosted by the Mac app. The host launches under an
-  // ISOLATED identity — its own bundle id (the alt-suffix knob, so the test
-  // bundle's id is untouched) and the demo entitlements (no shared keychain
-  // group → an empty keychain, never the signed-in spaces) — in its own
-  // derived-data dir so `run mac` never launches a test-identity build.
+  // in an off-screen window, hosted by the Mac app (macFeedXcodebuild, below,
+  // owns the isolated host identity). Extra args narrow the run —
+  // `test macfeed FeedPerfGateTests` or `test macfeed RevealedFeedTests/testFoo`
+  // — each one an -only-testing: filter inside LChatMacFeedTests.
+  //
+  // The whole suite runs as TWO host processes: WebFileUploadTests gets its
+  // own. After the rest of the suite has mounted its long feeds in the same
+  // process, that class's first test crashes (EXC_BAD_ACCESS in the test
+  // method, as its NSOpenPanel subclass comes up) — first seen after
+  // FeedScaleTests (2026-10-04), then after the perf gates. Every class
+  // passes alone and in pairs; the cause is not found. A separate process
+  // keeps a red run meaning a real failure (docs/performance.md).
   "test macfeed": () => {
-    if (needsXcodegen()) {
-      console.log("Generating Xcode project...");
-      run("xcodegen", ["generate"], { cwd: IOS_DIR });
-    }
+    const runs = cmdArgs.length
+      ? [{ only: cmdArgs.map((a) => `LChatMacFeedTests/${a}`) }]
+      : [{ only: ["LChatMacFeedTests"], skip: ["LChatMacFeedTests/WebFileUploadTests"] },
+         { only: ["LChatMacFeedTests/WebFileUploadTests"] }];
     console.log("Running Mac feed tests (host identity .feedtest, isolated keychain)...");
-    const result = spawnSync("xcodebuild", [
-      "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
-      "-scheme", "LChatMac",
-      "-configuration", "Debug",
-      "-destination", "platform=macOS",
-      "-derivedDataPath", path.join(IOS_DIR, "build-macfeed"),
-      "-only-testing:LChatMacFeedTests",
-      "-allowProvisioningUpdates",
-      "CODE_SIGN_STYLE=Automatic",
-      "DEVELOPMENT_TEAM=J5NDF5PCD8",
-      `CODE_SIGN_ENTITLEMENTS=${DEMO_ENTITLEMENTS}`,
-      "LCHAT_MAC_ALT_SUFFIX=.feedtest",
-      "LCHAT_MAC_SPARKLE_AUTOCHECK=NO",
-      "test",
-    ], { cwd: IOS_DIR, encoding: "utf8", env: goEnv(), maxBuffer: 64 * 1024 * 1024 });
-    if (result.status !== 0) {
-      console.error("Mac feed tests failed!");
-      if (result.error) console.error(String(result.error));
-      const out = result.stdout || "";
-      const lines = out.split("\n").filter((l) =>
-        l.includes("error:") || l.includes("failed") || l.includes("XCTAssert") || l.includes("Test Case"));
-      console.error(lines.slice(-30).join("\n") || result.stderr || "");
-      process.exit(result.status ?? 1);
+    for (const { only, skip } of runs) {
+      const result = macFeedXcodebuild(only, {}, skip);
+      if (result.status !== 0) {
+        console.error("Mac feed tests failed!");
+        if (result.error) console.error(String(result.error));
+        reportMacFeedFailures(result);
+        process.exit(result.status ?? 1);
+      }
+      const passed = (result.stdout || "").split("\n").filter((l) => l.includes("Test Case") && l.includes("passed"));
+      console.log(passed.join("\n"));
+      reportMacFeedSkips();
     }
-    const passed = (result.stdout || "").split("\n").filter((l) => l.includes("Test Case") && l.includes("passed"));
-    console.log(passed.join("\n"));
     console.log("✓ Mac feed tests passed");
+  },
+
+  // The Mac feed's performance matrix (docs/performance.md): FeedPerfScenarios
+  // in its OWN xcodebuild (the scale scenarios share a process badly — see
+  // FeedScaleTests), PERF lines collected into a table, a local history file
+  // and a delta vs this machine's previous run. Args: test names to narrow it
+  // (testGatherWindow …), --against <sha> to compare with a specific run.
+  "perf mac": () => {
+    const againstAt = cmdArgs.indexOf("--against");
+    const against = againstAt >= 0 ? cmdArgs[againstAt + 1] : undefined;
+    const againstValAt = againstAt >= 0 ? againstAt + 1 : -1;
+    const tests = cmdArgs.filter((a, i) => !a.startsWith("--") && i !== againstValAt);
+    const only = tests.length
+      ? tests.map((t) => `LChatMacFeedTests/FeedPerfScenarios/${t}`)
+      : ["LChatMacFeedTests/FeedPerfScenarios"];
+    // Read the commit BEFORE building: the build rewrites
+    // ios/LChatCore/Package.resolved, which would mark every run dirty.
+    const ctx = runContext(REPO_ROOT);
+    console.log("Running the Mac feed perf scenarios (Debug, a few minutes)...");
+    const result = macFeedXcodebuild(only, { TEST_RUNNER_PERF: "1" });
+    const results = parsePerfLines(result.stdout || "");
+    // A failed scenario (a feed that never settled, say) still leaves every
+    // other reading worth reading — say what failed, then show and record
+    // what was measured, flagged.
+    if (result.status !== 0) {
+      console.error("Some perf scenarios failed — their readings are missing or partial:");
+      reportMacFeedFailures(result);
+    }
+    if (!results.length) {
+      console.error("No PERF lines in the test output — did the scenarios skip?");
+      reportMacFeedSkips();
+      process.exit(1);
+    }
+    recordAndReport(REPO_ROOT, results,
+                    { ctx: { ...ctx, failed: result.status !== 0 }, against, tests: tests.length ? tests : ["all"] });
+    if (result.status !== 0) process.exit(result.status ?? 1);
+  },
+
+  // A `sample` of the running Mac app, digested (tools/perf/sample-analyze.mjs).
+  "perf sample": () => {
+    run("node", [path.join(REPO_ROOT, "tools", "perf", "sample-analyze.mjs"), ...cmdArgs]);
   },
 
   "test go": () => {
@@ -554,6 +616,97 @@ const commands = {
   // function declaration below.
   shots: () => shotsCmd(cmdArgs),
 };
+
+// ── The in-process Mac feed harness (test macfeed, perf mac) ─────────────────
+// One xcodebuild invocation shape for both: the Mac app hosts the
+// LChatMacFeedTests bundle under an ISOLATED identity — its own bundle id (the
+// alt-suffix knob, so the test bundle's id is untouched) and the demo
+// entitlements (no shared keychain group → an empty keychain, never the
+// signed-in spaces) — in its own derived-data dir, so `run mac` never launches
+// a test-identity build. `only` is a list of -only-testing: ids; `env` adds
+// TEST_RUNNER_-prefixed variables (xcodebuild hands those to the test host
+// with the prefix stripped). The result bundle sits at a fixed path so the
+// failure listing below can read it.
+const MACFEED_DERIVED = path.join(IOS_DIR, "build-macfeed");
+const MACFEED_RESULT = path.join(MACFEED_DERIVED, "last-run.xcresult");
+
+function macFeedXcodebuild(only, env = {}, skip = []) {
+  if (needsXcodegen()) {
+    console.log("Generating Xcode project...");
+    run("xcodegen", ["generate"], { cwd: IOS_DIR });
+  }
+  // xcodebuild refuses to overwrite an existing result bundle.
+  rmSync(MACFEED_RESULT, { recursive: true, force: true });
+  return spawnSync("xcodebuild", [
+    "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
+    "-scheme", "LChatMac",
+    "-configuration", "Debug",
+    "-destination", "platform=macOS",
+    "-derivedDataPath", MACFEED_DERIVED,
+    "-resultBundlePath", MACFEED_RESULT,
+    ...only.map((o) => `-only-testing:${o}`),
+    ...skip.map((s) => `-skip-testing:${s}`),
+    "-allowProvisioningUpdates",
+    "CODE_SIGN_STYLE=Automatic",
+    "DEVELOPMENT_TEAM=J5NDF5PCD8",
+    `CODE_SIGN_ENTITLEMENTS=${DEMO_ENTITLEMENTS}`,
+    "LCHAT_MAC_ALT_SUFFIX=.feedtest",
+    "LCHAT_MAC_SPARKLE_AUTOCHECK=NO",
+    "test",
+  ], { cwd: IOS_DIR, encoding: "utf8", env: { ...goEnv(), ...env }, maxBuffer: 256 * 1024 * 1024 });
+}
+
+// Every test case in the last run's result bundle as { name, result, notes }
+// (notes = the failure / skip messages). The host app's own logging floods
+// xcodebuild's stdout, so the bundle — not a tail of stdout — is where the
+// failures are legible. [] when there is no bundle (a build failure).
+function macFeedCases() {
+  if (!existsSync(MACFEED_RESULT)) return [];
+  let tree;
+  try {
+    tree = JSON.parse(execFileSync("xcrun", ["xcresulttool", "get", "test-results", "tests",
+      "--path", MACFEED_RESULT], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+  } catch {
+    return [];
+  }
+  const cases = [];
+  const walk = (node) => {
+    if (node.nodeType === "Test Case") {
+      cases.push({ name: node.name, result: node.result,
+                   notes: (node.children || []).map((c) => c.name) });
+    }
+    (node.children || []).forEach(walk);
+  };
+  (tree.testNodes || []).forEach(walk);
+  return cases;
+}
+
+function reportMacFeedFailures(result) {
+  const failed = macFeedCases().filter((c) => c.result === "Failed");
+  if (failed.length) {
+    for (const c of failed) {
+      console.error(`✗ ${c.name}`);
+      for (const n of c.notes) console.error(`    ${n}`);
+    }
+    return;
+  }
+  // No verdicts in the bundle: a build error (xcodebuild reports those on
+  // STDOUT) or the host crashing mid-run.
+  const lines = (result.stdout || "").split("\n").filter((l) =>
+    l.includes("error:") || l.includes("crashed") || (l.includes("Test Case") && l.includes("failed")));
+  console.error(lines.slice(-30).join("\n") || result.stderr || "(no output)");
+}
+
+// Quarantined tests (XCTSkip) say so on every green run, so a skip can never
+// quietly become permanent.
+function reportMacFeedSkips() {
+  const reasons = new Map();
+  for (const c of macFeedCases().filter((c) => c.result === "Skipped")) {
+    const why = c.notes[0] || "(no reason)";
+    reasons.set(why, (reasons.get(why) || 0) + 1);
+  }
+  for (const [why, n] of reasons) console.log(`- skipped ×${n}: ${why}`);
+}
 
 // Side-by-side dev alt of the Mac app (CLAUDE.md § Dev CLI): the same
 // LChatMac target built under an alternate identity — bundle id suffix
@@ -766,6 +919,7 @@ if (!cmd || wantsHelp) {
   console.log("dev — messenger dev CLI\n");
   console.log("Usage:");
   console.log("  ./tools/dev build mac          Build native Mac app");
+  console.log("  ./tools/dev build mac --release  …Release config, for judging real speed");
   console.log("  ./tools/dev build ios          Build native iOS app");
   console.log("  ./tools/dev run mac            Launch the Mac app");
   console.log("  ./tools/dev alt [slug] [--icon live]  Build + launch a side-by-side dev alt");
@@ -781,10 +935,17 @@ if (!cmd || wantsHelp) {
   console.log("  ./tools/dev seed-ios           Seed iOS app with dev credentials");
   console.log("  ./tools/dev link               Print dev server sign-in link");
   console.log("  ./tools/dev test               Run all tests");
-  console.log("  ./tools/dev test macfeed       Run the in-process Mac feed tests");
+  console.log("  ./tools/dev test macfeed [T…]  Run the in-process Mac feed tests (T: a class");
+  console.log("                                 or Class/testName to narrow the run)");
   console.log("  ./tools/dev test web           Run web tests only");
   console.log("  ./tools/dev test go [args]     Run Go tests only (args go to go test,");
   console.log("                                 e.g. -run TestFoo ./internal/bot)");
+  console.log("  ./tools/dev perf mac [T…] [--against <sha>]");
+  console.log("                                 Mac feed perf matrix: table + local history +");
+  console.log("                                 Δ vs the previous run (docs/performance.md)");
+  console.log("  ./tools/dev perf sample [s] [--pid N]");
+  console.log("                                 Sample the running Mac app and digest it");
+  console.log("                                 (slows the app while it samples)");
   console.log("  ./tools/dev shots <verb>       Marketing-screenshot kit: up | tunnel | mac |");
   console.log("                                 web-check <png> (docs/marketing-screenshots.md)");
   console.log("");

@@ -60,6 +60,10 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
         // Signposts + (consent-gated) perf recording — apps only, never the NSE.
         Perf.install()
         #if DEBUG
+        NotificationCenter.default.addObserver(self, selector: #selector(armForegroundTap),
+                                               name: UIScene.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(replayForegroundTap),
+                                               name: UIScene.willEnterForegroundNotification, object: nil)
         // The sim rig's notification-tap door (the LCHAT_DEV_JOIN pattern): a
         // thread id in the environment replays a tap's exact effect — what
         // didReceive below does — shortly after launch, so the cold-launch
@@ -69,9 +73,13 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
            !thread.isEmpty {
             let delay = Double(ProcessInfo.processInfo
                 .environment["LCHAT_TEST_TAP_DELAY"] ?? "") ?? 0.5
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                Self.forceScrollThreadID = thread
-                self?.pendingThreadID = thread
+            if delay <= 0 {
+                // Exercise a response waiting before RootView even appears.
+                parkThreadTap(thread)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.parkThreadTap(thread)
+                }
             }
         }
         #endif
@@ -191,37 +199,60 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let thread = notification.request.content.userInfo["thread"] as? String
-        if let thread, thread == Self.activeThreadID,
-           UIApplication.shared.applicationState == .active {
-            completionHandler([])
-            return
+        // UNUserNotificationCenter delegate callbacks are not a main-queue
+        // contract. Read UI state and publish changes only on the main queue.
+        DispatchQueue.main.async {
+            if let thread, thread == Self.activeThreadID,
+               UIApplication.shared.applicationState == .active {
+                completionHandler([])
+                return
+            }
+            self.inboxPing &+= 1
+            completionHandler([.banner, .sound])
         }
-        // A push for a chat we're not reading — the list may be stale (a brand-new
-        // chat isn't in it at all). Nudge RootView to re-fetch. (UN callbacks run on
-        // the main thread, so touching @Published here is safe.)
-        inboxPing &+= 1
-        completionHandler([.banner, .sound])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        if let thread = response.notification.request.content.userInfo["thread"] as? String {
-            // Tapping a notification means "show me that message": mark the thread
-            // so its feed jumps to the newest message, then hand it to RootView to
-            // route to the right instance + chat. (UN delegate callbacks are on the
-            // main thread, so touching @Published / this static here is safe.)
-            Self.forceScrollThreadID = thread
-            let info = response.notification.request.content.userInfo
-            pendingThreadOrigin = info["origin"] as? String
-            pendingMessageID = (info["message"] as? NSNumber)?.int64Value
-            pendingThreadID = thread
-        } else if response.notification.request.content.userInfo["changelog"] != nil {
-            // "What's new" (the release-notes banner): route to the Admin app.
-            pendingChangelogTap = true
+        let info = response.notification.request.content.userInfo
+        let thread = info["thread"] as? String
+        let origin = info["origin"] as? String
+        let messageID = (info["message"] as? NSNumber)?.int64Value
+        let changelog = info["changelog"] != nil
+        DispatchQueue.main.async {
+            if let thread {
+                self.parkThreadTap(thread, origin: origin, messageID: messageID)
+            } else if changelog {
+                self.pendingChangelogTap = true
+            }
+            completionHandler()
         }
-        completionHandler()
     }
+
+    private func parkThreadTap(_ thread: String, origin: String? = nil, messageID: Int64? = nil) {
+        Self.forceScrollThreadID = thread
+        pendingThreadOrigin = origin
+        pendingMessageID = messageID
+        pendingThreadID = thread
+    }
+
+    #if DEBUG
+    private var testDidBackground = false
+
+    @objc private func armForegroundTap() { testDidBackground = true }
+
+    @objc private func replayForegroundTap() {
+        // Replay a notification response during a warm foreground transition,
+        // before the scene becomes active, through the production pending route.
+        guard testDidBackground else { return }
+        testDidBackground = false
+        if let thread = ProcessInfo.processInfo.environment["LCHAT_TEST_RESUME_THREAD"],
+           !thread.isEmpty {
+            parkThreadTap(thread)
+        }
+    }
+    #endif
 }
 
 extension Notification.Name {

@@ -14,6 +14,8 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops publish "notes"     # build main -> release -> point edge at it
 ./deploy/ops promote <ver> beta  # move a channel pointer (edge|beta|stable)
 ./deploy/ops ship                # every fleet box catches up NOW
+./deploy/ops native              # mint the iPhone + Mac apps off main (next version/build,
+                                 #  notes from the changelog entry, keys from Bitwarden)
 ./deploy/ops carloku deploy [app]   # Carloku: build arm64+amd64, ship, edge, watch (edge = production)
 ./deploy/ops carloku status [app]   # channels + routes
 ./deploy/ops carloku bots   [app]   # the space's bots as a sidecar (LCHAT_ADMIN_TOKEN=…)
@@ -36,7 +38,8 @@ Bare `./deploy/ops` lists the verbs:
 ```
 
 Verbs that need credentials fetch them themselves (the `release-server.sh`
-shape): `publish`/`promote` pull the signing key from Bitwarden, and `ops dev`
+shape): `publish`/`promote` pull the signing key from Bitwarden, `native`
+pulls the App Store Connect and Sparkle keys, and `ops dev`
 pulls `AWS_*` from your per-operator dev agent item and `DNSIMPLE_*` from the
 DNSimple token item — unlocking interactively when the vault is locked,
 degrading to instructions (never a hang) without a tty, and syncing bw's

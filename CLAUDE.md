@@ -384,6 +384,11 @@ open with the note itself) carry the 🤖 on their first line.
   invite check) — messages, uploads, blob downloads, unfurl, push subscribe.
 - **Pull pure logic into a testable module** rather than burying it in DOM code,
   then test it (see `format.js`/`ui.js` + `test/*.mjs`).
+- 🤖 **Mac feed performance is checked by hand, every time** (there is no CI): a
+  PR touching `NativeFeedView`, `ChatFeedModel`, `RootView` or a theme runs
+  `./tools/dev test macfeed` (its perf gates included) and pastes the
+  `./tools/dev perf mac` table for base and branch into the PR body
+  (`docs/performance.md`).
 - **Platform split** via `isCoarse` (`matchMedia("(pointer: coarse)")`):
   - Composer: desktop Enter sends / Shift+Enter newlines; touch Enter newlines,
     the send button sends (`shouldSend`).
@@ -706,6 +711,10 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 
 ```sh
 ./tools/dev build mac              # Build native Mac app (xcodebuild)
+./tools/dev build mac --release    # …Release config (Products/Release) — for judging
+                                   #  real speed; Debug SwiftUI is far slower. Real
+                                   #  bundle id: quit the installed app first, never
+                                   #  copy it to /Applications
 ./tools/dev build ios              # Build native iOS app (xcodebuild)
 ./tools/dev run mac                # Launch the Mac app
 ./tools/dev run ios                # Run iOS app on simulator
@@ -728,11 +737,24 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev test web               # Run web tests only
 ./tools/dev test go [args]         # Run Go tests only (args go to `go test`,
                                    #  e.g. -run TestFoo ./internal/bot)
-./tools/dev test macfeed           # In-process Mac feed tests (ios/LChatMacFeedTests):
+./tools/dev test macfeed [T…]      # In-process Mac feed tests (ios/LChatMacFeedTests):
                                    #  the REAL NativeFeedView off-screen over a fake
                                    #  model, offset read from its NSScrollView. The
                                    #  host app launches under an isolated identity
                                    #  (empty keychain) — a window shows for ~10s.
+                                   #  T narrows it: FeedPerfGateTests, Class/testName.
+                                   #  Includes the perf GATES (docs/performance.md).
+./tools/dev perf mac [T…] [--against <sha>]
+                                   # Mac feed perf matrix (docs/performance.md): main-
+                                   #  thread CPU ms + rows built per trigger × theme ×
+                                   #  layout × rows; appended to a local (uncommitted)
+                                   #  history, printed with the Δ vs this machine's
+                                   #  previous run. Run on the base, then the branch.
+./tools/dev perf sample [s] [--pid N]
+                                   # `sample` the running Mac app (5s) and digest it:
+                                   #  main-thread busy %, heaviest app/SwiftUI frames,
+                                   #  PreferenceKey reduces under SwiftUI's preference combiners.
+                                   #  Slows the app while it samples.
 ./tools/dev shots <verb>           # Marketing-screenshot kit (docs/marketing-screenshots.md):
                                    #  up        build the isolated demo Mac app (if needed) +
                                    #            run a throwaway local server seeded with the

@@ -131,6 +131,26 @@ public final class ChatFeedModel: ObservableObject {
         return !a.name.isEmpty && a.name == b.name
     }
 
+    // 🤖 A feed list viewed as (message, the one before it) rows, for a
+    // ForEach that needs each row's neighbour (sender runs, day separators)
+    // while staying keyed on message id. A lazy view over the one array: the
+    // `Array(list.enumerated())` it replaces allocated and copied the whole
+    // feed on every body pass, and re-read the list per row for `previous`.
+    public struct Neighbours: RandomAccessCollection {
+        public struct Row: Identifiable {
+            public let message: Message
+            public let previous: Message?
+            public var id: Int64 { message.id }
+        }
+        private let list: [Message]
+        public init(_ list: [Message]) { self.list = list }
+        public var startIndex: Int { 0 }
+        public var endIndex: Int { list.count }
+        public subscript(i: Int) -> Row {
+            Row(message: list[i], previous: i > 0 ? list[i - 1] : nil)
+        }
+    }
+
     /// EVERY loaded message, in server order — the fold's single source of
     /// truth: reply tallies, the thread views (threadItems), jump targets and
     /// unread/notification state all read this. The main feed does NOT: it
@@ -223,6 +243,17 @@ public final class ChatFeedModel: ObservableObject {
     private var hasConnected = false
     private var loadingHistory = false
     private var lastHistoryLoad = Date.distantPast
+    // 🤖 The history trim's state (FeedTrim; trimHistoryIfIdle below). Holds
+    // are opaque keys from whoever needs the loaded rows to stay put — not
+    // @Published: nothing renders from them. pageBackDepth counts jump walks
+    // in flight (a counter, so two overlapping walks can't release each
+    // other). storeFloor is the oldest id a trim dropped: rows in
+    // [storeFloor, oldest loaded) were folded here and mirrored to the store,
+    // so scroll-back re-reads them from disk instead of the network; nil =
+    // never trimmed, every path behaves exactly as before.
+    private var trimHolds: Set<String> = []
+    private var pageBackDepth = 0
+    private var storeFloor: Int64?
 
     private let instance: SavedInstance
     /// The sender's screen name — stamped into every outgoing payload, and the
@@ -324,6 +355,20 @@ public final class ChatFeedModel: ObservableObject {
     public func _testInject(messages: [Message]? = nil, typing: [String]? = nil) {
         if let messages { self.messages = messages; ready = true }
         if let typing { self.typing = typing }
+    }
+
+    // 🤖 The live-frame path without a socket, for FoldCostGateTests: feed a
+    // frame exactly as ChatSocket.onFrame would, then wait for its off-main
+    // decrypt and main-actor fold to land. The settle loops because a fold
+    // can enqueue more work behind itself; once the chain's tail stops
+    // changing, every frame handed in so far has folded.
+    public func _testApply(_ frame: ChatSocket.Frame) { apply(frame) }
+
+    public func _testSettle() async {
+        while let tail = offMainChain {
+            await tail.value
+            if offMainChain == tail { return }
+        }
     }
     #endif
 
@@ -1153,6 +1198,23 @@ public final class ChatFeedModel: ObservableObject {
         }
         let rows = await api.messagesBefore(thread: threadID, before: oldest)
         guard !rows.isEmpty else {
+            // 🤖 Inside a range a trim dropped, an empty answer is far more
+            // likely offline than the true start of the chat — fall back to
+            // what the store holds for that range rather than marking a
+            // trimmed chat "beginning of chat" at its window's edge. Network
+            // FIRST, not the store: live edits/reactions to a message that
+            // isn't loaded never reach the store, so trimmed rows read back
+            // from disk can be stale; the server's page carries their current
+            // state. Nothing renderable there (a page of conversions, a wiped
+            // store) falls through to "beginning of chat" as before.
+            if let floor = storeFloor, oldest > floor {
+                folded = await foldStoredOlder(before: oldest, floor: floor)
+                if folded > 0 {
+                    status = "\(messages.count) messages"
+                    return
+                }
+            }
+            storeFloor = nil
             exhausted = true
             status = "beginning of chat · \(messages.count) messages"
             return
@@ -1160,6 +1222,75 @@ public final class ChatFeedModel: ObservableObject {
         folded = rows.count
         await foldPageDetached(rows)
         status = "\(messages.count) messages"
+    }
+
+    // 🤖 One scroll-back page from the local store, limited to the trimmed
+    // range (FeedTrim.withinTrimmedRange). Merges like catchUpFromStore —
+    // rows already held are left alone — and returns how many messages it
+    // added (0 = let the network answer instead).
+    private func foldStoredOlder(before oldest: Int64, floor: Int64) async -> Int {
+        let stored = await MessageStore.shared.page(instance: instance.id, thread: threadID,
+                                                    before: oldest, limit: 100)
+        let rows = FeedTrim.withinTrimmedRange(stored, floor: floor)
+        let beforeConverts = converts
+        claimStoredConverts(rows)
+        var list = messages
+        let known = Set(list.map(\.id))
+        var added = 0
+        for s in rows where !known.contains(s.id) {
+            guard let msg = viewMessage(s) else { continue }
+            list.append(msg)
+            added += 1
+        }
+        guard added > 0 || converts != beforeConverts else { return 0 }
+        list.sort { $0.id < $1.id }
+        // The FULL rollup: a prepended page can load roots (and conversion
+        // members) for replies already held — no incremental pass covers that.
+        refreshRollup(&list)
+        messages = list
+        return added
+    }
+
+    /// 🤖 Register (or release) a reason the loaded history must not be
+    /// trimmed — a mounted Mac feed, a Mac reader's saved scroll anchor, an
+    /// open reply-thread view. `key` is the caller's own; releasing a key
+    /// that isn't held is a no-op.
+    public func setTrimHold(_ key: String, _ held: Bool) {
+        if held { trimHolds.insert(key) } else { trimHolds.remove(key) }
+    }
+
+    /// 🤖 Drop history beyond the trim window (FeedTrim) when nothing needs
+    /// it — the platform feeds call this when the reader is verifiably at the
+    /// bottom (iOS: scroll settled on the tail; Mac: the feed parking with no
+    /// saved anchor). Returns whether anything was dropped.
+    ///
+    /// Leaves the order-independent fold state alone on purpose: conversion
+    /// claims, group-app events and revealed-muted ids must still apply when
+    /// the dropped rows page back in. Only queued app projections below the
+    /// boundary go — one landing later would fold under its old id, below
+    /// the window, with a gap above it.
+    @discardableResult
+    public func trimHistoryIfIdle() -> Bool {
+        let gate = FeedTrim.Gate(ready: ready, loadingOlder: loadingOlder,
+                                 loadingHistory: loadingHistory,
+                                 pagingBack: pageBackDepth > 0,
+                                 projecting: projectionTask != nil,
+                                 holds: trimHolds.count)
+        guard gate.isIdle,
+              let oldOldest = messages.first(where: { !$0.pending })?.id,
+              var list = FeedTrim.trimmed(messages),
+              let boundary = list.first(where: { !$0.pending })?.id else { return false }
+        storeFloor = min(storeFloor ?? oldOldest, oldOldest)
+        pendingProjection = pendingProjection.filter { $0.key >= boundary }
+        // The FULL rollup, deliberately: dropping rows changes which roots
+        // and conversions are loaded, so no incremental rollup may be
+        // trusted after a trim — every tally and movedTo is re-derived.
+        refreshRollup(&list)
+        messages = list
+        // There IS more above now, whatever the old page said.
+        exhausted = false
+        status = "\(messages.count) messages"
+        return true
     }
 
     /// What a jump found when it went looking for its target — three genuinely
@@ -1222,6 +1353,10 @@ public final class ChatFeedModel: ObservableObject {
     /// for a few passes of the same budget.
     public func pageBack(to id: Int64) async -> JumpReach {
         guard id > 0 else { return .gone }
+        // 🤖 A walk in flight blocks the history trim (trimHistoryIfIdle):
+        // every early return below releases it.
+        pageBackDepth += 1
+        defer { pageBackDepth -= 1 }
         var waited = 0
         for pass in 0..<Self.jumpPageCap {
             if messages.contains(where: { $0.id == id }) { return .found }
@@ -1308,8 +1443,13 @@ public final class ChatFeedModel: ObservableObject {
         let stored = await MessageStore.shared.page(instance: instance.id, thread: threadID)
         var list = messages
         let known = Set(list.map(\.id))
+        // 🤖 Trimmed (storeFloor set): the store's page reaches below what we
+        // hold, and those rows are the trimmed history, not missed arrivals —
+        // scroll-back re-reads them. Untrimmed admits everything, as before.
+        let oldestLoaded = storeFloor == nil ? nil : list.first(where: { !$0.pending })?.id
         var changed = false
-        for s in stored where !known.contains(s.id) {
+        for s in stored where !known.contains(s.id)
+            && FeedTrim.catchUpAdmits(s.id, oldestLoaded: oldestLoaded) {
             guard let msg = viewMessage(s) else { continue }
             list.append(msg)
             changed = true
@@ -1551,27 +1691,44 @@ public final class ChatFeedModel: ObservableObject {
         case "edit":
             guard let id = frame.id, let blob = frame.blob, let key else { return }
             decryptThenFold({ try? key.decryptJSON(MessagePayload.self, blob: blob) }) { model, p in
-                guard let i = model.messages.firstIndex(where: { $0.id == id }) else { return }
-                model.messages[i].text = p.text ?? ""
-                model.messages[i].edited = true
+                // 🤖 Searched from the end (edits land on recent messages) and
+                // written back ONCE: three field writes straight into the
+                // @Published array were three publishes, each re-running the
+                // didSet's feed derivation and invalidating every observer.
+                // An edit never touches id/reply/movedTo/pending — all the
+                // rollup reads — so it needs none.
+                guard let i = model.messages.lastIndex(where: { $0.id == id }) else { return }
+                var m = model.messages[i]
+                m.text = p.text ?? ""
+                m.edited = true
                 // Keep the source payload current too — edit() re-encrypts from
                 // it and reply snippets quote it; a stale raw silently reverted
                 // a second edit back to the pre-first-edit text.
-                model.messages[i].raw = p
-                model.storeMirror(.init(id: id, at: model.messages[i].at, edited: true,
-                                        reactions: model.messages[i].reactions, payload: p))
+                m.raw = p
+                model.messages[i] = m
+                model.storeMirror(.init(id: id, at: m.at, edited: true,
+                                        reactions: m.reactions, payload: p))
             }
         case "delete":
             guard let id = frame.id else { return }
             // A deleted groupapps event un-folds like the web's refold-on-delete.
             if groupAppsEvents.removeValue(forKey: id) != nil { recomputeGroupApps() }
             var list = messages
-            list.removeAll { $0.id == id }
-            refreshRollup(&list)
-            // The implosion: rows carry a scale+fade removal transition, and
-            // deletes are the one mutation that publishes inside an animation
-            // (arrivals/prepends stay unanimated by design).
-            withAnimation(.easeIn(duration: 0.22)) { messages = list }
+            var gone: [Message] = []
+            list.removeAll { m in
+                guard m.id == id else { return false }
+                gone.append(m)
+                return true
+            }
+            // 🤖 Not loaded (or already gone): nothing to publish — the store
+            // delete below still runs.
+            if !gone.isEmpty {
+                refreshRollup(&list, after: gone.count == 1 ? .removed(gone[0]) : .all)
+                // The implosion: rows carry a scale+fade removal transition, and
+                // deletes are the one mutation that publishes inside an animation
+                // (arrivals/prepends stay unanimated by design).
+                withAnimation(.easeIn(duration: 0.22)) { messages = list }
+            }
             let instanceID = instance.id
             let tid = threadID
             Task.detached(priority: .utility) {
@@ -1633,7 +1790,7 @@ public final class ChatFeedModel: ObservableObject {
     private func applyReactionEvent(_ payload: MessagePayload) {
         noteGossip(payload, own: payload.uid == myUserId) // tamper-evidence (live reactions)
         guard let sid = payload.targetSid,
-              let i = messages.firstIndex(where: { $0.id == sid }) else { return }
+              let i = messages.lastIndex(where: { $0.id == sid }) else { return }
         var m = messages[i]
         guard Self.foldReaction(payload, into: &m, me: myUserId) else { return }
         messages[i] = m
@@ -1761,10 +1918,15 @@ public final class ChatFeedModel: ObservableObject {
         // below upgrades the optimistic copy in place (matched on _cid).
         if let c = payload?._cid { clearSlowTimer(c) }
         var list = messages
-        fold(id: id, at: at, payload: payload,
-             edited: edited, reactions: reactions, into: &list)
-        refreshRollup(&list)
-        messages = list
+        let outcome = fold(id: id, at: at, payload: payload,
+                           edited: edited, reactions: reactions, into: &list)
+        // 🤖 A payload the fold ignores (not renderable chat) changes nothing,
+        // so it publishes nothing — every publish re-derives the feed and
+        // invalidates every observer.
+        if outcome != .ignored {
+            refreshRollup(&list, after: outcome.rollupChange)
+            messages = list
+        }
         if let payload {
             storeMirror(.init(id: id, at: at, edited: edited,
                               reactions: reactions, payload: payload))
@@ -1874,10 +2036,11 @@ public final class ChatFeedModel: ObservableObject {
                               replyTo: nil)
     }
 
+    @discardableResult
     private func fold(id: Int64, at: Int64, payload: MessagePayload?,
                       edited: Bool, reactions: [Reaction], into list: inout [Message],
-                      cid: String? = nil, pending: Bool = false) {
-        guard let p = payload, p.isRenderableChat else { return }
+                      cid: String? = nil, pending: Bool = false) -> FoldOutcome {
+        guard let p = payload, p.isRenderableChat else { return .ignored }
         let attachments = p.attachments ?? []
         let text = p.text ?? ""
         // Own-message check mirrors the web (ownMessage in ui.js): uid when the
@@ -1895,7 +2058,46 @@ public final class ChatFeedModel: ObservableObject {
         msg.cid = pending ? pairCid : nil
         msg.pending = pending
         msg.sentAt = pending ? Int64(Date().timeIntervalSince1970 * 1000) : nil
-        Self.foldOptimistic(msg, pairCid: pairCid, pending: pending, into: &list)
+        return Self.foldOptimistic(msg, pairCid: pairCid, pending: pending, into: &list)
+    }
+
+    // 🤖 What one fold did to the working list — enough for the rollup to know
+    // whether it may skip its O(n) re-derivation (see rollup(_:claims:after:)).
+    enum FoldOutcome: Equatable {
+        case ignored         // not renderable chat; the list is untouched
+        case inserted(Int)   // a brand-new id, now at this index
+        case replaced        // upsert over an existing id (fresh derived fields)
+        case upgraded        // a pending copy adopted its echo's server id
+
+        var rollupChange: RollupChange {
+            if case .inserted(let i) = self { return .inserted(i) }
+            return .all
+        }
+    }
+
+    // 🤖 The fold keeps `list` sorted by id WITHOUT re-sorting it: every list
+    // that reaches here is already ascending (store pages come back ascending,
+    // every batch merge sorts once, and this fold preserves the order), so a
+    // binary search finds both an existing id and the slot a new one belongs
+    // in. Re-sorting the whole list on every live frame was the length-scaled
+    // per-message cost. `lowerBound` is the first index whose id is >= `id`;
+    // `upperBound` the first whose id is > `id`.
+    nonisolated static func lowerBound(_ list: [Message], id: Int64) -> Int {
+        var lo = 0, hi = list.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if list[mid].id < id { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    nonisolated static func upperBound(_ list: [Message], id: Int64) -> Int {
+        var lo = 0, hi = list.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if list[mid].id <= id { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
     }
 
     // The optimistic-send lifecycle on the message list — factored out (nonisolated
@@ -1908,11 +2110,16 @@ public final class ChatFeedModel: ObservableObject {
     //     pending flags, keeping its row so nothing is destroyed and re-created;
     //   • anything else (another member's message, a history re-pull, a reconnect
     //     replay) → the existing upsert-by-id, which stays idempotent.
+    // 🤖 Order is kept by insertion, never a full sort (see lowerBound): the
+    // common live frame — newer than everything loaded — is a plain append.
+    // Pending copies sit at the tail, so the cid search runs from the end
+    // (client ids are unique per send, so first and last match are the same).
+    @discardableResult
     nonisolated static func foldOptimistic(_ msg: Message, pairCid: String?,
-                                           pending: Bool, into list: inout [Message]) {
+                                           pending: Bool, into list: inout [Message]) -> FoldOutcome {
         if !pending, let c = pairCid,
-           let i = list.firstIndex(where: { $0.cid == c && $0.pending }) {
-            var up = list[i]
+           let i = list.lastIndex(where: { $0.cid == c && $0.pending }) {
+            var up = list.remove(at: i)
             up.id = msg.id            // adopt the real server id (re-sorts into place)
             up.at = msg.at
             up.pending = false
@@ -1924,21 +2131,27 @@ public final class ChatFeedModel: ObservableObject {
             up.raw = msg.raw
             if !msg.reactions.isEmpty { up.reactions = msg.reactions }
             if msg.edited { up.edited = true }
-            list[i] = up
-            list.sort { $0.id < $1.id }
-            return
+            // 🤖 After any row already holding that id — where the stable
+            // sort this replaced put it (the copy sat at the tail).
+            list.insert(up, at: upperBound(list, id: up.id))
+            return .upgraded
         }
-        if let i = list.firstIndex(where: { $0.id == msg.id }) {
+        if list.last.map({ msg.id > $0.id }) ?? true {
+            list.append(msg)
+            return .inserted(list.count - 1)
+        }
+        let i = lowerBound(list, id: msg.id)
+        if i < list.count, list[i].id == msg.id {
             // A live echo carries no reactions/edit state — keep what we have
             // unless the refold supplies fresher values.
             var m = msg
             if m.reactions.isEmpty { m.reactions = list[i].reactions }
             if !m.edited { m.edited = list[i].edited }
             list[i] = m
-        } else {
-            list.append(msg)
-            list.sort { $0.id < $1.id }
+            return .replaced
         }
+        list.insert(msg, at: i)
+        return .inserted(i)
     }
 
     // Pending optimistic copies live above every real server id so they sort to
@@ -1966,9 +2179,9 @@ public final class ChatFeedModel: ObservableObject {
         p.replyTo = replyTo
         p._cid = cid
         var list = messages
-        fold(id: localID, at: ts / 1000, payload: p, edited: false, reactions: [],
-             into: &list, cid: cid, pending: true)
-        refreshRollup(&list)
+        let outcome = fold(id: localID, at: ts / 1000, payload: p, edited: false, reactions: [],
+                           into: &list, cid: cid, pending: true)
+        refreshRollup(&list, after: outcome.rollupChange)
         messages = list
         // Stay-pending on failure (web parity): we never remove the copy, only
         // surface a delay. After 5s unconfirmed, flip it to the slow state.
@@ -1981,7 +2194,8 @@ public final class ChatFeedModel: ObservableObject {
 
     private func markSlow(cid: String) {
         slowTimers[cid] = nil
-        guard let i = messages.firstIndex(where: { $0.cid == cid && $0.pending }) else { return }
+        guard let i = messages.lastIndex(where: { $0.cid == cid && $0.pending }),
+              !messages[i].slow else { return }
         messages[i].slow = true
     }
 
@@ -2129,7 +2343,8 @@ public final class ChatFeedModel: ObservableObject {
         guard !claims.isEmpty else { return }
         let roots = convertedRoots(claims)
         for i in list.indices {
-            list[i].movedTo = convertHolds(list[i], claims) ? roots[list[i].id] : nil
+            let moved = convertHolds(list[i], claims) ? roots[list[i].id] : nil
+            if list[i].movedTo != moved { list[i].movedTo = moved } // 🤖 untouched rows stay untouched
         }
     }
 
@@ -2424,6 +2639,9 @@ public final class ChatFeedModel: ObservableObject {
     /// (test/event-vectors/chat.json).
     nonisolated public static func mainFeedItems(_ list: [Message]) -> [Message] {
         let roots = threadRoots(list)
+        // 🤖 No thread replies (most chats, every publish): nothing to hide, so
+        // skip the id set and the filtered copy this runs on every publish.
+        if roots.isEmpty { return list }
         var loaded = Set<Int64>()
         loaded.reserveCapacity(list.count)
         for m in list { loaded.insert(m.id) }
@@ -2470,9 +2688,65 @@ public final class ChatFeedModel: ObservableObject {
     /// fold path (history, live frame, edit, delete, optimistic send) can
     /// publish a list that forgot a conversion. The static halves stay pure so
     /// the vector tests can drive them directly.
-    private func refreshRollup(_ list: inout [Message]) {
-        Self.applyConverts(&list, converts)
-        Self.refreshReplyCounts(&list)
+    private func refreshRollup(_ list: inout [Message], after change: RollupChange = .all) {
+        Self.rollup(&list, claims: converts, after: change)
+    }
+
+    // 🤖 What changed since the list was last rolled up. Only the two shapes
+    // below can be proven not to move any derived field; everything else
+    // (upserts, echo upgrades, conversions, batch merges, trims) is `.all`.
+    enum RollupChange {
+        case all
+        case inserted(Int)      // one brand-new row, at this index
+        case removed(Message)   // one row, as it was before removal
+    }
+
+    // 🤖 The rollup with its fast path. The full re-derivation (applyConverts
+    // + refreshReplyCounts) walks the whole list and builds dictionaries over
+    // it — on every live frame, so a long chat paid for its length on every
+    // message. Most frames are a plain message joining the end, which can't
+    // change any tally, so they skip it.
+    //
+    // The skip is only sound because the list BEFORE the change was already
+    // rolled up: every path that publishes runs the rollup, and the paths that
+    // don't (edit, reaction, markSlow) never touch id, reply, movedTo or
+    // pending — the only inputs the rollup reads. So a new path that drops or
+    // reorders rows (e.g. a history trim) must pass `.all`.
+    //
+    //   • inserted: the new row quotes nothing (no reply → no thread, no
+    //     inline-chain contribution, and convertHolds can't hold), no claim
+    //     names it, its own derived fields are still the defaults the full
+    //     pass would give it, and no row points at its id (a reply or a
+    //     conversion target arriving before its root). Then every field the
+    //     full pass writes comes out identical.
+    //   • removed: a row that quoted nothing and was in no thread fed no
+    //     count, no firstReplyID and no inline chain, so the rows left keep
+    //     theirs (replies to it keep their root and tally; they just render
+    //     inline once their root is gone, which mainFeedItems decides).
+    //
+    // RollupIncrementalTests pins this against the full pass.
+    nonisolated static func rollup(_ list: inout [Message], claims: [Int64: ThreadConvert],
+                                   after change: RollupChange) {
+        switch change {
+        case .inserted(let i) where insertIsInert(list, at: i, claims: claims):
+            return
+        case .removed(let m) where m.reply == nil && m.movedTo == nil:
+            return
+        default:
+            applyConverts(&list, claims)
+            refreshReplyCounts(&list)
+        }
+    }
+
+    nonisolated static func insertIsInert(_ list: [Message], at i: Int,
+                                          claims: [Int64: ThreadConvert]) -> Bool {
+        guard list.indices.contains(i) else { return false }
+        let m = list[i]
+        guard m.reply == nil, m.movedTo == nil, claims[m.id] == nil,
+              m.replyCount == 0, m.firstReplyID == nil, m.threadRootID == nil,
+              m.threadReplyCount == 0, !m.hasInlineChain else { return false }
+        let id = m.id
+        return !list.contains { $0.reply?.id == id || $0.movedTo == id }
     }
 
     // Re-derive each message's reply-thread tally (chat.js's replyCounts fold):
@@ -2500,15 +2774,24 @@ public final class ChatFeedModel: ObservableObject {
             counts[root, default: 0] += 1
             if first[root] == nil { first[root] = m.id }
         }
+        // 🤖 Each field is written only when it differs, so a row the tally
+        // didn't move stays byte-for-byte the row it was — no write into it at
+        // all, rather than five same-value stores on every row of every pass.
         for i in list.indices {
-            list[i].replyCount = counts[list[i].id] ?? 0
-            list[i].firstReplyID = first[list[i].id]
-            list[i].threadRootID = roots[list[i].id]
+            let id = list[i].id
+            let root = roots[id]
+            let replyCount = counts[id] ?? 0
+            let firstReply = first[id]
             // A reply reads its thread's size off the same tally its root wears.
-            list[i].threadReplyCount = roots[list[i].id].flatMap { counts[$0] } ?? 0
+            let threadCount = root.flatMap { counts[$0] } ?? 0
             // A message already in a thread has no inline chain under it — its
             // answers are in the thread, not the transcript.
-            list[i].hasInlineChain = roots[list[i].id] == nil && answered.contains(list[i].id)
+            let chain = root == nil && answered.contains(id)
+            if list[i].replyCount != replyCount { list[i].replyCount = replyCount }
+            if list[i].firstReplyID != firstReply { list[i].firstReplyID = firstReply }
+            if list[i].threadRootID != root { list[i].threadRootID = root }
+            if list[i].threadReplyCount != threadCount { list[i].threadReplyCount = threadCount }
+            if list[i].hasInlineChain != chain { list[i].hasInlineChain = chain }
         }
     }
 

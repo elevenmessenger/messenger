@@ -77,7 +77,9 @@ private final class SpaceWindowController: NSWindowController, NSWindowDelegate 
 
     func windowWillClose(_ notification: Notification) {
         // Release this window's panes and space-list sockets; the bounded shared
-        // feed cache continues to manage cached message models.
+        // feed cache continues to manage cached message models. The sockets
+        // live on the window's MacSpaceLives, not the panes, so stop them here.
+        app?.spaceLives.stopAll()
         window?.contentView = nil
         window?.windowController = nil
         window?.delegate = nil

@@ -466,7 +466,7 @@ final class MacAppState: ObservableObject {
         nativeReplyThreadList = .init(thread: thread, tick: threadListTick)
     }
 
-    struct NativePaletteChat {
+    struct NativePaletteChat: Equatable {
         let id: String
         let title: String
         let glyph: String?
@@ -488,6 +488,9 @@ final class MacAppState: ObservableObject {
     private var sharedChanges: AnyCancellable?
     let windowID = UUID().uuidString
     var feedScrollAnchors: [String: NativeFeedModelCache.FeedScrollAnchor] = [:]
+    // 🤖 This window's per-space stores + sockets (MacSpaceLive), outliving
+    // the panes RootView mounts and unmounts. Not @Published — see MacSpaceLives.
+    let spaceLives = MacSpaceLives()
 
     func paneKey(_ origin: String) -> String { windowID + ":" + origin }
 
@@ -602,6 +605,7 @@ final class MacAppState: ObservableObject {
            instances.contains(where: { $0.origin == origin }) {
             instances.removeAll { $0.origin == origin }
             InstancesStore.save(instances)
+            Task { @MainActor in ComposerDraftStore.shared.removeAll(instance: origin) } // 🤖 its unsent drafts too
             Logger.identity.info("removed native identity for \(origin, privacy: .public)")
             syncHome()
         }

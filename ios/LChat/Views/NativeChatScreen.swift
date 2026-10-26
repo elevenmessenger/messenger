@@ -28,6 +28,10 @@ struct NativeChatScreen: View {
     // feed — 34-88ms stalls mid-scroll. This screen only needs point-in-time
     // reads (roster for the typeahead, thread state for the ⋮ menu) and calls
     // methods; the feed itself renders from its own ChatFeedModel.
+    // 🤖 Plain chats are also mounted behind NativeChatSurface's Equatable
+    // gate, so a publish that changes nothing drawn doesn't even re-init this
+    // screen: anything read from `thread` that the gate ignores (preview,
+    // lastAt, lastMine) must be read off the live row instead.
     let store: ThreadStore
     // The app posts into this chat, the member doesn't (the manifest's
     // chatReadOnly — Admin's update stream): no composer at all, the web's
@@ -65,6 +69,20 @@ struct NativeChatScreen: View {
         }
         // Reopen on the view this group was last showing (chat or a shared app).
         _groupAppID = State(initialValue: GroupAppMemory.selection[thread.id])
+        // 🤖 Whatever was left unsent here — this session or a previous
+        // one — comes back: the string for the binding, the styled runs for
+        // the field, the uploaded attachments as ready chips (photo
+        // thumbnails load from the blob in onAppear).
+        if let parked = ComposerDraftStore.shared.draft(instance: instance.id, thread: thread.id,
+                                                       keyB64: thread.threadKeyB64) {
+            _draft = State(initialValue: parked.text)
+            let controller = ComposerFieldController()
+            controller.restoring = parked.rich
+            _composerController = State(initialValue: controller)
+            _staged = State(initialValue: parked.attachments.map {
+                StagedUpload(name: $0.name ?? "file", progress: 1, attachment: $0)
+            })
+        }
         // The app-host projection queries (docs/native-apps.md phase 5): the
         // model asks the thread's command host to project app events it has
         // no built-in projection for. Lazy — the host webview only spins up
@@ -649,7 +667,12 @@ struct NativeChatScreen: View {
                                   systemImage: isMuted ? "bell" : "bell.slash")
                         }
                         Button {
-                            isUnread ? store.markRead(thread) : store.markUnread(thread)
+                            // 🤖 The LIVE row: both marks write its lastAt as
+                            // the watermark, and this screen can be kept across
+                            // many skipped re-inits (NativeChatSurface's ==
+                            // ignores lastAt), so the captured one may be old.
+                            let live = store.threads.first { $0.id == thread.id } ?? thread
+                            isUnread ? store.markRead(live) : store.markUnread(live)
                         } label: {
                             Label(isUnread ? "Mark as Read" : "Mark as Unread",
                                   systemImage: isUnread ? "envelope.open" : "envelope.badge")
@@ -980,8 +1003,14 @@ struct NativeChatScreen: View {
             if mountSpan == nil, !mountEnded {
                 mountSpan = Perf.begin("feed.mount", slowMs: 500)
             }
+            composerController.onEdited = { rich in parkDraft(rich.string, rich: rich) }
+            loadRestoredPreviews()
             runPendingJump()
             landOnUnreadThreadReply()
+        }
+        // An upload landing, a chip removed, the strip cleared by a send.
+        .onChange(of: staged.compactMap(\.attachment)) { _, _ in
+            parkDraft(draft, rich: composerController.view?.attributedText)
         }
     }
 
@@ -1650,6 +1679,8 @@ struct NativeChatScreen: View {
                 // coming — its page load happens during typing, and its rows
                 // upgrade the "/" typeahead (Mac parity).
                 if text.first == "/", commandHost == nil { ensureCommandHost() }
+                // External sets too (cleared after a send forgets the draft).
+                parkDraft(text, rich: composerController.view?.attributedText)
             },
             onEscapeFallback: {
                 // An open command panel is the most recently summoned layer —
@@ -1758,6 +1789,33 @@ struct NativeChatScreen: View {
                     let name = provider.suggestedName ?? "photo.jpg"
                     DispatchQueue.main.async { stageImageData(data, name: name, into: target) }
                 }
+            }
+        }
+    }
+
+    // 🤖 Park the main composer's draft for this thread (ComposerDraftStore),
+    // so leaving the chat and coming back finds it as you left it. An
+    // in-flight edit is an existing message's text, not a draft — never
+    // parked, or coming back would offer it as a new message.
+    private func parkDraft(_ text: String, rich: NSAttributedString?) {
+        guard editingID == nil else { return }
+        ComposerDraftStore.shared.save(text: text, rich: rich,
+                                       attachments: staged.compactMap(\.attachment),
+                                       instance: instance.id, thread: thread.id,
+                                       keyB64: thread.threadKeyB64)
+    }
+
+    // 🤖 A restored photo chip has its attachment but no local thumbnail
+    // (the picked image is long gone) — draw it from the uploaded blob,
+    // through the feed's own loader and cache. Other files stay name chips,
+    // exactly as they stage.
+    private func loadRestoredPreviews() {
+        for s in staged where s.preview == nil {
+            guard let att = s.attachment, att.isImage, let source = model.blobSource(att) else { continue }
+            let id = s.id
+            Task {
+                let image = await BlobImageLoader.shared.image(source, maxPixel: feedImageMaxPixel)
+                if let i = staged.firstIndex(where: { $0.id == id }) { staged[i].preview = image }
             }
         }
     }
