@@ -168,6 +168,7 @@ import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, set
 import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS, PLACES_UI, threadApp, tiers, setTiers, tierKeys, tierKeyB64, pendingJoinThread, setPendingJoinThread, ACTIVE_KEY, MAX_UPLOAD, pinned, muted, sealedBranding, setSealedBranding, brandingB, setBrandingB } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
 
 import { openLightbox } from "/static/lightbox.js";
+import { begin as perfBegin, afterPaint, sinceLoad } from "/static/perf.js"; // always-on spans + long-frame watcher (docs/performance.md)
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -4127,7 +4128,11 @@ async function openThread(id) {
     focusChatComposer(); // self-guards: no-op on touch / when another field holds focus
     return;
   }
+  // Click → the frame that shows the new chat. Budget 300ms: past that a
+  // switch stops feeling instant (docs/performance.md § The web app).
+  const span = perfBegin("thread.open", 300);
   if (activeId) stashAppPane(activeId); // park the outgoing app-thread's full-pane root
+  span.phase("stash");
   if (spaceAppOpen) {
     // Leaving the space home: its pane never parks (folded state re-renders in
     // one call), so just drop the marker — the incoming render replaces the pane.
@@ -4160,6 +4165,7 @@ async function openThread(id) {
   updateRenameBanner(threads.find((x) => x.id === id));
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
+  span.phase("chrome");
 
   // A personal app-thread (chat or interface view) or a chat-app thread renders
   // full-pane (no original feed / composer). An app-thread defaults to its chat
@@ -4172,12 +4178,14 @@ async function openThread(id) {
   let renderApp = renderAppFor(id);
   if (!renderApp && !threads.some((t) => t.id === id)) {
     await loadThreads();
-    if (myOpen !== openSeq) return; // a newer open superseded us
+    if (myOpen !== openSeq) return span.cancel(); // a newer open superseded us
     renderThreadList();
     renderApp = renderAppFor(id);
+    span.phase("threads");
   }
   if (renderApp) {
-    await openAppThreadView(id, myOpen, renderApp, threadApp[id] || null);
+    const path = await openAppThreadView(id, myOpen, renderApp, threadApp[id] || null, span);
+    endOpenSpan(span, myOpen, path);
     // Land ready to type. The fresh-mount path focuses in chat.js as it
     // builds; the instant-restore path re-attaches a parked root without
     // rebuilding, so it needs this nudge. focusChatComposer self-guards
@@ -4194,6 +4202,27 @@ async function openThread(id) {
   const pane = document.getElementById("app-pane");
   if (pane) pane.textContent = "";
   setAppThreadMode(false);
+  endOpenSpan(span, myOpen, "none");
+}
+
+// Close a thread.open span on the frame that shows the chat — or drop it if a
+// newer open overtook this one (a superseded open measures nothing real).
+// `path` is which way the pane came up: restore (parked pane re-attached),
+// store (local cache), network (first fetch), companion — the first thing to
+// read when a switch is slow. The first chat painted after a load also
+// records boot.firstChat, measured from navigation start.
+let firstChatPainted = false;
+function endOpenSpan(span, gen, path) {
+  if (gen !== openSeq) return span.cancel();
+  afterPaint(() => {
+    if (gen !== openSeq) return span.cancel();
+    span.phase("paint");
+    span.end(path || "superseded");
+    if (!firstChatPainted) {
+      firstChatPainted = true;
+      sinceLoad("boot.firstChat", 2500, path);
+    }
+  });
 }
 
 // ---- the space home: a space app rendered full-pane -----------------------
@@ -7286,7 +7315,9 @@ async function fetchAllThreadMessages(id, gen, cap = 2000) {
 // original, untyped messages are folded in synthetically as chat.msg — they
 // predate typed events). getState() is exactly this fold — one source of
 // truth, no separate state store.
-async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = null) {
+// Returns which way the pane came up (for the thread.open span: "restore",
+// "store", "network", "companion"); `span`, when given, gets a phase per step.
+async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = null, span = null) {
   setAppThreadMode(true);
   const pane = document.getElementById("app-pane");
   if (!pane) return;
@@ -7316,6 +7347,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
         console.error("open app-thread", e);
       }
       appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+      if (span) span.phase("fetch+fold");
     }
     if (gen !== openSeq) return;
     pane.textContent = "";
@@ -7325,7 +7357,8 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
       renderMiniApp(id, ownerApp, iface); // Interface view
     }
     applyAppThreadView(id);
-    return;
+    if (span) span.phase("render");
+    return "companion";
   }
 
   // Single-pane full-surface path — the chat-app thread (group/dm) AND a takeover
@@ -7346,12 +7379,14 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
       // current), and stashAppPane cleared the Interface pane — refresh both.
       refreshGroupAppsUI(id);
     }
-    return;
+    if (span) span.phase("render");
+    return "restore";
   }
   pane.textContent = "";
   resetThread(id);
   await seedAppState(id);
   if (gen !== openSeq) return;
+  if (span) span.phase("seed");
   // Local-first for the chat app (#457): a thread we've seen before folds its
   // cached ciphertext rows — instant, offline-capable — then reconciles with a
   // background refetch (fold dedupe by id; edits refold via edited_at; deletes
@@ -7359,14 +7394,17 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
   if (appName === "chat" && !embed && threadKeys[id]) {
     const rows = await storeRecentMessages(id, 100);
     if (gen !== openSeq) return;
+    if (span) span.phase("store");
     if (rows.length) {
       for (const m of rows) await chatAppFoldMessage(id, m);
       if (gen !== openSeq) return;
+      if (span) span.phase("fold");
       renderMiniApp(id, appName, pane);
       appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
       if (chatAppFor(id)) refreshGroupAppsUI(id);
       catchUpActiveMessages();
-      return;
+      if (span) span.phase("render");
+      return "store";
     }
   }
   try {
@@ -7374,6 +7412,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
     ).json();
     if (gen !== openSeq) return;
+    if (span) span.phase("fetch");
     if (appName === "chat" && !embed) storePutMessages(id, r.messages || []).catch(() => {});
     for (const m of r.messages || []) {
       // The chat app consumes the classic protocol (chatAppFoldMessage folds each
@@ -7388,14 +7427,17 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
       }
     }
     if (gen !== openSeq) return;
+    if (span) span.phase("fold");
     renderMiniApp(id, appName, pane);
     appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
     // The fold may have revealed apps added to this group (snapshot + history)
     // — the widget bar and Interface pane paint only now that state exists.
     if (chatAppFor(id)) refreshGroupAppsUI(id);
+    if (span) span.phase("render");
   } catch (e) {
     console.error("open app-thread", e);
   }
+  return "network";
 }
 
 // Reflect an app-thread's chosen view as a class on the thread view: the split CSS

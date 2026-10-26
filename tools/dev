@@ -36,6 +36,10 @@
 //                                  `sample` the running Mac app for s seconds (5) and
 //                                  digest it: main-thread busy %, heaviest frames,
 //                                  PreferenceKey reduces under preference combiners
+//   ./tools/dev perf web [flags]   Web chat-switch bench (docs/performance.md § The web
+//                                  app): builds ./lchat, seeds a throwaway space, times
+//                                  switches per theme in headless Chromium + the app's
+//                                  own thread.open spans. Flags go to tools/perf/web-switch.mjs
 //   ./tools/dev shots <verb>       Marketing-screenshot kit (docs/marketing-screenshots.md):
 //                                  up | tunnel | mac | web-check <png>. Stands up an
 //                                  isolated, fictional demo space ("The Commons") for
@@ -596,6 +600,13 @@ const commands = {
     if (result.status !== 0) process.exit(result.status ?? 1);
   },
 
+  // The web chat-switch bench (tools/perf/web-switch.mjs): always rebuilds
+  // ./lchat first so it measures this worktree's web/static, which is embedded.
+  "perf web": () => {
+    run("go", ["build", "-o", "lchat", "."], { env: { ...process.env, GOTOOLCHAIN: "auto" } });
+    run("node", [path.join(REPO_ROOT, "tools", "perf", "web-switch.mjs"), ...cmdArgs]);
+  },
+
   // A `sample` of the running Mac app, digested (tools/perf/sample-analyze.mjs).
   "perf sample": () => {
     run("node", [path.join(REPO_ROOT, "tools", "perf", "sample-analyze.mjs"), ...cmdArgs]);
@@ -946,6 +957,8 @@ if (!cmd || wantsHelp) {
   console.log("  ./tools/dev perf sample [s] [--pid N]");
   console.log("                                 Sample the running Mac app and digest it");
   console.log("                                 (slows the app while it samples)");
+  console.log("  ./tools/dev perf web [flags]   Web chat-switch bench per theme, headless");
+  console.log("                                 (docs/performance.md § The web app)");
   console.log("  ./tools/dev shots <verb>       Marketing-screenshot kit: up | tunnel | mac |");
   console.log("                                 web-check <png> (docs/marketing-screenshots.md)");
   console.log("");

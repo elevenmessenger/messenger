@@ -17,16 +17,10 @@ export async function avatarFor(userId) {
   // face as the scripted welcome/setup conversations (one Eleven).
   if (e && e.is_agent && !e.avatar && /^eleven$/i.test(e.label || "")) return "/static/icon-192.png";
   if (!e || !e.avatar || !instanceKey) return null;
-  try {
-    const buf = new Uint8Array(
-      await (await fetch(`/api/blob/${encodeURIComponent(e.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
-    );
-    const url = URL.createObjectURL(new Blob([await decryptBytes(instanceKey, buf)]));
-    avatarURLs[userId] = url;
-    return url;
-  } catch {
-    return null;
-  }
+  return loadPhoto(userId, e.avatar, instanceKey, () => {
+    const now = roster.find((x) => x.user_id === userId);
+    return now && now.avatar;
+  });
 }
 
 // A group's decrypted photo object URL (thread key), or null.
@@ -36,16 +30,41 @@ export async function threadAvatarFor(threadId) {
   const t = threads.find((x) => x.id === threadId);
   const key = threadKeys[threadId];
   if (!t || !t.avatar || !key) return null;
-  try {
-    const buf = new Uint8Array(
-      await (await fetch(`/api/blob/${encodeURIComponent(t.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
-    );
-    const url = URL.createObjectURL(new Blob([await decryptBytes(key, buf)]));
-    avatarURLs[cacheKey] = url;
-    return url;
-  } catch {
-    return null;
+  return loadPhoto(cacheKey, t.avatar, key, () => {
+    const now = threads.find((x) => x.id === threadId);
+    return now && now.avatar;
+  });
+}
+
+// One download + decrypt per photo, however many places ask at once. A feed
+// paints an avatar per sender header, so a chat's first paint asks for the
+// same few photos dozens of times before the first answer lands; each ask used
+// to fetch and decrypt its own copy (52 downloads for 12 photos in
+// tools/perf/web-switch.mjs). Keyed by blob id too, so a photo changed
+// mid-flight is never answered with the old one — and the cache only takes
+// the result if that blob is still the current photo.
+const inflight = new Map();
+function loadPhoto(cacheKey, blobId, key, currentBlob) {
+  const k = cacheKey + "|" + blobId;
+  let p = inflight.get(k);
+  if (!p) {
+    p = (async () => {
+      try {
+        const buf = new Uint8Array(
+          await (await fetch(`/api/blob/${encodeURIComponent(blobId)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
+        );
+        const url = URL.createObjectURL(new Blob([await decryptBytes(key, buf)]));
+        if (currentBlob() === blobId) avatarURLs[cacheKey] = url;
+        return url;
+      } catch {
+        return null;
+      } finally {
+        inflight.delete(k);
+      }
+    })();
+    inflight.set(k, p);
   }
+  return p;
 }
 
 function avatarColor(name) {
