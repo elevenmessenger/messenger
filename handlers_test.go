@@ -51,6 +51,26 @@ func adminPost(t *testing.T, url, body string) *http.Response {
 	return resp
 }
 
+// The platform liveness probe: 200 with no token, because a health check runs
+// before anyone has one. It is the CARLOS app contract (`carlos vet -boot`
+// polls it within 10s of exec), so a regression here fails a deploy, not a page.
+func TestHealthz(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	resp, err := http.Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz: want 200, got %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if strings.TrimSpace(string(body)) != "ok" {
+		t.Fatalf("healthz body: want ok, got %q", body)
+	}
+}
+
 func TestAdminAuthGating(t *testing.T) {
 	ts, _ := newTestServer(t)
 
@@ -1383,6 +1403,25 @@ func TestChatPageHomeOrigin(t *testing.T) {
 	}
 	if !strings.Contains(body, `window.__homeOrigin = "`+defaultHomeOrigin+`"`) {
 		t.Fatal("chat page missing the default home origin")
+	}
+}
+
+// A space can say it has NO home server, which an empty variable cannot say
+// (unset must keep meaning the shared one). Without it, index.html's pre-paint
+// bounce sends every signed-out visitor to a home server that has never heard
+// of this space — the standalone and CARLOS-instance case.
+func TestResolveHomeOrigin(t *testing.T) {
+	for _, tc := range []struct{ env, want string }{
+		{"", defaultHomeOrigin},
+		{"   ", defaultHomeOrigin},
+		{"https://home.example.com", "https://home.example.com"},
+		{"  https://home.example.com  ", "https://home.example.com"},
+		{"none", ""},
+		{"off", ""},
+	} {
+		if got := resolveHomeOrigin(tc.env); got != tc.want {
+			t.Errorf("resolveHomeOrigin(%q) = %q, want %q", tc.env, got, tc.want)
+		}
 	}
 }
 
@@ -3096,5 +3135,17 @@ func TestInstanceKeyOrphanAndReset(t *testing.T) {
 	}
 	if w, ok, _ := srv.db.instanceKeyFor(beaUID); !ok || w != "wrapped-to-bea" {
 		t.Fatalf("fresh key not held after reset: %q ok=%v", w, ok)
+	}
+}
+
+// A socket-fronted instance names its real host and never logs the token: its
+// stdout leaves the box on a platform (CARLOS ships it to the console).
+func TestSocketAdminNotice(t *testing.T) {
+	got := socketAdminNotice("/data/proving.bdr.oncarlos.com.db")
+	if !strings.Contains(got, "https://proving.bdr.oncarlos.com") {
+		t.Fatalf("notice doesn't name the host: %q", got)
+	}
+	if got := socketAdminNotice("lchat.db"); !strings.Contains(got, "this instance") {
+		t.Fatalf("non-host db name should fall back: %q", got)
 	}
 }

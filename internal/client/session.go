@@ -37,9 +37,13 @@ type Session struct {
 	Starred   bool   `json:"starred,omitempty"`
 }
 
-// LoadSession reads a session file. A missing file returns (nil, nil) — "not
-// provisioned yet" is a normal state, not an error.
+// LoadSession reads a session file — or a session row, for a
+// "<file>.db#<name>" path (sessiondb.go). A missing file or row returns
+// (nil, nil) — "not provisioned yet" is a normal state, not an error.
 func LoadSession(path string) (*Session, error) {
+	if file, name, ok := splitDBSessionPath(path); ok {
+		return loadDBSession(file, name)
+	}
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -58,8 +62,12 @@ func LoadSession(path string) (*Session, error) {
 }
 
 // Save persists the session. 0600 (and a 0700 parent, created if missing):
-// the file is the member's private key.
+// the file is the member's private key. A "<file>.db#<name>" path upserts a
+// row instead (sessiondb.go).
 func (s *Session) Save(path string) error {
+	if file, name, ok := splitDBSessionPath(path); ok {
+		return s.saveDB(file, name)
+	}
 	if dir := filepath.Dir(path); dir != "." && dir != "/" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err

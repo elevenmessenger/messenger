@@ -28,6 +28,8 @@ ops — the operator command surface
   ./deploy/ops native  [--version X.Y.Z] [--only ios|mac] [--external] [--dry-run]
                                         mint the iPhone + Mac apps off main (numbers,
                                         notes and keys worked out for you)
+  ./deploy/ops carloku <deploy|status|bots> [app] [--label "…"]
+                                        ship to Eleven's Carloku apps (edge = production)
   ./deploy/ops canary  <create|deploy|reset|destroy|list> [slug]
                                         per-session test instances (test-<slug>.11ch.at)
   ./deploy/ops dev     <plan|apply|deploy|rebuild>
@@ -67,6 +69,7 @@ case "$verb" in
   publish|promote|ship)
            exec "$here/ops-release.sh" "$verb" "$@" ;;
   native)  exec "$here/ops-native.sh"  "$@" ;;
+  carloku) exec "$here/ops-carloku.sh" "$@" ;;
   canary)  exec "$here/ops-canary.sh"  "$@" ;;
   dev)     exec "$here/ops-dev.sh"     "$@" ;;
   payments) exec "$here/ops-payments.sh" "$@" ;;
