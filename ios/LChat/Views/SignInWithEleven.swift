@@ -75,6 +75,9 @@ final class HomeSignInModel: ObservableObject {
     /// steady through a ceremony's transient phases (.working after the tap,
     /// .idle after a cancelled sheet) instead of bouncing to the doors.
     @Published private(set) var sessionSealed = HomeSessionStore.load().map { $0.dek == nil } ?? false
+    /// 🤖 This device was removed in "Your devices" (HomeRemoval) and signed
+    /// out of Eleven — the spaces home says so until the next sign-in.
+    @Published private(set) var removedNotice = HomeRemoval.wasRemoved
 
     /// 🤖 Approve from a device you already use — the sealed landing's lead
     /// unlock (LChatCore ApprovalRequester; the exchange + threat analysis
@@ -101,6 +104,7 @@ final class HomeSignInModel: ObservableObject {
         let session = HomeSessionStore.load()
         sessionExists = session != nil
         sessionSealed = session.map { $0.dek == nil } ?? false
+        removedNotice = HomeRemoval.wasRemoved
     }
 
     /// The sealed landing's "Approve from a device you already use".
@@ -191,9 +195,15 @@ final class HomeSignInModel: ObservableObject {
         // 🤖 Every unlock is a moment to add this device's own wrap + label
         // to the vault (HomeDeviceSync) — so the web lists this app under
         // "Your devices" and the account is never keyless. Quiet, best effort.
+        // 🤖 A passkey ceremony or an approval from another device (method
+        // nil) is a person unlocking HERE — the only kind that may bring back
+        // a device removed in "Your devices" (HomeDeviceRemoval).
         if session.dek != nil, session.fresh != true {
-            Task { await HomeSync.ensureDeviceWrap(session: session) }
+            let explicit = method == nil || method == .passkey
+            Task { await HomeSync.ensureDeviceWrap(session: session, explicit: explicit) }
         }
+        // Signed in again: the "this device was removed" note has done its job.
+        HomeRemoval.clearNotice()
     }
 
     // (No partial sign-out exists: with a passkey there's nothing to be half
@@ -1105,6 +1115,32 @@ struct ApproveDeviceSheet: View {
             }
         }
         .task { await inbox.checkInbox() }
+    }
+}
+
+// 🤖 Your devices — the account menu's list of every device that can open
+// the saved spaces (LChatCore HomeDevicesView). Removing THIS iPhone is
+// signing out, which RootView owns (with its only-way-in confirmation).
+struct YourDevicesSheet: View {
+    var onSignOutHere: () -> Void
+    @StateObject private var model = HomeDevicesModel()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                HomeDevicesView(model: model, onSignOutHere: onSignOutHere)
+                    .padding()
+            }
+            .refreshable { await model.load() }
+            .navigationTitle("Your devices")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
     }
 }
 

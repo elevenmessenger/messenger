@@ -261,10 +261,13 @@ work this way (the keychain-held DEK).
   effort, never blocking). Nothing ever removes the **last** entry, and when
   this browser is the only way in, sign-out says so first, inline. *Your
   devices* (account menu) lists every browser that can unlock, with Remove.
-  **Removal is not revocation:** a removed browser that kept a copy of the DEK
-  can still open blobs sealed under it until the DEK **rotates** — a follow-up,
-  because every passkey wrap needs its own ceremony to re-wrap (device wraps
-  can be re-made from the stored public keys without their devices present).
+  🤖 Since PR `device-removal-signout`, Remove **sticks**: the removed device
+  is signed out of home and must be approved again (§ Removing a device,
+  below). **Removal is still not revocation:** a removed browser that kept a
+  copy of the DEK can still open blobs sealed under it until the DEK
+  **rotates** — a follow-up, because every passkey wrap needs its own
+  ceremony to re-wrap (device wraps can be re-made from the stored public
+  keys without their devices present).
 - **Size.** Each device wrap costs ~200 header bytes; `devicekey.js` caps
   them at 20 per vault (refuse, never evict) and the home blob cap rose from
   18 to 24 KiB to fit them beside a handful of passkeys.
@@ -417,6 +420,83 @@ inbox every 15 s while in the foreground (iOS) or active (Mac, one inbox for
 all windows) and shows a request inline — above the spaces list and the chat
 list on iOS, above the detail pane on the Mac — plus "Approve a new device"
 in the account menu (iOS) or the rail's menu (Mac), badged while one waits.
+
+## 🤖 Removing a device (it sticks)
+
+**Decision (Paul, 2026-10-03, option B):** removing a device from *Your
+devices* must stick. Before, Remove only dropped the device's wrap from the
+header: the device stayed signed in to home, and an app that kept the DEK
+in its keychain quietly added its wrap straight back on its next launch.
+Built in PR `device-removal-signout` (`home/devicesessions.go`,
+`devicekey.js § removal`, LChatCore `HomeDeviceRemoval`), on web, iOS and
+the Mac. Removing another device now does three things:
+
+1. **The vault edit.** Its wrap and label go, and an encrypted **tombstone**
+   stays inside the object: `obj.removedDevices[<id>] = <epoch ms>`. A
+   tombstone is in force while it's at least as new as the device's own
+   `obj.devices[<id>].added`; a re-add stamps a fresh `added`, so a merge
+   that drags an old tombstone back in can't undo it (the space-tombstone
+   rule). Save races union tombstones and never let a removed device's wrap
+   ride back in. Capped at 20, newest kept. Writers that don't know the
+   field round-trip it, like every other object field.
+2. **Sign it out.** Every unlocked device binds its home session to an
+   opaque tag only a DEK holder can derive:
+   `revokeKey = SHA-256("eleven-home-device-revoke-v1" ‖ DEK ‖ deviceId)`,
+   `tag = SHA-256("eleven-home-device-tag-v1" ‖ revokeKey)` (`POST
+   /api/device-session {tag}`, once per sign-in). The remover derives the
+   removed device's `revokeKey` and presents it (`POST
+   /api/device-session/revoke {key}`); home hashes it to the tag and revokes
+   that account's link tokens bound to it. The revoke goes first, so a
+   failure changes nothing and Remove can simply be tried again.
+3. **The removed device forgets.** Its next call to home is a 401 carrying
+   `X-Eleven-Session: removed`; an app holding the DEK also checks its
+   tombstone whenever it opens the vault. Either way it deletes its device
+   key and cached DEK, signs out of home, and says so ("This browser was
+   removed from your Eleven account…"). It has to be approved again to
+   open the saved spaces. Its **local space data stays**: it isn't removed
+   from any space, and the copy says so honestly. A browser's space tabs
+   keep working until they're signed out there; an app keeps its spaces,
+   which stop syncing.
+
+**Explicit vs automatic.** Only an unlock a person just did on that device
+— an approval from another device, or a key in a password manager or on a
+security key — may clear its tombstone and re-add it. An automatic re-add (a
+cached session, a cold open, an app launch) that finds its tombstone signs
+the device out instead. A fresh approval therefore "clears the tombstone";
+in practice a removed device has also deleted its key, so it comes back
+under a new id.
+
+**Guards.** Nothing removes the last way in (the remover refuses, as
+before). Removing *this* device is signing out — its row offers **Sign
+out**, with sign-out's own only-way-in guard.
+
+**What the server newly holds (new metadata, not content):**
+
+- one opaque 32-byte **device tag per link token** — it groups one device's
+  sessions. It isn't the device id, can't be linked to a keys-map entry
+  without the DEK, and reveals nothing about the vault;
+- the **hashes of revoked link tokens**, with when, for a year (50 per
+  account on the object store), so the removed device hears "removed"
+  rather than a plain 401;
+- at removal time, the removed device's `revokeKey`: a one-way hash of the
+  DEK, useless without it.
+
+Revoking needs the DEK (to derive `revokeKey`), not just a link token, so a
+stolen link token alone still can't sign anyone else out. Binding can only
+ever make the caller's own token revocable.
+
+**Honest limits.** This signs a device out and makes the apps forget; it is
+**not** cryptographic revocation. A removed device that copied the DEK (a
+tampered client, a forensic copy) can still open blobs sealed under it until
+the DEK **rotates** — option C, a separate follow-up. A device that never
+bound a session (a build from before this change) can't be signed out
+remotely; its wrap and the tombstone still keep it from opening or quietly
+re-joining the list. And once the synced DEK (#1144, flag off today) is
+switched on, an Apple device sharing the person's iCloud keychain can read
+the DEK back from that synced item after a removal — by design it's the same
+person's keychain, and deleting the synced item would also delete it from
+their other Apple devices, so removal doesn't touch it. Revisit alongside
+DEK rotation before that flag ships.
 
 ## Handoff: onboarding that travels
 
@@ -596,7 +676,7 @@ step, which is what makes this rung safe to gate on identity alone.
 |---|---|
 | Apple | that a SiwA user signs in, and when |
 | Mail provider | addresses + timing, at send time only (email class) |
-| Home server | blind indexes; one extra wrapped copy of the DEK per anchor |
+| Home server | blind indexes; one extra wrapped copy of the DEK per anchor; 🤖 an opaque device tag per link token and revoked-token hashes (§ Removing a device) |
 | A guardian | everything their managed member can see (disclosed at creation) |
 | A found hardware key | nothing without its PIN — and the credential is revocable from the account |
 | A compromised home server | still nothing readable (invariant 4) |

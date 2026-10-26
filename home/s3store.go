@@ -381,6 +381,17 @@ type s3UserDoc struct {
 	// pointer half lives at oidc/<provider>/<hash>. Apple stays in
 	// SiwaAnchors.
 	OidcAnchors []s3OidcAnchor `json:"oidc_anchors,omitempty"`
+	// 🤖 RevokedTokens remembers link tokens a device removal revoked
+	// (devicesessions.go), so the removed device hears "removed" rather than
+	// a plain 401. Their tokens/ pointers stay (revocation = removal from
+	// Devices, as ever), which is what lets linkTokenRevoked find this doc.
+	// Pruned past revokedTokenKeep and capped at revokedTokenCap.
+	RevokedTokens []s3RevokedToken `json:"revoked_tokens,omitempty"`
+}
+
+type s3RevokedToken struct {
+	TokenHash string `json:"token_hash"`
+	RevokedAt int64  `json:"revoked_at"`
 }
 
 // s3Credential wraps webauthn.Credential with its enrolment time — the
@@ -414,6 +425,9 @@ type s3Device struct {
 	TokenHash string `json:"token_hash"`
 	CreatedAt int64  `json:"created_at"`
 	LastSeen  int64  `json:"last_seen"`
+	// 🤖 Tag is the opaque device tag (devicesessions.go); empty = unbound.
+	// It rides along with the device row through a merge.
+	Tag string `json:"tag,omitempty"`
 }
 
 func (s *s3Store) loadUser(uid string) (doc s3UserDoc, etag string, found bool, err error) {
@@ -1126,6 +1140,18 @@ func (s *s3Store) mergeAccounts(survivor, absorbed string) (mergeMoved, error) {
 				changed = true
 			}
 		}
+		// 🤖 Revoked-token markers follow too, so a device removed before
+		// the merge still hears "removed" after it (devicesessions.go).
+		for _, rv := range absDoc.RevokedTokens {
+			if !has["revoked/"+rv.TokenHash] {
+				doc.RevokedTokens = append(doc.RevokedTokens, rv)
+				has["revoked/"+rv.TokenHash] = true
+				changed = true
+			}
+		}
+		if len(doc.RevokedTokens) > revokedTokenCap {
+			doc.RevokedTokens = doc.RevokedTokens[len(doc.RevokedTokens)-revokedTokenCap:]
+		}
 		return changed, nil
 	})
 	if err != nil {
@@ -1140,6 +1166,11 @@ func (s *s3Store) mergeAccounts(survivor, absorbed string) (mergeMoved, error) {
 	}
 	for _, d := range absDoc.Devices {
 		if err := s.repointPointer(s.tokenKey(d.TokenHash), survivor); err != nil {
+			return mergeMoved{}, err
+		}
+	}
+	for _, rv := range absDoc.RevokedTokens {
+		if err := s.repointPointer(s.tokenKey(rv.TokenHash), survivor); err != nil {
 			return mergeMoved{}, err
 		}
 	}
@@ -1258,4 +1289,78 @@ func (s *s3Store) deleteDevice(uid, id string) (bool, error) {
 		return true, nil
 	})
 	return ok, err
+}
+
+// ---- 🤖 device sessions (devicesessions.go) -----------------------------------
+
+func (s *s3Store) bindLinkTokenTag(uid, tokenHash, tag string) error {
+	return s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		for i := range doc.Devices {
+			if doc.Devices[i].TokenHash == tokenHash {
+				if doc.Devices[i].Tag == tag {
+					return false, nil
+				}
+				doc.Devices[i].Tag = tag
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+}
+
+func (s *s3Store) revokeTaggedTokens(uid, tag string, now time.Time) ([]string, error) {
+	var revoked []string
+	err := s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		revoked = nil
+		keep := doc.Devices[:0:0]
+		for _, d := range doc.Devices {
+			if tag != "" && d.Tag == tag {
+				revoked = append(revoked, d.TokenHash)
+				continue
+			}
+			keep = append(keep, d)
+		}
+		cutoff := now.Add(-revokedTokenKeep).Unix()
+		list := doc.RevokedTokens[:0:0]
+		for _, r := range doc.RevokedTokens {
+			if r.RevokedAt >= cutoff {
+				list = append(list, r)
+			}
+		}
+		for _, h := range revoked {
+			list = append(list, s3RevokedToken{TokenHash: h, RevokedAt: now.Unix()})
+		}
+		if len(list) > revokedTokenCap {
+			list = list[len(list)-revokedTokenCap:]
+		}
+		if len(revoked) == 0 && len(list) == len(doc.RevokedTokens) {
+			return false, nil
+		}
+		doc.Devices = keep
+		doc.RevokedTokens = list
+		return true, nil
+	})
+	return revoked, err
+}
+
+// linkTokenRevoked follows the token's (deliberately kept) pointer to its
+// account and looks for it in the revoked list. Only ever called on a
+// request that already failed authentication, so the extra reads are paid
+// once per refused call, never on the happy path.
+func (s *s3Store) linkTokenRevoked(tokenHash string) bool {
+	uid, found, err := s.getPointer(s.tokenKey(tokenHash))
+	if err != nil || !found {
+		return false
+	}
+	doc, _, found, err := s.loadUser(uid)
+	if err != nil || !found {
+		return false
+	}
+	cutoff := time.Now().Add(-revokedTokenKeep).Unix()
+	for _, r := range doc.RevokedTokens {
+		if r.TokenHash == tokenHash && r.RevokedAt >= cutoff {
+			return true
+		}
+	}
+	return false
 }

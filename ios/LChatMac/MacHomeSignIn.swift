@@ -60,6 +60,9 @@ final class MacHomeSignIn: ObservableObject {
     /// authenticates every home call, but no passkey PRF was in play, so the
     /// vault stays sealed — surfaces present "unlock" instead of "synced".
     @Published private(set) var sessionSealed = HomeSessionStore.load().map { $0.dek == nil } ?? false
+    /// 🤖 This Mac was removed in "Your devices" (HomeRemoval) and signed out
+    /// of Eleven — the window and Settings say so until the next sign-in.
+    @Published private(set) var removedNotice = HomeRemoval.wasRemoved
 
     /// 🤖 Approve from a device you already use — the sealed landing's lead
     /// unlock (LChatCore ApprovalRequester, the iOS twin's exact flow). The
@@ -114,9 +117,15 @@ final class MacHomeSignIn: ObservableObject {
         // 🤖 Every unlock is a moment to add this Mac's own wrap + label to
         // the vault (HomeDeviceSync) — the web lists it under "Your devices"
         // and the account is never keyless. Quiet, best effort.
+        // 🤖 A passkey ceremony or an approval from another device (method
+        // nil) is a person unlocking HERE — the only kind that may bring back
+        // a device removed in "Your devices" (HomeDeviceRemoval).
         if session.dek != nil, session.fresh != true {
-            Task { await HomeSync.ensureDeviceWrap(session: session) }
+            let explicit = method == nil || method == .passkey
+            Task { await HomeSync.ensureDeviceWrap(session: session, explicit: explicit) }
         }
+        // Signed in again: the "this device was removed" note has done its job.
+        HomeRemoval.clearNotice()
     }
 
     func signIn(into app: MacAppState) async {
@@ -205,6 +214,7 @@ final class MacHomeSignIn: ObservableObject {
         let session = HomeSessionStore.load()
         sessionExists = session != nil
         sessionSealed = session.map { $0.dek == nil } ?? false
+        removedNotice = HomeRemoval.wasRemoved
     }
 
     // ---- browser-assisted sign-in ------------------------------------------
@@ -664,6 +674,13 @@ struct HomeSignInSection: View {
                 }
                 if case .failed(let msg) = model.phase {
                     Text(msg).font(.footnote).foregroundStyle(.secondary)
+                }
+                // 🤖 Removed in "Your devices" elsewhere — say why it's
+                // signed out, and that the spaces stayed.
+                if model.removedNotice {
+                    Text(HomeRemoval.notice(deviceNoun: "Mac"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -1147,6 +1164,31 @@ enum MacApprovals {
     static func refresh() {
         let s = HomeSessionStore.load()
         inbox.setActive(NSApp.isActive && s?.dek != nil && s?.fresh != true)
+    }
+}
+
+// 🤖 "Your devices…" from the rail's menu — every device that can open the
+// saved spaces (LChatCore HomeDevicesView), with Remove. Removing THIS Mac is
+// signing out, which the rail owns (with its only-way-in confirmation).
+struct MacYourDevicesSheet: View {
+    var onSignOutHere: () -> Void
+    @StateObject private var model = HomeDevicesModel()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Your devices")
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            HomeDevicesView(model: model, deviceNoun: "Mac", onSignOutHere: onSignOutHere)
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
     }
 }
 

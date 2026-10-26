@@ -24,11 +24,11 @@ import {
   b64urlToBytes, kekFromPRF, generateDEK, importDEK, exportDEK, wrapDEK, unwrapDEK,
   sealBlob, unpackBlob, openBlob,
 } from "/static/crypto.js";
-import { beginRegister, beginLogin, runRegister, runLogin, fetchBlob, putBlob } from "/static/backup-core.js";
-import { reuseCandidate, liveToken, pendingKeysFor, PENDING_KEYS_KEY } from "/static/sessionreuse.js";
+import { beginRegister, beginLogin, runRegister, runLogin, fetchBlob, putBlob, onSessionRemoved } from "/static/backup-core.js";
+import { reuseCandidate, liveToken, pendingKeysFor, PENDING_KEYS_KEY, forgetRemovedSession } from "/static/sessionreuse.js";
 import {
   ensureDevice, trustDEK, unlockWithDevice, wrapDEKForDevice, withDeviceWrap, deviceEntryOf,
-  deviceWrapCount, MAX_DEVICE_WRAPS,
+  deviceWrapCount, MAX_DEVICE_WRAPS, forgetDevice, isTombstoned, withoutTombstone,
 } from "/static/devicekey.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { clearTombstone } from "/static/serverlist.js";
@@ -193,18 +193,52 @@ let device = null;
 // list that this browser can't open yet — so a failed ceremony must NOT
 // offer to create a second account (see saveSecurely).
 let sealedHere = false;
+// 🤖 removedHere: this page found this browser's removal tombstone on an
+// automatic (session-reuse) save and forgot its key. From then on nothing
+// here adds a wrap for this browser — not even a freshly minted key on a
+// retried save — until a ceremony (an explicit unlock) runs.
+let removedHere = false;
+
+// 🤖 Removed from "Your devices" (home/devicesessions.go): home answered with
+// "removed" — forget this browser's key and session; the save falls back to
+// the ceremony, and the home page explains when it next opens.
+onSessionRemoved(() => {
+  forgetRemovedSession(sessionStorage, localStorage);
+  device = null;
+  forgetDevice().catch(() => {});
+});
+
+function removedError() {
+  const e = new Error("This browser was removed from your Eleven account.");
+  e.removed = true;
+  return e;
+}
 
 // withThisDevice adds this browser's wrap to an { obj, keys } about to be
 // sealed — idempotent, capped (refuse, never evict) — and trusts the DEK,
 // which every caller here holds legitimately (a ceremony's PRF, this tab's
 // own session, this browser's own verified wrap, or one it just minted).
-async function withThisDevice(vault, dek) {
+// 🤖 A browser removed in "Your devices" never quietly adds itself back:
+// only an explicit unlock (the ceremony) clears its tombstone; a reused
+// session that finds it forgets this browser's key instead.
+async function withThisDevice(vault, dek, { explicit = false } = {}) {
+  if (removedHere && !explicit) throw removedError(); // before ensureDevice could mint a new key
   device = device || await ensureDevice();
   if (!device) return vault;
+  const removed = isTombstoned(vault.obj, device.id);
+  if (removed && !explicit) {
+    removedHere = true;
+    forgetRemovedSession(sessionStorage, localStorage);
+    await forgetDevice();
+    device = null;
+    throw removedError();
+  }
+  if (explicit) removedHere = false;
+  if (removed) vault = { obj: withoutTombstone(vault.obj, device.id), keys: vault.keys };
   await trustDEK(device, dek);
   const have = deviceEntryOf(vault.keys, device);
   const named = !!(vault.obj.devices && vault.obj.devices[device.id]);
-  if (have && named) return vault;
+  if (have && named && !removed) return vault;
   if (!have && deviceWrapCount(vault.keys) >= MAX_DEVICE_WRAPS) return vault;
   // A wrap home already minted for this browser (the pending stash) just
   // gains its label here; otherwise mint one.
@@ -269,7 +303,14 @@ async function trySessionReuse() {
     return false;
   }
   await rememberSession(token, dek);
-  await applyEntry({ token, dek, got, opened });
+  try {
+    await applyEntry({ token, dek, got, opened });
+  } catch (e) {
+    // 🤖 This browser was removed in "Your devices": its session no longer
+    // speaks for it — fall back to the ceremony (an explicit unlock).
+    if (e && e.removed) { setStatus("", ""); return false; }
+    throw e;
+  }
   return true;
 }
 
@@ -359,14 +400,14 @@ async function addWithLogin({ token, credId, prf }) {
     return;
   }
   const dek = await unwrapDEK(wrapped, kek);
-  await applyEntry({ token, dek, got, opened: await openBlob(got.bytes, dek) });
+  await applyEntry({ token, dek, got, opened: await openBlob(got.bytes, dek), explicit: true });
 }
 
 // applyEntry merges the payload entry into an unlocked blob and saves it —
 // the shared tail of the ceremony path (addWithLogin) and the live-session
 // fast path (trySessionReuse). Ends in succeed(), a terminal keep-what-I-have
 // message, or a thrown error for onError.
-async function applyEntry({ token, dek, got, opened }) {
+async function applyEntry({ token, dek, got, opened, explicit = false }) {
   // If an entry with DIFFERENT credentials already exists for this host, adding
   // would overwrite the credentials the user already trusts. Anyone can open
   // this page with an arbitrary fragment, so a page that knows the host could
@@ -397,7 +438,7 @@ async function applyEntry({ token, dek, got, opened }) {
     obj.removed = clearTombstone(obj.removed, payload.entry.url);
     if (!obj.removed) delete obj.removed;
     // 🤖 Every save leaves this browser able to open the list on its own.
-    const withDev = await withThisDevice({ obj, keys: opened.keys }, dek);
+    const withDev = await withThisDevice({ obj, keys: opened.keys }, dek, { explicit });
     obj = withDev.obj;
     const sealed = await sealBlob(obj, dek, withDev.keys);
     const v = await putBlob(token, sealed, cur.version);

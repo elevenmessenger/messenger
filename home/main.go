@@ -546,12 +546,20 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/approvals/{id}/claim", s.approvalClaim)
 	mux.HandleFunc("DELETE /api/approvals/{id}", s.approvalCancel)
 
+	// 🤖 Device sessions (devicesessions.go): an unlocked device binds its
+	// link token to an opaque tag only a DEK holder can derive; removing a
+	// device in Your devices revokes the tokens bound to its tag, so the
+	// removal signs it out. Link-token auth; the revoke additionally needs
+	// a DEK-derived key, so a stolen token alone signs nobody out.
+	mux.HandleFunc("POST /api/device-session", s.deviceSessionBind)
+	mux.HandleFunc("POST /api/device-session/revoke", s.deviceSessionRevoke)
+
 	// Account merge (merge.go, #1098): both-sides-proofs-gated. The client
 	// unions the vaults and empties the absorbed one FIRST; this then moves
 	// anchors/passkeys/devices and retires the emptied account.
 	mux.HandleFunc("POST /api/account/merge", s.mergeAccountHandler)
 
-	return securityHeaders(mux)
+	return securityHeaders(s.sessionSignals(mux))
 }
 
 // securityHeaders adds defense-in-depth headers to every response (mirrors the

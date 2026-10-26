@@ -14,11 +14,30 @@
 import {
   b64urlToBytes, bytesToB64url, kekFromPRF, unwrapDEK, exportDEK, importDEK, unpackBlob, openBlob, wrapToPublicKey,
 } from "/static/crypto.js";
-import { beginLogin, runLogin, fetchBlob } from "/static/backup-core.js";
+import { beginLogin, runLogin, fetchBlob, onSessionRemoved } from "/static/backup-core.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { validRestorePayload, cliReturnURL } from "/static/restore-payload.js";
-import { liveToken } from "/static/sessionreuse.js";
-import { loadDevice, unlockWithDevice } from "/static/devicekey.js";
+import { liveToken, forgetRemovedSession } from "/static/sessionreuse.js";
+import { loadDevice, unlockWithDevice, forgetDevice, isTombstoned } from "/static/devicekey.js";
+
+// 🤖 Removed from "Your devices" (home/devicesessions.go): home answered this
+// browser's call with "removed" — forget its key and session here too; the
+// home page explains when it next opens. The restore falls back to the
+// ceremony below, like any stale session.
+onSessionRemoved(() => {
+  forgetRemovedSession(sessionStorage, localStorage);
+  forgetDevice().catch(() => {});
+});
+
+// removedHere: the opened list carries THIS browser's removal tombstone
+// (devicekey.js isTombstoned) — it must not be used here quietly.
+async function removedHere(obj) {
+  const rec = await loadDevice();
+  if (!rec || !isTombstoned(obj, rec.id)) return false;
+  forgetRemovedSession(sessionStorage, localStorage);
+  await forgetDevice();
+  return true;
+}
 
 const $ = (id) => document.getElementById(id);
 function setStatus(msg, kind) {
@@ -95,6 +114,7 @@ async function unlockedHomeSession() {
         // Validate the saved DEK now and let the instance restore reuse the
         // opened vault instead of decrypting it twice.
         const opened = await openBlob(got.bytes, dek);
+        if (await removedHere(opened.obj)) return null;
         return { token: tabToken, credId, dek, got, opened };
       }
     } catch { /* stale — try this browser's key below */ }

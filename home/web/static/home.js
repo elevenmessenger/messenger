@@ -33,6 +33,8 @@ import {
   DEVICE_PREFIX, MAX_DEVICE_WRAPS, ensureDevice, loadDevice, forgetDevice, trustDEK,
   unlockWithDevice, wrapDEKForDevice, withDeviceWrap, deviceEntryOf, deviceWrapCount,
   listUnlockDevices, mergeDeviceMeta, pruneDeviceMeta, unlockCount, deviceLabel,
+  isTombstoned, withRemovedDevice, withoutTombstone, mergeTombstones, reconcileTombstones,
+  deviceRevokeKey, deviceSessionTag,
 } from "/static/devicekey.js";
 import {
   commitFor, sasFor, formatSAS, spokenSAS, newApprovalKeys, sealLabel, openLabel,
@@ -40,6 +42,7 @@ import {
 } from "/static/approvals.js";
 import {
   apiJSON, beginLogin, beginRegister, runLogin, runRegister, fetchBlob, putBlob,
+  onSessionRemoved, checkRemoved, isRemovedResponse,
 } from "/static/backup-core.js";
 import { friendlyCeremonyError, formatCeremonyError } from "/static/ceremony-errors.js";
 import {
@@ -52,7 +55,9 @@ import {
   parseJoinContext, validJoinReturn, stashJoinReturn, readJoinContextStash,
   withReturnMarks, validAltHome, forwardJoinURL,
 } from "/static/joinreturn.js";
-import { PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor } from "/static/sessionreuse.js";
+import {
+  PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
+} from "/static/sessionreuse.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 
@@ -68,7 +73,12 @@ import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal
 // sign-out deletes the device key and its wrap.)
 const state = {
   get token() { return sessionStorage.getItem("home_token") || ""; },
-  set token(v) { sessionStorage.setItem("home_token", v); },
+  set token(v) {
+    // 🤖 A new token is a new home session: its device-session binding
+    // (bindThisDevice) hasn't happened yet.
+    if (v !== this.token) sessionStorage.removeItem("home_bound");
+    sessionStorage.setItem("home_token", v);
+  },
   get dek() { return sessionStorage.getItem("home_dek") || ""; },
   set dek(v) { sessionStorage.setItem("home_dek", v); },
   get credId() { return sessionStorage.getItem("home_cred") || ""; },
@@ -296,7 +306,18 @@ async function saveVault() {
     if (mine) keys[DEVICE_PREFIX + device.id] = mine;
     const devices = mergeDeviceMeta(opened.obj, vault.obj, keys);
     if (devices) obj.devices = devices; else delete obj.devices;
-    vault = { obj, keys, version: cur.version };
+    // 🤖 Device removals made on either side stick: tombstones union, and a
+    // removed device's wrap never rides back in through the merge — this
+    // browser's own included (then it's the one that was removed).
+    const tombs = mergeTombstones(opened.obj, vault.obj);
+    if (Object.keys(tombs).length) obj.removedDevices = tombs; else delete obj.removedDevices;
+    const settled = reconcileTombstones({ obj, keys });
+    vault = { obj: settled.obj, keys: settled.keys, version: cur.version };
+    if (device && isTombstoned(vault.obj, device.id)) {
+      deviceRemoved();
+      throw removedError();
+    }
+    if (!Object.keys(vault.keys).length) throw new Error("could not save — nothing could open the list");
   }
   throw new Error("could not save after retry");
 }
@@ -333,10 +354,18 @@ function stashPendingKeys() {
 // that this browser trusts the tab's DEK) — quietly, never blocking the list: an unsaved vault just carries it in
 // memory (and the pending stash); a saved one is re-sealed and saved. The
 // cap refuses rather than evicts (devicekey.js MAX_DEVICE_WRAPS).
-async function ensureDeviceWrap() {
+// 🤖 `explicit` marks an unlock a person just did here (a key in a
+// password manager, an approval from another device): only that may bring
+// back a browser that was removed in "Your devices". An automatic re-add —
+// this tab's cached session, a cold open — that finds this browser's
+// tombstone signs it out instead (deviceRemoved).
+async function ensureDeviceWrap({ explicit = false } = {}) {
   if (!vault || !dekKey) return;
   device = device || await ensureDevice();
   if (device) {
+    const removedHere = isTombstoned(vault.obj, device.id);
+    if (removedHere && !explicit) { deviceRemoved(); return; }
+    if (removedHere) vault.obj = withoutTombstone(vault.obj, device.id);
     // Every caller holds dekKey legitimately (adoptDEK's list, or this
     // tab's own session) — so this browser may trust it from now on.
     await trustDEK(device, dekKey);
@@ -344,7 +373,9 @@ async function ensureDeviceWrap() {
     const named = !!(vault.obj.devices && vault.obj.devices[device.id]);
     // A wrap with no label yet (minted on the enrolment page, or before a
     // reload) just gains its label; a missing wrap is minted, under the cap.
-    if (!(have && named) && (have || deviceWrapCount(vault.keys) < MAX_DEVICE_WRAPS)) {
+    // Coming back from a removal always re-stamps `added`, so the old
+    // tombstone (still in other writers' copies) is outlived for good.
+    if ((!(have && named) || removedHere) && (have || deviceWrapCount(vault.keys) < MAX_DEVICE_WRAPS)) {
       const wrap = have || await wrapDEKForDevice(dekKey, device.pub);
       const next = withDeviceWrap(vault, { id: device.id, label: device.label, pub: device.pub, added: Date.now() }, wrap);
       vault.obj = next.obj;
@@ -353,8 +384,58 @@ async function ensureDeviceWrap() {
         try { await saveVault(); } catch { /* the next unlock here retries */ }
       }
     }
+    bindThisDevice();
   }
   stashPendingKeys();
+}
+
+// 🤖 bindThisDevice tells home which device this session belongs to — an
+// opaque tag only a DEK holder can derive (devicekey.js deviceSessionTag;
+// home/devicesessions.go) — so removing this browser elsewhere signs it
+// out. Once per session token; quiet and best effort (the next unlock
+// retries). Only a browser whose own wrap is in a SAVED vault binds: that's
+// what "Your devices" lists.
+async function bindThisDevice() {
+  if (!state.token || !dekKey || !device || !vault || vault.version === "0") return;
+  if (!deviceEntryOf(vault.keys, device)) return;
+  try {
+    const tag = await deviceSessionTag(await deviceRevokeKey(dekKey, device.id));
+    if (sessionStorage.getItem("home_bound") === tag) return;
+    const r = await fetch("/api/device-session", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ tag }),
+    });
+    checkRemoved(r);
+    if (r.ok) sessionStorage.setItem("home_bound", tag);
+  } catch { /* removed (already handled) or offline — the next unlock retries */ }
+}
+
+// 🤖 deviceRemoved: this browser was removed in "Your devices" — home said
+// so (a 401 marked removed), or the vault's tombstone did. Forget everything
+// that let it in — the device key, the DEK, the session — and land on the
+// doors saying why. The spaces' own tabs aren't touched: they keep working
+// until they're signed out there, and the copy says so.
+const REMOVED_COPY = "This browser was removed from your Eleven account. To open your spaces here again, sign in and approve it from a device you already use. Spaces already open in this browser keep working until you sign out of them.";
+let removing = false;
+function deviceRemoved() {
+  if (removing) return;
+  removing = true;
+  device = null;
+  forgetDevice().catch(() => {});
+  forgetRemovedSession(sessionStorage, localStorage);
+  try {
+    signOut({ removed: true });
+  } finally {
+    removing = false;
+  }
+}
+onSessionRemoved(deviceRemoved);
+
+function removedError() {
+  const e = new Error("This browser was removed from your Eleven account.");
+  e.removed = true;
+  return e;
 }
 
 // openWithThisDevice tries this browser's wrap on a fetched blob; true once
@@ -369,6 +450,7 @@ async function openWithThisDevice(got) {
   dekKey = dek;
   state.dek = await exportDEK(dek);
   vault = { obj: opened.obj, keys: opened.keys, version: got.version };
+  bindThisDevice(); // 🤖 a fresh sign-in's session joins this device's tag
   return true;
 }
 
@@ -559,7 +641,7 @@ async function signIn() {
   showVault();
   // 🤖 A passkey sign-in on a new browser teaches it to open the vault on
   // its own from now on — the passkey is never needed here again.
-  ensureDeviceWrap().then(showVaultIfVisible).catch(() => {});
+  ensureDeviceWrap({ explicit: true }).then(showVaultIfVisible).catch(() => {});
 }
 
 // ---- create a sign-in (the up-front "Create your sign-in" action) --------------
@@ -1591,13 +1673,15 @@ async function unlockForJoin() {
 // (Revoking a device is a separate, ceremony-gated action.) The #1112
 // last-used marker deliberately survives: a returning person is still
 // returning.
-function signOut() {
+function signOut({ removed = false } = {}) {
   // 🤖 Signing out retires this browser as a way to unlock: its device key
   // is deleted and its wrap leaves the blob. Best effort and never
   // blocking — the header-only removal needs no DEK (removeKeyEntry), and a
   // failed write just leaves a wrap nothing can open any more (the private
   // key is gone), which the next unlock elsewhere prunes from the list.
-  const retiringToken = state.token;
+  // Removed elsewhere (deviceRemoved): the wrap is already gone and the
+  // token is dead, so there's nothing to retire — just forget.
+  const retiringToken = removed ? "" : state.token;
   const known = device;
   device = null;
   (async () => {
@@ -1605,6 +1689,7 @@ function signOut() {
     await forgetDevice();
     if (retiringToken && rec) await removeKeyEntry(retiringToken, DEVICE_PREFIX + rec.id);
   })().catch(() => {});
+  sessionStorage.removeItem("home_bound");
   sessionStorage.removeItem("home_token");
   sessionStorage.removeItem("home_dek");
   sessionStorage.removeItem("home_cred");
@@ -1624,7 +1709,7 @@ function signOut() {
   $("unlock-nudge").classList.add("hidden");
   $("signout-guard").classList.add("hidden");
   armedDevice = "";
-  if (nd.id && ND_LIVE.has(nd.phase)) approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
+  if (!removed && nd.id && ND_LIVE.has(nd.phase)) approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
   stopApprovals();
   resetMethodsSteps();
   pendingIntent = null;
@@ -1644,7 +1729,12 @@ function signOut() {
   composeCard(); // the last-used marker survives sign-out and may have moved the primary
   $("reassure").classList.remove("hidden");
   setSignedOutBusy(false);
-  setStatus("Signed out.", "");
+  if (removed) {
+    try { localStorage.removeItem(REMOVED_NOTE_KEY); } catch { /* shown now either way */ }
+    setStatus(REMOVED_COPY, "");
+  } else {
+    setStatus("Signed out.", "");
+  }
   prefetchLogin(); // ready a fresh ceremony for the next sign-in
 }
 
@@ -1698,10 +1788,12 @@ function accountMenuKey(e) {
 // The browsers whose own wrap is in the vault — the keys map is the source of
 // truth, obj.devices only names them (devicekey.js listUnlockDevices).
 // Removing one drops its wrap: it can't open the saved list on its next
-// cold open. Honest limit, stated in docs/accounts-and-recovery.md: a
-// removed device that kept a copy of the DEK is not cryptographically
-// revoked until the DEK rotates (a follow-up — passkey wraps need a
-// ceremony to re-wrap).
+// cold open. 🤖 And it sticks: a tombstone in the vault stops it adding
+// itself back, and home signs it out (its sessions are revoked), so it
+// needs approving again (removeDevice). Honest limit, stated in
+// docs/accounts-and-recovery.md: a removed device that kept a copy of the
+// DEK is not cryptographically revoked until the DEK rotates (a follow-up —
+// passkey wraps need a ceremony to re-wrap).
 let armedDevice = "";
 
 function devicesStatus(msg, kind) {
@@ -1769,14 +1861,33 @@ function deviceRow(d) {
   main.append(name);
   if (sub.textContent) main.append(sub);
   li.append(main);
-  if (d.current) return li; // this browser leaves by signing out
+  if (d.current) {
+    // 🤖 Removing THIS browser is signing out (with sign-out's own guard
+    // when it's the only way in) — offered here so the row isn't a dead end.
+    const out = document.createElement("button");
+    out.type = "button";
+    out.className = "pill";
+    out.textContent = "Sign out";
+    out.setAttribute("aria-label", "Sign out of this browser");
+    out.addEventListener("click", startSignOut);
+    li.append(out);
+    return li;
+  }
   const longName = d.label + (sub.textContent ? ", " + sub.textContent : "");
   if (armedDevice === d.id) {
+    li.classList.add("armed");
+    // 🤖 Say what Remove does before it happens: it signs that device out
+    // for good (until it's approved again) — and, honestly, what it doesn't.
+    const why = document.createElement("p");
+    why.className = "row-confirm";
+    why.id = "device-confirm-" + d.id;
+    why.textContent = "Remove " + d.label + "? It will be signed out of Eleven and need approving again to open your spaces. Spaces already open on it stay until they’re signed out there.";
     const yes = document.createElement("button");
     yes.type = "button";
     yes.className = "pill danger-ink";
     yes.textContent = "Remove";
     yes.setAttribute("aria-label", "Yes, remove " + longName);
+    yes.setAttribute("aria-describedby", why.id);
     yes.addEventListener("click", () => removeDevice(d));
     const no = document.createElement("button");
     no.type = "button";
@@ -1784,7 +1895,7 @@ function deviceRow(d) {
     no.textContent = "Keep";
     no.setAttribute("aria-label", "Keep " + longName);
     no.addEventListener("click", () => { armedDevice = ""; renderDevices(); focusDeviceRow(d.id); });
-    li.append(yes, no);
+    li.append(yes, no, why);
   } else {
     const rm = document.createElement("button");
     rm.type = "button";
@@ -1806,28 +1917,81 @@ function focusDeviceRow(id) {
 async function removeDevice(d) {
   armedDevice = "";
   if (unlockCount(vault && vault.keys) < 2) {
-    // removeKeyEntry would refuse anyway: nothing may remove the last way in.
+    // removeDeviceFromVault would refuse anyway: nothing may remove the last way in.
     renderDevices();
     devicesStatus("That’s the only thing that can open your spaces — add another way to unlock before removing it.", "error");
     return;
   }
+  if (!dekKey) {
+    renderDevices();
+    devicesStatus("Open your spaces on this browser first, then try again.", "error");
+    return;
+  }
   devicesStatus("Removing…", "busy");
   try {
-    const res = await removeKeyEntry(state.token, DEVICE_PREFIX + d.id);
-    if (res && dekKey) {
-      // Re-read the body too: another device may have saved since we opened.
-      const opened = await openBlob(res.bytes, dekKey);
-      vault = { obj: pruneDeviceMeta(opened.obj, res.keys), keys: res.keys, version: res.version };
-    }
+    // 🤖 Sign it out first (home/devicesessions.go): if that fails nothing
+    // has changed and Remove can simply be tried again. Then the vault
+    // edit: its wrap goes and a tombstone stays, so it can't quietly add
+    // itself back.
+    const r = await fetch("/api/device-session/revoke", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ key: await deviceRevokeKey(dekKey, d.id) }),
+    });
+    checkRemoved(r);
+    if (!r.ok) throw new Error("Couldn’t remove that device — try again.");
+    const gone = await removeDeviceFromVault(d.id);
     renderDevices();
-    devicesStatus(res
-      ? d.label + " is removed. It won’t open your spaces the next time it’s used."
+    devicesStatus(gone
+      ? d.label + " is removed. It needs approving again to open your spaces."
       : "That device was already gone.", "ok");
   } catch (e) {
+    if (e && e.removed) return; // THIS browser was removed meanwhile — already signed out
     renderDevices();
     devicesStatus(e.message || "Couldn’t remove that device — try again.", "error");
   }
   $("devices-title").focus();
+}
+
+// 🤖 removeDeviceFromVault: the removal edit on the stored vault — the
+// device's wrap and label go, a tombstone stays (devicekey.js
+// withRemovedDevice) — re-read and re-applied on a save race, so another
+// device's save can neither undo it nor be lost to it. Never removes the
+// last way in. True when something was removed.
+async function removeDeviceFromVault(id) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const got = await fetchBlob(state.token);
+    if (!got) return false;
+    const opened = await openBlob(got.bytes, dekKey);
+    const had = !!opened.keys[DEVICE_PREFIX + id];
+    if (had && unlockCount(opened.keys) < 2) {
+      throw new Error("That’s the only thing that can open your spaces — add another way to unlock before removing it.");
+    }
+    const next = withRemovedDevice({ obj: opened.obj, keys: opened.keys }, id, Date.now());
+    const sealed = await sealBlob(next.obj, dekKey, next.keys);
+    const v = await putBlob(state.token, sealed, got.version);
+    if (v !== null) {
+      vault = { obj: next.obj, keys: next.keys, version: v };
+      return had;
+    }
+  }
+  throw new Error("Couldn’t remove that device — try again.");
+}
+
+// startSignOut is the account menu's Sign out (and "This browser"'s row in
+// Your devices): when this browser is the ONLY thing that opens the saved
+// list, signing out would lock it for good — so ask first, inline.
+function startSignOut() {
+  closeAccountMenu(false);
+  if (soleUnlockIsThisBrowser()) {
+    if (!$("devices").classList.contains("hidden")) closeDevices();
+    $("unlock-nudge").classList.add("hidden");
+    $("signout-guard").classList.remove("hidden");
+    $("signout-guard-add").classList.toggle("hidden", !window.PublicKeyCredential);
+    ($("signout-guard-add").classList.contains("hidden") ? $("signout-guard-cancel") : $("signout-guard-add")).focus();
+    return;
+  }
+  signOutWithBeat();
 }
 
 // The nudge shows while exactly one thing — this browser — can open the
@@ -1862,6 +2026,12 @@ async function approvalAPI(path, method = "GET", body) {
   if (body) headers["Content-Type"] = "application/json";
   try {
     const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    if (isRemovedResponse(r)) {
+      // 🤖 This browser was removed elsewhere — the inbox poll is often
+      // the first call to hear it.
+      deviceRemoved();
+      return { ok: false, status: 401, body: {} };
+    }
     let data = {};
     if (r.status !== 204) data = await r.json().catch(() => ({}));
     return { ok: r.ok, status: r.status, body: data };
@@ -1982,7 +2152,7 @@ async function claimApproval() {
     ndSet({ type: "claimed" });
     showVault();
     vaultStatus("Approved — this browser can open your spaces now.", "ok");
-    ensureDeviceWrap().then(showVaultIfVisible).catch(() => {});
+    ensureDeviceWrap({ explicit: true }).then(showVaultIfVisible).catch(() => {});
   } catch {
     ndSet({ type: "failed" });
   } finally {
@@ -5272,20 +5442,10 @@ function signOutWithBeat() {
     signOut();
   }, 700);
 }
-$("signout").addEventListener("click", () => {
-  closeAccountMenu(false);
-  // 🤖 Signing out deletes this browser's key. When it is the ONLY thing
-  // that opens the saved list, that would lock it for good — ask first,
-  // inline (never a browser confirm()).
-  if (soleUnlockIsThisBrowser()) {
-    $("unlock-nudge").classList.add("hidden");
-    $("signout-guard").classList.remove("hidden");
-    $("signout-guard-add").classList.toggle("hidden", !window.PublicKeyCredential);
-    ($("signout-guard-add").classList.contains("hidden") ? $("signout-guard-cancel") : $("signout-guard-add")).focus();
-    return;
-  }
-  signOutWithBeat();
-});
+// 🤖 Signing out deletes this browser's key. When it is the ONLY thing that
+// opens the saved list, that would lock it for good — startSignOut asks
+// first, inline (never a browser confirm()).
+$("signout").addEventListener("click", startSignOut);
 $("signout-guard-go").addEventListener("click", signOutWithBeat);
 $("signout-guard-add").addEventListener("click", startAddUnlock);
 $("signout-guard-cancel").addEventListener("click", () => {
@@ -5419,6 +5579,16 @@ document.documentElement.classList.add("compose-reveal");
 document.documentElement.classList.remove("composing");
 requestAnimationFrame(() => requestAnimationFrame(() =>
   document.documentElement.classList.remove("compose-reveal")));
+
+// 🤖 Another page on this origin (a space's save, a restore) heard that this
+// browser was removed from "Your devices" and signed it out — say so once,
+// on the doors.
+try {
+  if (localStorage.getItem(REMOVED_NOTE_KEY) && !state.token && !persistedSession()) {
+    localStorage.removeItem(REMOVED_NOTE_KEY);
+    setStatus(REMOVED_COPY, "");
+  }
+} catch { /* no storage — nothing was noted */ }
 
 // Rehydrate a same-tab session (e.g. a reload): the DEK and token are still in
 // sessionStorage, so the vault can reopen without a ceremony. The loading chrome

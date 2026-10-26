@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 )
@@ -349,6 +350,81 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 		}
 		if devices, _ := st.listDevices("u1"); len(devices) != 0 {
 			t.Fatalf("revoked device still listed")
+		}
+	})
+
+	// 🤖 Device sessions (devicesessions.go): a tag groups one device's
+	// tokens; revoking it deletes exactly those, for exactly that account,
+	// and remembers them as revoked — survivable across an account merge.
+	t.Run("DeviceTagRevoke", func(t *testing.T) {
+		st := newStore(t)
+		st.createUser("u1")
+		st.createUser("u2")
+		a1, _ := st.createLinkToken("u1") // device A, two sessions
+		a2, _ := st.createLinkToken("u1")
+		b1, _ := st.createLinkToken("u1") // device B
+		c1, _ := st.createLinkToken("u1") // never bound (an older build)
+		other, _ := st.createLinkToken("u2")
+		for _, b := range []struct{ uid, tok, tag string }{
+			{"u1", a1, "tag-A"}, {"u1", a2, "tag-A"}, {"u1", b1, "tag-B"}, {"u2", other, "tag-A"},
+		} {
+			if err := st.bindLinkTokenTag(b.uid, hashToken(b.tok), b.tag); err != nil {
+				t.Fatalf("bindLinkTokenTag: %v", err)
+			}
+		}
+		// Binding someone else's token is a no-op, never a cross-account write.
+		if err := st.bindLinkTokenTag("u2", hashToken(b1), "tag-A"); err != nil {
+			t.Fatalf("cross-user bind: %v", err)
+		}
+		// Rebinding replaces (a rotated DEK means a new tag).
+		if err := st.bindLinkTokenTag("u1", hashToken(b1), "tag-B"); err != nil {
+			t.Fatalf("rebind: %v", err)
+		}
+
+		now := time.Now()
+		got, err := st.revokeTaggedTokens("u1", "tag-A", now)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("revokeTaggedTokens: want 2, got %v err=%v", got, err)
+		}
+		for _, tok := range []string{a1, a2} {
+			if _, ok := st.linkTokenUser(hashToken(tok)); ok {
+				t.Fatalf("revoked token still resolves")
+			}
+			if !st.linkTokenRevoked(hashToken(tok)) {
+				t.Fatalf("revoked token not remembered as revoked")
+			}
+		}
+		for _, tok := range []string{b1, c1} {
+			if _, ok := st.linkTokenUser(hashToken(tok)); !ok {
+				t.Fatalf("another device's token was revoked")
+			}
+			if st.linkTokenRevoked(hashToken(tok)) {
+				t.Fatalf("live token reads as revoked")
+			}
+		}
+		// Same tag, other account: untouched.
+		if uid, ok := st.linkTokenUser(hashToken(other)); !ok || uid != "u2" {
+			t.Fatalf("other account's token revoked")
+		}
+		if devices, _ := st.listDevices("u1"); len(devices) != 2 {
+			t.Fatalf("listDevices after revoke: want 2, got %d", len(devices))
+		}
+		// A repeat (or an unbound device) revokes nothing, and isn't an error.
+		if got, err := st.revokeTaggedTokens("u1", "tag-A", now); err != nil || len(got) != 0 {
+			t.Fatalf("repeat revoke: want none, got %v err=%v", got, err)
+		}
+		if st.linkTokenRevoked(hashToken("never-a-token")) {
+			t.Fatalf("unknown hash reads as revoked")
+		}
+		// The tag survives an account merge (device rows carry it).
+		st.createUser("u3")
+		m1, _ := st.createLinkToken("u3")
+		st.bindLinkTokenTag("u3", hashToken(m1), "tag-M")
+		if _, err := st.mergeAccounts("u1", "u3"); err != nil {
+			t.Fatalf("mergeAccounts: %v", err)
+		}
+		if got, err := st.revokeTaggedTokens("u1", "tag-M", now); err != nil || len(got) != 1 {
+			t.Fatalf("revoke after merge: want 1, got %v err=%v", got, err)
 		}
 	})
 

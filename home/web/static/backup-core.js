@@ -4,8 +4,14 @@
 // All crypto lives in crypto.js — this file never touches key material beyond
 // forwarding a ceremony's PRF output back to the caller.
 
+// 🤖 Every response these helpers see goes through checkRemoved
+// (sessionreuse.js): a browser removed in "Your devices" hears it here.
+import { checkRemoved } from "/static/sessionreuse.js";
+export { onSessionRemoved, checkRemoved, isRemovedResponse } from "/static/sessionreuse.js";
+
 async function api(path, opts = {}) {
   const res = await fetch(path, opts);
+  checkRemoved(res);
   if (!res.ok) throw new Error((await res.text().catch(() => "")).trim() || `HTTP ${res.status}`);
   return res;
 }
@@ -129,6 +135,7 @@ export async function runLogin(prefetched) {
 // fetchBlob returns { bytes, version } or null (404 — no backup yet).
 export async function fetchBlob(token) {
   const res = await fetch("/api/blob", { headers: { Authorization: "Bearer " + token } });
+  checkRemoved(res);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return {
@@ -149,6 +156,7 @@ export async function putBlob(token, bytes, ifMatchVersion) {
     },
     body: bytes,
   });
+  checkRemoved(res);
   if (res.status === 409) return null;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return String((await res.json()).version);

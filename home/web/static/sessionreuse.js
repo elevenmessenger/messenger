@@ -68,3 +68,42 @@ export function liveToken(sessionStore, localStore, now = Date.now()) {
     return "";
   }
 }
+
+// 🤖 The "removed" signal (home/devicesessions.go): when this browser has
+// been removed from "Your devices", home answers its next call with a 401
+// carrying X-Eleven-Session: removed. Every page registers what to do
+// (forget the device key, the DEK, the session); checkRemoved runs on every
+// home response backup-core.js sees and throws a `removed` error so no
+// caller mistakes it for a flaky network.
+let removedHandler = null;
+export function onSessionRemoved(fn) { removedHandler = fn; }
+
+export function isRemovedResponse(res) {
+  return !!res && res.status === 401 && !!res.headers && res.headers.get("X-Eleven-Session") === "removed";
+}
+
+export function checkRemoved(res) {
+  if (!isRemovedResponse(res)) return;
+  try { if (removedHandler) removedHandler(); } catch { /* the throw below still stops the caller */ }
+  const err = new Error("This browser was removed from your Eleven account.");
+  err.removed = true;
+  throw err;
+}
+
+// 🤖 forgetRemovedSession: this browser was removed from "Your devices"
+// (home/devicesessions.go answered "removed"). Every page that holds a home
+// session forgets it — the tab's token and DEK, the stay-signed-in token,
+// any parked first-vault keys — and leaves a one-shot note so the home page
+// can say what happened the next time it opens. (The device key itself is
+// IndexedDB: devicekey.js forgetDevice.) Pure over the two stores.
+export const REMOVED_NOTE_KEY = "home_removed_note";
+
+export function forgetRemovedSession(sessionStore, localStore) {
+  for (const k of ["home_token", "home_dek", "home_cred", "home_bound", PENDING_KEYS_KEY]) {
+    try { sessionStore && sessionStore.removeItem(k); } catch { /* nothing stored */ }
+  }
+  for (const k of ["home_session", "home_session_expires"]) {
+    try { localStore && localStore.removeItem(k); } catch { /* nothing stored */ }
+  }
+  try { localStore && localStore.setItem(REMOVED_NOTE_KEY, "1"); } catch { /* the note just doesn't show */ }
+}
