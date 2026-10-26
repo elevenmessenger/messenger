@@ -5,7 +5,7 @@
 # one is a reviewed PR here plus the vault edit, in step, never one without
 # the other (the sudoers-operators rule, applied to the vault).
 #
-# Sourced by release-server.sh, doctor.sh, ops-dev.sh. POSIX sh; constants
+# Sourced by release-server.sh, doctor.sh, ops-dev.sh, ops-homepush.sh. POSIX sh; constants
 # only — no logic, no side effects, nothing here is secret (names, not
 # values).
 # shellcheck disable=SC2034  # consumed by the sourcing scripts
@@ -38,3 +38,18 @@ BW_ITEM_SPARKLE_KEY="Eleven Messenger Sparkle EdDSA key"
 # for their revocable IAM identity (aws-dev-agent-<name>). VALUE: the sealed
 # env file — KEY=VALUE lines in the secure note (or custom fields).
 BW_ITEM_DEV_AGENT_PREFIX="aws-dev-agent-"
+
+# 🤖 The ops env-file notes (collection "Ops env files"): one secure note per
+# box env file, named EXACTLY "<name>.env". VALUE: the note's NOTES are the
+# whole dotenv file — the complete, current copy of /data/<name>.env.
+# Operators can't read the box copy (0600 lchat), and lchat-env-install
+# REPLACES the file, so every env change edits the note FIRST and the box is
+# installed from it. Two notes sharing a name is an error, never a guess (an
+# ambiguous fetch once installed a 0-byte cloud.env, 2026-07-19).
+# Read by `ops homepush` (ops-homepush.sh) and checked by `ops doctor`.
+#   home.env — the home server's env; homepush adds LCHAT_PUSH_RELAY_URL/_TOKEN
+#              and LCHAT_HOME_VAPID_PUBLIC_KEY/_PRIVATE_KEY lines to it.
+#   push.env — the push relay's env; its LCHAT_ADMIN_TOKEN line is the relay
+#              admin token that mints per-caller relay tokens.
+BW_ITEM_HOME_ENV="home.env"
+BW_ITEM_PUSH_ENV="push.env"

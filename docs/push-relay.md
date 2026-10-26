@@ -115,6 +115,18 @@ that carry no ciphertext at all. What home stores to make it work — which
 APNs tokens belong to which account — is new metadata on *home*, documented
 there; the relay still persists no push traffic.
 
+🤖 **Provisioning is one verb: `./deploy/ops homepush`.** The relay must run
+a build containing #1569 *before* home is configured — an older relay
+treats `"approval": true` as an ordinary push with an empty blob and shows
+an empty "New message" banner. The relay and home both converge from the
+release feed's control channel (edge by default, no bake window), so
+`ops publish` + `ops ship` deploys both; `ops homepush status` checks the
+relay's binary sha against the signed feed, and `configure` refuses until
+it's new enough. `configure` (own terminal) then mints home's token here
+under the label `home` (`home.dev` for the dev home, so each can be
+revoked alone), adds the VAPID pair, installs home's env and restarts it;
+`verify` confirms home logged both "approval pushes …" lines.
+
 ## Admin surface (mint / list / revoke tokens)
 
 Gated by the relay's `LCHAT_ADMIN_TOKEN` (constant-time hash compare). Tokens are
@@ -122,7 +134,7 @@ minted at runtime — rotation needs no redeploy:
 
 ```
 POST   /api/admin/tokens   {label}  → {id, label, token}   (plaintext once)
-GET    /api/admin/tokens            → [{id,label,created_at,last_used_at}]
+GET    /api/admin/tokens            → {tokens: [{id,label,created_at,last_used_at}]}
 DELETE /api/admin/tokens/<id>       → {ok}
 GET    /healthz                     → 200 (no auth, no secrets)
 ```
@@ -134,8 +146,10 @@ boot silently disabled. An empty token table is fine (mint after first deploy).
 ## Deploy
 
 The relay runs as the `lchat-push` systemd service on the router box (unix
-socket, fronted by the router): build the `push` binary, copy it up,
-`systemctl restart lchat-push` — data-safe; the DB and the `.p8` + admin token
+socket, fronted by the router). 🤖 Its binary is no longer copied up by
+hand: like home and the connect broker it converges from the signed release
+feed's control channel (`updaterservices.go` — `ops publish`, then
+`ops ship` to converge now) — data-safe; the DB and the `.p8` + admin token
 env (`/data/push.env`) are never touched by a redeploy. DNS needs an explicit
 `push.elevenmessenger.com` A record (no wildcard on that zone, like `home`).
 Operator specifics live in `CLAUDE.local.md`.

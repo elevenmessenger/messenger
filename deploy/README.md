@@ -33,6 +33,10 @@ Bare `./deploy/ops` lists the verbs:
                                       # isolate checkout on an always-on instance
 ./deploy/ops payments verify <payment-host> # DNS/TLS and chat/API separation
 ./deploy/ops payments test-setup <dev-canary-host> [box] # validate/reuse test billing credentials
+./deploy/ops homepush status     # read-only: home's approval pushes on/off + is the relay ready
+./deploy/ops homepush configure [--dev] [--rotate] [--rotate-vapid]
+                                 # OWN TERMINAL: relay token + VAPID pair -> home's env
+./deploy/ops homepush verify [--dev]  # both transports live after the restart
 ./deploy/ops ledger "why..."     # draft the public SSH-access why-entry
 ./deploy/ops pages push          # committed web/status data -> the status box
 ```
@@ -49,6 +53,19 @@ lives inside them, is the **vault contract** — `deploy/vault-items.sh`, the
 one place scripts and vault agree: scripts read exactly what it says and fail
 crisply when the vault doesn't match (never a fuzzy search), and renaming a
 vault item is a reviewed PR there plus the vault edit, in step.
+
+🤖 `ops homepush configure` is the one verb that *writes* secrets: it mints
+home's push-relay token (with the relay admin token from the vault's
+`push.env` note) and a VAPID pair, merges them into the vault's `home.env`
+note **first** — that note is the only readable copy of `/data/home.env`,
+and `lchat-env-install` replaces the whole file — then installs the box
+from what the vault returns, restarts `lchat-home`, confirms both
+transports came up, and only then revokes the superseded token; on any
+failure it puts the note, the box and the token back. Values move only
+through variables and pipes (curl's config-on-stdin, jq's `env.*`, bw's and
+ssh's stdin), never argv or output. It refuses to run without a terminal or
+inside an agent shell: it is an own-terminal verb. The dev home (Dublin)
+keeps the dev convention — on-box only, never vaulted.
 
 Each verb is a readable standalone script beside the dispatcher
 (`deploy/ops-*.sh`, `deploy/doctor.sh`) — the outlive-AI rule: no runtime, no
@@ -71,15 +88,18 @@ procedure here and banner the doc. This is what keeps operations safe and
 repeatable for humans and agents alike.
 
 Start with the preflight. `ops doctor` checks local tooling, the Bitwarden
-signing key (unlocking to verify by default — `--no-unlock` prevents it; the
-session token stays in that one process and is never printed), `gh` write
+signing key and the `home.env` / `push.env` notes `ops homepush` needs
+(exactly one of each — existence only; unlocking to verify by default —
+`--no-unlock` prevents it; the session token stays in that one process and
+is never printed), `gh` write
 access to the releases repo, WireGuard + SSH + `lchat-operators` sudo on every
 fleet box, and the dev mesh's key/profile/firewall/SSH — printing the fix
 under each failure. It is read-only, never prints a secret, and exits non-zero
 on hard failures only, so it works as a gate in other scripts.
 
 Two obligations the surface reminds you of, because they are easy to forget:
-box-SSH verbs (`ship`, `canary`, `dev deploy`, doctor's `fleet` section — use
+box-SSH verbs (`ship`, `canary`, `dev deploy`, `homepush` — its `status`
+takes `--no-ssh` too — and doctor's `fleet` section — use
 `--no-ssh` to avoid it) incur a **why-entry in the public access ledger**
 (`web/status/ssh/`), which `ops ledger` drafts; and box aliases come from your
 `~/.ssh/config` (defaults in the scripts, overrides via `LCHAT_BOXES` /

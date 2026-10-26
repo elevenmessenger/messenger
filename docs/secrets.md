@@ -77,20 +77,27 @@ private — is `docs/secrets-vault.md`.
   approval pings (approvalpush.go); minted with the relay's admin API under
   the label `home`, exactly like an instance's. Both or neither. *Blast
   radius*: fixed-word "Approve a new device?" banners to device tokens the
-  holder already knows (the relay owns the words). *Rotate*: mint a
-  replacement, swap home's env, restart, revoke the old.
+  holder already knows (the relay owns the words). *Lives*: a line in the
+  Bitwarden `home.env` note (the vault contract, `deploy/vault-items.sh`);
+  the dev home's (label `home.dev`) is on-box only, like every dev secret.
+  *Provision / rotate*: `./deploy/ops homepush configure [--dev] --rotate`
+  in your own terminal — mints the replacement, writes the note, installs,
+  restarts, verifies, and only then revokes the old.
 - 🤖 **VAPID keypair** (`LCHAT_HOME_VAPID_PUBLIC_KEY`,
   `LCHAT_HOME_VAPID_PRIVATE_KEY`; optional `LCHAT_HOME_VAPID_SUBJECT`, the
   contact address push services see, default admin@elevenmessenger.com) —
   home's Web Push identity for approval pings to browsers. Unlike an
   instance's self-minted keyfile, home takes it from env (it may run as
-  several replicas, and the S3 store carries no key file): mint once with
-  `home -gen-vapid` and seal both lines. Both or neither. *Blast radius*:
-  junk pushes to browsers subscribed to home; the service worker shows its
-  own fixed words whatever arrives. *Rotate*: mint a new pair, swap the
-  env, restart — existing browser subscriptions break and are re-made when
-  each person turns notifications on again (registrations of dead
-  subscriptions are pruned on the next ping).
+  several replicas, and the S3 store carries no key file), minted by
+  `home -gen-vapid`. Both or neither. *Lives*: lines in the Bitwarden
+  `home.env` note (dev home: on-box only). *Provision*: `./deploy/ops
+  homepush configure [--dev]` mints the pair when it's missing, alongside
+  the relay token. *Blast radius*: junk pushes to browsers subscribed to
+  home; the service worker shows its own fixed words whatever arrives.
+  *Rotate*: `./deploy/ops homepush configure [--dev] --rotate-vapid` —
+  existing browser subscriptions break and are re-made when each person
+  turns notifications on again (registrations of dead subscriptions are
+  pruned on the next ping).
 - **S3 backend credentials** (`AWS_*` when `LCHAT_HOME_STORE=s3`) — object
   access to the home bucket. *Blast radius*: read/overwrite vault ciphertext
   and WebAuthn public credentials; versioning keeps the last 5, so vandalism
@@ -120,7 +127,9 @@ private — is `docs/secrets-vault.md`.
   same ciphertext envelope regardless). *Rotate*: Apple allows two active
   keys — mint the new one in the developer portal, swap the relay env,
   restart, revoke the old.
-- **Relay admin token** — mints/revokes per-instance relay tokens. *Rotate*:
+- **Relay admin token** — mints/revokes per-instance relay tokens. Its
+  `LCHAT_ADMIN_TOKEN` line in the Bitwarden `push.env` note is what
+  `ops homepush` mints home's token with. *Rotate*:
   swap the env and restart the relay; existing instance tokens keep working.
 
 ## Bots & integrations

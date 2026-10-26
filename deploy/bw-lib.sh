@@ -1,5 +1,5 @@
 # 🤖 The one way scripts talk to the Bitwarden CLI. Sourced (not run) by
-# release-server.sh, doctor.sh, ops-dev.sh — POSIX sh.
+# release-server.sh, doctor.sh, ops-dev.sh, ops-homepush.sh — POSIX sh.
 #
 # Two rules, learned the hard way:
 #
@@ -36,6 +36,15 @@ export BW_NOINTERACTION
 bw_run() {
   _bw_t="$1"; shift
   perl -e "alarm $_bw_t; exec @ARGV" bw "$@" </dev/null
+}
+
+# bw_run_stdin <seconds> <bw-args...> — the same watchdog for the one kind of
+# call that DOES read stdin: `bw edit item <id>` fed an encoded item on a pipe
+# (a secret must never ride argv, where ps would show it). Only ever call it
+# with stdin redirected from a pipe — never the operator's keyboard.
+bw_run_stdin() {
+  _bw_t="$1"; shift
+  perl -e "alarm $_bw_t; exec @ARGV" bw "$@"
 }
 
 # bw_unlock_session — unlock the vault with OUR prompt and print the session
