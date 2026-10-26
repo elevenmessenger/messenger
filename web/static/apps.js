@@ -1001,6 +1001,23 @@ export function takeSnapshot(threadId) {
   return { states, upTo };
 }
 
+// markScanned records that the host's catch-up read EVERY message up to `upTo`,
+// app event or not (shell.js seedAppState walks the log forward from the
+// snapshot's horizon). Without it the horizon only moved when an app event
+// folded, so a chat that once ran an app (a poll, a to-do) re-fetched and
+// re-decrypted every message since that event on every open — a cost that grew
+// with each message and reached seconds per chat switch (2026-10-26). The scan
+// is contiguous from the horizon and folds are deterministic, so the state
+// already covers everything up to `upTo`: anchoring the next snapshot there is
+// exact, not an approximation.
+export function markScanned(threadId, upTo) {
+  const known = Math.max(maxFolded.get(threadId) || 0, seededUpTo.get(threadId) || 0);
+  if (!upTo || upTo <= known) return;
+  maxFolded.set(threadId, upTo);
+  dirty.add(threadId);
+  scheduleSnapshotSave(threadId);
+}
+
 // After a fold changes state, tell the host (shell.js) so it can persist a fresh
 // snapshot. Debounced per thread: bursts of events (catch-up) save once.
 let stateSaver = null; // (threadId) => void — host loads takeSnapshot itself

@@ -29,6 +29,7 @@ import {
   foldHostEvent,
   seedThread,
   takeSnapshot,
+  markScanned,
   addItem,
   updateItem,
   removeItem,
@@ -930,6 +931,29 @@ await test("seedThread survives a live event that raced the snapshot load (no lo
   const snap = takeSnapshot("race");
   assert.equal(snap.upTo, 150);
   assert.deepEqual(snap.states.todo.items.map((i) => i.id), ["old", "live"]);
+});
+
+await test("markScanned anchors the next snapshot past plain messages the catch-up read", () => {
+  // A chat that ran an app once: snapshot at 100, then only plain chat messages.
+  // The catch-up read up to 900 and folded nothing — without markScanned the
+  // horizon stays at 100 and every open re-reads those 800 messages.
+  resetThread("scan");
+  seedThread("scan", { todo: { items: [{ id: "old", text: "from snapshot", done: false, by: "" }] } }, 100);
+  assert.equal(takeSnapshot("scan"), null, "nothing folded yet");
+  markScanned("scan", 900);
+  const snap = takeSnapshot("scan");
+  assert.equal(snap.upTo, 900, "horizon moved to the end of the scan");
+  assert.deepEqual(snap.states.todo.items.map((i) => i.id), ["old"], "state unchanged");
+  // Never backwards, and a no-op at or below what's already covered.
+  markScanned("scan", 500);
+  markScanned("scan", 900);
+  assert.equal(takeSnapshot("scan"), null);
+  // An app event the scan folded stays in, and the horizon is the larger of the two.
+  foldEvent("scan", { type: "todo.add", id: "new", text: "later" }, { id: 950 });
+  markScanned("scan", 1200);
+  const next = takeSnapshot("scan");
+  assert.equal(next.upTo, 1200);
+  assert.deepEqual(next.states.todo.items.map((i) => i.id), ["old", "new"]);
 });
 
 await test("takeSnapshot returns new state once, anchored at the highest folded id", () => {
