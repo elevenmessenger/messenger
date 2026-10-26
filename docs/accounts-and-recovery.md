@@ -9,7 +9,8 @@ the native passkey/Apple/email doors. 🤖 **Built 2026-09-25 (PR
 `vault-device-key`): the web's device-held key** — rung 1 for browsers, so
 a passkey is an optional extra way to unlock, never required (§ The
 device-held key, below) — and 🤖 **approve from another device** for the
-web (PR `approve-from-device`, rung 3; native approve/consume owed — §
+web (PR `approve-from-device`, rung 3; natively in PR
+`native-approve-device`, with fresh anchor accounts' vaults — §
 Approve from another device). Merged but dark: the synced DEK
 (#1144, flag off pending the device matrix). Not built yet: the `/invite`
 link redesign (the phase-0 locked-card rungs shipped on the Mac 2026-07-22;
@@ -384,6 +385,39 @@ in LChatCore and pinned; what's left is UI plus HTTP:
    push path. A device-local notification while the app is open is enough for
    v1.
 
+🤖 **Built natively (PR `native-approve-device`, stacked on this one): items
+1–3, iOS and Mac together; item 4 (push) is still owed.** LChatCore carries
+the shared logic so the two apps stay thin:
+
+- `HomeDeviceKey` — the app's own P-256 device key (keychain, ThisDeviceOnly,
+  wiped at sign-out), the keys-map naming, the DEK check value and its
+  trusted list (the same substitution refusal as the web), and the label —
+  "Eleven on iPhone" / "Eleven on Mac", parallel to "Safari on Mac".
+- `HomeDeviceSync` — `landAnchor` (the web's `enterAnchorSession`: a fresh or
+  vault-less account mints its DEK on the device, marked `fresh` on the
+  session; a vault holding this device's trusted wrap opens silently; else
+  sealed), the first vault (written by the first space save with
+  `If-Match: 0`, this device's wrap + label as its one way in; if another
+  device's vault won the race the fresh session demotes to sealed instead of
+  overwriting anything), the device wrap added at every unlock moment (cap
+  20, refuse never evict), and sign-out's header-only retirement of it
+  (never the last way in — sign-out warns inline when this device IS the
+  only way in).
+- `HomeApprovalFlow` / `HomeApprovalModels` / `HomeApprovalViews` — the two
+  state machines (twins of `approvals.js`, ported test for test), the relay
+  calls, and the shared SwiftUI surfaces. The approver's copy names an app by
+  its device ("Approve this iPhone?") and a browser by its name ("Approve
+  Safari on Mac?").
+
+Where it shows: the sealed landing leads with "Approve from a device you
+already use" (iOS first run and the add-from-link sign-in step; the spaces
+home's "Unlock your spaces" sheet; the Mac's first run, Settings and the
+locked pane), with the passkey demoted beneath it. An unlocked app polls its
+inbox every 15 s while in the foreground (iOS) or active (Mac, one inbox for
+all windows) and shows a request inline — above the spaces list and the chat
+list on iOS, above the detail pane on the Mac — plus "Approve a new device"
+in the account menu (iOS) or the rail's menu (Mac), badged while one waits.
+
 ## Handoff: onboarding that travels
 
 The goal (Paul, 2026-07-16): with identity at the *front* of onboarding, a
@@ -585,12 +619,12 @@ Status per item as of 2026-07-22:
    Identity-first onboarding lands with it — the vault becomes the handoff
    bus and web↔native jumps stop losing fidelity. — 🤖 **the web's
    device-held key is built** (2026-09-25, rung 1 for browsers), and
-   **approve-from-another-device is built web↔web** (2026-10-03; native
-   approve/consume owed, wire helpers + vectors in LChatCore). **Partially
-   shipped** otherwise:
+   **approve-from-another-device is built web↔web** (2026-10-03) and 🤖
+   **natively** (PR `native-approve-device`: approve + consume on iOS and
+   Mac, any mix with the web; push still owed). **Partially shipped**
+   otherwise:
    SiwA is live on web + both natives; the synced DEK is merged behind an
-   off flag (#1144, device matrix owed); native approve-from-phone is not
-   built. The web doors overshot the plan —
+   off flag (#1144, device matrix owed). The web doors overshot the plan —
    Google/Microsoft/GitHub ship too; natively their server legs
    (`elevenmessenger://home-oidc`) are done and the client halves are open.
 2. **Guardian-managed members + the recovery-passkey offer** (the family

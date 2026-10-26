@@ -201,6 +201,15 @@ public struct HomeVault {
     public static func sealRawObject(_ obj: [String: Any], existingEnvelope: Data,
                                      dek: SymmetricKey) throws -> Data {
         let (keys, _) = try HomeCrypto.unpack(existingEnvelope)
+        return try sealRawObject(obj, keys: keys, dek: dek)
+    }
+
+    /// 🤖 Seal a raw object under an explicit keys map — for the edits that
+    /// change the header itself (this device's wrap, a first vault). Callers
+    /// pass the map they fetched with only their own entry touched: every
+    /// other entry rides through (the vault-keys contract).
+    public static func sealRawObject(_ obj: [String: Any], keys: [String: String],
+                                     dek: SymmetricKey) throws -> Data {
         let objJSON = try JSONSerialization.data(withJSONObject: obj)
         return try HomeCrypto.sealBlob(objJSON: objJSON, dek: dek, keys: keys)
     }

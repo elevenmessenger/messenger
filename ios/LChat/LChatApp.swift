@@ -347,6 +347,11 @@ struct RootView: View {
     @StateObject private var nav = NavModel()
     // Drives the first-run "Sign in with Eleven" ceremony + restore state.
     @StateObject private var signIn = HomeSignInModel()
+    // 🤖 Approve from a device you already use: requests from this account's
+    // other devices, polled while the app is in the foreground and unlocked.
+    @StateObject private var inbox = ApprovalInbox()
+    // Sign-out's inline guard: this device is the vault's only way in.
+    @State private var soleWayIn = false
     @State private var path: [Route] = [] // home → .chats → .thread(id)…
     // The space you actually LIVE in — stamped by opening one, mirrored from
     // lastInstanceID. nav.instanceID can additionally hold a context-only
@@ -366,11 +371,19 @@ struct RootView: View {
                 if app.instances.isEmpty {
                     noServers
                 } else {
-                    SpacesHomeView(nav: nav, signIn: signIn,
+                    SpacesHomeView(nav: nav, signIn: signIn, inbox: inbox,
                                    currentID: currentSpaceID,
                                    spacesOffered: spacesOffered,
                                    onSelect: select,
-                                   onSignOut: { confirmSignOut = true },
+                                   onSignOut: {
+                                       // Look first: if this device is the only
+                                       // way into the saved spaces, the
+                                       // confirmation says so (the web's guard).
+                                       Task {
+                                           soleWayIn = await HomeSync.isSoleWayIn()
+                                           confirmSignOut = true
+                                       }
+                                   },
                                    onCreate: { createModel = makeCreateModel() })
                 }
             }
@@ -382,6 +395,17 @@ struct RootView: View {
                 case .chats:
                     if let store = nav.store {
                         ThreadListView(store: store, path: $path)
+                            // 🤖 A device asking to open your spaces shows
+                            // here too — where you actually are — inline above
+                            // the list (it takes layout space; nothing floats).
+                            .safeAreaInset(edge: .top) {
+                                if inbox.hasRequest {
+                                    ApprovalInboxCard(inbox: inbox, primaryStyle: ApprovalPrimaryButtonStyle())
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(.bar)
+                                }
+                            }
                     } else {
                         ProgressView()
                     }
@@ -401,7 +425,9 @@ struct RootView: View {
             }
         }
         .confirmationDialog(
-            "Sign out? Your spaces, messages and keys are removed from this \(DeviceName.current). Sign back in to get them back.",
+            soleWayIn
+                ? "This \(DeviceName.current) is the only way into your saved spaces. If you sign out, they can't be brought back. To keep them, sign in on another device and approve it from here first."
+                : "Sign out? Your spaces, messages and keys are removed from this \(DeviceName.current). Sign back in to get them back.",
             isPresented: $confirmSignOut, titleVisibility: .visible
         ) {
             Button("Sign Out & Clear This \(DeviceName.current)", role: .destructive, action: signOut)
@@ -445,7 +471,16 @@ struct RootView: View {
             // on its first unlocked launch — write-gated on the account
             // holding a SiwA anchor; a no-op for everyone else.
             Task { await DEKSync.writeIfEligible() }
+            // 🤖 …and the device-held key's: an unlocked install adds its own
+            // wrap + label to the vault (HomeDeviceSync), so the web lists it
+            // under "Your devices" and the account always has a way in.
+            Task { await HomeSync.ensureDeviceWrap() }
+            updateInbox()
         }
+        // 🤖 The approve-from-device inbox polls only while there's something
+        // it could approve with (an unlocked session) and the app is up.
+        .onChange(of: signIn.sessionSealed) { _, _ in updateInbox() }
+        .onChange(of: signIn.sessionExists) { _, _ in updateInbox() }
         // Sign-in restore populates instances while the first-run screen is
         // up — the root folds to the spaces home screen (the restored list),
         // with the head of it selected as context. Deliberately NOT pushed
@@ -499,6 +534,7 @@ struct RootView: View {
         // appear / server switch, so foregrounding otherwise never refreshed.
         .onChange(of: scenePhase) { _, phase in
             refreshInbox(when: phase == .active)
+            updateInbox()
             // Foregrounding also pulls the vault: a star/archive made on the
             // home page (or another device) lands here without a re-sign-in.
             if phase == .active {
@@ -637,8 +673,17 @@ struct RootView: View {
         }
     }
 
+    // 🤖 Poll the approval inbox while foregrounded with an unlocked session
+    // (the web polls while its list is visible); stop otherwise.
+    private func updateInbox() {
+        inbox.setActive(scenePhase == .active && signIn.sessionExists && !signIn.sessionSealed)
+    }
+
     // The silent vault pull (no-op when signed out or rate-limited).
     private func pullHome() {
+        // 🤖 A fresh account whose first vault write didn't land (offline at
+        // the time): try again now — push writes it only with spaces to save.
+        if HomeSessionStore.load()?.fresh == true { HomeSync.pushSoon(instances: app.instances) }
         Task {
             if let contents = await HomeSync.pull() { app.merge(vault: contents) }
         }
@@ -772,7 +817,11 @@ struct RootView: View {
         Task {
             if let session = HomeSessionStore.load() {
                 _ = await HomeSync.push(instances: app.instances, session: session)
+                // 🤖 This device's key is about to be wiped — take its wrap out
+                // of the vault too (never the last way in; best effort).
+                await HomeSync.retireDeviceWrap(token: session.token)
             }
+            inbox.setActive(false)
             // Stop the pushes before the wipe kills the tokens that authorise
             // stopping them — otherwise every space keeps pushing sealed
             // payloads at this phone forever (the NSE can't decrypt or drop
