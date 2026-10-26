@@ -102,6 +102,25 @@ check_signing_item() {
   fi
 }
 
+# 🤖 The ops env-file notes `ops homepush` reads and writes (vault contract,
+# deploy/vault-items.sh). Exactly one note per name: a duplicate is what once
+# made a fetch come back empty and install a 0-byte env (2026-07-19).
+# Existence only — the note's content is never read here.
+check_env_notes() {
+  for name in "$BW_ITEM_HOME_ENV" "$BW_ITEM_PUSH_ENV"; do
+    n="$(bw_run 30 list items --search "$name" 2>/dev/null \
+      | jq -r --arg n "$name" '[.[] | select(.name == $n)] | length' 2>/dev/null || echo "?")"
+    case "$n" in
+      1) ok "env note '$name' is present (ops homepush)" ;;
+      0) bad "env note '$name' not found in this vault"
+         fix "it lives in the org's 'Ops env files' collection — shared to you?" ;;
+      "?"|"") warn "couldn't count env notes named '$name' (jq missing?)" ;;
+      *) bad "$n env notes are named '$name' — scripts refuse an ambiguous note"
+         fix "trash the stale copy in the vault (keep the newest), then bw sync" ;;
+    esac
+  done
+}
+
 check_release() {
   head_ "Publishing a release"
 
@@ -113,7 +132,8 @@ check_release() {
     case "$st" in
       unlocked)
         ok "bitwarden unlocked"
-        check_signing_item ;;
+        check_signing_item
+        check_env_notes ;;
       locked)
         # Unlock by default: "locked, so I can't tell you" is a non-answer, and
         # the whole point is to find out whether the key is actually reachable.
@@ -130,6 +150,7 @@ check_release() {
           if [ -n "${BW_SESSION:-}" ]; then
             ok "bitwarden unlocked (this run only)"
             check_signing_item
+            check_env_notes
           else
             bad "unlock failed — signing key not verified"
             fix "wrong master password, or run 'bw unlock' by hand to see why"

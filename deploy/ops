@@ -36,6 +36,9 @@ ops — the operator command surface
                                         the two-node dev mesh (tofu / scp+stage+swap)
   ./deploy/ops payments <status|configure|verify> [args]
                                         isolated Stripe checkout hostname
+  ./deploy/ops homepush <status|configure|verify> [--dev] [--rotate] [--rotate-vapid]
+                                        home's approval pushes: relay token + VAPID
+                                        pair into home's env (configure: own terminal)
   ./deploy/ops ledger  "why..."         draft the public SSH-access why-entry
   ./deploy/ops mesh    seed [--prune] <peer> [box]
                                         replicate routes (+env) to a mesh peer
@@ -73,6 +76,7 @@ case "$verb" in
   canary)  exec "$here/ops-canary.sh"  "$@" ;;
   dev)     exec "$here/ops-dev.sh"     "$@" ;;
   payments) exec "$here/ops-payments.sh" "$@" ;;
+  homepush) exec "$here/ops-homepush.sh" "$@" ;;
   ledger)  exec "$here/ops-ledger.sh"  "$@" ;;
   mesh)    exec "$here/ops-mesh.sh"    "$@" ;;
   pages)   exec "$here/ops-pages.sh"   "$@" ;;
