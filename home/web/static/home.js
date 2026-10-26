@@ -3868,6 +3868,7 @@ function ensureFader() {
     meter: $("fader-meter"),
     shakeEl: document.querySelector("main.card"),
     canvas: $("stage-dust"),
+    overCanvas: $("stage-over"),
     pitch: $("create-pitch"),
     building: $("create-building"),
     // The back link hides the moment the snap fires — the create is in flight

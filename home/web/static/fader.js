@@ -39,7 +39,10 @@ export function faderLevel(phase, value, pressure) {
 //   opts: {
 //     fader, meter,          — the .fader and .meter containers
 //     shakeEl,               — what trembles (the card)
-//     canvas,                — full-viewport canvas for dust + confetti
+//     canvas,                — full-viewport canvas for dust + confetti, BEHIND the card
+//     overCanvas,            — optional second canvas ABOVE the card: confetti
+//                              splits across both layers, so it rains in front
+//                              of and behind the card instead of only behind
 //     pitch, building,       — panes: the slider pitch and the "Hold on…" wait
 //     onEleven,              — async: fired AT the snap; the real create call
 //     onReady, onError,      — settle callbacks (ready → confirmation pane)
@@ -47,7 +50,7 @@ export function faderLevel(phase, value, pressure) {
 // Returns { start, stop, reset } — start when the create screen opens, stop
 // when leaving it (parks the loop, clears the canvas).
 export function mountFader(opts) {
-  const { fader, meter, shakeEl, canvas, pitch, building, onEleven, onReady, onError } = opts;
+  const { fader, meter, shakeEl, canvas, overCanvas, pitch, building, onEleven, onReady, onError } = opts;
   const doc = fader.ownerDocument;
   const win = doc.defaultView;
   const reduced = win.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -113,7 +116,16 @@ export function mountFader(opts) {
       c: Math.random() < 0.18 ? accent : ink,
       a: 0.3 + Math.random() * 0.5,
     }));
-    dust = { g, w, h, parts, fade: 1 };
+    // The over-layer: same size, above the card. Confetti pieces flagged
+    // `front` draw here, so the shower falls on BOTH sides of the card.
+    let gOver = null;
+    if (overCanvas) {
+      overCanvas.width = w * dpr;
+      overCanvas.height = h * dpr;
+      gOver = overCanvas.getContext("2d");
+      if (gOver) gOver.scale(dpr, dpr);
+    }
+    dust = { g, gOver, w, h, parts, fade: 1 };
   }
   function darkBG() {
     const rgb = ((win.getComputedStyle(doc.body).backgroundColor || "").match(/\d+/g) || []).map(Number);
@@ -143,7 +155,7 @@ export function mountFader(opts) {
   // ---- confetti (the payoff: corner cannons + a sky-wide rain) ----------------
   const CONFETTI_GRAVITY = 0.18;
   let confetti = [];
-  function confettiPiece(over) {
+  function confettiPiece(extra) {
     return {
       delay: 0, t: 0, life: 3800,
       vx: 0, vy: 0,
@@ -153,7 +165,10 @@ export function mountFader(opts) {
       vr: (Math.random() - 0.5) * 0.35,
       phase: Math.random() * Math.PI * 2,
       c: `hsl(${(Math.random() * 360) | 0} 92% ${52 + Math.random() * 14}%)`,
-      ...over,
+      // A shy minority falls IN FRONT of the card (the over-canvas) — enough
+      // to feel three-dimensional without burying what the card says.
+      front: Math.random() < 0.4,
+      ...extra,
     };
   }
   function spawnConfetti() {
@@ -182,8 +197,12 @@ export function mountFader(opts) {
     }
   }
   function stepConfetti(dt) {
-    if (!dust || !confetti.length) return;
-    const { g, h } = dust;
+    if (!dust) return;
+    const { g, gOver, h } = dust;
+    // The over-layer isn't cleared by stepDust (that's the under canvas), so
+    // clear it every tick — including the tick the last piece dies on.
+    if (gOver) gOver.clearRect(0, 0, dust.w, dust.h);
+    if (!confetti.length) return;
     confetti = confetti.filter((p) => {
       if (p.delay > 0) { p.delay -= dt; return true; }
       return (p.t += dt) < p.life && p.y < h + 20;
@@ -195,16 +214,18 @@ export function mountFader(opts) {
       p.x += p.vx + Math.sin(p.t / 130 + p.phase) * 0.9;
       p.y += p.vy;
       p.rot += p.vr;
-      g.save();
-      g.translate(p.x, p.y);
-      g.rotate(p.rot);
+      const ctx = p.front && gOver ? gOver : g;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
       const tumble = 0.55 + 0.45 * Math.sin(p.t / 90 + p.phase);
-      g.globalAlpha = Math.min(1, 5 * (1 - p.t / p.life));
-      g.fillStyle = p.c;
-      g.fillRect((-p.w * tumble) / 2, -p.h / 2, p.w * tumble, p.h);
-      g.restore();
+      ctx.globalAlpha = Math.min(1, 5 * (1 - p.t / p.life));
+      ctx.fillStyle = p.c;
+      ctx.fillRect((-p.w * tumble) / 2, -p.h / 2, p.w * tumble, p.h);
+      ctx.restore();
     }
     g.globalAlpha = 1;
+    if (gOver) gOver.globalAlpha = 1;
   }
 
   // ---- phase machine: idle | slide | snap | build | done ----------------------
@@ -354,7 +375,11 @@ export function mountFader(opts) {
     if (rafId) { win.cancelAnimationFrame(rafId); rafId = 0; }
     shakeEl.style.transform = "";
     confetti = [];
-    if (dust) { dust.g.clearRect(0, 0, dust.w, dust.h); dust = null; }
+    if (dust) {
+      dust.g.clearRect(0, 0, dust.w, dust.h);
+      if (dust.gOver) dust.gOver.clearRect(0, 0, dust.w, dust.h);
+      dust = null;
+    }
     phase = "idle";
   }
   function reset() {

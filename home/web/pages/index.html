@@ -395,8 +395,10 @@
     line-height: 1.2; letter-spacing: -0.015em; margin: 20px 0 4px;
   }
   .create-sub { color: var(--muted); font-size: 14px; margin: 0 0 24px; }
-  /* The stage: dust + confetti behind the card, full-viewport. */
+  /* The stage: dust + most confetti behind the card, a front layer above it —
+     the shower falls on both sides of the card, full-viewport. */
   #stage-dust { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
+  #stage-over { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 2; }
   main.card { position: relative; z-index: 1; will-change: transform; }
   /* VU colours: desk vernacular (green/amber/red) on purpose — this is a meter. */
   :root { --led-g: light-dark(#31a24c, #3fd063); --led-a: light-dark(#e8a23a, #f0b45a);
@@ -805,8 +807,11 @@
      leave the smoke as the page's living backdrop. -->
 <canvas class="boot-canvas" id="boot-canvas" aria-hidden="true"></canvas>
 <!-- Stage for the create-fader's dust + confetti (fader.js) — full-viewport,
-     behind the card, drawn only while the create screen is live. -->
+     drawn only while the create screen is live. Two layers: #stage-dust sits
+     behind the card, #stage-over above it, so confetti rains in front of and
+     behind the card. -->
 <canvas id="stage-dust" aria-hidden="true"></canvas>
+<canvas id="stage-over" aria-hidden="true"></canvas>
 <!-- The returning-member loading chrome: the Eleven lockup + tagline over the
      smoke while the spaces list decrypts, so a refresh doesn't flash the Sign-in
      screen first. Shown only when html.booting (a live session — see the
