@@ -3990,11 +3990,13 @@ function paintViewToggle(id) {
   // Group chat: one button per added app. Tapping one shows THAT app — beside
   // the chat first (desktop), and a SECOND tap gives it the full pane; mobile
   // has no split, so it goes straight to full-pane. Tapping a DIFFERENT app's
-  // button keeps the current view and just swaps which app the pane shows.
+  // button keeps the current view and just swaps which app the pane shows. The
+  // button also lights up in Split, not just Interface — otherwise Split gives
+  // no clue which of several added apps is the one sharing the pane.
   const sel = groupAppSelection(id);
   for (const a of groupApps) {
     toggle.append(
-      mk(a.title || a.name, a.glyph || "▦", active === "interface" && sel === a.name, false, () => {
+      mk(a.title || a.name, a.glyph || "▦", (active === "interface" || active === "split") && sel === a.name, false, () => {
         const cur = appThreadView[id] || "chat";
         const wasSel = groupAppSelection(id);
         groupAppView[id] = a.name;
