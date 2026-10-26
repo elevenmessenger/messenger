@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# 🤖 ops carloku fleet — our own boxes as an Eleven-owned Carloku fleet
+# (migration phase 2, docs/carlos-deploy.md). Paul's call (2026-10-01): the
+# existing boxes are REUSED, never converted in place — a box is drained,
+# reinstalled clean, joined to the fleet, and spaces move back onto it one
+# host at a time by DNS.
+#
+#   ./deploy/ops carloku fleet plan                    read-only: every parked space + where its DNS points
+#   ./deploy/ops carloku fleet create   [--apply]      the `eleven` fleet on Carloku
+#   ./deploy/ops carloku fleet add-box  <label> [--apply]   register a box; its token goes to ~/secrets, never stdout
+#   ./deploy/ops carloku fleet host-env <label>        the box's /etc/carlos/host.env (non-secret lines + what to add)
+#   ./deploy/ops carloku fleet move     <host> --box <ssh alias> --to <ip> [--apply]
+#                                                      one space: off our router, onto the fleet box, by DNS
+#
+# ORDER (found by `plan`, 2026-10-26): every space's A record points at
+# elevenbox; kepler serves none directly (it is a mesh peer). So kepler goes
+# FIRST — check no space is homed on it (`lchat instances` / home_region),
+# reinstall it clean, join it as the first fleet box, then `move` spaces off
+# elevenbox onto it one at a time. elevenbox empties without a drain step and
+# is reinstalled last, as the second fleet box.
+#
+# Every verb that writes is a DRY RUN until --apply: it prints exactly what it
+# would do and stops. Read the plan, then add --apply.
+#
+# Why a space can move with no data copy: Eleven's activator and the CARLOS
+# activator (ported from it) park a space at the same keys —
+# s3://<bucket>/<prefix>/<host>/ — under the same litestream S3 lease
+# (lock.json beside the replica, 15-minute TTL). So the fleet box restores what
+# our router parked, and the lease means the two can never both be writing.
+# `move` therefore refuses to flip DNS while the lease is still held.
+#
+# ROLLBACK GAP — read before moving a real space. Step 2 of `move` is
+# `lchat remove`, and the only way back today is `lchat add-instance`, which
+# REWRITES /data/<host>.env (push-relay token, home origin…) — lossy. So
+# `move` refuses any space not flagged as a canary until a lossless
+# re-adopt verb exists (CARLOKU_MOVE_REAL=1 overrides, deliberately). The
+# first moves are drills: a canary created on the production box with
+# `LCHAT_CANARY_BOX=elevenbox LCHAT_CANARY_DOMAIN=11ch.at ops canary create`.
+#
+# Two inputs only the Carloku operator can supply, both refused loudly rather
+# than guessed:
+#   CARLOKU_TUNNEL_URL  the Carloku edge's tunnel hostname a fleet box dials
+#   the app's instance domain (11ch.at) — `carlos instances enable -domain`
+#                       works in store mode only (deployment-bucket creds), so
+#                       `create` prints that one command for the operator.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=deploy/bw-lib.sh
+. "$here/bw-lib.sh"
+# shellcheck source=deploy/vault-items.sh
+. "$here/vault-items.sh"
+
+ACCOUNT="${CARLOKU_ACCOUNT:-eleven}"
+# Fleet names are GLOBAL across every Carloku account and can never be reused.
+FLEET="${CARLOKU_FLEET:-eleven}"
+APP="${CARLOKU_FLEET_APP:-eleven}"
+DOMAIN="${CARLOKU_FLEET_DOMAIN:-11ch.at}"
+BUCKET="${LCHAT_HIBERNATE_BUCKET:-eleven-prod-instances-427880590669}"
+PREFIX="${LCHAT_HIBERNATE_PREFIX:-prod}"
+REGION="${LCHAT_HIBERNATE_REGION:-eu-west-1}"
+AWS_PROFILE_NAME="${CARLOKU_AWS_PROFILE:-eleven-dev}"
+# DNS moves go through the Eleven DNSimple account; zones elsewhere (the
+# family domain, chat.paulca.com) are Paul's personal account and move by hand.
+DNSIMPLE_ACCOUNT="${DNSIMPLE_ACCOUNT:-176940}"
+DNSIMPLE_ZONES="${CARLOKU_DNSIMPLE_ZONES:-11ch.at elevenmessenger.com}"
+
+CARLOS_BIN="${CARLOS:-carlos}"
+carlos() { command "$CARLOS_BIN" "$@"; }
+
+die() { echo "ops carloku fleet: $*" >&2; exit 1; }
+say() { echo "ops carloku fleet: $*"; }
+usage() { sed -n '8,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+verb="${1:-}"; [ $# -gt 0 ] && shift
+APPLY="" BOX="" TO="" ARG=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply) APPLY=1; shift ;;
+    --box) BOX="${2:-}"; shift 2 ;;
+    --to) TO="${2:-}"; shift 2 ;;
+    -h|--help) usage ;;
+    -*) die "unknown flag $1" ;;
+    *) ARG="$1"; shift ;;
+  esac
+done
+
+# run: the one door every write goes through — printed always, executed only
+# under --apply.
+run() {
+  if [ -n "$APPLY" ]; then "$@"; else printf '  would run:'; printf ' %q' "$@"; echo; fi
+}
+
+aws_() {
+  if [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then aws --region "$REGION" "$@"
+  else aws --profile "$AWS_PROFILE_NAME" --region "$REGION" "$@"; fi
+}
+
+# lease_held <host>: is a writer still holding this space? lock.json exists
+# while a lease is live; an expired one is ignored by the next acquirer, so
+# compare its expiry rather than its mere presence.
+lease_held() {
+  local raw exp
+  raw="$(aws_ s3 cp "s3://$BUCKET/$PREFIX/$1/lock.json" - 2>/dev/null || true)"
+  [ -n "$raw" ] || return 1
+  exp="$(printf '%s' "$raw" | jq -r '.expires_at // .expiresAt // empty' 2>/dev/null || true)"
+  [ -n "$exp" ] || return 0   # unreadable lease: assume held (fail closed)
+  python3 - "$exp" <<'PY'
+import sys, datetime
+e = datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
+sys.exit(0 if e > datetime.datetime.now(datetime.timezone.utc) else 1)
+PY
+}
+
+zone_of() {  # <host> → its DNSimple zone (one of DNSIMPLE_ZONES), or empty
+  local z
+  for z in $DNSIMPLE_ZONES; do case "$1" in *."$z") echo "$z"; return ;; esac; done
+}
+
+dnsimple_token() {
+  [ -n "${DNSIMPLE_TOKEN:-}" ] && return 0
+  local json
+  json="$(bw_run 30 get item "$BW_ITEM_DNSIMPLE" 2>/dev/null || true)"
+  if [ -z "$json" ] && [ -z "${BW_SESSION:-}" ]; then
+    BW_SESSION="$(bw_unlock_session)" && export BW_SESSION || die "couldn't unlock Bitwarden (or export DNSIMPLE_TOKEN)"
+    json="$(bw_run 30 get item "$BW_ITEM_DNSIMPLE" 2>/dev/null || true)"
+  fi
+  DNSIMPLE_TOKEN="$(printf '%s' "$json" | jq -r '.login.password // empty')"
+  [ -n "$DNSIMPLE_TOKEN" ] || die "no DNSimple token in '$BW_ITEM_DNSIMPLE' (deploy/vault-items.sh)"
+}
+
+dns() {  # dns <method> <path> [json] — DNSimple v2, Eleven account
+  curl -fsS -X "$1" "https://api.dnsimple.com/v2/$DNSIMPLE_ACCOUNT$2" \
+    -H "Authorization: Bearer $DNSIMPLE_TOKEN" -H "Content-Type: application/json" ${3:+-d "$3"}
+}
+
+case "$verb" in
+
+plan)
+  # Read-only. The inventory phase 2 moves, in the order to move it (least
+  # busy first is a human call — this lists what exists and where it points).
+  say "parked spaces under s3://$BUCKET/$PREFIX/ and their A records:"
+  aws_ s3 ls "s3://$BUCKET/$PREFIX/" | awk '/PRE/ {sub("/","",$2); print $2}' | grep -v '^mesh$' | while read -r h; do
+    a="$(dig +short A "$h" | tr '\n' ' ')"
+    note=""
+    if [ -z "$(zone_of "$h")" ]; then note="  (zone not on the Eleven DNSimple account — moves by hand)"
+    elif [ "$(zone_of "$h")" != "$DOMAIN" ]; then note="  (exact name — carlos domains attach)"; fi
+    printf '  %-44s %s%s\n' "$h" "${a:-no A record}" "$note"
+  done
+  ;;
+
+create)
+  say "fleet $FLEET (account $ACCOUNT, bucket $BUCKET) and app $APP placed on it"
+  if carlos fleets ls --account "$ACCOUNT" 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$FLEET"; then
+    say "fleet $FLEET already exists"
+  else
+    run carlos fleets create --account "$ACCOUNT" --bucket "$BUCKET" "$FLEET"
+  fi
+  run carlos apps create --account "$ACCOUNT" --app "$APP" --place "fleet/$FLEET"
+  echo
+  say "the app's instance domain ($DOMAIN) is set in STORE mode only — for the Carloku operator, once:"
+  echo "  carlos instances enable --account $ACCOUNT --app $APP -domain $DOMAIN -channel edge   # with CARLOS_DEPLOYMENT_BUCKET set"
+  ;;
+
+add-box)
+  [ -n "$ARG" ] || die "usage: fleet add-box <label> [--apply]"
+  out="$HOME/secrets/carloku-fleet-$FLEET-$ARG.token"
+  say "register $FLEET/$ARG; its bearer token (printed by carlos exactly once) goes to $out (0600), never this terminal"
+  if [ -n "$APPLY" ]; then
+    umask 077; mkdir -p "$HOME/secrets"
+    [ ! -e "$out" ] || die "$out already exists — a second add-box only refuses the label; use 'carlos fleets rotate-token'"
+    carlos fleets add-box --account "$ACCOUNT" "$FLEET" "$ARG" \
+      | sed -n "s#^$FLEET/$ARG token: ##p" > "$out"
+    [ -s "$out" ] || { rm -f "$out"; die "no token in add-box's output — check 'carlos fleets ls'"; }
+    say "token saved to $out"
+  else
+    echo "  would run: carlos fleets add-box --account $ACCOUNT $FLEET $ARG  > token captured to $out"
+  fi
+  ;;
+
+host-env)
+  [ -n "$ARG" ] || die "usage: fleet host-env <label>"
+  [ -n "${CARLOKU_TUNNEL_URL:-}" ] || die "set CARLOKU_TUNNEL_URL — the Carloku edge's tunnel hostname (ask the Carloku operator; never an http:// edge)"
+  # The non-secret lines, ready to stage as /etc/carlos/host.env on a box
+  # reinstalled clean and bootstrapped with `carlos bootstrap -offcloud`
+  # (platform infra/remote-host.md). Secrets are named, not printed.
+  cat <<EOF
+# /etc/carlos/host.env — fleet box $FLEET/$ARG (generated by ops carloku fleet host-env)
+CARLOS_FLEET=$FLEET
+CARLOS_FLEET_BOX=$ARG
+CARLOS_REGION=fleet/$FLEET
+CARLOS_TUNNEL_URL=$CARLOKU_TUNNEL_URL
+CARLOS_TUNNEL_NAME=$FLEET/$ARG
+AWS_SHARED_CREDENTIALS_FILE=/etc/carlos/credentials
+# Serve directly with our own certs: no deployment bucket on a fleet box.
+CARLOS_DNS_PROVIDER=dnsimple
+CARLOS_WILDCARD_DOMAINS=$DNSIMPLE_ZONES
+# Park spaces exactly where Eleven's router parked them.
+CARLOS_HIBERNATE_BUCKET=$BUCKET
+CARLOS_HIBERNATE_REGION=$REGION
+CARLOS_HIBERNATE_PREFIX=$PREFIX
+CARLOS_LAYOUT_DEFAULT=flat
+# Never set CARLOS_HOST_CLAIM (it moves leases under g-* generations) or
+# PLATFORM_APPS_DOMAIN (it orders wildcards our DNSimple token can't issue).
+EOF
+  cat >&2 <<EOF
+
+ops carloku fleet: add these secret lines on the box itself, from your own terminal:
+  CARLOS_TUNNEL_TOKEN=<contents of ~/secrets/carloku-fleet-$FLEET-$ARG.token>
+  CARLOS_DNSIMPLE_TOKEN=<Bitwarden: $BW_ITEM_DNSIMPLE>
+  CARLOS_RELEASE_PUBKEY=<the Carloku deployment's release public key>
+and /etc/carlos/credentials (0640 root:carlos): static keys that can read/write
+s3://$BUCKET/$PREFIX/* and nothing else.
+EOF
+  ;;
+
+move)
+  host="$ARG"
+  [ -n "$host" ] && [ -n "$BOX" ] && [ -n "$TO" ] || die "usage: fleet move <host> --box <old box ssh alias> --to <fleet box IPv4> [--apply]"
+  zone="$(zone_of "$host")"
+  [ -n "$zone" ] || die "$host isn't in a zone on the Eleven DNSimple account ($DNSIMPLE_ZONES) — move its DNS by hand"
+  [ "$zone" = "$DOMAIN" ] || die "$host is under $zone, not the app's domain $DOMAIN — an exact name moves with 'carlos domains attach', not automated here yet"
+  label="${host%."$zone"}"
+  case "$label" in *.*) die "$host is two labels under $zone; a CARLOS instance host is one label (carlos domains attach covers exact names)" ;; esac
+  say "move $host: $BOX → fleet box $TO (zone $zone)"
+
+  # 0. What our router knows about it, recorded before anything changes (a
+  #    read-only SSH session even in a dry run — it still gets a ledger entry) —
+  #    the facts a rollback needs (hibernate, canary, version).
+  row="$(ssh "$BOX" "/opt/lchat/lchat instances" 2>/dev/null | awk -v h="$host" '$1==h')"
+  [ -n "$row" ] || die "$BOX doesn't route $host (lchat instances) — wrong box, or already moved"
+  canary="$(printf '%s\n' "$row" | awk '{print $6}')"
+  if [ "$canary" != "canary" ] && [ -z "${CARLOKU_MOVE_REAL:-}" ]; then
+    die "$host is a real space and rollback is lossy today (see this script's header) — drill on a canary first, or CARLOKU_MOVE_REAL=1"
+  fi
+  umask 077; mkdir -p "$HOME/secrets"
+  printf '%s\n' "$row" > "$HOME/secrets/carloku-move-$host.route"
+  say "0/5 route recorded to ~/secrets/carloku-move-$host.route: $row"
+
+  # 1. The space exists on the fleet first, so the first request after the
+  #    DNS flip finds a route there.
+  if carlos instances list --account "$ACCOUNT" --app "$APP" 2>/dev/null | grep -qw "$host"; then
+    say "1/5 instance record $host already exists on $APP"
+  else
+    say "1/5 create the instance record on $APP"
+    run carlos instances create --account "$ACCOUNT" --app "$APP" --host "$host" --channel edge
+  fi
+  # 2. Our router stops serving it and tombstones the mesh peers, so nothing
+  #    on our side wakes it again; data stays in /data and in S3.
+  say "2/5 stop routing it on $BOX (lchat remove --stop; DB/env kept; mesh peers tombstoned)"
+  run ssh "$BOX" "sudo -n /opt/lchat/lchat remove --stop $host"
+  # 3. The lease gate: never point DNS at a new writer while the old one may
+  #    still hold the space.
+  say "3/5 wait for the S3 lease to clear (s3://$BUCKET/$PREFIX/$host/lock.json)"
+  if [ -n "$APPLY" ]; then
+    deadline=$(( $(date +%s) + 1200 ))
+    while lease_held "$host"; do
+      [ "$(date +%s)" -lt "$deadline" ] || die "lease still held after 20m — investigate before flipping DNS (rollback: re-add the route on $BOX)"
+      printf '.'; sleep 30
+    done; echo
+  fi
+  # 4. One A record, one host: a specific record beats the wildcard, so this
+  #    moves exactly this space and is reversible by deleting it again.
+  say "4/5 point $host's A record at $TO (TTL 60)"
+  if [ -n "$APPLY" ]; then
+    dnsimple_token
+    existing="$(dns GET "/zones/$zone/records?name=$label&type=A" | jq -r '.data[0].id // empty')"
+    body="$(jq -nc --arg n "$label" --arg c "$TO" '{name:$n,type:"A",content:$c,ttl:60}')"
+    if [ -n "$existing" ]; then dns PATCH "/zones/$zone/records/$existing" "$body" >/dev/null
+    else dns POST "/zones/$zone/records" "$body" >/dev/null; fi
+  else
+    echo "  would upsert: $label.$zone A $TO ttl 60 (DNSimple account $DNSIMPLE_ACCOUNT)"
+  fi
+  # 5. Prove it: the fleet box restored the space and serves it.
+  say "5/5 verify https://$host is served by CARLOS (x-carlos-version) and answers /api/version"
+  if [ -n "$APPLY" ]; then
+    deadline=$(( $(date +%s) + 600 ))
+    until curl -fsS --max-time 15 --resolve "$host:443:$TO" -D - -o /dev/null "https://$host/api/version" 2>/dev/null | grep -qi '^x-carlos-version'; do
+      [ "$(date +%s)" -lt "$deadline" ] || die "$TO isn't serving $host after 10m — rollback: delete the A record, re-add the route on $BOX"
+      printf '.'; sleep 15
+    done; echo
+    say "$host is on the fleet. Rollback: delete its A record (the wildcard takes it back) and re-add the route on $BOX."
+  fi
+  ;;
+
+*) usage ;;
+esac

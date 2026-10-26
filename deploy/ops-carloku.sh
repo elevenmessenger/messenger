@@ -7,6 +7,7 @@
 #   ./deploy/ops carloku deploy [app] [--label "one line"]
 #   ./deploy/ops carloku status [app]
 #   ./deploy/ops carloku bots   [app]      (LCHAT_ADMIN_TOKEN=<the space's>)
+#   ./deploy/ops carloku fleet  <verb> …   (our own boxes as a Carloku fleet — ops-carloku-fleet.sh)
 #
 # app defaults to `proving`, the throwaway proving-ground space.
 #
@@ -31,9 +32,10 @@ ACCOUNT="${CARLOKU_ACCOUNT:-eleven}"
 SCRATCH_APPS="${CARLOKU_SCRATCH_APPS:-proving}"
 
 die() { echo "ops carloku: $*" >&2; exit 1; }
-usage() { sed -n '7,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
+[ "$cmd" = fleet ] && exec "$here/ops-carloku-fleet.sh" "$@"
 APP="proving" LABEL=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,7 +46,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-command -v carlos >/dev/null || die "the carlos CLI is required: brew install carlosframework/tap/carlos"
+# CARLOS names the binary when the one on PATH is the wrong one — e.g. a
+# Homebrew release older than the verbs used here (sidecars, fleets) shadowing
+# a fresh source build in ~/bin. Every `carlos` below goes through it.
+CARLOS_BIN="${CARLOS:-carlos}"
+carlos() { command "$CARLOS_BIN" "$@"; }
+command -v "$CARLOS_BIN" >/dev/null || die "the carlos CLI is required: brew install carlosframework/tap/carlos (or CARLOS=/path/to/carlos)"
 C=(--account "$ACCOUNT" --app "$APP")
 
 # hosts: the app's instance routes, one per line.
@@ -125,6 +132,7 @@ bots)
   space="$spaces"
   name="${space%%.*}-bots"
 
+  carlos help 2>&1 | grep -qw sidecars || die "this carlos ($("$CARLOS_BIN" version 2>/dev/null)) has no sidecars verb — CARLOS=/path/to/a newer build"
   carlos sidecars enable -account "$ACCOUNT" -app "$APP" -args "bot run" -no-hibernate -channel edge
   if ! carlos sidecars ls -account "$ACCOUNT" -app "$APP" 2>/dev/null | grep -qw "$name"; then
     carlos sidecars create -account "$ACCOUNT" -app "$APP" -channel edge "$name"

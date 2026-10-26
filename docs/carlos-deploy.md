@@ -61,6 +61,18 @@ a sidecar can't bind its own config bundle, so its config is the app's,
 which the space's server process reads too. Until #425 lands the verb
 refuses `ANTHROPIC_API_KEY` and apps with more than one space.
 
+**Phase 2 — the fleet** (`./deploy/ops carloku fleet …`, dry run until
+`--apply`): `plan` lists every parked space and where its A record points;
+`create` makes the `eleven` fleet and places the app on it; `add-box` registers
+a box (its token to `~/secrets`, never a terminal); `host-env` renders the
+box's `/etc/carlos/host.env`; `move` takes one space off our router and onto
+the fleet box — record, `lchat remove`, wait for the S3 lease to clear, flip its
+A record, verify `x-carlos-version`. `plan` showed every A record on elevenbox,
+so **kepler is reinstalled first** and spaces move onto it with no drain step.
+Two holds: `move` refuses real (non-canary) spaces until rollback is lossless
+(`lchat add-instance` rewrites `/data/<host>.env`), and the app's `11ch.at`
+domain can only be set by the Carloku operator in store mode.
+
 **Still open in Phase 1:** where webhooks go. `lchat hooks run` serves
 `in.<host>`, two labels under the zone, which CARLOS's one-label host rule
 refuses for instance records; a webhook URL is handed to third parties, so
