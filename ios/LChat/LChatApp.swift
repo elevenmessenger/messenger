@@ -496,6 +496,8 @@ struct RootView: View {
         // this fires. (onAppear covers the cold-launch case where it was set first.)
         .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }
         .onChange(of: push.pendingChangelogTap) { _, _ in routeChangelogTap() }
+        // 🤖 An approval push: look at the inbox now (the card shows inline).
+        .onChange(of: push.approvalPing) { _, _ in Task { await inbox.checkInbox() } }
         // App Studio's Open, forwarded by an app pane's webview bridge
         // (WebBridge {openAppThread}): open — or create — the app's personal
         // thread and push it, like a notification tap. The pane itself must
@@ -677,6 +679,10 @@ struct RootView: View {
     // (the web polls while its list is visible); stop otherwise.
     private func updateInbox() {
         inbox.setActive(scenePhase == .active && signIn.sessionExists && !signIn.sessionSealed)
+        // 🤖 An unlocked session is one that can approve: give home this
+        // phone's APNs token for approval pushes (at most daily; no-op
+        // otherwise — HomePush).
+        Task { await HomePush.registerIfReady(apnsHex: PushManager.storedToken, sandbox: PushManager.sandbox) }
     }
 
     // The silent vault pull (no-op when signed out or rate-limited).
@@ -820,6 +826,8 @@ struct RootView: View {
                 // 🤖 This device's key is about to be wiped — take its wrap out
                 // of the vault too (never the last way in; best effort).
                 await HomeSync.retireDeviceWrap(token: session.token)
+                // 🤖 …and no more approval pushes to this phone.
+                await HomePush.unregister()
             }
             inbox.setActive(false)
             // Stop the pushes before the wipe kills the tokens that authorise

@@ -154,6 +154,7 @@ public enum HomeRemoval {
     /// UI shows until the next sign-in. Spaces on the device are untouched.
     public static func signOutRemoved() {
         HomeDeviceKey.forget()
+        HomePush.forget() // home dropped the registration with the session
         UserDefaults.standard.set(true, forKey: noticeKey)
         HomeSessionStore.clear() // posts didChange — every surface follows
     }

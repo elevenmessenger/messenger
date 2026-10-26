@@ -428,6 +428,9 @@ type s3Device struct {
 	// 🤖 Tag is the opaque device tag (devicesessions.go); empty = unbound.
 	// It rides along with the device row through a merge.
 	Tag string `json:"tag,omitempty"`
+	// 🤖 Push is this token's approval-push registration (approvalpush.go),
+	// if any — it lives and dies with the device row.
+	Push *pushReg `json:"push,omitempty"`
 }
 
 func (s *s3Store) loadUser(uid string) (doc s3UserDoc, etag string, found bool, err error) {
@@ -1363,4 +1366,59 @@ func (s *s3Store) linkTokenRevoked(tokenHash string) bool {
 		}
 	}
 	return false
+}
+
+// ---- 🤖 approval-push registrations (approvalpush.go) ----------------------------
+
+func (s *s3Store) putPushReg(uid, tokenHash string, reg pushReg) error {
+	return s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		idx := -1
+		for i := range doc.Devices {
+			if doc.Devices[i].TokenHash == tokenHash {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			return false, nil // not uid's token: a silent no-op
+		}
+		// The same address on another of uid's tokens goes (one device, one ping).
+		for i := range doc.Devices {
+			p := doc.Devices[i].Push
+			if i != idx && p != nil && p.Kind == reg.Kind &&
+				((reg.Kind == "apns" && p.DeviceToken == reg.DeviceToken) || (reg.Kind == "web" && p.Endpoint == reg.Endpoint)) {
+				doc.Devices[i].Push = nil
+			}
+		}
+		r := reg
+		doc.Devices[idx].Push = &r
+		return true, nil
+	})
+}
+
+func (s *s3Store) deletePushReg(uid, tokenHash string) error {
+	return s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		for i := range doc.Devices {
+			if doc.Devices[i].TokenHash == tokenHash && doc.Devices[i].Push != nil {
+				doc.Devices[i].Push = nil
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+}
+
+func (s *s3Store) listPushRegs(uid string) ([]pushReg, error) {
+	doc, _, _, err := s.loadUser(uid)
+	if err != nil {
+		return nil, err
+	}
+	var out []pushReg
+	for _, d := range doc.Devices {
+		if d.Push != nil {
+			r := *d.Push
+			r.TokenHash = d.TokenHash
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }

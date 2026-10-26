@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	webpush "github.com/SherClockHolmes/webpush-go"
 )
 
 // maxBlobBytes caps a blob upload. The client pads the plaintext to a fixed
@@ -110,6 +112,10 @@ type Server struct {
 	// approvals relays approve-from-another-device requests (approvals.go):
 	// opaque values between two browsers of one account, in memory only.
 	approvals *approvals
+	// push sends "Approve a new device?" to an account's other devices when
+	// one asks (approvalpush.go): APNs through the central relay, Web Push
+	// with home's own VAPID pair. Both transports optional (env).
+	push *approvalPush
 	// infrastructureDir is an optional on-disk directory serving the
 	// planet-scale operations guide (docs/planet-scale-guide/ in the repo) at
 	// /infrastructure/ — read from disk, not embedded: go:embed can't reach
@@ -129,7 +135,22 @@ func main() {
 		"space provisioner base URL, e.g. https://cloud.elevenmessenger.com (env: LCHAT_CLOUD_URL); empty disables space creation")
 	cloudToken := flag.String("cloud-token", os.Getenv("LCHAT_CLOUD_TOKEN"),
 		"caller token for the space provisioner (env: LCHAT_CLOUD_TOKEN)")
+	genVAPID := flag.Bool("gen-vapid", false,
+		"print a fresh Web Push VAPID key pair as env lines (for LCHAT_HOME_VAPID_*) and exit")
 	flag.Parse()
+
+	// 🤖 The operator's one-shot helper for approval pushes on the web: mint
+	// the VAPID pair home signs Web Push with. Printed to stdout ONLY, for the
+	// operator to seal into the secrets store (docs/secrets.md § Home) — home
+	// never writes it anywhere.
+	if *genVAPID {
+		priv, pub, err := webpush.GenerateVAPIDKeys()
+		if err != nil {
+			log.Fatalf("gen-vapid: %v", err)
+		}
+		fmt.Printf("LCHAT_HOME_VAPID_PUBLIC_KEY=%s\nLCHAT_HOME_VAPID_PRIVATE_KEY=%s\n", pub, priv)
+		return
+	}
 
 	store, storeDesc, err := openStore(*dbPath)
 	if err != nil {
@@ -248,6 +269,25 @@ func main() {
 		s.demo = gate
 		log.Printf("demo spaces on (mandatory proof of work, base %d bits, adaptive)", bits)
 	}
+	// 🤖 Approval pushes (approvalpush.go). APNs rides the central relay with
+	// home's own bearer token (LCHAT_PUSH_RELAY_URL + _TOKEN, the same pair an
+	// instance uses); Web Push signs with home's VAPID pair. Each transport is
+	// both-or-neither; with neither, nothing is pushed and devices just poll.
+	relayURL, relayToken := os.Getenv("LCHAT_PUSH_RELAY_URL"), os.Getenv("LCHAT_PUSH_RELAY_TOKEN")
+	if (relayURL == "") != (relayToken == "") {
+		log.Fatalf("approval pushes need BOTH LCHAT_PUSH_RELAY_URL and LCHAT_PUSH_RELAY_TOKEN (or neither)")
+	}
+	vapidPub, vapidPriv := os.Getenv("LCHAT_HOME_VAPID_PUBLIC_KEY"), os.Getenv("LCHAT_HOME_VAPID_PRIVATE_KEY")
+	if (vapidPub == "") != (vapidPriv == "") {
+		log.Fatalf("web approval pushes need BOTH LCHAT_HOME_VAPID_PUBLIC_KEY and LCHAT_HOME_VAPID_PRIVATE_KEY (or neither) — mint with: home -gen-vapid")
+	}
+	s.push = newApprovalPush(relayURL, relayToken, vapidPub, vapidPriv, os.Getenv("LCHAT_HOME_VAPID_SUBJECT"))
+	if s.push.apnsOn() {
+		log.Printf("approval pushes to the iPhone app via %s", s.push.relayURL)
+	}
+	if s.push.webOn() {
+		log.Printf("approval pushes to browsers (Web Push) on")
+	}
 	if s.infrastructureDir = os.Getenv("LCHAT_HOME_INFRASTRUCTURE_DIR"); s.infrastructureDir != "" {
 		log.Printf("planet-scale guide served from %s at /infrastructure/", s.infrastructureDir)
 	}
@@ -362,6 +402,7 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 		origin:      strings.TrimRight(origin, "/"),
 		enrol:       newEnrolMarks(),
 		approvals:   newApprovals(),
+		push:        newApprovalPush("", "", "", "", ""), // off until main reads the env
 	}, nil
 }
 
@@ -554,6 +595,15 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/device-session", s.deviceSessionBind)
 	mux.HandleFunc("POST /api/device-session/revoke", s.deviceSessionRevoke)
 
+	// 🤖 Approval pushes (approvalpush.go): what this home offers (public —
+	// a feature flag and a public key), and a device registering / dropping
+	// its push address. The home page's service worker lives at /sw.js so
+	// its scope is the whole origin.
+	mux.HandleFunc("GET /api/push/config", s.pushConfigHandler)
+	mux.HandleFunc("POST /api/push/register", s.pushRegister)
+	mux.HandleFunc("POST /api/push/unregister", s.pushUnregister)
+	mux.HandleFunc("GET /sw.js", s.serveServiceWorker)
+
 	// Account merge (merge.go, #1098): both-sides-proofs-gated. The client
 	// unions the vaults and empties the absorbed one FIRST; this then moves
 	// anchors/passkeys/devices and retires the emptied account.
@@ -632,6 +682,22 @@ func (s *Server) serveRestore(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache") // pages must never outlive a deploy
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(s.restorePage)
+}
+
+// serveServiceWorker serves the home page's service worker (home-sw.js) at
+// the origin root, so its scope is "/" — it only shows the approval banner
+// and opens the approve view (approvalpush.go). Never cached: it must not
+// outlive a deploy.
+func (s *Server) serveServiceWorker(w http.ResponseWriter, r *http.Request) {
+	b, err := webFS.ReadFile("web/static/home-sw.js")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'")
+	w.Write(b)
 }
 
 func noCache(next http.Handler) http.Handler {

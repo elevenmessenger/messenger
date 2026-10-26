@@ -132,6 +132,21 @@ CREATE INDEX IF NOT EXISTS link_token_tags_by_tag ON link_token_tags(tag);
 CREATE TABLE IF NOT EXISTS revoked_link_tokens (
   token_hash TEXT PRIMARY KEY,
   revoked_at INTEGER NOT NULL
+);
+-- 🤖 Approval-push registrations (approvalpush.go): one push address per
+-- link token — an APNs device token or a Web Push endpoint + its public
+-- encryption parameters. Keyed by token hash (an account merge carries them
+-- with the link_tokens rows); listed through link_tokens, so a deleted or
+-- revoked token's registration is never used, and is deleted alongside.
+CREATE TABLE IF NOT EXISTS push_registrations (
+  token_hash   TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL,
+  device_token TEXT NOT NULL DEFAULT '',
+  sandbox      INTEGER NOT NULL DEFAULT 0,
+  endpoint     TEXT NOT NULL DEFAULT '',
+  p256dh       TEXT NOT NULL DEFAULT '',
+  auth         TEXT NOT NULL DEFAULT '',
+  updated_at   INTEGER NOT NULL
 );`)
 	return err
 }
@@ -654,6 +669,7 @@ func (db *sqliteStore) deleteDevice(userID, id string) (bool, error) {
 	// 🤖 Its device tag goes with it (best effort — an orphaned tag row
 	// names no live token and is never consulted without one).
 	db.sql.Exec("DELETE FROM link_token_tags WHERE token_hash IN (SELECT token_hash FROM link_tokens WHERE user_id = ? AND id = ?)", userID, id)
+	db.sql.Exec("DELETE FROM push_registrations WHERE token_hash IN (SELECT token_hash FROM link_tokens WHERE user_id = ? AND id = ?)", userID, id)
 	res, err := db.sql.Exec("DELETE FROM link_tokens WHERE user_id = ? AND id = ?", userID, id)
 	if err != nil {
 		return false, err
@@ -705,6 +721,9 @@ func (db *sqliteStore) revokeTaggedTokens(userID, tag string, now time.Time) ([]
 		if _, err := tx.Exec("DELETE FROM link_token_tags WHERE token_hash = ?", h); err != nil {
 			return nil, err
 		}
+		if _, err := tx.Exec("DELETE FROM push_registrations WHERE token_hash = ?", h); err != nil {
+			return nil, err
+		}
 		if _, err := tx.Exec(`INSERT INTO revoked_link_tokens(token_hash, revoked_at) VALUES(?, ?)
 			ON CONFLICT(token_hash) DO UPDATE SET revoked_at = excluded.revoked_at`, h, now.Unix()); err != nil {
 			return nil, err
@@ -723,4 +742,57 @@ func (db *sqliteStore) linkTokenRevoked(tokenHash string) bool {
 		return false
 	}
 	return time.Unix(at, 0).After(time.Now().Add(-revokedTokenKeep))
+}
+
+// ---- 🤖 approval-push registrations (approvalpush.go) ----------------------------
+
+func (db *sqliteStore) putPushReg(userID, tokenHash string, reg pushReg) error {
+	sandbox := 0
+	if reg.Sandbox {
+		sandbox = 1
+	}
+	var owned int
+	if db.sql.QueryRow("SELECT COUNT(*) FROM link_tokens WHERE token_hash = ? AND user_id = ?", tokenHash, userID).Scan(&owned) != nil || owned == 0 {
+		return nil // not uid's token: a silent no-op
+	}
+	if _, err := db.sql.Exec(`DELETE FROM push_registrations
+		WHERE token_hash != ? AND token_hash IN (SELECT token_hash FROM link_tokens WHERE user_id = ?)
+		AND ((kind = 'apns' AND ? != '' AND device_token = ?) OR (kind = 'web' AND ? != '' AND endpoint = ?))`,
+		tokenHash, userID, reg.DeviceToken, reg.DeviceToken, reg.Endpoint, reg.Endpoint); err != nil {
+		return err
+	}
+	_, err := db.sql.Exec(`INSERT INTO push_registrations(token_hash, kind, device_token, sandbox, endpoint, p256dh, auth, updated_at)
+		SELECT token_hash, ?, ?, ?, ?, ?, ?, ? FROM link_tokens WHERE token_hash = ? AND user_id = ?
+		ON CONFLICT(token_hash) DO UPDATE SET kind = excluded.kind, device_token = excluded.device_token,
+		  sandbox = excluded.sandbox, endpoint = excluded.endpoint, p256dh = excluded.p256dh,
+		  auth = excluded.auth, updated_at = excluded.updated_at`,
+		reg.Kind, reg.DeviceToken, sandbox, reg.Endpoint, reg.P256dh, reg.Auth, reg.Updated, tokenHash, userID)
+	return err
+}
+
+func (db *sqliteStore) deletePushReg(userID, tokenHash string) error {
+	_, err := db.sql.Exec(`DELETE FROM push_registrations WHERE token_hash = ?
+		AND token_hash IN (SELECT token_hash FROM link_tokens WHERE user_id = ?)`, tokenHash, userID)
+	return err
+}
+
+func (db *sqliteStore) listPushRegs(userID string) ([]pushReg, error) {
+	rows, err := db.sql.Query(`SELECT p.token_hash, p.kind, p.device_token, p.sandbox, p.endpoint, p.p256dh, p.auth, p.updated_at
+		FROM push_registrations p JOIN link_tokens l ON l.token_hash = p.token_hash
+		WHERE l.user_id = ? ORDER BY p.updated_at`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []pushReg
+	for rows.Next() {
+		var r pushReg
+		var sandbox int
+		if err := rows.Scan(&r.TokenHash, &r.Kind, &r.DeviceToken, &sandbox, &r.Endpoint, &r.P256dh, &r.Auth, &r.Updated); err != nil {
+			return nil, err
+		}
+		r.Sandbox = sandbox != 0
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

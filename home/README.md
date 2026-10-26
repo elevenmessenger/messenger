@@ -76,6 +76,14 @@ POST /api/device-session/revoke  bearer link token + {key}, a key only a DEK
                               next 401 carries X-Eleven-Session: removed.
 ```
 
+🤖 Approval pushes (approvalpush.go): `GET /api/push/config` (public:
+whether pushes are offered + the VAPID public key), `POST
+/api/push/register` (link token; `{kind:"apns", device_token, sandbox}` or
+`{kind:"web", endpoint, p256dh, auth}`), `POST /api/push/unregister` (link
+token), and `GET /sw.js` (the home page's service worker). Env:
+`LCHAT_PUSH_RELAY_URL`/`_TOKEN`, `LCHAT_HOME_VAPID_PUBLIC_KEY`/`_PRIVATE_KEY`
+(mint with `home -gen-vapid`) — see docs/secrets.md § Home.
+
 🤖 The device-session revoke is the one link-token route that signs a
 device out — but it also needs a key derived from the vault DEK, so a stolen
 link token alone still can't (docs/accounts-and-recovery.md § Removing a

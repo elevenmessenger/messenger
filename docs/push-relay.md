@@ -94,6 +94,27 @@ can't drift (a `BuildPayload` byte-stability test pins the NSE contract).
   502. Relay-internal errors (401/429/400/413/502) are **never** 410 and never
   echo `BadDeviceToken`, so a transient failure can't trigger a false prune.
 
+## 🤖 Approval pings from home
+
+The home server is a relay client too (`home/approvalpush.go`;
+`docs/accounts-and-recovery.md` § Approval pushes): when a new device asks
+to be approved, home pings the account's other iPhones. It authenticates
+like an instance — its own per-service bearer token, minted here and set in
+home's env as `LCHAT_PUSH_RELAY_URL` + `LCHAT_PUSH_RELAY_TOKEN` — and posts
+`{"device_token": "<hex>", "sandbox": bool, "approval": true}`. The relay
+answers with its **own fixed banner** (`apns.BuildApprovalPayload`:
+"Approve a new device?", a generic body, an `approval` marker the app
+routes a tap on, no mutable-content). It ignores any `title`/`body` on this
+path, so the approval route can't carry a device name, a code, or text a
+caller chose — a leaked home token is spam with fixed words, no worse than
+the instance case. Same rate limits, same gone-normalised responses (home
+prunes a 410'd registration).
+
+What changes for this relay: one more caller label (`home`), and pushes
+that carry no ciphertext at all. What home stores to make it work — which
+APNs tokens belong to which account — is new metadata on *home*, documented
+there; the relay still persists no push traffic.
+
 ## Admin surface (mint / list / revoke tokens)
 
 Gated by the relay's `LCHAT_ADMIN_TOKEN` (constant-time hash compare). Tokens are

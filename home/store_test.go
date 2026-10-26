@@ -428,6 +428,66 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 		}
 	})
 
+	// 🤖 Approval-push registrations (approvalpush.go): one per link token,
+	// listed only for the account's live tokens, gone with the token.
+	t.Run("PushRegs", func(t *testing.T) {
+		st := newStore(t)
+		st.createUser("u1")
+		st.createUser("u2")
+		a, _ := st.createLinkToken("u1")
+		b, _ := st.createLinkToken("u1")
+		c, _ := st.createLinkToken("u1")
+		x, _ := st.createLinkToken("u2")
+		put := func(uid, tok, dt string) {
+			if err := st.putPushReg(uid, hashToken(tok), pushReg{Kind: "apns", DeviceToken: dt, Updated: 10}); err != nil {
+				t.Fatalf("putPushReg: %v", err)
+			}
+		}
+		put("u1", a, "aa")
+		put("u1", b, "bb")
+		put("u1", c, "cc")
+		put("u2", x, "xx")
+		put("u2", a, "evil") // someone else's token: a no-op
+		put("u1", a, "a2")   // replaces
+		regs, err := st.listPushRegs("u1")
+		if err != nil || len(regs) != 3 {
+			t.Fatalf("listPushRegs: want 3, got %+v err=%v", regs, err)
+		}
+		for _, r := range regs {
+			if r.TokenHash == hashToken(a) && r.DeviceToken != "a2" {
+				t.Fatalf("replace/no-op wrong: %+v", r)
+			}
+		}
+		if err := st.deletePushReg("u2", hashToken(b)); err != nil {
+			t.Fatal(err)
+		}
+		if regs, _ := st.listPushRegs("u1"); len(regs) != 3 {
+			t.Fatalf("cross-account delete removed a registration")
+		}
+		st.deletePushReg("u1", hashToken(b))
+		st.deleteDevice("u1", st.linkTokenID(hashToken(c)))
+		st.bindLinkTokenTag("u1", hashToken(a), "tag-a")
+		st.revokeTaggedTokens("u1", "tag-a", time.Now())
+		if regs, _ := st.listPushRegs("u1"); len(regs) != 0 {
+			t.Fatalf("registrations outlived their tokens: %+v", regs)
+		}
+		if regs, _ := st.listPushRegs("u2"); len(regs) != 1 || regs[0].DeviceToken != "xx" {
+			t.Fatalf("other account touched: %+v", regs)
+		}
+		// A reinstall: the same APNs token under a new sign-in replaces the
+		// old registration (one device, one ping) — within the account only.
+		y, _ := st.createLinkToken("u2")
+		z, _ := st.createLinkToken("u1")
+		put("u1", z, "xx")
+		put("u2", y, "xx")
+		if regs, _ := st.listPushRegs("u2"); len(regs) != 1 || regs[0].TokenHash != hashToken(y) {
+			t.Fatalf("same address on a newer token should replace the older: %+v", regs)
+		}
+		if regs, _ := st.listPushRegs("u1"); len(regs) != 1 || regs[0].TokenHash != hashToken(z) {
+			t.Fatalf("another account's same address was touched: %+v", regs)
+		}
+	})
+
 	t.Run("AnchorListing", func(t *testing.T) {
 		st := newStore(t)
 		st.createUser("u1")

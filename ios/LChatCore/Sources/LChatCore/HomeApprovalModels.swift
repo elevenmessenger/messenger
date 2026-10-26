@@ -9,7 +9,8 @@ import Foundation
 // device you already use), against the same relay, so any mix works:
 // app approves app, app approves browser, browser approves app.
 //
-// Polling, no push yet (the web's v1 shape): the new device asks every 2 s
+// Polling, plus 🤖 approval pushes (HomePush; home/approvalpush.go) that
+// only make the inbox look sooner — the new device asks every 2 s
 // while its request is open; an unlocked app checks its inbox every 15 s
 // while it's in the foreground. The one-shot exchange keys are software P-256
 // keys that live only in these objects and are dropped with the exchange.
@@ -193,7 +194,13 @@ public final class ApprovalInbox: ObservableObject {
     private var keys: P256.KeyAgreement.PrivateKey?
     private var nonce = Data()
     private var inboxLoop: Task<Void, Never>?
+    private var loopInterval: Duration = .seconds(15)
     private var watcher: Task<Void, Never>?
+    /// 🤖 Called once per newly-seen waiting request — the Mac raises a local
+    /// "Approve a new device?" from it while Eleven isn't frontmost (it has no
+    /// APNs; docs/accounts-and-recovery.md § Approval pushes).
+    public var onNewRequest: ((String) -> Void)?
+    private var announced: Set<String> = []
 
     public init(client: HomeClient = HomeClient()) {
         self.client = client
@@ -213,18 +220,22 @@ public final class ApprovalInbox: ObservableObject {
     /// Poll the inbox every 15 s while the app is in the foreground (and once
     /// at once). Idempotent; false stops it — an exchange already under way
     /// keeps its own short watch.
-    public func setActive(_ active: Bool) {
+    /// 🤖 `interval`: 15 s while Eleven is in front; the Mac also keeps a
+    /// slower watch in the background (60 s) so it can say a device is asking.
+    public func setActive(_ active: Bool, interval: Duration = .seconds(15)) {
         guard active else {
             inboxLoop?.cancel()
             inboxLoop = nil
             return
         }
-        guard inboxLoop == nil else { return }
+        if inboxLoop != nil, loopInterval == interval { return }
+        inboxLoop?.cancel()
+        loopInterval = interval
         inboxLoop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let inbox = self else { return }
                 await inbox.checkInbox()
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: interval)
             }
         }
     }
@@ -237,6 +248,10 @@ public final class ApprovalInbox: ObservableObject {
         }
         let p = await client.pendingApproval(token: token)
         if state.phase == .idle { pending = p.map { Pending(id: $0.id, commit: $0.commit) } }
+        if let id = p?.id, !announced.contains(id) {
+            announced.insert(id)
+            onNewRequest?(id)
+        }
     }
 
     /// The person tapped Review: pin the request's commitment NOW — before

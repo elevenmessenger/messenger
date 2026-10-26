@@ -52,6 +52,23 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     // the same cold-launch reason as pendingThreadID.
     @Published var pendingChangelogTap = false
 
+    // 🤖 An "Approve a new device?" push (home/approvalpush.go) arrived or was
+    // tapped: RootView looks at the approval inbox straight away, and the
+    // request shows inline (above the spaces/chat list) — never a pop-up.
+    @Published var approvalPing = 0
+
+    /// The last APNs token, for home's approval-push registration too.
+    static var storedToken: String? { UserDefaults.standard.string(forKey: tokenKey) }
+
+    /// Xcode/dev builds get APNs sandbox tokens.
+    static var sandbox: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
@@ -111,6 +128,8 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         UserDefaults.standard.set(hex, forKey: Self.tokenKey)
         subscribeAll(apnsToken: hex)
+        // 🤖 …and home, for approval pushes (only with an unlocked session).
+        Task { await HomePush.registerIfReady(apnsHex: hex, sandbox: Self.sandbox) }
     }
 
     func application(_ application: UIApplication,
@@ -198,10 +217,18 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        // 🤖 An approval push while Eleven is open: the request shows inline
+        // (RootView's inbox) — no banner floating over what you're doing.
+        let approval = notification.request.content.userInfo["approval"] != nil
         let thread = notification.request.content.userInfo["thread"] as? String
         // UNUserNotificationCenter delegate callbacks are not a main-queue
         // contract. Read UI state and publish changes only on the main queue.
         DispatchQueue.main.async {
+            if approval {
+                self.approvalPing &+= 1
+                completionHandler([])
+                return
+            }
             if let thread, thread == Self.activeThreadID,
                UIApplication.shared.applicationState == .active {
                 completionHandler([])
@@ -219,10 +246,14 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
         let thread = info["thread"] as? String
         let origin = info["origin"] as? String
         let messageID = (info["message"] as? NSNumber)?.int64Value
+        let approval = info["approval"] != nil
         let changelog = info["changelog"] != nil
         DispatchQueue.main.async {
             if let thread {
                 self.parkThreadTap(thread, origin: origin, messageID: messageID)
+            } else if approval {
+                // 🤖 "Approve a new device?": open on the approval inbox.
+                self.approvalPing &+= 1
             } else if changelog {
                 self.pendingChangelogTap = true
             }

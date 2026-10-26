@@ -5,6 +5,7 @@ import CryptoKit
 import LChatCore
 import Security
 import SwiftUI
+import UserNotifications
 
 // 🤖 "Sign in with Eleven" on the Mac — the Settings-pane counterpart of the
 // iOS drawer flow (HomeSignInModel): a passkey to home.elevenmessenger.com
@@ -1159,11 +1160,30 @@ enum MacSignOutCopy {
 // active app and this Mac holds an unlocked, saved session.
 @MainActor
 enum MacApprovals {
-    static let inbox = ApprovalInbox()
+    static let inbox: ApprovalInbox = {
+        let inbox = ApprovalInbox()
+        // 🤖 The Mac has no APNs (no push entitlement, and the relay's topic
+        // is the iPhone app's), so it watches for approval requests itself —
+        // every 15 s in front, every 60 s behind — and, when Eleven isn't
+        // frontmost, says so with a local notification (the same way it
+        // banners chat). Same fixed words as the iPhone's push.
+        inbox.onNewRequest = { _ in
+            guard !NSApp.isActive else { return } // the inline card already shows
+            let content = UNMutableNotificationContent()
+            content.title = HomePush.title
+            content.body = HomePush.body
+            content.sound = .default
+            content.userInfo = ["approval": true]
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: "eleven-approval", content: content, trigger: nil))
+        }
+        return inbox
+    }()
 
     static func refresh() {
         let s = HomeSessionStore.load()
-        inbox.setActive(NSApp.isActive && s?.dek != nil && s?.fresh != true)
+        let unlocked = s?.dek != nil && s?.fresh != true
+        inbox.setActive(unlocked, interval: NSApp.isActive ? .seconds(15) : .seconds(60))
     }
 }
 

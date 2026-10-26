@@ -246,6 +246,9 @@ func (s *Server) approvalCreate(w http.ResponseWriter, r *http.Request) {
 	req := &approval{id: id, uid: uid, creator: dev, commit: body.Commit, state: stWaiting, created: now, expires: now.Add(approvalTTL)}
 	a.byID[id] = req
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "expires": req.expires.Unix()})
+	// 🤖 Ping the account's OTHER devices (approvalpush.go) — never the one
+	// asking. Off the request path; the 15-second poll stays the fallback.
+	s.notifyApproval(uid, hashToken(bearerToken(r)))
 }
 
 // approvalList (GET /api/approvals): the approver's inbox — this account's

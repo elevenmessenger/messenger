@@ -143,6 +143,25 @@ type vaultStore interface {
 	// revokeTaggedTokens within the retention window (revokedTokenKeep).
 	linkTokenRevoked(tokenHash string) bool
 
+	// ---- 🤖 approval-push registrations (approvalpush.go) ----
+	//
+	// One push address per link token (an APNs device token or a Web Push
+	// endpoint), so home can ping an account's devices when a new one asks
+	// to be approved. A registration lives and dies with its link token —
+	// deleteDevice and revokeTaggedTokens drop it too.
+
+	// putPushReg sets (or replaces) the registration on one of uid's tokens.
+	// A token that isn't uid's is a silent no-op. The same push address on
+	// another of uid's tokens (a reinstall, a fresh sign-in on the same
+	// device) is dropped, so one device never gets two pings — or one for
+	// its own request.
+	putPushReg(uid, tokenHash string, reg pushReg) error
+	// deletePushReg drops the registration on one of uid's tokens (if any).
+	deletePushReg(uid, tokenHash string) error
+	// listPushRegs returns the registrations on uid's LIVE tokens, each with
+	// its TokenHash filled in (so the fan-out can skip the asking device).
+	listPushRegs(uid string) ([]pushReg, error)
+
 	// ---- Sign in with Apple anchors (siwa/<subHash> pointers) ----
 
 	// siwaUser resolves a hashed Apple sub (HMAC(pepper, sub), hex) to its
