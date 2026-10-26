@@ -73,6 +73,23 @@ export async function wrapToPublicKey(bytesB64, recipientPubB64) {
   return bytesToB64url(out);
 }
 
+// 🤖 wrapFromKey is wrapToPublicKey with a CHOSEN sender key instead of a
+// fresh ephemeral one — byte-for-byte the same layout (senderPub(65) || iv
+// || ct, same HKDF info). The approve-from-device hand-over uses it so the
+// wrap is provably from the approver's committed key: the new device checks
+// the first 65 bytes against the key its code was computed over, so the
+// relay can't swap in a wrap of its own (approvals.js).
+export async function wrapFromKey(bytesB64, recipientPubB64, senderPriv, senderPubB64) {
+  const recipient = await crypto.subtle.importKey("raw", b64urlToBytes(recipientPubB64), EC, false, []);
+  const aes = await eciesKey(senderPriv, recipient);
+  const body = await encryptBytes(aes, b64urlToBytes(bytesB64)); // iv||ct
+  const senderPub = b64urlToBytes(senderPubB64);
+  const out = new Uint8Array(senderPub.length + body.length);
+  out.set(senderPub, 0);
+  out.set(body, senderPub.length);
+  return bytesToB64url(out);
+}
+
 // 🤖 unwrapWithPrivateKey is wrapToPublicKey's inverse — the messenger's
 // unwrapThreadKey, but taking a CryptoKey so the private half can live
 // NON-EXTRACTABLE (a device key in IndexedDB: deriveBits works on it, export

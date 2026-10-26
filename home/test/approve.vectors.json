@@ -1,0 +1,39 @@
+{
+  "_about": "🤖 Approve-from-device wire contract. Regenerate: node home/test/gen-approve-vector.mjs. commit = b64url(SHA-256('eleven-approve-commit-v1' || pubN || nonceN)); code = uint32be(SHA-256('eleven-approve-sas-v1' || pubN || nonceN || pubA || nonceA)[0..4]) mod 1e6, zero-padded to 6; label = ECIES(utf8 name -> pubA) (lchat-thread-wrap); wrap = pubA(65) || iv(12) || AES-GCM(HKDF-SHA256(ECDH(privA, pubN), salt '', info 'lchat-thread-wrap'), rawDEK) — the new device MUST check wrap[0..65] == pubA before unwrapping. Byte strings are base64url, keys raw uncompressed P-256 (65 bytes), nonces 32 bytes.",
+  "digestToCode": [
+    {
+      "digestHead": "00000000",
+      "code": "000000"
+    },
+    {
+      "digestHead": "000f423f",
+      "code": "999999"
+    },
+    {
+      "digestHead": "000f4240",
+      "code": "000000"
+    },
+    {
+      "digestHead": "ffffffff",
+      "code": "967295"
+    },
+    {
+      "digestHead": "12345678",
+      "code": "419896"
+    }
+  ],
+  "fixture": {
+    "pubN": "BPmmJ-QoptsZA-QQl58NCNd_W4mMt0SZLE07J0wLoeTjEjzWt5VqOP3t8JaqR8QTcWoBzQCgQ_axCVNjROFLaHQ",
+    "privNPkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgccBlsFgzKrcndC2QmRgTcRIPtc9grUbSaacmtXWuxwOhRANCAAT5pifkKKbbGQPkEJefDQjXf1uJjLdEmSxNOydMC6Hk4xI81reVajj97fCWqkfEE3FqAc0AoEP2sQlTY0ThS2h0",
+    "nonceN": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "pubA": "BK1Klt7WzFWDamAblxDfcw0Yrd3uxTe6fHmbJ3jfXfRuoOxqqaoNUSPjIXjd_3pI5e3BgmmO55WgWOPe6On4HhQ",
+    "privAPkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgePpC6QHWNUek34sefGIWjqE7xZzhQ2X9K2WGaGmFRh-hRANCAAStSpbe1sxVg2pgG5cQ33MNGK3d7sU3unx5myd43130bqDsaqmqDVEj4yF43f96SOXtwYJpjueVoFjj3ujp-B4U",
+    "nonceA": "__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA",
+    "commit": "LSF74Nh2mu2uveYmCf1iC-eUSJvBUTV8opvAATh4cas",
+    "code": "437571",
+    "label": "Safari on Mac",
+    "sealedLabel": "BI_U_4I1pjfKcfE9FZOsIiIY4xQHSqFxZzw2JdFNPt4qKQ-9QzlIAJrLAQ0VZjwx9maAHYqe02UrmVRIQhR_BLI3m9RRCll9PDowxTlcwEyZG9jur7rrovHx9ce0p4qeUcYpRmvAKIIPAA",
+    "dekRaw": "AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK-2vcTL0tk",
+    "wrap": "BK1Klt7WzFWDamAblxDfcw0Yrd3uxTe6fHmbJ3jfXfRuoOxqqaoNUSPjIXjd_3pI5e3BgmmO55WgWOPe6On4HhQDcB-EJk-osDTPnCKVtI2HN114ftpBV6ZW_mB6Fi39eDxJ6D1adx2RC7wkxeiK3OSTnDxIcnoEzWMln_I"
+  }
+}
