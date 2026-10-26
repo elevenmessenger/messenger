@@ -414,6 +414,11 @@ struct NativeFeedView: View {
     // derived fresh at send), so nothing user-armed lives here.
     @State private var paneDraft = ""
     @State private var paneFocused = false
+    // Which of the two boxes the caret was last in, so regaining the app puts
+    // it back where you were writing (Paul, 2026-09-01). Only a composer CLAIM
+    // moves it — clicking a bubble or the sidebar in between doesn't make the
+    // app forget the thread you were mid-reply in.
+    @State private var lastComposer: ComposerTarget = .main
     @State private var paneController = MacComposerController()
     @State private var paneStaged: [Staged] = []
     @State private var paneSendQueued = false
@@ -657,6 +662,13 @@ struct NativeFeedView: View {
             composerFocused = active && !paneOpen
             paneFocused = active && paneOpen
         }
+        // Remember the box that holds the caret — both flags mirror the live
+        // first responder (MacComposerField writes them back on
+        // become/resignFirstResponder), so this is the last composer you were
+        // actually typing in, and it survives the app going away: resigning KEY
+        // doesn't resign first responder. Read on didBecomeActive below.
+        .onChange(of: composerFocused) { _, on in if on { lastComposer = .main } }
+        .onChange(of: paneFocused) { _, on in if on { lastComposer = .pane } }
         .onDisappear {
             // Deliberately NOT model.stop(): parked models keep their socket
             // (the FeedWebCache rule); the cache's eviction stops them.
@@ -2329,6 +2341,16 @@ struct NativeFeedView: View {
         .background(FrostedBand())
     }
 
+    // Which bar takes the caret when the app comes forward: the open thread's
+    // when that's the box you left the caret in, else the chat's. Exactly one
+    // of the two says true (each reads it, the channel bar negated). The
+    // Threads list is excluded because it covers the pane — landing the caret
+    // in a composer nobody can see is worse than the chat's visible one, and
+    // the list owns the caret while it stands anyway.
+    private var paneOwnsActivateCaret: Bool {
+        isActive && threadDocked && threadRootID != nil && !showThreadList && lastComposer == .pane
+    }
+
     // The native composer — the first native SEND path: the message is
     // encrypted in Swift (ChatFeedModel.send) and framed straight onto the
     // native WebSocket. Return sends (desktop shouldSend), ⌥Return newlines.
@@ -2347,11 +2369,11 @@ struct NativeFeedView: View {
             // The bar's isActive is its may-claim-first-responder gate; with
             // the docked thread pane open, the caret belongs to the PANE's
             // bar, so the channel bar stands down (closeThread hands focus
-            // back explicitly). Regaining the APP is the exception: the caret
-            // comes back HERE even with a thread open, so this bar owns
-            // focusOnActivate whenever its space is the one on screen.
+            // back explicitly). Regaining the APP asks a different question —
+            // which box were you last WRITING in? — so focusOnActivate follows
+            // lastComposer: this bar claims unless the thread's bar does.
             isActive: isActive && !(threadDocked && threadRootID != nil),
-            focusOnActivate: isActive,
+            focusOnActivate: isActive && !paneOwnsActivateCaret,
             settled: settled,
             formatAsYouType: formatAsYouType,
             roster: roster,
@@ -2849,11 +2871,11 @@ struct NativeFeedView: View {
             allowCommands: false,
             placeholder: "Reply…",
             isActive: isActive,
-            // The pane never takes the caret on app activation — the channel
-            // bar does (see its focusOnActivate). Opening the thread, replying
-            // to a pane bubble and a notification landing all still focus here
-            // explicitly; this is only about coming back to the app.
-            focusOnActivate: false,
+            // The pane takes the caret back on app activation when the caret
+            // left FROM here — you return to the reply you were mid-way
+            // through, not to the channel below it (see the channel bar's
+            // focusOnActivate, which stands down in exactly that case).
+            focusOnActivate: paneOwnsActivateCaret,
             settled: settled,
             formatAsYouType: formatAsYouType,
             roster: roster,
@@ -3801,8 +3823,10 @@ struct MessageComposerBar<Panel: View>: View {
     // …and which bar takes the caret when the APP comes forward, which is not
     // the same question: with a thread pane open the channel bar stands down
     // from claiming on open/reveal (isActive false — the pane owns the caret
-    // there), yet regaining the app must still land in the CHANNEL's box, not
-    // the thread's (Paul, 2026-08-29). Exactly one bar per screen says true.
+    // there), while regaining the app returns the caret to whichever box it
+    // LEFT — the chat's or the thread's (paneOwnsActivateCaret; Paul,
+    // 2026-09-01, replacing the always-the-channel rule of 2026-08-29).
+    // Exactly one bar per screen says true.
     let focusOnActivate: Bool
     let settled: Bool
     let formatAsYouType: Bool
@@ -4194,9 +4218,9 @@ struct MessageComposerBar<Panel: View>: View {
                     // pane stays mounted at opacity 0, and their writes were
                     // stealing focus from the visible composer), never over an
                     // open ⌘K palette (its own handler re-asserts its field), and
-                    // from the CHANNEL's bar rather than an open thread's
-                    // (focusOnActivate — you come back to the conversation, not
-                    // to the reply you were parked in).
+                    // from the ONE bar the caret belongs to — the chat's, or an
+                    // open thread's if that's where you were typing
+                    // (focusOnActivate: you come back to the box you left).
                     .onReceive(NotificationCenter.default.publisher(
                         for: NSApplication.didBecomeActiveNotification)) { _ in
                         guard focusOnActivate, !app.showPalette else { return }

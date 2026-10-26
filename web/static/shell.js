@@ -2585,16 +2585,17 @@ function startHeartbeat() {
     if (document.visibilityState === "visible") {
       checkForUpdate();
       resyncActive(); // its tail marks the active thread read once caught up
-      focusChatComposer();
+      refocusLastComposer();
       clearNotifications();
     }
   });
   // ...and when the window itself regains focus (clicking back into the app from
   // another window/app, where the tab stayed "visible" so the handler above
-  // doesn't fire). Both routes drop the caret into the composer so you're ready
-  // to type — the Mac app does the same on didBecomeActive.
+  // doesn't fire). Both routes drop the caret back into the composer it left —
+  // the chat's or an open thread's — so you're ready to type where you were.
+  // The Mac app does the same on didBecomeActive.
   window.addEventListener("focus", () => {
-    focusChatComposer();
+    refocusLastComposer();
     onSawActiveThread();
   });
 }
@@ -2619,16 +2620,42 @@ function clearNotifications() {
   }).catch(() => {});
 }
 
+// The composer the caret was last in — the chat's own box, or an open reply
+// thread's. A docked thread mounts a SECOND composer, and coming back to the
+// window should land you where you were actually typing rather than always in
+// the chat's box (Paul, 2026-09-01). Held as the element (capture phase, so it
+// sees the focus wherever that composer is mounted) and re-validated before
+// use: a closed pane leaves an orphaned node and a parked thread leaves a
+// connected-but-invisible one — both fall back to the visible main composer.
+let lastComposerInput = null;
+document.addEventListener(
+  "focusin",
+  (e) => {
+    const el = e.target;
+    if (el && el.classList && el.classList.contains("composer-input")) lastComposerInput = el;
+  },
+  true,
+);
+
+// Put the caret back in the composer it left — what regaining the window or the
+// tab calls, and what the Mac shell's activate hook wants too.
+function refocusLastComposer() {
+  const last = lastComposerInput;
+  // getClientRects() rather than a class check: one test covering every "not on
+  // screen" case at once — detached, parked, display:none.
+  const live = last && last.isConnected && last.getClientRects().length && last.closest(".chatapp-root");
+  focusChatComposer(live ? last : null);
+}
+
 // Drop the caret into the live chat composer (the id-less chat.js <textarea>
-// inside .chatapp-root) when the app regains focus. Desktop/Mac only: on touch,
-// refocusing would pop the on-screen keyboard up on every foreground. Scoped by
-// selector rather than a stashed reference so it always targets the currently
-// connected root (survives the instant-restore path, which re-attaches a parked
-// root without rebuilding). Exposed as a global so the Mac shell can call it too
-// — it runs the full web UI, not the embed-only window.lchatNative bridge.
-function focusChatComposer() {
+// inside .chatapp-root). Desktop/Mac only: on touch, refocusing would pop the
+// on-screen keyboard up on every foreground. Scoped by selector rather than a
+// stashed reference so it always targets the currently connected root (survives
+// the instant-restore path, which re-attaches a parked root without rebuilding);
+// `ta` overrides that when the caller already holds a live input.
+function focusChatComposer(ta) {
   if (isCoarse) return;
-  const ta = document.querySelector(".chatapp-root .composer .composer-input");
+  ta = ta || document.querySelector(".chatapp-root .composer .composer-input");
   if (!ta || ta === document.activeElement) return;
   // Don't yank the caret out of another field the user left mid-edit (search,
   // an inline rename, …) — only auto-focus when nothing editable holds focus.
@@ -2641,7 +2668,10 @@ function focusChatComposer() {
     return;
   ta.focus();
 }
-window.lchatFocusComposer = focusChatComposer;
+// Exposed as a global so the Mac shell can call it too — it runs the full web
+// UI, not the embed-only window.lchatNative bridge. It calls this on activate,
+// so the restoring variant is the one it wants.
+window.lchatFocusComposer = refocusLastComposer;
 
 // ⌘K palette bridge (Mac app). The native command palette asks the web layer
 // what it can offer — the chats on this server plus the actions available to
