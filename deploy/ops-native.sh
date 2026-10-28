@@ -18,8 +18,16 @@
 #   notes    changelog/*-native-<X-Y-Z>.md — the entry the mint PR lands
 #            (CLAUDE.md § Conventions). Missing entry = refusal: land it first.
 #   order    iPhone first, then Mac (CLAUDE.md: iOS comes first).
-#   keys     from Bitwarden (deploy/vault-items.sh). Pre-set env wins:
+#   keys     the login KEYCHAIN first — so an AI session on this machine can
+#            mint with nobody at the keyboard: Sparkle's own item (where
+#            generate_keys put it), and the App Store Connect key stored once
+#            with `ops native store-asc-key`. Then Bitwarden
+#            (deploy/vault-items.sh). Pre-set env wins over both:
 #            LCHAT_ASC_KEY_PATH/_KEY_ID/_ISSUER_ID and LCHAT_SPARKLE_KEY_FILE.
+#
+#   ./deploy/ops native store-asc-key --p8 <AuthKey.p8|-> --key-id <id> --issuer <uuid>
+#            one time: put the App Store Connect key in the login keychain
+#            (base64 of the PEM; key id as the account, issuer id as the comment).
 #   xcode    DEVELOPER_DIR, else /Applications/Xcode.app when xcode-select
 #            points at the Command Line Tools (which can't build apps). A
 #            beta Xcode can't upload to TestFlight, so it's never picked.
@@ -41,6 +49,32 @@ usage() {
   sed -n '3,4p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
+
+ASC_SERVICE="${LCHAT_ASC_KEYCHAIN_SERVICE:-eleven-asc-api-key}"   # the login-keychain item ops native reads
+
+if [ "${1:-}" = store-asc-key ]; then
+  shift; p8="" kid="" iss=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --p8) p8="${2:-}"; shift 2 ;;
+      --key-id) kid="${2:-}"; shift 2 ;;
+      --issuer) iss="${2:-}"; shift 2 ;;
+      *) echo "ops native store-asc-key: unknown argument $1" >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$p8" ] && [ -n "$kid" ] && [ -n "$iss" ] \
+    || { echo "usage: ops native store-asc-key --p8 <AuthKey.p8|-> --key-id <id> --issuer <uuid>" >&2; exit 2; }
+  pem="$(if [ "$p8" = - ]; then cat; else cat "$p8"; fi)"
+  printf '%s' "$pem" | grep -q 'BEGIN PRIVATE KEY' || { echo "ops native: that isn't a .p8 PEM" >&2; exit 1; }
+  # -U updates in place; -T lets /usr/bin/security (what ops native reads
+  # with) use it without a dialog. Base64 keeps the PEM's newlines intact.
+  security add-generic-password -U -s "$ASC_SERVICE" -a "$kid" -j "$iss" \
+    -l "Eleven App Store Connect API key" -T /usr/bin/security \
+    -w "$(printf '%s' "$pem" | base64)"
+  unset pem
+  echo "ops native: App Store Connect key $kid stored in the login keychain ($ASC_SERVICE)"
+  exit 0
+fi
 
 VERSION="" ONLY="" EXTERNAL="" DRY=""
 while [ $# -gt 0 ]; do
@@ -102,19 +136,47 @@ bw_item() {  # $1 = item name → the item's JSON on stdout (unlocking if needed
 }
 field() { jq -r --arg n "$1" '.fields[]? | select(.name == $n).value' ; }
 
+# keychain_attr <service> <attr>: a non-secret attribute of a login-keychain
+# item ("acct", "icmt"), never its password.
+keychain_attr() {
+  security find-generic-password -s "$1" 2>/dev/null \
+    | sed -n "s/^ *\"$2\"<blob>=\"\(.*\)\"\$/\1/p" | head -1
+}
+
+if [ -z "${LCHAT_ASC_KEY_PATH:-}" ] && security find-generic-password -s "$ASC_SERVICE" >/dev/null 2>&1; then
+  { security find-generic-password -s "$ASC_SERVICE" -w | base64 -D; echo; } > "$TMP/asc.p8"
+  grep -q 'BEGIN PRIVATE KEY' "$TMP/asc.p8" || die "the keychain's $ASC_SERVICE item isn't a base64 .p8 — re-run ops native store-asc-key"
+  LCHAT_ASC_KEY_ID="$(keychain_attr "$ASC_SERVICE" acct)"
+  LCHAT_ASC_ISSUER_ID="$(keychain_attr "$ASC_SERVICE" icmt)"
+  [ -n "$LCHAT_ASC_KEY_ID" ] && [ -n "$LCHAT_ASC_ISSUER_ID" ] || die "the keychain's $ASC_SERVICE item lacks its key id (account) or issuer (comment) — re-run ops native store-asc-key"
+  export LCHAT_ASC_KEY_PATH="$TMP/asc.p8" LCHAT_ASC_KEY_ID LCHAT_ASC_ISSUER_ID
+  echo "ops native: App Store Connect key from the login keychain" >&2
+fi
 if [ -z "${LCHAT_ASC_KEY_PATH:-}" ]; then
   command -v bw >/dev/null && command -v jq >/dev/null \
     || die "set LCHAT_ASC_KEY_PATH/_KEY_ID/_ISSUER_ID, or install bw + jq to read them from Bitwarden"
   asc="$(bw_item "$BW_ITEM_ASC_KEY")"
   printf '%s\n' "$(printf '%s' "$asc" | jq -r '.notes // empty')" > "$TMP/asc.p8"
-  grep -q 'BEGIN PRIVATE KEY' "$TMP/asc.p8" || die "'$BW_ITEM_ASC_KEY': no .p8 PEM in its notes (deploy/vault-items.sh)"
+  if ! grep -q 'BEGIN PRIVATE KEY' "$TMP/asc.p8"; then
+    # Not in the notes: an attached AuthKey_*.p8, the shape the key arrived
+    # in from App Store Connect.
+    att="$(printf '%s' "$asc" | jq -r '[.attachments[]? | select(.fileName | endswith(".p8"))][0].id // empty')"
+    [ -n "$att" ] && bw_run 60 get attachment "$att" --itemid "$(printf '%s' "$asc" | jq -r .id)" --output "$TMP/asc.p8" >/dev/null 2>&1 || true
+  fi
+  grep -q 'BEGIN PRIVATE KEY' "$TMP/asc.p8" 2>/dev/null \
+    || die "'$BW_ITEM_ASC_KEY': no .p8 PEM in its notes or attachments — easiest: ops native store-asc-key (the keychain)"
   LCHAT_ASC_KEY_ID="$(printf '%s' "$asc" | field key_id)"
+  # An attached AuthKey_<ID>.p8 names its own key id.
+  [ -n "$LCHAT_ASC_KEY_ID" ] || LCHAT_ASC_KEY_ID="$(printf '%s' "$asc" | jq -r '[.attachments[]?.fileName | select(test("^AuthKey_.*\\.p8$"))][0] // empty' | sed 's/^AuthKey_//; s/\.p8$//')"
   LCHAT_ASC_ISSUER_ID="$(printf '%s' "$asc" | field issuer_id)"
   [ -n "$LCHAT_ASC_KEY_ID" ] && [ -n "$LCHAT_ASC_ISSUER_ID" ] \
     || die "'$BW_ITEM_ASC_KEY': needs custom fields key_id and issuer_id (deploy/vault-items.sh)"
   export LCHAT_ASC_KEY_PATH="$TMP/asc.p8" LCHAT_ASC_KEY_ID LCHAT_ASC_ISSUER_ID
 fi
-if [ "$ONLY" != ios ] && [ -z "${LCHAT_SPARKLE_KEY_FILE:-}" ]; then
+# Sparkle: release-mac.sh signs from the login keychain on its own when no
+# key file is set, so Bitwarden is only the fallback for a Mac without it.
+if [ "$ONLY" != ios ] && [ -z "${LCHAT_SPARKLE_KEY_FILE:-}" ] \
+   && ! security find-generic-password -s "https://sparkle-project.org" -a ed25519 >/dev/null 2>&1; then
   command -v bw >/dev/null && command -v jq >/dev/null \
     || die "set LCHAT_SPARKLE_KEY_FILE, or install bw + jq to read it from Bitwarden"
   bw_item "$BW_ITEM_SPARKLE_KEY" | jq -r '.login.password // empty' > "$TMP/sparkle.key"
