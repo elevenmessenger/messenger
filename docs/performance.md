@@ -415,3 +415,40 @@ the network. Gather's restore costs about 2× classic, nearly all of it in
 `render` and `paint`. A real space that is slower than that is the case the
 in-app spans are for.
 
+### Chats that once ran an app re-read their whole backlog (fixed 2026-10-26)
+
+On team, the in-app spans showed the time going to `seed`: 1,738ms of a
+1,816ms switch, with 534ms and 161ms on others. `seedAppState` loads the chat's
+encrypted app snapshot and folds every message newer than its horizon, in pages
+of 200 up to 4,000, before the chat renders. The horizon only moved when an
+*app* event (a poll, a to-do) folded, and plain chat messages never moved it. So
+in any chat that had used an app once, every first visit in a session
+re-fetched and re-decrypted every message since that app event, and the cost
+grew with each message.
+
+`apps.js` `markScanned` now moves the horizon to the end of what the catch-up
+read, whether or not it found app events. The next snapshot save (debounced, 3s)
+anchors there. The scan is contiguous from the old horizon and folds are
+deterministic, so that's exact. It only advances on a real backlog (≥100
+messages read), so a busy chat doesn't write a snapshot on every open. The
+snapshot is shared, so the first member to read a backlog pays once and everyone
+else starts from the new horizon. Native doesn't walk the backlog (it folds only
+its loaded window over the snapshot), so it needed no change.
+
+`perf web` now reproduces it. Each chat gets a stale app snapshot at its first
+message, and a second session (reload after the save debounce) visits every
+chat again. With `--threads 3 --messages 2000 --latency 40`, median ms:
+
+| | first session | next session | next session's `seed` |
+|---|---:|---:|---:|
+| before | 2,468 | 2,122 | 2,040 |
+| after | 2,238 | 307–674 | 278–470 |
+
+The first visit to a long backlog still pays once. Rendering the chat before
+the catch-up instead of after it would remove that too, and would be the next
+step if it still shows up in `lchatPerf.report()`.
+
+**Also seen, not yet chased:** 225–350ms long frames attributed to
+`IDBTransaction.oncomplete` in `store.js` (the local message store), during
+switching on the bench.
+

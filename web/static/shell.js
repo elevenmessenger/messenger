@@ -88,6 +88,7 @@ import {
   resetThread,
   seedThread as seedAppThread,
   takeSnapshot,
+  markScanned,
   notifyLive,
   renderApp as renderMiniApp,
   appByName,
@@ -5826,7 +5827,9 @@ async function seedAppState(threadId, opts = {}) {
   }
   // Catch up: fold events the snapshot doesn't cover. Pages of 200, bounded —
   // a thread that somehow accrued more unfolded pages just waits for next open.
-  let after = (snap && snap.states && snap.upTo) || 0;
+  const from = (snap && snap.states && snap.upTo) || 0;
+  let after = from;
+  let scanned = 0;
   for (let page = 0; page < 20; page++) {
     let msgs = [];
     try {
@@ -5837,7 +5840,7 @@ async function seedAppState(threadId, opts = {}) {
       ).json();
       msgs = r.messages || [];
     } catch {
-      return;
+      break; // keep what was read: the horizon below still covers it
     }
     for (const m of msgs) {
       after = Math.max(after, m.id);
@@ -5846,8 +5849,16 @@ async function seedAppState(threadId, opts = {}) {
         if (isAppType(data.type)) foldEvent(threadId, data, { id: m.id, ts: data.ts });
       } catch {}
     }
+    scanned += msgs.length;
     if (msgs.length < 200) break;
   }
+  // Move the snapshot's horizon past what we just read, so the next open starts
+  // here instead of re-reading the same plain chat messages (apps.js
+  // markScanned). Only once there's a real backlog (≥100 read): a few new
+  // messages are cheap to re-read, and skipping them spares a snapshot write
+  // on every open of a busy chat. Only for a seeded snapshot — a thread with
+  // none has nothing to anchor (and normally isn't scanned at all).
+  if (snap && snap.states && scanned >= 100 && after > from) markScanned(threadId, after);
 }
 
 // Persist a fresh snapshot when folds made new state (debounced by apps.js).
