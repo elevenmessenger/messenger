@@ -85,6 +85,18 @@ public final class ChatFeedModel: ObservableObject {
         public var pending: Bool = false
         public var slow: Bool = false
         public var sentAt: Int64? = nil
+        // 🤖 The pending id an upgraded optimistic copy was SHOWN under, kept
+        // after its echo swaps `id` for the server id. nil for everything
+        // that never went through the optimistic path.
+        public var originID: Int64? = nil
+        // 🤖 What a surface keys the ROW on — never `id`. The echo changes
+        // `id`; a row keyed on it is destroyed and rebuilt (Mac: a fade +
+        // a second pin pass; iOS: a structural reload + re-measure) a beat
+        // after you send, which is how your own message landed on the web
+        // before the native app that sent it. chat.js keys its rows on the
+        // client id for life for the same reason (`"c"+cid`). Server-side
+        // work (edit, react, reply, jump) still speaks `id`.
+        public var viewID: Int64 { originID ?? id }
     }
 
     // One decrypted reaction event (type="reaction" payload) as folded into a
@@ -140,7 +152,7 @@ public final class ChatFeedModel: ObservableObject {
         public struct Row: Identifiable {
             public let message: Message
             public let previous: Message?
-            public var id: Int64 { message.id }
+            public var id: Int64 { message.viewID }
         }
         private let list: [Message]
         public init(_ list: [Message]) { self.list = list }
@@ -1601,6 +1613,7 @@ public final class ChatFeedModel: ObservableObject {
                 msg.reactionEvents = list[i].reactionEvents
                 msg.reactions = list[i].reactions
                 if !msg.edited { msg.edited = list[i].edited }
+                msg.originID = list[i].originID // keep the row (see viewID)
                 list[i] = msg
             } else {
                 list.append(msg)
@@ -2082,6 +2095,14 @@ public final class ChatFeedModel: ObservableObject {
     // in. Re-sorting the whole list on every live frame was the length-scaled
     // per-message cost. `lowerBound` is the first index whose id is >= `id`;
     // `upperBound` the first whose id is > `id`.
+    /// 🤖 The row identity (Message.viewID) of the loaded message with
+    /// server id `id` — what a surface scrolls to. `id` itself when it isn't
+    /// loaded or was never optimistic. O(log n): `messages` is id-sorted.
+    public func viewID(for id: Int64) -> Int64 {
+        let i = Self.lowerBound(messages, id: id)
+        return i < messages.count && messages[i].id == id ? messages[i].viewID : id
+    }
+
     nonisolated static func lowerBound(_ list: [Message], id: Int64) -> Int {
         var lo = 0, hi = list.count
         while lo < hi {
@@ -2120,6 +2141,7 @@ public final class ChatFeedModel: ObservableObject {
         if !pending, let c = pairCid,
            let i = list.lastIndex(where: { $0.cid == c && $0.pending }) {
             var up = list.remove(at: i)
+            up.originID = up.viewID   // the row keeps the identity it was shown under
             up.id = msg.id            // adopt the real server id (re-sorts into place)
             up.at = msg.at
             up.pending = false
@@ -2147,6 +2169,9 @@ public final class ChatFeedModel: ObservableObject {
             var m = msg
             if m.reactions.isEmpty { m.reactions = list[i].reactions }
             if !m.edited { m.edited = list[i].edited }
+            // 🤖 A reconnect replay or history re-pull of a message we sent
+            // must not hand its row a new identity either (see viewID).
+            if m.originID == nil { m.originID = list[i].originID }
             list[i] = m
             return .replaced
         }
