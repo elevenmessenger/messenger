@@ -31,6 +31,7 @@ final class RollupIncrementalTests: XCTestCase {
     if !pending, let c = pairCid,
        let i = list.firstIndex(where: { $0.cid == c && $0.pending }) {
       var up = list[i]
+      up.originID = up.viewID // the row keeps its identity (Message.viewID)
       up.id = msg.id
       up.at = msg.at
       up.pending = false
@@ -50,6 +51,7 @@ final class RollupIncrementalTests: XCTestCase {
       var m = msg
       if m.reactions.isEmpty { m.reactions = list[i].reactions }
       if !m.edited { m.edited = list[i].edited }
+      if m.originID == nil { m.originID = list[i].originID }
       list[i] = m
     } else {
       list.append(msg)

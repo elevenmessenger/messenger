@@ -284,6 +284,38 @@ final class EventVectorTests: XCTestCase {
     XCTAssertEqual(list.count, 1, "re-folding the confirmed message changes nothing")
   }
 
+  func testOptimisticRowKeepsItsViewID() {
+    // 🤖 The row identity (viewID) a surface keys on survives the echo and any
+    // later replay — chat.js keys rows on the client id for life for the same
+    // reason. A changed identity rebuilds the bubble you just sent.
+    let cid = "cid-row"
+    let pendingID: Int64 = (1 << 62) + 7
+    var list: [ChatFeedModel.Message] = []
+    var pending = ChatFeedModel.Message(id: pendingID, name: "Ada", text: "hi",
+                                        mine: true, at: 1, edited: false)
+    pending.cid = cid
+    pending.pending = true
+    ChatFeedModel.foldOptimistic(pending, pairCid: cid, pending: true, into: &list)
+    XCTAssertEqual(list[0].viewID, pendingID, "a pending copy's row is its pending id")
+
+    let echo = ChatFeedModel.Message(id: 42, name: "Ada", text: "hi",
+                                     mine: true, at: 2, edited: false)
+    ChatFeedModel.foldOptimistic(echo, pairCid: cid, pending: false, into: &list)
+    XCTAssertEqual(list[0].id, 42, "server work speaks the real id")
+    XCTAssertEqual(list[0].viewID, pendingID, "the row keeps the identity it was shown under")
+
+    // A replay of the same server message (reconnect / re-pull) arrives with
+    // no originID of its own — it must not hand the row a new identity.
+    ChatFeedModel.foldOptimistic(echo, pairCid: nil, pending: false, into: &list)
+    XCTAssertEqual(list[0].viewID, pendingID, "a replay keeps the row")
+
+    // Everything that never went through the optimistic path: viewID == id.
+    let other = ChatFeedModel.Message(id: 50, name: "Bo", text: "yo",
+                                      mine: false, at: 3, edited: false)
+    ChatFeedModel.foldOptimistic(other, pairCid: nil, pending: false, into: &list)
+    XCTAssertEqual(list.last?.viewID, 50)
+  }
+
   func testOptimisticPendingSortsLast() {
     // A pending copy sits below every confirmed message until its echo slots it
     // into server order (mirrors the web bySidPendingLast comparator).
