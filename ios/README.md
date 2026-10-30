@@ -198,6 +198,19 @@ repo). 🤖 The whole mint is one command:
 ./deploy/ops native --external    # …and submit the iPhone build for external beta review
 ```
 
+🤖 **Keys live in this Mac's login keychain**, so an AI session can mint
+with nobody at the keyboard: the Sparkle key is Sparkle's own item (where
+`generate_keys` put it), and the App Store Connect key goes in once with
+
+```sh
+./deploy/ops native store-asc-key --p8 ~/Downloads/AuthKey_<id>.p8 --key-id <id> --issuer <issuer uuid>
+```
+
+(Bitwarden stays the fallback; pre-set env vars win over both.) The project's
+`.claude/settings.json` allowlists `./deploy/ops native`, so a session runs it
+without a prompt — releasing is meant to be easy for now; gates can be added
+back later as deliberate steps.
+
 It picks the next patch version after the live Mac release (`--version` for a
 bigger bump), the next build number past both the Mac appcast and App Store
 Connect, the notes from that changelog entry, a stable Xcode, and the App Store

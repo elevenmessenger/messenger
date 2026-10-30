@@ -22,5 +22,12 @@
         ]
       }
     ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(./deploy/ops native:*)",
+      "Bash(./deploy/ops carloku deploy:*)",
+      "Bash(./deploy/ops carloku status:*)"
+    ]
   }
 }

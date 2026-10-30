@@ -15,7 +15,12 @@
 #   LCHAT_ASC_KEY_PATH / LCHAT_ASC_KEY_ID / LCHAT_ASC_ISSUER_ID
 #     The App Store Connect API key already used for TestFlight uploads
 #     (see CLAUDE.local.md) — notarytool accepts the same API-key auth.
-#   LCHAT_SPARKLE_KEY_FILE
+#   LCHAT_SPARKLE_KEY_FILE (optional)
+#     A file holding the Sparkle EdDSA private key. Unset = sign with the key
+#     in this Mac's login keychain (Sparkle's own item: service
+#     https://sparkle-project.org, account ed25519 — where `generate_keys`
+#     puts it), which needs no export and works from an unattended session.
+#     The old note follows for the file form:
 #     Path to the Sparkle EdDSA private key, exported once via
 #     `generate_keys -x` and stored in 1Password — export it to a local file
 #     before running this script (never committed, never passed on argv).
@@ -45,7 +50,14 @@ BUILD="${2:?usage: release-mac.sh <marketing-version> <build-number>}"
 : "${LCHAT_ASC_KEY_PATH:?LCHAT_ASC_KEY_PATH is required (ASC API key .p8 path)}"
 : "${LCHAT_ASC_KEY_ID:?LCHAT_ASC_KEY_ID is required}"
 : "${LCHAT_ASC_ISSUER_ID:?LCHAT_ASC_ISSUER_ID is required}"
-: "${LCHAT_SPARKLE_KEY_FILE:?LCHAT_SPARKLE_KEY_FILE is required (exported Sparkle EdDSA private key)}"
+if [ -n "${LCHAT_SPARKLE_KEY_FILE:-}" ]; then
+  SPARKLE_KEY_ARGS=(--ed-key-file "$LCHAT_SPARKLE_KEY_FILE")
+elif security find-generic-password -s "https://sparkle-project.org" -a ed25519 >/dev/null 2>&1; then
+  SPARKLE_KEY_ARGS=(--account ed25519)   # generate_appcast reads the login keychain
+else
+  echo "error: no Sparkle key — set LCHAT_SPARKLE_KEY_FILE, or keep it in the login keychain (generate_keys)" >&2
+  exit 1
+fi
 RELEASES_REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
 TEAM_ID="J5NDF5PCD8"
 APP_NAME="Eleven"
@@ -173,7 +185,7 @@ tar -xJf "$TMP/sparkle-tools.tar.xz" -C "$TMP/sparkle-tools" ./bin/generate_appc
 chmod +x "$TMP/sparkle-tools/bin/generate_appcast"
 
 "$TMP/sparkle-tools/bin/generate_appcast" \
-  --ed-key-file "$LCHAT_SPARKLE_KEY_FILE" \
+  "${SPARKLE_KEY_ARGS[@]}" \
   --download-url-prefix "https://github.com/$RELEASES_REPO/releases/download/v$VERSION/" \
   --maximum-deltas 0 \
   "$APPCAST_DIR"
