@@ -189,6 +189,28 @@ if [ "$ONLY" != ios ] && [ -z "${LCHAT_SPARKLE_KEY_FILE:-}" ] \
   export LCHAT_SPARKLE_KEY_FILE="$TMP/sparkle.key"
 fi
 
+# ── Mac signing profile ──────────────────────────────────────────────────────
+# A Developer ID export can't cloud-mint its profile from an API key (Account
+# Holder only), so release-mac.sh needs an INSTALLED one by name. Find it the
+# way a person would: the unexpired Developer ID profile for the Mac bundle in
+# Xcode's profile folder. LCHAT_MAC_SIGNING_PROFILE wins when set.
+if [ "$ONLY" != ios ] && [ -z "${LCHAT_MAC_SIGNING_PROFILE:-}" ]; then
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  for f in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"/*.provisionprofile; do
+    [ -f "$f" ] || continue
+    plist="$(security cms -D -i "$f" 2>/dev/null)" || continue
+    name="$(printf '%s' "$plist" | plutil -extract Name raw - 2>/dev/null || true)"
+    appid="$(printf '%s' "$plist" | plutil -extract 'Entitlements.com\.apple\.application-identifier' raw - 2>/dev/null || true)"
+    exp="$(printf '%s' "$plist" | plutil -extract ExpirationDate raw - 2>/dev/null || true)"
+    case "$name" in *"Developer ID"*) ;; *) continue ;; esac
+    [ "$appid" = "J5NDF5PCD8.com.elevenmessenger.messenger.mac" ] && [[ "$exp" > "$now" ]] || continue
+    export LCHAT_MAC_SIGNING_PROFILE="$name"
+    break
+  done
+  [ -n "${LCHAT_MAC_SIGNING_PROFILE:-}" ] \
+    || die "no installed Developer ID profile for com.elevenmessenger.messenger.mac — mint one (release-mac.sh header) or set LCHAT_MAC_SIGNING_PROFILE"
+fi
+
 # ── version + build ──────────────────────────────────────────────────────────
 gh release download -R "$RELEASES_REPO" -p appcast.xml -O "$TMP/appcast.xml" 2>/dev/null \
   || die "couldn't download the live appcast from $RELEASES_REPO"
@@ -241,6 +263,7 @@ echo "  live Mac: ${mac_version:-none} ($mac_build) · App Store Connect build: 
 echo "  notes:    ${notes#"$root/"}"
 echo "  apps:     ${ONLY:-ios + mac}${EXTERNAL:+ (iPhone to external testers + beta review)}"
 echo "  xcode:    ${DEVELOPER_DIR:-$(xcode-select -p)}"
+[ "$ONLY" = ios ] || echo "  profile:  $LCHAT_MAC_SIGNING_PROFILE"
 if [ -n "$DRY" ]; then
   echo "ops native: --dry-run — stopping before any build"
   exit 0
