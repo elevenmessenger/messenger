@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 🤖 ops native — mint the iPhone and Mac apps in one command, off main.
 #
-#   ./deploy/ops native [--version X.Y.Z] [--only ios|mac] [--external] [--dry-run]
+#   ./deploy/ops native [--version X.Y.Z] [--build N] [--only ios|mac] [--external] [--dry-run]
 #
 # Before this verb a mint was: pick a version and a build number by hand (and
 # get the build wrong — Sparkle silently ignores a build at or below the live
@@ -14,7 +14,10 @@
 #   version  next patch after the live appcast's newest (0.9.12 -> 0.9.13);
 #            --version for a minor/major bump.
 #   build    one past the higher of the live appcast's head and App Store
-#            Connect's highest build, so both apps share one number.
+#            Connect's highest build, so both apps share one number. --build
+#            pins it — e.g. the Mac catching up to an iPhone build already
+#            uploaded (--only mac --version 0.9.14 --build 28); still refused
+#            unless it is above the live appcast's head (Sparkle would ignore it).
 #   notes    changelog/*-native-<X-Y-Z>.md — the entry the mint PR lands
 #            (CLAUDE.md § Conventions). Missing entry = refusal: land it first.
 #   order    iPhone first, then Mac (CLAUDE.md: iOS comes first).
@@ -76,10 +79,11 @@ if [ "${1:-}" = store-asc-key ]; then
   exit 0
 fi
 
-VERSION="" ONLY="" EXTERNAL="" DRY=""
+VERSION="" BUILD_PIN="" ONLY="" EXTERNAL="" DRY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:-}"; shift 2 ;;
+    --build) BUILD_PIN="${2:-}"; shift 2 ;;
     --only) ONLY="${2:-}"; shift 2 ;;
     --external) EXTERNAL="--external"; shift ;;
     --dry-run) DRY=1; shift ;;
@@ -204,6 +208,11 @@ PY
 mac_build="${live%% *}"; mac_version="${live#* }"
 asc_build="$(node "$root/ios/asc-latest-build.mjs")" || die "couldn't read App Store Connect's latest build"
 BUILD=$(( (mac_build > asc_build ? mac_build : asc_build) + 1 ))
+if [ -n "$BUILD_PIN" ]; then
+  printf '%s' "$BUILD_PIN" | grep -Eq '^[0-9]+$' || die "--build takes a number"
+  [ "$BUILD_PIN" -gt "$mac_build" ] || [ "$ONLY" = ios ] || die "build $BUILD_PIN is not above the live Mac appcast's head ($mac_build) — Sparkle would ignore it"
+  BUILD="$BUILD_PIN"
+fi
 
 if [ -z "$VERSION" ]; then
   [ -n "$mac_version" ] || die "couldn't read the live appcast's version — pass --version X.Y.Z"
