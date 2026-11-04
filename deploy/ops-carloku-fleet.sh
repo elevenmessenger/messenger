@@ -6,9 +6,10 @@
 # host at a time by DNS.
 #
 #   ./deploy/ops carloku fleet plan                    read-only: every parked space + where its DNS points
-#   ./deploy/ops carloku fleet create   [--apply]      the `eleven` fleet on Carloku
+#   ./deploy/ops carloku fleet create   [--apply]      the `eleven` fleet on Carloku (no app yet — see place)
 #   ./deploy/ops carloku fleet add-box  <label> [--apply]   register a box; its token goes to ~/secrets, never stdout
 #   ./deploy/ops carloku fleet host-env <label>        the box's /etc/carlos/host.env (non-secret lines + what to add)
+#   ./deploy/ops carloku fleet place    [--apply]      create the app ON the fleet — after the first box joined
 #   ./deploy/ops carloku fleet move     <host> --box <ssh alias> --to <ip> [--apply]
 #                                                      one space: off our router, onto the fleet box, by DNS
 #
@@ -70,7 +71,7 @@ carlos() { command "$CARLOS_BIN" "$@"; }
 
 die() { echo "ops carloku fleet: $*" >&2; exit 1; }
 say() { echo "ops carloku fleet: $*"; }
-usage() { sed -n '8,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '8,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 verb="${1:-}"; [ $# -gt 0 ] && shift
 APPLY="" BOX="" TO="" ARG=""
@@ -156,10 +157,19 @@ create)
   else
     run carlos fleets create --account "$ACCOUNT" --bucket "$BUCKET" "$FLEET"
   fi
+  # The app is NOT created here. The console records a new fleet in its
+  # never-reuse hostname history when its FIRST box is added, and refuses to
+  # place anything on an unrecorded fleet — while an app's placement can never
+  # change once the app exists. So: create, add-box, then place.
+  say "next: fleet add-box <label> (the first box records the fleet), then fleet place"
+  ;;
+
+place)
+  say "create app $APP placed on fleet/$FLEET"
   run carlos apps create --account "$ACCOUNT" --app "$APP" --place "fleet/$FLEET"
   echo
-  say "the app's instance domain ($DOMAIN) is set in STORE mode only — for the Carloku operator, once:"
-  echo "  carlos instances enable --account $ACCOUNT --app $APP -domain $DOMAIN -channel edge   # with CARLOS_DEPLOYMENT_BUCKET set"
+  say "spaces keep their $DOMAIN names: the app's instance domain is set in STORE mode only — for the Carloku operator, once:"
+  echo "  carlos instances enable --account $ACCOUNT --app $APP --domain $DOMAIN --channel edge   # with CARLOS_DEPLOYMENT_BUCKET set"
   ;;
 
 add-box)
@@ -199,6 +209,8 @@ CARLOS_WILDCARD_DOMAINS=$DNSIMPLE_ZONES
 CARLOS_HIBERNATE_BUCKET=$BUCKET
 CARLOS_HIBERNATE_REGION=$REGION
 CARLOS_HIBERNATE_PREFIX=$PREFIX
+# CARLOS_RELEASE_PUBKEY / CARLOS_TUNNEL_URL are this deployment's: the
+# console's Fleet page (console.carloku.com/a/$ACCOUNT/fleet) shows both.
 CARLOS_LAYOUT_DEFAULT=flat
 # Never set CARLOS_HOST_CLAIM (it moves leases under g-* generations) or
 # PLATFORM_APPS_DOMAIN (it orders wildcards our DNSimple token can't issue).
@@ -209,6 +221,9 @@ ops carloku fleet: add these secret lines on the box itself, from your own termi
   CARLOS_TUNNEL_TOKEN=<contents of ~/secrets/carloku-fleet-$FLEET-$ARG.token>
   CARLOS_DNSIMPLE_TOKEN=<Bitwarden: $BW_ITEM_DNSIMPLE>
   CARLOS_RELEASE_PUBKEY=<the Carloku deployment's release public key>
+  CARLOS_SECRETS_KEY=<private half of: carlos secrets genkey — on the fleet's boxes only>
+then register the public half once: carlos fleets secrets-key $FLEET <pubkey>
+(until you do, apps on the fleet can't hold secrets),
 and /etc/carlos/credentials (0640 root:carlos): static keys that can read/write
 s3://$BUCKET/$PREFIX/* and nothing else.
 EOF
