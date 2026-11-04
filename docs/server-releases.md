@@ -84,6 +84,14 @@ slower rung, and their bake windows are unchanged. This matches the CARLOS
 platform's own rule — "edge IS production" — which Eleven is migrating onto.
 An admin's explicit choice always wins over the default.
 
+🤖 **Agent-runnable** (2026-11-04): the signing seed can live in this Mac's
+login keychain (`<seed on stdin> | ./deploy/ops publish-key store`, once), and
+`release-server.sh` reads it there before Bitwarden — so `ops publish` signs
+with nobody at the keyboard, and `.claude/settings.json` lets an AI session
+run it. `ops ship` stays a human's call (it opens box SSH sessions, each a
+public ledger entry); it isn't needed for a release anyway — edge spaces pick
+up a published build on their own within the hour.
+
 A channel is just a pointer in the manifest. Promotion re-signs the manifest;
 no rebuild, no new artifacts. A channel may lag (or be unset early on) — that's
 normal. Pointing a channel **back** at an older version is allowed and is how a

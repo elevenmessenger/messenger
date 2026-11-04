@@ -89,6 +89,15 @@ case "${1:-}" in publish|promote)
   # feed, so both need it). Unlocks interactively if the vault is locked; the
   # seed lands in the env only, never on disk (same property as the explicit
   # LCHAT_RELEASE_KEY flow). No bw and no key set → the original error below.
+  # This Mac's login keychain first — an AI session can publish with nobody
+  # at the keyboard (Stage B of agent-runnable releases). Stored once with
+  #   ./deploy/ops publish-key store   (reads the seed on stdin)
+  if [ -z "${LCHAT_RELEASE_KEY:-}" ] && [ -z "$KEY" ] && command -v security >/dev/null 2>&1 \
+     && security find-generic-password -s eleven-release-signing-key >/dev/null 2>&1; then
+    LCHAT_RELEASE_KEY="$(security find-generic-password -s eleven-release-signing-key -w)"
+    export LCHAT_RELEASE_KEY
+    echo "release-server: signing key from the login keychain" >&2
+  fi
   if [ -z "${LCHAT_RELEASE_KEY:-}" ] && [ -z "$KEY" ] \
      && command -v bw >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
     # The item has no password field — the seed rides a hidden custom field,
