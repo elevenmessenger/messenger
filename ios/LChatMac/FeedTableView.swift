@@ -25,16 +25,37 @@ import SwiftUI
 
 struct FeedTableItem: Equatable {
     let id: Int64          // Message.viewID
-    let key: AnyHashable   // what the row draws — changes re-measure the row
+    let key: FeedTableKey  // what the row draws — changes re-measure the row
+    init<K: Equatable>(id: Int64, key: K) {
+        self.id = id
+        self.key = FeedTableKey(key)
+    }
+}
+
+/// Any Equatable value, compared by value — so a container can describe a
+/// row with whatever it already has (NativeFeedView's FeedRowKey holds the
+/// whole Message, which isn't Hashable).
+struct FeedTableKey: Equatable {
+    private let value: Any
+    private let equals: (Any) -> Bool
+    init<K: Equatable>(_ value: K) {
+        self.value = value
+        self.equals = { ($0 as? K) == value }
+    }
+    static func == (a: FeedTableKey, b: FeedTableKey) -> Bool { a.equals(b.value) }
 }
 
 /// The handle a container keeps to drive the table: follow state and scrolls.
 @MainActor
-final class FeedTableController {
+final class FeedTableController: ObservableObject {
     fileprivate weak var coordinator: FeedTableCoordinator?
 
     /// True while the reader is at the newest row (or hasn't left it).
-    var isFollowing: Bool { coordinator?.isFollowing ?? true }
+    /// Published only when it flips, so a container can show "jump to latest".
+    @Published fileprivate(set) var isFollowing = true
+
+    /// Called when the reader scrolls near the oldest loaded row.
+    var onNearTop: (() -> Void)?
 
     func scrollToEnd() { coordinator?.scrollToEnd() }
 
@@ -63,6 +84,7 @@ struct FeedTableView<Row: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let c = context.coordinator
         controller.coordinator = c
+        c.controller = controller
         c.build = { AnyView(row($0)) }
         return c.makeScrollView(items: items)
     }
@@ -70,6 +92,7 @@ struct FeedTableView<Row: View>: NSViewRepresentable {
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         let c = context.coordinator
         controller.coordinator = c
+        c.controller = controller
         c.build = { AnyView(row($0)) }
         c.apply(items)
     }
@@ -78,24 +101,31 @@ struct FeedTableView<Row: View>: NSViewRepresentable {
 @MainActor
 final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     fileprivate var build: (Int) -> AnyView = { _ in AnyView(EmptyView()) }
+    fileprivate weak var controller: FeedTableController?
     fileprivate private(set) var scrollView: NSScrollView!
     private var table: NSTableView!
     private var items: [FeedTableItem] = []
 
-    fileprivate private(set) var isFollowing = true
+    fileprivate private(set) var isFollowing = true {
+        didSet { if controller?.isFollowing != isFollowing { controller?.isFollowing = isFollowing } }
+    }
+    // One near-top call per approach: re-armed when rows arrive at the top.
+    private var nearTopFired = false
     // Our own scrolls and applies post bounds changes too; only the reader's
     // may decide whether we're following.
     private var programmatic = 0
 
-    // Heights keyed on what the row draws at what width: an unchanged row is
-    // measured once, however often the data republishes. Shared by every
-    // table, because NSTableView asks for EVERY row's height when it loads
-    // (it needs the total) — so switching back to a chat must find its rows
-    // already measured, or each switch re-measures the whole loaded history.
+    // Heights per row and width, valid while the row draws the same thing
+    // (its key): an unchanged row is measured once, however often the data
+    // republishes. Shared by every table, because NSTableView asks for EVERY
+    // row's height when it loads (it needs the total) — so switching back to
+    // a chat must find its rows already measured, or each switch re-measures
+    // the whole loaded history. A stale entry (same id, different key — an
+    // edit, or another chat's row with the same id) is simply re-measured.
     // Bounded crudely: the cap is far above a session's working set, and
     // dropping it costs one re-measure per visible chat, never a wrong height.
-    private struct HeightKey: Hashable { let id: Int64; let key: AnyHashable; let width: CGFloat }
-    private static var heights: [HeightKey: CGFloat] = [:]
+    private struct HeightSlot: Hashable { let id: Int64; let width: CGFloat }
+    private static var heights: [HeightSlot: (key: FeedTableKey, height: CGFloat)] = [:]
     private static let heightsCap = 50_000
     private var width: CGFloat = 0
     private let sizer = NSHostingController(rootView: AnyView(EmptyView()))
@@ -173,6 +203,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         }
         // A page of history at the top: keep the reader's row where it was.
         if newIDs.count > oldIDs.count, Array(newIDs.suffix(oldIDs.count)) == oldIDs {
+            nearTopFired = false
             let anchor = captureAnchor()
             let added = new.count - old.count
             items = new
@@ -243,8 +274,12 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     }
 
     @objc private func boundsChanged() {
-        guard programmatic == 0 else { return }
         let clip = scrollView.contentView.bounds
+        if clip.minY < 400, !nearTopFired, !items.isEmpty, width > 0 {
+            nearTopFired = true
+            DispatchQueue.main.async { [weak self] in self?.controller?.onNearTop?() }
+        }
+        guard programmatic == 0 else { return }
         isFollowing = table.frame.height - clip.maxY < 8
     }
 
@@ -283,15 +318,15 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         let w = width
-        let key = HeightKey(id: items[row].id, key: items[row].key, width: w)
-        if let h = Self.heights[key] { return h }
+        let slot = HeightSlot(id: items[row].id, width: w)
+        if let hit = Self.heights[slot], hit.key == items[row].key { return hit.height }
         #if DEBUG
         Self._testRowsMeasured += 1
         #endif
         sizer.rootView = build(row)
         let h = max(1, ceil(sizer.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude)).height))
         if Self.heights.count >= Self.heightsCap { Self.heights.removeAll(keepingCapacity: true) }
-        Self.heights[key] = h
+        Self.heights[slot] = (items[row].key, h)
         return h
     }
 
