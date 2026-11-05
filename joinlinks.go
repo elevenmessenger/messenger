@@ -35,12 +35,12 @@ const (
 // X-Forwarded-For entry is the hop nearest us and can't be forged by the
 // client. IPv6 buckets per /56, because rotating inside one delegation is free.
 //
-// Known gap (must close before the join page ships, docs/open-join-links.md
-// § Slices): every proxy hop re-stamps the header with its own peer, so a
-// mesh-forwarded request carries the edge router's IP and a relay space's
-// carries the tunnel's — all of those knocks share one bucket. The fix is in
-// the router and tunnel gateway (keep a trusted peer's X-Forwarded-For), not
-// here.
+// On Carloku this holds across hops too: the CARLOS edge sends a one-element
+// chain and restores the client's on a verified mesh hop, so the last element
+// is always the visitor. The legacy router fleet doesn't — its mesh and
+// tunnel hops re-stamp the header with their own peer, so knocks reaching a
+// space that way share one bucket. That fleet is being retired rather than
+// fixed (docs/carlos-deploy.md), and the per-link brake still holds there.
 func knockBucket(r *http.Request) string {
 	ip := ""
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {

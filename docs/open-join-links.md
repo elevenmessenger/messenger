@@ -183,11 +183,12 @@ the intro, which goes through `LChatCore` the same as the web.
    approve/decline, per-link pause, rate limits. Manual approval only.
    Go tests.
 2. Web: the join page's knock mode + the Admin app's links list and request
-   queue. **Prerequisite:** the per-IP knock brake needs the real client IP on
-   mesh-forwarded and relay spaces. Today every proxy hop re-stamps
-   `X-Forwarded-For` with its own peer, so all of those knocks share one
-   bucket. The router and tunnel gateway must keep a trusted peer's header
-   first (`knockBucket` in `joinlinks.go`).
+   queue. The per-IP knock brake reads the last `X-Forwarded-For` element.
+   On Carloku that's always the visitor, because the CARLOS edge restores the
+   client's chain on a verified mesh hop. On the legacy router fleet,
+   mesh-forwarded and relay knocks share one bucket (every hop re-stamps the
+   header). That fleet is being retired rather than fixed, and the per-link
+   brake still applies there (`knockBucket` in `joinlinks.go`).
 3. iOS, then Mac parity.
 4. Auto-approve: the per-link `approval = 'auto'` policy on the server, the
    seat-cap fallback (including teaching the instance its paid seat count), and
