@@ -24,6 +24,85 @@ final class TableFeedTests: MacFeedTestCase {
         super.tearDown()
     }
 
+    // ---- a chat switch should be invisible (Paul, 2026-11-05: "every time I
+    // click between chats, the scrollbar becomes visible for a second and the
+    // messages kind of jump" — Messages switches without either) ----------
+
+    // Mounts without the harness's settle pump, recording the transcript
+    // every 10ms from the first moment it has rows.
+    private func mountWatching(_ model: ChatFeedModel, _ thread: ChatThread,
+                               for seconds: TimeInterval = 1.5)
+        -> (sv: NSScrollView?, frames: [(docH: CGFloat, offset: CGFloat)]) {
+        let app = MacAppState()
+        let feed = NativeFeedView(model: model, thread: thread, myUserId: "me",
+                                  isGroup: false, isActive: true, roster: [],
+                                  instance: nil, app: app, mentionAvatar: { _ in nil })
+            .environmentObject(app)
+        let host = NSHostingView(rootView: FeedHost(knobs: knobs, feed: AnyView(feed)))
+        let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 520, height: 640),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+        w.contentView = host
+        w.orderFront(nil)
+        window = w
+        var frames: [(CGFloat, CGFloat)] = []
+        var sv: NSScrollView?
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            sv = sv ?? Self.feedScrollView(in: host)
+            // From the moment the container would REVEAL it (isSettled):
+            // anything that moves after that, the reader sees.
+            if let sv = sv as? FeedScrollView, sv._testIsSettled,
+               let t = sv.documentView as? NSTableView, t.numberOfRows > 0 {
+                frames.append((t.frame.height, sv.contentView.bounds.origin.y))
+            }
+        }
+        return (sv, frames)
+    }
+
+    // Once the transcript is revealed, nothing about it moves: its rows are
+    // already at their real width (no re-wrap a beat later) and it's already
+    // at the newest message (no scroll a beat later). Wrapping text, so a
+    // wrong first width would show as a different document height.
+    func testOpeningNeverMovesOnceRevealed() {
+        let rows = history().enumerated().map { i, m in
+            i % 5 == 0 ? message(m.id, wall(lines: 3), mine: m.mine) : m
+        }
+        let (model, thread) = makeModel(rows)
+        let (_, frames) = mountWatching(model, thread)
+        guard let first = frames.first, let last = frames.last else { return XCTFail("never drew rows") }
+        XCTAssertEqual(first.docH, last.docH, accuracy: 0.5,
+                       "the rows re-wrapped after they were drawn (\(first.docH) → \(last.docH))")
+        XCTAssertEqual(first.offset, last.offset, accuracy: 0.5,
+                       "the transcript scrolled after it was drawn (\(first.offset) → \(last.offset))")
+    }
+
+    // No scroller while the open scrolls the hidden table to the newest row
+    // (an overlay scroller shown by that scroll would linger into the
+    // reveal), and none flashed; it's there once the table is revealed.
+    func testOpeningNeverShowsTheScrollbar() {
+        FeedScrollView._testFlashes = 0
+        let (model, thread) = makeModel(history())
+        let (sv, _) = mountWatching(model, thread)
+        XCTAssertEqual(FeedScrollView._testFlashes, 0, "AppKit flashed the scroller on open")
+        if NSScroller.preferredScrollerStyle == .overlay {
+            XCTAssertTrue(sv?.hasVerticalScroller == true, "the scroller arrives with the reveal")
+        }
+    }
+
+    // The newest bubble keeps the stack's breathing room above the composer
+    // ("the bottom message was slightly obscured by the composer").
+    func testTheNewestRowClearsTheComposer() {
+        let (model, thread) = makeModel(history())
+        let sv = mount(model, thread)
+        guard let table = sv.documentView as? NSTableView else { return XCTFail("no table") }
+        let last = table.rect(ofRow: table.numberOfRows - 1)
+        let visibleBottom = sv.contentView.bounds.maxY
+        XCTAssertGreaterThanOrEqual(visibleBottom - last.maxY, 6,
+                                    "the newest row sits \(visibleBottom - last.maxY)pt above the composer")
+        XCTAssertLessThanOrEqual(visibleBottom - last.maxY, 12)
+    }
+
     func testOpensAtTheNewestRow() {
         let (model, thread) = makeModel(history())
         let sv = mount(model, thread)

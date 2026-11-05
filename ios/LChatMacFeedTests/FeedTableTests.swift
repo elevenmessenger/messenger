@@ -65,7 +65,8 @@ final class FeedTableTests: MacFeedTestCase {
     }
 
     private func tableEnd(_ sv: NSScrollView) -> CGFloat {
-        max(0, (sv.documentView?.frame.height ?? 0) - sv.contentView.bounds.height)
+        // With the content insets (the breathing room below the newest row).
+        (sv.documentView?.frame.height ?? 0) - sv.contentView.bounds.height + sv.contentInsets.bottom
     }
 
     // The y of a row's top, relative to the viewport's top.
