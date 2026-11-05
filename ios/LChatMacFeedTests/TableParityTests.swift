@@ -161,10 +161,48 @@ final class TableParityTests: MacFeedTestCase {
         let (model, thread) = makeModel(history())
         let sv = mount(model, thread)
         let before = sv.documentView?.frame.height ?? 0
+        FeedTableCoordinator._testRowsMeasured = 0
         knobs.fontSize = 22
         pump(0.5)
-        XCTAssertGreaterThan(sv.documentView?.frame.height ?? 0, before + 100, "bigger text, taller rows")
+        XCTAssertGreaterThan(sv.documentView?.frame.height ?? 0, before + 50, "bigger text, taller rows")
         XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
+        // Rows off screen keep their height until they draw: a size change
+        // costs the rows you can see, not the whole loaded history.
+        XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 0)
         knobs.fontSize = 15
+    }
+
+    // A resize within one of the stage's 16pt steps re-measures nothing, and a
+    // step costs the rows on screen — the stack only lays out its window, and a
+    // divider drag must not cost the table a re-measure per point.
+    func testResizingDoesNotReMeasureTheHistory() {
+        NativeFeedView._testForceTable = true
+        defer { NativeFeedView._testForceTable = nil }
+        FeedTableCoordinator._testForgetHeights()
+        let (model, thread) = makeModel(history())
+        let sv = mount(model, thread, width: 800)
+        FeedTableCoordinator._testRowsMeasured = 0
+        var frame = window!.frame
+        frame.size.width -= 3
+        window!.setFrame(frame, display: true)
+        pump(0.2)
+        XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 0, "within a step")
+        frame.size.width -= 60
+        window!.setFrame(frame, display: true)
+        pump(0.3)
+        XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 0, "across steps: rows report, nothing re-measures")
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
+    }
+
+    // Messages scroll beneath the header and composer, as on the stack.
+    func testTheTableRunsBeneathTheComposer() {
+        NativeFeedView._testForceTable = true
+        defer { NativeFeedView._testForceTable = nil }
+        let (model, thread) = makeModel(history())
+        let sv = mount(model, thread)
+        guard let root = window?.contentView else { return XCTFail("no window") }
+        XCTAssertGreaterThan(sv.contentInsets.bottom, 30)
+        XCTAssertEqual(sv.convert(sv.bounds, to: root).height, root.bounds.height, accuracy: 60,
+                       "the scroll view spans the pane, not just the gap above the composer")
     }
 }

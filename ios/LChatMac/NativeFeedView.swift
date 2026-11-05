@@ -972,12 +972,12 @@ struct NativeFeedView: View {
                 // and pops once the row has landed. (The thread view scrolls
                 // itself and opens at the bottom, so it's exempt.)
                 let scope = threadRootID == nil ? menuScope : threadMenuScope
-                let offScreen = proxy == nil ? !table.isFollowing : !rowOnScreen(m.id)
+                let offScreen = proxy == nil ? !table.isRowVisible(id: m.viewID) : !rowOnScreen(m.id)
                 if threadRootID == nil, offScreen {
                     if let proxy {
                         withAnimation { proxy.scrollTo(m.viewID, anchor: .bottom) }
                     } else {
-                        table.scrollTo(id: m.viewID)
+                        table.scrollIntoView(id: m.viewID)
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         scope.popUpMenu(for: m.id)
@@ -1308,8 +1308,9 @@ struct NativeFeedView: View {
     // its own follow state, and lands arrivals and jumps without the verify
     // loops. Rows are hosted in AppKit cells, outside this view's SwiftUI
     // tree, so the environment they read is handed to them here.
-    // Not yet at parity: the typing bubble, the saved scroll anchor,
-    // gather's row hover, and the times-gutter swipe (docs/feed-engine-spec.md).
+    // It extends beneath the frosted header and the composer (as the stack's
+    // ScrollView does), resting clear of them through its content insets, so
+    // messages scroll under both.
     private var tableTranscript: some View {
         let feed = stageKnown ? visibleFeedMessages : []
         // 🤖 Patched from the model's change log, not rebuilt: an arrival
@@ -1337,9 +1338,16 @@ struct NativeFeedView: View {
         // structural change. Arrivals land just above it.
         let typing = TypingRowKey(names: model.typing, isGroup: isGroup, themeName: themeName,
                                   chatFontSize: chatFontSize)
-        let rows = items + [FeedTableItem(id: Self.typingRowID, key: typing)]
-        return FeedTableView(items: rows, controller: table) { i in
-            tableRow(i, feed: feed)
+        // The app's intro sits above the oldest message once there's nothing
+        // older to load (the stack's rule, feedRows).
+        let intro = appIntro.flatMap { model.ready && (model.exhausted || feed.isEmpty) ? $0 : nil }
+        let introRows = intro.map { [FeedTableItem(id: Self.introRowID, key: $0)] } ?? []
+        let offset = introRows.count
+        let rows = introRows + items + [FeedTableItem(id: Self.typingRowID, key: typing)]
+        return GeometryReader { g in
+          FeedTableView(items: rows, controller: table, layoutWidth: stageWidth,
+                        topInset: g.safeAreaInsets.top, bottomInset: g.safeAreaInsets.bottom) { i in
+            tableRow(i - offset, feed: feed, intro: intro)
                 .environment(\.chatFontSize, chatFontSize)
                 // A measuring host has no window to take the appearance from.
                 .environment(\.colorScheme, scheme)
@@ -1347,6 +1355,8 @@ struct NativeFeedView: View {
                 .environment(\.messageMenuScope, menuScope)
                 .environment(\.openURL, mentionOpenURL)
                 .messageHoverTracker(tableHover)
+          }
+          .ignoresSafeArea()
         }
         // Your own send always lands you at the newest message, as on the
         // stack (an arrival from someone else only moves a following reader,
@@ -1357,6 +1367,9 @@ struct NativeFeedView: View {
         .onChange(of: model.ready) { _, _ in settleTable() }
         .onChange(of: table.isSettled) { _, _ in settleTable() }
         .onAppear {
+            if mountSpan == nil, !settled {
+                mountSpan = Perf.begin("feed.mount", slowMs: 500)
+            }
             table.onNearTop = { loadOlderInTable() }
             #if DEBUG
             Self._testTableTimes = tableTimes
@@ -1382,9 +1395,9 @@ struct NativeFeedView: View {
             if !model.ready { ProgressView().controlSize(.small) }
         }
         .overlay(alignment: .bottomTrailing) {
-            if model.ready && table.isSettled && !table.isFollowing {
+            if model.ready && table.isSettled && table.isFarFromEnd {
                 Button {
-                    table.scrollToEnd()
+                    table.scrollToEnd(animated: true)
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 12, weight: .semibold))
@@ -1395,8 +1408,11 @@ struct NativeFeedView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Jump to latest")
                 .help("Jump to latest")
-                .padding(.trailing, 10 + scrollerInset)
+                // Clear of an always-shown scroll bar, on the bubbles' edge.
+                .padding(.trailing, 10 + (NSScroller.preferredScrollerStyle == .legacy
+                    ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0))
                 .padding(.bottom, 10)
+                .transition(.opacity)
             }
         }
     }
@@ -1415,6 +1431,7 @@ struct NativeFeedView: View {
     }
 
     private static let typingRowID = Int64.min
+    private static let introRowID = Int64.min + 1
     private struct TypingRowKey: Equatable {
         let names: [String]
         let isGroup: Bool
@@ -1422,11 +1439,26 @@ struct NativeFeedView: View {
         let chatFontSize: CGFloat
     }
 
-    // Row `i` of the table: a message, or (past the last one) the typing row.
+    // Row `i` of the table: the app's intro (i < 0), a message, or (past the
+    // last one) the typing row.
     @ViewBuilder
-    private func tableRow(_ i: Int, feed: [ChatFeedModel.Message]) -> some View {
-        if i < feed.count {
-            row(feed[i], previous: i > 0 ? feed[i - 1] : nil, proxy: nil)
+    private func tableRow(_ i: Int, feed: [ChatFeedModel.Message], intro: String?) -> some View {
+        if i < 0 {
+            // The stack's intro, verbatim (feedRows).
+            Text(intro ?? "")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+                .padding(.vertical, 28)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+        } else if i < feed.count {
+            let m = feed[i]
+            row(m, previous: i > 0 ? feed[i - 1] : nil, proxy: nil)
+                // The stack's slow-send cue, verbatim (feedRows).
+                .opacity(m.pending && m.slow ? 0.55 : 1)
+                .accessibilityHint(m.pending ? (m.slow ? "Still sending" : "Sending") : "")
         } else if !model.typing.isEmpty {
             // The stack's typing row, verbatim (feedRows).
             HStack(spacing: 0) {
@@ -1436,13 +1468,10 @@ struct NativeFeedView: View {
             }
             .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
         } else {
-            Color.clear.frame(height: 0)
+            Color.clear.frame(height: 0).accessibilityHidden(true)
         }
     }
 
-    // Everything a table row's key reads that isn't its own message (or its
-    // predecessor). One known gap: canEdit's 15-minute window is a clock, so
-    // a cached key keeps offering Edit until the next rebuild.
     // FeedRowKey plus what the stack's rows get through the environment and so
     // redraw without a key — a table cell only changes when its key does.
     private struct TableRowKey: Equatable {
@@ -1473,6 +1502,11 @@ struct NativeFeedView: View {
         settled = true
         onSettled?()
         consumeJump(nil)
+        if let span = mountSpan {
+            mountSpan = nil
+            let count = model.messages.count
+            DispatchQueue.main.async { span.end("\(count) messages") }
+        }
     }
 
     // The reader reached the oldest loaded rows: page one back. The table
@@ -1480,9 +1514,15 @@ struct NativeFeedView: View {
     private func loadOlderInTable() {
         guard settled, isActive, model.ready, !model.exhausted, !tableLoadingOlder else { return }
         tableLoadingOlder = true
+        let oldest = model.feedMessages.first?.id, loaded = model.messages.count
         Task {
             await model.loadOlder()
             tableLoadingOlder = false
+            // Loaded, but nothing joined the feed (a page of thread replies):
+            // the reader is still at the top, and no edge will fire again.
+            if model.messages.count > loaded, model.feedMessages.first?.id == oldest {
+                table.nearTopAgain()
+            }
         }
     }
 
@@ -3342,6 +3382,10 @@ struct NativeFeedView: View {
         }
         if times && themeName != "gather" {
             actions.timesShown = timesShown
+            if useTableFeed {
+                let reveal = tableTimes
+                actions.timesShownLive = { reveal.amount > 0 }
+            }
             actions.onToggleTimes = {
                 withAnimation(.easeOut(duration: 0.25)) {
                     setTimes(timesShown ? 0 : Self.timeGutter)
@@ -3847,8 +3891,17 @@ struct NativeFeedView: View {
         // 🤖 The table holds every loaded row and knows where each one is:
         // no window to widen, no frame to wait for. Land it, then wave.
         guard let proxy else {
-            table.scrollTo(id: model.viewID(for: id))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            // Already fully in view? Don't yank the feed — just wave where it
+            // stands. Otherwise land near the top with the stack's headroom
+            // for the wave, then wave once the scroll has landed.
+            let row = model.viewID(for: id)
+            if table.isRowVisible(id: row) {
+                danceID = id
+                danceTick += 1
+                return
+            }
+            table.scrollTo(id: row, topFraction: 0.06, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 danceID = id
                 danceTick += 1
             }
