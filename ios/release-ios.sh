@@ -22,9 +22,13 @@
 #                           "What to Test" text for testers.
 #   LCHAT_ASC_APP_ID        Default 6787060127 (the Eleven Messenger app record).
 #
-# ALWAYS pass the -authenticationKey* flags (they're built in below): without
-# them xcodebuild scans Xcode's stored ASC accounts, and one dead account
-# session aborts the whole export with "Error Downloading App Information".
+# ALWAYS pass the -authenticationKey* flags (they're built in below), to the
+# archive AND the export: without them xcodebuild scans Xcode's stored ASC
+# accounts. One dead account session aborts the export with "Error
+# Downloading App Information", and an archive whose cached development
+# profile has expired can only be re-provisioned through a signed-in team
+# account. With the key on both steps, a release never depends on which Apple
+# accounts are signed into Xcode on this machine.
 set -euo pipefail
 
 VERSION="${1:?usage: release-ios.sh <marketing-version> <build-number> [--external]}"
@@ -49,7 +53,7 @@ xcodegen generate
 
 xcodebuild archive \
   -project LChat.xcodeproj -scheme LChat -destination 'generic/platform=iOS' \
-  -archivePath "$TMP/LChat.xcarchive" -allowProvisioningUpdates \
+  -archivePath "$TMP/LChat.xcarchive" -allowProvisioningUpdates "${ASC_AUTH[@]}" \
   CODE_SIGN_STYLE=Automatic MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD"
 
 # -exportOptionsPlist has no CLI flag form, so template a throwaway one.

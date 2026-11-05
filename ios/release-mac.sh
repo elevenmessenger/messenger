@@ -106,7 +106,7 @@ xcodegen generate
 
 xcodebuild archive \
   -project LChat.xcodeproj -scheme LChatMac -destination 'generic/platform=macOS' \
-  -archivePath "$TMP/LChatMac.xcarchive" -allowProvisioningUpdates \
+  -archivePath "$TMP/LChatMac.xcarchive" -allowProvisioningUpdates "${ASC_AUTH[@]}" \
   CODE_SIGN_STYLE=Automatic MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD"
 
 # -exportOptionsPlist has no CLI flag form, so template a throwaway one.
