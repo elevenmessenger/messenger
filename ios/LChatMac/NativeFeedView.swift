@@ -700,12 +700,16 @@ struct NativeFeedView: View {
         // interception — a MentionLink URL opens the member's profile card;
         // every real link keeps the system route.
         .environment(\.mentionIndex, model.mentionIndex)
-        .environment(\.openURL, OpenURLAction { url in
+        .environment(\.openURL, mentionOpenURL)
+    }
+
+    private var mentionOpenURL: OpenURLAction {
+        OpenURLAction { url in
             guard let uid = MentionLink.uid(from: url), let onMemberProfile
             else { return .systemAction }
             onMemberProfile(uid)
             return .handled
-        })
+        }
     }
 
     // The feed column — the scrolling transcript, the channel composer inset
@@ -769,6 +773,23 @@ struct NativeFeedView: View {
     // every open starts narrow again, because the view is rebuilt per thread.
     // nil = render everything loaded.
     @State private var windowFloor: Int64?
+
+    // 🤖 The AppKit table container (FeedTableView), Debug-only behind
+    // `defaults write <bundle id> feedEngine table` while it reaches parity
+    // (docs/feed-engine-spec.md § Migration step 3). Read once per mount.
+    private let useTableFeed = NativeFeedView.tableFeedEnabled
+    @StateObject private var table = FeedTableController()
+    @State private var tableLoadingOlder = false
+    #if DEBUG
+    nonisolated(unsafe) static var _testForceTable: Bool? // harness seam (TableFeedTests)
+    #endif
+    static var tableFeedEnabled: Bool {
+        #if DEBUG
+        _testForceTable ?? (UserDefaults.standard.string(forKey: "feedEngine") == "table")
+        #else
+        false
+        #endif
+    }
     #if DEBUG
     // Harness seam (FeedScaleTests): Int.max renders every loaded row — the
     // pre-window feed — so both can be measured in one process.
@@ -861,7 +882,73 @@ struct NativeFeedView: View {
         model.feedMessages.contains { $0.id == id && shows($0) }
     }
 
-    private var feedAndComposer: some View {
+    // 🤖 The five MacAppState signals this feed answers, shared by both
+    // containers. `proxy` is the SwiftUI stack's; nil = the table.
+    private func appSignals(_ proxy: ScrollViewProxy?) -> FeedAppSignals {
+        FeedAppSignals(
+            // Search hits land on their message: page history until the
+            // target is loaded, then jump-and-wave.
+            onJump: { consumeJump(proxy) },
+            // The header kebab's Threads row (a view up — see MacAppState).
+            onThreadList: { consumeThreadListRequest() },
+            // ⌘R / ⌘T (Message ▸ Reply to / React to Latest Message, issue
+            // #392) — the web feed's two keyboard message verbs, which the Mac
+            // never had. Both act on the surface in FRONT of the reader: the
+            // reply-thread view's messages while it's open, the feed's
+            // otherwise.
+            onReplyLatest: {
+                guard isActive, !model.dmClosed,
+                      let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
+                // With the docked pane open the thread's composer IS the
+                // pane's bar — ⌘R just puts the caret there (its fixed reply
+                // already targets the root); the overlay path stages on the
+                // channel bar as before.
+                if threadDocked, threadRootID != nil {
+                    paneFocused = true
+                } else {
+                    startReply(m)
+                }
+            },
+            // ⇧⌘R (Message ▸ Reply in Thread to Latest Message) — ⌘R's
+            // thread-pane twin, same gate and same "latest" read: the pane's
+            // messages while it's open (so it resolves to the open thread and
+            // just refocuses), the feed's otherwise (opens that message's
+            // thread, root-resolved like the menu verb).
+            onReplyInThreadLatest: {
+                guard isActive, !model.dmClosed,
+                      let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
+                replyInThread(m)
+            },
+            onReactLatest: {
+                guard isActive,
+                      let m = ChatFeedModel.latestReactionTarget(in: hotkeyMessages) else { return }
+                // The menu hangs off the bubble, so the bubble has to be on
+                // screen — and materialised at all, or there's no catcher to
+                // pop it from. A feed scrolled back into history scrolls first
+                // and pops once the row has landed. (The thread view scrolls
+                // itself and opens at the bottom, so it's exempt.)
+                let scope = threadRootID == nil ? menuScope : threadMenuScope
+                let offScreen = proxy == nil ? !table.isFollowing : !rowOnScreen(m.id)
+                if threadRootID == nil, offScreen {
+                    if let proxy {
+                        withAnimation { proxy.scrollTo(m.viewID, anchor: .bottom) }
+                    } else {
+                        table.scrollTo(id: m.viewID)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        scope.popUpMenu(for: m.id)
+                    }
+                    return
+                }
+                // Never straight from the onChange: popping runs a modal
+                // tracking loop, and this one is still inside a view update.
+                DispatchQueue.main.async { scope.popUpMenu(for: m.id) }
+            })
+    }
+
+    // The SwiftUI transcript: a ScrollView over the render window's rows,
+    // pinned and restored by the verify loops below.
+    private var stackTranscript: some View {
         ScrollViewReader { proxy in
             // Lay out the loaded page explicitly. SwiftUI's lazy-row phase
             // cache was repeatedly invalidating row phases in the hang samples.
@@ -1062,60 +1149,7 @@ struct NativeFeedView: View {
             // 🤖 The five MacAppState signals this feed answers, watched by a
             // zero-size child (FeedAppSignals) so only IT observes MacAppState
             // (see the app property). Same onChange semantics, just hosted there.
-            .background(FeedAppSignals(
-                // Search hits land on their message: page history until the
-                // target is loaded, then jump-and-wave.
-                onJump: { consumeJump(proxy) },
-                // The header kebab's Threads row (a view up — see MacAppState).
-                onThreadList: { consumeThreadListRequest() },
-                // ⌘R / ⌘T (Message ▸ Reply to / React to Latest Message, issue
-                // #392) — the web feed's two keyboard message verbs, which the Mac
-                // never had. Both act on the surface in FRONT of the reader: the
-                // reply-thread view's messages while it's open, the feed's
-                // otherwise.
-                onReplyLatest: {
-                    guard isActive, !model.dmClosed,
-                          let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
-                    // With the docked pane open the thread's composer IS the
-                    // pane's bar — ⌘R just puts the caret there (its fixed reply
-                    // already targets the root); the overlay path stages on the
-                    // channel bar as before.
-                    if threadDocked, threadRootID != nil {
-                        paneFocused = true
-                    } else {
-                        startReply(m)
-                    }
-                },
-                // ⇧⌘R (Message ▸ Reply in Thread to Latest Message) — ⌘R's
-                // thread-pane twin, same gate and same "latest" read: the pane's
-                // messages while it's open (so it resolves to the open thread and
-                // just refocuses), the feed's otherwise (opens that message's
-                // thread, root-resolved like the menu verb).
-                onReplyInThreadLatest: {
-                    guard isActive, !model.dmClosed,
-                          let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
-                    replyInThread(m)
-                },
-                onReactLatest: {
-                    guard isActive,
-                          let m = ChatFeedModel.latestReactionTarget(in: hotkeyMessages) else { return }
-                    // The menu hangs off the bubble, so the bubble has to be on
-                    // screen — and materialised at all, or there's no catcher to
-                    // pop it from. A feed scrolled back into history scrolls first
-                    // and pops once the row has landed. (The thread view scrolls
-                    // itself and opens at the bottom, so it's exempt.)
-                    let scope = threadRootID == nil ? menuScope : threadMenuScope
-                    if threadRootID == nil, !rowOnScreen(m.id) {
-                        withAnimation { proxy.scrollTo(m.viewID, anchor: .bottom) }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            scope.popUpMenu(for: m.id)
-                        }
-                        return
-                    }
-                    // Never straight from the onChange: popping runs a modal
-                    // tracking loop, and this one is still inside a view update.
-                    DispatchQueue.main.async { scope.popUpMenu(for: m.id) }
-                }))
+            .background(appSignals(proxy))
             // Decide from the old text size's geometry. The new row frames
             // can arrive before onChange, making a reader who was at the
             // bottom look as if they deliberately scrolled into history.
@@ -1222,6 +1256,91 @@ struct NativeFeedView: View {
                     .transition(.opacity)
                 }
             }
+        }
+    }
+
+    // 🤖 The table transcript (Debug flag — see useTableFeed). It holds every
+    // loaded row (no render window: it only draws what's on screen), keeps
+    // its own follow state, and lands arrivals and jumps without the verify
+    // loops. Rows are hosted in AppKit cells, outside this view's SwiftUI
+    // tree, so the environment they read is handed to them here.
+    // Not yet at parity: the typing bubble, the saved scroll anchor,
+    // gather's row hover, and the times-gutter swipe (docs/feed-engine-spec.md).
+    private var tableTranscript: some View {
+        let feed = visibleFeedMessages
+        let items = feed.indices.map { i in
+            FeedTableItem(id: feed[i].viewID, key: rowKey(feed[i], previous: i > 0 ? feed[i - 1] : nil))
+        }
+        return FeedTableView(items: items, controller: table) { i in
+            row(feed[i], previous: i > 0 ? feed[i - 1] : nil, proxy: nil)
+                .environment(\.chatFontSize, chatFontSize)
+                .environment(\.mentionIndex, model.mentionIndex)
+                .environment(\.messageMenuScope, menuScope)
+                .environment(\.openURL, mentionOpenURL)
+        }
+        // Your own send always lands you at the newest message, as on the
+        // stack (an arrival from someone else only moves a following reader,
+        // which the table does itself).
+        .onChange(of: lastVisibleMessage?.viewID) { _, _ in
+            if lastVisibleMessage?.mine == true { table.scrollToEnd() }
+        }
+        .onChange(of: model.ready) { _, ready in if ready { settleTable() } }
+        .onAppear {
+            table.onNearTop = { loadOlderInTable() }
+            if model.ready { settleTable() }
+            consumeThreadListRequest()
+        }
+        .background(appSignals(nil))
+        .opacity(model.ready ? 1 : 0)
+        .overlay {
+            if !model.ready { ProgressView().controlSize(.small) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if model.ready && !table.isFollowing {
+                Button {
+                    table.scrollToEnd()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 28, height: 28)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(.quaternary, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Jump to latest")
+                .help("Jump to latest")
+                .padding(.trailing, 10 + scrollerInset)
+                .padding(.bottom, 10)
+            }
+        }
+    }
+
+    // The table lands at the newest row by itself, so "settled" (the
+    // switcher's cue to drop the outgoing feed) is simply "ready".
+    private func settleTable() {
+        guard !settled else { return }
+        settled = true
+        onSettled?()
+        consumeJump(nil)
+    }
+
+    // The reader reached the oldest loaded rows: page one back. The table
+    // keeps their row where it was as the page lands at the top.
+    private func loadOlderInTable() {
+        guard settled, isActive, model.ready, !model.exhausted, !tableLoadingOlder else { return }
+        tableLoadingOlder = true
+        Task {
+            await model.loadOlder()
+            tableLoadingOlder = false
+        }
+    }
+
+    private var feedAndComposer: some View {
+        // 🤖 Which container lays the transcript out: the SwiftUI stack, or
+        // (Debug, `defaults write <bundle id> feedEngine table`) the AppKit
+        // table that replaces it (docs/feed-engine-spec.md § Migration).
+        Group {
+            if useTableFeed { tableTranscript } else { stackTranscript }
         }
         // The thread view lifts over the FEED pane only (the web's
         // .chatapp-feedwrap overlay) — applied before the composer inset, so
@@ -1928,6 +2047,10 @@ struct NativeFeedView: View {
     // local event monitor rather than an overlay view — an NSView in the way
     // would have to fight the scroll view for every vertical event too.
     private func installSwipeMonitor() {
+        // 🤖 The times gutter re-wraps every row on each frame of the swipe;
+        // the table would re-measure them all. Off there until it's rebuilt
+        // as an overlay (docs/feed-engine-spec.md § Migration step 4).
+        guard !useTableFeed else { return }
         let frames = frames
         swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
             // Hidden panes (opacity 0 in RootView's ZStack) share this frame —
@@ -2120,7 +2243,7 @@ struct NativeFeedView: View {
 
     @ViewBuilder
     private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
-                     proxy: ScrollViewProxy) -> some View {
+                     proxy: ScrollViewProxy?) -> some View {
         if m.action {
             // A /me-style app action line — centred, muted, no bubble
             // (style.css .chatapp-action).
@@ -2193,7 +2316,7 @@ struct NativeFeedView: View {
 
     @ViewBuilder
     private func bubbleRow(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
-                           proxy: ScrollViewProxy) -> some View {
+                           proxy: ScrollViewProxy?) -> some View {
         // The web's exact grouping (chat.js viewItems): a dated separator when
         // the feed opens or the day changes, time-only past a 15-minute gap;
         // a same-sender run only continues when no separator intervenes.
@@ -2236,7 +2359,12 @@ struct NativeFeedView: View {
                               // is the last row and the reader is at the
                               // bottom, re-pin so the posted link stays
                               // visible (verified, like every other pin).
-                              if card != nil, m.id == lastVisibleMessage?.id,
+                              // 🤖 The table measured this row without its
+                              // card; re-measure it (one row, its place held).
+                              if card != nil, proxy == nil {
+                                  DispatchQueue.main.async { table.invalidateHeight(id: m.viewID) }
+                              }
+                              if let proxy, card != nil, m.id == lastVisibleMessage?.id,
                                  FeedGeometry.isNearBottom(lastRow: frames.rows[m.id],
                                                            viewportHeight: frames.viewport.height) {
                                   // Gentle, not the cold-open loop: a card
@@ -3535,13 +3663,13 @@ struct NativeFeedView: View {
     // loaded, so a target that can't be reached is explained inline like every
     // other jump instead of doing nothing. (This used to carry its own
     // hand-rolled walk ending in a bare `return`.)
-    private func consumeJump(_ proxy: ScrollViewProxy) {
+    private func consumeJump(_ proxy: ScrollViewProxy?) {
         guard let j = app.nativeJump, j.thread == threadID, model.ready else { return }
         app.nativeJump = nil
         jump(to: j.message, proxy: proxy)
     }
 
-    private func jump(to id: Int64, proxy: ScrollViewProxy) {
+    private func jump(to id: Int64, proxy: ScrollViewProxy?) {
         guard let target = model.messages.first(where: { $0.id == id }) else {
             // Not loaded at all — older than the page we hold. Page back for
             // it rather than doing nothing: this is the ordinary case for the
@@ -3556,6 +3684,16 @@ struct NativeFeedView: View {
         // the ordinary scroll below finds it.)
         if !feedShows(id) {
             jumpIntoThread(target)
+            return
+        }
+        // 🤖 The table holds every loaded row and knows where each one is:
+        // no window to widen, no frame to wait for. Land it, then wave.
+        guard let proxy else {
+            table.scrollTo(id: model.viewID(for: id))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                danceID = id
+                danceTick += 1
+            }
             return
         }
         // 🤖 Loaded but outside the render window: widen to take it in, then
@@ -3590,7 +3728,7 @@ struct NativeFeedView: View {
     // Cannot recurse: model.pageBack returning .found means the message IS in
     // model.messages, so the jump below takes its loaded path and can't come
     // back here.
-    private func reveal(_ id: Int64, proxy: ScrollViewProxy) {
+    private func reveal(_ id: Int64, proxy: ScrollViewProxy?) {
         guard revealing == nil, id > 0 else { return }
         revealing = id
         showFeedNote("Looking for that message…", sticky: true) // the outcome replaces it
