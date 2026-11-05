@@ -3,6 +3,7 @@
 # is the short-link apex.
 #
 #   ./deploy/ops provision units [box...]        # refresh unit files (lchat bootstrap)
+#   ./deploy/ops provision units --live [box...] # ...without restarting anything
 #   ./deploy/ops provision apex <host> [box]     # ...and make that box the apex for <host>
 #   ./deploy/ops provision status [box...]       # read-only: who runs what
 #   ./deploy/ops provision operator <name> <box> (--github <handle> | --keys-file <path>)
@@ -26,6 +27,14 @@
 # member-visible effect (a sub-second blip on a retrying router), which is why
 # this is a deliberate verb you run, never something folded into a deploy.
 #
+# On a MESH box that restart is also a drain: its awake spaces wake on the
+# peers at once. On 2026-11-05 a drain blew the survivor's router memory cap
+# and the kernel killed it, orphaning its leases (15 minutes dark). So when the
+# change is to an existing unit, prefer `units --live` (bootstrap --units-only):
+# it rewrites every unit, daemon-reloads, and applies the router's memory
+# limits to the running process — nothing restarts. It can't ADD a service
+# (nothing gets enabled); new units still need the plain form.
+#
 # NEVER point this at a dev-mesh box. Plain `bootstrap` ENABLES the hourly
 # auto-updater, which would replace the dev mesh's unmerged code with the
 # current stable build — `ops dev provision` exists for those boxes and passes
@@ -46,11 +55,12 @@ BOXES="${LCHAT_BOXES:-elevenbox kepler}"
 APEX_BOX="${LCHAT_APEX_BOX:-elevenbox}"
 
 usage() {
-  echo "usage: ops provision units [box...] | ops provision apex <host> [box] |" >&2
+  echo "usage: ops provision units [--live] [box...] | ops provision apex <host> [box] |" >&2
   echo "       ops provision status [box...] |" >&2
   echo "       ops provision operator <name> <box> (--github <handle> | --keys-file <path>)" >&2
   echo >&2
   echo "  units     re-run 'lchat bootstrap' so newly-added systemd units land (restarts the router)" >&2
+  echo "            --live: rewrite units + apply router memory limits, restart nothing" >&2
   echo "  apex      the same, declaring that box the short-link apex for <host>" >&2
   echo "  status    read-only: unit + route state, no changes" >&2
   echo "  operator  create/converge a named operator account on <box> (bootstrap --add-operator)" >&2
@@ -88,6 +98,25 @@ cmd="${1:-}"
 case "$cmd" in
 
 units)
+  if [ "${1:-}" = "--live" ]; then
+    shift
+    boxes="${*:-$BOXES}"
+    echo "ops provision: refreshing systemd units LIVE (nothing restarted) on: $boxes"
+    for box in $boxes; do
+      echo "ops provision: $box"
+      # -h lists the flags and exits; an older control binary lacks the mode.
+      if ! on "$box" 'sudo -n /opt/lchat/lchat bootstrap -h 2>&1' | grep -q -- '-units-only'; then
+        echo "  $box's control binary has no --units-only yet — publish a build with it and let it self-update first" >&2
+        exit 1
+      fi
+      on "$box" 'sudo -n /opt/lchat/lchat bootstrap --units-only'
+      on "$box" 'systemctl show lchat-router -p MemoryHigh -p MemoryMax -p MemoryCurrent' | sed 's/^/    /'
+    done
+    echo
+    echo "note: this opened box SSH sessions — if this session hasn't written its"
+    echo "      access-ledger why-entry yet: ./deploy/ops ledger \"...\""
+    exit 0
+  fi
   boxes="${*:-$BOXES}"
   echo "ops provision: refreshing systemd units on: $boxes"
   echo "  (this restarts the router on each — a sub-second blip, not a data operation)"
