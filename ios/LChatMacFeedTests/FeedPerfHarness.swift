@@ -159,13 +159,19 @@ class FeedPerfTestCase: MacFeedTestCase {
 
     // "window" = the shipping render window; "all" = every loaded row (the
     // feed's layout before #1573, a stand-in for main's).
+    // "window" = the shipping SwiftUI stack; "all" = that stack with no
+    // render window; "table" = the AppKit table container (FeedTableView,
+    // Debug flag) — which builds rows outside FeedRow, so its rows-built and
+    // probe columns read 0: compare its CPU column with "window".
     func setLayout(_ layout: String) {
         NativeFeedView._testWindowRows = layout == "all" ? Int.max : 60
+        NativeFeedView._testForceTable = layout == "table" ? true : nil
     }
 
     override func tearDown() {
         retireWindow()
         NativeFeedView._testWindowRows = 60
+        NativeFeedView._testForceTable = nil
         if themeTouched {
             if let savedTheme { UserDefaults.standard.set(savedTheme, forKey: "nativeTheme") }
             else { UserDefaults.standard.removeObject(forKey: "nativeTheme") }
