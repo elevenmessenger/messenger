@@ -302,6 +302,16 @@ class FeedPerfTestCase: MacFeedTestCase {
         }
     }
 
+    // An arrival through the live fold (ChatFeedModel._testFoldLive): what
+    // the app's socket path publishes, change-log entry included. `arrival`
+    // above replaces the whole list — the same publish for the SwiftUI stack,
+    // but a full rebuild for a container that reads the change log.
+    func arrivalLive(_ f: Fixture) -> Reading {
+        read(repeats: 4, window: 0.8) { i in
+            f.model._testFoldLive(message(95_000 + Int64(i), "Live arrival \(i) — on my way."))
+        }
+    }
+
     func keystroke(_ f: Fixture) -> Reading {
         guard let field = composerTextView(in: f.host) else {
             XCTFail("no composer text view under the stage")
