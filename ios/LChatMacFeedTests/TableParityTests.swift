@@ -1,0 +1,170 @@
+import AppKit
+import SwiftUI
+import XCTest
+
+@testable import Eleven
+@testable import LChatCore
+
+// 🤖 The table and the stack draw the same chat the same size. Every kind of
+// message in one fixture, mounted in each container: a row the table measures
+// differently from what ships is a clipped or gappy row (Paul's cut-off link
+// card, 2026-11-05 — a fixture of plain text could never have caught it).
+@MainActor
+final class TableParityTests: MacFeedTestCase {
+
+    private let link = URL(string: "https://example.invalid/story")!
+
+    private func kitchenSink() -> [ChatFeedModel.Message] {
+        var rows: [ChatFeedModel.Message] = []
+        func add(_ text: String, mine: Bool = false, _ edit: (inout ChatFeedModel.Message) -> Void = { _ in }) {
+            var m = message(1_000 + Int64(rows.count), text, mine: mine)
+            edit(&m)
+            rows.append(m)
+        }
+        add("A plain message")
+        add("Your own message", mine: true)
+        add(wall(lines: 6))
+        add(wall(lines: 6), mine: true)
+        add("A reply") { $0.reply = ReplyRef(id: 1_000, name: "Bo", snippet: "A plain message") }
+        add("With reactions") {
+            $0.reactions = [Reaction(emoji: "👍", count: 2, mine: true), Reaction(emoji: "🎉", count: 1, mine: false)]
+        }
+        add("```\nlet code = true\nlet more = code\n```")
+        add("- one\n- two\n\n> and a quote\n\n**bold** and `code` and *italic*")
+        add("See \(link.absoluteString) for the story")
+        add("A photo") {
+            $0.attachments = [Attachment(id: "img", name: "a.jpg", type: "image/jpeg", w: 1200, h: 800)]
+        }
+        add("") { $0.attachments = [Attachment(id: "img2", name: "b.jpg", type: "image/jpeg", w: 800, h: 1200)] }
+        add("A clip") {
+            $0.attachments = [Attachment(id: "vid", name: "c.mp4", type: "video/mp4", w: 1280, h: 720, dur: 12)]
+        }
+        add("A file") { $0.attachments = [Attachment(id: "doc", name: "d.pdf", type: "application/pdf", size: 12_345)] }
+        add("waves") { $0.action = true }
+        add("Has a thread") { $0.replyCount = 2 }
+        add("Edited") { $0.edited = true }
+        // A day later: a separator above it.
+        var later = message(1_000 + Int64(rows.count), "The next day")
+        later.at += 90_000
+        rows.append(later)
+        add("After the separator") { $0.at = later.at + 60 }
+        return rows
+    }
+
+    // A model whose link card is already in its cache, as on a revisit.
+    private func seededModel() -> (ChatFeedModel, ChatThread) {
+        let (model, thread) = makeModel(kitchenSink())
+        model._testUnfurlFetch = { url in
+            LinkPreview(url: url, title: "A story worth reading",
+                        description: "Three paragraphs of standfirst that wrap under the title.",
+                        imageURL: URL(string: "https://example.invalid/story.jpg"))
+        }
+        let done = expectation(description: "card cached")
+        let url = link
+        Task { @MainActor in _ = await model.unfurl(url); done.fulfill() }
+        wait(for: [done], timeout: 5)
+        return (model, thread)
+    }
+
+    private func stackHeights() -> [Int64: CGFloat] {
+        NativeFeedView._testForceTable = false
+        defer { NativeFeedView._testForceTable = nil }
+        let (model, thread) = seededModel()
+        _ = mount(model, thread)
+        pump(0.5)
+        let rows = NativeFeedView._testStackRows?() ?? [:]
+        retireWindow()
+        return rows.mapValues(\.height)
+    }
+
+    private func tableHeights() -> (heights: [Int64: CGFloat], model: ChatFeedModel, sv: NSScrollView) {
+        NativeFeedView._testForceTable = true
+        defer { NativeFeedView._testForceTable = nil }
+        FeedTableCoordinator._testForgetHeights()
+        let (model, thread) = seededModel()
+        let sv = mount(model, thread)
+        pump(0.5)
+        let t = sv.documentView as! NSTableView
+        var heights: [Int64: CGFloat] = [:]
+        for (i, m) in model.feedMessages.enumerated() { heights[m.id] = t.rect(ofRow: i).height }
+        return (heights, model, sv)
+    }
+
+    func testEveryKindOfMessageIsTheSameSizeInBothLists() {
+        let stack = stackHeights()
+        XCTAssertGreaterThan(stack.count, 10, "the stack reported its rows")
+        let (table, model, _) = tableHeights()
+        var mismatches: [String] = []
+        for m in model.feedMessages {
+            guard let s = stack[m.id], let t = table[m.id] else {
+                mismatches.append("\(m.id) missing (stack \(stack[m.id] ?? -1), table \(table[m.id] ?? -1))")
+                continue
+            }
+            if abs(s - t) > 1.5 {
+                mismatches.append("\(m.id) '\(m.text.prefix(24))': stack \(s), table \(t)")
+            }
+        }
+        XCTAssertEqual(mismatches, [])
+    }
+
+    // What the off-screen measure says IS what the row draws: nothing had to
+    // correct itself once it was on screen (a cached card included).
+    func testMeasuringMatchesWhatTheRowsDraw() {
+        FeedTableCoordinator._testHeightCorrections = 0
+        _ = tableHeights()
+        XCTAssertEqual(FeedTableCoordinator._testHeightCorrections, 0,
+                       "rows measured one height and drew another")
+    }
+
+    // A card that arrives after its row was drawn (the first time anyone sees
+    // a link): the row grows to hold ALL of it, and a following reader stays
+    // at the bottom. This is the screenshot: text and card cut off.
+    func testACardArrivingLaterGrowsItsRowToFit() {
+        NativeFeedView._testForceTable = true
+        defer { NativeFeedView._testForceTable = nil }
+        FeedTableCoordinator._testForgetHeights()
+        let (model, thread) = makeModel(history())
+        model._testUnfurlFetch = { url in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            return LinkPreview(url: url, title: "A story worth reading",
+                               description: "Three paragraphs of standfirst that wrap under the title.",
+                               imageURL: URL(string: "https://example.invalid/story.jpg"))
+        }
+        let sv = mount(model, thread)
+        guard let t = sv.documentView as? NSTableView else { return XCTFail("no table") }
+        model._testFoldLive(message(999, "See \(link.absoluteString) for the story"))
+        pump(1.0)
+        let row = model.feedMessages.count - 1
+        // The card's image slot alone is 150pt, plus its text and the bubble.
+        XCTAssertGreaterThan(t.rect(ofRow: row).height, 220, "the row holds the whole card")
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
+    }
+
+    // The arrival gate for building once: one new message, one SwiftUI host.
+    func testAnArrivalBuildsItsBubbleOnce() {
+        NativeFeedView._testForceTable = true
+        defer { NativeFeedView._testForceTable = nil }
+        FeedTableCoordinator._testForgetHeights()
+        let (model, thread) = makeModel(history())
+        _ = mount(model, thread)
+        FeedTableCoordinator._testHostsBuilt = 0
+        model._testFoldLive(message(999, "Built once"))
+        pump(0.3)
+        XCTAssertEqual(FeedTableCoordinator._testHostsBuilt, 1, "measured and drawn from one host")
+    }
+
+    // Text Size reaches the rows on screen, and they re-fit it.
+    func testTextSizeResizesTheRows() {
+        NativeFeedView._testForceTable = true
+        defer { NativeFeedView._testForceTable = nil }
+        FeedTableCoordinator._testForgetHeights()
+        let (model, thread) = makeModel(history())
+        let sv = mount(model, thread)
+        let before = sv.documentView?.frame.height ?? 0
+        knobs.fontSize = 22
+        pump(0.5)
+        XCTAssertGreaterThan(sv.documentView?.frame.height ?? 0, before + 100, "bigger text, taller rows")
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
+        knobs.fontSize = 15
+    }
+}

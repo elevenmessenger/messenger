@@ -147,8 +147,10 @@ final class FeedTableTests: MacFeedTestCase {
         data.rows[199].lines = 12
         pump(0.1)
 
-        XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 1)
-        XCTAssertLessThanOrEqual(FeedTableCoordinator._testRowsBuilt, 1)
+        // On screen, it keeps its host and reports its own new height.
+        XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 0)
+        XCTAssertEqual(FeedTableCoordinator._testRowsBuilt, 0)
+        XCTAssertEqual((sv.documentView as? NSTableView)?.rect(ofRow: 199).height ?? 0, 12 * 16, accuracy: 60)
         XCTAssertTrue(c.isFollowing)
         XCTAssertEqual(offset(sv), tableEnd(sv), accuracy: 1)
     }

@@ -173,10 +173,6 @@ final class FeedTableController: ObservableObject {
     /// (0 = its top at the viewport's top). Stops following.
     func scrollTo(id: Int64, fraction: CGFloat = 0) { coordinator?.scrollTo(id: id, fraction: fraction) }
 
-    /// Re-measure one row whose content grew after it was drawn (an image
-    /// decoding, a link card arriving) without its key changing.
-    func invalidateHeight(id: Int64) { coordinator?.invalidateHeight(id: id) }
-
     #if DEBUG
     var _testScrollView: NSScrollView? { coordinator?.scrollView }
     #endif
@@ -252,11 +248,24 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     private static var heights: [HeightSlot: (key: FeedTableKey, height: CGFloat)] = [:]
     private static let heightsCap = 50_000
     private var width: CGFloat = 0
-    private let sizer = NSHostingController(rootView: AnyView(EmptyView()))
+    // Measuring builds the row, so the host that measured it is kept to BE
+    // its cell: a new message's bubble is built once, not once to measure and
+    // again to draw (most of an arrival's cost, profiled 2026-11-05). Bounded:
+    // AppKit measures a chat from the top, so the newest — the ones the open
+    // is about to draw — are what's left.
+    private var prebuilt: [Int64: (key: FeedTableKey, width: CGFloat, host: NSHostingController<AnyView>)] = [:]
+    private var prebuiltOrder: [Int64] = []
+    private static let prebuiltCap = 40
+    // Row lookup for the live height reports, rebuilt when the rows change.
+    private var rowIndex: [Int64: Int]?
+    // Rows whose live height just changed, flushed together next turn.
+    private var pendingHeightRows = Set<Int64>()
 
     #if DEBUG
     static var _testRowsBuilt = 0
     static var _testRowsMeasured = 0
+    static var _testHostsBuilt = 0
+    static var _testHeightCorrections = 0
     static func _testForgetHeights() { heights.removeAll() }
     #endif
 
@@ -316,6 +325,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     fileprivate func apply(_ new: [FeedTableItem]) {
         guard new != items else { return }
         guard width > 0 else { items = new; return } // loads at first width
+        rowIndex = nil
         defer {
             // A chat whose history arrived after the mount: its saved
             // position's row may only be here now.
@@ -362,10 +372,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             } else {
                 table.insertRows(at: IndexSet(inserted), withAnimation: [])
             }
-            if !keptChanged.isEmpty {
-                table.noteHeightOfRows(withIndexesChanged: keptChanged)
-                table.reloadData(forRowIndexes: keptChanged, columnIndexes: IndexSet(integer: 0))
-            }
+            redraw(keptChanged)
             restore(anchor)
             return
         }
@@ -378,12 +385,34 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         restore(anchor)
     }
 
+    // Rows whose key changed. One on screen keeps its host and its @State
+    // (an image already decoded, a card already fetched, an open picker): it
+    // gets the new content, and reports its own height if that changed. One
+    // off screen just needs measuring again when it's next asked for.
     private func redraw(_ rows: IndexSet) {
         guard !rows.isEmpty else { return }
         let anchor = isFollowing ? nil : captureAnchor()
-        table.noteHeightOfRows(withIndexesChanged: rows)
-        table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+        var offscreen = IndexSet()
+        for row in rows {
+            if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? HostCell,
+               let host = cell.host {
+                let slot = HeightSlot(id: items[row].id, width: width)
+                if let hit = Self.heights[slot] { Self.heights[slot] = (items[row].key, hit.height) }
+                host.rootView = rowRoot(row)
+            } else {
+                offscreen.insert(row)
+            }
+        }
+        if !offscreen.isEmpty { noteHeights(offscreen) }
         restore(anchor)
+    }
+
+    // Outside an animation group AppKit animates a height change.
+    private func noteHeights(_ rows: IndexSet) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            table.noteHeightOfRows(withIndexesChanged: rows)
+        }
     }
 
     // ---- keeping the reader's place ----------------------------------------
@@ -581,15 +610,77 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         width = w
         let anchor = isFollowing ? nil : captureAnchor()
         programmatic += 1
-        table.noteHeightOfRows(withIndexesChanged: IndexSet(items.indices))
+        noteHeights(IndexSet(items.indices))
         programmatic -= 1
         restore(anchor)
     }
 
-    fileprivate func invalidateHeight(id: Int64) {
-        guard let row = items.firstIndex(where: { $0.id == id }) else { return }
-        Self.heights = Self.heights.filter { $0.key.id != id }
-        redraw(IndexSet(integer: row))
+    // ---- what a row really measures ---------------------------------------
+
+    // A row's live content reports its height whenever it changes — a link
+    // card arriving, an image, anything that grows after it was measured. The
+    // measurement was only ever a first guess (off-screen, `.task` never runs),
+    // so nothing has to know the list of things that can grow, and a row can't
+    // stay clipped because one was missed.
+    private func rowReported(_ id: Int64, _ reported: CGFloat) {
+        guard width > 0 else { return }
+        if rowIndex == nil {
+            rowIndex = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+        guard let row = rowIndex?[id], row < items.count else { return }
+        let h = max(1, ceil(reported))
+        let slot = HeightSlot(id: id, width: width)
+        if let hit = Self.heights[slot], hit.key == items[row].key, abs(hit.height - h) < 0.5 { return }
+        Self.heights[slot] = (items[row].key, h)
+        #if DEBUG
+        Self._testHeightCorrections += 1
+        #endif
+        let idle = pendingHeightRows.isEmpty
+        pendingHeightRows.insert(id)
+        guard idle else { return }
+        // Not from inside the SwiftUI update that reported it.
+        DispatchQueue.main.async { [weak self] in self?.flushHeights() }
+    }
+
+    private func flushHeights() {
+        let ids = pendingHeightRows
+        pendingHeightRows = []
+        let rows = IndexSet(items.indices.filter { ids.contains(items[$0].id) })
+        guard !rows.isEmpty else { return }
+        programmatic += 1
+        defer { programmatic -= 1 }
+        let anchor = isFollowing ? nil : captureAnchor()
+        noteHeights(rows)
+        restore(anchor)
+        noteMovement() // still hidden? a correction restarts the wait
+    }
+
+    // What goes in a host: the row at its ideal height (never compressed to
+    // the frame, so text can't truncate), top-aligned, reporting that height.
+    private func rowRoot(_ row: Int) -> AnyView {
+        let id = items[row].id
+        return AnyView(build(row)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] h in
+                self?.rowReported(id, h)
+            }
+            .frame(maxWidth: .infinity, alignment: .top))
+    }
+
+    // A FRESH host per row, never one reconfigured across rows: a shared
+    // sizing host swaps its tree asynchronously and can answer with the
+    // PREVIOUS row's height, and a reused one carries a message's @State into
+    // the next (the iOS feed learned both). No safe areas: the row is placed
+    // by the table, and a cell under the title bar or the composer must not
+    // have its content evicted from inside.
+    private func makeHost(_ row: Int) -> NSHostingController<AnyView> {
+        #if DEBUG
+        Self._testHostsBuilt += 1
+        #endif
+        let host = NSHostingController(rootView: rowRoot(row))
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        return host
     }
 
     // ---- NSTableView --------------------------------------------------------
@@ -603,10 +694,16 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         #if DEBUG
         Self._testRowsMeasured += 1
         #endif
-        sizer.rootView = build(row)
-        let h = max(1, ceil(sizer.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude)).height))
+        // An unbounded height asks for the IDEAL size at this width — a bounded
+        // proposal lets SwiftUI Text satisfy it by truncating.
+        let host = makeHost(row)
+        let h = max(1, ceil(host.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude)).height))
         if Self.heights.count >= Self.heightsCap { Self.heights.removeAll(keepingCapacity: true) }
         Self.heights[slot] = (items[row].key, h)
+        let id = items[row].id
+        if prebuilt[id] == nil { prebuiltOrder.append(id) }
+        prebuilt[id] = (items[row].key, w, host)
+        if prebuiltOrder.count > Self.prebuiltCap { prebuilt[prebuiltOrder.removeFirst()] = nil }
         return h
     }
 
@@ -616,30 +713,32 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         #endif
         let id = NSUserInterfaceItemIdentifier("feed-row")
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? HostCell ?? HostCell(identifier: id)
-        cell.host.rootView = build(row)
+        if let kept = prebuilt.removeValue(forKey: items[row].id) {
+            prebuiltOrder.removeAll { $0 == items[row].id }
+            cell.adopt(kept.key == items[row].key && kept.width == width ? kept.host : makeHost(row))
+        } else {
+            cell.adopt(makeHost(row))
+        }
         return cell
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
 
     private final class HostCell: NSTableCellView {
-        let host = NSHostingView(rootView: AnyView(EmptyView()))
+        private(set) var host: NSHostingController<AnyView>?
         init(identifier: NSUserInterfaceItemIdentifier) {
             super.init(frame: .zero)
             self.identifier = identifier
-            host.translatesAutoresizingMaskIntoConstraints = false
-            // The table owns the row's height (measured once, cached); the
-            // hosted view must never ask the window to re-measure it.
-            host.sizingOptions = []
-            addSubview(host)
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: trailingAnchor),
-                host.topAnchor.constraint(equalTo: topAnchor),
-                host.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func adopt(_ new: NSHostingController<AnyView>) {
+            host?.view.removeFromSuperview()
+            host = new
+            new.view.frame = bounds
+            new.view.autoresizingMask = [.width, .height]
+            addSubview(new.view)
+        }
     }
 }
 
