@@ -13,8 +13,16 @@ public struct LChatAPI {
     public init(baseURL: URL, token: String) {
         self.baseURL = baseURL
         self.token = token
-        self.session = URLSession(configuration: .default)
+        self.session = Self.sharedSession
     }
+
+    /// One session for every LChatAPI value. LChatAPI is built freely (ThreadStore
+    /// builds one per access), and each used to mint its own URLSession — its own
+    /// connection pool, so nearly every request paid a fresh TCP + TLS handshake.
+    /// One session keeps connections warm across all of them; SystemWake flushes
+    /// it when the machine wakes, so nothing waits on a connection that died
+    /// during sleep.
+    static let sharedSession = URLSession(configuration: .default)
 
     init(baseURL: URL, token: String, session: URLSession) {
         self.baseURL = baseURL

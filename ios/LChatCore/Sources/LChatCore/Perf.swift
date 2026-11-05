@@ -137,15 +137,17 @@ public enum Perf {
 
     // MARK: - Ledger events
 
-    // A same-name floor so a repeating condition (socket retrying every 3s on
-    // a dead network) can't flood the ledger: at most one event per name per
-    // 30s window. Slow spans skip the floor — each one is a distinct cut.
+    // A floor so a repeating condition (a socket retrying a dead host) can't
+    // flood the ledger: at most one event per name AND detail per 30s window.
+    // Keyed on the detail too, so one space failing nonstop can't hide another
+    // space's reconnects behind its own. Slow spans skip the floor — each one
+    // is a distinct cut.
     private static var eventFloor: [String: DispatchTime] = [:]
 
     /// A noteworthy moment with no duration (e.g. "socket.reconnect").
     public static func event(_ name: StaticString, detail: String? = nil) {
         guard isRecording else { return }
-        let key = "\(name)"
+        let key = Self.floorKey(name, detail)
         lock.lock()
         if let last = eventFloor[key],
            DispatchTime.now().uptimeNanoseconds &- last.uptimeNanoseconds < 30_000_000_000 {
@@ -155,7 +157,11 @@ public enum Perf {
         eventFloor[key] = .now()
         lock.unlock()
         poi.emitEvent(name)
-        record(kind: "note", name: key, ms: nil, detail: detail)
+        record(kind: "note", name: "\(name)", ms: nil, detail: detail)
+    }
+
+    static func floorKey(_ name: StaticString, _ detail: String?) -> String {
+        "\(name)|\(detail ?? "")"
     }
 
     /// The watchdog's report: main was wedged for ~ms.
