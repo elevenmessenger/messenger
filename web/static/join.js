@@ -21,7 +21,7 @@ import {
   homeSupportsSigninFirst,
 } from "/static/prejoin.js";
 import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
-import { launchEnrol, shrinkToDataURI } from "/static/backup.js";
+import { launchEnrol, shrinkToDataURI, setSpaceName } from "/static/backup.js";
 import { homeOrigin, rememberHomeOrigin, validHomeOrigin } from "/static/homeorigin.js";
 
 const SESSION_KEY = "lchat_session";
@@ -170,6 +170,12 @@ async function start() {
     groupInfo = await (await fetch("/api/group")).json();
     serverHasAvatar = !!groupInfo.avatar;
     serverAvatarAlt = groupInfo.avatar_alt || "";
+    // 🤖 Only an admin-chosen name counts (name_set): an unnamed space's
+    // /api/group name is the compiled-in default, which must never become a
+    // saved entry's name or the home join card's "Join <name>".
+    if (!groupInfo.sealed && groupInfo.name_set && typeof groupInfo.name === "string") {
+      brandingName = groupInfo.name;
+    }
   } catch {}
 
   // Sealed branding: this link's fragment carries the branding key, so open
@@ -485,7 +491,7 @@ async function goSignInFirst(kind, onContinue, spaceDesc) {
     return showWelcome(kind, onContinue, spaceDesc, { skipPrejoin: true });
   }
   // A setup link's space has no name yet (the setup conversation names it).
-  const name = kind === "setup" ? "" : (brandingName || document.title || "");
+  const name = kind === "setup" ? "" : brandingName; // chosen names only — see the /api/group read
   let icon = "";
   if (serverHasAvatar) {
     try {
@@ -577,6 +583,7 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     signedUp: prejoin.signedUp, keyReady: prejoin.keyReady, fromHome,
     homeOrigin: homeOrigin(), embed: !!window.__lchatEmbed,
   })) {
+    setSpaceName(brandingName); // the saved entry's name: chosen names only
     return launchEnrol({ token: claim.token, name, userPub: pub, userPriv: priv }, { auto: true });
   }
   await plugIn();

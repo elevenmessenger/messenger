@@ -93,11 +93,19 @@ function snoozedUntil() {
   return Number.isFinite(n) ? n : 0;
 }
 
-// The group name rides along for the home server's confirmation UI. shell.js puts
-// the (substituted) group name in the page title; fall back to the host.
+// The group name rides along for the home server's confirmation UI.
+// 🤖 Only an admin-CHOSEN name (or a decrypted sealed one), told to us by the
+// page (setSpaceName — shell.js / join.js, which see /api/group's name_set):
+// whatever goes here becomes the saved entry's name on every surface that
+// lists the space. Not document.title — that carries the compiled-in default
+// ("Eleven") for an unnamed space — and never the host. Unknown → "", and home
+// shows a neutral "Unnamed space" until a later save names it.
+let knownSpaceName = "";
+export function setSpaceName(name) {
+  knownSpaceName = typeof name === "string" ? name.trim() : "";
+}
 function groupName() {
-  const t = (document.title || "").trim();
-  return t || location.host;
+  return knownSpaceName;
 }
 
 // The instance branding photo as a small data: URI, prefetched when the backup
