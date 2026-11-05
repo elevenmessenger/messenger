@@ -221,6 +221,67 @@ final class TableFeedTests: MacFeedTestCase {
         XCTAssertEqual(FeedTableRows._testKeysBuilt, model.feedMessages.count)
     }
 
+    // ---- the typing bubble: a permanent last row --------------------------
+
+    private func lastRowHeight(_ sv: NSScrollView) -> CGFloat {
+        guard let t = sv.documentView as? NSTableView, t.numberOfRows > 0 else { return 0 }
+        return t.rect(ofRow: t.numberOfRows - 1).height
+    }
+
+    // Someone starts typing while you're at the bottom: the bubble shows, in
+    // view, and the table's rows are the same rows (no structural change).
+    func testTypingShowsTheBubbleInViewWithoutRestructuring() {
+        let (model, thread) = makeModel(history())
+        let sv = mount(model, thread)
+        guard let table = sv.documentView as? NSTableView else { return XCTFail("no table") }
+        let rows = table.numberOfRows
+        XCTAssertLessThanOrEqual(lastRowHeight(sv), 1, "nobody typing: the typing row is empty")
+
+        model._testInject(typing: ["Bo"])
+        pump(0.2)
+        XCTAssertEqual(table.numberOfRows, rows, "typing never inserts or removes a row")
+        XCTAssertGreaterThan(lastRowHeight(sv), 20, "the bubble is drawn")
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2, "and in view")
+
+        model._testInject(typing: [])
+        pump(0.2)
+        XCTAssertEqual(table.numberOfRows, rows)
+        XCTAssertLessThanOrEqual(lastRowHeight(sv), 1)
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
+    }
+
+    // A message arriving while someone types lands ABOVE the typing row,
+    // still one key built and one row measured.
+    func testArrivalWhileSomeoneTypesLandsAboveTheBubble() {
+        let (model, thread) = makeModel(history())
+        model._testInject(typing: ["Bo"])
+        let sv = mount(model, thread)
+        guard let table = sv.documentView as? NSTableView else { return XCTFail("no table") }
+        FeedTableRows._testKeysBuilt = 0
+        FeedTableCoordinator._testRowsMeasured = 0
+
+        model._testFoldLive(message(999, "Arrived mid-typing"))
+        pump(0.2)
+
+        XCTAssertEqual(FeedTableRows._testKeysBuilt, 1)
+        XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 1, "the new row only — the typing row is unchanged")
+        XCTAssertGreaterThan(lastRowHeight(sv), 20, "the bubble is still the last row")
+        XCTAssertGreaterThan(table.rect(ofRow: table.numberOfRows - 2).height, 20, "the arrival sits above it")
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
+    }
+
+    // Typing never moves a reader who has scrolled back.
+    func testTypingLeavesAReaderInHistoryAlone() {
+        let (model, thread) = makeModel(history())
+        let sv = mount(model, thread)
+        scrollUp(sv, by: 1200)
+        pump(0.2)
+        let before = offset(sv)
+        model._testInject(typing: ["Bo"])
+        pump(0.2)
+        XCTAssertEqual(offset(sv), before, accuracy: 1)
+    }
+
     // A link card loads a beat after its message lands, growing the row: the
     // table re-measures it and a following reader stays flush.
     func testLinkCardGrowthStaysFlush() {
