@@ -1,6 +1,6 @@
 # 🤖 Open join links — a knock, not a key
 
-Status: **partially built** — slice 1 (server API, `joinlinks.go`) is in; web, native and auto-approve are not.
+Status: **partially built** — slices 1–2 (server API in `joinlinks.go`; the web knock page and the Admin app's links and queue) are in. Native and auto-approve are not.
 
 ## Goal
 
@@ -42,12 +42,18 @@ The admin creates an **open join link** in the Admin app and gives it a label
 joiners came from and revoke one source without touching the others. The
 server mints a random link id `L` and stores the link's policy row:
 `join_links(id, label, created_by, created_at, expires_at, max_joins, joins,
-approval, paused, revoked_at)`. The link is `…/join/<space>#l=<L>`. `L` is a
+approval, paused, revoked_at)`. The link is `…/ask#l=<L>`. `L` is a
 plain lookup handle, not a secret: it can't decrypt anything. It still rides in
 the fragment, which keeps it out of referrer headers and server access logs.
 When the space's branding is sealed, the fragment also carries the branding key
-`B`, the same as on a single-use invite, so the join card can decrypt the name
-and description.
+(`#l=<L>~<B>`), the same as on a single-use invite, so the join card can decrypt
+the name and description.
+
+The page is the join page (`join.js`), served at `/ask` rather than under
+`/join/`. The native apps claim `/join/*` as universal links, and they can't
+knock yet, so an open link opened on a phone with the app installed would land
+in an app that can't use it. Slice 3 adds `/ask` to the app links once the apps
+can knock.
 
 The label is admin-set and shown only to admins, so it's plaintext in the same
 narrow way the group name is. It must never carry a joiner's details.
@@ -82,6 +88,15 @@ already does the rest:
   wrapped under the instance key (`joinOpenThread` in `db.go`). So once a joiner
   has the instance key, they can open the default groups too.
 
+One gap in that path matters here. Holders only wrap to people in their own
+roster, which is their *connections* (people they share a thread with). A
+link joiner shares no thread with anyone unless the space has default groups.
+So the **approving admin's client wraps the instance key** to the new member's
+public key as part of tapping "Let them in". The approve response returns the
+key the server just published for that member, which is the same trust the
+roster path places in it, and the admin's own decision names the person. The
+holder path stays as the fallback.
+
 So on Approve the server does what a first-device invite claim does today
 (`claimKeyInvite`), in one transaction: create the user with the public key from
 the request, insert a `device_tokens` row using the **pending token's hash** (the
@@ -97,6 +112,11 @@ online and is a holder, so the instance key normally arrives within seconds.
   never touches a key. The key still has to come from a holder that's online,
   and the space's Eleven sidecar is a holder that's always online
   (`docs/bots.md`). That gives "anyone can join instantly" with no admin awake.
+  With no approving admin's browser in the loop, the connections gap above
+  matters: a vetted bot sees the whole roster, so it can grant to someone it
+  shares no thread with. Slice 4 must check that the Go sidecar actually
+  answers instance-key nudges, and keep auto-approve off for spaces without
+  such a bot.
 
 Banned public keys (`bans`) and blocked IP bursts are rejected before the
 request reaches any queue.

@@ -438,7 +438,11 @@ func (s *Server) adminApproveJoinRequest(w http.ResponseWriter, r *http.Request)
 	_ = s.db.joinDefaultThreads(uid)
 	s.db.addAudit(actor, "join.approved", uid, "", "", id)
 	s.notifyAdmins(map[string]any{"type": "join_request_decided", "request_id": id})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user_id": uid})
+	// The new member's public key goes back to the approving admin's client,
+	// which wraps the instance key to it straight away. Holders only grant to
+	// people in their own roster (connections), and a link joiner may share no
+	// thread with anyone yet — the approver is the one device sure to act.
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user_id": uid, "public_key": pub})
 }
 
 func (s *Server) adminDeclineJoinRequest(w http.ResponseWriter, r *http.Request) {

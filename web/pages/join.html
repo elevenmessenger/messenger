@@ -103,6 +103,29 @@
   </form>
 </template>
 
+<!-- 🤖 Open join links (docs/open-join-links.md): the knock form and the
+     waiting card. The name and note are sealed in the browser to each admin's
+     key before they leave; the server never reads them. -->
+<template id="knock-tpl">
+  <img class="onboard-photo hidden" alt="" />
+  <h1>Ask to join</h1>
+  <p>The admins will see your name and note, and let you in from there.</p>
+  <form id="knock-form" autocomplete="off">
+    <label class="field-label" for="knock-name">Your name</label>
+    <input id="knock-name" maxlength="32" autocomplete="off" required />
+    <label class="field-label" for="knock-note">A note for the admins (optional)</label>
+    <textarea id="knock-note" maxlength="280" rows="3" placeholder="e.g. Sam from the running club"></textarea>
+    <p id="knock-error" class="welcome-caveat hidden" role="alert"></p>
+    <div class="row"><button type="submit" id="knock-send">Send request</button></div>
+  </form>
+</template>
+<template id="waiting-tpl">
+  <img class="onboard-photo hidden" alt="" />
+  <div class="onboard-icon">⏳</div>
+  <h1>Request sent</h1>
+  <p>An admin will see your request soon. Keep this page open to go straight in once you're approved, or come back to this link later.</p>
+  <p id="waiting-status" class="welcome-caveat" role="status" aria-live="polite">Waiting for an admin…</p>
+</template>
 <template id="error-tpl">
   <h1>This link doesn't work</h1>
   <p id="error-msg">This invite link is invalid or has been turned off. Ask for a new one.</p>
