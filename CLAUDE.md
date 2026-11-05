@@ -388,6 +388,13 @@ open with the note itself) carry the 🤖 on their first line.
   invite check) — messages, uploads, blob downloads, unfurl, push subscribe.
 - **Pull pure logic into a testable module** rather than burying it in DOM code,
   then test it (see `format.js`/`ui.js` + `test/*.mjs`).
+- 🤖 **Files have a size budget, and big files only shrink** (proposal +
+  numbers: `docs/code-hygiene.md`). Source files stay under 1,000 lines
+  (tests 2,000); the 34 files already over are grandfathered in
+  `tools/size-budget.json` at their size on the day the ratchet landed, and
+  may never grow — touching one means extracting at least what you add.
+  `npm test` enforces it. Growing one anyway is `node tools/size-budget.mjs
+  --write` in the PR, so the reviewer sees the number move.
 - 🤖 **Mac feed performance is checked by hand, every time** (there is no CI): a
   PR touching `NativeFeedView`, `ChatFeedModel`, `RootView` or a theme runs
   `./tools/dev test macfeed` (its perf gates included) and pastes the
