@@ -49,11 +49,12 @@ import {
   partitionServers, partitionArchived, setArchived, spaceRestoreURL,
   toggleStar, moveInGroup, orderServers, filterServers, soleAdminHold,
   addTombstone, clearTombstone, mergeRemoved,
+  spaceLabel, spaceName, spaceDetails, deleteArmPhrase, deleteArmMatches,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
 import {
   parseJoinContext, validJoinReturn, stashJoinReturn, readJoinContextStash,
-  withReturnMarks, validAltHome, forwardJoinURL,
+  withReturnMarks, validAltHome, forwardJoinURL, joinWhereLine, parseClaimLink,
 } from "/static/joinreturn.js";
 import {
   PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
@@ -147,9 +148,11 @@ function archiveStatus(msg, kind) {
   el.className = "status" + (kind ? " " + kind : "");
 }
 
-// hostOf is the display host for a saved url, tolerant of a non-URL value.
+// hostOf is a saved url's host, tolerant of a non-URL value — the KEY the
+// provisioner's ledger and billing calls use. 🤖 Never a label: a space goes
+// by its name on screen (labelOf → serverlist.js spaceLabel), not its address.
 function hostOf(url) { try { return new URL(url).host; } catch { return url || ""; } }
-function labelOf(s) { return s.name || hostOf(s.url); }
+const labelOf = spaceLabel;
 
 // fmtBytes renders a storage reading for members: decimal units (matching how
 // storage is priced), one decimal for GB, whole numbers below.
@@ -204,7 +207,9 @@ let bandLink = (() => {
 // A demo space's countdown banner deep-links here as #claim=<host>; waits in
 // the fragment through sign-in — a demo needs no account, so its claimant
 // often has to create their sign-in first, and the claim resumes after.
-let claimLinkHost = ((location.hash.match(/^#claim=([A-Za-z0-9.-]+)$/) || [])[1] || "").toLowerCase();
+// 🤖 The banner adds &jn=<the space's name> (display-only, untrusted — cleaned
+// like the join card's) so this screen and the saved entry go by the name.
+let { host: claimLinkHost, name: claimLinkName } = parseClaimLink(location.hash);
 // A join page sends its visitor here to sign in FIRST (#joinret=<url> — the
 // signup-first join flow). The return URL parks in sessionStorage so it
 // survives the anchor doors' round trips (Apple/Google leave this page and
@@ -1419,30 +1424,41 @@ function showSealedVault({ forApproval = false } = {}) {
 
 // renderJoinCard dresses the signed-out card for a pending join. The name and
 // photo are untrusted (anyone can craft the link): textContent and a
-// validated data: URI only, and the host line always says where this goes.
+// validated data: URI only.
+// 🤖 The space goes by its NAME and photo here, never its address (Paul,
+// 2026-11-05). The anti-spoofing guard that used to be an always-on host line
+// is now joinWhereLine: silent for an Eleven-hosted space (every page there is
+// Eleven's own, so the sqid address told a person nothing), one quiet line for
+// a custom-domain or self-hosted space — the case where a crafted name could
+// front a page Eleven doesn't vouch for, and the address is worth a glance.
 function renderJoinCard() {
   const c = joinContext();
   if (!c) return;
-  const host = hostOf(c.url);
-  const name = c.name || host;
   document.querySelector("main.card").classList.add("joining");
   $("join-head").classList.remove("hidden");
-  $("join-title").textContent = c.name ? "Join " + c.name : "Continue to " + host;
+  $("join-title").textContent = c.name ? "Join " + c.name : "Join a space";
   if (c.icon) {
     $("join-photo").src = c.icon; // validated data:image URI (joinreturn.js); never markup
-    $("join-photo").alt = name;
+    $("join-photo").alt = c.name; // "" (decorative) when there's no name to give it
   }
-  $("join-sub").textContent = "Sign in to join. You’ll head straight back to " + host + ".";
+  $("join-sub").textContent = c.name
+    ? "Sign in to join, and you’ll head straight back to " + c.name + "."
+    : "Sign in to join, and you’ll head straight back to the space.";
   $("join-sub").classList.remove("hidden");
+  const where = joinWhereLine(c.url);
+  $("join-where").textContent = where;
+  $("join-where").classList.toggle("hidden", !where);
   $("join-more-wrap").classList.remove("hidden");
-  $("join-anon-note").textContent = "Without signing in, your access to " + name +
+  $("join-anon-note").textContent = "Without signing in, your access to " + joinName() +
     " lives only in this browser. If it’s cleared or lost, you’ll need a new invite to get back in.";
   $("demo-offer").classList.add("hidden");
 }
 
+// joinName is the space as the join steps' prose names it: the link's name,
+// else a neutral "this space" — never the address.
 function joinName() {
   const c = joinContext();
-  return c ? (c.name || hostOf(c.url)) : "";
+  return c ? (c.name || "this space") : "";
 }
 
 // The join steps swap the card like every other step (the doors hide, the
@@ -3760,7 +3776,10 @@ function showVault() {
   // Back from a completed checkout: thank inline, then re-read the ledger a few
   // seconds later — the webhook that flips the badge can lag the redirect.
   if (upgradedHost) {
-    vaultStatus("Payment received — " + upgradedHost + " is upgraded. Thank you!", "ok");
+    // By name when the space is on this list; never the bare address.
+    const up = (vault.obj.servers || []).find((sv) => hostOf(sv.url).toLowerCase() === upgradedHost.toLowerCase());
+    const upName = up ? spaceName(up) : "";
+    vaultStatus("Payment received — " + (upName || "your space") + " is upgraded. Thank you!", "ok");
     upgradedHost = "";
     setTimeout(() => { provisioned = null; if (vault && !$("vault").classList.contains("hidden")) showVault(); }, 5000);
   }
@@ -3920,6 +3939,25 @@ function sectionHeading(text) {
   return h;
 }
 
+// twinDetail is the address of a saved space whose label collides with another
+// entry's (active or archived), else "" — the only on-screen use of a space's
+// address in the list.
+function twinDetail(s) {
+  return spaceDetails((vault && vault.obj.servers) || []).get(s.url) || "";
+}
+// a11yLabelOf is labelOf plus the twin's address, so a screen reader's
+// "Archive Unnamed space" buttons stay distinguishable too.
+function a11yLabelOf(s) {
+  const twin = twinDetail(s);
+  return twin ? labelOf(s) + " (" + twin + ")" : labelOf(s);
+}
+function detailLine(text) {
+  const d = document.createElement("span");
+  d.className = "srv-detail";
+  d.textContent = text;
+  return d;
+}
+
 function serverList(group, sortable) {
   const ul = document.createElement("ul");
   ul.className = "servers";
@@ -3943,7 +3981,7 @@ function serverRow(s, sortable) {
   star.type = "button";
   star.className = "star" + (s.starred ? " on" : "");
   star.textContent = s.starred ? "★" : "☆";
-  star.setAttribute("aria-label", (s.starred ? "Unstar " : "Star ") + labelOf(s));
+  star.setAttribute("aria-label", (s.starred ? "Unstar " : "Star ") + a11yLabelOf(s));
   // Star/reorder act on the ACTIVE list only; archived entries ride along at the
   // tail untouched (they never render a star or grip).
   star.addEventListener("click", () => {
@@ -3960,11 +3998,13 @@ function serverRow(s, sortable) {
   // straight back here; restore.js reuses this tab's unlocked home session.
   name.href = spaceRestoreURL(s.url);
   name.textContent = labelOf(s);
-  // Spaces go by name here — the address stays off the row. It survives as a
-  // hover tooltip, which also tells twin-named spaces apart. (Unnamed spaces
-  // already show their host as the label, so the tooltip would just repeat it.)
-  if (s.name) name.title = hostOf(s.url);
+  // Spaces go by name here — the address stays off the row. 🤖 It survives
+  // only on TWINS (two "Family"s, several unnamed), as a quiet visible line
+  // (not a tooltip: touch and screen readers need it too) — the one thing
+  // that tells them apart (serverlist.js spaceDetails).
   main.append(name);
+  const twin = twinDetail(s);
+  if (twin) main.append(detailLine(twin));
 
   // Billing state, for spaces this account created (the provisioner's ledger):
   // upgraded rows carry a quiet Supporter badge; free ones offer Upgrade.
@@ -3981,7 +4021,7 @@ function serverRow(s, sortable) {
     manage.type = "button";
     manage.className = "row-manage";
     manage.textContent = "Manage";
-    manage.setAttribute("aria-label", "Manage the subscription for " + labelOf(s));
+    manage.setAttribute("aria-label", "Manage the subscription for " + a11yLabelOf(s));
     manage.addEventListener("click", () => openPortal(hostOf(s.url), manage));
     row.append(badge, manage);
     // A cancelled subscription runs out at paid_until — say so, quietly.
@@ -4014,7 +4054,7 @@ function serverRow(s, sortable) {
     up.type = "button";
     up.className = "row-upgrade";
     up.textContent = "Upgrade";
-    up.setAttribute("aria-label", "Upgrade " + labelOf(s));
+    up.setAttribute("aria-label", "Upgrade " + a11yLabelOf(s));
     up.addEventListener("click", () => openUpgrade(s));
     li.append(up);
   }
@@ -4025,7 +4065,7 @@ function serverRow(s, sortable) {
   const arch = document.createElement("button");
   arch.type = "button";
   arch.className = "row-archive";
-  arch.setAttribute("aria-label", "Archive " + labelOf(s));
+  arch.setAttribute("aria-label", "Archive " + a11yLabelOf(s));
   arch.innerHTML = ARCHIVE_SVG;
   arch.addEventListener("click", () => archiveSpace(s));
   li.append(arch);
@@ -4037,7 +4077,7 @@ function serverRow(s, sortable) {
     const handle = document.createElement("button");
     handle.type = "button";
     handle.className = "drag-handle";
-    handle.setAttribute("aria-label", "Reorder " + labelOf(s));
+    handle.setAttribute("aria-label", "Reorder " + a11yLabelOf(s));
     handle.innerHTML = GRIP_SVG;
     handle.addEventListener("pointerdown", (e) => startDrag(e, li));
     handle.addEventListener("keydown", (e) => {
@@ -4202,7 +4242,7 @@ function openUpgrade(s, fromLink) {
   if (!fromLink) tierLink = "";
   hideVault();
   $("upgrade").classList.remove("hidden");
-  $("upgrade-host").textContent = hostOf(s.url);
+  $("upgrade-name").textContent = labelOf(s);
   upgradeStatus("");
   if (bandLink) {
     selectedBand = bandLink;
@@ -4390,18 +4430,24 @@ function claimStatus(msg, kind) {
 function consumeClaimLink() {
   if (!claimLinkHost || !vault) return;
   const host = claimLinkHost;
+  const name = claimLinkName;
   claimLinkHost = "";
+  claimLinkName = "";
   history.replaceState(null, "", location.pathname + location.search);
-  openClaim(host);
+  openClaim(host, name);
 }
 
 // openClaim shows the one-confirm claim screen. No pre-checks here — the
 // provisioner's answers (quota, not-a-demo, expired) are member-facing and
 // shown verbatim, so asking twice would only add a failure mode.
-function openClaim(host) {
+// 🤖 By name: the saved entry's (trusted) if this space is already on the
+// list, else the banner's (display-only, never saved) — never the address.
+function openClaim(host, linkName) {
   hideVault();
   $("claim").classList.remove("hidden");
-  $("claim-host").textContent = host;
+  const saved = (vault.obj.servers || []).find((sv) => hostOf(sv.url).toLowerCase() === host);
+  const name = (saved && spaceName(saved)) || linkName || "";
+  $("claim-title").textContent = name ? "Keep " + name : "Keep your demo space";
   claimStatus("");
   const go = $("claim-go");
   go.hidden = false;
@@ -4420,7 +4466,7 @@ function closeClaim() {
 // encrypted list exactly like a create — sign-in always finds the way back.
 async function doClaim(host, btn) {
   btn.disabled = true;
-  claimStatus("Claiming " + host + "…", "busy");
+  claimStatus("Claiming your space…", "busy");
   try {
     const res = await fetch("/api/spaces/claim", {
       method: "POST",
@@ -4430,8 +4476,13 @@ async function doClaim(host, btn) {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.message || body.error || `Couldn't claim this space (HTTP ${res.status}).`);
     const url = body.url || "https://" + host;
-    vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
-    vault.obj.servers.push({ url, name: host });
+    // 🤖 Already on the list (e.g. saved from the space's own banner)? Keep
+    // that entry WHOLE — its credentials, star and place. Otherwise an
+    // address-only stub: the banner's name is display-only (anyone can craft
+    // a #claim link), so it's never saved — enrolment brings the real one.
+    if (!(vault.obj.servers || []).some((s) => s.url === url)) {
+      vault.obj.servers = [...(vault.obj.servers || []), { url }];
+    }
     vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
     try {
       await saveVault();
@@ -4503,9 +4554,11 @@ async function requestSpace() {
     throw new Error(reply.message || reply.error || `Couldn't create a space (HTTP ${res.status}).`);
   }
   const url = reply.url;
-  const host = new URL(url).host;
   vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
-  vault.obj.servers.push({ url, name: host });
+  // 🤖 An address-only stub: no name yet (it's born nameless), and never the
+  // address standing in for one — the list shows "Unnamed space" until the
+  // enrolment entry merges the real name over it.
+  vault.obj.servers.push({ url });
   vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
   try {
     await saveVault();
@@ -4513,7 +4566,7 @@ async function requestSpace() {
     // The space exists even if the vault save raced — still confirm it; the
     // entry lands on the next successful save.
   }
-  return { host, setupLink: reply.setup_link };
+  return { setupLink: reply.setup_link };
 }
 
 // ---- the pay-first claim (a drain) ----------------------------------------------
@@ -4561,14 +4614,13 @@ async function claimPaidCreate(session, region) {
     }
     if (!res.ok) throw new Error(reply.message || reply.error || `Couldn't finish the setup (HTTP ${res.status}).`);
     const url = reply.url;
-    const host = new URL(url).host;
     vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== url);
-    vault.obj.servers.push({ url, name: host });
+    vault.obj.servers.push({ url }); // address-only stub — see requestSpace
     vault.obj.removed = clearTombstone(vault.obj.removed, url);
     try { await saveVault(); } catch { /* the space exists; the entry lands on the next save */ }
     clearPendingCreate();
     $("create-building").classList.add("hidden");
-    showNewSpaceResult(host, reply.setup_link);
+    showNewSpaceResult(reply.setup_link);
   } catch (e) {
     // Retriable (the provisioner said the payment is safe): keep the marker
     // and offer Try again right here.
@@ -4662,7 +4714,7 @@ const CHECK_SVG =
 // showNewSpaceResult fills the confirmation pane inside the create screen: a
 // sealed check, the new space's name, and the one-time setup link (the admin
 // flow — never the bare instance URL). The Done button is static in the markup.
-function showNewSpaceResult(host, setupLink) {
+function showNewSpaceResult(setupLink) {
   const body = $("new-space-body");
   body.textContent = "";
 
@@ -4673,11 +4725,9 @@ function showNewSpaceResult(host, setupLink) {
   const title = document.createElement("p");
   title.className = "created-name";
   title.textContent = "Your space is ready";
-
-  const hostLine = document.createElement("p");
-  hostLine.className = "sub";
-  hostLine.textContent = host;
-  body.append(check, title, hostLine);
+  // 🤖 No address line: a new space has no name yet (Eleven asks for one in
+  // the setup conversation), and its sqid address means nothing to a person.
+  body.append(check, title);
 
   if (setupLink) {
     const a = document.createElement("a");
@@ -4729,7 +4779,7 @@ function ensureFader() {
       $("create-back").classList.add("hidden");
       return requestSpace();
     },
-    onReady: (r) => showNewSpaceResult(r.host, r.setupLink),
+    onReady: (r) => showNewSpaceResult(r.setupLink),
     // Every failure is a plain inline error with a way back — never a plan
     // screen: creating a space is never gated on paying. (Plans come up at
     // the END of Eleven's setup conversation, inside the new space.)
@@ -4789,6 +4839,11 @@ let sternShell = false;
 // it also cancels that subscription (the provisioner enforces it), and the
 // ceremony copy must say so.
 let sternPaid = false;
+// 🤖 sternHost: the open space's address — the provisioner's key for a destroy,
+// held here rather than read back off the page (it's no longer shown).
+// sternArm: what the person types to arm the delete (its name, or "delete").
+let sternHost = "";
+let sternArm = "delete";
 
 // openArchive shows the archive screen (the archived-spaces list).
 function openArchive() {
@@ -4841,8 +4896,9 @@ function archiveRow(s) {
   const name = document.createElement("span"); // plain text — archived spaces stay quiet
   name.className = "name";
   name.textContent = labelOf(s);
-  if (s.name) name.title = hostOf(s.url);
   main.append(name);
+  const twin = twinDetail(s); // the address only to tell twins apart (see serverRow)
+  if (twin) main.append(detailLine(twin));
 
   const unarch = document.createElement("button");
   unarch.type = "button";
@@ -4893,10 +4949,17 @@ async function openArchiveDelete(s) {
   sternShell = false;
   sternPaid = false;
   const host = hostOf(s.url);
+  sternHost = host; // the provisioner's key for destroy — never shown
+  sternArm = deleteArmPhrase(s);
   $("stern-name").textContent = labelOf(s);
-  $("stern-host").textContent = host;
+  // A twin's address beside its name, so it's clear WHICH "Unnamed space" goes.
+  const twin = twinDetail(s);
+  $("stern-detail").textContent = twin ? " (" + twin + ")" : "";
+  $("stern-detail").classList.toggle("hidden", !twin);
   $("delete-arm").value = "";
-  $("delete-arm").placeholder = host;
+  $("delete-arm").placeholder = sternArm;
+  $("delete-arm").setAttribute("aria-label", sternArm === "delete"
+    ? "Type delete to confirm" : "Type the space's name to confirm");
   $("delete-access").disabled = true;
   $("sole-admin-note").classList.add("hidden");
   $("destroy-zone").classList.add("hidden");
@@ -4992,14 +5055,14 @@ function updateSternHold() {
   const paidLine = sternPaid ? ["Its subscription is cancelled with it — no further charges. "] : [];
   if (!sternSoleAdmin && !sternShell) { note.classList.add("hidden"); return; }
   if (sternShell) {
-    const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
+    const host = Object.assign(document.createElement("b"), { textContent: labelOf(archiving) });
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
       host, " was never set up — it has no members and no way in, but it's still ",
       "running. Destroying it removes it. ", ...paidLine, noUndo,
     );
   } else if (destroyOnly) {
-    const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
+    const host = Object.assign(document.createElement("b"), { textContent: labelOf(archiving) });
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
       "This is the only admin key for ", host, " — deleting just your access would ",
@@ -5056,7 +5119,7 @@ async function deleteAccess() {
 async function destroyForEveryone() {
   if (!archiving) return;
   const s = archiving;
-  const host = $("stern-host").textContent;
+  const host = sternHost;
   const btn = $("destroy-forever");
   btn.disabled = true;
   archiveStatus("Confirm it’s you…", "busy");
@@ -5122,8 +5185,9 @@ if (claimLinkHost && !(state.token && state.dek)) {
 }
 
 // Arriving from a space's invite link while signed out: the join card —
-// "Join <name>", where it leads (host included — the display half of the
-// redirect guard), and the "…" menu (renderJoinCard).
+// "Join <name>", where it leads (by name; the address only for a space outside
+// Eleven's own hosting — the display half of the redirect guard), and the "…"
+// menu (renderJoinCard).
 if (joinReturnURL()) renderJoinCard();
 
 if (window.PublicKeyCredential) {
@@ -5435,11 +5499,12 @@ $("claim-back").addEventListener("click", closeClaim);
 $("archive-cancel").addEventListener("click", closeArchiveStern);
 $("delete-access").addEventListener("click", deleteAccess);
 $("destroy-forever").addEventListener("click", destroyForEveryone);
-// The typed address arms both delete actions — exact match only. The last-admin
-// hold outranks arming for "Delete your access" (destroy is the sanctioned path,
-// so it still arms).
+// The typed name (or "delete", for a space without a typeable one) arms both
+// delete actions — matched forgivingly (serverlist.js deleteArmMatches). The
+// last-admin hold outranks arming for "Delete your access" (destroy is the
+// sanctioned path, so it still arms).
 $("delete-arm").addEventListener("input", () => {
-  const armed = $("delete-arm").value.trim() === $("stern-host").textContent;
+  const armed = deleteArmMatches($("delete-arm").value, sternArm);
   $("delete-access").disabled = !armed || sternSoleAdmin;
   $("destroy-forever").disabled = !armed;
 });

@@ -18,6 +18,12 @@ import {
   tombstonedAt,
   mergeRemoved,
   pruneTombstones,
+  UNNAMED_SPACE,
+  spaceName,
+  spaceLabel,
+  spaceDetails,
+  deleteArmPhrase,
+  deleteArmMatches,
 } from "../web/static/serverlist.js";
 
 let failures = 0;
@@ -287,6 +293,52 @@ await test("pruneTombstones drops year-old entries and caps the list at the newe
   assert.equal(capped.length, 200);
   assert.equal(tombstonedAt(capped, "u0"), now, "newest kept");
   assert.equal(tombstonedAt(capped, "u249"), 0, "oldest dropped");
+});
+
+// ---- 🤖 a space goes by its name, never its address ----------------------------
+
+await test("spaceLabel: the name, else the neutral placeholder — never the address", () => {
+  assert.equal(spaceLabel({ url: "https://cnz.11ch.at", name: "Family" }), "Family");
+  assert.equal(spaceLabel({ url: "https://cnz.11ch.at" }), UNNAMED_SPACE);
+  assert.equal(spaceLabel({ url: "https://cnz.11ch.at", name: "  " }), UNNAMED_SPACE);
+  // Old address-only stubs saved the host AS the name — that's not a name.
+  assert.equal(spaceLabel({ url: "https://cnz.11ch.at", name: "cnz.11ch.at" }), UNNAMED_SPACE);
+  assert.equal(spaceName({ url: "https://cnz.11ch.at", name: "cnz.11ch.at" }), "");
+  for (const s of [
+    { url: "https://cnz.11ch.at" }, { url: "https://cnz.11ch.at", name: "cnz.11ch.at" },
+    { url: "not a url" }, { url: "https://a4f.11ch.at", name: "" },
+  ]) assert.ok(!spaceLabel(s).includes("11ch.at"), "no .11ch.at in a label: " + JSON.stringify(s));
+});
+
+await test("spaceDetails: the address only for twins that need telling apart", () => {
+  const list = [
+    { url: "https://a.11ch.at", name: "Family" },
+    { url: "https://b.11ch.at", name: "family" },
+    { url: "https://c.11ch.at", name: "Book club" },
+    { url: "https://d.11ch.at" },
+    { url: "https://e.11ch.at", name: "e.11ch.at" },
+  ];
+  const d = spaceDetails(list);
+  assert.equal(d.get("https://a.11ch.at"), "a.11ch.at");
+  assert.equal(d.get("https://b.11ch.at"), "b.11ch.at");
+  assert.equal(d.get("https://c.11ch.at"), "", "a unique name needs no address");
+  assert.equal(d.get("https://d.11ch.at"), "d.11ch.at", "two unnamed spaces are twins");
+  assert.equal(d.get("https://e.11ch.at"), "e.11ch.at");
+  assert.equal(spaceDetails([{ url: "https://d.11ch.at" }]).get("https://d.11ch.at"), "", "one unnamed space stands alone");
+});
+
+await test("deleteArmPhrase/deleteArmMatches: type the name, forgivingly; else 'delete'", () => {
+  assert.equal(deleteArmPhrase({ url: "https://a.11ch.at", name: "Family 🏡" }), "Family 🏡");
+  assert.equal(deleteArmPhrase({ url: "https://a.11ch.at" }), "delete");
+  assert.equal(deleteArmPhrase({ url: "https://a.11ch.at", name: "🏡🎉" }), "delete", "nothing typeable");
+  assert.ok(deleteArmMatches("family", "Family 🏡"));
+  assert.ok(deleteArmMatches("  FAMILY ", "Family 🏡"));
+  assert.ok(deleteArmMatches("cafe", "Café"));
+  assert.ok(deleteArmMatches("Book-club", "Book club"));
+  assert.ok(!deleteArmMatches("fam", "Family 🏡"));
+  assert.ok(!deleteArmMatches("", "delete"));
+  assert.ok(!deleteArmMatches("a.11ch.at", "Family"), "the address no longer arms anything");
+  assert.ok(deleteArmMatches("Delete", "delete"));
 });
 
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");

@@ -215,3 +215,69 @@ export function pruneTombstones(removed, now) {
 export function soleAdminHold(me) {
   return !!me && me.role === "admin" && me.sole_admin === true;
 }
+
+// ---- 🤖 how a space is named on screen ---------------------------------------
+//
+// A space goes by its NAME (admin-set branding) everywhere on screen — never its
+// technical address (a sqid subdomain like "cnz.11ch.at" means nothing to a
+// person). Paul's call, 2026-11-05. The address appears only where it genuinely
+// tells two spaces apart (spaceDetails) — and in the browser's own address bar.
+
+// The label for a space whose name we don't know yet (a fresh create before its
+// setup conversation names it, a list saved before names rode along).
+export const UNNAMED_SPACE = "Unnamed space";
+
+// spaceHost is the address of a saved url, tolerant of a non-URL value. For
+// matching and twin-disambiguation only — never a primary label.
+export function spaceHost(url) {
+  try { return new URL(url).host; } catch { return url || ""; }
+}
+
+// spaceName is the entry's real name, or "" when it has none. Older lists (and
+// the create/claim flows before 2026-11) saved the HOST as an address-only
+// stub's name; that reads as unnamed, not as a name.
+export function spaceName(s) {
+  const n = s && typeof s.name === "string" ? s.name.trim() : "";
+  if (!n || n === spaceHost(s.url)) return "";
+  return n;
+}
+
+// spaceLabel is what a person sees for the space: its name, else the neutral
+// placeholder — never the address.
+export function spaceLabel(s) {
+  return spaceName(s) || UNNAMED_SPACE;
+}
+
+// spaceDetails maps url → the address, but ONLY for entries whose label
+// collides with another's (two spaces both called "Family", or several unnamed
+// ones): there the address is the one thing that tells the twins apart, so it
+// earns a quiet secondary spot. Every other entry maps to "".
+export function spaceDetails(servers) {
+  const counts = new Map();
+  for (const s of servers || []) {
+    const k = spaceLabel(s).toLowerCase();
+    counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  const out = new Map();
+  for (const s of servers || []) {
+    out.set(s.url, counts.get(spaceLabel(s).toLowerCase()) > 1 ? spaceHost(s.url) : "");
+  }
+  return out;
+}
+
+// The stern delete step arms on a typed confirmation. It used to be the space's
+// address; now it's the space's NAME (what the person knows it by), matched
+// forgivingly — case, spacing, punctuation and emoji don't count, so "Family 🏡"
+// arms on "family". A space with no typeable name (unnamed, or all emoji) asks
+// for the word "delete" instead.
+function armKey(s) {
+  return String(s || "").toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "");
+}
+export function deleteArmPhrase(s) {
+  const n = spaceName(s);
+  return armKey(n) ? n : "delete";
+}
+export function deleteArmMatches(typed, phrase) {
+  const want = armKey(phrase);
+  return want !== "" && armKey(typed) === want;
+}

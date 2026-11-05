@@ -137,7 +137,9 @@ cloud service, physics in root controld, IP-adjacent checks in home.
 3. **PR 3 — the surface.** Home "Try it now", the countdown banner, the claim
    flow (including the quota-blocked variants). *Built:* the home offer + create
    path shipped first; the banner + claim landed next as the in-space band
-   ("Keep this space" → home's `#claim=<host>` screen). The banner trusts the
+   ("Keep this space" → home's `#claim=<host>[&jn=<name>]` screen — 🤖 the
+   display-only name lets the claim screen say "Keep <name>", never the
+   address). The banner trusts the
    HOME server's live status (`GET /api/spaces/demo-status`, relaying the
    cloud's per-host read), not the boot-time entitlement env — a claim flips
    the ledger without restarting the instance, so only the live read can hide
