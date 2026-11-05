@@ -175,13 +175,13 @@ struct LChatMacApp: App {
                     .keyboardShortcut("k", modifiers: .command)
                 Divider()
                 ForEach(Array(commandApp.menuSpaces.enumerated()), id: \.element.id) { index, chat in
-                    Button(commandApp.serverName(chat)) { commandApp.selection = chat.id }
+                    Button(commandApp.pickerLabel(chat)) { commandApp.selection = chat.id }
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
                 if !commandApp.menuOverflow.isEmpty {
                     Menu("More") {
                         ForEach(commandApp.menuOverflow) { chat in
-                            Button(commandApp.serverName(chat)) { commandApp.selection = chat.id }
+                            Button(commandApp.pickerLabel(chat)) { commandApp.selection = chat.id }
                         }
                     }
                 }
@@ -567,10 +567,45 @@ final class MacAppState: ObservableObject {
 
     var selected: SavedChat? { chats.first { $0.id == selection } }
 
-    // The instance's display name: fetched group name, else the host from the invite
-    // URL (works for new-format links where `session` is nil).
+    // 🤖 The space's on-screen name (SpaceNaming): its real name, else
+    // "Unnamed space" — never its address (Paul, 2026-11-05). Feeds the rail
+    // tooltip, Spaces menu, ⌘K palette, locked pane and window title.
     func serverName(_ chat: SavedChat) -> String {
-        names[chat.id] ?? chat.origin?.host ?? "Chat"
+        let n = realName(chat)
+        return n.isEmpty ? SpaceNaming.unnamed : n
+    }
+
+    /// The real name, or "" while unknown: the public branding read
+    /// (Sidebar.loadNames), else this Mac's native identity's cached name —
+    /// which the ThreadStore fills by DECRYPTING a sealed space's branding,
+    /// something the public read can never do.
+    func realName(_ chat: SavedChat) -> String {
+        let host = chat.origin?.host ?? ""
+        if let n = names[chat.id] {
+            let real = SpaceNaming.name(n, host: host)
+            if !real.isEmpty { return real }
+        }
+        if let origin = chat.origin?.absoluteString,
+           let inst = instances.first(where: { $0.origin == origin }) {
+            return SpaceNaming.name(inst.groupName, host: host)
+        }
+        return ""
+    }
+
+    /// The space's address, but only when its label collides with another
+    /// space's (two "Family"s, several unnamed) — the one place the address
+    /// earns screen space: telling twins apart. "" otherwise.
+    func twinDetail(_ chat: SavedChat) -> String {
+        SpaceNaming.twinDetails(chats.map {
+            (id: $0.id, label: serverName($0), host: $0.origin?.host ?? "")
+        })[chat.id] ?? ""
+    }
+
+    /// One-line label for menus, tooltips, VoiceOver and window titles: the
+    /// name, plus the address in parentheses only for a twin.
+    func pickerLabel(_ chat: SavedChat) -> String {
+        let twin = twinDetail(chat)
+        return twin.isEmpty ? serverName(chat) : "\(serverName(chat)) (\(twin))"
     }
 
     // A stable hue per instance so its icon colour is the same across launches
@@ -583,17 +618,19 @@ final class MacAppState: ObservableObject {
 
     // Icon initials for the rail + palette. Single-word names get one letter; names
     // with two or more words get the first letters of the first two words (Campbell
-    // Family → CF, lchat.run.garden → LR). Computed per-instance, independent of the
-    // other chats and their order — so reordering the rail never changes an initial.
+    // Family → CF). Computed per-instance, independent of the other chats and their
+    // order — so reordering the rail never changes an initial. 🤖 An unnamed space
+    // gets "" (the icon draws a neutral glyph) — never letters from its address,
+    // and never "US" from the "Unnamed space" placeholder.
     func initials() -> [String: String] {
         func words(_ chat: SavedChat) -> [Substring] {
-            serverName(chat).split { !($0.isLetter || $0.isNumber) }
+            realName(chat).split { !($0.isLetter || $0.isNumber) }
         }
         func head(_ w: Substring?) -> String? { w?.first.map { String($0).uppercased() } }
         var out: [String: String] = [:]
         for chat in chats {
             let ws = words(chat)
-            guard let first = head(ws.first) else { out[chat.id] = "?"; continue }
+            guard let first = head(ws.first) else { out[chat.id] = ""; continue }
             out[chat.id] = ws.count >= 2 ? first + (head(ws[1]) ?? "") : first
         }
         return out
