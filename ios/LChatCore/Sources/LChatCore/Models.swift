@@ -53,13 +53,14 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
 
     public var baseURL: URL? { URL(string: origin) }
 
-    /// A human label for the switcher until the real group name loads. An
-    /// unnamed server shows as its host — the API layer already maps the
-    /// never-named default to "" (LChatAPI.chosenName), so a non-empty
-    /// groupName here is always admin-chosen.
-    public var displayName: String { groupName.isEmpty ? hostLabel : groupName }
+    /// The space's on-screen label: its name, else "Unnamed space" — 🤖 never
+    /// its address (SpaceNaming). The API layer already maps the never-named
+    /// default to "" (LChatAPI.chosenName), so a non-empty groupName here is
+    /// always admin-chosen (or an old host-as-name stub, which reads unnamed).
+    public var displayName: String { SpaceNaming.label(groupName, host: hostLabel) }
 
-    /// The server's host (dropping a leading www.), for the switcher subtitle.
+    /// The server's host (dropping a leading www.). 🤖 NOT a label — only for
+    /// telling twin-named spaces apart (SpaceNaming.twinDetails) and matching.
     public var hostLabel: String {
         let h = baseURL?.host ?? origin
         return h.hasPrefix("www.") ? String(h.dropFirst(4)) : h

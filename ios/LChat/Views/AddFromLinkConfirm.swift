@@ -39,6 +39,10 @@ struct AddFromLinkConfirm: View {
     private let openedSignedOut: Bool
     @State private var busy = false
     @State private var error: String?
+    // 🤖 The space's own name + photo (its public branding, read from the
+    // destination — not from the link), so the card says "Join Family?"
+    // instead of naming an address. Unknown (sealed / unreachable) → neutral.
+    @StateObject private var preview = InviteSpacePreview()
 
     init(link: String, signIn: HomeSignInModel, onAdded: @escaping (SavedInstance) -> Void) {
         self.link = link
@@ -54,9 +58,8 @@ struct AddFromLinkConfirm: View {
         _step = State(initialValue: openedSignedOut ? .signIn : .confirm)
     }
 
-    private var host: String {
-        parseJoinLink(link).flatMap { URL(string: $0.origin)?.host } ?? ""
-    }
+    private var origin: String? { parseJoinLink(link)?.origin }
+    private var spaceName: String { preview.name }
 
     private var accountState: AddLinkAccountState {
         AddLinkAccountState(sessionExists: signIn.sessionExists, sessionSealed: signIn.sessionSealed)
@@ -85,23 +88,55 @@ struct AddFromLinkConfirm: View {
         // its phase only after the account peek.
         .onChange(of: signIn.sessionExists) { _, _ in proceedAfterSignIn() }
         .onChange(of: signIn.phase) { _, _ in proceedAfterSignIn() }
+        .task(id: origin) { await preview.load(origin: origin) }
+    }
+
+    // ---- the space's face + the anti-spoofing line ---------------------------
+
+    /// The space's photo when it has one, else the generic add-a-space glyph.
+    @ViewBuilder private var spaceFace: some View {
+        if let data = preview.photo, let image = UIImage(data: data) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .accessibilityHidden(true) // the heading names the space
+        } else {
+            Image(systemName: "person.crop.circle.badge.plus")
+                .font(.system(size: 44))
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// Quiet, and only for a space outside Eleven's own hosting (custom domain
+    /// / self-hosted) — the one case where its address is worth a glance
+    /// (SpaceNaming.whereLine; the web join card's twin).
+    @ViewBuilder private var whereLine: some View {
+        let line = origin.map { SpaceNaming.whereLine(origin: $0) } ?? ""
+        if !line.isEmpty {
+            Text(line)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
     }
 
     // ---- the plain confirm (signed in, or anonymous by choice) --------------
 
     private var confirmCard: some View {
         VStack(spacing: 14) {
-            Image(systemName: "person.crop.circle.badge.plus")
-                .font(.system(size: 44))
-                .foregroundStyle(.tint)
-                .accessibilityHidden(true)
-            Text("Add this space?")
+            spaceFace
+            Text(AddFromLinkCopy.title(spaceName: spaceName))
                 .font(.title3.bold())
                 .multilineTextAlignment(.center)
-            Text(AddFromLinkCopy.body(host: host, device: DeviceName.current, state: accountState))
+                .accessibilityAddTraits(.isHeader)
+            Text(AddFromLinkCopy.body(spaceName: spaceName, device: DeviceName.current, state: accountState))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            whereLine
             errorLine
             Button(action: add) {
                 HStack(spacing: 6) {
@@ -126,17 +161,16 @@ struct AddFromLinkConfirm: View {
                 Spacer()
                 moreMenu
             }
-            Image(systemName: "person.crop.circle.badge.plus")
-                .font(.system(size: 44))
-                .foregroundStyle(.tint)
-                .accessibilityHidden(true)
-            Text("Add this space?")
+            spaceFace
+            Text(AddFromLinkCopy.title(spaceName: spaceName))
                 .font(.title3.bold())
                 .multilineTextAlignment(.center)
-            Text(AddFromLinkCopy.signInFirstBody(host: host))
+                .accessibilityAddTraits(.isHeader)
+            Text(AddFromLinkCopy.signInFirstBody(spaceName: spaceName))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            whereLine
             if case .failed(let msg) = signIn.phase {
                 Label(msg, systemImage: "exclamationmark.triangle")
                     .font(.footnote)
@@ -188,7 +222,7 @@ struct AddFromLinkConfirm: View {
                 .font(.title3.bold())
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
-            Text(AddFromLinkCopy.withoutSigningInBody(host: host, device: DeviceName.current))
+            Text(AddFromLinkCopy.withoutSigningInBody(spaceName: spaceName, device: DeviceName.current))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

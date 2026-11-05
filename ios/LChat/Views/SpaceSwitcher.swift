@@ -52,31 +52,33 @@ struct SpaceListSheet: View {
     private func row(_ inst: SavedInstance) -> some View {
         Button { onSelect(inst) } label: {
             SpaceRow(instance: inst, active: inst.id == activeID,
-                     photo: app.serverAvatars[inst.id])
+                     photo: app.serverAvatars[inst.id],
+                     detail: app.instances.twinDetails[inst.id] ?? "")
         }
         .foregroundStyle(.primary)
         .contextMenu { SpaceMenuItems(instance: inst) }
     }
 }
 
-// One space: avatar, name, host subtitle — shared by the home screen's lists
-// (a trailing disclosure chevron: every row navigates) and the More sheet
-// (a checkmark on the active one instead).
+// One space: avatar + name — shared by the home screen's lists (a trailing
+// disclosure chevron: every row navigates) and the More sheet (a checkmark on
+// the active one instead). 🤖 No address subtitle: a space goes by its name.
+// `detail` is the address ONLY for twins (two "Family"s, several unnamed —
+// SpaceNaming.twinDetails), where it's what tells them apart.
 struct SpaceRow: View {
     let instance: SavedInstance
     let active: Bool
     var photo: UIImage?
     var chevron = false
+    var detail = ""
 
     var body: some View {
         HStack(spacing: 12) {
             Avatar(name: instance.displayName, size: 36, photo: photo)
             VStack(alignment: .leading, spacing: 2) {
                 Text(instance.displayName).font(.headline).lineLimit(1)
-                // The host, unless the title already IS the host (no group
-                // name yet) — no point showing it twice.
-                if instance.displayName != instance.hostLabel {
-                    Text(instance.hostLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if !detail.isEmpty {
+                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer()

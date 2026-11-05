@@ -44,10 +44,10 @@ final class NotificationTapUITests: XCTestCase {
         allowNotificationsIfAsked(app)
 
         // The dev-join claim lands on the spaces home screen — enter the space
-        // (its row wears the dev server's host as its name).
+        // (an unnamed dev server's row reads "Unnamed space" — never its host).
         let devRow = app.staticTexts["Dev chat"].firstMatch
         if !devRow.waitForExistence(timeout: 5) {
-            let spaceRow = app.staticTexts["127.0.0.1"].firstMatch
+            let spaceRow = app.staticTexts["Unnamed space"].firstMatch
             if spaceRow.waitForExistence(timeout: 25) { spaceRow.tap() }
         }
         XCTAssertTrue(devRow.waitForExistence(timeout: 25), "Dev chat not in thread list")

@@ -144,7 +144,8 @@ struct SpacesHomeView: View {
     private func row(_ inst: SavedInstance) -> some View {
         Button { onSelect(inst) } label: {
             SpaceRow(instance: inst, active: false,
-                     photo: app.serverAvatars[inst.id], chevron: true)
+                     photo: app.serverAvatars[inst.id], chevron: true,
+                     detail: app.instances.twinDetails[inst.id] ?? "")
         }
         .foregroundStyle(.primary)
         .contextMenu { SpaceMenuItems(instance: inst) }

@@ -145,13 +145,16 @@ struct SharePickerView: View {
                         .disabled(sending)
                     }
                 }
-                Section("Servers") {
+                // 🤖 Spaces by name — the address only as a twin's caption
+                // (SpaceNaming.twinDetails), never on every row.
+                Section("Spaces") {
+                    let twins = instances.twinDetails
                     ForEach(instances) { instance in
                         NavigationLink(value: instance) {
                             row(avatar: ShareAvatar(initial: instance.displayName,
                                                     serverOrigin: instance.origin),
                                 title: instance.displayName,
-                                caption: instance.hostLabel, busy: false)
+                                caption: twins[instance.id] ?? "", busy: false)
                         }
                     }
                 }
@@ -211,7 +214,9 @@ struct SharePickerView: View {
             avatar
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).font(.body.weight(.medium)).lineLimit(1)
-                Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if !caption.isEmpty {
+                    Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Spacer()
             if busy { ProgressView() }
