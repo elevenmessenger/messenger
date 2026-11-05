@@ -49,6 +49,12 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
 
     private let url: URL
     private let origin: String
+    // The space's host, for the ledger: which space a reconnect belongs to.
+    // Never the URL itself (its query carries the device token).
+    private let host: String
+    // Consecutive failed attempts since the last handshake — drives the backoff.
+    private var failures = 0
+    private var wakeObserver: NSObjectProtocol?
     private var task: URLSessionWebSocketTask?
     private var pingTimer: Timer?
     // Own session, so the delegate's didOpen callback can report "connected"
@@ -78,7 +84,49 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         var o = "\(baseURL.scheme ?? "https")://\(baseURL.host ?? "")"
         if let port = baseURL.port { o += ":\(port)" }
         self.origin = o
+        self.host = baseURL.host ?? "?"
         super.init()
+        SystemWake.installOnce()
+        wakeObserver = NotificationCenter.default.addObserver(
+            forName: SystemWake.didWake, object: nil, queue: .main
+        ) { [weak self] _ in self?.reconnectNow() }
+    }
+
+    /// Seconds to wait before attempt n+1 after n consecutive failures: 3, 6,
+    /// 12, 24, then 60 for as long as it keeps failing. A flat 3s retried a
+    /// space whose server had gone (moved, deleted, a removed device's token)
+    /// about 1,200 times an hour, forever — a MacBook Air ledger showed one such
+    /// loop running for two days (2026-11-03). A handshake or a wake resets it.
+    static func retryDelay(afterFailures n: Int) -> TimeInterval {
+        min(60, 3 * pow(2, Double(max(0, n - 1))))
+    }
+
+    /// Why an attempt failed, for the ledger: the handshake's HTTP status when
+    /// the server answered with one (404 = no such space, 401/403 = this
+    /// device's token no longer works), else the URLError code (-1004 = can't
+    /// connect, -1003 = host not found, -1005 = connection lost), else
+    /// "closed" (the server or network dropped a live socket).
+    static func failureReason(response: URLResponse?, error: Error?) -> String {
+        if let http = response as? HTTPURLResponse, http.statusCode != 101 {
+            return "http \(http.statusCode)"
+        }
+        if let url = error as? URLError { return "error \(url.code.rawValue)" }
+        return "closed"
+    }
+
+    /// The machine just woke (or the app came forward): whatever this socket
+    /// had is probably dead, so reconnect now rather than at the next retry.
+    /// Only a started socket (one with a session) — a stopped one stays down.
+    private func reconnectNow() {
+        guard session != nil else { return }
+        failures = 0
+        generation += 1
+        pingTimer?.invalidate()
+        pingTimer = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        Perf.event("socket.wake", detail: host)
+        connect(gen: generation)
     }
 
     public func start() {
@@ -115,7 +163,10 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         return true
     }
 
-    deinit { stop() }
+    deinit {
+        if let wakeObserver { NotificationCenter.default.removeObserver(wakeObserver) }
+        stop()
+    }
 
     // "connected" arrives via the delegate when the handshake actually
     // completes — resuming the task only means we've started trying. The
@@ -125,8 +176,9 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
                            didOpenWithProtocol protocol: String?) {
         DispatchQueue.main.async { [weak self] in
             guard let self, webSocketTask === self.task else { return }
-            self.connectSpan?.end()
+            self.connectSpan?.end(self.host)
             self.connectSpan = nil
+            self.failures = 0
             self.onStatus?("connected")
         }
     }
@@ -179,16 +231,21 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
                 frame = try? JSONDecoder().decode(Frame.self, from: Data(text.utf8))
                 frame?.raw = text
             }
-            let failed: Bool
-            if case .failure = result { failed = true } else { failed = false }
+            var failure: String?
+            if case .failure(let error) = result {
+                failure = Self.failureReason(response: task.response, error: error)
+            }
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
-                if failed {
-                    // Dropped (sleep, network blip, server restart) — reconnect and
-                    // let the consumer refetch what it missed.
-                    Perf.event("socket.reconnect")
+                if let failure {
+                    // Dropped (sleep, network blip, server restart, a space that's
+                    // gone) — reconnect with backoff and let the consumer refetch
+                    // what it missed.
+                    self.failures += 1
+                    Perf.event("socket.reconnect", detail: "\(self.host) \(failure)")
                     self.onStatus?("reconnecting…")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    let delay = Self.retryDelay(afterFailures: self.failures)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                         self?.connect(gen: gen)
                     }
                     return
