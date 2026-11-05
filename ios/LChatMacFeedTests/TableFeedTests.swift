@@ -221,6 +221,53 @@ final class TableFeedTests: MacFeedTestCase {
         XCTAssertEqual(FeedTableRows._testKeysBuilt, model.feedMessages.count)
     }
 
+    // ---- scroll memory: a chat you left scrolled back reopens there --------
+
+    private func space() -> SavedInstance {
+        SavedInstance(origin: "https://example.invalid", deviceToken: "tok",
+                      screenName: "Paul", userPub: "", userPriv: "")
+    }
+
+    func testAChatLeftScrolledBackReopensWhereYouWere() {
+        let (model, thread) = makeModel(history())
+        let app = MacAppState(), inst = space()
+        var sv = mount(model, thread, app: app, instance: inst)
+        scrollUp(sv, by: 1200)
+        pump(0.2)
+        guard let table = sv.documentView as? NSTableView else { return XCTFail("no table") }
+        let row = table.row(at: NSPoint(x: 1, y: sv.contentView.bounds.minY + 1))
+        let y = table.rect(ofRow: row).minY - sv.contentView.bounds.minY
+
+        retireWindow()
+        pump(0.2)
+        XCTAssertNotNil(app.feedScrollAnchors[inst.id + "|" + thread.id], "leaving saved the position")
+
+        sv = mount(model, thread, app: app, instance: inst)
+        guard let again = sv.documentView as? NSTableView else { return XCTFail("no table") }
+        XCTAssertEqual(again.rect(ofRow: row).minY - sv.contentView.bounds.minY, y, accuracy: 1,
+                       "the same row, at the same place")
+        XCTAssertGreaterThan(endOffset(sv) - offset(sv), 500, "not at the bottom")
+
+        // And it's a reading position, not a pin: arrivals don't move it.
+        let before = offset(sv)
+        model._testFoldLive(message(999, "Arrived while you were reading"))
+        pump(0.2)
+        XCTAssertEqual(offset(sv), before, accuracy: 1)
+    }
+
+    func testAChatLeftAtTheBottomReopensAtTheBottom() {
+        let (model, thread) = makeModel(history())
+        let app = MacAppState(), inst = space()
+        _ = mount(model, thread, app: app, instance: inst)
+        retireWindow()
+        pump(0.2)
+        XCTAssertNil(app.feedScrollAnchors[inst.id + "|" + thread.id], "at the bottom saves nothing")
+
+        model._testFoldLive(message(999, "Arrived while you were away"))
+        let sv = mount(model, thread, app: app, instance: inst)
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2, "the newest message, including what arrived")
+    }
+
     // ---- the typing bubble: a permanent last row --------------------------
 
     private func lastRowHeight(_ sv: NSScrollView) -> CGFloat {

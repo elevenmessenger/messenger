@@ -128,6 +128,13 @@ final class FeedTableRows {
     }
 }
 
+/// A reading position: this row (FeedTableItem.id), its top this fraction of
+/// the viewport's height below the viewport's top.
+struct FeedTableAnchor: Equatable {
+    let id: Int64
+    let fraction: CGFloat
+}
+
 /// The handle a container keeps to drive the table: follow state and scrolls.
 @MainActor
 final class FeedTableController: ObservableObject {
@@ -147,6 +154,13 @@ final class FeedTableController: ObservableObject {
     /// which is also what kept the overlay scrollbar appearing (it shows
     /// whenever the clip view scrolls under a visible reader).
     @Published fileprivate(set) var isSettled = false
+
+    /// Where to open instead of the newest row (a chat the reader left
+    /// scrolled back). Read once, when that row first loads.
+    var initialAnchor: FeedTableAnchor?
+    /// Where the reader is — nil while following the newest row. Kept current
+    /// as they scroll, so a container can save it on the way out.
+    fileprivate(set) var readingAnchor: FeedTableAnchor?
 
     func scrollToEnd() { coordinator?.scrollToEnd() }
 
@@ -213,6 +227,9 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     private var settleWork: DispatchWorkItem?
     // The stack's breathing room above the first row and below the newest.
     private static let edge: CGFloat = 6
+    // An initial anchor still waiting for its row (a chat whose history loads
+    // after the mount). Dropped once landed, or once the reader scrolls.
+    private var initialPending = true
     // Our own scrolls and applies post bounds changes too; only the reader's
     // may decide whether we're following.
     private var programmatic = 0
@@ -291,7 +308,12 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     fileprivate func apply(_ new: [FeedTableItem]) {
         guard new != items else { return }
         guard width > 0 else { items = new; return } // loads at first width
-        defer { noteMovement() } // still hidden? rows arriving restart the wait
+        defer {
+            // A chat whose history arrived after the mount: its saved
+            // position's row may only be here now.
+            landInitially()
+            noteMovement() // still hidden? rows arriving restart the wait
+        }
         let old = items
         let oldIDs = old.map(\.id), newIDs = new.map(\.id)
         programmatic += 1
@@ -383,6 +405,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     fileprivate func scrollToEnd() {
         isFollowing = true
+        controller?.readingAnchor = nil
         // AppKit keeps an ESTIMATED height for an inserted row it isn't
         // showing, and asks for the real one only once the row comes into
         // view — so for a reader scrolled back, the end is short until we're
@@ -453,6 +476,33 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         lastOriginY = clip.origin.y
         guard programmatic == 0, originMoved else { return }
         isFollowing = maxOffset - clip.minY < 8
+        initialPending = false // the reader has taken over
+        updateReading()
+    }
+
+    // Open on the saved reading position if its row is here: that row's top
+    // where it was, before anything draws. false = no anchor (or not yet).
+    @discardableResult
+    private func landInitially() -> Bool {
+        guard initialPending, let a = controller?.initialAnchor,
+              let row = items.firstIndex(where: { $0.id == a.id }) else { return false }
+        initialPending = false
+        isFollowing = false
+        setOffset(table.rect(ofRow: row).minY - a.fraction * scrollView.contentView.bounds.height)
+        // Clamped to the end (the anchor was near the bottom): that IS following.
+        if maxOffset - scrollView.contentView.bounds.minY < 8 { isFollowing = true }
+        updateReading()
+        return true
+    }
+
+    private func updateReading() {
+        guard let controller else { return }
+        guard !isFollowing, let a = captureAnchor() else {
+            if isFollowing { controller.readingAnchor = nil }
+            return
+        }
+        let clipH = max(1, scrollView.contentView.bounds.height)
+        controller.readingAnchor = FeedTableAnchor(id: a.id, fraction: -a.delta / clipH)
     }
 
     // A new width re-wraps every row: drop the measured heights (they're keyed
@@ -463,7 +513,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             guard w > 1 else { return }
             width = w
             table.reloadData()
-            scrollToEnd()
+            if !landInitially() { scrollToEnd() }
             noteMovement()
             return
         }
