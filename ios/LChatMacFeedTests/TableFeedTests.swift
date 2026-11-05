@@ -254,3 +254,121 @@ final class TableFeedTests: MacFeedTestCase {
     }
 }
 
+
+// 🤖 A chat SWITCH the way NativeChatView does one: both feeds in a ZStack
+// keyed by thread, the outgoing one held on top until the incoming one
+// settles (or 0.4s), and the frosted header riding over the feed as a top
+// safe-area inset. Records the incoming transcript from the moment the
+// outgoing cover drops — what the reader actually sees.
+@MainActor
+final class TableSwitchTests: MacFeedTestCase {
+    final class Switcher: ObservableObject {
+        @Published var current = 0
+        @Published var outgoing: Int?
+        var gen = 0
+    }
+
+    private struct SwitchHost: View {
+        @ObservedObject var s: Switcher
+        @EnvironmentObject var app: MacAppState
+        let feeds: [(ChatFeedModel, ChatThread)]
+        private var mounted: [Int] {
+            var ids = [s.current]
+            if let o = s.outgoing, o != s.current { ids.append(o) }
+            return ids
+        }
+        private func feedView(_ i: Int) -> some View {
+            let s = self.s
+            let (model, thread) = feeds[i]
+            return NativeFeedView(model: model, thread: thread, myUserId: "me",
+                                  isGroup: false, isActive: true, roster: [], app: app,
+                                  mentionAvatar: { _ in nil },
+                                  onSettled: { if i == s.current { s.outgoing = nil } })
+                .id(thread.id)
+                .zIndex(i == s.outgoing ? 1 : 0)
+        }
+        var body: some View {
+            ZStack {
+                ForEach(mounted, id: \.self) { i in feedView(i) }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Color.gray.opacity(0.2).frame(height: 52) // the frosted header
+            }
+        }
+    }
+
+    override func setUp() {
+        super.setUp()
+        // TEST_RUNNER_SWITCH_ENGINE=stack runs it against the SwiftUI stack —
+        // the control that shows this test sees the hop Paul reported.
+        NativeFeedView._testForceTable = ProcessInfo.processInfo.environment["SWITCH_ENGINE"] != "stack"
+        FeedTableCoordinator._testForgetHeights()
+    }
+
+    override func tearDown() {
+        NativeFeedView._testForceTable = nil
+        super.tearDown()
+    }
+
+    private func feed(_ id: String, base: Int64) -> (ChatFeedModel, ChatThread) {
+        var rows: [ChatFeedModel.Message] = []
+        for i in 0..<60 {
+            let text: String = i % 5 == 0 ? wall(lines: 3) : "Message \(i) in \(id)"
+            let msgID: Int64 = base + Int64(i)
+            rows.append(message(msgID, text, mine: i % 3 == 0))
+        }
+        let (model, _) = makeModel(rows)
+        let thread = ChatThread(id: id, kind: "dm", title: id, preview: "", lastAt: 0, unread: false,
+                                pinned: false, hidden: false, members: [], threadKeyB64: "")
+        return (model, thread)
+    }
+
+    func testSwitchingShowsNoMotionAfterTheCoverDrops() {
+        let s = Switcher()
+        let feeds = [feed("A", base: 10_000), feed("B", base: 50_000)]
+        let app = MacAppState()
+        let host = NSHostingView(rootView: SwitchHost(s: s, feeds: feeds).environmentObject(app))
+        let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 600, height: 700),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+        w.contentView = host
+        w.orderFront(nil)
+        window = w
+        pump(1.5)
+
+        FeedScrollView._testFlashes = 0
+        for round in 0..<4 {
+            s.outgoing = s.current
+            s.current ^= 1
+            s.gen += 1
+            let gen = s.gen
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if s.gen == gen { s.outgoing = nil } }
+            var seen: [(docH: CGFloat, offset: CGFloat, insetTop: CGFloat, clipH: CGFloat)] = []
+            let until = Date().addingTimeInterval(1.2)
+            while Date() < until {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+                // Visible = the cover has dropped: only the incoming feed is mounted.
+                guard s.outgoing == nil else { continue }
+                // The transcript: the one tall scroll view left (either
+                // container — the composer's views are short).
+                var tall: [NSScrollView] = []
+                func walk(_ v: NSView) {
+                    if let sv = v as? NSScrollView, sv.frame.height > 300 { tall.append(sv) }
+                    v.subviews.forEach(walk)
+                }
+                walk(host)
+                guard tall.count == 1, let sv = tall.first, let doc = sv.documentView,
+                      doc.frame.height > sv.contentView.bounds.height else { continue }
+                seen.append((doc.frame.height, sv.contentView.bounds.origin.y,
+                             sv.contentInsets.top, sv.contentView.bounds.height))
+            }
+            guard let first = seen.first, let last = seen.last else {
+                XCTFail("round \(round): the incoming feed never showed alone"); continue
+            }
+            XCTAssertEqual(first.docH, last.docH, accuracy: 0.5, "round \(round): rows re-laid after reveal")
+            XCTAssertEqual(first.clipH, last.clipH, accuracy: 0.5, "round \(round): the viewport changed after reveal")
+            XCTAssertEqual(first.offset, last.offset, accuracy: 0.5,
+                           "round \(round): the transcript moved after reveal (\(first.offset) → \(last.offset)); insetTop \(first.insetTop) → \(last.insetTop)")
+        }
+        XCTAssertEqual(FeedScrollView._testFlashes, 0)
+    }
+}
