@@ -144,6 +144,13 @@ type addInstanceOpts struct {
 	Replication string
 	UnitTmpl    string // default "lchat@"
 	RouterUnit  string // default "lchat-router"
+	// Readopt re-registers a space `lchat remove` took out of service, from
+	// what it deliberately left behind (runReadopt): the existing env file is
+	// MERGED, never rewritten — every key it holds survives (push-relay token,
+	// `lchat env set` keys), generated keys only fill what's missing; the
+	// existing live symlink is kept rather than re-pointed at this binary's
+	// version; and no setup invite is minted (the space is already set up).
+	Readopt bool
 }
 
 // sanitizeGroupName makes an untrusted display name safe to carry in the
@@ -268,6 +275,15 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 	env := instanceEnvMap(token, opts.AppStoreURL, opts.HomeOrigin,
 		opts.PushRelayURL, opts.PushRelayToken, opts.Entitlement, opts.GroupName)
 	envPath := filepath.Join(instanceDataDir, host+".env")
+	if opts.Readopt {
+		kept, err := readEnvFile(envPath)
+		if err != nil {
+			return nil, fmt.Errorf("readopt: read %s: %v", envPath, err)
+		}
+		for k, v := range kept {
+			env[k] = v // the kept file wins: readopt never changes a value
+		}
+	}
 	if err := writeEnvFile(envPath, env); err != nil {
 		return nil, fmt.Errorf("write env file: %v", err)
 	}
@@ -285,12 +301,19 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 	// The instance's unit execs /opt/lchat/live/<host>; stage the running control
 	// binary and point that symlink at it, so ExecStart resolves on first start.
 	// A fresh instance therefore runs whatever build the operator's `lchat` is.
-	ver, err := ensureSelfStaged()
-	if err != nil {
-		return nil, fmt.Errorf("stage binary: %v", err)
+	ver := ""
+	if opts.Readopt {
+		// The build the space last ran: `lchat remove` leaves its live link.
+		ver, _ = liveVersion(host)
 	}
-	if err := pointLive(host, ver); err != nil {
-		return nil, fmt.Errorf("point live symlink: %v", err)
+	if ver == "" {
+		var err error
+		if ver, err = ensureSelfStaged(); err != nil {
+			return nil, fmt.Errorf("stage binary: %v", err)
+		}
+		if err := pointLive(host, ver); err != nil {
+			return nil, fmt.Errorf("point live symlink: %v", err)
+		}
 	}
 	route.Version = ver
 
@@ -363,6 +386,9 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 	// Minting can only fail against an unhealthy instance (we just health-checked),
 	// but if it does the admin link still bootstraps the old way.
 	res := &addInstanceResult{Host: host, AdminToken: token}
+	if opts.Readopt {
+		return res, nil // an existing space: no setup link
+	}
 	res.SetupLink, res.SetupErr = mintSetupInvite(socketClient(socket), "http://lchat", "https://"+host, token)
 	if res.SetupErr != nil {
 		// A hibernating instance may live behind the local socket in name only:
@@ -1690,4 +1716,55 @@ func markInstanceFailed(reg *Registry, host, unit, reason string) {
 		r.LastError = reason
 		_ = reg.upsert(*r)
 	}
+}
+
+// runReadopt: `lchat readopt <host> [--hibernate] [--home-region r]
+// [--replication c] [--canary]` — put a space `lchat remove` took out of
+// service back, losslessly. remove deliberately keeps /data/<host>.env, the
+// DB (and, for a hibernating space, its S3 replica) and the live symlink, so
+// readopt rebuilds the route from those: the admin token and every other key
+// come from the kept env file, unchanged (add-instance would rewrite it). The
+// route's own facts (hibernate, home region, replication, canary) aren't in
+// the env file — pass them as they were (ops carloku fleet move records the
+// row before it removes one). The undo for a Carloku fleet move.
+func runReadopt(args []string) {
+	fs := flag.NewFlagSet("readopt", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
+	routerUnit := fs.String("router-unit", envOr("LCHAT_ROUTER_UNIT", "lchat-router"), "router systemd unit to reload")
+	hibernate := fs.Bool("hibernate", false, "the space was activator-managed (as `lchat instances` showed it)")
+	homeRegion := fs.String("home-region", "", "the space's home_region, if it had one")
+	replication := fs.String("replication", "", "its replication class, if it had one")
+	canary := fs.Bool("canary", false, "the space was flagged a canary")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("readopt: invalid host %q", host)
+	}
+	envPath := filepath.Join(instanceDataDir, host+".env")
+	kept, err := readEnvFile(envPath)
+	if err != nil {
+		die("readopt: %s has no kept env file (%v) — nothing to readopt; add-instance creates a space", host, err)
+	}
+	tok := kept["LCHAT_ADMIN_TOKEN"]
+	if tok == "" {
+		die("readopt: %s holds no LCHAT_ADMIN_TOKEN — refusing to mint a new one over a kept space", envPath)
+	}
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("readopt: open registry: %v", err)
+	}
+	if rt, _ := reg.get(host); rt != nil && rt.Status == "ready" {
+		die("readopt: %s is already routed here", host)
+	}
+	res, err := addInstance(reg, addInstanceOpts{
+		Host: host, AdminToken: tok,
+		Hibernate: *hibernate, HomeRegion: *homeRegion, Replication: *replication, Canary: *canary,
+		UnitTmpl: *unitTmpl, RouterUnit: *routerUnit, Readopt: true,
+	})
+	if err != nil {
+		die("readopt %s: %v", host, err)
+	}
+	fmt.Printf("readopted %s (route restored from its kept env; admin token and settings unchanged)\n", res.Host)
 }
