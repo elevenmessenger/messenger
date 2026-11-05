@@ -1292,8 +1292,15 @@ struct NativeFeedView: View {
         ) { i in
             FeedTableItem(id: feed[i].viewID, key: rowKey(feed[i], previous: i > 0 ? feed[i - 1] : nil))
         }
-        return FeedTableView(items: items, controller: table) { i in
-            row(feed[i], previous: i > 0 ? feed[i - 1] : nil, proxy: nil)
+        // 🤖 The typing bubble is a PERMANENT last row, near-zero height while
+        // nobody types (the iOS feed's lesson): typing beats come constantly
+        // in agent chats, and a row that came and went made every one a
+        // structural change. Arrivals land just above it.
+        let typing = TypingRowKey(names: model.typing, isGroup: isGroup, themeName: themeName,
+                                  chatFontSize: chatFontSize)
+        let rows = items + [FeedTableItem(id: Self.typingRowID, key: typing)]
+        return FeedTableView(items: rows, controller: table) { i in
+            tableRow(i, feed: feed)
                 .environment(\.chatFontSize, chatFontSize)
                 .environment(\.mentionIndex, model.mentionIndex)
                 .environment(\.messageMenuScope, menuScope)
@@ -1337,6 +1344,32 @@ struct NativeFeedView: View {
                 .padding(.trailing, 10 + scrollerInset)
                 .padding(.bottom, 10)
             }
+        }
+    }
+
+    private static let typingRowID = Int64.min
+    private struct TypingRowKey: Equatable {
+        let names: [String]
+        let isGroup: Bool
+        let themeName: String
+        let chatFontSize: CGFloat
+    }
+
+    // Row `i` of the table: a message, or (past the last one) the typing row.
+    @ViewBuilder
+    private func tableRow(_ i: Int, feed: [ChatFeedModel.Message]) -> some View {
+        if i < feed.count {
+            row(feed[i], previous: i > 0 ? feed[i - 1] : nil, proxy: nil)
+        } else if !model.typing.isEmpty {
+            // The stack's typing row, verbatim (feedRows).
+            HStack(spacing: 0) {
+                TypingBubble(theme: theme,
+                             label: isGroup ? typingSummary(model.typing) : nil)
+                Spacer(minLength: 48)
+            }
+            .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
+        } else {
+            Color.clear.frame(height: 0)
         }
     }
 
