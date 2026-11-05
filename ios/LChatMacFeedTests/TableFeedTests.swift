@@ -268,6 +268,76 @@ final class TableFeedTests: MacFeedTestCase {
         XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2, "the newest message, including what arrived")
     }
 
+    // ---- gather's row hover, driven by the table's one tracking area -------
+
+    private func withGather(_ body: () -> Void) {
+        let saved = UserDefaults.standard.object(forKey: "nativeTheme")
+        UserDefaults.standard.set("gather", forKey: "nativeTheme")
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: "nativeTheme") }
+            else { UserDefaults.standard.removeObject(forKey: "nativeTheme") }
+        }
+        body()
+    }
+
+    // The window point at the middle of a table row.
+    private func point(ofRow row: Int, _ sv: NSScrollView) -> NSPoint {
+        let t = sv.documentView as! NSTableView
+        let r = t.rect(ofRow: row)
+        return t.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+    }
+
+    // Moving between rows re-runs the hover chrome of the row left and the row
+    // entered — nothing else, and nothing is re-measured (hover is overlay
+    // chrome: it must never resize a row or move the transcript).
+    func testHoverMovesBetweenRowsWithoutRelayout() {
+        withGather {
+            let (model, thread) = makeModel(history())
+            guard let sv = mount(model, thread) as? FeedScrollView,
+                  let t = sv.documentView as? NSTableView else { return XCTFail("no table") }
+            let a = t.numberOfRows - 3, b = t.numberOfRows - 4
+            let before = offset(sv)
+            FeedTableCoordinator._testRowsMeasured = 0
+
+            MessageRowHover._testBodyRuns = 0
+            sv._testHover(at: point(ofRow: a, sv))
+            pump(0.1)
+            XCTAssertGreaterThanOrEqual(MessageRowHover._testBodyRuns, 1, "the entered row draws its hover")
+            XCTAssertLessThanOrEqual(MessageRowHover._testBodyRuns, 2)
+
+            MessageRowHover._testBodyRuns = 0
+            sv._testHover(at: point(ofRow: b, sv))
+            pump(0.1)
+            XCTAssertGreaterThanOrEqual(MessageRowHover._testBodyRuns, 2, "left and entered")
+            XCTAssertLessThanOrEqual(MessageRowHover._testBodyRuns, 4)
+
+            MessageRowHover._testBodyRuns = 0
+            sv._testHover(at: nil)
+            pump(0.1)
+            XCTAssertGreaterThanOrEqual(MessageRowHover._testBodyRuns, 1, "leaving clears it")
+
+            XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 0, "hover re-measured a row")
+            XCTAssertEqual(offset(sv), before, accuracy: 0.5, "hover moved the transcript")
+        }
+    }
+
+    // Content scrolling under a still pointer moves the hover to the row now
+    // under it — no mouse event fires for that.
+    func testScrollUnderAStillPointerMovesTheHover() {
+        withGather {
+            let (model, thread) = makeModel(history())
+            guard let sv = mount(model, thread) as? FeedScrollView else { return XCTFail("no table") }
+            let p = point(ofRow: (sv.documentView as! NSTableView).numberOfRows - 3, sv)
+            sv._testHover(at: p)
+            pump(0.1)
+            MessageRowHover._testBodyRuns = 0
+            scrollUp(sv, by: 300)
+            pump(0.1)
+            XCTAssertGreaterThanOrEqual(MessageRowHover._testBodyRuns, 2, "the hover followed the scroll")
+            sv._testHover(at: nil)
+        }
+    }
+
     // ---- the typing bubble: a permanent last row --------------------------
 
     private func lastRowHeight(_ sv: NSScrollView) -> CGFloat {

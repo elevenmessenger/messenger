@@ -147,6 +147,11 @@ final class FeedTableController: ObservableObject {
     /// Called when the reader scrolls near the oldest loaded row.
     var onNearTop: (() -> Void)?
 
+    /// The row under the pointer (FeedTableItem.id), or nil once it leaves —
+    /// from ONE tracking area on the table, re-read when the content scrolls
+    /// under a still pointer. Called only when it changes.
+    var onHoverRow: ((Int64?, NSWindow?) -> Void)?
+
     /// False until the transcript has stopped moving after it mounted: rows
     /// loaded at the real width, the composer done settling the viewport, the
     /// newest row landed. A container keeps the table hidden until then, so a
@@ -294,6 +299,9 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         self.table = table
         self.scrollView = sv
         self.items = items
+        table.addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self, userInfo: nil))
         // No rows until the viewport has its real width (frameChanged): a
         // height measured at the placeholder width is thrown away a moment
         // later, so loading early measured the whole history twice.
@@ -462,7 +470,51 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         DispatchQueue.main.asyncAfter(deadline: .now() + (late ? 0 : Self.settleQuiet), execute: work)
     }
 
+    // ---- hover ------------------------------------------------------------
+
+    private var hoveredRow: Int64?
+    #if DEBUG
+    // The harness's stand-in for the real pointer (window coordinates).
+    var _testPointer: NSPoint?
+    #endif
+
+    @objc func mouseEntered(with event: NSEvent) { hover(at: event.locationInWindow) }
+    @objc func mouseMoved(with event: NSEvent) { hover(at: event.locationInWindow) }
+    @objc func mouseExited(with event: NSEvent) { hover(at: nil) }
+
+    // A scroll under a still pointer moves no mouse: re-read what's under it.
+    private func rehover() {
+        #if DEBUG
+        if let p = _testPointer { return hover(at: p) }
+        #endif
+        guard hoveredRow != nil, let window = table.window, window.isKeyWindow,
+              NSEvent.pressedMouseButtons == 0 else { return }
+        hover(at: window.mouseLocationOutsideOfEventStream)
+    }
+
+    #if DEBUG
+    func _testHover(at windowPoint: NSPoint?) {
+        _testPointer = windowPoint
+        hover(at: windowPoint)
+    }
+    #endif
+
+    private func hover(at windowPoint: NSPoint?) {
+        var id: Int64?
+        if let windowPoint {
+            let p = table.convert(windowPoint, from: nil)
+            if table.visibleRect.contains(p) {
+                let row = table.row(at: p)
+                if row >= 0, row < items.count { id = items[row].id }
+            }
+        }
+        guard id != hoveredRow else { return }
+        hoveredRow = id
+        controller?.onHoverRow?(id, table.window)
+    }
+
     @objc private func boundsChanged() {
+        rehover()
         let clip = scrollView.contentView.bounds
         if clip.minY < 400, !nearTopFired, !items.isEmpty, width > 0 {
             nearTopFired = true
@@ -632,6 +684,8 @@ final class FeedScrollView: NSScrollView {
     static var _testFlashes = 0
     /// Whether the container would show the table yet (isSettled).
     var _testIsSettled: Bool { coordinatorRef?.controller?.isSettled ?? false }
+    /// Stand in for the pointer at a window point (nil = gone).
+    func _testHover(at windowPoint: NSPoint?) { coordinatorRef?._testHover(at: windowPoint) }
     #endif
     override func flashScrollers() {
         #if DEBUG
