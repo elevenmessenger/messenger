@@ -71,6 +71,12 @@ type modBrakes struct {
 	dmsNew *modLimiter
 	// member invites minted: burst 10, ~20/day.
 	invites *modLimiter
+	// open-join-link knocks (joinlinks.go), keyed by IP bucket: burst 5,
+	// ~5/hour — a person knocks once; a script knocks all day.
+	knocksIP *modLimiter
+	// …and keyed by link: burst 30, ~60/hour, so a botnet spread across IPs
+	// still can't bury one link's queue.
+	knocksLink *modLimiter
 }
 
 func newModBrakes() *modBrakes {
@@ -79,6 +85,9 @@ func newModBrakes() *modBrakes {
 		dms:      newModLimiter(8, 10.0/3600),
 		dmsNew:   newModLimiter(3, 3.0/3600),
 		invites:  newModLimiter(10, 20.0/86400),
+
+		knocksIP:   newModLimiter(5, 5.0/3600),
+		knocksLink: newModLimiter(30, 60.0/3600),
 	}
 }
 

@@ -579,6 +579,45 @@ CREATE TABLE IF NOT EXISTS audit_log (
   report_id  TEXT NOT NULL DEFAULT '',
   detail     TEXT NOT NULL DEFAULT ''
 );
+-- Open join links (docs/open-join-links.md): reusable "ask to join" links.
+-- A link id is a lookup handle, never a secret, and the label is admin-set
+-- branding-class text shown only to admins. approval is 'manual' (the only
+-- mode slice 1 accepts) or 'auto'.
+CREATE TABLE IF NOT EXISTS join_links (
+  id         TEXT PRIMARY KEY,
+  label      TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL DEFAULT 0,
+  max_joins  INTEGER NOT NULL DEFAULT 0,
+  joins      INTEGER NOT NULL DEFAULT 0,
+  approval   TEXT NOT NULL DEFAULT 'manual',
+  paused     INTEGER NOT NULL DEFAULT 0,
+  revoked_at INTEGER NOT NULL DEFAULT 0
+);
+-- A knock on an open link: the joiner's public key and the hash of their
+-- pending token (approval re-uses that hash as their device token). The
+-- joiner's name and note live only in join_request_blobs, sealed to each admin.
+CREATE TABLE IF NOT EXISTS join_requests (
+  id         TEXT PRIMARY KEY,
+  link_id    TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'pending',
+  decided_by TEXT NOT NULL DEFAULT '',
+  decided_at INTEGER NOT NULL DEFAULT 0,
+  user_id    TEXT NOT NULL DEFAULT ''
+);
+-- One live request per keypair: two racing knocks with the same key can't
+-- both queue (and so can't both be approved into twin accounts).
+CREATE UNIQUE INDEX IF NOT EXISTS join_requests_pending_key ON join_requests(public_key) WHERE status = 'pending';
+CREATE TABLE IF NOT EXISTS join_request_blobs (
+  request_id TEXT NOT NULL,
+  admin_id   TEXT NOT NULL,
+  blob       TEXT NOT NULL,
+  PRIMARY KEY (request_id, admin_id)
+);
 -- per-user read watermark: the time of the newest message that user has read in
 -- a thread, so "read here" clears the unread dot on their other devices too.
 -- A timestamp only — no content, and it never affects other members.
@@ -977,6 +1016,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 		// column). Written at claim time; the report queue shows it so a
 		// problem member's way in is visible.
 		"ALTER TABLE users ADD COLUMN invited_by TEXT NOT NULL DEFAULT ''",
+		// Open-link lineage (docs/open-join-links.md): the join link a member
+		// knocked through ('' for everyone else). Lives on the user so it
+		// outlasts the request row, which is purged once decided.
+		"ALTER TABLE users ADD COLUMN joined_via TEXT NOT NULL DEFAULT ''",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -2013,6 +2056,11 @@ func (db *DB) removeUser(id string) error {
 		{"DELETE FROM messages WHERE author_hash = ?", []any{id}},
 		{"DELETE FROM scheduled_messages WHERE author_id = ?", []any{id}},
 		{"DELETE FROM push_subscriptions WHERE user_id = ?", []any{id}},
+		// Open join links: the request that let them in (its status poll
+		// would otherwise keep answering "approved" for a dead id), and any
+		// intros sealed to them as an admin — nobody else can open those.
+		{"DELETE FROM join_requests WHERE user_id = ?", []any{id}},
+		{"DELETE FROM join_request_blobs WHERE admin_id = ?", []any{id}},
 		{"DELETE FROM users WHERE id = ?", []any{id}},
 	} {
 		if _, err := tx.Exec(s.q, s.arg...); err != nil {
@@ -5393,4 +5441,346 @@ func (db *DB) journalRowsForMsg(msgID int64) ([]JournalRow, error) {
 func (db *DB) setThreadReplyTypes(threadID, replyTypes string) error {
 	_, err := db.sql.Exec("UPDATE threads SET reply_types = ? WHERE id = ?", replyTypes, threadID)
 	return err
+}
+
+// ---- open join links (docs/open-join-links.md) ---------------------------
+
+// JoinLink is one reusable "ask to join" link and its policy. Pending counts
+// the knocks still waiting on an admin.
+type JoinLink struct {
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	CreatedBy string `json:"created_by"`
+	CreatedAt int64  `json:"created_at"`
+	ExpiresAt int64  `json:"expires_at,omitempty"`
+	MaxJoins  int    `json:"max_joins,omitempty"`
+	Joins     int    `json:"joins"`
+	Approval  string `json:"approval"`
+	Paused    bool   `json:"paused"`
+	RevokedAt int64  `json:"revoked_at,omitempty"`
+	Pending   int    `json:"pending"`
+}
+
+// closedReason says why a link can't take knocks right now ("" = open). The
+// reasons are coarse on purpose: a link id is a handle, not a secret, so
+// telling the joiner "expired" vs "full" leaks nothing worth hiding.
+func (l JoinLink) closedReason(now int64) string {
+	switch {
+	case l.RevokedAt != 0 || l.Paused:
+		return "closed"
+	case l.ExpiresAt != 0 && now >= l.ExpiresAt:
+		return "expired"
+	case l.MaxJoins != 0 && l.Joins >= l.MaxJoins:
+		return "full"
+	}
+	return ""
+}
+
+const joinLinkCols = `l.id, l.label, l.created_by, l.created_at, l.expires_at, l.max_joins,
+	l.joins, l.approval, l.paused, l.revoked_at,
+	(SELECT COUNT(*) FROM join_requests r WHERE r.link_id = l.id AND r.status = 'pending')`
+
+func scanJoinLink(sc interface{ Scan(...any) error }) (JoinLink, error) {
+	var l JoinLink
+	var paused int
+	err := sc.Scan(&l.ID, &l.Label, &l.CreatedBy, &l.CreatedAt, &l.ExpiresAt, &l.MaxJoins,
+		&l.Joins, &l.Approval, &paused, &l.RevokedAt, &l.Pending)
+	l.Paused = paused != 0
+	return l, err
+}
+
+func (db *DB) createJoinLink(label, createdBy string, expiresAt int64, maxJoins int) (string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	_, err = db.sql.Exec(
+		"INSERT INTO join_links(id, label, created_by, created_at, expires_at, max_joins) VALUES(?, ?, ?, ?, ?, ?)",
+		id, label, createdBy, time.Now().Unix(), expiresAt, maxJoins)
+	return id, err
+}
+
+func (db *DB) getJoinLink(id string) (JoinLink, bool, error) {
+	l, err := scanJoinLink(db.sql.QueryRow("SELECT "+joinLinkCols+" FROM join_links l WHERE l.id = ?", id))
+	if err == sql.ErrNoRows {
+		return JoinLink{}, false, nil
+	}
+	return l, err == nil, err
+}
+
+// listJoinLinks returns every link, live ones first, newest first.
+func (db *DB) listJoinLinks() ([]JoinLink, error) {
+	rows, err := db.sql.Query("SELECT " + joinLinkCols + " FROM join_links l ORDER BY (l.revoked_at != 0), l.created_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []JoinLink{}
+	for rows.Next() {
+		l, err := scanJoinLink(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// updateJoinLink rewrites a link's editable policy in one statement.
+func (db *DB) updateJoinLink(l JoinLink) error {
+	paused := 0
+	if l.Paused {
+		paused = 1
+	}
+	_, err := db.sql.Exec("UPDATE join_links SET label = ?, expires_at = ?, max_joins = ?, paused = ? WHERE id = ?",
+		l.Label, l.ExpiresAt, l.MaxJoins, paused, l.ID)
+	return err
+}
+
+// revokeJoinLink kills a link for good (rotate mints its successor). Its
+// pending requests stay queued for an admin to decide on.
+func (db *DB) revokeJoinLink(id string) (bool, error) {
+	res, err := db.sql.Exec("UPDATE join_links SET revoked_at = ? WHERE id = ? AND revoked_at = 0", time.Now().Unix(), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// rotateJoinLink mints a successor with the same label and policy, then
+// revokes the old link, in one transaction so there's never a moment with
+// both or neither live.
+func (db *DB) rotateJoinLink(id, actor string) (string, bool, error) {
+	newID, err := randToken()
+	if err != nil {
+		return "", false, err
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	res, err := tx.Exec("UPDATE join_links SET revoked_at = ? WHERE id = ? AND revoked_at = 0", now, id)
+	if err != nil {
+		return "", false, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return "", false, nil
+	}
+	// The join count resets: a cap reads "N of M joins" on the link members
+	// can actually use, and the old link's joins stay on its own row.
+	if _, err := tx.Exec(`INSERT INTO join_links(id, label, created_by, created_at, expires_at, max_joins, approval, paused)
+		SELECT ?, label, ?, ?, expires_at, max_joins, approval, paused FROM join_links WHERE id = ?`,
+		newID, actor, now, id); err != nil {
+		return "", false, err
+	}
+	return newID, true, tx.Commit()
+}
+
+// How long a decided request (and a never-decided one) is kept. Decided rows
+// live long enough for the joiner's page to read the outcome; their sealed
+// intros are deleted at decision time, so only the status lingers, and
+// lineage survives on users.joined_via.
+const (
+	joinDecidedKeep = 7 * 24 * time.Hour
+	joinPendingKeep = 30 * 24 * time.Hour
+)
+
+// purgeJoinRequests drops expired rows. Called lazily from the knock and
+// queue paths rather than on a timer: the table only grows through those.
+func (db *DB) purgeJoinRequests() {
+	now := time.Now()
+	decided := now.Add(-joinDecidedKeep).Unix()
+	pending := now.Add(-joinPendingKeep).Unix()
+	_, _ = db.sql.Exec(`DELETE FROM join_request_blobs WHERE request_id IN
+		(SELECT id FROM join_requests WHERE status = 'pending' AND created_at < ?)`, pending)
+	_, _ = db.sql.Exec(`DELETE FROM join_requests WHERE (status = 'pending' AND created_at < ?)
+		OR (status != 'pending' AND decided_at < ?)`, pending, decided)
+}
+
+// joinKeyInUse reports whether a public key already belongs to a member or to
+// a still-pending request, so one keypair can't knock twice or knock its way
+// into a second account.
+func (db *DB) joinKeyInUse(publicKey string) bool {
+	var x int
+	if db.sql.QueryRow("SELECT 1 FROM users WHERE public_key = ?", publicKey).Scan(&x) == nil {
+		return true
+	}
+	return db.sql.QueryRow("SELECT 1 FROM join_requests WHERE public_key = ? AND status = 'pending'", publicKey).Scan(&x) == nil
+}
+
+func (db *DB) pendingJoinRequests(linkID string) int {
+	var n int
+	q, args := "SELECT COUNT(*) FROM join_requests WHERE status = 'pending'", []any{}
+	if linkID != "" {
+		q, args = q+" AND link_id = ?", append(args, linkID)
+	}
+	db.sql.QueryRow(q, args...).Scan(&n)
+	return n
+}
+
+// createJoinRequest records a knock with its per-admin sealed intros and
+// returns the request id plus the joiner's pending token (only its hash is
+// stored).
+func (db *DB) createJoinRequest(linkID, publicKey string, blobs map[string]string) (string, string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", "", err
+	}
+	tok, err := randToken()
+	if err != nil {
+		return "", "", err
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		"INSERT INTO join_requests(id, link_id, public_key, token_hash, created_at) VALUES(?, ?, ?, ?, ?)",
+		id, linkID, publicKey, hashToken(tok), time.Now().Unix()); err != nil {
+		return "", "", err
+	}
+	for adminID, blob := range blobs {
+		if _, err := tx.Exec("INSERT INTO join_request_blobs(request_id, admin_id, blob) VALUES(?, ?, ?)",
+			id, adminID, blob); err != nil {
+			return "", "", err
+		}
+	}
+	return id, tok, tx.Commit()
+}
+
+// JoinRequest is a knock as an admin's queue sees it: Blob is the CALLER's
+// sealed copy of the joiner's name and note.
+type JoinRequest struct {
+	ID        string `json:"id"`
+	LinkID    string `json:"link_id"`
+	LinkLabel string `json:"link_label"`
+	PublicKey string `json:"public_key"`
+	CreatedAt int64  `json:"created_at"`
+	Status    string `json:"status"`
+	Blob      string `json:"blob,omitempty"`
+}
+
+// listJoinRequests returns the pending queue, oldest first (first come, first
+// served), each row carrying forAdminID's own sealed intro.
+func (db *DB) listJoinRequests(forAdminID string) ([]JoinRequest, error) {
+	rows, err := db.sql.Query(`
+		SELECT r.id, r.link_id, COALESCE(l.label, ''), r.public_key, r.created_at, r.status,
+		  COALESCE((SELECT blob FROM join_request_blobs b WHERE b.request_id = r.id AND b.admin_id = ?), '')
+		FROM join_requests r LEFT JOIN join_links l ON l.id = r.link_id
+		WHERE r.status = 'pending'
+		ORDER BY r.created_at, r.id`, forAdminID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []JoinRequest{}
+	for rows.Next() {
+		var q JoinRequest
+		if err := rows.Scan(&q.ID, &q.LinkID, &q.LinkLabel, &q.PublicKey, &q.CreatedAt, &q.Status, &q.Blob); err != nil {
+			return nil, err
+		}
+		out = append(out, q)
+	}
+	return out, rows.Err()
+}
+
+// joinRequestStatus answers the joiner's poll, keyed by their pending token.
+func (db *DB) joinRequestStatus(token string) (status, userID string, ok bool) {
+	err := db.sql.QueryRow("SELECT status, user_id FROM join_requests WHERE token_hash = ?", hashToken(token)).
+		Scan(&status, &userID)
+	return status, userID, err == nil
+}
+
+var (
+	errJoinDecided  = errors.New("join request already decided")
+	errJoinBanned   = errors.New("join request's key is banned")
+	errJoinKeyTaken = errors.New("join request's key already belongs to a member")
+)
+
+// approveJoinRequest turns a pending knock into a member, in one transaction:
+// a fresh user (no plaintext name — they publish theirs under the instance key
+// once they're in), a device token whose hash is the joiner's pending token's
+// (so the token they already hold simply starts working), lineage, and the
+// link's join count. The sealed intro is deleted. The caller registers the
+// public key and default-group memberships afterwards, through the same
+// helpers an invite claim uses.
+func (db *DB) approveJoinRequest(id, actor string) (userID, publicKey string, err error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+	var linkID, tokenHash, status string
+	if err := tx.QueryRow("SELECT link_id, public_key, token_hash, status FROM join_requests WHERE id = ?", id).
+		Scan(&linkID, &publicKey, &tokenHash, &status); err != nil {
+		return "", "", err
+	}
+	if status != "pending" {
+		return "", "", errJoinDecided
+	}
+	// A key banned after it knocked stays out (setPubkey's gate, applied here
+	// because approval registers the key itself) — and so does one some
+	// member registered meanwhile: one keypair, one account.
+	var x int
+	if tx.QueryRow("SELECT 1 FROM bans WHERE public_key = ?", publicKey).Scan(&x) == nil {
+		return "", "", errJoinBanned
+	}
+	if tx.QueryRow("SELECT 1 FROM users WHERE public_key = ?", publicKey).Scan(&x) == nil {
+		return "", "", errJoinKeyTaken
+	}
+	userID, err = randToken()
+	if err != nil {
+		return "", "", err
+	}
+	now := time.Now().Unix()
+	// invited_by holds a member id or ''; the break-glass console isn't one.
+	invitedBy := actor
+	if actor == "console" {
+		invitedBy = ""
+	}
+	for _, st := range []struct {
+		q    string
+		args []any
+	}{
+		{"INSERT INTO users(id, label, created_at, invited_by, joined_via) VALUES(?, '', ?, ?, ?)", []any{userID, now, invitedBy, linkID}},
+		{"INSERT INTO device_tokens(token_hash, user_id, label, created_at) VALUES(?, ?, 'open link', ?)", []any{tokenHash, userID, now}},
+		{"UPDATE join_requests SET status = 'approved', decided_by = ?, decided_at = ?, user_id = ? WHERE id = ?", []any{actor, now, userID, id}},
+		{"UPDATE join_links SET joins = joins + 1 WHERE id = ?", []any{linkID}},
+		{"DELETE FROM join_request_blobs WHERE request_id = ?", []any{id}},
+	} {
+		if _, err := tx.Exec(st.q, st.args...); err != nil {
+			return "", "", err
+		}
+	}
+	return userID, publicKey, tx.Commit()
+}
+
+// declineJoinRequest marks a knock declined and deletes its sealed intro. The
+// status row stays for joinDecidedKeep so the joiner's page can say so.
+func (db *DB) declineJoinRequest(id, actor string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE join_requests SET status = 'declined', decided_by = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
+		actor, time.Now().Unix(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		var x int
+		if tx.QueryRow("SELECT 1 FROM join_requests WHERE id = ?", id).Scan(&x) != nil {
+			return sql.ErrNoRows
+		}
+		return errJoinDecided
+	}
+	if _, err := tx.Exec("DELETE FROM join_request_blobs WHERE request_id = ?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
