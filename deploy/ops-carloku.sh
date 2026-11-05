@@ -6,7 +6,7 @@
 #
 #   ./deploy/ops carloku deploy [app] [--label "one line"]
 #   ./deploy/ops carloku status [app]
-#   ./deploy/ops carloku bots   [app]      (LCHAT_ADMIN_TOKEN=<the space's>)
+#   ./deploy/ops carloku bots   [app] --space <host> [--bots-app <a>] [--place fleet/<f>]   (LCHAT_ADMIN_TOKEN=<the space's>)
 #   ./deploy/ops carloku fleet  <verb> …   (our own boxes as a Carloku fleet — ops-carloku-fleet.sh)
 #
 # app defaults to `proving`, the throwaway proving-ground space.
@@ -29,17 +29,20 @@ root="$(cd "$here/.." && pwd)"
 ACCOUNT="${CARLOKU_ACCOUNT:-eleven}"
 # Throwaway apps may take a branch build (like a pinned canary); every other
 # app ships landed main only — the same rule as `ops publish`.
-SCRATCH_APPS="${CARLOKU_SCRATCH_APPS:-proving}"
+SCRATCH_APPS="${CARLOKU_SCRATCH_APPS:-proving proving-bots}"
 
 die() { echo "ops carloku: $*" >&2; exit 1; }
 usage() { sed -n '7,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 [ "$cmd" = fleet ] && exec "$here/ops-carloku-fleet.sh" "$@"
-APP="proving" LABEL=""
+APP="proving" LABEL="" SPACE="" BOTS_APP="" PLACE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --label) LABEL="${2:-}"; shift 2 ;;
+    --space) SPACE="${2:-}"; shift 2 ;;
+    --bots-app) BOTS_APP="${2:-}"; shift 2 ;;
+    --place) PLACE="${2:-}"; shift 2 ;;
     -h|--help) usage ;;
     -*) die "unknown flag $1" ;;
     *) APP="$1"; shift ;;
@@ -109,62 +112,63 @@ deploy)
   ;;
 
 bots)
-  # Give the app's (one) space its Claude + Eleven bots, as a CARLOS sidecar:
-  # a worker that runs `lchat bot run` from the app's own release, holds the
-  # bots' keys in its OWN database (replicated by the platform, restored
-  # wherever it wakes — the "<db>#<name>" session paths), and only ever dials
-  # out to the space. Needs the space's admin token in LCHAT_ADMIN_TOKEN, to
-  # mint the two one-time agent invites.
+  # Give a space its Claude + Eleven bots. The bots run as a sidecar of a
+  # SEPARATE bots app (default "<app>-bots"), never of the space's own app:
+  # that app's config bundle is read only by bot sidecars, so the
+  # ANTHROPIC_API_KEY and the one-time invites never reach a chat server
+  # (CLAUDE.md, bots: "the server process never holds a bot key"). One
+  # sidecar per space, named for the space's first label; each bot derives
+  # its space URL, session paths (its own replicated DB) and invite keys from
+  # that name (botsidecar.go). Needs the space's admin token in
+  # LCHAT_ADMIN_TOKEN (it mints the invites); ANTHROPIC_API_KEY, if set,
+  # lands in the bots app's bundle.
   #
-  # Two platform limits shape this, both filed rather than worked around:
-  #   - a sidecar can't yet bind its own config bundle, so its config is the
-  #     APP's — which the space's server process reads too. That rules out
-  #     ANTHROPIC_API_KEY (bots stay on the deterministic command floor) and
-  #     more than one space per app (LCHAT_BASE names one space).
-  #   - the bot's websocket reaches the space through the public edge, so it
-  #     counts as activity: a space with bots doesn't hibernate (true on our
-  #     router boxes today too — docs/planet-scale.md).
+  #   ./deploy/ops carloku bots <app> --space <host> [--bots-app <a>] [--place fleet/<f>]
+  #
+  # --place is honoured only when the bots app is first created — a Carloku
+  # app's placement can never change afterwards.
   [ -n "${LCHAT_ADMIN_TOKEN:-}" ] || die "set LCHAT_ADMIN_TOKEN to the space's admin token (it mints the bots' invites)"
-  [ -z "${ANTHROPIC_API_KEY:-}" ] || die "refusing ANTHROPIC_API_KEY: a sidecar's config is app-wide today, so the space's server would hold it too"
-  spaces="$(hosts)"   # (no mapfile: macOS still ships bash 3.2)
-  n="$(printf '%s\n' "$spaces" | grep -c . || true)"
-  [ "$n" = 1 ] || die "$APP has $n spaces — bots need exactly one until sidecars get their own config bundle"
-  space="$spaces"
-  name="${space%%.*}-bots"
-
+  [ -n "$SPACE" ] || die "name the space: --space <host> (one of: $(hosts | tr '\n' ' '))"
+  BOTS_APP="${BOTS_APP:-$APP-bots}"
+  label="${SPACE%%.*}"; domain="${SPACE#*.}"
+  key="$(printf '%s' "$label" | tr 'a-z-' 'A-Z_')"
+  B=(--account "$ACCOUNT" --app "$BOTS_APP")
   carlos help 2>&1 | grep -qw sidecars || die "this carlos ($("$CARLOS_BIN" version 2>/dev/null)) has no sidecars verb — CARLOS=/path/to/a newer build"
-  carlos sidecars enable -account "$ACCOUNT" -app "$APP" -args "bot run" -no-hibernate -channel edge
-  if ! carlos sidecars ls -account "$ACCOUNT" -app "$APP" 2>/dev/null | grep -qw "$name"; then
-    carlos sidecars create -account "$ACCOUNT" -app "$APP" -channel edge "$name"
-  fi
-  sh="$(carlos sidecars ls -account "$ACCOUNT" -app "$APP" -long 2>/dev/null | grep -o "$name\.[a-z0-9.-]*sidecar\.internal" | head -1)"
-  [ -n "$sh" ] || die "couldn't read the sidecar's host back (carlos sidecars ls -app $APP -long)"
-  db="/data/$sh.db"
 
-  # Invites are minted with this checkout's own lchat (the same HKDF walk the
-  # sidecar redeems with), then sealed; they're one-time, and unset below
-  # once both identities have claimed them. The sidecar runs the APP's
-  # release, so `ops carloku deploy` a build with "<db>#<name>" session
-  # support (internal/client/sessiondb.go) first.
+  # 1. The bots app, its release, its sidecar policy.
+  if ! carlos channels "${B[@]}" >/dev/null 2>&1; then
+    carlos apps create --account "$ACCOUNT" --app "$BOTS_APP" ${PLACE:+--place "$PLACE"}
+  fi
+  "$here/ops-carloku.sh" deploy "$BOTS_APP" --label "bots for $APP"
+  carlos sidecars enable -account "$ACCOUNT" -app "$BOTS_APP" -args "bot run" -no-hibernate -channel edge
+
+  # 2. Its config: the space domain (plain), the model key and this space's
+  #    one-time invites (sealed). Shared by every bot sidecar of the app, and
+  #    by nothing else.
   TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
   (cd "$root" && go build -o "$TMP/lchat" .)
-  inv_claude="$("$TMP/lchat" bot invite -base "https://$space" Claude)"
-  inv_eleven="$("$TMP/lchat" bot invite -base "https://$space" Eleven)"
-  carlos env set "${C[@]}" "LCHAT_BASE=https://$space" \
-    "LCHAT_SESSION=$db#Claude" "LCHAT_ELEVEN_SESSION=$db#Eleven"
-  carlos secrets set "${C[@]}" "LCHAT_INVITE=$inv_claude" "LCHAT_ELEVEN_INVITE=$inv_eleven"
+  inv_claude="$("$TMP/lchat" bot invite -base "https://$SPACE" Claude)"
+  inv_eleven="$("$TMP/lchat" bot invite -base "https://$SPACE" Eleven)"
+  carlos env set "${B[@]}" "LCHAT_SPACE_DOMAIN=$domain"
+  carlos secrets set "${B[@]}" "LCHAT_INVITE_$key=$inv_claude" "LCHAT_ELEVEN_INVITE_$key=$inv_eleven" \
+    ${ANTHROPIC_API_KEY:+"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY"}
   unset inv_claude inv_eleven
 
-  echo "ops carloku: waiting for $name to claim its invites…"
+  # 3. The space's bot sidecar.
+  if ! carlos sidecars ls -account "$ACCOUNT" -app "$BOTS_APP" 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$label"; then
+    carlos sidecars create -account "$ACCOUNT" -app "$BOTS_APP" -channel edge "$label"
+  fi
+
+  say_wait="ops carloku: waiting for $label's bots to claim their invites"
+  echo "$say_wait…"
   deadline=$(( $(date +%s) + 600 ))
-  # Both identities log "connected to <base>" once their session exists.
-  until [ "$(carlos sidecars logs -account "$ACCOUNT" -app "$APP" "$name" 2>/dev/null | grep -c "connected to https://$space")" -ge 2 ]; do
-    [ "$(date +%s)" -lt "$deadline" ] || die "$name didn't connect in 10m — carlos sidecars logs -app $APP $name (the invites stay sealed so a retry can still claim them)"
+  until [ "$(carlos sidecars logs -account "$ACCOUNT" -app "$BOTS_APP" "$label" 2>/dev/null | grep -c "connected to https://$SPACE")" -ge 2 ]; do
+    [ "$(date +%s)" -lt "$deadline" ] || die "$label didn't connect in 10m — carlos sidecars logs -app $BOTS_APP $label (the invites stay sealed so a retry can still claim them)"
     printf '.'; sleep 10
   done
   echo
-  carlos secrets unset "${C[@]}" LCHAT_INVITE LCHAT_ELEVEN_INVITE
-  echo "ops carloku: $space has its bots ($sh); invites spent and unset."
+  carlos secrets unset "${B[@]}" "LCHAT_INVITE_$key" "LCHAT_ELEVEN_INVITE_$key"
+  echo "ops carloku: $SPACE has its bots ($label on $BOTS_APP); invites spent and unset."
   ;;
 
 *) usage ;;

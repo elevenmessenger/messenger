@@ -46,32 +46,20 @@ admin token now logs the real host and **never the token** (a CARLOS host
 ships stdout to the console) — take a space over by seeding
 `LCHAT_ADMIN_TOKEN` as a sealed secret.
 
-**Bots on Carloku** run as a sidecar member: `./deploy/ops carloku bots
-[app]` (with the space's admin token in `LCHAT_ADMIN_TOKEN`) mints the two
-agent invites off-box (`lchat bot invite`), enables an always-on sidecar
-running `bot run` from the app's own release, and points the bots' sessions
-at the sidecar's own database (`LCHAT_SESSION=/data/<sidecar host>.db#Claude`,
-`internal/client/sessiondb.go`) — the one file the platform replicates and
-restores wherever the worker wakes, so a bot's identity survives a move. Two
-platform gaps hold it back, filed rather than worked around:
-[platform#424](https://github.com/carlosframework/platform/issues/424) — a
-provisioned sidecar never adopts a release, so it can't start at all yet —
-and [platform#425](https://github.com/carlosframework/platform/issues/425) —
-a sidecar can't bind its own config bundle, so its config is the app's,
-which the space's server process reads too. Until #425 lands the verb
-refuses `ANTHROPIC_API_KEY` and apps with more than one space.
-
-**Phase 2 — the fleet** (`./deploy/ops carloku fleet …`, dry run until
-`--apply`): `plan` lists every parked space and where its A record points;
-`create` makes the `eleven` fleet and places the app on it; `add-box` registers
-a box (its token to `~/secrets`, never a terminal); `host-env` renders the
-box's `/etc/carlos/host.env`; `move` takes one space off our router and onto
-the fleet box — record, `lchat remove`, wait for the S3 lease to clear, flip its
-A record, verify `x-carlos-version`. `plan` showed every A record on elevenbox,
-so **kepler is reinstalled first** and spaces move onto it with no drain step.
-Two holds: `move` refuses real (non-canary) spaces until rollback is lossless
-(`lchat add-instance` rewrites `/data/<host>.env`), and the app's `11ch.at`
-domain can only be set by the Carloku operator in store mode.
+**Bots on Carloku** run as sidecars of a **separate bots app** (default
+`<app>-bots`), never of the space's own app: `./deploy/ops carloku bots <app>
+--space <host> [--bots-app <a>] [--place fleet/<f>]` (with the space's admin
+token in `LCHAT_ADMIN_TOKEN`). The bots app's config bundle is read only by
+bot sidecars, so the `ANTHROPIC_API_KEY` and the one-time invites never reach
+a chat server. Each sidecar is named for its space's first label and works
+out the rest itself (`botsidecar.go`): its space URL from `LCHAT_SPACE_DOMAIN`,
+its sessions in its own replicated database (`<db>#Claude` / `#Eleven`), and
+its invites from `LCHAT_INVITE_<LABEL>` / `LCHAT_ELEVEN_INVITE_<LABEL>`
+(unset once claimed). This replaced a platform change (sidecars binding their
+own config environment, carlosframework/platform discussion #340), which
+three review rounds couldn't make safe; the separate app needs no platform
+change at all. New spaces later get their bot the same way the platform
+creates the space — an app-held credential calling `carlos sidecars create`.
 
 **Still open in Phase 1:** where webhooks go. `lchat hooks run` serves
 `in.<host>`, two labels under the zone, which CARLOS's one-label host rule
