@@ -1,0 +1,329 @@
+import AppKit
+import SwiftUI
+
+// 🤖 The Mac transcript's next container (docs/feed-engine-spec.md § Containers):
+// an NSScrollView + view-based NSTableView whose cells host SwiftUI rows.
+//
+// Why AppKit: the SwiftUI stack the feed uses today only knows where its rows
+// are after it has laid them out, so landing at the bottom is scroll → check
+// → retry (NativeFeedView's pinUntilSettled / settleBottomGently), and every
+// arrival lays out the whole render window. A table asks for exactly the rows
+// on screen, knows every row's height up front (measured once, cached), and
+// lets an insert and the scroll that follows it happen in one pass.
+//
+// The contract, each pinned by FeedTableTests:
+//   • Rows are identified by `Item.id` — Message.viewID, which never changes
+//     for a row's life. `Item.key` describes what the row DRAWS; a changed key
+//     re-measures and redraws that one row and nothing else.
+//   • Following the newest row is STATE (`isFollowing`), set by the reader's
+//     own scrolling. While following, a tail insert and the scroll to it are
+//     one transaction. While not, nothing the data does moves the reader:
+//     appends, prepends and re-measures all keep the top visible row where
+//     it was.
+//
+// Not wired into NativeFeedView yet — that is the next step, behind a flag.
+
+struct FeedTableItem: Equatable {
+    let id: Int64          // Message.viewID
+    let key: AnyHashable   // what the row draws — changes re-measure the row
+}
+
+/// The handle a container keeps to drive the table: follow state and scrolls.
+@MainActor
+final class FeedTableController {
+    fileprivate weak var coordinator: FeedTableCoordinator?
+
+    /// True while the reader is at the newest row (or hasn't left it).
+    var isFollowing: Bool { coordinator?.isFollowing ?? true }
+
+    func scrollToEnd() { coordinator?.scrollToEnd() }
+
+    /// Brings the row with this id into view, `fraction` of the way down it
+    /// (0 = its top at the viewport's top). Stops following.
+    func scrollTo(id: Int64, fraction: CGFloat = 0) { coordinator?.scrollTo(id: id, fraction: fraction) }
+
+    /// Re-measure one row whose content grew after it was drawn (an image
+    /// decoding, a link card arriving) without its key changing.
+    func invalidateHeight(id: Int64) { coordinator?.invalidateHeight(id: id) }
+
+    #if DEBUG
+    var _testScrollView: NSScrollView? { coordinator?.scrollView }
+    #endif
+}
+
+struct FeedTableView<Row: View>: NSViewRepresentable {
+    var items: [FeedTableItem]
+    var controller: FeedTableController
+    /// Builds the row at `index` of `items`. Called to draw a cell and to
+    /// measure a row whose height isn't cached — never for rows off screen.
+    var row: (Int) -> Row
+
+    func makeCoordinator() -> FeedTableCoordinator { FeedTableCoordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let c = context.coordinator
+        controller.coordinator = c
+        c.build = { AnyView(row($0)) }
+        return c.makeScrollView(items: items)
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        let c = context.coordinator
+        controller.coordinator = c
+        c.build = { AnyView(row($0)) }
+        c.apply(items)
+    }
+}
+
+@MainActor
+final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    fileprivate var build: (Int) -> AnyView = { _ in AnyView(EmptyView()) }
+    fileprivate private(set) var scrollView: NSScrollView!
+    private var table: NSTableView!
+    private var items: [FeedTableItem] = []
+
+    fileprivate private(set) var isFollowing = true
+    // Our own scrolls and applies post bounds changes too; only the reader's
+    // may decide whether we're following.
+    private var programmatic = 0
+
+    // Heights keyed on what the row draws at what width: an unchanged row is
+    // measured once, however often the data republishes. Shared by every
+    // table, because NSTableView asks for EVERY row's height when it loads
+    // (it needs the total) — so switching back to a chat must find its rows
+    // already measured, or each switch re-measures the whole loaded history.
+    // Bounded crudely: the cap is far above a session's working set, and
+    // dropping it costs one re-measure per visible chat, never a wrong height.
+    private struct HeightKey: Hashable { let id: Int64; let key: AnyHashable; let width: CGFloat }
+    private static var heights: [HeightKey: CGFloat] = [:]
+    private static let heightsCap = 50_000
+    private var width: CGFloat = 0
+    private let sizer = NSHostingController(rootView: AnyView(EmptyView()))
+
+    #if DEBUG
+    static var _testRowsBuilt = 0
+    static var _testRowsMeasured = 0
+    static func _testForgetHeights() { heights.removeAll() }
+    #endif
+
+    fileprivate func makeScrollView(items: [FeedTableItem]) -> NSScrollView {
+        let table = NSTableView()
+        table.headerView = nil
+        table.intercellSpacing = .zero
+        table.backgroundColor = .clear
+        table.selectionHighlightStyle = .none
+        table.usesAutomaticRowHeights = false
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.style = .plain
+        let column = NSTableColumn(identifier: .init("row"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.dataSource = self
+        table.delegate = self
+
+        let sv = NSScrollView()
+        sv.documentView = table
+        sv.hasVerticalScroller = true
+        sv.drawsBackground = false
+        sv.automaticallyAdjustsContentInsets = false
+        sv.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(boundsChanged),
+                                               name: NSView.boundsDidChangeNotification,
+                                               object: sv.contentView)
+        sv.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(frameChanged),
+                                               name: NSView.frameDidChangeNotification,
+                                               object: sv.contentView)
+        self.table = table
+        self.scrollView = sv
+        self.items = items
+        // No rows until the viewport has its real width (frameChanged): a
+        // height measured at the placeholder width is thrown away a moment
+        // later, so loading early measured the whole history twice.
+        return sv
+    }
+
+    // ---- applying data ------------------------------------------------------
+
+    // The shapes a publish takes, cheapest first. Rows are compared by id, so
+    // the common cases (a message joining the end, an edit, a page of history
+    // arriving at the top) touch only the rows they change.
+    fileprivate func apply(_ new: [FeedTableItem]) {
+        guard new != items else { return }
+        guard width > 0 else { items = new; return } // loads at first width
+        let old = items
+        let oldIDs = old.map(\.id), newIDs = new.map(\.id)
+        programmatic += 1
+        defer { programmatic -= 1 }
+
+        if oldIDs == newIDs {
+            items = new
+            let changed = IndexSet(new.indices.filter { new[$0].key != old[$0].key })
+            redraw(changed)
+            return
+        }
+        // Appends (and edits to rows already there, in the same publish).
+        if newIDs.count > oldIDs.count, Array(newIDs.prefix(oldIDs.count)) == oldIDs {
+            let anchor = isFollowing ? nil : captureAnchor()
+            items = new
+            table.insertRows(at: IndexSet(old.count..<new.count), withAnimation: [])
+            redraw(IndexSet(old.indices.filter { new[$0].key != old[$0].key }))
+            restore(anchor)
+            return
+        }
+        // A page of history at the top: keep the reader's row where it was.
+        if newIDs.count > oldIDs.count, Array(newIDs.suffix(oldIDs.count)) == oldIDs {
+            let anchor = captureAnchor()
+            let added = new.count - old.count
+            items = new
+            table.insertRows(at: IndexSet(0..<added), withAnimation: [])
+            restore(anchor)
+            return
+        }
+        // Anything else (a delete, a trim, a re-sort): reload, keeping the
+        // reader's row if they're reading, the tail if they're following.
+        let anchor = isFollowing ? nil : captureAnchor()
+        items = new
+        table.reloadData()
+        restore(anchor)
+    }
+
+    private func redraw(_ rows: IndexSet) {
+        guard !rows.isEmpty else { return }
+        let anchor = isFollowing ? nil : captureAnchor()
+        table.noteHeightOfRows(withIndexesChanged: rows)
+        table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+        restore(anchor)
+    }
+
+    // ---- keeping the reader's place ----------------------------------------
+
+    private struct Anchor { let id: Int64; let delta: CGFloat }
+
+    // The row at the top of the viewport and how far into it the viewport
+    // starts. Restoring it after a change keeps what the reader sees still.
+    private func captureAnchor() -> Anchor? {
+        let top = scrollView.contentView.bounds.minY
+        let row = table.row(at: NSPoint(x: 1, y: top + 1))
+        guard row >= 0, row < items.count else { return nil }
+        return Anchor(id: items[row].id, delta: top - table.rect(ofRow: row).minY)
+    }
+
+    // nil = follow the tail if following, otherwise leave the offset alone.
+    private func restore(_ anchor: Anchor?) {
+        guard let anchor else {
+            if isFollowing { scrollToEnd() }
+            return
+        }
+        guard let row = items.firstIndex(where: { $0.id == anchor.id }) else { return }
+        setOffset(table.rect(ofRow: row).minY + anchor.delta)
+    }
+
+    // ---- scrolling ----------------------------------------------------------
+
+    fileprivate func scrollToEnd() {
+        isFollowing = true
+        let doc = table.frame.height
+        setOffset(max(0, doc - scrollView.contentView.bounds.height))
+    }
+
+    fileprivate func scrollTo(id: Int64, fraction: CGFloat) {
+        guard let row = items.firstIndex(where: { $0.id == id }) else { return }
+        isFollowing = false
+        let rect = table.rect(ofRow: row)
+        setOffset(rect.minY + rect.height * fraction)
+    }
+
+    private func setOffset(_ y: CGFloat) {
+        programmatic += 1
+        defer { programmatic -= 1 }
+        let maxY = max(0, table.frame.height - scrollView.contentView.bounds.height)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, y), maxY)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    @objc private func boundsChanged() {
+        guard programmatic == 0 else { return }
+        let clip = scrollView.contentView.bounds
+        isFollowing = table.frame.height - clip.maxY < 8
+    }
+
+    // A new width re-wraps every row: drop the measured heights (they're keyed
+    // on width anyway) and tell the table, holding the reader's place.
+    @objc private func frameChanged() {
+        let w = scrollView.contentView.bounds.width
+        if width == 0 {
+            guard w > 1 else { return }
+            width = w
+            table.reloadData()
+            scrollToEnd()
+            return
+        }
+        guard abs(w - width) > 0.5 else {
+            if isFollowing { scrollToEnd() } // a shorter viewport (the composer grew)
+            return
+        }
+        width = w
+        let anchor = isFollowing ? nil : captureAnchor()
+        programmatic += 1
+        table.noteHeightOfRows(withIndexesChanged: IndexSet(items.indices))
+        programmatic -= 1
+        restore(anchor)
+    }
+
+    fileprivate func invalidateHeight(id: Int64) {
+        guard let row = items.firstIndex(where: { $0.id == id }) else { return }
+        Self.heights = Self.heights.filter { $0.key.id != id }
+        redraw(IndexSet(integer: row))
+    }
+
+    // ---- NSTableView --------------------------------------------------------
+
+    func numberOfRows(in tableView: NSTableView) -> Int { width > 0 ? items.count : 0 }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        let w = width
+        let key = HeightKey(id: items[row].id, key: items[row].key, width: w)
+        if let h = Self.heights[key] { return h }
+        #if DEBUG
+        Self._testRowsMeasured += 1
+        #endif
+        sizer.rootView = build(row)
+        let h = max(1, ceil(sizer.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude)).height))
+        if Self.heights.count >= Self.heightsCap { Self.heights.removeAll(keepingCapacity: true) }
+        Self.heights[key] = h
+        return h
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        #if DEBUG
+        Self._testRowsBuilt += 1
+        #endif
+        let id = NSUserInterfaceItemIdentifier("feed-row")
+        let cell = tableView.makeView(withIdentifier: id, owner: nil) as? HostCell ?? HostCell(identifier: id)
+        cell.host.rootView = build(row)
+        return cell
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+    private final class HostCell: NSTableCellView {
+        let host = NSHostingView(rootView: AnyView(EmptyView()))
+        init(identifier: NSUserInterfaceItemIdentifier) {
+            super.init(frame: .zero)
+            self.identifier = identifier
+            host.translatesAutoresizingMaskIntoConstraints = false
+            // The table owns the row's height (measured once, cached); the
+            // hosted view must never ask the window to re-measure it.
+            host.sizingOptions = []
+            addSubview(host)
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: trailingAnchor),
+                host.topAnchor.constraint(equalTo: topAnchor),
+                host.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    }
+}
