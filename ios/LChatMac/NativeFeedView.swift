@@ -646,6 +646,10 @@ struct NativeFeedView: View {
             // is this file's wedge case. Released at park (onDisappear).
             model.setTrimHold(mountTrimHoldKey, true)
             frames.isActive = isActive
+            #if DEBUG
+            let probed = frames
+            Self._testStackRows = { probed.rows }
+            #endif
             installSwipeMonitor()
             installDragMonitor()
             registerForDrops()
@@ -817,6 +821,9 @@ struct NativeFeedView: View {
     // The last-mounted table's times gutter — the swipe's model, so a test can
     // move it without synthesising trackpad events.
     nonisolated(unsafe) static weak var _testTableTimes: FeedTimesReveal?
+    // The stack's row frames by message id (TableParityTests compares them
+    // with the table's rows).
+    nonisolated(unsafe) static var _testStackRows: (() -> [Int64: CGRect])?
     #endif
     static var tableFeedEnabled: Bool {
         #if DEBUG
@@ -1311,7 +1318,8 @@ struct NativeFeedView: View {
         let items = tableRows.update(
             count: feed.count, revision: model.feedRevision,
             changes: { model.feedChanges(since: $0) },
-            globals: TableRowGlobals(stageWidth: stageWidth, timesReveal: timesReveal,
+            globals: TableRowGlobals(chatFontSize: chatFontSize, scheme: scheme,
+                                     stageWidth: stageWidth, timesReveal: timesReveal,
                                      themeName: themeName, isGroup: isGroup,
                                      replyTypes: thread.allowedReplyTypes,
                                      downloadID: videoDownload?.id,
@@ -1319,7 +1327,9 @@ struct NativeFeedView: View {
                                      danceID: danceID, danceTick: danceTick,
                                      roster: roster, rowInputs: model.rowInputsRevision)
         ) { i in
-            FeedTableItem(id: feed[i].viewID, key: rowKey(feed[i], previous: i > 0 ? feed[i - 1] : nil))
+            FeedTableItem(id: feed[i].viewID, key: TableRowKey(
+                row: rowKey(feed[i], previous: i > 0 ? feed[i - 1] : nil),
+                chatFontSize: chatFontSize, scheme: scheme))
         }
         // 🤖 The typing bubble is a PERMANENT last row, near-zero height while
         // nobody types (the iOS feed's lesson): typing beats come constantly
@@ -1331,6 +1341,8 @@ struct NativeFeedView: View {
         return FeedTableView(items: rows, controller: table) { i in
             tableRow(i, feed: feed)
                 .environment(\.chatFontSize, chatFontSize)
+                // A measuring host has no window to take the appearance from.
+                .environment(\.colorScheme, scheme)
                 .environment(\.mentionIndex, model.mentionIndex)
                 .environment(\.messageMenuScope, menuScope)
                 .environment(\.openURL, mentionOpenURL)
@@ -1431,7 +1443,16 @@ struct NativeFeedView: View {
     // Everything a table row's key reads that isn't its own message (or its
     // predecessor). One known gap: canEdit's 15-minute window is a clock, so
     // a cached key keeps offering Edit until the next rebuild.
+    // FeedRowKey plus what the stack's rows get through the environment and so
+    // redraw without a key — a table cell only changes when its key does.
+    private struct TableRowKey: Equatable {
+        let row: FeedRowKey
+        let chatFontSize: CGFloat
+        let scheme: ColorScheme
+    }
     private struct TableRowGlobals: Equatable {
+        let chatFontSize: CGFloat
+        let scheme: ColorScheme
         let stageWidth: CGFloat
         let timesReveal: CGFloat
         let themeName: String
@@ -2493,11 +2514,6 @@ struct NativeFeedView: View {
                               // is the last row and the reader is at the
                               // bottom, re-pin so the posted link stays
                               // visible (verified, like every other pin).
-                              // 🤖 The table measured this row without its
-                              // card; re-measure it (one row, its place held).
-                              if card != nil, proxy == nil {
-                                  DispatchQueue.main.async { table.invalidateHeight(id: m.viewID) }
-                              }
                               if let proxy, card != nil, m.id == lastVisibleMessage?.id,
                                  FeedGeometry.isNearBottom(lastRow: frames.rows[m.id],
                                                            viewportHeight: frames.viewport.height) {
@@ -2518,6 +2534,10 @@ struct NativeFeedView: View {
                               }
                               return card
                           },
+                          // 🤖 A resolved card renders synchronously, so the
+                          // table's off-screen measure (where .task never
+                          // runs) includes it, and the stack shows it at once.
+                          peekUnfurl: { model.cachedUnfurl($0) },
                           onYouTube: { videoID, start, frame in
                               app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                         sourceFrame: frame)
