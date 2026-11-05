@@ -92,6 +92,12 @@ func runBotRun(args []string) {
 	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
+	// A CARLOS sidecar of the shared bots app works out its own space from its
+	// name (botsidecar.go); explicit env still wins.
+	sc, isSidecar := carlosSidecarDefaults(os.Getenv)
+	if isSidecar && *base == "" {
+		*base = sc.base
+	}
 	if *base == "" {
 		die("bot run: set -base (or LCHAT_BASE) to your instance URL")
 	}
@@ -124,15 +130,22 @@ func runBotRun(args []string) {
 		// a pre-retirement EnvironmentFile still resolves; the session is then
 		// skipped by name below — and never self-provisioned: the identity is
 		// retired.)
-		for _, src := range []struct{ session, invite, name string }{
-			{"LCHAT_SESSION", "LCHAT_INVITE", "Claude"},
-			{"LCHAT_ELEVEN_SESSION", "LCHAT_ELEVEN_INVITE", "Eleven"},
-			{"LCHAT_ANNOUNCER_SESSION", "", "Announcer"},
+		for _, src := range []struct{ session, invite, name, scSession, scInvite string }{
+			{"LCHAT_SESSION", "LCHAT_INVITE", "Claude", sc.claudeSession, sc.claudeInvite},
+			{"LCHAT_ELEVEN_SESSION", "LCHAT_ELEVEN_INVITE", "Eleven", sc.elevenSes, sc.elevenInv},
+			{"LCHAT_ANNOUNCER_SESSION", "", "Announcer", "", ""},
 		} {
-			if p := strings.TrimSpace(os.Getenv(src.session)); p != "" {
+			p := strings.TrimSpace(os.Getenv(src.session))
+			if p == "" {
+				p = src.scSession // a CARLOS sidecar's own database (botsidecar.go)
+			}
+			if p != "" {
 				var invite string
 				if src.invite != "" {
 					invite = os.Getenv(src.invite)
+				}
+				if invite == "" {
+					invite = src.scInvite
 				}
 				ids = append(ids, botIdentity{path: p, invite: invite, name: src.name})
 			}
