@@ -159,8 +159,7 @@ bots)
     carlos sidecars create -account "$ACCOUNT" -app "$BOTS_APP" -channel edge "$label"
   fi
 
-  say_wait="ops carloku: waiting for $label's bots to claim their invites"
-  echo "$say_wait…"
+  echo "ops carloku: waiting for ${label}'s bots to claim their invites..."
   deadline=$(( $(date +%s) + 600 ))
   until [ "$(carlos sidecars logs -account "$ACCOUNT" -app "$BOTS_APP" "$label" 2>/dev/null | grep -c "connected to https://$SPACE")" -ge 2 ]; do
     [ "$(date +%s)" -lt "$deadline" ] || die "$label didn't connect in 10m — carlos sidecars logs -app $BOTS_APP $label (the invites stay sealed so a retry can still claim them)"
