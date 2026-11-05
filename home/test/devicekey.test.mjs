@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   DEVICE_PREFIX, MAX_DEVICE_WRAPS, validDeviceId, deviceKeyName, keyEntryKind, deviceIdOf, newDeviceId,
-  deviceLabel, unlockCount, deviceWrapCount, listUnlockDevices, pruneDeviceMeta, mergeDeviceMeta,
+  deviceLabel, unlockCount, strandsVault, deviceWrapCount, listUnlockDevices, pruneDeviceMeta, mergeDeviceMeta,
   withDeviceWrap, withoutDevice, wrapDEKForDevice, unwrapDEKForDevice, dekCheck, withCheck, MAX_CHECKS,
   generateDeviceKeypair, deviceEntryOf, unlockWithDevice, trustsDEK,
 } from "../web/static/devicekey.js";
@@ -141,6 +141,25 @@ await test("listUnlockDevices: keys are the source of truth, meta only names", (
   assert.deepEqual(rows.map((r) => [r.id, r.label, r.current]), [[b, "A browser", true], [a, "Safari on Mac", false]]);
   assert.equal(unlockCount(keys), 4);
   assert.equal(deviceWrapCount(keys), 2);
+});
+
+await test("unlockCount ignores a removed passkey's leftover wrap once the live list is known", () => {
+  const a = newDeviceId();
+  const keys = { [DEVICE_PREFIX + a]: "w1", "cred-1": "p1", "cred-gone": "p2", "future/x": "y" };
+  assert.equal(unlockCount(keys), 4, "unknown live list: count every entry");
+  assert.equal(unlockCount(keys, ["cred-1"]), 3, "the removed passkey's wrap opens nothing");
+  assert.equal(unlockCount(keys, []), 2, "devices and unknown kinds always count");
+  assert.equal(unlockCount({ "cred-gone": "p" }, []), 0, "a list held only by a removed passkey is stranded");
+});
+
+await test("strandsVault: removing the last thing that can unlock is refused", () => {
+  const d = DEVICE_PREFIX + newDeviceId();
+  assert.equal(strandsVault({ "cred-1": "p" }, "cred-1", ["cred-1"]), true, "sole passkey");
+  assert.equal(strandsVault({ "cred-1": "p", [d]: "w" }, "cred-1", ["cred-1"]), false, "a browser key still opens it");
+  assert.equal(strandsVault({ "cred-1": "p", "cred-2": "q" }, "cred-1", ["cred-1", "cred-2"]), false, "another passkey still opens it");
+  assert.equal(strandsVault({ "cred-1": "p", "cred-gone": "q" }, "cred-1", ["cred-1"]), true, "a removed passkey's leftover doesn't count");
+  assert.equal(strandsVault({ "cred-1": "p", "cred-gone": "q" }, "cred-1", null), false, "unknown live list: every entry counts");
+  assert.equal(strandsVault({ "cred-2": "q" }, "cred-1", ["cred-1"]), false, "a passkey with no wrap strands nothing");
 });
 
 await test("withDeviceWrap / withoutDevice are pure and prune labels", () => {
