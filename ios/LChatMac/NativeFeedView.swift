@@ -795,6 +795,11 @@ struct NativeFeedView: View {
         return c
     }
     @State private var tableRows = FeedTableRows()
+    // 🤖 Gather's row hover in the table: the same one-tracker-per-feed
+    // design, driven by the table's single tracking area (FeedTableController.
+    // onHoverRow) — the cells are separate hosting views, so they can't share
+    // a coordinate space with a SwiftUI tracking view.
+    @StateObject private var tableHover = MessageHoverTracker()
     // 🤖 The table gets no rows until the stage width has been measured once
     // this mount: rows built at the 368pt placeholder all re-wrap a moment
     // later — the "messages kind of jump" on every switch (Paul, 2026-11-05).
@@ -1319,6 +1324,7 @@ struct NativeFeedView: View {
                 .environment(\.mentionIndex, model.mentionIndex)
                 .environment(\.messageMenuScope, menuScope)
                 .environment(\.openURL, mentionOpenURL)
+                .messageHoverTracker(tableHover)
         }
         // Your own send always lands you at the newest message, as on the
         // stack (an arrival from someone else only moves a following reader,
@@ -1330,6 +1336,15 @@ struct NativeFeedView: View {
         .onChange(of: table.isSettled) { _, _ in settleTable() }
         .onAppear {
             table.onNearTop = { loadOlderInTable() }
+            // The row under the pointer → the hover tracker, keyed by server id
+            // like MessageRowHover. A hidden pane hovers nothing (frames.
+            // isActive follows isActive; this closure outlives the struct).
+            let frames = frames, model = model, hover = tableHover
+            table.onHoverRow = { viewID, window in
+                guard frames.isActive else { return hover.pointerOverRow(nil, in: nil) }
+                let id = viewID.flatMap { v in model.feedMessages.last { $0.viewID == v }?.id }
+                hover.pointerOverRow(id, in: window)
+            }
             settleTable()
             consumeThreadListRequest()
         }
