@@ -146,5 +146,8 @@ func runSetupInvite(args []string) {
 		}
 		link = pubLink
 	}
-	fmt.Println(link)
+	// 🤖 A person copies this by hand, so print the short 11ch.at form when the
+	// apex serves it (docs/short-links.md). The provisioner's setup_link stays
+	// long: home and the native create-a-space flow consume it programmatically.
+	fmt.Println(shortenSetupLink(link, instanceShortLinks.enabled))
 }

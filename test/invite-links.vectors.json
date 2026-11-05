@@ -1,0 +1,116 @@
+{
+  "comment": "🤖 Invite-link shapes (docs/short-links.md). One spec, three implementations: web/static/invite.js (test/invite.test.mjs), LChatCore InviteLink.swift (InviteLinkVectorTests), and Go — shortlinks.go + the links redirector (shortlinks_test.go) and internal/client ParseInviteLink (invite_test.go). Values are fake. If a test fails, fix the implementation that drifted; don't edit a vector to make it pass.",
+  "apexes": ["11ch.at", "dev.11ch.at"],
+  "short_base": [
+    { "origin": "https://cnz.11ch.at", "base": "https://11ch.at/cnz", "note": "a production space" },
+    { "origin": "https://k3m9x2.11ch.at", "base": "https://11ch.at/k3m9x2" },
+    { "origin": "https://cnz.dev.11ch.at", "base": "https://dev.11ch.at/cnz", "note": "a dev-mesh space" },
+    { "origin": "https://chat.example.com", "base": "", "note": "custom domains keep long links" },
+    { "origin": "https://test-invites.11ch.at", "base": "", "note": "hyphenated canary labels aren't sqid-shaped" },
+    { "origin": "https://test-x.fi.dev.11ch.at", "base": "", "note": "a regional dev canary" },
+    { "origin": "https://a.b.11ch.at", "base": "", "note": "only one label under the apex" },
+    { "origin": "https://ab.11ch.at", "base": "", "note": "labels are at least 3 characters (sqid minLength)" },
+    { "origin": "https://11ch.at", "base": "", "note": "the apex itself is not a space" },
+    { "origin": "http://cnz.11ch.at", "base": "", "note": "https only" },
+    { "origin": "https://cnz.11ch.at:8443", "base": "", "note": "no ports" },
+    { "origin": "https://cnz.11ch.at.evil.com", "base": "", "note": "suffix match is on the whole apex" },
+    { "origin": "https://cnz.not11ch.at", "base": "" }
+  ],
+  "parse": [
+    {
+      "link": "https://11ch.at/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A",
+      "origin": "https://cnz.11ch.at",
+      "join_url": "https://cnz.11ch.at/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A",
+      "short": true,
+      "note": "the short form expands to the join page the redirector sends it to"
+    },
+    {
+      "link": "https://11ch.at/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A~Ada%20Lovelace~k3m7p2qx4f",
+      "origin": "https://cnz.11ch.at",
+      "join_url": "https://cnz.11ch.at/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A~Ada%20Lovelace~k3m7p2qx4f",
+      "short": true,
+      "note": "invites with no sealed payload keep their hints in the fragment"
+    },
+    {
+      "link": "https://dev.11ch.at/k3m9x2#e1.Kp3xR9vQ2mWb7nLc4tYh8A",
+      "origin": "https://k3m9x2.dev.11ch.at",
+      "join_url": "https://k3m9x2.dev.11ch.at/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A",
+      "short": true
+    },
+    {
+      "link": "  https://11ch.at/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A \n",
+      "origin": "https://cnz.11ch.at",
+      "join_url": "https://cnz.11ch.at/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A",
+      "short": true,
+      "note": "surrounding whitespace from a paste is trimmed"
+    },
+    {
+      "link": "https://cnz.11ch.at/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A~Ada%20Lovelace~k3m7p2qx4f",
+      "origin": "https://cnz.11ch.at",
+      "join_url": "https://cnz.11ch.at/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A~Ada%20Lovelace~k3m7p2qx4f",
+      "short": false,
+      "note": "every long link minted before short links still parses, forever"
+    },
+    {
+      "link": "https://cnz.11ch.at/join/setup#Kp3xR9vQ2mWb7nLc4tYh8A",
+      "origin": "https://cnz.11ch.at",
+      "join_url": "https://cnz.11ch.at/join/setup#Kp3xR9vQ2mWb7nLc4tYh8A",
+      "short": false,
+      "note": "setup links (unprefixed secret)"
+    },
+    {
+      "link": "https://chat.example.com/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A~Ada",
+      "origin": "https://chat.example.com",
+      "join_url": "https://chat.example.com/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A~Ada",
+      "short": false
+    },
+    {
+      "link": "http://192.168.1.5:8080/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A",
+      "origin": "http://192.168.1.5:8080",
+      "join_url": "http://192.168.1.5:8080/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A",
+      "short": false,
+      "note": "long links keep working on a LAN dev server"
+    },
+    { "link": "https://11ch.at/cnz", "invalid": true, "note": "no secret" },
+    { "link": "https://11ch.at/cnz#e1.", "invalid": true, "note": "empty secret" },
+    { "link": "https://11ch.at/cnz#Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "the short form requires the e1. fingerprint" },
+    { "link": "https://11ch.at/CNZ#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "labels are lowercase" },
+    { "link": "https://11ch.at/ab#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "too short to be a label" },
+    { "link": "https://11ch.at/cnz/#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "exactly one path segment" },
+    { "link": "https://11ch.at/cnz/x#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "reserved for a future shape" },
+    { "link": "https://11ch.at/#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "the bare apex names no space" },
+    { "link": "https://11ch.at/l/cnz.11ch.at#l=abc", "invalid": true, "note": "message permalinks are not invites" },
+    { "link": "https://example.com/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "only the compiled apexes expand" },
+    { "link": "http://11ch.at/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "short links are https only" },
+    { "link": "https://11ch.at:8443/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "no ports" },
+    { "link": "https://cnz.11ch.at/join/join", "invalid": true, "note": "a long link without its secret" },
+    { "link": "https://cnz.11ch.at/other/x#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true },
+    { "link": "ftp://cnz.11ch.at/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true }
+  ],
+  "build": [
+    {
+      "origin": "https://cnz.11ch.at", "short_links": true, "T": "Kp3xR9vQ2mWb7nLc4tYh8A", "name": "Ada Lovelace", "b": "k3m7p2qx4f", "hints_sealed": true,
+      "link": "https://11ch.at/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A",
+      "note": "a DM invite: name + branding key ride the sealed payload"
+    },
+    {
+      "origin": "https://cnz.11ch.at", "short_links": true, "T": "Kp3xR9vQ2mWb7nLc4tYh8A", "name": "Ada Lovelace", "b": "k3m7p2qx4f", "hints_sealed": false,
+      "link": "https://11ch.at/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A~Ada%20Lovelace~k3m7p2qx4f",
+      "note": "an admin invite has no payload, so its hints stay in the fragment"
+    },
+    {
+      "origin": "https://cnz.11ch.at", "short_links": false, "T": "Kp3xR9vQ2mWb7nLc4tYh8A", "name": "Ada Lovelace", "b": "", "hints_sealed": true,
+      "link": "https://cnz.11ch.at/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A~Ada%20Lovelace",
+      "note": "apex not live yet: long, and long links always carry their hints"
+    },
+    {
+      "origin": "https://chat.example.com", "short_links": true, "T": "Kp3xR9vQ2mWb7nLc4tYh8A", "name": "Ada", "b": "", "hints_sealed": true,
+      "link": "https://chat.example.com/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A~Ada",
+      "note": "a custom domain never goes short, whatever the server says"
+    },
+    {
+      "origin": "https://cnz.dev.11ch.at", "short_links": true, "T": "Kp3xR9vQ2mWb7nLc4tYh8A", "name": "", "b": "", "hints_sealed": false,
+      "link": "https://dev.11ch.at/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A"
+    }
+  ]
+}

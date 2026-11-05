@@ -4318,6 +4318,13 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	if s.db.brandingSealed() {
 		out["sealed"] = true
 	}
+	// 🤖 Short invite links (shortlinks.go, docs/short-links.md): a yes/no
+	// only. Clients build the short form from their OWN origin and a compiled
+	// apex list, so all a lying server could do with this is pick between two
+	// links that both lead back to this space.
+	if instanceShortLinks.enabled(r.Host) {
+		out["short_links"] = true
+	}
 	// The administrator identity is member-only, not public branding: this
 	// endpoint is also the unauthenticated onboarding read, so only add the
 	// admin's name + contact email when a valid member token is presented.
