@@ -74,7 +74,9 @@ const prejoin = (() => {
   }
   return r;
 })();
-const { T, name: fragName, b: fragB } = parseInviteFragment(location.hash.slice(1) || prejoin.frag);
+// fragName / fragB are `let`: a short link (docs/short-links.md) leaves them
+// out of the fragment, and start() fills them from the sealed payload instead.
+let { T, name: fragName, b: fragB } = parseInviteFragment(location.hash.slice(1) || prejoin.frag);
 
 // ?src=home marks a link opened from the person's Eleven sign-in page (the
 // create-a-space flow). Two jobs, neither of them access: it stands the
@@ -155,6 +157,23 @@ async function start() {
     return showError("This invite has been used or is no longer valid. Ask for a new one.", { signin: true });
   }
 
+  // The wrapped payload (when present) is opened up front: besides deciding
+  // what continuing means, it carries the hints a short link leaves out of
+  // its fragment — the suggested name and the branding key (shell.js
+  // dmInvitePayload). A long link's fragment still wins; the payload only
+  // fills a gap. Both are only ever as trustworthy as the inviter who sealed
+  // them, exactly like the fragment.
+  let payload = null;
+  if (info.wrapped) {
+    try {
+      payload = await decrypt(wrapKey, info.wrapped);
+    } catch {
+      return showError("Couldn't unlock this link (wrong or corrupt secret).", { signin: true });
+    }
+  }
+  if (payload && !fragName && typeof payload.name === "string") fragName = payload.name.trim().slice(0, 64);
+  if (payload && !fragB && typeof payload.b === "string" && /^[a-z2-7]{8,32}$/.test(payload.b)) fragB = payload.b;
+
   // The space's description rides on the invite lookup (holders of a valid link
   // only — it's never on the public read), so the welcome card can say what
   // this place is before the joiner holds any key.
@@ -214,15 +233,6 @@ async function start() {
   // claim itself waits for an explicit choice on the welcome card. Claiming on
   // page-load burned the one-time secret in whatever context rendered the link
   // first (a hidden webview, a second tab) — see docs/onboarding-and-home-server.md.
-  let payload = null;
-  if (info.wrapped) {
-    try {
-      payload = await decrypt(wrapKey, info.wrapped);
-    } catch {
-      return showError("Couldn't unlock this link (wrong or corrupt secret).", { signin: true });
-    }
-  }
-
   if (payload && payload.priv) {
     // Add-device link: it carries this user's keypair (and name) — signing in
     // is the only possible action, but it still waits for the click.
