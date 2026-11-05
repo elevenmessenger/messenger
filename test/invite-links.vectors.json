@@ -14,7 +14,9 @@
     { "origin": "http://cnz.11ch.at", "base": "", "note": "https only" },
     { "origin": "https://cnz.11ch.at:8443", "base": "", "note": "no ports" },
     { "origin": "https://cnz.11ch.at.evil.com", "base": "", "note": "suffix match is on the whole apex" },
-    { "origin": "https://cnz.not11ch.at", "base": "" }
+    { "origin": "https://cnz.not11ch.at", "base": "" },
+    { "origin": "https://cnz.11ch.at.", "base": "", "note": "no trailing-dot folding" },
+    { "origin": "https://cnzé.11ch.at", "base": "", "note": "labels are ASCII" }
   ],
   "parse": [
     {
@@ -83,6 +85,7 @@
     { "link": "https://example.com/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "only the compiled apexes expand" },
     { "link": "http://11ch.at/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "short links are https only" },
     { "link": "https://11ch.at:8443/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "no ports" },
+    { "link": "https://11ch.at:443/cnz#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true, "note": "not even the default one, spelled out" },
     { "link": "https://cnz.11ch.at/join/join", "invalid": true, "note": "a long link without its secret" },
     { "link": "https://cnz.11ch.at/other/x#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true },
     { "link": "ftp://cnz.11ch.at/join/join#e1.Kp3xR9vQ2mWb7nLc4tYh8A", "invalid": true }

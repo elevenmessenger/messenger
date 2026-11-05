@@ -53,7 +53,7 @@ const shortLinkCapabilityPath = "/.well-known/eleven-links"
 // "cnz.dev.11ch.at" → ("cnz", "dev.11ch.at"); "chat.example.com",
 // "test-foo.11ch.at" and "a.b.11ch.at" → not short.
 func splitShortLinkHost(host string) (label, apex string, ok bool) {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	host = strings.ToLower(host) // no trailing-dot folding: the JS and Swift twins don't either (vectors)
 	for _, a := range shortLinkApexes {
 		if l, found := strings.CutSuffix(host, "."+a); found && shortLinkLabelRe.MatchString(l) {
 			return l, a, true

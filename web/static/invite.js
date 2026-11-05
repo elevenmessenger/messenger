@@ -123,9 +123,13 @@ export function parseInviteLink(text) {
     return { origin: u.origin, joinURL: u.href, fragment, short: false };
   }
   const label = u.pathname.slice(1);
+  // URL() folds a default ":443" away, so look for any explicit port in the
+  // raw authority — the Go and Swift twins refuse ports, and so must this.
+  const explicitPort = /^[a-z]+:\/\/[^/?#]*:\d*(?=[/?#]|$)/i.test(String(text).trim());
   if (
     u.protocol === "https:" &&
     !u.port &&
+    !explicitPort &&
     SHORT_LINK_APEXES.includes(u.hostname) &&
     SHORT_LINK_LABEL_RE.test(label) &&
     hasInviteFingerprint(fragment)
