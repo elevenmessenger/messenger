@@ -27,7 +27,10 @@
     "allow": [
       "Bash(./deploy/ops native:*)",
       "Bash(./deploy/ops carloku deploy:*)",
-      "Bash(./deploy/ops carloku status:*)"
+      "Bash(./deploy/ops carloku status:*)",
+      "Bash(./deploy/ops publish:*)",
+      "Bash(./deploy/ops promote:*)",
+      "Bash(./deploy/ops publish-key status)"
     ]
   }
 }

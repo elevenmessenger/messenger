@@ -24,6 +24,9 @@ ops — the operator command surface
                                         create an operator account on a box
   ./deploy/ops publish "notes"          build main -> release -> point edge at it
   ./deploy/ops promote <ver> <chan>     move beta/stable to a published version
+  ./deploy/ops publish-key <store|status>
+                                        keep the release signing seed in the login keychain
+                                        (agent-runnable publish/promote)
   ./deploy/ops ship    [box...]         make every box's instances catch up NOW
   ./deploy/ops native  [--version X.Y.Z] [--build N] [--only ios|mac] [--external] [--dry-run]
                                         mint the iPhone + Mac apps off main (numbers,
@@ -69,6 +72,7 @@ case "$verb" in
   doctor)  exec "$here/doctor.sh"       "$@" ;;
   validate) exec "$here/ops-validate.sh" "$@" ;;
   provision) exec "$here/ops-provision.sh" "$@" ;;
+  publish-key) exec "$here/ops-publish-key.sh" "$@" ;;
   publish|promote|ship)
            exec "$here/ops-release.sh" "$verb" "$@" ;;
   native)  exec "$here/ops-native.sh"  "$@" ;;

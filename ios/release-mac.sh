@@ -53,7 +53,13 @@ BUILD="${2:?usage: release-mac.sh <marketing-version> <build-number>}"
 if [ -n "${LCHAT_SPARKLE_KEY_FILE:-}" ]; then
   SPARKLE_KEY_ARGS=(--ed-key-file "$LCHAT_SPARKLE_KEY_FILE")
 elif security find-generic-password -s "https://sparkle-project.org" -a ed25519 >/dev/null 2>&1; then
-  SPARKLE_KEY_ARGS=(--account ed25519)   # generate_appcast reads the login keychain
+  # Read through /usr/bin/security into this run's private tmpdir (below),
+  # never by letting generate_appcast read the keychain itself: the tools are
+  # downloaded fresh into a new temp path every run, so the keychain's
+  # "Always Allow" never sticks to them and every unattended mint blocked on a
+  # dialog (Mac 0.9.14, 2026-10-30). /usr/bin/security has a stable path —
+  # one "Always Allow" lasts.
+  SPARKLE_KEY_ARGS=(--ed-key-file KEYCHAIN)
 else
   echo "error: no Sparkle key — set LCHAT_SPARKLE_KEY_FILE, or keep it in the login keychain (generate_keys)" >&2
   exit 1
@@ -184,6 +190,11 @@ mkdir -p "$TMP/sparkle-tools"
 tar -xJf "$TMP/sparkle-tools.tar.xz" -C "$TMP/sparkle-tools" ./bin/generate_appcast
 chmod +x "$TMP/sparkle-tools/bin/generate_appcast"
 
+if [ "${SPARKLE_KEY_ARGS[1]}" = KEYCHAIN ]; then
+  ( umask 077; security find-generic-password -s "https://sparkle-project.org" -a ed25519 -w > "$TMP/sparkle.key" )
+  [ -s "$TMP/sparkle.key" ] || { echo "error: couldn't read the Sparkle key from the keychain" >&2; exit 1; }
+  SPARKLE_KEY_ARGS=(--ed-key-file "$TMP/sparkle.key")
+fi
 "$TMP/sparkle-tools/bin/generate_appcast" \
   "${SPARKLE_KEY_ARGS[@]}" \
   --download-url-prefix "https://github.com/$RELEASES_REPO/releases/download/v$VERSION/" \
