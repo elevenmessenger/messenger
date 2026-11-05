@@ -105,7 +105,15 @@ units)
     for box in $boxes; do
       echo "ops provision: $box"
       # -h lists the flags and exits; an older control binary lacks the mode.
-      if ! on "$box" 'sudo -n /opt/lchat/lchat bootstrap -h 2>&1' | grep -q -- '-units-only'; then
+      # Capture first: piping straight into grep turned an SSH failure into a
+      # bogus "no --units-only" verdict.
+      if ! flags="$(on "$box" 'sudo -n /opt/lchat/lchat bootstrap -h 2>&1')"; then
+        case "$flags" in
+          *-units-only*) ;;  # printed the flags; a non-zero -h exit is harmless
+          *) echo "  could not reach $box over SSH (agent unlocked? WireGuard up?)" >&2; exit 1 ;;
+        esac
+      fi
+      if ! printf '%s' "$flags" | grep -q -- '-units-only'; then
         echo "  $box's control binary has no --units-only yet — publish a build with it and let it self-update first" >&2
         exit 1
       fi
