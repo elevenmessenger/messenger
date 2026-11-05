@@ -140,6 +140,14 @@ final class FeedTableController: ObservableObject {
     /// Called when the reader scrolls near the oldest loaded row.
     var onNearTop: (() -> Void)?
 
+    /// False until the transcript has stopped moving after it mounted: rows
+    /// loaded at the real width, the composer done settling the viewport, the
+    /// newest row landed. A container keeps the table hidden until then, so a
+    /// chat switch never shows rows re-wrapping or the offset correcting —
+    /// which is also what kept the overlay scrollbar appearing (it shows
+    /// whenever the clip view scrolls under a visible reader).
+    @Published fileprivate(set) var isSettled = false
+
     func scrollToEnd() { coordinator?.scrollToEnd() }
 
     /// Brings the row with this id into view, `fraction` of the way down it
@@ -194,6 +202,17 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     }
     // One near-top call per approach: re-armed when rows arrive at the top.
     private var nearTopFired = false
+    // The clip origin the last bounds change left — a size-only change (the
+    // composer growing) isn't the reader scrolling.
+    private var lastOriginY: CGFloat?
+    // Settling (FeedTableController.isSettled): quiet for `settleQuiet` after
+    // the last movement, or `settleCap` after loading, whichever comes first.
+    private static let settleQuiet: TimeInterval = 0.06
+    private static let settleCap: TimeInterval = 0.4
+    private var loadedAt: TimeInterval?
+    private var settleWork: DispatchWorkItem?
+    // The stack's breathing room above the first row and below the newest.
+    private static let edge: CGFloat = 6
     // Our own scrolls and applies post bounds changes too; only the reader's
     // may decide whether we're following.
     private var programmatic = 0
@@ -234,11 +253,19 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         table.dataSource = self
         table.delegate = self
 
-        let sv = NSScrollView()
+        let sv = FeedScrollView()
+        sv.coordinatorRef = self
         sv.documentView = table
-        sv.hasVerticalScroller = true
+        // Overlay scrollers appear when the clip view scrolls, even a scroll
+        // we make while the table is hidden — and they linger past the reveal
+        // ("the scrollbar becomes visible for a second" on every switch). So
+        // an overlay scroller only arrives once the table has settled. Legacy
+        // (always-shown) scrollers take width, so they're there from the
+        // start — adding one later would re-wrap every row.
+        sv.hasVerticalScroller = NSScroller.preferredScrollerStyle == .legacy
         sv.drawsBackground = false
         sv.automaticallyAdjustsContentInsets = false
+        sv.contentInsets = NSEdgeInsets(top: Self.edge, left: 0, bottom: Self.edge, right: 0)
         sv.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(boundsChanged),
                                                name: NSView.boundsDidChangeNotification,
@@ -264,6 +291,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     fileprivate func apply(_ new: [FeedTableItem]) {
         guard new != items else { return }
         guard width > 0 else { items = new; return } // loads at first width
+        defer { noteMovement() } // still hidden? rows arriving restart the wait
         let old = items
         let oldIDs = old.map(\.id), newIDs = new.map(\.id)
         programmatic += 1
@@ -318,7 +346,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     // starts. Restoring it after a change keeps what the reader sees still.
     private func captureAnchor() -> Anchor? {
         let top = scrollView.contentView.bounds.minY
-        let row = table.row(at: NSPoint(x: 1, y: top + 1))
+        let row = table.row(at: NSPoint(x: 1, y: max(0, top) + 1))
         guard row >= 0, row < items.count else { return nil }
         return Anchor(id: items[row].id, delta: top - table.rect(ofRow: row).minY)
     }
@@ -337,8 +365,14 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     fileprivate func scrollToEnd() {
         isFollowing = true
-        let doc = table.frame.height
-        setOffset(max(0, doc - scrollView.contentView.bounds.height))
+        setOffset(maxOffset)
+    }
+
+    // The offset range, with the content insets: -top shows the first row's
+    // breathing room, the end shows the newest row's.
+    private var minOffset: CGFloat { -scrollView.contentInsets.top }
+    private var maxOffset: CGFloat {
+        max(minOffset, table.frame.height - scrollView.contentView.bounds.height + scrollView.contentInsets.bottom)
     }
 
     fileprivate func scrollTo(id: Int64, fraction: CGFloat) {
@@ -351,9 +385,29 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     private func setOffset(_ y: CGFloat) {
         programmatic += 1
         defer { programmatic -= 1 }
-        let maxY = max(0, table.frame.height - scrollView.contentView.bounds.height)
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, y), maxY)))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let target = min(max(minOffset, y), maxOffset)
+        if abs(scrollView.contentView.bounds.origin.y - target) > 0.25 {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: target))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            noteMovement()
+        }
+        lastOriginY = scrollView.contentView.bounds.origin.y
+    }
+
+    // Something moved before the table was revealed: wait for quiet again.
+    private func noteMovement() {
+        guard let controller, !controller.isSettled, width > 0 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if loadedAt == nil { loadedAt = now }
+        settleWork?.cancel()
+        let late = now - (loadedAt ?? now) >= Self.settleCap
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.scrollView.hasVerticalScroller = true
+            self.controller?.isSettled = true
+        }
+        settleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (late ? 0 : Self.settleQuiet), execute: work)
     }
 
     @objc private func boundsChanged() {
@@ -362,8 +416,14 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             nearTopFired = true
             DispatchQueue.main.async { [weak self] in self?.controller?.onNearTop?() }
         }
-        guard programmatic == 0 else { return }
-        isFollowing = table.frame.height - clip.maxY < 8
+        // Only the reader moving the ORIGIN decides following: a size-only
+        // change (the viewport shrinking under a growing composer) would read
+        // as "scrolled away" at the old origin, and the follow-up re-pin
+        // would be skipped — the newest row left behind the composer.
+        let originMoved = lastOriginY.map { abs($0 - clip.origin.y) > 0.25 } ?? true
+        lastOriginY = clip.origin.y
+        guard programmatic == 0, originMoved else { return }
+        isFollowing = maxOffset - clip.minY < 8
     }
 
     // A new width re-wraps every row: drop the measured heights (they're keyed
@@ -375,8 +435,10 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             width = w
             table.reloadData()
             scrollToEnd()
+            noteMovement()
             return
         }
+        noteMovement()
         guard abs(w - width) > 0.5 else {
             if isFollowing { scrollToEnd() } // a shorter viewport (the composer grew)
             return
@@ -460,3 +522,20 @@ struct FeedEngineMenu: View {
     }
 }
 #endif
+
+// 🤖 The transcript's scroll view. Counts AppKit's scroller flashes (DEBUG) so
+// a test can hold the switch to "no scrollbar appears".
+final class FeedScrollView: NSScrollView {
+    fileprivate weak var coordinatorRef: FeedTableCoordinator?
+    #if DEBUG
+    static var _testFlashes = 0
+    /// Whether the container would show the table yet (isSettled).
+    var _testIsSettled: Bool { coordinatorRef?.controller?.isSettled ?? false }
+    #endif
+    override func flashScrollers() {
+        #if DEBUG
+        Self._testFlashes += 1
+        #endif
+        super.flashScrollers()
+    }
+}

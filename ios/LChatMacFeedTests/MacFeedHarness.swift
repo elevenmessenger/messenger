@@ -34,7 +34,7 @@ class MacFeedTestCase: XCTestCase {
         @Published var fontSize: CGFloat = 15
     }
 
-    private struct FeedHost: View {
+    struct FeedHost: View {
         @ObservedObject var knobs: Knobs
         let feed: AnyView
         var body: some View {

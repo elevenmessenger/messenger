@@ -471,6 +471,7 @@ struct NativeFeedView: View {
         let raw = min(660, max(0, viewport.width - 28))
         let stepped = viewport.width < 480 ? raw : (raw / 16).rounded(.down) * 16
         if stepped != stageWidth { stageWidth = stepped }
+        if viewport.width > 0, !stageKnown { stageKnown = true }
     }
 
     private var timesShown: Bool { timesReveal > 0 }
@@ -780,6 +781,10 @@ struct NativeFeedView: View {
     private let useTableFeed = NativeFeedView.tableFeedEnabled
     @StateObject private var table = FeedTableController()
     @State private var tableRows = FeedTableRows()
+    // 🤖 The table gets no rows until the stage width has been measured once
+    // this mount: rows built at the 368pt placeholder all re-wrap a moment
+    // later — the "messages kind of jump" on every switch (Paul, 2026-11-05).
+    @State private var stageKnown = false
     @State private var tableLoadingOlder = false
     #if DEBUG
     nonisolated(unsafe) static var _testForceTable: Bool? // harness seam (TableFeedTests)
@@ -1270,7 +1275,7 @@ struct NativeFeedView: View {
     // Not yet at parity: the typing bubble, the saved scroll anchor,
     // gather's row hover, and the times-gutter swipe (docs/feed-engine-spec.md).
     private var tableTranscript: some View {
-        let feed = visibleFeedMessages
+        let feed = stageKnown ? visibleFeedMessages : []
         // 🤖 Patched from the model's change log, not rebuilt: an arrival
         // builds ONE row key (FeedTableRows). Everything a row key reads from
         // outside its message is in the globals, so a change there rebuilds.
@@ -1300,19 +1305,23 @@ struct NativeFeedView: View {
         .onChange(of: lastVisibleMessage?.viewID) { _, _ in
             if lastVisibleMessage?.mine == true { table.scrollToEnd() }
         }
-        .onChange(of: model.ready) { _, ready in if ready { settleTable() } }
+        .onChange(of: model.ready) { _, _ in settleTable() }
+        .onChange(of: table.isSettled) { _, _ in settleTable() }
         .onAppear {
             table.onNearTop = { loadOlderInTable() }
-            if model.ready { settleTable() }
+            settleTable()
             consumeThreadListRequest()
         }
         .background(appSignals(nil))
-        .opacity(model.ready ? 1 : 0)
+        // Hidden until the table has stopped moving (FeedTableController.
+        // isSettled) — the switcher keeps the outgoing chat on screen until
+        // onSettled, so the switch reads as instant, never as a correction.
+        .opacity(model.ready && table.isSettled ? 1 : 0)
         .overlay {
             if !model.ready { ProgressView().controlSize(.small) }
         }
         .overlay(alignment: .bottomTrailing) {
-            if model.ready && !table.isFollowing {
+            if model.ready && table.isSettled && !table.isFollowing {
                 Button {
                     table.scrollToEnd()
                 } label: {
@@ -1351,7 +1360,7 @@ struct NativeFeedView: View {
     // The table lands at the newest row by itself, so "settled" (the
     // switcher's cue to drop the outgoing feed) is simply "ready".
     private func settleTable() {
-        guard !settled else { return }
+        guard !settled, model.ready, table.isSettled else { return }
         settled = true
         onSettled?()
         consumeJump(nil)
