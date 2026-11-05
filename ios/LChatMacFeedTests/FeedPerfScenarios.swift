@@ -45,6 +45,7 @@ final class FeedPerfScenarios: FeedPerfTestCase {
     func testGatherWindow() throws { try requested(); matrix(theme: "gather", layout: "window") }
     func testClassicAllRows() throws { try requested(); matrix(theme: "classic", layout: "all") }
     func testGatherAllRows() throws { try requested(); matrix(theme: "gather", layout: "all") }
+    func testClassicTable() throws { try requested(); matrix(theme: "classic", layout: "table") }
 
     // The same feed WITHOUT RootView's window-level modifiers, every row laid
     // out: set against testClassicAllRows' readings (chrome on, otherwise
