@@ -338,6 +338,41 @@ final class TableFeedTests: MacFeedTestCase {
         }
     }
 
+    // ---- the times gutter: a slide, not a re-wrap ---------------------------
+
+    private func pixels(_ view: NSView) -> Data? {
+        view.layoutSubtreeIfNeeded()
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return bitmap.representation(using: .png, properties: [:])
+    }
+
+    // Revealing the times redraws the rows (they slide, the times appear) but
+    // measures nothing and moves nothing — the stack's version narrowed every
+    // bubble, re-laying every row on every frame of the swipe.
+    func testRevealingTimesSlidesRowsWithoutRelayout() {
+        let (model, thread) = makeModel(history())
+        let sv = mount(model, thread)
+        guard let reveal = NativeFeedView._testTableTimes else { return XCTFail("no gutter model") }
+        let docH = sv.documentView?.frame.height ?? 0
+        let before = offset(sv)
+        let shut = pixels(sv)
+        FeedTableCoordinator._testRowsMeasured = 0
+        FeedTableRows._testKeysBuilt = 0
+
+        reveal.amount = NativeFeedView.timeGutter
+        pump(0.2)
+        XCTAssertNotEqual(pixels(sv), shut, "the rows slid and the times appeared")
+        XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 0, "a row was re-measured")
+        XCTAssertEqual(FeedTableRows._testKeysBuilt, 0, "row keys were rebuilt")
+        XCTAssertEqual(sv.documentView?.frame.height ?? 0, docH, accuracy: 0.5)
+        XCTAssertEqual(offset(sv), before, accuracy: 0.5)
+
+        reveal.amount = 0
+        pump(0.2)
+        XCTAssertEqual(pixels(sv), shut, "closed again, exactly as before")
+    }
+
     // ---- the typing bubble: a permanent last row --------------------------
 
     private func lastRowHeight(_ sv: NSScrollView) -> CGFloat {
