@@ -105,9 +105,15 @@ cat > "$TMP/notes.md" <<NOTES
 Preview build of \`$BRANCH\` @ \`$SHA\` — not a release. Release configuration
 with the Debug menu (Debug ▸ Message list switches the transcript container).
 
-Install: unzip, move **Eleven Preview** to Applications, **quit Eleven first**
-(same app identity — same spaces), then open it. Quit it before going back.
-Sparkle's automatic checks are off, so it never updates itself.
+Install or update over the previous preview, in one go (quits Eleven and any
+running preview first: same app identity, same spaces):
+
+\`\`\`sh
+( cd "\$(mktemp -d)" && gh release download $TAG -R $PREVIEW_REPO && ditto -x -k *.zip . && { osascript -e 'tell application id "com.elevenmessenger.messenger.mac" to quit' || true; } && sleep 1 && ditto "Eleven Preview.app" "/Applications/Eleven Preview.app" && open "/Applications/Eleven Preview.app" )
+\`\`\`
+
+Quit it before going back to Eleven. Sparkle's automatic checks are off, so it
+never updates itself.
 
 Built by \`ios/preview-mac.sh\`.
 NOTES

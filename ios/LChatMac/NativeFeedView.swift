@@ -437,7 +437,9 @@ struct NativeFeedView: View {
     // Driven continuously by two-finger horizontal swipes over the feed and
     // snapped open/closed on release, or toggled whole from the context menu.
     // Deliberately NOT persisted — it's a peek, not a mode.
-    @State private var timesReveal: CGFloat = 0
+    // 🤖 @State, not @StateObject: this view must not re-run per frame of a
+    // swipe. Each row's TimesGutter observes it instead (see FeedTimesReveal).
+    @State private var times = FeedTimesReveal()
     // The feed's window frame + the swipe monitor handle, for routing
     // horizontal scroll events (vertical ones pass through untouched). The
     // frame is a LiveFrame — read lazily at scroll-event time, never tracked
@@ -479,13 +481,7 @@ struct NativeFeedView: View {
         if viewport.width > 0, !stageKnown { stageKnown = true }
     }
 
-    private var timesShown: Bool { timesAmount > 0 }
-    // 🤖 The gutter's reveal lives in the table's shared model there (see
-    // FeedTimesReveal) — the stack keeps it in @State, re-laying its rows.
-    private var timesAmount: CGFloat { useTableFeed ? tableTimes.amount : timesReveal }
-    private func setTimes(_ amount: CGFloat) {
-        if useTableFeed { tableTimes.amount = amount } else { timesReveal = amount }
-    }
+    private var timesShown: Bool { times.amount > 0 }
     // The clip currently downloading + its 0…1 progress; drives the radial
     // ring on its card. Shown only once the fetch outlives the web's 150ms
     // grace, so a cached/fast load never flashes an empty ring.
@@ -649,6 +645,7 @@ struct NativeFeedView: View {
             #if DEBUG
             let probed = frames
             Self._testStackRows = { probed.rows }
+            Self._testTimes = times
             #endif
             installSwipeMonitor()
             installDragMonitor()
@@ -810,7 +807,6 @@ struct NativeFeedView: View {
     // onHoverRow) — the cells are separate hosting views, so they can't share
     // a coordinate space with a SwiftUI tracking view.
     @StateObject private var tableHover = MessageHoverTracker()
-    @StateObject private var tableTimes = FeedTimesReveal()
     // 🤖 The table gets no rows until the stage width has been measured once
     // this mount: rows built at the 368pt placeholder all re-wrap a moment
     // later — the "messages kind of jump" on every switch (Paul, 2026-11-05).
@@ -818,9 +814,9 @@ struct NativeFeedView: View {
     @State private var tableLoadingOlder = false
     #if DEBUG
     nonisolated(unsafe) static var _testForceTable: Bool? // harness seam (TableFeedTests)
-    // The last-mounted table's times gutter — the swipe's model, so a test can
+    // The last-mounted feed's times gutter — the swipe's model, so a test can
     // move it without synthesising trackpad events.
-    nonisolated(unsafe) static weak var _testTableTimes: FeedTimesReveal?
+    nonisolated(unsafe) static weak var _testTimes: FeedTimesReveal?
     // The stack's row frames by message id (TableParityTests compares them
     // with the table's rows).
     nonisolated(unsafe) static var _testStackRows: (() -> [Int64: CGRect])?
@@ -1320,7 +1316,7 @@ struct NativeFeedView: View {
             count: feed.count, revision: model.feedRevision,
             changes: { model.feedChanges(since: $0) },
             globals: TableRowGlobals(chatFontSize: chatFontSize, scheme: scheme,
-                                     stageWidth: stageWidth, timesReveal: timesReveal,
+                                     stageWidth: stageWidth,
                                      themeName: themeName, isGroup: isGroup,
                                      replyTypes: thread.allowedReplyTypes,
                                      downloadID: videoDownload?.id,
@@ -1371,9 +1367,6 @@ struct NativeFeedView: View {
                 mountSpan = Perf.begin("feed.mount", slowMs: 500)
             }
             table.onNearTop = { loadOlderInTable() }
-            #if DEBUG
-            Self._testTableTimes = tableTimes
-            #endif
             // The row under the pointer → the hover tracker, keyed by server id
             // like MessageRowHover. A hidden pane hovers nothing (frames.
             // isActive follows isActive; this closure outlives the struct).
@@ -1413,19 +1406,6 @@ struct NativeFeedView: View {
                     ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0))
                 .padding(.bottom, 10)
                 .transition(.opacity)
-            }
-        }
-    }
-
-    private struct TableTimes: ViewModifier {
-        let reveal: FeedTimesReveal?
-        let gutter: CGFloat
-        let time: String
-        func body(content: Content) -> some View {
-            if let reveal {
-                content.modifier(TimesGutter(reveal: reveal, gutter: gutter, time: time))
-            } else {
-                content
             }
         }
     }
@@ -1483,7 +1463,6 @@ struct NativeFeedView: View {
         let chatFontSize: CGFloat
         let scheme: ColorScheme
         let stageWidth: CGFloat
-        let timesReveal: CGFloat
         let themeName: String
         let isGroup: Bool
         let replyTypes: GroupReplyTypes
@@ -2282,7 +2261,7 @@ struct NativeFeedView: View {
                 draggingTimes = false
                 // Spring-loaded release: settle open or shut with a gentle bounce.
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) {
-                    setTimes(timesAmount > Self.timeGutter / 2 ? Self.timeGutter : 0)
+                    times.amount = times.amount > Self.timeGutter / 2 ? Self.timeGutter : 0
                 }
                 return nil
             }
@@ -2295,7 +2274,7 @@ struct NativeFeedView: View {
 
             // Natural scrolling: fingers left → negative deltaX → reveal grows.
             draggingTimes = true
-            setTimes(min(Self.timeGutter, max(0, timesAmount - event.scrollingDeltaX)))
+            times.amount = min(Self.timeGutter, max(0, times.amount - event.scrollingDeltaX))
             return nil // consumed
         }
     }
@@ -2390,7 +2369,6 @@ struct NativeFeedView: View {
         let isGroup: Bool
         let themeName: String
         let stageWidth: CGFloat
-        let timesReveal: CGFloat
         // 🤖 Per-row slices of feed-global state: only the row that owns the
         // downloading attachment carries its id + progress, and only the dance
         // target carries its tick; every other row holds nil. Keying on the
@@ -2430,7 +2408,7 @@ struct NativeFeedView: View {
                           replyTypes: thread.allowedReplyTypes,
                           canEdit: model.canEdit(m),
                           isGroup: isGroup, themeName: themeName,
-                          stageWidth: stageWidth, timesReveal: timesReveal,
+                          stageWidth: stageWidth,
                           downloadingID: ownsDownload ? videoDownload?.id : nil,
                           downloadingProgress: ownsDownload ? videoDownload?.progress : nil,
                           danceTick: m.id == danceID ? danceTick : nil)
@@ -2582,28 +2560,16 @@ struct NativeFeedView: View {
                               app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                         sourceFrame: frame)
                           })
-                // Reclaim timestamp space when hidden, including in narrow
-                // app splits. Keep revealed times clear of the message text.
-                .frame(width: max(0, stageWidth - timesReveal),
+                // 🤖 The times' gutter is always reserved, so revealing them
+                // never re-wraps a bubble or covers one: yours slide into the
+                // space, everyone else's already leave it clear (Paul,
+                // 2026-11-05; the iOS feed's shape).
+                .frame(width: max(0, stageWidth - Self.timeGutter),
                        alignment: m.mine && !theme.transcript ? .trailing : .leading)
-                .offset(x: m.mine && !theme.transcript ? -timesReveal : 0)
             if !m.mine || theme.transcript { Spacer(minLength: 0) }
         }
-        // Times occupy the trailing space released by the narrower bubble.
-        .overlay(alignment: .trailing) {
-            if timesReveal > 0 {
-                Text(chatTime(m.at))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                    .offset(x: (Self.timeGutter - timesReveal) * 0.6)
-                    .opacity(timesReveal / Self.timeGutter)
-            }
-        }
-        // 🤖 The table's gutter (no-op on the stack, whose timesReveal above
-        // does it by narrowing the row).
-        .modifier(TableTimes(reveal: useTableFeed ? tableTimes : nil,
-                             gutter: Self.timeGutter, time: chatTime(m.at)))
+        .modifier(TimesGutter(reveal: times, gutter: Self.timeGutter,
+                              shifts: m.mine && !theme.transcript, time: chatTime(m.at)))
         // Keep Gather's separator spacing and the header's 14pt side insets.
         .padding(EdgeInsets(top: themeName == "gather" && separator != nil ? 2 : (startsRun ? 8 : 2),
                             leading: 14, bottom: 2, trailing: 14))
@@ -3382,13 +3348,12 @@ struct NativeFeedView: View {
         }
         if times && themeName != "gather" {
             actions.timesShown = timesShown
-            if useTableFeed {
-                let reveal = tableTimes
-                actions.timesShownLive = { reveal.amount > 0 }
-            }
+            // Read when the menu opens: a row doesn't rebuild as times toggle.
+            let reveal = self.times
+            actions.timesShownLive = { reveal.amount > 0 }
             actions.onToggleTimes = {
                 withAnimation(.easeOut(duration: 0.25)) {
-                    setTimes(timesShown ? 0 : Self.timeGutter)
+                    reveal.amount = timesShown ? 0 : Self.timeGutter
                 }
             }
         }

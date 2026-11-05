@@ -205,4 +205,56 @@ final class TableParityTests: MacFeedTestCase {
         XCTAssertEqual(sv.convert(sv.bounds, to: root).height, root.bounds.height, accuracy: 60,
                        "the scroll view spans the pane, not just the gap above the composer")
     }
+
+    // ---- the times gutter: reserved, so nothing re-wraps ---------------------
+
+    // The trailing gutter of a chat full of long bubbles from someone else,
+    // read off the drawn pixels: nothing is painted in the column where a time
+    // will appear, in either list. (Before, a long bubble filled it and a
+    // reveal had to narrow it, re-wrapping every row on every frame.)
+    private func gutterIsEmpty(table: Bool) -> Bool {
+        NativeFeedView._testForceTable = table
+        defer { NativeFeedView._testForceTable = nil }
+        FeedTableCoordinator._testForgetHeights()
+        let rows = (0..<30).map { i in message(2_000 + Int64(i), wall(lines: 6)) }
+        let (model, thread) = makeModel(rows)
+        let sv = mount(model, thread, width: 520)
+        defer { retireWindow() }
+        guard let root = window?.contentView else { return false }
+        root.layoutSubtreeIfNeeded()
+        let band = sv.convert(sv.bounds, to: root).insetBy(dx: 0, dy: 80)
+        guard let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { return false }
+        root.cacheDisplay(in: root.bounds, to: bitmap)
+        // Stage edge = the row's 14pt padding in from the pane's right.
+        let scale = CGFloat(bitmap.pixelsWide) / root.bounds.width
+        let x = Int((root.bounds.width - 14 - NativeFeedView.timeGutter + 4) * scale)
+        var colours = Set<String>()
+        for y in stride(from: Int(band.minY * scale), to: Int(band.maxY * scale), by: 6) {
+            guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+            colours.insert(String(format: "%.2f %.2f %.2f", c.redComponent, c.greenComponent, c.blueComponent))
+        }
+        return colours.count == 1
+    }
+
+    func testLongBubblesLeaveTheGutterFreeInBothLists() {
+        XCTAssertTrue(gutterIsEmpty(table: true), "a bubble runs into the table's times gutter")
+        XCTAssertTrue(gutterIsEmpty(table: false), "a bubble runs into the stack's times gutter")
+    }
+
+    // Revealing times on the STACK now builds and lays out nothing either.
+    func testRevealingTimesReLaysNothingOnTheStack() {
+        NativeFeedView._testForceTable = false
+        defer { NativeFeedView._testForceTable = nil }
+        let (model, thread) = makeModel(history())
+        let sv = mount(model, thread)
+        let docH = sv.documentView?.frame.height ?? 0
+        let before = offset(sv)
+        NativeFeedView._testRowBodies = 0
+        NativeFeedView._testTimes?.amount = NativeFeedView.timeGutter
+        pump(0.3)
+        XCTAssertEqual(NativeFeedView._testRowBodies, 0, "a reveal rebuilt rows")
+        XCTAssertEqual(sv.documentView?.frame.height ?? 0, docH, accuracy: 0.5, "a reveal re-wrapped rows")
+        XCTAssertEqual(offset(sv), before, accuracy: 0.5)
+        NativeFeedView._testTimes?.amount = 0
+    }
 }
