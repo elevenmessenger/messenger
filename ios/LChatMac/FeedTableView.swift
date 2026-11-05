@@ -1,4 +1,5 @@
 import AppKit
+import LChatCore
 import SwiftUI
 
 // 🤖 The Mac transcript's next container (docs/feed-engine-spec.md § Containers):
@@ -35,14 +36,96 @@ struct FeedTableItem: Equatable {
 /// Any Equatable value, compared by value — so a container can describe a
 /// row with whatever it already has (NativeFeedView's FeedRowKey holds the
 /// whole Message, which isn't Hashable).
+///
+/// The value lives in a box, and two keys holding the SAME box are equal
+/// without asking the value: a container that keeps its built keys between
+/// publishes (FeedTableRows) makes every unchanged row a pointer compare.
+/// Comparing by value goes through a dynamic cast — the dominant cost of an
+/// arrival in a long chat before the box (profiled 2026-11-05).
 struct FeedTableKey: Equatable {
-    private let value: Any
-    private let equals: (Any) -> Bool
-    init<K: Equatable>(_ value: K) {
-        self.value = value
-        self.equals = { ($0 as? K) == value }
+    private final class Box {
+        let value: Any
+        let equals: (Any) -> Bool
+        init<K: Equatable>(_ value: K) {
+            self.value = value
+            self.equals = { ($0 as? K) == value }
+        }
     }
-    static func == (a: FeedTableKey, b: FeedTableKey) -> Bool { a.equals(b.value) }
+    private let box: Box
+    init<K: Equatable>(_ value: K) { box = Box(value) }
+    static func == (a: FeedTableKey, b: FeedTableKey) -> Bool {
+        a.box === b.box || a.box.equals(b.box.value)
+    }
+}
+
+/// The container side of the feed change log (ChatFeedModel+FeedChanges):
+/// the table's items, kept between publishes and patched with what the model
+/// says changed — so an arrival builds one row's key, not every row's.
+/// Anything it can't patch (a reset, a gap in the log, a change to an input
+/// every row reads — `globals`) rebuilds them all, as before.
+@MainActor
+final class FeedTableRows {
+    private(set) var items: [FeedTableItem] = []
+    private var index: [Int64: Int] = [:]
+    private var revision: Int?
+    private var globals: FeedTableKey?
+
+    #if DEBUG
+    static var _testKeysBuilt = 0
+    #endif
+
+    /// - ids: the feed's row ids (Message.viewID), in order.
+    /// - changes: `model.feedChanges(since:)` for the revision last applied.
+    /// - item: builds the item for row `i` of the feed.
+    func update<G: Equatable>(count: Int, revision now: Int, changes: (Int) -> [FeedChange]?,
+                              globals newGlobals: G, item: (Int) -> FeedTableItem) -> [FeedTableItem] {
+        let g = FeedTableKey(newGlobals)
+        guard let last = revision, let globals, globals == g,
+              let log = changes(last), patch(log, count: count, item: item) else {
+            rebuild(count: count, item: item)
+            self.revision = now
+            self.globals = g
+            return items
+        }
+        self.revision = now
+        return items
+    }
+
+    private func rebuild(count: Int, item: (Int) -> FeedTableItem) {
+        items = (0..<count).map { make($0, item) }
+        index = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    // false = can't patch; rebuild instead.
+    private func patch(_ log: [FeedChange], count: Int, item: (Int) -> FeedTableItem) -> Bool {
+        var appended = 0
+        var touched = Set<Int64>()
+        for change in log {
+            switch change {
+            case .reset: return false
+            case .appended(let n): appended += n
+            case .updated(let ids): touched.formUnion(ids)
+            }
+        }
+        guard items.count + appended == count else { return false }
+        for id in touched {
+            guard let i = index[id] else { continue } // not a feed row (a thread reply)
+            items[i] = make(i, item)
+        }
+        for i in items.count..<count {
+            let new = make(i, item)
+            index[new.id] = i
+            items.append(new)
+        }
+        return true
+    }
+
+    private func make(_ i: Int, _ item: (Int) -> FeedTableItem) -> FeedTableItem {
+        #if DEBUG
+        Self._testKeysBuilt += 1
+        #endif
+        return item(i)
+    }
 }
 
 /// The handle a container keeps to drive the table: follow state and scrolls.
