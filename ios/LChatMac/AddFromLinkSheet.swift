@@ -225,7 +225,7 @@ struct AddFromLinkSheet: View {
     }
 
     private var linkField: some View {
-        TextField("https://…/join/…", text: $link)
+        TextField("https://11ch.at/…", text: $link)
             .textFieldStyle(.roundedBorder)
             .disabled(busy)
             .onSubmit { if step == .confirm { add() } }
