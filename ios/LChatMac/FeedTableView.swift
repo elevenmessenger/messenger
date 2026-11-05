@@ -423,7 +423,11 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         for _ in 0..<3 {
             let target = maxOffset
             setOffset(target)
-            scrollView.layoutSubtreeIfNeeded()
+            // Re-tile, not a layout pass: tiling makes the table ask for the
+            // real heights of the rows now in view. A full layout of the
+            // scroll view (cells and all) here was most of an arrival's
+            // main-thread time (profiled 2026-11-05).
+            table.tile()
             if abs(maxOffset - target) < 0.5 { break }
         }
     }
