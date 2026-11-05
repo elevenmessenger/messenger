@@ -317,17 +317,15 @@ seam), and the iOS app's UIKit feed views.
 
 ## Known costs, not yet fixed
 
-- 🤖 **The AppKit table (Debug flag; docs/feed-engine-spec.md): an arrival
-  builds its new bubble twice.** Profiled 2026-11-05 (`sample` on the test
-  host, 600 live-fold arrivals into a 1,000-row chat, table mode). The
-  container's own work is gone: `NativeFeedView.body` ~14 samples, one row
-  key built (`FeedTableRows`), no per-row comparisons. What's left is
-  AppKit's `insertRows` asking for the new row's height — our
-  `heightOfRow` measures the bubble through `NSHostingController.sizeThatFits`
-  (~150 samples) — then building the cell, which constructs the same SwiftUI
-  bubble again to draw it (~100). Reusing the measuring hosting view as the
-  cell would roughly halve an arrival. `perf mac` arrival-live: table ~41ms vs
-  stack ~46–59ms, Debug; flat with history length.
+- 🤖 **The AppKit table (Debug flag; docs/feed-engine-spec.md): what an
+  arrival still costs.** Profiled 2026-11-05 (`sample` on the test host, live-
+  fold arrivals of plain text into a 1,000-row chat). The host that measures a
+  new row now becomes its cell, so its bubble is built once (about 1ms, Debug);
+  the model's fold is about 0.7ms, of which the O(n) walks (`insertIsInert`,
+  `mainFeedItems`, `threadListItems`) are the only part left that grows with
+  history. The largest share is SwiftUI's window-level update for the publish.
+  No single hot spot remains. `perf mac` arrival-live: table 30 / 34ms vs stack
+  ~46–59ms (200 / 1,000 rows, Debug); switch 75 / 90ms vs ~250–280ms.
 - 🤖 **AppKit estimates the height of a table row it isn't showing**, and only
   asks for the real one when the row scrolls into view. `scrollToEnd` lands,
   re-tiles (which makes the table ask for the rows now in view) and lands
