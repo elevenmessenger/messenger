@@ -31,6 +31,8 @@ ops — the operator command surface
   ./deploy/ops native  [--version X.Y.Z] [--build N] [--only ios|mac] [--external] [--dry-run]
                                         mint the iPhone + Mac apps off main (numbers,
                                         notes and keys worked out for you)
+  ./deploy/ops native preview           notarized "Eleven Preview" Mac build of this
+                                        commit (any branch), as a private prerelease
   ./deploy/ops carloku <deploy|status|bots> [app] [--label "…"]
                                         ship to Eleven's Carloku apps (edge = production)
   ./deploy/ops canary  <create|deploy|reset|destroy|list> [slug]

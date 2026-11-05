@@ -786,6 +786,8 @@ struct NativeFeedView: View {
     static var tableFeedEnabled: Bool {
         #if DEBUG
         _testForceTable ?? (UserDefaults.standard.string(forKey: "feedEngine") == "table")
+        #elseif PREVIEW
+        UserDefaults.standard.string(forKey: "feedEngine") == "table"
         #else
         false
         #endif
