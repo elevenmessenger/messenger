@@ -694,3 +694,35 @@ final class FeedScrollView: NSScrollView {
         super.flashScrollers()
     }
 }
+
+// 🤖 The times gutter for the table: how far it's revealed (0…gutter), shared
+// by every row and observed by each row's TimesGutter. A swipe re-renders the
+// visible rows' offset and time label — never their size, so nothing
+// re-wraps and nothing is re-measured (the stack narrows its bubbles to make
+// room, which re-lays every row on every frame of the swipe).
+@MainActor
+final class FeedTimesReveal: ObservableObject {
+    @Published var amount: CGFloat = 0
+}
+
+// The whole row slides left by the reveal (Messages' swipe, on iPhone) and
+// the time fades in, in the space it leaves at the trailing edge.
+struct TimesGutter: ViewModifier {
+    @ObservedObject var reveal: FeedTimesReveal
+    let gutter: CGFloat
+    let time: String
+    func body(content: Content) -> some View {
+        content
+            .offset(x: -reveal.amount)
+            .overlay(alignment: .trailing) {
+                if reveal.amount > 0 {
+                    Text(time)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .offset(x: (gutter - reveal.amount) * 0.6)
+                        .opacity(reveal.amount / gutter)
+                }
+            }
+    }
+}
