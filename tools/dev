@@ -552,12 +552,19 @@ const commands = {
       console.log("Generating Xcode project...");
       run("xcodegen", ["generate"], { cwd: IOS_DIR });
     }
-    const list = spawnSync("xcrun", ["simctl", "list", "devices", "available", "-j"], { encoding: "utf8" });
-    const device = Object.values(JSON.parse(list.stdout).devices).flat()
-      .find((d) => d.name.startsWith("iPhone"));
+    // Its own simulator, so a run never disturbs one another project is using.
+    const simName = "Eleven feed tests";
+    const simctl = (...a) => spawnSync("xcrun", ["simctl", ...a], { encoding: "utf8" });
+    const devices = () => Object.values(JSON.parse(simctl("list", "devices", "available", "-j").stdout).devices).flat();
+    let device = devices().find((d) => d.name === simName);
     if (!device) {
-      console.error("No iPhone simulator available — add one in Xcode ▸ Window ▸ Devices and Simulators.");
-      process.exit(1);
+      const type = JSON.parse(simctl("list", "devicetypes", "-j").stdout).devicetypes
+        .find((t) => t.name.startsWith("iPhone") && !t.name.includes("SE") && !t.name.includes("Air")); // newest first
+      if (!type || simctl("create", simName, type.identifier).status !== 0) {
+        console.error("Couldn't create an iPhone simulator — check Xcode ▸ Settings ▸ Components has an iOS runtime.");
+        process.exit(1);
+      }
+      device = devices().find((d) => d.name === simName);
     }
     const only = (cmdArgs.length ? cmdArgs.map((a) => `LChatFeedTests/${a}`) : ["LChatFeedTests"]);
     console.log(`Running iPhone feed tests on ${device.name}...`);
