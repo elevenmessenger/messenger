@@ -112,6 +112,12 @@ running preview first: same app identity, same spaces):
 ( cd "\$(mktemp -d)" && gh release download $TAG -R $PREVIEW_REPO && ditto -x -k *.zip . && { osascript -e 'tell application id "com.elevenmessenger.messenger.mac" to quit' || true; } && sleep 1 && ditto "Eleven Preview.app" "/Applications/Eleven Preview.app" && open "/Applications/Eleven Preview.app" )
 \`\`\`
 
+\`ditto: ... Operation not permitted\` means macOS's App Management protection
+refused the overwrite and left the installed app as it was: allow your terminal
+under System Settings ▸ Privacy & Security ▸ App Management, restart it, and
+run the command again. Or skip the command: unzip the download, quit Eleven and
+drag Eleven Preview to Applications, choosing Replace.
+
 Quit it before going back to Eleven. Sparkle's automatic checks are off, so it
 never updates itself.
 
