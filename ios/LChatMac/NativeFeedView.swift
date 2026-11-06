@@ -779,6 +779,7 @@ struct NativeFeedView: View {
     // (docs/feed-engine-spec.md § Migration step 3). Read once per mount.
     private let useTableFeed = NativeFeedView.tableFeedEnabled
     @StateObject private var table = FeedTableController()
+    @State private var tableRows = FeedTableRows()
     @State private var tableLoadingOlder = false
     #if DEBUG
     nonisolated(unsafe) static var _testForceTable: Bool? // harness seam (TableFeedTests)
@@ -1270,7 +1271,20 @@ struct NativeFeedView: View {
     // gather's row hover, and the times-gutter swipe (docs/feed-engine-spec.md).
     private var tableTranscript: some View {
         let feed = visibleFeedMessages
-        let items = feed.indices.map { i in
+        // 🤖 Patched from the model's change log, not rebuilt: an arrival
+        // builds ONE row key (FeedTableRows). Everything a row key reads from
+        // outside its message is in the globals, so a change there rebuilds.
+        let items = tableRows.update(
+            count: feed.count, revision: model.feedRevision,
+            changes: { model.feedChanges(since: $0) },
+            globals: TableRowGlobals(stageWidth: stageWidth, timesReveal: timesReveal,
+                                     themeName: themeName, isGroup: isGroup,
+                                     replyTypes: thread.allowedReplyTypes,
+                                     downloadID: videoDownload?.id,
+                                     downloadProgress: videoDownload?.progress,
+                                     danceID: danceID, danceTick: danceTick,
+                                     roster: roster, rowInputs: model.rowInputsRevision)
+        ) { i in
             FeedTableItem(id: feed[i].viewID, key: rowKey(feed[i], previous: i > 0 ? feed[i - 1] : nil))
         }
         return FeedTableView(items: items, controller: table) { i in
@@ -1315,6 +1329,23 @@ struct NativeFeedView: View {
                 .padding(.bottom, 10)
             }
         }
+    }
+
+    // Everything a table row's key reads that isn't its own message (or its
+    // predecessor). One known gap: canEdit's 15-minute window is a clock, so
+    // a cached key keeps offering Edit until the next rebuild.
+    private struct TableRowGlobals: Equatable {
+        let stageWidth: CGFloat
+        let timesReveal: CGFloat
+        let themeName: String
+        let isGroup: Bool
+        let replyTypes: GroupReplyTypes
+        let downloadID: String?
+        let downloadProgress: Double?
+        let danceID: Int64?
+        let danceTick: Int
+        let roster: [RosterEntry]
+        let rowInputs: Int
     }
 
     // The table lands at the newest row by itself, so "settled" (the

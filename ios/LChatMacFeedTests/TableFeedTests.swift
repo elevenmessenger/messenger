@@ -112,6 +112,36 @@ final class TableFeedTests: MacFeedTestCase {
         XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
     }
 
+    // Step 6's gate: an arrival through the live fold builds ONE row key —
+    // the container patches its items from the model's change log instead of
+    // rebuilding and comparing a key per loaded row (the profiled cost).
+    func testLiveArrivalBuildsOneRowKey() {
+        let (model, thread) = makeModel(history())
+        let sv = mount(model, thread)
+        FeedTableRows._testKeysBuilt = 0
+        FeedTableCoordinator._testRowsMeasured = 0
+
+        model._testFoldLive(message(999, "Live, through the fold"))
+        pump(0.2)
+
+        XCTAssertEqual(FeedTableRows._testKeysBuilt, 1, "one key for the one new row")
+        XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 1)
+        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
+    }
+
+    // The control: a publish the log can't vouch for rebuilds every key —
+    // the patch path is a proven skip, never a guess.
+    func testAWholesalePublishRebuildsEveryKey() {
+        let (model, thread) = makeModel(history())
+        _ = mount(model, thread)
+        FeedTableRows._testKeysBuilt = 0
+
+        model._testInject(messages: model.messages + [message(999, "Injected wholesale")])
+        pump(0.2)
+
+        XCTAssertEqual(FeedTableRows._testKeysBuilt, model.feedMessages.count)
+    }
+
     // A link card loads a beat after its message lands, growing the row: the
     // table re-measures it and a following reader stays flush.
     func testLinkCardGrowthStaysFlush() {
@@ -144,3 +174,4 @@ final class TableFeedTests: MacFeedTestCase {
         XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
     }
 }
+

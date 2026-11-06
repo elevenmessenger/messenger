@@ -31,6 +31,7 @@ final class FeedPerfScenarios: FeedPerfTestCase {
             let f = mountStage(rows: rows)
             report("switch", theme: theme, layout: layout, rows: rows, switchThread(f))
             report("arrival", theme: theme, layout: layout, rows: rows, arrival(f))
+            report("arrival-live", theme: theme, layout: layout, rows: rows, arrivalLive(f))
             report("keystroke", theme: theme, layout: layout, rows: rows, keystroke(f))
             report("presence", theme: theme, layout: layout, rows: rows, presencePublish(f))
             report("app-publish", theme: theme, layout: layout, rows: rows, unrelatedAppPublish(f))
