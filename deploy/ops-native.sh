@@ -28,6 +28,11 @@
 #            (deploy/vault-items.sh). Pre-set env wins over both:
 #            LCHAT_ASC_KEY_PATH/_KEY_ID/_ISSUER_ID and LCHAT_SPARKLE_KEY_FILE.
 #
+#   ./deploy/ops native preview
+#            a notarized "Eleven Preview" Mac build of the CURRENT commit (any
+#            branch, pushed + clean), published as a prerelease on the private
+#            repo — for trying unmerged work on another Mac. ios/preview-mac.sh.
+#
 #   ./deploy/ops native store-asc-key --p8 <AuthKey.p8|-> --key-id <id> --issuer <uuid>
 #            one time: put the App Store Connect key in the login keychain
 #            (base64 of the PEM; key id as the account, issuer id as the comment).
@@ -79,7 +84,10 @@ if [ "${1:-}" = store-asc-key ]; then
   exit 0
 fi
 
-VERSION="" BUILD_PIN="" ONLY="" EXTERNAL="" DRY=""
+VERSION="" BUILD_PIN="" ONLY="" EXTERNAL="" DRY="" PREVIEW=""
+# 🤖 preview: the keys + signing profile below, none of the release ceremony
+# (main-only, numbers, notes) — then ios/preview-mac.sh.
+if [ "${1:-}" = preview ]; then PREVIEW=1; ONLY=mac; shift; fi
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:-}"; shift 2 ;;
@@ -99,11 +107,13 @@ die() { echo "ops native: $*" >&2; exit 1; }
 # ── main only ────────────────────────────────────────────────────────────────
 # A shipped build must match the repo (CLAUDE.md § TestFlight) — same rule
 # and same check as `ops publish`.
+if [ -z "$PREVIEW" ]; then
 git -C "$root" fetch -q origin main 2>/dev/null \
   || echo "ops native: warning: could not fetch origin/main — checking against the last-known ref" >&2
 [ "$(git -C "$root" rev-parse HEAD)" = "$(git -C "$root" rev-parse origin/main)" ] \
   || die "HEAD is not origin/main — mint from an up-to-date, clean main (git switch main && git pull)"
 [ -z "$(git -C "$root" status --porcelain)" ] || die "working tree is dirty — mint from a clean main"
+fi
 
 # ── xcode ────────────────────────────────────────────────────────────────────
 if [ -z "${DEVELOPER_DIR:-}" ]; then
@@ -118,7 +128,7 @@ if [ "$ONLY" != mac ] && ! xcodebuild -showsdks 2>/dev/null | grep -q iphoneos; 
 fi
 command -v gh >/dev/null || die "gh is required"
 command -v node >/dev/null || die "node is required"
-[ "$ONLY" = ios ] || command -v dmgbuild >/dev/null || die "dmgbuild is required: pip install dmgbuild"
+[ "$ONLY" = ios ] || [ -n "$PREVIEW" ] || command -v dmgbuild >/dev/null || die "dmgbuild is required: pip install dmgbuild"
 
 # ── keys ─────────────────────────────────────────────────────────────────────
 # Written to a 0700 tmpdir wiped on exit: xcodebuild, notarytool and
@@ -179,7 +189,7 @@ if [ -z "${LCHAT_ASC_KEY_PATH:-}" ]; then
 fi
 # Sparkle: release-mac.sh signs from the login keychain on its own when no
 # key file is set, so Bitwarden is only the fallback for a Mac without it.
-if [ "$ONLY" != ios ] && [ -z "${LCHAT_SPARKLE_KEY_FILE:-}" ] \
+if [ "$ONLY" != ios ] && [ -z "$PREVIEW" ] && [ -z "${LCHAT_SPARKLE_KEY_FILE:-}" ] \
    && ! security find-generic-password -s "https://sparkle-project.org" -a ed25519 >/dev/null 2>&1; then
   command -v bw >/dev/null && command -v jq >/dev/null \
     || die "set LCHAT_SPARKLE_KEY_FILE, or install bw + jq to read it from Bitwarden"
@@ -209,6 +219,11 @@ if [ "$ONLY" != ios ] && [ -z "${LCHAT_MAC_SIGNING_PROFILE:-}" ]; then
   done
   [ -n "${LCHAT_MAC_SIGNING_PROFILE:-}" ] \
     || die "no installed Developer ID profile for com.elevenmessenger.messenger.mac — mint one (release-mac.sh header) or set LCHAT_MAC_SIGNING_PROFILE"
+fi
+
+if [ -n "$PREVIEW" ]; then
+  "$root/ios/preview-mac.sh"
+  exit 0
 fi
 
 # ── version + build ──────────────────────────────────────────────────────────

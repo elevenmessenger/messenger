@@ -362,3 +362,18 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     }
 }
+
+#if DEBUG || PREVIEW
+// 🤖 The Debug menu's container switch. NativeFeedView reads the choice once
+// per mount, so it takes effect on the next chat you open.
+struct FeedEngineMenu: View {
+    @AppStorage("feedEngine") private var engine = ""
+    var body: some View {
+        Picker("Message list", selection: $engine) {
+            Text("SwiftUI stack (shipping)").tag("")
+            Text("AppKit table (new)").tag("table")
+        }
+        Text("Applies to the next chat you open")
+    }
+}
+#endif
