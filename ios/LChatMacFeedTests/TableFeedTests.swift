@@ -350,20 +350,20 @@ final class TableFeedTests: MacFeedTestCase {
         return bitmap.representation(using: .png, properties: [:])
     }
 
-    // Revealing the times redraws the rows (they slide, the times appear) but
-    // measures nothing and moves nothing — the stack's version narrowed every
-    // bubble, re-laying every row on every frame of the swipe.
-    func testRevealingTimesSlidesRowsWithoutRelayout() {
+    // Showing the times redraws the rows (yours slide, the times appear) but
+    // measures nothing and moves nothing — the swipe it replaced narrowed every
+    // bubble, re-laying every row on every frame.
+    func testShowingTimesSlidesRowsWithoutRelayout() {
         let (model, thread) = makeModel(history())
         let sv = mount(model, thread)
-        guard let reveal = NativeFeedView._testTimes else { return XCTFail("no gutter model") }
         let docH = sv.documentView?.frame.height ?? 0
         let before = offset(sv)
         let shut = pixels(sv)
         FeedTableCoordinator._testRowsMeasured = 0
         FeedTableRows._testKeysBuilt = 0
+        defer { FeedTimes.shared.shown = false }
 
-        reveal.amount = NativeFeedView.timeGutter
+        FeedTimes.shared.shown = true
         pump(0.2)
         XCTAssertNotEqual(pixels(sv), shut, "the rows slid and the times appeared")
         XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 0, "a row was re-measured")
@@ -371,9 +371,37 @@ final class TableFeedTests: MacFeedTestCase {
         XCTAssertEqual(sv.documentView?.frame.height ?? 0, docH, accuracy: 0.5)
         XCTAssertEqual(offset(sv), before, accuracy: 0.5)
 
-        reveal.amount = 0
+        FeedTimes.shared.shown = false
         pump(0.2)
-        XCTAssertEqual(pixels(sv), shut, "closed again, exactly as before")
+        XCTAssertEqual(pixels(sv), shut, "hidden again, exactly as before")
+    }
+
+    // It's a setting, not a peek: a chat opened while it's on shows them.
+    func testShowTimesSurvivesSwitchingChats() {
+        let (model, thread) = makeModel(history())
+        let sv = mount(model, thread)
+        let hidden = pixels(sv)
+        retireWindow()
+        defer { FeedTimes.shared.shown = false }
+        FeedTimes.shared.shown = true
+        let (again, otherThread) = makeModel(history())
+        let reopened = mount(again, otherThread)
+        XCTAssertNotEqual(pixels(reopened), hidden)
+    }
+
+    // The menu's item follows the setting when it opens, not when the row was
+    // built — a table row isn't rebuilt as times toggle.
+    func testTheMenuItemReadsTheLiveState() {
+        var actions = MessageActions(onReply: {}, onReplyInThread: {}, onReact: { _ in })
+        actions.onToggleTimes = {}
+        var shown = false
+        actions.timesShownLive = { shown }
+        func titles() -> [String] {
+            MessageRightClick.buildMenu(actions: actions, mine: false, timestamp: "").items.map(\.title)
+        }
+        XCTAssertTrue(titles().contains("Show Times"))
+        shown = true
+        XCTAssertTrue(titles().contains("Hide Times"))
     }
 
     // ---- the typing bubble: a permanent last row --------------------------
