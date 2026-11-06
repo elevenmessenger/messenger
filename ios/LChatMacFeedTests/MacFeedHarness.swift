@@ -45,8 +45,24 @@ class MacFeedTestCase: XCTestCase {
     let knobs = Knobs()
     var window: NSWindow?
 
+    // 🤖 Which container a class is about: nil = whichever ships (the table).
+    // Behaviour tests read the transcript black-box, so they judge any
+    // container; `TEST_RUNNER_FEED_ENGINE=stack ./tools/dev test macfeed` runs
+    // them against the SwiftUI stack, while it's still the way back. A class
+    // about the stack's own machinery (its render window, its pin loops)
+    // overrides this with false.
+    var containerUnderTest: Bool? {
+        ProcessInfo.processInfo.environment["FEED_ENGINE"] == "stack" ? false : nil
+    }
+
+    override func setUp() {
+        super.setUp()
+        NativeFeedView._testForceTable = containerUnderTest
+    }
+
     override func tearDown() {
         retireWindow()
+        NativeFeedView._testForceTable = nil
         super.tearDown()
     }
 

@@ -16,6 +16,18 @@ one sitting.
 
 (The web app's tools are in [§ The web app](#the-web-app) below.)
 
+**Which container:** the Mac transcript is an AppKit table (`FeedTableView`,
+`docs/feed-engine-spec.md`). The SwiftUI stack stays for one release as the way
+back, so most of this page still describes it: the gates below and the `window`
+/ `all` layouts of `perf mac` measure the stack, and the `table` layout measures
+what ships. The table's own gates are `TableFeedTests`, `FeedTableTests` and
+`TableParityTests` — counted, like these: an arrival builds one row key and one
+SwiftUI host; a change to one row rebuilds that row; Text Size and resizing
+re-measure nothing; every kind of message is the same height in both containers.
+The behaviour tests (`ArrivalPinTests`, `RevealedFeedTests`, …) read the offset
+black-box and run on whatever ships; `TEST_RUNNER_FEED_ENGINE=stack ./tools/dev
+test macfeed` runs them against the stack.
+
 The convention (CLAUDE.md § Conventions): a PR touching `NativeFeedView`,
 `ChatFeedModel`, `RootView` or a theme runs `./tools/dev test macfeed` and
 pastes the `./tools/dev perf mac` table for base and branch into the PR body.
@@ -317,8 +329,7 @@ seam), and the iOS app's UIKit feed views.
 
 ## Known costs, not yet fixed
 
-- 🤖 **The AppKit table (Debug flag; docs/feed-engine-spec.md): what an
-  arrival still costs.** Profiled 2026-11-05 (`sample` on the test host, live-
+- 🤖 **The AppKit table: what an arrival still costs.** Profiled 2026-11-05 (`sample` on the test host, live-
   fold arrivals of plain text into a 1,000-row chat). The host that measures a
   new row now becomes its cell, so its bubble is built once (about 1ms, Debug);
   the model's fold is about 0.7ms, of which the O(n) walks (`insertIsInert`,

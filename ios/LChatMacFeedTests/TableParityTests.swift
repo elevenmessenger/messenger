@@ -275,4 +275,84 @@ final class TableParityTests: MacFeedTestCase {
         XCTAssertEqual(sv.documentView?.frame.height ?? 0, docH, accuracy: 0.5, "showing times re-wrapped rows")
         XCTAssertEqual(offset(sv), before, accuracy: 0.5)
     }
+
+    // ---- VoiceOver ---------------------------------------------------------------
+
+    // SwiftUI only builds its accessibility tree for a real assistive client,
+    // and the harness can't see it under either list (NSHostingView reports one
+    // empty group), so reaching messages is a by-hand check. What's testable:
+    // A space kept mounted behind the visible one (RootView's keep-alive) hides
+    // its AppKit table: opacity alone leaves an AppKit view in the accessibility
+    // tree and under the pointer, reading out a chat nobody's looking at.
+    func testAHiddenPaneHidesItsTable() {
+        let (model, thread) = makeModel(history())
+        let app = MacAppState()
+        let feed = NativeFeedView(model: model, thread: thread, myUserId: "me",
+                                  isGroup: false, isActive: false, roster: [],
+                                  instance: nil, app: app, mentionAvatar: { _ in nil })
+            .environmentObject(app)
+        let host = NSHostingView(rootView: feed)
+        let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 520, height: 640),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+        w.contentView = host
+        w.orderFront(nil)
+        window = w
+        pump(0.8)
+        let table = Self.feedScrollView(in: host)
+        XCTAssertTrue(table is FeedScrollView, "the table is what's mounted")
+        XCTAssertEqual(table?.isHidden, true)
+    }
+
+    // ---- the wave ---------------------------------------------------------------
+
+    // A jump to a row on screen waves it, in the table (a fresh host's keyframe
+    // animator has to catch the tick): the drawn pixels move mid-wave and come
+    // back when it ends, and the transcript itself doesn't.
+    func testAJumpWavesTheRow() {
+        let (model, thread) = makeModel(history())
+        let app = MacAppState()
+        let sv = mount(model, thread, app: app)
+        guard let root = window?.contentView, let target = model.feedMessages.dropLast(2).last else {
+            return XCTFail("no window")
+        }
+        func pixels() -> Data? {
+            root.layoutSubtreeIfNeeded()
+            guard let b = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { return nil }
+            root.cacheDisplay(in: root.bounds, to: b)
+            return b.representation(using: .png, properties: [:])
+        }
+        let still = pixels(), before = offset(sv)
+        app.nativeJump = .init(thread: thread.id, message: target.id)
+        var moved = false
+        let until = Date().addingTimeInterval(0.8)
+        while Date() < until {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.03))
+            if pixels() != still { moved = true }
+        }
+        XCTAssertTrue(moved, "the row never waved")
+        pump(0.6)
+        XCTAssertEqual(pixels(), still, "the wave finished where it started")
+        XCTAssertEqual(offset(sv), before, accuracy: 0.5, "a row already in view doesn't move the feed")
+    }
+
+    // ---- a row scrolled away comes back as it was -----------------------------
+
+    // Scrolling away and back reuses the rows' hosts: nothing rebuilt, and what
+    // they held (a loaded image, a text selection) is still in them.
+    func testScrollingAwayAndBackRebuildsNothing() {
+        NativeFeedView._testForceTable = true
+        let rows = (0..<200).map { i in message(3_000 + Int64(i), "Message \(i)") }
+        let (model, thread) = makeModel(rows)
+        let sv = mount(model, thread)
+        let bottom = offset(sv)
+        scrollUp(sv, by: 700)
+        pump(0.2)
+        FeedTableCoordinator._testHostsBuilt = 0
+        var origin = sv.contentView.bounds.origin
+        origin.y = bottom
+        sv.contentView.scroll(to: origin)
+        sv.reflectScrolledClipView(sv.contentView)
+        pump(0.2)
+        XCTAssertEqual(FeedTableCoordinator._testHostsBuilt, 0, "the rows came back from the pool")
+    }
 }

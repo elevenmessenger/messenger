@@ -84,7 +84,7 @@ struct MessageRightClick: NSViewRepresentable {
         if let copy = actions.onCopy {
             menu.addItem(ClosureMenuItem(title: "Copy", handler: copy))
         }
-        if actions.canEdit, let edit = actions.onEdit {
+        if actions.canEditLive?() ?? actions.canEdit, let edit = actions.onEdit {
             menu.addItem(ClosureMenuItem(title: "Edit…", handler: edit))
         }
         if let mute = actions.onMutePerson {

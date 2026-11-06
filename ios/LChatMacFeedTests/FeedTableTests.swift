@@ -28,15 +28,18 @@ final class FeedTableTests: MacFeedTestCase {
         @ObservedObject var data: Data
         let controller: FeedTableController
         var body: some View {
-            FeedTableView(items: data.rows.map { FeedTableItem(id: $0.id, key: $0.lines) },
+            let rows = data.rows // a snapshot, as NativeFeedView's closure holds
+            FeedTableView(items: rows.map { FeedTableItem(id: $0.id, key: $0.lines) },
                           controller: controller) { i in
-                Row(id: data.rows[i].id, lines: data.rows[i].lines)
+                data.lastBuilt = rows[i].id
+                return Row(id: rows[i].id, lines: rows[i].lines)
             }
         }
     }
 
     private final class Data: ObservableObject {
         @Published var rows: [(id: Int64, lines: Int)]
+        var lastBuilt: Int64?
         init(_ rows: [(id: Int64, lines: Int)]) { self.rows = rows }
     }
 
@@ -244,7 +247,7 @@ final class FeedTableTests: MacFeedTestCase {
         let data = Data(rows(1...200))
         let (c, sv) = mountTable(data)
         var fired = 0
-        c.onNearTop = { fired += 1 }
+        c.onNearTop = { fired += 1; return true }
         c.scrollTo(id: 1)
         pump(0.1)
         XCTAssertEqual(fired, 1, "reaching the top asks for older history")
@@ -265,7 +268,7 @@ final class FeedTableTests: MacFeedTestCase {
     func testAShortChatAsksForOlderHistoryAtTheReveal() {
         let controller = FeedTableController()
         var fired = 0
-        controller.onNearTop = { fired += 1 }
+        controller.onNearTop = { fired += 1; return true }
         let host = NSHostingView(rootView: Host(data: Data(rows(1...3)), controller: controller))
         let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 520, height: 640),
                          styleMask: [.titled], backing: .buffered, defer: false)
@@ -359,5 +362,142 @@ final class FeedTableTests: MacFeedTestCase {
         window = w
         w.contentView?.addSubview(catcher)
         XCTAssertEqual(landed, 1)
+    }
+
+    // ---- found by review (2026-11-06) ----------------------------------------
+
+    // A page held back during a fling must not change what the rows on screen
+    // are built from: the rows closure has to stay paired with the items.
+    func testRowsBuiltDuringAHeldPageAreTheRightRows() {
+        let data = Data(rows(101...300))
+        let (_, sv) = mountTable(data)
+        var wrong: [String] = []
+        FeedTableCoordinator._testBuilt = { [data] id in
+            if data.lastBuilt != id { wrong.append("item \(id) built from row \(data.lastBuilt ?? -1)") }
+        }
+        defer { FeedTableCoordinator._testBuilt = nil }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: sv)
+        data.rows.insert(contentsOf: rows(1...100), at: 0)
+        pump(0.1)
+        // Rows come into view mid-gesture, built while the page is held.
+        scrollUp(sv, by: 1500)
+        pump(0.2)
+        scrollUp(sv, by: 1500)
+        pump(0.2)
+        XCTAssertEqual(wrong, [])
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: sv)
+        pump(0.1)
+    }
+
+    // Rows of mixed heights leaving and returning, so AppKit's cell pool hands
+    // parked rows back into different cells: every row on screen holds exactly
+    // one hosted view.
+    func testNoRowOnScreenIsLeftEmptyByRecycling() {
+        let tall = rows(1...300).map { (id: $0.id, lines: $0.id % 7 == 0 ? 14 : 1) }
+        let (_, sv) = mountTable(Data(tall))
+        guard let t = sv.documentView as? NSTableView else { return XCTFail("no table") }
+        for step in [900, -500, 1400, -1100, 700, -300, 1600, -1500, 400, -200, 1200, -900] as [CGFloat] {
+            scrollUp(sv, by: step)
+            pump(0.05)
+            let range = t.rows(in: sv.contentView.bounds)
+            for row in range.location..<(range.location + range.length) {
+                let cell = t.view(atColumn: 0, row: row, makeIfNecessary: false)
+                XCTAssertEqual(cell?.subviews.count, 1, "row \(row) has no hosted view (step \(step))")
+            }
+        }
+    }
+
+    // Reaching a state through a reload (a delete and an edit and arrivals in
+    // one publish) draws exactly what opening that state fresh draws.
+    func testAReloadDrawsTheSameAsAFreshOpen() {
+        func pixels(_ sv: NSScrollView) -> Foundation.Data? {
+            sv.layoutSubtreeIfNeeded()
+            guard let b = sv.bitmapImageRepForCachingDisplay(in: sv.bounds) else { return nil }
+            sv.cacheDisplay(in: sv.bounds, to: b)
+            return b.representation(using: .png, properties: [:])
+        }
+        let start = rows(1...100)
+        var end = start
+        end.removeAll { $0.id == 40 }                 // a delete…
+        end[end.count - 3].lines = 5                  // …an edit on a row on screen…
+        end.append((id: 101, lines: 2))               // …and an arrival, in one publish
+        let data = Data(start)
+        let (_, sv) = mountTable(data)
+        data.rows = end
+        pump(0.4)
+        let reloaded = pixels(sv)
+        retireWindow()
+        FeedTableCoordinator._testForgetHeights()
+        let (_, fresh) = mountTable(Data(end))
+        pump(0.4)
+        XCTAssertEqual(pixels(fresh), reloaded, "the reload left stale content on screen")
+    }
+
+    // Jump to latest lands on the real end even when rows that arrived while
+    // reading hadn't been measured, and the reader is following again.
+    func testAnimatedScrollToEndLandsAndFollows() {
+        let data = Data(rows(1...200))
+        let (c, sv) = mountTable(data)
+        scrollUp(sv, by: 1500)
+        pump(0.1)
+        data.rows.append(contentsOf: (201...206).map { (id: Int64($0), lines: 9) })
+        pump(0.1)
+        c.scrollToEnd(animated: true)
+        pump(0.5)
+        XCTAssertTrue(c.isFollowing, "the animation read as the reader leaving")
+        XCTAssertEqual(offset(sv), tableEnd(sv), accuracy: 1)
+        data.rows.append((id: 207, lines: 2))
+        pump(0.1)
+        XCTAssertEqual(offset(sv), tableEnd(sv), accuracy: 1, "and it follows the next arrival")
+    }
+
+    // A refused ask (not ready, a page already loading) stays armed: a chat too
+    // short to scroll away from the top couldn't otherwise ask again.
+    func testARefusedAskForOlderHistoryCanAskAgain() {
+        let (c, _) = mountTable(Data(rows(1...3)))
+        pump(0.1)
+        var asked = 0, accept = false
+        c.onNearTop = { asked += 1; return accept }
+        c.nearTopAgain()
+        pump(0.1)
+        XCTAssertEqual(asked, 1)
+        accept = true
+        c.nearTopAgain()
+        pump(0.1)
+        XCTAssertEqual(asked, 2, "the refusal left it armed")
+        c.nearTopAgain()
+        pump(0.1)
+        XCTAssertEqual(asked, 3)
+    }
+
+    // Row ids repeat across spaces: a row keeps nothing from another chat's row
+    // with the same id.
+    func testHeightsAreRememberedPerChat() {
+        struct Scoped: View {
+            let scope: String
+            let lines: Int
+            let controller: FeedTableController
+            var body: some View {
+                FeedTableView(items: [FeedTableItem(id: 7, key: 1)], controller: controller, heightScope: scope) { _ in
+                    Row(id: 7, lines: lines)
+                }
+            }
+        }
+        func height(scope: String, lines: Int) -> CGFloat {
+            let c = FeedTableController()
+            let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 520, height: 640),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+            w.contentView = NSHostingView(rootView: Scoped(scope: scope, lines: lines, controller: c))
+            w.orderFront(nil)
+            window = w
+            pump(0.4)
+            let h = (c._testScrollView?.documentView as? NSTableView)?.rect(ofRow: 0).height ?? 0
+            retireWindow()
+            return h
+        }
+        let short = height(scope: "space A|t", lines: 1)
+        // The same id and the same key in another space, drawing something taller.
+        let tall = height(scope: "space B|t", lines: 8)
+        XCTAssertGreaterThan(tall, short + 50, "another chat's height leaked (\(short), \(tall))")
     }
 }

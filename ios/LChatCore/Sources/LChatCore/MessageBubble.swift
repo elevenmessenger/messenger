@@ -100,6 +100,8 @@ public struct MessageActions {
     /// 🤖 The same, read when the menu opens, for a row that isn't rebuilt as
     /// the times toggle (the Mac table's cells).
     public var timesShownLive: (() -> Bool)?
+    /// 🤖 The same for canEdit, whose window closes on a clock.
+    public var canEditLive: (() -> Bool)?
     public var onToggleTimes: (() -> Void)?
     /// Mute/unmute the sender for me (#578) — wired only on others' messages
     /// that carry a uid (legacy uid-less messages have nothing to key on).
@@ -513,7 +515,7 @@ public struct MessageBubble: View {
         if let copy = actions.onCopy {
             Button("Copy", action: copy)
         }
-        if actions.canEdit, let edit = actions.onEdit {
+        if actions.canEditLive?() ?? actions.canEdit, let edit = actions.onEdit {
             Button("Edit…", action: edit)
         }
         if let mute = actions.onMutePerson {
