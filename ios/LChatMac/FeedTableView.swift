@@ -509,14 +509,36 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 }
 
 #if DEBUG || PREVIEW
-// 🤖 The Debug menu's container switch. NativeFeedView reads the choice once
+// 🤖 Which transcript container a Debug/preview build uses (the
+// `feedEngine` default). Unset means the build's own default: a preview build
+// exists to try the table, so it starts there; a Debug build starts on the
+// stack that ships. ("" is an older stack choice.)
+enum FeedEngine {
+    static let stack = "stack"
+    static let table = "table"
+    static var buildDefault: String {
+        #if PREVIEW
+        table
+        #else
+        stack
+        #endif
+    }
+    static var current: String {
+        let v = UserDefaults.standard.string(forKey: "feedEngine") ?? buildDefault
+        return v.isEmpty ? stack : v
+    }
+}
+
+// The Debug menu's container switch. NativeFeedView reads the choice once
 // per mount, so it takes effect on the next chat you open.
 struct FeedEngineMenu: View {
-    @AppStorage("feedEngine") private var engine = ""
+    @AppStorage("feedEngine") private var engine = FeedEngine.buildDefault
     var body: some View {
-        Picker("Message list", selection: $engine) {
-            Text("SwiftUI stack (shipping)").tag("")
-            Text("AppKit table (new)").tag("table")
+        Picker("Message list", selection: Binding(
+            get: { engine.isEmpty ? FeedEngine.stack : engine },
+            set: { engine = $0 })) {
+            Text("SwiftUI stack (shipping)").tag(FeedEngine.stack)
+            Text("AppKit table (new)").tag(FeedEngine.table)
         }
         Text("Applies to the next chat you open")
     }
