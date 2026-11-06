@@ -216,6 +216,11 @@ struct NativeFeedView: View {
         // out whatever the window admits, and a parked model hands us its
         // whole history — onAppear would be one full-history layout too late.
         let anchorRow = instance.flatMap { app.feedScrollAnchors[$0.id + "|" + thread.id]?.rowID }
+        // 🤖 The table opens on the same saved position (its own terms: the
+        // row's top as a fraction of the viewport). Inside the autoclosure, so
+        // only the first init of a mount builds the controller.
+        _table = StateObject(wrappedValue: Self.tableController(
+            anchor: instance.flatMap { app.feedScrollAnchors[$0.id + "|" + thread.id] }, model: model))
         _windowFloor = State(initialValue: Self.windowFloor(
             ids: model.feedMessages.map(\.id), keeping: anchorRow, rows: Self.renderWindowRows))
         // 🤖 Whatever was left unsent here — this session or a previous
@@ -779,7 +784,16 @@ struct NativeFeedView: View {
     // `defaults write <bundle id> feedEngine table` while it reaches parity
     // (docs/feed-engine-spec.md § Migration step 3). Read once per mount.
     private let useTableFeed = NativeFeedView.tableFeedEnabled
-    @StateObject private var table = FeedTableController()
+    @StateObject private var table: FeedTableController
+
+    private static func tableController(anchor: NativeFeedModelCache.FeedScrollAnchor?,
+                                        model: ChatFeedModel) -> FeedTableController {
+        let c = FeedTableController()
+        if let anchor {
+            c.initialAnchor = FeedTableAnchor(id: model.viewID(for: anchor.rowID), fraction: anchor.fraction)
+        }
+        return c
+    }
     @State private var tableRows = FeedTableRows()
     // 🤖 The table gets no rows until the stage width has been measured once
     // this mount: rows built at the 368pt placeholder all re-wrap a moment
@@ -1669,6 +1683,14 @@ struct NativeFeedView: View {
     // clearing the anchor — so a reader hovering a few points up isn't
     // "restored" away from arriving messages next time.
     private func captureAnchor() {
+        // 🤖 The table keeps its reading position current itself; save it in
+        // the stack's store (server ids, so a reload still finds the row).
+        if useTableFeed {
+            guard instance != nil, table.isSettled else { return }
+            guard let a = table.readingAnchor else { return storeAnchor(nil) }
+            let id = model.feedMessages.last { $0.viewID == a.id }?.id ?? a.id
+            return storeAnchor(.init(rowID: id, fraction: a.fraction))
+        }
         guard instance != nil, frames.viewport.height > 0, !frames.rows.isEmpty else { return }
         if FeedGeometry.isNearBottom(lastRow: lastVisibleMessage.flatMap { frames.rows[$0.id] },
                                      viewportHeight: frames.viewport.height) {
