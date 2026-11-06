@@ -107,7 +107,7 @@ struct NativeFeedView: View {
     // would re-render the whole list per tick.
     // ObservableObject (with no @Published — geometry writes must never
     // re-render the list) so @StateObject pins ONE instance across struct
-    // re-inits: the swipe monitor closure and the geometry probes have to be
+    // re-inits: the scroll monitor closure and the geometry probes have to be
     // reading and writing the same store.
     private final class FrameStore: ObservableObject {
         var rows: [Int64: CGRect] = [:]
@@ -133,7 +133,7 @@ struct NativeFeedView: View {
             return nil
         }
         // RootView keeps every opened instance's pane MOUNTED at opacity 0, so
-        // hidden panes share the visible one's frame; the swipe monitor must
+        // hidden panes share the visible one's frame; the scroll monitor must
         // only act for the pane actually on screen. A box (not view state) so
         // the monitor closure reads the live value.
         var isActive = true
@@ -433,15 +433,8 @@ struct NativeFeedView: View {
     // hand ⌘T whichever mounted last.
     @State private var menuScope = MessageMenuScope()
     @State private var threadMenuScope = MessageMenuScope()
-    // Messages' "Show Times": how far the time gutter is revealed (0…44).
-    // Driven continuously by two-finger horizontal swipes over the feed and
-    // snapped open/closed on release, or toggled whole from the context menu.
-    // Deliberately NOT persisted — it's a peek, not a mode.
-    // 🤖 @State, not @StateObject: this view must not re-run per frame of a
-    // swipe. Each row's TimesGutter observes it instead (see FeedTimesReveal).
-    @State private var times = FeedTimesReveal()
-    // The feed's window frame + the swipe monitor handle, for routing
-    // horizontal scroll events (vertical ones pass through untouched). The
+    // The feed's window frame + the scroll monitor handle, for routing
+    // scroll events. The
     // frame is a LiveFrame — read lazily at scroll-event time, never tracked
     // with a per-frame `onChange(of: CGRect)` (window-resize churn — #899).
     @State private var paneFrame = LiveFrame()
@@ -452,18 +445,15 @@ struct NativeFeedView: View {
     // pane, so a closed thread reads .zero — and an empty rect contains
     // nothing, which is exactly "everything goes to the channel composer".
     @State private var threadPaneFrame = LiveFrame()
-    @State private var swipeMonitor: Any?
+    @State private var scrollMonitor: Any?
     // The drag monitor's twin handle: mouse input over the feed is how a text
     // selection moves the offset (AppKit autoscrolls the drag), and it emits no
-    // scroll events, so the swipe monitor alone can't see it.
+    // scroll events, so the scroll monitor alone can't see it.
     @State private var dragMonitor: Any?
     // Identifies this feed's registration on the shared drop router, so a
     // stale unregister (a thread switch's old feed disappearing after the new
     // one registered the same pane key) can't evict the rightful receiver.
     @State private var dropToken = UUID()
-    // True while a horizontal swipe is actively dragging the gutter — the
-    // zero-delta release event snaps only when a drag was in flight.
-    @State private var draggingTimes = false
     // Use the viewport minus equal 14pt margins on either side.
     // Timestamp space is only needed while timestamps are revealed.
     // State, not a frame-store read: window resizes must re-render the rows.
@@ -481,7 +471,6 @@ struct NativeFeedView: View {
         if viewport.width > 0, !stageKnown { stageKnown = true }
     }
 
-    private var timesShown: Bool { times.amount > 0 }
     // The clip currently downloading + its 0…1 progress; drives the radial
     // ring on its card. Shown only once the fetch outlives the web's 150ms
     // grace, so a cached/fast load never flashes an empty ring.
@@ -645,9 +634,8 @@ struct NativeFeedView: View {
             #if DEBUG
             let probed = frames
             Self._testStackRows = { probed.rows }
-            Self._testTimes = times
             #endif
-            installSwipeMonitor()
+            installScrollMonitor()
             installDragMonitor()
             registerForDrops()
             installProjector()
@@ -673,8 +661,8 @@ struct NativeFeedView: View {
         .onDisappear {
             // Deliberately NOT model.stop(): parked models keep their socket
             // (the FeedWebCache rule); the cache's eviction stops them.
-            if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
-            swipeMonitor = nil
+            if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+            scrollMonitor = nil
             if let dragMonitor { NSEvent.removeMonitor(dragMonitor) }
             dragMonitor = nil
             frames.dragging = false
@@ -728,8 +716,8 @@ struct NativeFeedView: View {
     // The feed column — the scrolling transcript, the channel composer inset
     // and the top integrity banner — split out of body so the docked thread
     // pane can sit BESIDE it (spec §6). The paneFrame tracking stays on this
-    // column: the times-gutter swipe must never claim scrolls made over the
-    // docked pane's own lists.
+    // column: the scroll monitor must never count scrolls made over the docked
+    // pane's own lists.
     // Pagination follows the viewport, not row onAppear: all loaded rows now
     // stay mounted, and mounting a page must not fetch every preceding page.
     // 🤖 Widening the render window comes first: rows already in memory are
@@ -814,9 +802,6 @@ struct NativeFeedView: View {
     @State private var tableLoadingOlder = false
     #if DEBUG
     nonisolated(unsafe) static var _testForceTable: Bool? // harness seam (TableFeedTests)
-    // The last-mounted feed's times gutter — the swipe's model, so a test can
-    // move it without synthesising trackpad events.
-    nonisolated(unsafe) static weak var _testTimes: FeedTimesReveal?
     // The stack's row frames by message id (TableParityTests compares them
     // with the table's rows).
     nonisolated(unsafe) static var _testStackRows: (() -> [Int64: CGRect])?
@@ -1557,7 +1542,7 @@ struct NativeFeedView: View {
                 }
             }
         }
-        // Track the feed's window frame so the swipe monitor only claims
+        // Track the feed's window frame so the scroll monitor only counts
         // scroll events that happen over it (read lazily — see paneFrame).
         .trackingFrame(into: paneFrame)
     }
@@ -2219,16 +2204,16 @@ struct NativeFeedView: View {
         return wedgeNudged || wedged
     }
 
-    // Messages' two-finger reveal: horizontal-dominant scrolls over the feed
-    // drag the time gutter open (swipe left) or closed (swipe right),
-    // snapping at release; vertical scrolling passes through untouched. A
+    // 🤖 The stack's scroll bookkeeping (the reader's input stamp, the saved
+    // position); it never consumes an event. The table keeps both itself. A
     // local event monitor rather than an overlay view — an NSView in the way
-    // would have to fight the scroll view for every vertical event too.
-    private func installSwipeMonitor() {
+    // would have to fight the scroll view for every event.
+    private func installScrollMonitor() {
+        guard !useTableFeed else { return }
         let frames = frames
-        swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
             // Hidden panes (opacity 0 in RootView's ZStack) share this frame —
-            // only the on-screen pane may claim the swipe.
+            // only the on-screen pane may count the scroll.
             guard frames.isActive,
                   let window = event.window,
                   window === paneFrame.window,
@@ -2252,36 +2237,13 @@ struct NativeFeedView: View {
             let capture = DispatchWorkItem { captureAnchor() }
             frames.anchorDebounce = capture
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: capture)
-
-            // The release event arrives with ZERO deltas, so it must be
-            // handled before any horizontal-dominance check — that guard
-            // silently ate it and the gutter froze wherever it was left.
-            if event.phase == .ended || event.phase == .cancelled {
-                guard draggingTimes else { return event }
-                draggingTimes = false
-                // Spring-loaded release: settle open or shut with a gentle bounce.
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) {
-                    times.amount = times.amount > Self.timeGutter / 2 ? Self.timeGutter : 0
-                }
-                return nil
-            }
-            // Momentum after a horizontal fling: swallow it so the feed
-            // doesn't sideways-scroll, but don't keep dragging the gutter.
-            if event.momentumPhase != [] {
-                return abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? nil : event
-            }
-            guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return event }
-
-            // Natural scrolling: fingers left → negative deltaX → reveal grows.
-            draggingTimes = true
-            times.amount = min(Self.timeGutter, max(0, times.amount - event.scrollingDeltaX))
-            return nil // consumed
+            return event
         }
     }
 
     // Selecting text is the other way the reader moves this feed: a drag near
     // the pane's edge autoscrolls it, and AppKit does that WITHOUT scroll
-    // events, so the swipe monitor never sees it. This monitor only watches
+    // events, so the scroll monitor never sees it. This monitor only watches
     // (every event passes through untouched) — it exists so the scroll loops
     // know a drag is live and hold off, and so the centre reading stays
     // current through an autoscroll.
@@ -2560,16 +2522,17 @@ struct NativeFeedView: View {
                               app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                         sourceFrame: frame)
                           })
-                // 🤖 The times' gutter is always reserved, so revealing them
-                // never re-wraps a bubble or covers one: yours slide into the
-                // space, everyone else's already leave it clear (Paul,
-                // 2026-11-05; the iOS feed's shape).
-                .frame(width: max(0, stageWidth - Self.timeGutter),
+                // 🤖 The times' gutter is always reserved, so showing them never
+                // re-wraps a bubble or covers one: yours slide into the space,
+                // everyone else's already leave it clear (Paul, 2026-11-05; the
+                // iOS feed's shape). A transcript theme prints each message's
+                // time inline, so it has no gutter and needs no room for one.
+                .frame(width: max(0, stageWidth - (theme.transcript ? 0 : Self.timeGutter)),
                        alignment: m.mine && !theme.transcript ? .trailing : .leading)
             if !m.mine || theme.transcript { Spacer(minLength: 0) }
         }
-        .modifier(TimesGutter(reveal: times, gutter: Self.timeGutter,
-                              shifts: m.mine && !theme.transcript, time: chatTime(m.at)))
+        .modifier(TimesGutter(enabled: !theme.transcript, gutter: Self.timeGutter,
+                              shifts: m.mine, time: chatTime(m.at)))
         // Keep Gather's separator spacing and the header's 14pt side insets.
         .padding(EdgeInsets(top: themeName == "gather" && separator != nil ? 2 : (startsRun ? 8 : 2),
                             leading: 14, bottom: 2, trailing: 14))
@@ -3347,15 +3310,9 @@ struct NativeFeedView: View {
             }
         }
         if times && themeName != "gather" {
-            actions.timesShown = timesShown
             // Read when the menu opens: a row doesn't rebuild as times toggle.
-            let reveal = self.times
-            actions.timesShownLive = { reveal.amount > 0 }
-            actions.onToggleTimes = {
-                withAnimation(.easeOut(duration: 0.25)) {
-                    reveal.amount = timesShown ? 0 : Self.timeGutter
-                }
-            }
+            actions.timesShownLive = { FeedTimes.shared.shown }
+            actions.onToggleTimes = { FeedTimes.shared.toggle() }
         }
         if let onMutePerson, !m.mine, let uid = m.raw.uid, !uid.isEmpty {
             let muted = model.mutedPeople.contains(uid)
