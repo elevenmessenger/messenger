@@ -66,23 +66,23 @@ final class TableParityTests: MacFeedTestCase {
         return (model, thread)
     }
 
-    private func stackHeights() -> [Int64: CGFloat] {
+    private func stackHeights(width: CGFloat = 520) -> [Int64: CGFloat] {
         NativeFeedView._testForceTable = false
         defer { NativeFeedView._testForceTable = nil }
         let (model, thread) = seededModel()
-        _ = mount(model, thread)
+        _ = mount(model, thread, width: width)
         pump(0.5)
         let rows = NativeFeedView._testStackRows?() ?? [:]
         retireWindow()
         return rows.mapValues(\.height)
     }
 
-    private func tableHeights() -> (heights: [Int64: CGFloat], model: ChatFeedModel, sv: NSScrollView) {
+    private func tableHeights(width: CGFloat = 520) -> (heights: [Int64: CGFloat], model: ChatFeedModel, sv: NSScrollView) {
         NativeFeedView._testForceTable = true
         defer { NativeFeedView._testForceTable = nil }
         FeedTableCoordinator._testForgetHeights()
         let (model, thread) = seededModel()
-        let sv = mount(model, thread)
+        let sv = mount(model, thread, width: width)
         pump(0.5)
         let t = sv.documentView as! NSTableView
         var heights: [Int64: CGFloat] = [:]
@@ -90,10 +90,11 @@ final class TableParityTests: MacFeedTestCase {
         return (heights, model, sv)
     }
 
-    func testEveryKindOfMessageIsTheSameSizeInBothLists() {
-        let stack = stackHeights()
-        XCTAssertGreaterThan(stack.count, 10, "the stack reported its rows")
-        let (table, model, _) = tableHeights()
+    private func compareBothLists(width: CGFloat = 520, _ label: String,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        let stack = stackHeights(width: width)
+        XCTAssertGreaterThan(stack.count, 10, "\(label): the stack reported its rows", file: file, line: line)
+        let (table, model, _) = tableHeights(width: width)
         var mismatches: [String] = []
         for m in model.feedMessages {
             guard let s = stack[m.id], let t = table[m.id] else {
@@ -104,7 +105,25 @@ final class TableParityTests: MacFeedTestCase {
                 mismatches.append("\(m.id) '\(m.text.prefix(24))': stack \(s), table \(t)")
             }
         }
-        XCTAssertEqual(mismatches, [])
+        XCTAssertEqual(mismatches, [], label, file: file, line: line)
+        retireWindow()
+    }
+
+    private func withTheme(_ name: String, _ body: () -> Void) {
+        let saved = UserDefaults.standard.object(forKey: "nativeTheme")
+        UserDefaults.standard.set(name, forKey: "nativeTheme")
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: "nativeTheme") }
+            else { UserDefaults.standard.removeObject(forKey: "nativeTheme") }
+        }
+        body()
+    }
+
+    func testEveryKindOfMessageIsTheSameSizeInBothLists() { compareBothLists("classic") }
+    func testTheSameInANarrowWindow() { compareBothLists(width: 340, "narrow") }
+    func testTheSameUnderGather() { withTheme("gather") { compareBothLists("gather") } }
+    func testTheSameUnderGatherInANarrowWindow() {
+        withTheme("gather") { compareBothLists(width: 340, "gather narrow") }
     }
 
     // What the off-screen measure says IS what the row draws: nothing had to
@@ -241,20 +260,19 @@ final class TableParityTests: MacFeedTestCase {
         XCTAssertTrue(gutterIsEmpty(table: false), "a bubble runs into the stack's times gutter")
     }
 
-    // Revealing times on the STACK now builds and lays out nothing either.
-    func testRevealingTimesReLaysNothingOnTheStack() {
+    // Showing times on the STACK builds and lays out nothing either.
+    func testShowingTimesReLaysNothingOnTheStack() {
         NativeFeedView._testForceTable = false
-        defer { NativeFeedView._testForceTable = nil }
+        defer { NativeFeedView._testForceTable = nil; FeedTimes.shared.shown = false }
         let (model, thread) = makeModel(history())
         let sv = mount(model, thread)
         let docH = sv.documentView?.frame.height ?? 0
         let before = offset(sv)
         NativeFeedView._testRowBodies = 0
-        NativeFeedView._testTimes?.amount = NativeFeedView.timeGutter
+        FeedTimes.shared.shown = true
         pump(0.3)
-        XCTAssertEqual(NativeFeedView._testRowBodies, 0, "a reveal rebuilt rows")
-        XCTAssertEqual(sv.documentView?.frame.height ?? 0, docH, accuracy: 0.5, "a reveal re-wrapped rows")
+        XCTAssertEqual(NativeFeedView._testRowBodies, 0, "showing times rebuilt rows")
+        XCTAssertEqual(sv.documentView?.frame.height ?? 0, docH, accuracy: 0.5, "showing times re-wrapped rows")
         XCTAssertEqual(offset(sv), before, accuracy: 0.5)
-        NativeFeedView._testTimes?.amount = 0
     }
 }

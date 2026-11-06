@@ -330,6 +330,8 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         // start — adding one later would re-wrap every row.
         sv.hasVerticalScroller = NSScroller.preferredScrollerStyle == .legacy
         sv.drawsBackground = false
+        // Vertical only: a sideways trackpad scroll has nothing to rubber-band.
+        sv.horizontalScrollElasticity = .none
         sv.automaticallyAdjustsContentInsets = false
         sv.contentInsets = NSEdgeInsets(top: Self.edge, left: 0, bottom: Self.edge, right: 0)
         sv.contentView.postsBoundsChangedNotifications = true
@@ -969,34 +971,60 @@ final class FeedScrollView: NSScrollView {
     }
 }
 
-// 🤖 The times gutter: how far it's revealed (0…gutter), shared by a feed's
-// rows and observed by each row's TimesGutter. A swipe re-renders the rows'
-// offset and time label — never their size, so nothing re-wraps and nothing is
-// re-measured. Bubbles always leave the gutter free (bubbleRow).
+// 🤖 "Show Times" (the message menu, like Messages): one remembered setting
+// across chats, windows and launches, observed by each row's TimesGutter. The
+// rows' size never changes, so nothing re-wraps and nothing is re-measured:
+// bubbles always leave the gutter free (bubbleRow).
 @MainActor
-final class FeedTimesReveal: ObservableObject {
-    @Published var amount: CGFloat = 0
+final class FeedTimes: ObservableObject {
+    static let shared = FeedTimes()
+    private static let key = "feedShowTimes"
+    @Published var shown = UserDefaults.standard.bool(forKey: FeedTimes.key)
+
+    func toggle() {
+        let next = !shown
+        UserDefaults.standard.set(next, forKey: Self.key)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            shown = next
+        } else {
+            withAnimation(.easeOut(duration: 0.25)) { shown = next }
+        }
+    }
 }
 
 // Your bubbles slide left into the reserved space; everyone else's stay put.
 // The time fades in at the trailing edge, in whichever gap that leaves.
 struct TimesGutter: ViewModifier {
-    @ObservedObject var reveal: FeedTimesReveal
+    let enabled: Bool
     let gutter: CGFloat
     let shifts: Bool
     let time: String
     func body(content: Content) -> some View {
-        content
-            .offset(x: shifts ? -reveal.amount : 0)
-            .overlay(alignment: .trailing) {
-                if reveal.amount > 0 {
-                    Text(time)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .offset(x: (gutter - reveal.amount) * 0.6)
-                        .opacity(reveal.amount / gutter)
+        if enabled {
+            Applied(content: content, gutter: gutter, shifts: shifts, time: time)
+        } else {
+            content
+        }
+    }
+
+    private struct Applied: View {
+        let content: Content
+        let gutter: CGFloat
+        let shifts: Bool
+        let time: String
+        @ObservedObject private var times = FeedTimes.shared
+        var body: some View {
+            content
+                .offset(x: shifts && times.shown ? -gutter : 0)
+                .overlay(alignment: .trailing) {
+                    if times.shown {
+                        Text(time)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .transition(.opacity.combined(with: .offset(x: gutter * 0.6)))
+                    }
                 }
-            }
+        }
     }
 }
