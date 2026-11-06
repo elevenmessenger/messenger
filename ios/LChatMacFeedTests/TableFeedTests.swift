@@ -97,10 +97,13 @@ final class TableFeedTests: MacFeedTestCase {
         let sv = mount(model, thread)
         guard let table = sv.documentView as? NSTableView else { return XCTFail("no table") }
         let last = table.rect(ofRow: table.numberOfRows - 1)
-        let visibleBottom = sv.contentView.bounds.maxY
-        XCTAssertGreaterThanOrEqual(visibleBottom - last.maxY, 6,
-                                    "the newest row sits \(visibleBottom - last.maxY)pt above the composer")
-        XCTAssertLessThanOrEqual(visibleBottom - last.maxY, 12)
+        // The composer overlaps the table's bottom (messages scroll beneath
+        // it); the insets are its height plus the breathing room.
+        let composerTop = sv.contentView.bounds.maxY - sv.contentInsets.bottom + 6
+        XCTAssertGreaterThan(sv.contentInsets.bottom, 30, "the composer's height reaches the table")
+        XCTAssertGreaterThanOrEqual(composerTop - last.maxY, 6,
+                                    "the newest row sits \(composerTop - last.maxY)pt above the composer")
+        XCTAssertLessThanOrEqual(composerTop - last.maxY, 12)
     }
 
     func testOpensAtTheNewestRow() {
@@ -577,6 +580,7 @@ final class TableSwitchTests: MacFeedTestCase {
             guard let first = seen.first, let last = seen.last else {
                 XCTFail("round \(round): the incoming feed never showed alone"); continue
             }
+            XCTAssertGreaterThanOrEqual(first.insetTop, 52, "round \(round): messages scroll beneath the header")
             XCTAssertEqual(first.docH, last.docH, accuracy: 0.5, "round \(round): rows re-laid after reveal")
             XCTAssertEqual(first.clipH, last.clipH, accuracy: 0.5, "round \(round): the viewport changed after reveal")
             XCTAssertEqual(first.offset, last.offset, accuracy: 0.5,

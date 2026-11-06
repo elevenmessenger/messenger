@@ -167,15 +167,28 @@ final class FeedTableController: ObservableObject {
     /// as they scroll, so a container can save it on the way out.
     fileprivate(set) var readingAnchor: FeedTableAnchor?
 
-    func scrollToEnd() { coordinator?.scrollToEnd() }
+    /// True once the reader is far enough up that "jump to latest" earns its
+    /// place (the stack's threshold). Published only when it flips.
+    @Published fileprivate(set) var isFarFromEnd = false
 
-    /// Brings the row with this id into view, `fraction` of the way down it
-    /// (0 = its top at the viewport's top). Stops following.
-    func scrollTo(id: Int64, fraction: CGFloat = 0) { coordinator?.scrollTo(id: id, fraction: fraction) }
+    func scrollToEnd(animated: Bool = false) { coordinator?.scrollToEnd(animated: animated) }
 
-    /// Re-measure one row whose content grew after it was drawn (an image
-    /// decoding, a link card arriving) without its key changing.
-    func invalidateHeight(id: Int64) { coordinator?.invalidateHeight(id: id) }
+    /// Lands the row with this id at the top of the visible band, `topFraction`
+    /// of the band below it. Clamped at the end of the chat, that's following.
+    func scrollTo(id: Int64, topFraction: CGFloat = 0, animated: Bool = false) {
+        coordinator?.scrollTo(id: id, topFraction: topFraction, animated: animated)
+    }
+
+    /// Whether the whole row is in the visible band (under the header, above
+    /// the composer).
+    func isRowVisible(id: Int64) -> Bool { coordinator?.isRowVisible(id: id) ?? false }
+
+    /// Scrolls as little as it takes to show the row's bottom edge.
+    func scrollIntoView(id: Int64) { coordinator?.scrollIntoView(id: id) }
+
+    /// A page of history loaded but added no rows (all thread replies): the
+    /// reader is still at the top, so ask again.
+    func nearTopAgain() { coordinator?.nearTopAgain() }
 
     #if DEBUG
     var _testScrollView: NSScrollView? { coordinator?.scrollView }
@@ -185,6 +198,14 @@ final class FeedTableController: ObservableObject {
 struct FeedTableView<Row: View>: NSViewRepresentable {
     var items: [FeedTableItem]
     var controller: FeedTableController
+    /// The width rows are laid out to, when it isn't simply the table's: a
+    /// container that quantises its stage (16pt steps) says so, and the table
+    /// then re-measures on those steps, not on every point of a resize.
+    var layoutWidth: CGFloat? = nil
+    /// What overlaps the table's top and bottom (a frosted header, the
+    /// composer): the rows scroll beneath, and rest clear of them.
+    var topInset: CGFloat = 0
+    var bottomInset: CGFloat = 0
     /// Builds the row at `index` of `items`. Called to draw a cell and to
     /// measure a row whose height isn't cached — never for rows off screen.
     var row: (Int) -> Row
@@ -196,7 +217,10 @@ struct FeedTableView<Row: View>: NSViewRepresentable {
         controller.coordinator = c
         c.controller = controller
         c.build = { AnyView(row($0)) }
-        return c.makeScrollView(items: items)
+        c.layoutWidth = layoutWidth
+        let sv = c.makeScrollView(items: items)
+        c.setInsets(top: topInset, bottom: bottomInset)
+        return sv
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
@@ -204,6 +228,8 @@ struct FeedTableView<Row: View>: NSViewRepresentable {
         controller.coordinator = c
         c.controller = controller
         c.build = { AnyView(row($0)) }
+        c.layoutWidth = layoutWidth
+        c.setInsets(top: topInset, bottom: bottomInset)
         c.apply(items)
     }
 }
@@ -248,20 +274,38 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     // edit, or another chat's row with the same id) is simply re-measured.
     // Bounded crudely: the cap is far above a session's working set, and
     // dropping it costs one re-measure per visible chat, never a wrong height.
-    private struct HeightSlot: Hashable { let id: Int64; let width: CGFloat }
-    private static var heights: [HeightSlot: (key: FeedTableKey, height: CGFloat)] = [:]
+    private static var heights: [Int64: (key: FeedTableKey, width: CGFloat, height: CGFloat)] = [:]
     private static let heightsCap = 50_000
     private var width: CGFloat = 0
-    private let sizer = NSHostingController(rootView: AnyView(EmptyView()))
+    fileprivate var layoutWidth: CGFloat?
+    // What a measured height is valid for: the container's layout width, or
+    // failing that the table's own.
+    private var heightWidth: CGFloat { layoutWidth ?? width }
+    // Measuring builds the row, so the host that measured it is kept to BE
+    // its cell: a new message's bubble is built once, not once to measure and
+    // again to draw (most of an arrival's cost, profiled 2026-11-05). Bounded:
+    // AppKit measures a chat from the top, so the newest — the ones the open
+    // is about to draw — are what's left.
+    private var prebuilt: [Int64: (key: FeedTableKey, width: CGFloat, host: NSHostingController<AnyView>)] = [:]
+    private var prebuiltOrder: [Int64] = []
+    private static let prebuiltCap = 40
+    // Row lookup for the live height reports, rebuilt when the rows change.
+    private var rowIndex: [Int64: Int]?
+    // Rows whose live height just changed, flushed together next turn.
+    private var pendingHeightRows = Set<Int64>()
 
     #if DEBUG
     static var _testRowsBuilt = 0
     static var _testRowsMeasured = 0
+    static var _testHostsBuilt = 0
+    static var _testHeightCorrections = 0
     static func _testForgetHeights() { heights.removeAll() }
     #endif
 
     fileprivate func makeScrollView(items: [FeedTableItem]) -> NSScrollView {
-        let table = NSTableView()
+        let table = FeedNSTable()
+        table.setAccessibilityLabel("Messages")
+        table.allowsTypeSelect = false
         table.headerView = nil
         table.intercellSpacing = .zero
         table.backgroundColor = .clear
@@ -292,6 +336,10 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         NotificationCenter.default.addObserver(self, selector: #selector(boundsChanged),
                                                name: NSView.boundsDidChangeNotification,
                                                object: sv.contentView)
+        NotificationCenter.default.addObserver(self, selector: #selector(liveScrollStarted),
+                                               name: NSScrollView.willStartLiveScrollNotification, object: sv)
+        NotificationCenter.default.addObserver(self, selector: #selector(liveScrollEnded),
+                                               name: NSScrollView.didEndLiveScrollNotification, object: sv)
         sv.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(frameChanged),
                                                name: NSView.frameDidChangeNotification,
@@ -316,6 +364,16 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     fileprivate func apply(_ new: [FeedTableItem]) {
         guard new != items else { return }
         guard width > 0 else { items = new; return } // loads at first width
+        // A page of history arriving mid-fling waits for the fling to end:
+        // writing the offset under a live scroll kills its momentum (the iOS
+        // feed's lesson). Everything else applies, as the reader expects.
+        if liveScrolling, new.count > items.count, new.last?.id == items.last?.id,
+           new.first?.id != items.first?.id {
+            heldItems = new
+            return
+        }
+        heldItems = nil
+        rowIndex = nil
         defer {
             // A chat whose history arrived after the mount: its saved
             // position's row may only be here now.
@@ -358,14 +416,13 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             let anchor = isFollowing && !atTop ? nil : captureAnchor()
             items = new
             if inserted.isEmpty {
-                table.removeRows(at: IndexSet(removed), withAnimation: [])
+                // One message deleted fades, as on the stack; a trim doesn't.
+                let fade = removed.count == 1 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                table.removeRows(at: IndexSet(removed), withAnimation: fade ? .effectFade : [])
             } else {
                 table.insertRows(at: IndexSet(inserted), withAnimation: [])
             }
-            if !keptChanged.isEmpty {
-                table.noteHeightOfRows(withIndexesChanged: keptChanged)
-                table.reloadData(forRowIndexes: keptChanged, columnIndexes: IndexSet(integer: 0))
-            }
+            redraw(keptChanged)
             restore(anchor)
             return
         }
@@ -378,12 +435,53 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         restore(anchor)
     }
 
+    // Rows whose key changed. One on screen keeps its host and its @State
+    // (an image already decoded, a card already fetched, an open picker): it
+    // gets the new content, and reports its own height if that changed. One
+    // off screen just needs measuring again when it's next asked for.
     private func redraw(_ rows: IndexSet) {
         guard !rows.isEmpty else { return }
         let anchor = isFollowing ? nil : captureAnchor()
-        table.noteHeightOfRows(withIndexesChanged: rows)
-        table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+        var offscreen = IndexSet()
+        for row in rows {
+            if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? HostCell,
+               let host = cell.host {
+                carryHeight(row)
+                host.rootView = rowRoot(row)
+            } else if !carryHeight(row) {
+                offscreen.insert(row)
+            }
+        }
+        if !offscreen.isEmpty { noteHeights(offscreen) }
         restore(anchor)
+    }
+
+    // A row whose content changed keeps the height it had until it next draws
+    // and reports the real one. So Text Size, a theme change or a resize step
+    // touches only the rows on screen — not a re-measure of the whole history
+    // for rows nobody is looking at (false = no height to carry; measure it).
+    @discardableResult
+    private func carryHeight(_ row: Int) -> Bool {
+        let id = items[row].id
+        guard let hit = Self.heights[id] else { return false }
+        Self.heights[id] = (items[row].key, heightWidth, hit.height)
+        return true
+    }
+
+    // Outside an animation group AppKit animates a height change.
+    private func noteHeights(_ rows: IndexSet) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            table.noteHeightOfRows(withIndexesChanged: rows)
+        }
+    }
+
+    private var liveScrolling = false
+    private var heldItems: [FeedTableItem]?
+    @objc private func liveScrollStarted() { liveScrolling = true }
+    @objc private func liveScrollEnded() {
+        liveScrolling = false
+        if let held = heldItems { apply(held) }
     }
 
     // ---- keeping the reader's place ----------------------------------------
@@ -411,9 +509,18 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     // ---- scrolling ----------------------------------------------------------
 
-    fileprivate func scrollToEnd() {
+    fileprivate func scrollToEnd(animated: Bool = false) {
         isFollowing = true
         controller?.readingAnchor = nil
+        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let target = maxOffset
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.2
+                scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: target))
+            }
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            return
+        }
         // AppKit keeps an ESTIMATED height for an inserted row it isn't
         // showing, and asks for the real one only once the row comes into
         // view — so for a reader scrolled back, the end is short until we're
@@ -439,11 +546,86 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         max(minOffset, table.frame.height - scrollView.contentView.bounds.height + scrollView.contentInsets.bottom)
     }
 
-    fileprivate func scrollTo(id: Int64, fraction: CGFloat) {
+    fileprivate func scrollTo(id: Int64, topFraction: CGFloat, animated: Bool) {
         guard let row = items.firstIndex(where: { $0.id == id }) else { return }
-        isFollowing = false
-        let rect = table.rect(ofRow: row)
-        setOffset(rect.minY + rect.height * fraction)
+        let band = visibleBand
+        go(to: table.rect(ofRow: row).minY - scrollView.contentInsets.top - topFraction * band.height,
+           animated: animated)
+    }
+
+    fileprivate func scrollIntoView(id: Int64) {
+        guard let row = items.firstIndex(where: { $0.id == id }) else { return }
+        go(to: table.rect(ofRow: row).maxY - scrollView.contentView.bounds.height + scrollView.contentInsets.bottom,
+           animated: false)
+    }
+
+    fileprivate func isRowVisible(id: Int64) -> Bool {
+        guard let row = items.firstIndex(where: { $0.id == id }) else { return false }
+        let r = table.rect(ofRow: row), band = visibleBand
+        return r.minY >= band.minY - 0.5 && r.maxY <= band.maxY + 0.5
+    }
+
+    // The part of the clip view no header or composer overlaps.
+    private var visibleBand: CGRect {
+        let clip = scrollView.contentView.bounds, i = scrollView.contentInsets
+        return CGRect(x: clip.minX, y: clip.minY + i.top, width: clip.width,
+                      height: max(1, clip.height - i.top - i.bottom))
+    }
+
+    // A deliberate scroll: following is whether it landed at the end (a jump
+    // clamped there is the newest message, not scrollback).
+    private func go(to y: CGFloat, animated: Bool) {
+        let target = min(max(minOffset, y), maxOffset)
+        isFollowing = maxOffset - target < 8
+        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: target))
+            }
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        } else {
+            setOffset(target)
+        }
+        updateReading()
+    }
+
+    // ---- what overlaps the table ------------------------------------------
+
+    fileprivate func setInsets(top: CGFloat, bottom: CGFloat) {
+        let new = NSEdgeInsets(top: top + Self.edge, left: 0, bottom: bottom + Self.edge, right: 0)
+        let old = scrollView.contentInsets
+        guard old.top != new.top || old.bottom != new.bottom else { return }
+        // AppKit nudges the clip's origin when the insets change: that isn't
+        // the reader scrolling, and mustn't read as leaving the newest row.
+        programmatic += 1
+        defer { programmatic -= 1 }
+        scrollView.contentInsets = new
+        // And the clip view's own copy, which otherwise lags to its next tile:
+        // a layout in between clamped a landing back by the difference, and
+        // that clamp read as the reader leaving the newest row.
+        scrollView.contentView.automaticallyAdjustsContentInsets = false
+        scrollView.contentView.contentInsets = new
+        // The scroller stays in the band the reader can see.
+        scrollView.scrollerInsets = NSEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+        guard width > 0 else { return }
+        noteMovement()
+        // The composer grew over the newest message: a following reader's
+        // newest row stays clear of it.
+        if isFollowing { scrollToEnd() }
+    }
+
+    // ---- reaching the top ---------------------------------------------------
+
+    private func checkNearTop() {
+        guard !nearTopFired, !items.isEmpty, width > 0,
+              scrollView.contentView.bounds.minY < 400 else { return }
+        nearTopFired = true
+        DispatchQueue.main.async { [weak self] in self?.controller?.onNearTop?() }
+    }
+
+    fileprivate func nearTopAgain() {
+        nearTopFired = false
+        checkNearTop()
     }
 
     private func setOffset(_ y: CGFloat) {
@@ -469,6 +651,9 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             guard let self else { return }
             self.scrollView.hasVerticalScroller = true
             self.controller?.isSettled = true
+            // Opened already near the top (a short window of rows): the edge
+            // that loads older history will never be crossed, so check once.
+            self.checkNearTop()
         }
         settleWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + (late ? 0 : Self.settleQuiet), execute: work)
@@ -520,10 +705,11 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     @objc private func boundsChanged() {
         rehover()
         let clip = scrollView.contentView.bounds
-        if clip.minY < 400, !nearTopFired, !items.isEmpty, width > 0 {
-            nearTopFired = true
-            DispatchQueue.main.async { [weak self] in self?.controller?.onNearTop?() }
-        }
+        // Leaving the top re-arms it (a failed load, a page that added nothing).
+        if clip.minY >= 400 { nearTopFired = false }
+        checkNearTop()
+        let far = maxOffset - clip.minY > 400
+        if controller?.isFarFromEnd != far { controller?.isFarFromEnd = far }
         // Only the reader moving the ORIGIN decides following: a size-only
         // change (the viewport shrinking under a growing composer) would read
         // as "scrolled away" at the old origin, and the follow-up re-pin
@@ -575,21 +761,89 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         }
         noteMovement()
         guard abs(w - width) > 0.5 else {
-            if isFollowing { scrollToEnd() } // a shorter viewport (the composer grew)
+            if isFollowing { scrollToEnd() } // a shorter viewport
             return
         }
         width = w
+        // A container that lays rows out to its own width re-keys them when
+        // that steps; there's nothing to re-measure at every point of a resize.
+        guard layoutWidth == nil else {
+            if isFollowing { scrollToEnd() }
+            return
+        }
         let anchor = isFollowing ? nil : captureAnchor()
         programmatic += 1
-        table.noteHeightOfRows(withIndexesChanged: IndexSet(items.indices))
+        noteHeights(IndexSet(items.indices))
         programmatic -= 1
         restore(anchor)
     }
 
-    fileprivate func invalidateHeight(id: Int64) {
-        guard let row = items.firstIndex(where: { $0.id == id }) else { return }
-        Self.heights = Self.heights.filter { $0.key.id != id }
-        redraw(IndexSet(integer: row))
+    // ---- what a row really measures ---------------------------------------
+
+    // A row's live content reports its height whenever it changes — a link
+    // card arriving, an image, anything that grows after it was measured. The
+    // measurement was only ever a first guess (off-screen, `.task` never runs),
+    // so nothing has to know the list of things that can grow, and a row can't
+    // stay clipped because one was missed.
+    private func rowReported(_ id: Int64, _ reported: CGFloat) {
+        guard width > 0 else { return }
+        if rowIndex == nil {
+            rowIndex = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+        guard let row = rowIndex?[id], row < items.count else { return }
+        let h = max(1, ceil(reported))
+        if let hit = Self.heights[id], hit.key == items[row].key, hit.width == heightWidth,
+           abs(hit.height - h) < 0.5 { return }
+        Self.heights[id] = (items[row].key, heightWidth, h)
+        #if DEBUG
+        Self._testHeightCorrections += 1
+        #endif
+        let idle = pendingHeightRows.isEmpty
+        pendingHeightRows.insert(id)
+        guard idle else { return }
+        // Not from inside the SwiftUI update that reported it.
+        DispatchQueue.main.async { [weak self] in self?.flushHeights() }
+    }
+
+    private func flushHeights() {
+        let ids = pendingHeightRows
+        pendingHeightRows = []
+        let rows = IndexSet(items.indices.filter { ids.contains(items[$0].id) })
+        guard !rows.isEmpty else { return }
+        programmatic += 1
+        defer { programmatic -= 1 }
+        let anchor = isFollowing ? nil : captureAnchor()
+        noteHeights(rows)
+        restore(anchor)
+        noteMovement() // still hidden? a correction restarts the wait
+    }
+
+    // What goes in a host: the row at its ideal height (never compressed to
+    // the frame, so text can't truncate), top-aligned, reporting that height.
+    private func rowRoot(_ row: Int) -> AnyView {
+        let id = items[row].id
+        return AnyView(build(row)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] h in
+                self?.rowReported(id, h)
+            }
+            .frame(maxWidth: .infinity, alignment: .top))
+    }
+
+    // A FRESH host per row, never one reconfigured across rows: a shared
+    // sizing host swaps its tree asynchronously and can answer with the
+    // PREVIOUS row's height, and a reused one carries a message's @State into
+    // the next (the iOS feed learned both). No safe areas: the row is placed
+    // by the table, and a cell under the title bar or the composer must not
+    // have its content evicted from inside.
+    private func makeHost(_ row: Int) -> NSHostingController<AnyView> {
+        #if DEBUG
+        Self._testHostsBuilt += 1
+        #endif
+        let host = NSHostingController(rootView: rowRoot(row))
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        return host
     }
 
     // ---- NSTableView --------------------------------------------------------
@@ -598,15 +852,20 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         let w = width
-        let slot = HeightSlot(id: items[row].id, width: w)
-        if let hit = Self.heights[slot], hit.key == items[row].key { return hit.height }
+        let id = items[row].id
+        if let hit = Self.heights[id], hit.key == items[row].key, hit.width == heightWidth { return hit.height }
         #if DEBUG
         Self._testRowsMeasured += 1
         #endif
-        sizer.rootView = build(row)
-        let h = max(1, ceil(sizer.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude)).height))
+        // An unbounded height asks for the IDEAL size at this width — a bounded
+        // proposal lets SwiftUI Text satisfy it by truncating.
+        let host = makeHost(row)
+        let h = max(1, ceil(host.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude)).height))
         if Self.heights.count >= Self.heightsCap { Self.heights.removeAll(keepingCapacity: true) }
-        Self.heights[slot] = (items[row].key, h)
+        Self.heights[id] = (items[row].key, heightWidth, h)
+        if prebuilt[id] == nil { prebuiltOrder.append(id) }
+        prebuilt[id] = (items[row].key, w, host)
+        if prebuiltOrder.count > Self.prebuiltCap { prebuilt[prebuiltOrder.removeFirst()] = nil }
         return h
     }
 
@@ -616,30 +875,32 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         #endif
         let id = NSUserInterfaceItemIdentifier("feed-row")
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? HostCell ?? HostCell(identifier: id)
-        cell.host.rootView = build(row)
+        if let kept = prebuilt.removeValue(forKey: items[row].id) {
+            prebuiltOrder.removeAll { $0 == items[row].id }
+            cell.adopt(kept.key == items[row].key && kept.width == width ? kept.host : makeHost(row))
+        } else {
+            cell.adopt(makeHost(row))
+        }
         return cell
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
 
     private final class HostCell: NSTableCellView {
-        let host = NSHostingView(rootView: AnyView(EmptyView()))
+        private(set) var host: NSHostingController<AnyView>?
         init(identifier: NSUserInterfaceItemIdentifier) {
             super.init(frame: .zero)
             self.identifier = identifier
-            host.translatesAutoresizingMaskIntoConstraints = false
-            // The table owns the row's height (measured once, cached); the
-            // hosted view must never ask the window to re-measure it.
-            host.sizingOptions = []
-            addSubview(host)
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: trailingAnchor),
-                host.topAnchor.constraint(equalTo: topAnchor),
-                host.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func adopt(_ new: NSHostingController<AnyView>) {
+            host?.view.removeFromSuperview()
+            host = new
+            new.view.frame = bounds
+            new.view.autoresizingMask = [.width, .height]
+            addSubview(new.view)
+        }
     }
 }
 
@@ -679,6 +940,15 @@ struct FeedEngineMenu: View {
     }
 }
 #endif
+
+// 🤖 A table that isn't a control: it never takes first responder, so a click
+// on a gap between messages can't pull the caret out of the composer, while
+// selectable text inside its cells still can (an NSTableView otherwise vets
+// who in its rows may become first responder).
+final class FeedNSTable: NSTableView {
+    override var acceptsFirstResponder: Bool { false }
+    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool { true }
+}
 
 // 🤖 The transcript's scroll view. Counts AppKit's scroller flashes (DEBUG) so
 // a test can hold the switch to "no scrollbar appears".

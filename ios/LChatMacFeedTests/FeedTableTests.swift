@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 
 @testable import Eleven
+@testable import LChatCore
 
 // 🤖 FeedTableView's contract (docs/feed-engine-spec.md § Invariants), each
 // claim counted or measured off the real NSScrollView in an off-screen
@@ -147,8 +148,10 @@ final class FeedTableTests: MacFeedTestCase {
         data.rows[199].lines = 12
         pump(0.1)
 
-        XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 1)
-        XCTAssertLessThanOrEqual(FeedTableCoordinator._testRowsBuilt, 1)
+        // On screen, it keeps its host and reports its own new height.
+        XCTAssertEqual(FeedTableCoordinator._testRowsMeasured, 0)
+        XCTAssertEqual(FeedTableCoordinator._testRowsBuilt, 0)
+        XCTAssertEqual((sv.documentView as? NSTableView)?.rect(ofRow: 199).height ?? 0, 12 * 16, accuracy: 60)
         XCTAssertTrue(c.isFollowing)
         XCTAssertEqual(offset(sv), tableEnd(sv), accuracy: 1)
     }
@@ -228,10 +231,133 @@ final class FeedTableTests: MacFeedTestCase {
         c.scrollTo(id: 50)
         pump(0.1)
         XCTAssertFalse(c.isFollowing)
-        XCTAssertEqual(screenY(of: 49, sv), 0, accuracy: 0.5)
+        XCTAssertEqual(screenY(of: 49, sv), sv.contentInsets.top, accuracy: 0.5)
         c.scrollToEnd()
         pump(0.1)
         XCTAssertTrue(c.isFollowing)
         XCTAssertEqual(offset(sv), tableEnd(sv), accuracy: 1)
+    }
+
+    // ---- reaching the top: it can always fire again --------------------------
+
+    func testNearTopFiresAtTheRevealAndAgainAfterLeaving() {
+        let data = Data(rows(1...200))
+        let (c, sv) = mountTable(data)
+        var fired = 0
+        c.onNearTop = { fired += 1 }
+        c.scrollTo(id: 1)
+        pump(0.1)
+        XCTAssertEqual(fired, 1, "reaching the top asks for older history")
+        scrollUp(sv, by: 50)
+        pump(0.1)
+        XCTAssertEqual(fired, 1, "once per approach")
+        c.nearTopAgain()
+        pump(0.1)
+        XCTAssertEqual(fired, 2, "a page that added nothing asks again")
+        c.scrollToEnd()
+        pump(0.1)
+        c.scrollTo(id: 1)
+        pump(0.1)
+        XCTAssertEqual(fired, 3, "leaving and coming back re-arms it (a failed load)")
+    }
+
+    // A short chat opens already at the top: the edge is never crossed.
+    func testAShortChatAsksForOlderHistoryAtTheReveal() {
+        let controller = FeedTableController()
+        var fired = 0
+        controller.onNearTop = { fired += 1 }
+        let host = NSHostingView(rootView: Host(data: Data(rows(1...3)), controller: controller))
+        let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 520, height: 640),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+        w.contentView = host
+        w.orderFront(nil)
+        window = w
+        pump(0.6)
+        XCTAssertTrue(controller.isSettled)
+        XCTAssertEqual(fired, 1)
+    }
+
+    // ---- jumping --------------------------------------------------------------
+
+    func testRowVisibilityAndAJumpClampedAtTheEndStillFollows() {
+        let data = Data(rows(1...200))
+        let (c, _) = mountTable(data)
+        XCTAssertTrue(c.isRowVisible(id: 199))
+        XCTAssertFalse(c.isRowVisible(id: 50))
+        c.scrollTo(id: 199)
+        pump(0.1)
+        XCTAssertTrue(c.isFollowing, "a jump the end clamps is at the newest message")
+        c.scrollTo(id: 50)
+        pump(0.1)
+        XCTAssertFalse(c.isFollowing)
+        XCTAssertTrue(c.isRowVisible(id: 50))
+        XCTAssertNotNil(c.readingAnchor, "a jump is a reading position, for the switch away")
+    }
+
+    // The jump button waits for real distance, as on the stack.
+    func testFarFromEndOnlyPastItsThreshold() {
+        let (c, sv) = mountTable(Data(rows(1...200)))
+        XCTAssertFalse(c.isFarFromEnd)
+        scrollUp(sv, by: 200)
+        pump(0.1)
+        XCTAssertFalse(c.isFollowing)
+        XCTAssertFalse(c.isFarFromEnd, "a little way up is no reason for the button")
+        scrollUp(sv, by: 400)
+        pump(0.1)
+        XCTAssertTrue(c.isFarFromEnd)
+    }
+
+    // ---- a history page mid-fling waits for the fling ------------------------
+
+    func testAPageArrivingDuringALiveScrollWaitsForItToEnd() {
+        let data = Data(rows(101...200))
+        let (_, sv) = mountTable(data)
+        guard let t = sv.documentView as? NSTableView else { return XCTFail("no table") }
+        scrollUp(sv, by: 800)
+        pump(0.1)
+        let before = offset(sv), count = t.numberOfRows
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: sv)
+        data.rows.insert(contentsOf: rows(1...100), at: 0)
+        pump(0.1)
+        XCTAssertEqual(t.numberOfRows, count, "held: writing the offset now would kill the fling")
+        XCTAssertEqual(offset(sv), before, accuracy: 0.5)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: sv)
+        pump(0.1)
+        XCTAssertEqual(t.numberOfRows, count + 100, "landed when the fling ended")
+    }
+
+    // ---- it isn't a control ---------------------------------------------------
+
+    func testTheTableNeverTakesFirstResponder() {
+        let (_, sv) = mountTable(Data(rows(1...20)))
+        XCTAssertEqual(sv.documentView?.acceptsFirstResponder, false,
+                       "a click between messages must not take the caret from the composer")
+    }
+
+    // ---- ⌘T's route to a row's menu -------------------------------------------
+
+    func testAWindowlessRowNeverDisplacesTheOneOnScreen() {
+        let scope = MessageMenuScope()
+        let live = RightClickCatcher(), measuring = RightClickCatcher()
+        let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 100, height: 100),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+        w.contentView?.addSubview(live)
+        window = w
+        scope.register(7, live)
+        scope.register(7, measuring)
+        XCTAssertTrue(scope._testCatcher(for: 7) === live)
+    }
+
+    func testARowBuiltOffscreenClaimsItsMenuWhenItLands() {
+        let scope = MessageMenuScope()
+        let catcher = RightClickCatcher()
+        scope.register(9, catcher)
+        var landed = 0
+        catcher.onMovedToWindow = { landed += 1 }
+        let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 100, height: 100),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+        window = w
+        w.contentView?.addSubview(catcher)
+        XCTAssertEqual(landed, 1)
     }
 }
