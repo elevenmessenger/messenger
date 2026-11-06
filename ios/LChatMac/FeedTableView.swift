@@ -303,27 +303,45 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             redraw(changed)
             return
         }
-        // Appends (and edits to rows already there, in the same publish).
-        if newIDs.count > oldIDs.count, Array(newIDs.prefix(oldIDs.count)) == oldIDs {
-            let anchor = isFollowing ? nil : captureAnchor()
+        // One contiguous run inserted or removed between a common head and a
+        // common tail — a message joining the end (or just above the typing
+        // row), a page of history at the top, a delete. Anything else (a
+        // re-sort, a trim and an arrival at once) reloads.
+        var head = 0
+        while head < oldIDs.count, head < newIDs.count, oldIDs[head] == newIDs[head] { head += 1 }
+        var tail = 0
+        while tail < oldIDs.count - head, tail < newIDs.count - head,
+              oldIDs[oldIDs.count - 1 - tail] == newIDs[newIDs.count - 1 - tail] { tail += 1 }
+        let removed = head..<(oldIDs.count - tail)
+        let inserted = head..<(newIDs.count - tail)
+        // Rows kept on both sides whose content changed in the same publish.
+        let keptChanged = IndexSet((0..<head).filter { new[$0].key != old[$0].key }
+            + (0..<tail).compactMap { k -> Int? in
+                let o = old.count - 1 - k, n = new.count - 1 - k
+                return new[n].key != old[o].key ? n : nil
+            })
+        if removed.isEmpty != inserted.isEmpty {
+            // A page arriving at the top keeps the reader's row where it was
+            // even while following (there's nothing new at the bottom).
+            let atTop = head == 0 && !inserted.isEmpty
+            if atTop { nearTopFired = false }
+            let anchor = isFollowing && !atTop ? nil : captureAnchor()
             items = new
-            table.insertRows(at: IndexSet(old.count..<new.count), withAnimation: [])
-            redraw(IndexSet(old.indices.filter { new[$0].key != old[$0].key }))
+            if inserted.isEmpty {
+                table.removeRows(at: IndexSet(removed), withAnimation: [])
+            } else {
+                table.insertRows(at: IndexSet(inserted), withAnimation: [])
+            }
+            if !keptChanged.isEmpty {
+                table.noteHeightOfRows(withIndexesChanged: keptChanged)
+                table.reloadData(forRowIndexes: keptChanged, columnIndexes: IndexSet(integer: 0))
+            }
             restore(anchor)
             return
         }
-        // A page of history at the top: keep the reader's row where it was.
-        if newIDs.count > oldIDs.count, Array(newIDs.suffix(oldIDs.count)) == oldIDs {
-            nearTopFired = false
-            let anchor = captureAnchor()
-            let added = new.count - old.count
-            items = new
-            table.insertRows(at: IndexSet(0..<added), withAnimation: [])
-            restore(anchor)
-            return
-        }
-        // Anything else (a delete, a trim, a re-sort): reload, keeping the
-        // reader's row if they're reading, the tail if they're following.
+        // Anything else (a re-sort; a trim and an arrival in one publish):
+        // reload, keeping the reader's row if they're reading, the tail if
+        // they're following.
         let anchor = isFollowing ? nil : captureAnchor()
         items = new
         table.reloadData()
@@ -365,7 +383,18 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     fileprivate func scrollToEnd() {
         isFollowing = true
-        setOffset(maxOffset)
+        // AppKit keeps an ESTIMATED height for an inserted row it isn't
+        // showing, and asks for the real one only once the row comes into
+        // view — so for a reader scrolled back, the end is short until we're
+        // there (an own send measured 88pt where the table assumed 45). Land,
+        // let the now-visible rows report their heights, and land again, all
+        // before anything draws. Converges in one extra round.
+        for _ in 0..<3 {
+            let target = maxOffset
+            setOffset(target)
+            scrollView.layoutSubtreeIfNeeded()
+            if abs(maxOffset - target) < 0.5 { break }
+        }
     }
 
     // The offset range, with the content insets: -top shows the first row's
