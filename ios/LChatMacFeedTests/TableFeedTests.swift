@@ -356,7 +356,7 @@ final class TableFeedTests: MacFeedTestCase {
     func testRevealingTimesSlidesRowsWithoutRelayout() {
         let (model, thread) = makeModel(history())
         let sv = mount(model, thread)
-        guard let reveal = NativeFeedView._testTableTimes else { return XCTFail("no gutter model") }
+        guard let reveal = NativeFeedView._testTimes else { return XCTFail("no gutter model") }
         let docH = sv.documentView?.frame.height ?? 0
         let before = offset(sv)
         let shut = pixels(sv)
