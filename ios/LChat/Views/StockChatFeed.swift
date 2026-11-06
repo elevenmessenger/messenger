@@ -389,7 +389,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
         // peekUnfurl makes the RE-measure include the now-cached card.
         private func rowHooks(for m: ChatFeedModel.Message) -> FeedHooks {
             var h = hooks
-            let id = m.id
+            let id = m.viewID // rows are keyed on it, not the server id
             let base = hooks.unfurl
             h.unfurl = { [weak self] url in
                 let card = await base(url)

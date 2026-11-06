@@ -1316,15 +1316,18 @@ struct NativeFeedView: View {
         // in agent chats, and a row that came and went made every one a
         // structural change. Arrivals land just above it.
         let typing = TypingRowKey(names: model.typing, isGroup: isGroup, themeName: themeName,
-                                  chatFontSize: chatFontSize)
+                                  chatFontSize: chatFontSize, scheme: scheme)
         // The app's intro sits above the oldest message once there's nothing
         // older to load (the stack's rule, feedRows).
         let intro = appIntro.flatMap { model.ready && (model.exhausted || feed.isEmpty) ? $0 : nil }
-        let introRows = intro.map { [FeedTableItem(id: Self.introRowID, key: $0)] } ?? []
+        let introRows = intro.map {
+            [FeedTableItem(id: Self.introRowID, key: IntroRowKey(text: $0, chatFontSize: chatFontSize, scheme: scheme))]
+        } ?? []
         let offset = introRows.count
         let rows = introRows + items + [FeedTableItem(id: Self.typingRowID, key: typing)]
         return GeometryReader { g in
           FeedTableView(items: rows, controller: table, layoutWidth: stageWidth,
+                        heightScope: (instance?.id ?? "") + "|" + threadID,
                         topInset: g.safeAreaInsets.top, bottomInset: g.safeAreaInsets.bottom,
                         isActive: isActive) { i in
             tableRow(i - offset, feed: feed, intro: intro)
@@ -1346,15 +1349,18 @@ struct NativeFeedView: View {
         }
         .onChange(of: model.ready) { _, _ in settleTable() }
         .onChange(of: table.isSettled) { _, _ in settleTable() }
+        // What a refused ask for older history was waiting on.
+        .onChange(of: isActive) { _, active in if active { table.nearTopAgain() } }
         .onAppear {
             if mountSpan == nil, !settled {
                 mountSpan = Perf.begin("feed.mount", slowMs: 500)
             }
-            table.onNearTop = { loadOlderInTable() }
+            let frames = frames
+            table.onNearTop = { frames.isActive && loadOlderInTable() }
             // The row under the pointer → the hover tracker, keyed by server id
             // like MessageRowHover. A hidden pane hovers nothing (frames.
             // isActive follows isActive; this closure outlives the struct).
-            let frames = frames, model = model, hover = tableHover
+            let model = model, hover = tableHover
             table.onHoverRow = { viewID, window in
                 guard frames.isActive else { return hover.pointerOverRow(nil, in: nil) }
                 let id = viewID.flatMap { v in model.feedMessages.last { $0.viewID == v }?.id }
@@ -1401,6 +1407,12 @@ struct NativeFeedView: View {
         let isGroup: Bool
         let themeName: String
         let chatFontSize: CGFloat
+        let scheme: ColorScheme
+    }
+    private struct IntroRowKey: Equatable {
+        let text: String
+        let chatFontSize: CGFloat
+        let scheme: ColorScheme
     }
 
     // Row `i` of the table: the app's intro (i < 0), a message, or (past the
@@ -1465,6 +1477,7 @@ struct NativeFeedView: View {
         settled = true
         onSettled?()
         consumeJump(nil)
+        table.nearTopAgain()
         if let span = mountSpan {
             mountSpan = nil
             let count = model.messages.count
@@ -1474,19 +1487,19 @@ struct NativeFeedView: View {
 
     // The reader reached the oldest loaded rows: page one back. The table
     // keeps their row where it was as the page lands at the top.
-    private func loadOlderInTable() {
-        guard settled, isActive, model.ready, !model.exhausted, !tableLoadingOlder else { return }
+    private func loadOlderInTable() -> Bool {
+        guard settled, model.ready, !model.exhausted, !tableLoadingOlder else { return false }
         tableLoadingOlder = true
-        let oldest = model.feedMessages.first?.id, loaded = model.messages.count
+        let loaded = model.messages.count
         Task {
             await model.loadOlder()
             tableLoadingOlder = false
-            // Loaded, but nothing joined the feed (a page of thread replies):
-            // the reader is still at the top, and no edge will fire again.
-            if model.messages.count > loaded, model.feedMessages.first?.id == oldest {
-                table.nearTopAgain()
-            }
+            // A page landed. If the reader is still at the top (it added no
+            // feed rows, or too few to scroll away), no edge will fire again.
+            // A load that brought nothing isn't retried: that would be a loop.
+            if model.messages.count > loaded { table.nearTopAgain() }
         }
+        return true
     }
 
     private var feedAndComposer: some View {
