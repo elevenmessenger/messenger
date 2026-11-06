@@ -206,6 +206,10 @@ struct FeedTableView<Row: View>: NSViewRepresentable {
     /// composer): the rows scroll beneath, and rest clear of them.
     var topInset: CGFloat = 0
     var bottomInset: CGFloat = 0
+    /// False for a mounted pane that isn't the one on screen (RootView keeps
+    /// visited spaces alive at opacity 0): hidden from VoiceOver and pointer
+    /// alike, which opacity alone doesn't do for an AppKit view.
+    var isActive = true
     /// Builds the row at `index` of `items`. Called to draw a cell and to
     /// measure a row whose height isn't cached — never for rows off screen.
     var row: (Int) -> Row
@@ -219,6 +223,7 @@ struct FeedTableView<Row: View>: NSViewRepresentable {
         c.build = { AnyView(row($0)) }
         c.layoutWidth = layoutWidth
         let sv = c.makeScrollView(items: items)
+        sv.isHidden = !isActive
         c.setInsets(top: topInset, bottom: bottomInset)
         return sv
     }
@@ -229,6 +234,7 @@ struct FeedTableView<Row: View>: NSViewRepresentable {
         c.controller = controller
         c.build = { AnyView(row($0)) }
         c.layoutWidth = layoutWidth
+        if nsView.isHidden == isActive { nsView.isHidden = !isActive }
         c.setInsets(top: topInset, bottom: bottomInset)
         c.apply(items)
     }
@@ -283,9 +289,11 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     private var heightWidth: CGFloat { layoutWidth ?? width }
     // Measuring builds the row, so the host that measured it is kept to BE
     // its cell: a new message's bubble is built once, not once to measure and
-    // again to draw (most of an arrival's cost, profiled 2026-11-05). Bounded:
-    // AppKit measures a chat from the top, so the newest — the ones the open
-    // is about to draw — are what's left.
+    // again to draw (most of an arrival's cost, profiled 2026-11-05). A row
+    // scrolled away parks its host here too, so coming back finds it as it
+    // was — loaded, and with whatever state it held. Bounded, oldest out:
+    // AppKit measures a chat from the top, so after an open what's left is the
+    // newest, the ones about to be drawn.
     private var prebuilt: [Int64: (key: FeedTableKey, width: CGFloat, host: NSHostingController<AnyView>)] = [:]
     private var prebuiltOrder: [Int64] = []
     private static let prebuiltCap = 40
@@ -789,10 +797,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     // stay clipped because one was missed.
     private func rowReported(_ id: Int64, _ reported: CGFloat) {
         guard width > 0 else { return }
-        if rowIndex == nil {
-            rowIndex = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-        }
-        guard let row = rowIndex?[id], row < items.count else { return }
+        guard let row = rowIndexOf(id), row < items.count else { return }
         let h = max(1, ceil(reported))
         if let hit = Self.heights[id], hit.key == items[row].key, hit.width == heightWidth,
            abs(hit.height - h) < 0.5 { return }
@@ -865,9 +870,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         let h = max(1, ceil(host.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude)).height))
         if Self.heights.count >= Self.heightsCap { Self.heights.removeAll(keepingCapacity: true) }
         Self.heights[id] = (items[row].key, heightWidth, h)
-        if prebuilt[id] == nil { prebuiltOrder.append(id) }
-        prebuilt[id] = (items[row].key, w, host)
-        if prebuiltOrder.count > Self.prebuiltCap { prebuilt[prebuiltOrder.removeFirst()] = nil }
+        park(host, id: id, key: items[row].key)
         return h
     }
 
@@ -877,28 +880,51 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         #endif
         let id = NSUserInterfaceItemIdentifier("feed-row")
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? HostCell ?? HostCell(identifier: id)
-        if let kept = prebuilt.removeValue(forKey: items[row].id) {
-            prebuiltOrder.removeAll { $0 == items[row].id }
-            cell.adopt(kept.key == items[row].key && kept.width == width ? kept.host : makeHost(row))
+        let rowID = items[row].id
+        if let kept = prebuilt.removeValue(forKey: rowID) {
+            prebuiltOrder.removeAll { $0 == rowID }
+            cell.adopt(kept.key == items[row].key && kept.width == width ? kept.host : makeHost(row), id: rowID)
         } else {
-            cell.adopt(makeHost(row))
+            cell.adopt(makeHost(row), id: rowID)
         }
         return cell
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
 
+    // A row leaving the screen parks its host (see `prebuilt`).
+    func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
+        guard let cell = rowView.view(atColumn: 0) as? HostCell, let id = cell.rowID, let host = cell.host,
+              let index = rowIndexOf(id) else { return }
+        park(host, id: id, key: items[index].key)
+    }
+
+    private func park(_ host: NSHostingController<AnyView>, id: Int64, key: FeedTableKey) {
+        if prebuilt[id] == nil { prebuiltOrder.append(id) }
+        prebuilt[id] = (key, width, host)
+        if prebuiltOrder.count > Self.prebuiltCap { prebuilt[prebuiltOrder.removeFirst()] = nil }
+    }
+
+    private func rowIndexOf(_ id: Int64) -> Int? {
+        if rowIndex == nil {
+            rowIndex = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+        return rowIndex?[id]
+    }
+
     private final class HostCell: NSTableCellView {
         private(set) var host: NSHostingController<AnyView>?
+        private(set) var rowID: Int64?
         init(identifier: NSUserInterfaceItemIdentifier) {
             super.init(frame: .zero)
             self.identifier = identifier
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-        func adopt(_ new: NSHostingController<AnyView>) {
+        func adopt(_ new: NSHostingController<AnyView>, id: Int64) {
             host?.view.removeFromSuperview()
             host = new
+            rowID = id
             new.view.frame = bounds
             new.view.autoresizingMask = [.width, .height]
             addSubview(new.view)
@@ -906,37 +932,29 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     }
 }
 
-#if DEBUG || PREVIEW
-// 🤖 Which transcript container a Debug/preview build uses (the
-// `feedEngine` default). Unset means the build's own default: a preview build
-// exists to try the table, so it starts there; a Debug build starts on the
-// stack that ships. ("" is an older stack choice.)
+// 🤖 Which transcript container the app uses (the `feedEngine` default). The
+// table ships; the stack stays one release as the way back if something's
+// wrong: `defaults write com.elevenmessenger.messenger.mac feedEngine stack`.
 enum FeedEngine {
     static let stack = "stack"
     static let table = "table"
-    static var buildDefault: String {
-        #if PREVIEW
-        table
-        #else
-        stack
-        #endif
-    }
     static var current: String {
-        let v = UserDefaults.standard.string(forKey: "feedEngine") ?? buildDefault
-        return v.isEmpty ? stack : v
+        let v = UserDefaults.standard.string(forKey: "feedEngine") ?? table
+        return v.isEmpty ? stack : v // "" is an older preview's stack choice
     }
 }
 
+#if DEBUG || PREVIEW
 // The Debug menu's container switch. NativeFeedView reads the choice once
 // per mount, so it takes effect on the next chat you open.
 struct FeedEngineMenu: View {
-    @AppStorage("feedEngine") private var engine = FeedEngine.buildDefault
+    @AppStorage("feedEngine") private var engine = FeedEngine.table
     var body: some View {
         Picker("Message list", selection: Binding(
             get: { engine.isEmpty ? FeedEngine.stack : engine },
             set: { engine = $0 })) {
-            Text("SwiftUI stack (shipping)").tag(FeedEngine.stack)
-            Text("AppKit table (new)").tag(FeedEngine.table)
+            Text("AppKit table").tag(FeedEngine.table)
+            Text("SwiftUI stack (old)").tag(FeedEngine.stack)
         }
         Text("Applies to the next chat you open")
     }

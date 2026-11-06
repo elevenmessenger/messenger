@@ -775,9 +775,9 @@ struct NativeFeedView: View {
     // nil = render everything loaded.
     @State private var windowFloor: Int64?
 
-    // 🤖 The AppKit table container (FeedTableView), Debug-only behind
-    // `defaults write <bundle id> feedEngine table` while it reaches parity
-    // (docs/feed-engine-spec.md § Migration step 3). Read once per mount.
+    // 🤖 The AppKit table container (FeedTableView) is what ships; the SwiftUI
+    // stack stays one release as the way back (FeedEngine), then goes
+    // (docs/feed-engine-spec.md § Migration).
     private let useTableFeed = NativeFeedView.tableFeedEnabled
     @StateObject private var table: FeedTableController
 
@@ -809,10 +809,8 @@ struct NativeFeedView: View {
     static var tableFeedEnabled: Bool {
         #if DEBUG
         _testForceTable ?? (FeedEngine.current == FeedEngine.table)
-        #elseif PREVIEW
-        FeedEngine.current == FeedEngine.table
         #else
-        false
+        FeedEngine.current == FeedEngine.table
         #endif
     }
     #if DEBUG
@@ -1284,7 +1282,7 @@ struct NativeFeedView: View {
         }
     }
 
-    // 🤖 The table transcript (Debug flag — see useTableFeed). It holds every
+    // 🤖 The table transcript (see useTableFeed). It holds every
     // loaded row (no render window: it only draws what's on screen), keeps
     // its own follow state, and lands arrivals and jumps without the verify
     // loops. Rows are hosted in AppKit cells, outside this view's SwiftUI
@@ -1327,7 +1325,8 @@ struct NativeFeedView: View {
         let rows = introRows + items + [FeedTableItem(id: Self.typingRowID, key: typing)]
         return GeometryReader { g in
           FeedTableView(items: rows, controller: table, layoutWidth: stageWidth,
-                        topInset: g.safeAreaInsets.top, bottomInset: g.safeAreaInsets.bottom) { i in
+                        topInset: g.safeAreaInsets.top, bottomInset: g.safeAreaInsets.bottom,
+                        isActive: isActive) { i in
             tableRow(i - offset, feed: feed, intro: intro)
                 .environment(\.chatFontSize, chatFontSize)
                 // A measuring host has no window to take the appearance from.
@@ -1491,9 +1490,7 @@ struct NativeFeedView: View {
     }
 
     private var feedAndComposer: some View {
-        // 🤖 Which container lays the transcript out: the SwiftUI stack, or
-        // (Debug, `defaults write <bundle id> feedEngine table`) the AppKit
-        // table that replaces it (docs/feed-engine-spec.md § Migration).
+        // 🤖 Which container lays the transcript out (see useTableFeed).
         Group {
             if useTableFeed { tableTranscript } else { stackTranscript }
         }
@@ -3314,6 +3311,9 @@ struct NativeFeedView: View {
             actions.timesShownLive = { FeedTimes.shared.shown }
             actions.onToggleTimes = { FeedTimes.shared.toggle() }
         }
+        // 🤖 Edit's 15-minute window is a clock: asked when the menu opens,
+        // since a table row isn't rebuilt as it passes.
+        actions.canEditLive = { [model] in model.canEdit(m) }
         if let onMutePerson, !m.mine, let uid = m.raw.uid, !uid.isEmpty {
             let muted = model.mutedPeople.contains(uid)
             actions.senderMuted = muted

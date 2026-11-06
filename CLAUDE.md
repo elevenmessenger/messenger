@@ -751,6 +751,8 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  (empty keychain) — a window shows for ~10s.
                                    #  T narrows it: FeedPerfGateTests, Class/testName.
                                    #  Includes the perf GATES (docs/performance.md).
+./tools/dev test iosfeed [T…]      # iPhone feed tests (ios/LChatFeedTests): the real
+                                   #  StockChatFeed in a simulator over a fake model.
 ./tools/dev perf mac [T…] [--against <sha>]
                                    # Mac feed perf matrix (docs/performance.md): main-
                                    #  thread CPU ms + rows built per trigger × theme ×

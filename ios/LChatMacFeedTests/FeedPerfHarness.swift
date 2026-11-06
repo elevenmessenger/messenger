@@ -27,6 +27,7 @@ import XCTest
 // Why this exists, and how to read it: docs/performance.md.
 @MainActor
 class FeedPerfTestCase: MacFeedTestCase {
+    override var containerUnderTest: Bool? { false } // the matrix picks with setLayout
 
     struct Tally {
         var cpuMs = 0.0
@@ -165,13 +166,12 @@ class FeedPerfTestCase: MacFeedTestCase {
     // probe columns read 0: compare its CPU column with "window".
     func setLayout(_ layout: String) {
         NativeFeedView._testWindowRows = layout == "all" ? Int.max : 60
-        NativeFeedView._testForceTable = layout == "table" ? true : nil
+        NativeFeedView._testForceTable = layout == "table"
     }
 
     override func tearDown() {
         retireWindow()
         NativeFeedView._testWindowRows = 60
-        NativeFeedView._testForceTable = nil
         if themeTouched {
             if let savedTheme { UserDefaults.standard.set(savedTheme, forKey: "nativeTheme") }
             else { UserDefaults.standard.removeObject(forKey: "nativeTheme") }
