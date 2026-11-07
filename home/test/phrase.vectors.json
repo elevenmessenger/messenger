@@ -33,6 +33,14 @@
       "canonical": "straße-café"
     },
     {
+      "input": "ΟΔΟΣ ΣΟΦΟΣ Σ",
+      "canonical": "οδος-σοφος-σ"
+    },
+    {
+      "input": "ΟΔΟΣ-ΣΟΦΟΣ",
+      "canonical": "οδος-σοφος"
+    },
+    {
       "input": "",
       "canonical": ""
     }
@@ -73,7 +81,7 @@
       "sig": "5zgKOc72_MKnRJC1Pj0qxVmU1QTohxC7XxNhcu51mmJvCB7vDknRzrRYcgYUAuMAWt7Ruw_c_Z0sz1tPnZTVAQ",
       "sig_register": "SnppIR7w4cDr2VD7omi3kr4kwvY8mXSrHCOJMO6-knmepcPxiK3Uyiz89M-GgAQ_VPKJebnZQif9eK3oE62DBg",
       "kek_check": "Ly9QR6AfNTSIX4p3UTAN-A",
-      "phrase_wrap": "K0sUR9rGE8muJPENF-3-nKVznWIo7rqZAYJKHIwKw9iWZyTMsMup6nEIg0of0BIlleatYeRrnNbZCbsL"
+      "phrase_wrap": "H14H1kjI0bhdsgM9CCUNlP9JcQYc9AKaYw5OlONjdh0zOF-t2QJXhty2q9h28l2rccPlyThbsUGOszrH"
     },
     {
       "input": "Falcon ember WILLOW-quartz lantern  Mosaic harbor",
@@ -83,7 +91,7 @@
       "sig": "6WcjaWKx9yNYFVMcsohDJwcBgXKm-ve5FqHbA5MUfmyA2hE-ire21SMW3n_VxJ7iPNH3LhvwDlxBLw3Y91FHDQ",
       "sig_register": "tetSB1_WzNs4TBxlCYt1UyOCBj852CJzc45y-peDoCtAf-X6aUVgg7NFpnIJ-OW1-EIv_P4s1Aenad6Em6mmAA",
       "kek_check": "zVws7VNIJQx0oLicHjfz6g",
-      "phrase_wrap": "2nfUmyMT3BZ3gnsqDjJUZBHhr8X9pfCKF4zXqqhBFywYFo89yYuJuU2sgKEeQ6tDBflAD5FC1CEFHOyb"
+      "phrase_wrap": "Vv5FGtUbXgZ-pEgdihhkgmarRST54x9HLFjL0MjqflfiXhDlrIgqbM9H4dTvTiJap_342XwydDorNiFo"
     },
     {
       "input": "  harbor--quartz lantern\tmosaic\nfalcon ember-willow  ",
@@ -93,7 +101,7 @@
       "sig": "XhU4vsjU4gC63d2Xu5yboQpUlKOeKx0ZVyI3LGZBJn0wAUqDVSh0uIoIAUvfWvYhFjGyYuFxIHCdDkNbq31zBg",
       "sig_register": "pSGVCo48yonEbk_UPm7oAF9ppD8meS2vvSUdjJJ_DgyahiMULTL7Nvx8rBVALCZhLUfOGkI7DZzQfaSVq_axDQ",
       "kek_check": "n3Az5tn6H25d6tSS5vbzcw",
-      "phrase_wrap": "YLQFdlFrg3RJDjO9Vg-RlvUbkjWbVTebQ0eOe6M3pxEarjpdrnDH7FsRrNbRsU_2CJX-FO3CzKmeZv7X"
+      "phrase_wrap": "AfO6u8Zlg-sRzy4rl_mSUjaj-8iNfQ-WxaPCk6VHGdF1C4s-XZYo55JZHuX1vRVyGaSODyCuFq0QAi9g"
     }
   ],
   "strength": {

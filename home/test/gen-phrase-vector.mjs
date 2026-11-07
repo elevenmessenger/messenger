@@ -48,6 +48,10 @@ const normalise = [
   ["t-shirt yo-yo", "t-shirt-yo-yo"],
   ["ＦＵＬＬ　ＷＩＤＴＨ", "full-width"], // NFKC folds full-width letters and the ideographic space
   ["Straße CAFÉ", "straße-café"],
+  // JavaScript's toLowerCase applies Greek final sigma (Σ → ς at a word's
+  // end, σ elsewhere); every implementation must match it.
+  ["ΟΔΟΣ ΣΟΦΟΣ Σ", "οδος-σοφος-σ"],
+  ["ΟΔΟΣ-ΣΟΦΟΣ", "οδος-σοφος"],
   ["", ""],
 ];
 for (const [input, want] of normalise) {
