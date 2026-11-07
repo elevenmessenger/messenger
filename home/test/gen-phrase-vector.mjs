@@ -2,7 +2,8 @@
 // phrase sign-in (home/web/static/phrase.js + phrasewords.js). Everything in
 // the derivation is deterministic (PBKDF2, HKDF, Ed25519), so the Go server
 // (home/phrase_test.go) and LChatCore (PhraseVectorTests.swift) must
-// reproduce every derived field EXACTLY:
+// reproduce every derived field EXACTLY (an Ed25519 signer that randomises
+// may instead VERIFY the listed sigs and its own):
 //
 //   canonical = normalise(input)
 //   seed      = PBKDF2-HMAC-SHA256(canonical, "eleven-phrase-v1", 600000, 32)
@@ -11,6 +12,7 @@
 //   pubkey    = b64url(Ed25519 public key of auth_seed)
 //   sig       = b64url(Ed25519(auth_seed, message)), message =
 //               "eleven-phrase-auth-v1" 00 purpose 00 challenge(32 raw) rp_id
+//               (sig for "login", sig_register for "register")
 //   kek       = HKDF-SHA256(seed, "", "eleven-phrase-kek", 32) — AES-GCM-256
 //
 //   node home/test/gen-phrase-vector.mjs > home/test/phrase.vectors.json
@@ -58,10 +60,11 @@ const inputs = [
   "  harbor--quartz lantern\tmosaic\nfalcon ember-willow  ", // odd spacing
 ];
 
-const message = Buffer.concat([
-  Buffer.from("eleven-phrase-auth-v1"), Buffer.from([0]), Buffer.from(PURPOSE), Buffer.from([0]),
+const messageFor = (purpose) => Buffer.concat([
+  Buffer.from("eleven-phrase-auth-v1"), Buffer.from([0]), Buffer.from(purpose), Buffer.from([0]),
   Buffer.from(challenge), Buffer.from(RP_ID),
 ]);
+const message = messageFor(PURPOSE);
 
 const cases = [];
 for (const input of inputs) {
@@ -69,6 +72,7 @@ for (const input of inputs) {
   const d = await derivePhrase(canonical);
   const pubkey = await phrasePublicKey(d.authSeed);
   const sig = await signPhraseChallenge(d.authSeed, PURPOSE, challengeB64u, RP_ID);
+  const sigRegister = await signPhraseChallenge(d.authSeed, "register", challengeB64u, RP_ID);
 
   const seed = pbkdf2Sync(canonical, PHRASE_VERSION, PBKDF2_ITERATIONS, 32, "sha256");
   const hk = (info) => new Uint8Array(hkdfSync("sha256", seed, "", info, 32));
@@ -80,11 +84,13 @@ for (const input of inputs) {
   if (pubkey !== spki.subarray(-32).toString("base64url")) fail("pubkey " + input);
   if (sig !== sign(null, message, priv).toString("base64url")) fail("sig " + input);
   if (!verify(null, message, createPublicKey(priv), Buffer.from(sig, "base64url"))) fail("verify " + input);
+  if (sigRegister !== sign(null, messageFor("register"), priv).toString("base64url")) fail("sig_register " + input);
+  if (sigRegister === sig) fail("purpose not bound " + input);
 
   const kekRaw = hk("eleven-phrase-kek");
   const kekCheck = createHash("sha256").update("eleven-phrase-kek-check").update(kekRaw).digest().subarray(0, 16).toString("base64url");
   const wrap = await wrapDEKForPhrase(await importDEK(DEK_RAW), d.kek);
-  cases.push({ input, canonical, lookup_id: d.lookupId, pubkey, sig, kek_check: kekCheck, phrase_wrap: wrap });
+  cases.push({ input, canonical, lookup_id: d.lookupId, pubkey, sig, sig_register: sigRegister, kek_check: kekCheck, phrase_wrap: wrap });
 }
 
 // The strength rule (phrasewords.js strength): typed words earn nothing,
@@ -111,7 +117,7 @@ const strengthOut = strengthCases.map(([note, s]) => {
 });
 
 console.log(JSON.stringify({
-  _about: "🤖 Phrase sign-in contract (home/web/static/phrase.js, phrasewords.js). Regenerate: node home/test/gen-phrase-vector.mjs > home/test/phrase.vectors.json. Pinned by home/test/phrase.test.mjs, home/phrase_test.go and LChatCore PhraseVectorTests.swift. phrase_wrap bytes differ per run (fresh IV); only what they open to is asserted.",
+  _about: "🤖 Phrase sign-in contract (home/web/static/phrase.js, phrasewords.js). Regenerate: node home/test/gen-phrase-vector.mjs > home/test/phrase.vectors.json. Pinned by home/test/phrase.test.mjs and home/phrase_test.go (and the native apps' own vector test). phrase_wrap bytes differ per run (fresh IV); only what they open to is asserted.",
   version: PHRASE_VERSION,
   entry: PHRASE_ENTRY,
   normalisation: "NFKC, lowercase, every run of whitespace and/or '-' becomes one '-', none at either end",

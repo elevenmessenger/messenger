@@ -15,7 +15,11 @@
 //   confirm        the ceremony proof lapsed — confirm it's you again
 //   vault-changed  409 version conflict: another device saved first
 //   phrase-taken   409: the lookup id is another account's (bug or attack)
+//   last-method    409: removing it would leave no way into the account
+//   no-phrase      404: there's no phrase to remove (already gone)
 //   failed         anything else
+// A removed-browser answer (sessionreuse.js checkRemoved) passes through
+// untouched, so the caller's "this browser was removed" path still runs.
 
 import { PHRASE_VERSION, phrasePublicKey, signPhraseChallenge } from "./phrase.js";
 import { bytesToB64url } from "./crypto.js";
@@ -43,6 +47,7 @@ async function call(fetchFn, path, { body, token, proof } = {}) {
   try {
     res = await fetchFn(path, { method: "POST", headers, body: JSON.stringify(body || {}) });
   } catch (e) {
+    if (e && e.removed) throw e;
     throw phraseError("failed", 0, e);
   }
   if (res.ok) return res.json();
@@ -52,6 +57,8 @@ async function call(fetchFn, path, { body, token, proof } = {}) {
   if (res.status === 401 && /confirm/i.test(text)) throw phraseError("confirm", 401);
   if (res.status === 409 && /version conflict/i.test(text)) throw phraseError("vault-changed", 409);
   if (res.status === 409 && /already in use/i.test(text)) throw phraseError("phrase-taken", 409);
+  if (res.status === 409 && /last way/i.test(text)) throw phraseError("last-method", 409);
+  if (res.status === 404) throw phraseError("no-phrase", 404);
   const e = phraseError("failed", res.status);
   e.serverText = text;
   throw e;
@@ -62,14 +69,19 @@ async function begin(api, purpose) {
 }
 
 // phraseLogin signs in with a derived phrase: { token, proof } — exactly what
-// every other door answers, so the caller lands it the same way.
+// every other door answers, so the caller lands it the same way. The signing
+// seed is zeroed once used (success or not): derive afresh for another call.
 export async function phraseLogin(derived, deps) {
   const api = resolve(deps);
-  const b = await begin(api, "login");
-  const sig = await signPhraseChallenge(derived.authSeed, "login", b.challenge, api.rpId);
-  const fin = await call(api.fetch, "/api/phrase/login?session=" + encodeURIComponent(b.session),
-    { body: { lookup_id: derived.lookupId, sig } });
-  return { token: fin.token, proof: fin.proof };
+  try {
+    const b = await begin(api, "login");
+    const sig = await signPhraseChallenge(derived.authSeed, "login", b.challenge, api.rpId);
+    const fin = await call(api.fetch, "/api/phrase/login?session=" + encodeURIComponent(b.session),
+      { body: { lookup_id: derived.lookupId, sig } });
+    return { token: fin.token, proof: fin.proof };
+  } finally {
+    derived.authSeed.fill(0);
+  }
 }
 
 // phraseRegister makes the phrase this account's (replacing any earlier
@@ -77,22 +89,42 @@ export async function phraseLogin(derived, deps) {
 // is the re-sealed envelope (Uint8Array), `ifMatch` the version it replaces.
 // Needs this tab's link token AND a fresh ceremony proof (adding a way in).
 // Answers { version } — the vault's new version.
-export async function phraseRegister(derived, { token, proof, blob, ifMatch }, deps) {
+// The register body's signature + public key are computed once, up front,
+// so a save-race retry (the caller's loop) can sign again with the SAME
+// derived phrase: registerer() hands back a function that only needs the
+// next blob, and zeroes the seed when told it's done.
+export async function phraseRegisterer(derived, deps) {
   const api = resolve(deps);
-  const b = await begin(api, "register");
-  const sig = await signPhraseChallenge(derived.authSeed, "register", b.challenge, api.rpId);
-  const fin = await call(api.fetch, "/api/phrase/register?session=" + encodeURIComponent(b.session), {
-    token, proof,
-    body: {
-      lookup_id: derived.lookupId,
-      pubkey: await phrasePublicKey(derived.authSeed),
-      sig,
-      version: PHRASE_VERSION,
-      blob: bytesToB64url(blob),
-      if_match: String(ifMatch),
+  const pubkey = await phrasePublicKey(derived.authSeed);
+  return {
+    async register({ token, proof, blob, ifMatch }) {
+      const b = await begin(api, "register");
+      const sig = await signPhraseChallenge(derived.authSeed, "register", b.challenge, api.rpId);
+      const fin = await call(api.fetch, "/api/phrase/register?session=" + encodeURIComponent(b.session), {
+        token, proof,
+        body: {
+          lookup_id: derived.lookupId,
+          pubkey,
+          sig,
+          version: PHRASE_VERSION,
+          blob: bytesToB64url(blob),
+          if_match: String(ifMatch),
+        },
+      });
+      return { version: String(fin.version) };
     },
-  });
-  return { version: String(fin.version) };
+    done() { derived.authSeed.fill(0); },
+  };
+}
+
+// phraseRegister: one attempt, seed zeroed after.
+export async function phraseRegister(derived, opts, deps) {
+  const r = await phraseRegisterer(derived, deps);
+  try {
+    return await r.register(opts);
+  } finally {
+    r.done();
+  }
 }
 
 // phraseRemove retires the account's phrase with the vault write that drops

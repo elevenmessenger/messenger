@@ -1452,15 +1452,21 @@ func (s *s3Store) listPushRegs(uid string) ([]pushReg, error) {
 //	set:    (1) claim the new pointer (inert until the doc lists it)
 //	        (2) blob CAS — lost → drop the pointer we claimed, answer conflict
 //	        (3) doc: phrase = new        (4) old pointer goes, best effort
-//	remove: (1) doc guard check   (2) blob CAS   (3) doc: phrase = nil
-//	        (4) pointer goes, best effort
+//	remove: (1) doc: phrase = nil, the last-method guard inside the same CAS
+//	            — the DOOR shuts first
+//	        (2) blob CAS (the wrap goes) — lost → put the phrase back, answer
+//	            conflict      (3) pointer goes, best effort
 //
-// A crash between (2) and (3) leaves the blob ahead of the doc: on set, the
-// new wrap is in the vault but the new phrase can't sign in yet (any other
-// sign-in plus the sealed card's phrase unlock still opens it, or the person
-// simply makes the phrase again); on remove, the wrap is already gone while
-// the old phrase still signs in — identity only, it opens nothing. Neither
-// direction ever grants more than the person already had.
+// Remove shuts the door before touching the wrap on purpose: a phrase that
+// still signs in is NOT harmless — its login mints ceremony proofs, which
+// authorise destructive ops (blob delete, device and anchor removal). So a
+// crash or a lost blob race after (1) leaves the phrase unable to sign in
+// and, at worst, a stale wrap in the vault (useless to anyone without the
+// phrase AND another way in); a client that then hears "no phrase" (404)
+// saves the wrap-less vault itself. On set, a crash between (2)
+// and (3) leaves the new wrap in the vault but the new phrase unable to sign
+// in yet — the person simply makes it again. Neither path ever leaves a
+// door open that the person asked to close.
 
 func (s *s3Store) phraseUser(lookupID string) (string, phraseRecord, bool, error) {
 	uid, found, err := s.getPointer(s.phraseKey(lookupID))
@@ -1539,34 +1545,43 @@ func (s *s3Store) setPhrase(uid string, rec phraseRecord, blob []byte, ifMatch s
 }
 
 func (s *s3Store) removePhrase(uid string, blob []byte, ifMatch string) (string, error) {
-	doc, _, found, err := s.loadUser(uid)
-	if err != nil {
-		return "", err
-	}
-	if !found || doc.Phrase == nil {
-		return "", errNoPhrase
-	}
-	if signInMethodsDoc(&doc) <= 1 {
-		return "", errLastMethod
-	}
-	lookup := doc.Phrase.LookupID
-	version, conflict, err := s.putBlob(uid, blob, ifMatch)
-	if err != nil {
-		return "", err
-	}
-	if conflict {
-		return version, errPhraseVaultConflict
-	}
-	err = s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
-		if doc.Phrase == nil || doc.Phrase.LookupID != lookup {
-			return false, nil // replaced or removed meanwhile — theirs stands
+	var removed phraseRecord
+	err := s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		// Re-evaluated on every CAS attempt: a concurrent removal of the
+		// account's other way in must never let this one leave it with none.
+		if doc.Phrase == nil {
+			return false, errNoPhrase
 		}
+		if signInMethodsDoc(doc) <= 1 {
+			return false, errLastMethod
+		}
+		removed = *doc.Phrase
 		doc.Phrase = nil
 		return true, nil
 	})
 	if err != nil {
 		return "", err
 	}
-	_ = s.deletePointer(s.phraseKey(lookup)) // best effort; a stale pointer denies
-	return version, nil
+	version, conflict, err := s.putBlob(uid, blob, ifMatch)
+	if err == nil && !conflict {
+		_ = s.deletePointer(s.phraseKey(removed.LookupID)) // best effort; a stale pointer denies
+		return version, nil
+	}
+	// The vault moved on under the client (or the write failed): put the
+	// phrase back so a refused removal changes nothing — the contract every
+	// backend keeps, and the client's re-read-and-retry needs. Its pointer
+	// was never deleted. (A crash before this line leaves the door shut and
+	// a stale wrap — the safe side.)
+	_ = s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		if doc.Phrase != nil {
+			return false, nil // replaced meanwhile — theirs stands
+		}
+		r := removed
+		doc.Phrase = &r
+		return true, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return version, errPhraseVaultConflict
 }

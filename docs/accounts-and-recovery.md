@@ -720,8 +720,8 @@ as the last-used method like any door) and a **key** (an unlock on the
 sealed card, shown only when the account has one). An account becomes
 phrase-only only by removing its other ways in; there is no phrase sign-up.
 
-**Crypto** (`home/web/static/phrase.js`; LChatCore twin; vectors
-`home/test/phrase.vectors.json`, pinned by node, Go and Swift):
+**Crypto** (`home/web/static/phrase.js`; vectors
+`home/test/phrase.vectors.json`, pinned by node and Go, and by the native apps):
 
     canonical = NFKC, lowercase, every run of whitespace/"-" → one "-", trimmed
     seed      = PBKDF2-HMAC-SHA256(canonical, salt "eleven-phrase-v1", 600 000, 32)
@@ -775,7 +775,32 @@ passes, and below it "Use this phrase" stays off. Each guess also costs the
 attacker one PBKDF2-600k; at roughly 15,000 guesses/s per high-end GPU and a
 million phrase accounts sharing the salt, cracking *any one* account at the
 floor is on the order of tens of thousands of GPU-years. Raising the cost
-later is a new version (new salt, new entry name), never an edit.
+later is a new version (new salt, new entry name), never an edit. The same
+arithmetic covers a **stolen link token**: its holder can download the
+vault and test guesses against the `phrase/v1` wrap offline, at the same
+PBKDF2 cost per guess and against the same 74.7-bit floor — so a phrase
+adds no shortcut a stolen token didn't already have against the vault's
+other wraps.
+
+**The password-manager username** (decision 8, amended): the save step
+files the phrase as "Eleven account · K7QX", not a bare "Eleven account".
+Managers that key entries by username would otherwise let a second Eleven
+account's phrase overwrite the first. The four-character tag is random,
+made once per account and kept inside the encrypted vault
+(`obj.accountTag`), so it identifies nothing outside the person's own
+manager.
+
+**Server truth for "has a phrase".** `GET /api/anchors` lists the phrase as
+one `{kind: "phrase", id: "phrase"}` row (the lookup id stays server-side),
+and Ways to unlock, the sealed card and the confirm step read that — not
+the vault header — so removing always asks the server (a lookup id whose
+wrap went missing still gets retired). Sign-in options leaves the row out
+(decision 7: who you are vs what opens your spaces); `DELETE
+/api/anchors/phrase/…` is refused, since removal must re-seal the vault.
+On S3, removal shuts the door first (the doc loses the phrase, guard inside
+the same CAS) and only then rewrites the vault: a phrase that still signs
+in is never harmless — its login mints ceremony proofs, which authorise
+destructive ops.
 
 **What replacing doesn't do** (the UI says so): replacing stops the old
 phrase signing in and removes its wrap, but the DEK underneath is unchanged

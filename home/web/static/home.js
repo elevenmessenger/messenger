@@ -65,9 +65,9 @@ import {
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 import {
   PHRASE_ENTRY, derivePhrase, wrapDEKForPhrase, unwrapDEKWithPhrase, hasPhraseEntry,
-  withPhraseWrap, withoutPhrase, phraseAddedAt,
+  withPhraseWrap, withoutPhrase, phraseAddedAt, newAccountTag, accountTagOf, phraseUsername,
 } from "/static/phrase.js";
-import { phraseLogin, phraseRegister, phraseRemove, phraseError } from "/static/phraseauth.js";
+import { phraseLogin, phraseRegisterer, phraseRemove, phraseError } from "/static/phraseauth.js";
 import { mountPhraseCard, mountPhraseEntry } from "/static/phrasecard.js";
 import { t as pt } from "/static/phrasecopy.js";
 
@@ -1739,6 +1739,8 @@ function signOut({ removed = false } = {}) {
   $("phrase-make").classList.add("hidden");
   $("phrase-card").replaceChildren();
   resetPhraseStep();
+  if (phraseEntry) phraseEntry.reset(); // no phrase lingers in the page
+  pendingAccountTag = "";
   sealedInfo = { phrase: false, passkey: null };
   armedPhraseRemove = false;
   armedDevice = "";
@@ -2566,11 +2568,13 @@ function runIntent(intent, proof) {
     // re-arms rather than auto-deleting — the anchors rule).
     case "add-phrase": case "replace-phrase": case "make-phrase":
       phraseMakeFrom = intent.from || "devices";
+      if (!canMakePhrase()) { for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden"); openDevices(); return; }
       openPhraseMake(intent.kind.replace("-phrase", ""));
       return;
     case "remove-phrase":
       for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden");
       openDevices();
+      if (!canMakePhrase()) return;
       if (intent.armed === false) { armedPhraseRemove = true; renderPhraseGroup(); focusPhraseRow(); return; }
       doRemovePhrase(proof);
       return;
@@ -2740,7 +2744,9 @@ function renderMethods() {
   if (anchors && anchors.length) {
     const ul = document.createElement("ul");
     ul.className = "methods";
-    for (const a of anchors) ul.append(methodRow(a));
+    // 🤖 The phrase is managed in Ways to unlock (decision 7 keeps the two
+    // lists apart) — its removal must re-seal the vault.
+    for (const a of anchors) if (a.kind !== "phrase") ul.append(methodRow(a));
     box.append(ul);
   } else if (anchors) {
     // Can't normally happen (a signed-in account always has a way in) — a
@@ -3871,21 +3877,37 @@ function composePhraseDoor(primary) {
 
 // ---- F: the sealed card --------------------------------------------------------
 
-// paintSealedOptions asks the stored vault which other unlocks it offers:
-// a phrase wrap (decision 4 — show the option only when one exists) and a
-// key in a password manager (a passkey wrap — the quiet link).
+// paintSealedOptions: which other unlocks this account offers here. The
+// phrase option shows only when the SERVER lists a phrase (decision 4 — its
+// one bit of truth) AND the vault carries its wrap (what the unlock needs);
+// the quiet password-manager link only when a key's wrap is there.
 async function paintSealedOptions() {
   sealedInfo = { phrase: false, passkey: null };
   paintNewDevice();
   try {
-    const got = state.token ? await fetchBlob(state.token) : null;
+    if (!state.token) return;
+    const [got] = await Promise.all([fetchBlob(state.token), ensureAnchorsFresh()]);
     const keys = got ? unpackBlob(got.bytes).keys : {};
     sealedInfo = {
-      phrase: hasPhraseEntry(keys),
+      phrase: serverHasPhrase() && hasPhraseEntry(keys),
       passkey: Object.keys(keys).some((k) => keyEntryKind(k) === "passkey"),
     };
   } catch { /* offline or removed — the approve door still stands */ }
   paintNewDevice();
+}
+
+// serverHasPhrase: the anchors listing's phrase row (anchors.go) — the
+// server's word, not a guess from the vault header.
+function serverHasPhrase() {
+  return !!(anchors && anchors.some((a) => a.kind === "phrase"));
+}
+
+// ensureAnchorsFresh reloads the anchors listing (quietly).
+async function ensureAnchorsFresh() {
+  try {
+    const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
+    anchors = r.anchors || [];
+  } catch { /* the last listing (or none) stands */ }
 }
 
 function openSealedPhrase() {
@@ -3951,9 +3973,10 @@ function openConfirmPhrase() {
   phraseEntry.focus();
 }
 
-// accountHasPhrase: the vault's keys map is the record the client can see
-// (the server knows too — one bit of metadata, documented).
+// accountHasPhrase: the server's listing decides (one bit of documented
+// metadata); before it has loaded, an open vault's wrap stands in.
 function accountHasPhrase() {
+  if (anchors) return serverHasPhrase();
   return !!(vault && hasPhraseEntry(vault.keys)) || sealedInfo.phrase;
 }
 
@@ -3994,6 +4017,16 @@ async function ensureAnchorsForConfirm() {
   } catch { /* the confirm step's own fallback stands */ }
 }
 
+// The account's password-manager tag (phrase.js newAccountTag) — kept from
+// the vault, or made now and saved with the phrase.
+let pendingAccountTag = "";
+function phraseAccountTag() {
+  const have = accountTagOf(vault && vault.obj);
+  if (have) return have;
+  if (!pendingAccountTag) pendingAccountTag = newAccountTag();
+  return pendingAccountTag;
+}
+
 function openPhraseMake(mode) {
   hideVault();
   for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
@@ -4008,6 +4041,7 @@ function openPhraseMake(mode) {
   $("phrase-make").classList.remove("hidden");
   phraseCard = mountPhraseCard($("phrase-card"), {
     heading: titled ? "h3" : "h2",
+    username: phraseUsername(pt("save.username"), phraseAccountTag()),
     onSave: savePhrase,
     onDone: () => closePhraseMake(true),
   });
@@ -4040,25 +4074,32 @@ async function savePhrase(canonical) {
   if (!proof) throw userError("That took a little while — confirm it’s you again, then make your phrase.");
   const derived = await derivePhrase(canonical);
   const wrap = await wrapDEKForPhrase(dekKey, derived.kek);
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const got = await fetchBlob(state.token);
-    if (!got) throw userError("Your spaces aren’t saved yet — save one first, then make your phrase.");
-    const o = await openBlob(got.bytes, dekKey);
-    const next = withPhraseWrap({ obj: o.obj, keys: o.keys }, wrap, Date.now());
-    const sealed = await sealBlob(next.obj, dekKey, next.keys);
-    try {
-      const { version } = await phraseRegister(derived,
-        { token: state.token, proof, blob: sealed, ifMatch: got.version }, phraseDeps);
-      vault = { obj: next.obj, keys: next.keys, version };
-      return;
-    } catch (e) {
-      if (e && e.code === "vault-changed") continue;
-      if (e && e.code === "confirm") throw userError("That took a little while — confirm it’s you again, then make your phrase.");
-      if (e && e.code === "phrase-taken") throw userError("That phrase can’t be used — go back and swap a word.");
-      throw e;
+  const tag = phraseAccountTag();
+  const registerer = await phraseRegisterer(derived, phraseDeps);
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const got = await fetchBlob(state.token);
+      if (!got) throw userError("Your spaces aren’t saved yet — save one first, then make your phrase.");
+      const o = await openBlob(got.bytes, dekKey);
+      const next = withPhraseWrap({ obj: o.obj, keys: o.keys }, wrap, Date.now(), tag);
+      const sealed = await sealBlob(next.obj, dekKey, next.keys);
+      try {
+        const { version } = await registerer.register({ token: state.token, proof, blob: sealed, ifMatch: got.version });
+        vault = { obj: next.obj, keys: next.keys, version };
+        pendingAccountTag = "";
+        anchors = null; // the listing now has a phrase row — re-read when next needed
+        return;
+      } catch (e) {
+        if (e && e.code === "vault-changed") continue;
+        if (e && e.code === "confirm") throw userError("That took a little while — confirm it’s you again, then make your phrase.");
+        if (e && e.code === "phrase-taken") throw userError("That phrase can’t be used — go back and swap a word.");
+        throw e;
+      }
     }
+    throw userError("Couldn’t save your phrase — try again.");
+  } finally {
+    registerer.done(); // the signing seed is zeroed whatever happened
   }
-  throw userError("Couldn’t save your phrase — try again.");
 }
 
 // ---- G: the phrase in Ways to unlock ------------------------------------------------
@@ -4079,7 +4120,7 @@ function fmtPhraseDate(ms) {
 function renderPhraseGroup() {
   const list = $("wu-phrase-list");
   list.textContent = "";
-  const has = !!(vault && hasPhraseEntry(vault.keys));
+  const has = accountHasPhrase();
   const ul = document.createElement("ul");
   ul.className = "methods";
   const li = document.createElement("li");
@@ -4151,7 +4192,7 @@ async function loadPmAnchors() {
     anchors = r.anchors || []; // the confirm step reads the same listing
     pmAnchors = anchors.filter((a) => a.kind === "passkey");
   } catch { pmAnchors = null; }
-  if (!$("devices").classList.contains("hidden")) renderPmGroup();
+  if (!$("devices").classList.contains("hidden")) { renderPmGroup(); renderPhraseGroup(); }
 }
 
 function renderPmGroup() {
@@ -4211,27 +4252,39 @@ async function doRemovePhrase(proof) {
       const got = await fetchBlob(state.token);
       if (!got) throw userError("Couldn’t remove it.");
       const o = await openBlob(got.bytes, dekKey);
-      if (!hasPhraseEntry(o.keys)) { vault = { obj: o.obj, keys: o.keys, version: got.version }; break; }
       const next = withoutPhrase({ obj: o.obj, keys: o.keys });
       if (!Object.keys(next.keys).length) {
         throw userError("That’s the only thing that can open your spaces — add another way to unlock before removing it.");
       }
       const sealed = await sealBlob(next.obj, dekKey, next.keys);
+      // Always the server: the vault header can't say whether the phrase
+      // still signs in — only home knows, and only its remove retires it.
       try {
         const { version } = await phraseRemove({ token: state.token, proof, blob: sealed, ifMatch: got.version }, phraseDeps);
         vault = { obj: next.obj, keys: next.keys, version };
-        devicesStatus("Removed.", "ok");
-        renderDevices();
-        $("devices-title").focus();
-        return;
       } catch (e) {
         if (e && e.code === "vault-changed") continue;
-        if (e && e.serverText) throw userError(e.serverText);
-        throw e;
+        if (e && e.code === "last-method") {
+          throw userError("That’s the last way into your account — add another way to sign in before removing it.");
+        }
+        if (!(e && e.code === "no-phrase")) throw e;
+        // Already gone at home: just make sure no wrap is left behind.
+        if (hasPhraseEntry(o.keys)) {
+          const v = await putBlob(state.token, sealed, got.version);
+          if (v === null) continue;
+          vault = { obj: next.obj, keys: next.keys, version: v };
+        } else {
+          vault = { obj: o.obj, keys: o.keys, version: got.version };
+        }
       }
+      anchors = null;
+      await ensureAnchorsFresh();
+      renderDevices();
+      devicesStatus("Removed.", "ok");
+      $("devices-title").focus();
+      return;
     }
-    renderDevices();
-    devicesStatus("Removed.", "ok");
+    throw userError("Couldn’t remove it.");
   } catch (e) {
     if (e && e.removed) return;
     renderDevices();
@@ -5992,7 +6045,7 @@ $("devices-add").addEventListener("click", startAddUnlock);
 // 🤖 Phrase sign-in's wiring (the phrase section above).
 $("unlock-nudge-make").addEventListener("click", () => startPhrase("make", "vault"));
 $("wu-phrase-go").addEventListener("click", () =>
-  startPhrase(vault && hasPhraseEntry(vault.keys) ? "replace" : "add", "devices"));
+  startPhrase(accountHasPhrase() ? "replace" : "add", "devices"));
 $("otherways-phrase").addEventListener("click", openPhraseStep);
 $("phrase-back").addEventListener("click", closePhraseStep);
 $("sealed-phrase").addEventListener("click", openSealedPhrase);

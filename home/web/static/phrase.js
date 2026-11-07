@@ -19,8 +19,8 @@
 //
 // This module sends nothing and touches no DOM, so Node runs it exactly as
 // the browser does (home/test/phrase.test.mjs). It is a CROSS-LANGUAGE WIRE
-// CONTRACT — the Go server verifies what this signs and LChatCore derives
-// the same bytes: home/test/phrase.vectors.json pins all three.
+// CONTRACT — the Go server verifies what this signs and the native apps
+// derive the same bytes: home/test/phrase.vectors.json pins them all.
 
 import * as ed from "./vendor/noble-ed25519.mjs";
 import { bytesToB64url, b64urlToBytes, wrapDEK, unwrapDEK } from "./crypto.js";
@@ -113,11 +113,10 @@ export function hasPhraseEntry(keys) {
 // { added }) — like a device's label, never in the clear header. Both keep
 // every other entry and field exactly as they were: the forward-compat rule
 // every reader and writer of the vault keeps (vault-keys.vectors.json).
-export function withPhraseWrap(vault, wrap, added) {
-  return {
-    obj: { ...vault.obj, phrase: { added } },
-    keys: { ...vault.keys, [PHRASE_ENTRY]: wrap },
-  };
+export function withPhraseWrap(vault, wrap, added, tag = "") {
+  const obj = { ...vault.obj, phrase: { added } };
+  if (tag && !accountTagOf(obj)) obj.accountTag = tag; // set once, never changed
+  return { obj, keys: { ...vault.keys, [PHRASE_ENTRY]: wrap } };
 }
 
 export function withoutPhrase(vault) {
@@ -126,6 +125,30 @@ export function withoutPhrase(vault) {
   const obj = { ...vault.obj };
   delete obj.phrase;
   return { obj, keys };
+}
+
+// The password-manager username for this account's phrase (decision 8,
+// amended): "Eleven account · K7QX". A fixed "Eleven account" would make a
+// second account's phrase overwrite the first in managers that key entries
+// by username; the tag is random, per account, and means nothing outside it
+// — it rides INSIDE the encrypted vault (obj.accountTag) like a device's
+// label, made once and kept by every writer.
+const TAG_ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"; // no 0/O, 1/I/L, U
+export function newAccountTag(rand = (n) => crypto.getRandomValues(new Uint8Array(n))) {
+  let out = "";
+  while (out.length < 4) {
+    for (const b of rand(8)) {
+      if (b < 240 && out.length < 4) out += TAG_ALPHABET[b % 30]; // 240 = 8·30: no modulo bias
+    }
+  }
+  return out;
+}
+export function accountTagOf(obj) {
+  const t = obj && obj.accountTag;
+  return typeof t === "string" && /^[A-Z0-9]{4}$/.test(t) ? t : "";
+}
+export function phraseUsername(base, tag) {
+  return tag ? base + " · " + tag : base;
 }
 
 // phraseAddedAt is the phrase's saved-on time (epoch ms), 0 when unknown.

@@ -10,7 +10,7 @@ import { createPublicKey, verify } from "node:crypto";
 import {
   PHRASE_VERSION, PHRASE_ENTRY, PBKDF2_ITERATIONS, normalisePhrase, derivePhrase, phrasePublicKey,
   phraseAuthMessage, signPhraseChallenge, unwrapDEKWithPhrase, wrapDEKForPhrase, hasPhraseEntry,
-  withPhraseWrap, withoutPhrase, phraseAddedAt,
+  withPhraseWrap, withoutPhrase, phraseAddedAt, newAccountTag, accountTagOf, phraseUsername,
 } from "../web/static/phrase.js";
 import {
   newPhrase, rerollSlot, typeSlot, insertTyped, addRandomSlot, removeSlot, assemble, strength,
@@ -58,6 +58,7 @@ await test("vector: lookup id, public key and signature, byte for byte", async (
     assert.equal(d.lookupId, c.lookup_id, c.input);
     assert.equal(await phrasePublicKey(d.authSeed), c.pubkey, c.input);
     assert.equal(await signPhraseChallenge(d.authSeed, vec.sig.purpose, vec.sig.challenge_b64u, vec.sig.rp_id), c.sig, c.input);
+    assert.equal(await signPhraseChallenge(d.authSeed, "register", vec.sig.challenge_b64u, vec.sig.rp_id), c.sig_register, c.input);
     // …and an independent Ed25519 (node:crypto) accepts it.
     const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(c.pubkey, "base64url")]);
     const ok = verify(null, phraseAuthMessage(vec.sig.purpose, challenge, vec.sig.rp_id),
@@ -174,20 +175,24 @@ function fakeHome(answers) {
   return { fetch, calls };
 }
 const CH = Buffer.alloc(32, 7).toString("base64url");
-const derived = await derivePhrase(vec.cases[0].canonical);
+// Each call zeroes the signing seed once used — so every use derives afresh.
+const fresh = () => derivePhrase(vec.cases[0].canonical);
 
 await test("phraseLogin: begin → sign → login, nothing secret on the wire", async () => {
   const home = fakeHome((path) => path === "/api/phrase/begin"
     ? { status: 200, json: { session: "S1", challenge: CH } }
     : { status: 200, json: { token: "T", proof: "P", created: false } });
+  const derived = await fresh();
+  const seed = Buffer.from(derived.authSeed).toString("base64url");
   const res = await phraseLogin(derived, { fetch: home.fetch, rpId: "home.example" });
   assert.deepEqual(res, { token: "T", proof: "P" });
+  assert.ok(derived.authSeed.every((b) => b === 0), "the signing seed is zeroed once used");
   assert.equal(home.calls[0].body.purpose, "login");
   assert.equal(home.calls[1].path, "/api/phrase/login?session=S1");
   assert.deepEqual(Object.keys(home.calls[1].body).sort(), ["lookup_id", "sig"]);
   const wire = JSON.stringify(home.calls);
   assert.ok(!wire.includes(vec.cases[0].canonical), "the phrase never leaves");
-  assert.ok(!wire.includes(Buffer.from(derived.authSeed).toString("base64url")), "the signing seed never leaves");
+  assert.ok(!wire.includes(seed), "the signing seed never leaves");
 });
 
 await test("phraseLogin: wrong/unknown phrase and the brake map to their codes", async () => {
@@ -198,14 +203,17 @@ await test("phraseLogin: wrong/unknown phrase and the brake map to their codes",
   ]) {
     const home = fakeHome((path) => path === "/api/phrase/begin"
       ? { status: 200, json: { session: "S", challenge: CH } } : { status, text });
-    await assert.rejects(() => phraseLogin(derived, { fetch: home.fetch, rpId: "h" }), (e) => e.code === code);
+    await assert.rejects(async () => phraseLogin(await fresh(), { fetch: home.fetch, rpId: "h" }), (e) => e.code === code);
   }
+  // A removed-browser answer passes through as itself, not as "failed".
+  const removed = Object.assign(new Error("removed"), { removed: true });
+  await assert.rejects(async () => phraseLogin(await fresh(), { fetch: async () => { throw removed; }, rpId: "h" }), (e) => e === removed);
 });
 
 await test("phraseRegister: token + proof + the vault write ride one request", async () => {
   const home = fakeHome((path) => path === "/api/phrase/begin"
     ? { status: 200, json: { session: "S2", challenge: CH } } : { status: 200, json: { version: "8" } });
-  const res = await phraseRegister(derived, { token: "TOK", proof: "PRF", blob: new Uint8Array([1, 2, 3]), ifMatch: "7" },
+  const res = await phraseRegister(await fresh(), { token: "TOK", proof: "PRF", blob: new Uint8Array([1, 2, 3]), ifMatch: "7" },
     { fetch: home.fetch, rpId: "home.example" });
   assert.deepEqual(res, { version: "8" });
   const fin = home.calls[1];
@@ -222,7 +230,7 @@ await test("phraseRegister: token + proof + the vault write ride one request", a
   ]) {
     const h = fakeHome((path) => path === "/api/phrase/begin"
       ? { status: 200, json: { session: "S", challenge: CH } } : { status, text });
-    await assert.rejects(() => phraseRegister(derived, { token: "T", proof: "P", blob: new Uint8Array(1), ifMatch: "1" },
+    await assert.rejects(async () => phraseRegister(await fresh(), { token: "T", proof: "P", blob: new Uint8Array(1), ifMatch: "1" },
       { fetch: h.fetch, rpId: "h" }), (e) => e.code === code);
   }
 });
@@ -233,6 +241,28 @@ await test("phraseRemove: one call, gated the same way", async () => {
   assert.deepEqual(res, { version: "9" });
   assert.equal(home.calls[0].path, "/api/phrase/remove");
   assert.equal(home.calls[0].headers["X-Ceremony-Proof"], "PRF");
+  for (const [status, text, code] of [[409, "that's the last way into this account", "last-method"], [404, "no phrase", "no-phrase"]]) {
+    const h = fakeHome(() => ({ status, text }));
+    await assert.rejects(() => phraseRemove({ token: "T", proof: "P", blob: new Uint8Array(1), ifMatch: "1" }, { fetch: h.fetch, rpId: "h" }), (e) => e.code === code);
+  }
+});
+
+await test("the password-manager username: per account, random, kept", () => {
+  const seen = new Set();
+  for (let i = 0; i < 200; i++) {
+    const tag = newAccountTag();
+    assert.match(tag, /^[ABCDEFGHJKMNPQRSTVWXYZ2-9]{4}$/);
+    seen.add(tag);
+  }
+  assert.ok(seen.size > 190, "random");
+  assert.equal(phraseUsername("Eleven account", "K7QX"), "Eleven account · K7QX");
+  assert.equal(phraseUsername("Eleven account", ""), "Eleven account");
+  const first = withPhraseWrap({ obj: { v: 1 }, keys: {} }, "w", 1, "K7QX");
+  assert.equal(accountTagOf(first.obj), "K7QX");
+  const again = withPhraseWrap(first, "w2", 2, "ZZZZ");
+  assert.equal(accountTagOf(again.obj), "K7QX", "made once, never changed");
+  assert.equal(accountTagOf(withoutPhrase(again).obj), "K7QX", "outlives a removed phrase");
+  assert.equal(accountTagOf({ accountTag: "<script>" }), "");
 });
 
 // ---- the signed-off copy -------------------------------------------------------

@@ -67,6 +67,7 @@ function friendlyMessage(err) {
  *             Error with .userMessage to say what went wrong inline
  *   onCancel  optional — shows a Cancel beside "Use this phrase"
  *   onDone    called from the done screen's button
+ *   username  the password-manager username (phrase.js phraseUsername)
  *   rand      injectable uint32 source (tests)
  * Returns { reset() }.
  */
@@ -217,10 +218,11 @@ export function mountPhraseCard(root, opts = {}) {
     const readout = el("p", { class: "pc-readout" }, phrase);
     const fid = "pc-f-" + id;
     // A real form, so a password manager notices the save and files the
-    // phrase under "Eleven account" (the hidden username) for this site. The
+    // phrase under this account's "Eleven account · K7QX" (opts.username,
+    // phrase.js) for this site. The
     // value is set as a property, never written into the markup.
     const user = el("input", { type: "text", name: "username", autocomplete: "username", readonly: true, hidden: true, tabindex: "-1" });
-    user.value = t("save.username");
+    user.value = opts.username || t("save.username");
     const field = el("input", {
       type: "password", id: fid, name: "password", class: "pc-saved", autocomplete: "new-password",
       readonly: true, spellcheck: "false",
@@ -320,8 +322,9 @@ export function mountPhraseEntry(root, opts = {}) {
   const id = "pe-" + ++seq;
   let misses = 0;
   let lockedUntil = 0;
-  const user = el("input", { type: "text", name: "username", autocomplete: "username", readonly: true, hidden: true, tabindex: "-1" });
-  user.value = t("save.username");
+  // No username here: before sign-in we don't know whose phrase this is,
+  // and managers offer every saved entry for the site to a current-password
+  // field anyway.
   const input = el("input", {
     type: "password", id, name: "password", class: "pe-field", autocomplete: "current-password",
     placeholder: t("signin.placeholder"), autocapitalize: "off", autocorrect: "off",
@@ -338,7 +341,6 @@ export function mountPhraseEntry(root, opts = {}) {
   const status = el("p", { class: "status", id: id + "-s", "aria-live": "polite" });
   const submit = el("button", { type: "submit" }, t("signin.submit"));
   const form = el("form", { class: "pe", novalidate: true },
-    user,
     el("label", { class: "pc-label", for: id }, t("signin.label")),
     el("div", { class: "pe-row" }, input, reveal),
     status, submit);
@@ -369,6 +371,9 @@ export function mountPhraseEntry(root, opts = {}) {
     submit.disabled = false; input.disabled = false; reveal.disabled = false;
     if (!failed) {
       misses = 0;
+      // The phrase has done its job — it doesn't linger in the page.
+      input.value = "";
+      input.type = "password";
       say(status, "ok", t("signin.remembered", { device: opts.device || "browser" }), "check");
       return;
     }

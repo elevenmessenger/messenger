@@ -65,6 +65,18 @@ func (s *Server) listAnchorsHandler(w http.ResponseWriter, r *http.Request) {
 			return s.store.listOidcAnchors(uid, name)
 		}})
 	}
+	// 🤖 The phrase (phrase.go) lists too — one row, id "phrase" (the lookup
+	// id stays server-side), so the clients' Ways to unlock, sealed card and
+	// confirm step read the server's truth rather than guess from the vault
+	// header. Its removal rides POST /api/phrase/remove (it must re-seal the
+	// vault in the same step), never DELETE /api/anchors.
+	parts = append(parts, anchorSource{"phrase", func(uid string) ([]Anchor, error) {
+		rec, found, err := s.store.phraseFor(uid)
+		if err != nil || !found {
+			return nil, err
+		}
+		return []Anchor{{ID: "phrase", CreatedAt: rec.CreatedAt}}, nil
+	}})
 	anchors := []anchorEntry{}
 	for _, part := range parts {
 		rows, err := part.list(uid)
@@ -101,6 +113,11 @@ func (s *Server) deleteAnchorHandler(w http.ResponseWriter, r *http.Request) {
 		deleted, last, err = s.store.deleteEmailAnchor(uid, id)
 	case "google", "microsoft", "github": // the OIDC-table kinds (oidcAnchorKinds)
 		deleted, last, err = s.store.deleteOidcAnchor(uid, kind, id)
+	case "phrase":
+		// 🤖 Its wrap lives in the vault — removal must re-seal it in the same
+		// step (POST /api/phrase/remove), never just drop the row.
+		http.Error(w, "remove your phrase from Ways to unlock", http.StatusBadRequest)
+		return
 	default:
 		http.Error(w, "unknown sign-in method kind", http.StatusBadRequest)
 		return

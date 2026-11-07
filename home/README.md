@@ -94,6 +94,8 @@ POST /api/phrase/register     ?session; X-Ceremony-Proof + bearer link token
                               together. Replaces any earlier phrase.
 POST /api/phrase/remove       X-Ceremony-Proof + bearer link token; {blob,
                               if_match}; never the account's last way in.
+GET  /api/anchors             also lists {kind:"phrase", id:"phrase"} when the
+                              account has one (DELETE refuses that kind).
 ```
 
 🤖 Approval pushes (approvalpush.go): `GET /api/push/config` (public:

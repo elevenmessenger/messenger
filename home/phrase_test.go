@@ -1,8 +1,8 @@
 package main
 
 // 🤖 Phrase sign-in: the cross-language vectors (the Go half of
-// test/phrase.vectors.json — the same bytes web/static/phrase.js and
-// LChatCore derive), and the handlers end to end.
+// test/phrase.vectors.json — the same bytes web/static/phrase.js derives),
+// and the handlers end to end.
 
 import (
 	"crypto/aes"
@@ -40,6 +40,7 @@ type phraseVectors struct {
 		LookupID   string `json:"lookup_id"`
 		Pubkey     string `json:"pubkey"`
 		Sig        string `json:"sig"`
+		SigReg     string `json:"sig_register"`
 		KEKCheck   string `json:"kek_check"`
 		PhraseWrap string `json:"phrase_wrap"`
 	} `json:"cases"`
@@ -89,6 +90,14 @@ func TestPhraseVectors(t *testing.T) {
 		sig, _ := b64uExact(c.Sig, ed25519.SignatureSize)
 		if !ed25519.Verify(pub, msg, sig) {
 			t.Errorf("%q: the vector sig doesn't verify under phraseAuthMsg", c.Input)
+		}
+		// The register purpose: its own bytes, never interchangeable with login's.
+		regMsg := phraseAuthMsg("register", challenge, v.Sig.RPID)
+		if got := b64uEnc(ed25519.Sign(priv, regMsg)); got != c.SigReg {
+			t.Errorf("%q: sig_register %s, want %s", c.Input, got, c.SigReg)
+		}
+		if ed25519.Verify(pub, regMsg, sig) {
+			t.Errorf("%q: a login signature verified as a register", c.Input)
 		}
 		kek := hk("eleven-phrase-kek")
 		h := sha256.New()
@@ -231,6 +240,28 @@ func TestPhraseRegisterAndLogin(t *testing.T) {
 	}
 	if out["created"] != false {
 		t.Fatalf("created: %v", out["created"])
+	}
+
+	// The anchors listing carries the server's truth — one phrase row, no
+	// lookup id — and the anchors DELETE refuses it (removal re-seals the vault).
+	r = do(t, "GET", ts.URL+"/api/anchors", tok, nil, nil)
+	var listing struct {
+		Anchors []anchorEntry `json:"anchors"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&listing)
+	r.Body.Close()
+	var phraseRows []anchorEntry
+	for _, a := range listing.Anchors {
+		if a.Kind == "phrase" {
+			phraseRows = append(phraseRows, a)
+		}
+	}
+	if len(phraseRows) != 1 || phraseRows[0].ID != "phrase" || phraseRows[0].CreatedAt == 0 {
+		t.Fatalf("anchors phrase rows: %+v", phraseRows)
+	}
+	r = do(t, "DELETE", ts.URL+"/api/anchors/phrase/phrase", "", map[string]string{"X-Ceremony-Proof": proof}, nil)
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("DELETE /api/anchors/phrase: want 400, got %d", r.StatusCode)
 	}
 }
 

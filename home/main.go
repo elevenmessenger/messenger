@@ -955,10 +955,18 @@ func (rl *rateLimiter) allow(key string) bool {
 	defer rl.mu.Unlock()
 	now := time.Now()
 	if len(rl.buckets) > 10000 {
+		// 🤖 Refill-aware: a bucket that has refilled by now is no state,
+		// whatever its stored count says.
 		for k, b := range rl.buckets {
-			if b.tokens >= rl.burst || now.Sub(b.last) > time.Hour {
+			if b.tokens+now.Sub(b.last).Seconds()*rl.perSec >= rl.burst || now.Sub(b.last) > time.Hour {
 				delete(rl.buckets, k)
 			}
+		}
+		// 🤖 Hard cap: a flood of distinct keys (all still draining) must not
+		// grow memory without bound — forgetting them forgives history,
+		// which is the restart behaviour anyway.
+		if len(rl.buckets) > 50000 {
+			rl.buckets = map[string]*bucket{}
 		}
 	}
 	b, ok := rl.buckets[key]
