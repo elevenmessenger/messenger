@@ -3,6 +3,7 @@
 # with the rules that used to live only in prose encoded as behaviour:
 #
 #   ./deploy/ops canary create  <slug>    # test-<slug>.11ch.at, flagged --canary
+#                                          #  (LCHAT_CANARY_HIBERNATE=1: born hibernating, data in S3)
 #   ./deploy/ops canary deploy  <slug>    # build THIS branch -> stage -> deploy --pin
 #   ./deploy/ops canary reset   <slug>    # wipe back to first-run (iterate onboarding)
 #   ./deploy/ops canary destroy <slug>    # reset (archive DB) + remove --stop
@@ -101,7 +102,13 @@ create)
   # secrets, so the full output is staged box-side and echoed here redacted.
   homeflag=""
   [ -n "$HOME_ORIGIN" ] && homeflag="--home-origin '$HOME_ORIGIN'"
-  out="$(ssh "$BOX" "sudo -n $LCHAT add-instance --canary $homeflag '$host' > \$HOME/$host.link 2>&1; st=\$?; cat \$HOME/$host.link; exit \$st")" || {
+  # LCHAT_CANARY_HIBERNATE=1 creates it activator-managed from the start, so
+  # its data lives in the hibernate bucket — what a Carloku fleet box restores
+  # from (ops carloku fleet move drills). Born hibernating, it is never in
+  # fleet-backup's litestream config, so there's no flip window to race.
+  hibflag=""
+  [ -n "${LCHAT_CANARY_HIBERNATE:-}" ] && hibflag="--hibernate"
+  out="$(ssh "$BOX" "sudo -n $LCHAT add-instance --canary $hibflag $homeflag '$host' > \$HOME/$host.link 2>&1; st=\$?; cat \$HOME/$host.link; exit \$st")" || {
     printf '%s\n' "$out" | redact_secrets >&2
     exit 1
   }
