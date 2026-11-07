@@ -599,3 +599,47 @@ func TestAddOperatorAccount(t *testing.T) {
 		t.Errorf("failed runs still executed commands: %v", calls)
 	}
 }
+
+// TestApplyRouterMemoryLimits: --units-only must land the router's memory
+// limits on the RUNNING unit (set-property --runtime) without restarting it —
+// a router restart is a drain, which is how the 2026-11-05 OOM started — and
+// the values must come from the embedded unit, never a second copy.
+func TestApplyRouterMemoryLimits(t *testing.T) {
+	oldSysctl := systemctl
+	t.Cleanup(func() { systemctl = oldSysctl })
+	var calls []string
+	systemctl = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+
+	if err := applyRouterMemoryLimits(); err != nil {
+		t.Fatal(err)
+	}
+	want := "set-property --runtime lchat-router MemoryHigh=50% MemoryMax=70%"
+	if len(calls) != 1 || calls[0] != want {
+		t.Fatalf("systemctl calls = %v, want [%q]", calls, want)
+	}
+	for _, c := range calls {
+		if strings.Contains(c, "restart") || strings.Contains(c, "stop") {
+			t.Errorf("units refresh must not restart anything: %q", c)
+		}
+	}
+}
+
+// TestWriteUnits: the refresh writes the same unit set a full bootstrap does.
+func TestWriteUnits(t *testing.T) {
+	dir := t.TempDir()
+	writeUnits(dir)
+	got, err := os.ReadFile(filepath.Join(dir, "lchat-router.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != unitRouter {
+		t.Error("lchat-router.service differs from the embedded unit")
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 14 {
+		t.Errorf("wrote %d units, want 14", len(entries))
+	}
+}

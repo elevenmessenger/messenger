@@ -105,6 +105,22 @@ resource "aws_iam_user_policy" "activator_prod" {
   policy = data.aws_iam_policy_document.activator_prod.json
 }
 
+# The Carloku fleet `eleven` boxes (kepler first): the same object access as the
+# router's activator, because a fleet box restores what the router parked at the
+# same keys under the same lease. A separate user so it can be revoked without
+# touching the router fleet; delete activator-prod when the last router box goes.
+# Key minted by hand, lives in each box's /etc/carlos/credentials — never in
+# tofu state.
+resource "aws_iam_user" "carloku_fleet_eleven" {
+  name = "carloku-fleet-eleven"
+}
+
+resource "aws_iam_user_policy" "carloku_fleet_eleven" {
+  name   = "carloku-fleet-eleven-instances-bucket"
+  user   = aws_iam_user.carloku_fleet_eleven.name
+  policy = data.aws_iam_policy_document.activator_prod.json
+}
+
 output "prod_instances_bucket" {
   value = aws_s3_bucket.prod_instances.bucket
 }

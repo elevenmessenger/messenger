@@ -58,6 +58,9 @@ struct StockChatFeed: UIViewControllerRepresentable {
     let onFirstLayout: (Int) -> Void
 
     enum FeedItem: Hashable {
+        // 🤖 Keyed on Message.viewID, not id: our own send's echo swaps the
+        // server id in, and a changed item identifier is a structural apply
+        // (clean reload + re-measure) a beat after every send.
         case message(Int64)
         case typing
     }
@@ -386,7 +389,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
         // peekUnfurl makes the RE-measure include the now-cached card.
         private func rowHooks(for m: ChatFeedModel.Message) -> FeedHooks {
             var h = hooks
-            let id = m.id
+            let id = m.viewID // rows are keyed on it, not the server id
             let base = hooks.unfurl
             h.unfurl = { [weak self] url in
                 let card = await base(url)
@@ -540,6 +543,10 @@ struct StockChatFeed: UIViewControllerRepresentable {
 
         // ---- data -----------------------------------------------------------
 
+        // 🤖 Takes a server id OR a row's viewID — unambiguous, because the
+        // only viewIDs that differ from their id are synthetic pending ids
+        // (≥ 2^62), which no server id reaches. Those rows are our own recent
+        // sends, at the tail, so the fallback scan runs from the end.
         private func index(of id: Int64) -> Int? {
             var lo = 0, hi = current.count - 1
             while lo <= hi {
@@ -547,7 +554,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 if current[mid].id == id { return mid }
                 if current[mid].id < id { lo = mid + 1 } else { hi = mid - 1 }
             }
-            return nil
+            return current.lastIndex { $0.originID == id }
         }
 
         private func items(for list: [ChatFeedModel.Message]) -> [FeedItem] {
@@ -557,7 +564,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
             // churn was a structural apply every few seconds (batch updates
             // stacked cells; clean reloads read as scroll delay). A
             // reconfigure of one zero-or-36pt row costs nothing.
-            list.map { .message($0.id) } + [.typing]
+            list.map { .message($0.viewID) } + [.typing]
         }
 
         private func setMessages(_ new: [ChatFeedModel.Message]) {
@@ -664,11 +671,11 @@ struct StockChatFeed: UIViewControllerRepresentable {
             pairs.reserveCapacity(current.count)
             var changed: [FeedItem] = []
             for (i, m) in current.enumerated() {
-                let pair = (msg: m, prevID: i > 0 ? current[i - 1].id : nil)
-                pairs[m.id] = pair
-                if oldSet.contains(.message(m.id)), let last = lastPairs[m.id],
+                let pair = (msg: m, prevID: i > 0 ? current[i - 1].viewID : nil)
+                pairs[m.viewID] = pair
+                if oldSet.contains(.message(m.viewID)), let last = lastPairs[m.viewID],
                    last.msg != pair.msg || last.prevID != pair.prevID {
-                    changed.append(.message(m.id))
+                    changed.append(.message(m.viewID))
                 }
             }
             lastPairs = pairs
@@ -796,7 +803,8 @@ struct StockChatFeed: UIViewControllerRepresentable {
 
         func scrollTo(id: Int64) {
             stickToBottom = false
-            guard let ip = dataSource.indexPath(for: .message(id)) else { return }
+            let row = index(of: id).map { current[$0].viewID } ?? id
+            guard let ip = dataSource.indexPath(for: .message(row)) else { return }
             // Animated only for NEAR jumps; far targets snap (estimated rows
             // recalibrate on the way and animated long hops land rough).
             let count = collectionView.numberOfItems(inSection: 0)
@@ -951,7 +959,8 @@ struct StockChatFeed: UIViewControllerRepresentable {
                    case .message(let id) = dataSource.itemIdentifier(for: ip),
                    let idx = index(of: id), !current[idx].action,
                    !hooks.foldsAsMuted(current[idx]) {
-                    swipeTargetID = id
+                    // The row reads its drag by server id (FeedMessageRow).
+                    swipeTargetID = current[idx].id
                 }
                 fallthrough
             case .changed:
@@ -1160,7 +1169,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
             guard let cv = collectionView else { return }
             if let cutoff = unreadCutoff,
                let target = current.first(where: { $0.at > cutoff && !$0.mine }),
-               let ip = dataSource.indexPath(for: .message(target.id)) {
+               let ip = dataSource.indexPath(for: .message(target.viewID)) {
                 // First unread at the TOP — reading continues where it left
                 // off. Estimated frames are fine for the first beat; one
                 // exact correction lands after the pass.
@@ -1173,7 +1182,7 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 }
                 DispatchQueue.main.async { [weak self] in
                     guard let self,
-                          let ip = self.dataSource.indexPath(for: .message(target.id))
+                          let ip = self.dataSource.indexPath(for: .message(target.viewID))
                     else { return }
                     self.collectionView.scrollToItem(at: ip, at: .top, animated: false)
                 }
@@ -1269,8 +1278,8 @@ struct StockChatFeed: UIViewControllerRepresentable {
             guard let cv = collectionView, dataSource != nil else { return }
             var out = ["== heights rows=\(current.count) contentH=\(cv.contentSize.height) =="]
             for (i, m) in current.enumerated() {
-                guard let ip = dataSource.indexPath(for: .message(m.id)) else { continue }
-                let h = heights[.message(m.id)] ?? -1
+                guard let ip = dataSource.indexPath(for: .message(m.viewID)) else { continue }
+                let h = heights[.message(m.viewID)] ?? -1
                 let f = cv.layoutAttributesForItem(at: ip)?.frame ?? .zero
                 let t = String(m.text.prefix(24)).replacingOccurrences(of: "\n", with: " ")
                 out.append(String(format: "#%d id=%d h=%.0f y=%.0f fh=%.0f atts=%d reply=%@ act=%d rx=%d '%@'",

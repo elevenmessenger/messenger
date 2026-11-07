@@ -97,6 +97,11 @@ public struct MessageActions {
     public var onReact: ((String) -> Void)?
     /// Messages' "Show Times": toggles the feed's right-hand time gutter.
     public var timesShown = false
+    /// 🤖 The same, read when the menu opens, for a row that isn't rebuilt as
+    /// the times toggle (the Mac table's cells).
+    public var timesShownLive: (() -> Bool)?
+    /// 🤖 The same for canEdit, whose window closes on a clock.
+    public var canEditLive: (() -> Bool)?
     public var onToggleTimes: (() -> Void)?
     /// Mute/unmute the sender for me (#578) — wired only on others' messages
     /// that carry a uid (legacy uid-less messages have nothing to key on).
@@ -510,7 +515,7 @@ public struct MessageBubble: View {
         if let copy = actions.onCopy {
             Button("Copy", action: copy)
         }
-        if actions.canEdit, let edit = actions.onEdit {
+        if actions.canEditLive?() ?? actions.canEdit, let edit = actions.onEdit {
             Button("Edit…", action: edit)
         }
         if let mute = actions.onMutePerson {
@@ -899,6 +904,10 @@ public struct MessageBubble: View {
     private struct InlineKey: Hashable {
         let size: CGFloat
         let mine: Bool
+        // 🤖 Links, code chips and mentions bake the bubble's ink into the
+        // runs, so it keys the memo too — theme AND appearance. Without it, a
+        // link built once for light mode replayed near-black on dark bubbles.
+        let ink: Color
         // Mention chips bake the viewer's roster into the runs, so the
         // index's rev keys the memo — a rename or late label decrypt must
         // rebuild, not replay (the web's repaintMentionsOf, done here).
@@ -927,7 +936,7 @@ public struct MessageBubble: View {
     @MainActor static func inlineText(_ children: [MDInline], ctx: MDContext) -> AttributedString {
         // The built runs bake in \.chatFontSize, so it's part of the key — a
         // ⌘+ / Text Size change must rebuild, not replay the old size.
-        let key = InlineKey(size: ctx.fontSize, mine: ctx.mine,
+        let key = InlineKey(size: ctx.fontSize, mine: ctx.mine, ink: ctx.ink,
                             mentionRev: ctx.mentions?.rev ?? 0, children: children)
         return richMemo.get(key) { buildInline(children, ctx: ctx) }
     }
@@ -1271,6 +1280,31 @@ public struct MessageBubble: View {
         @Environment(\.colorScheme) private var scheme
         @State private var image: PlatformImage?
         @State private var blur: PlatformImage?
+
+        // 🤖 A photo already decoded is there on the row's first frame: `.task`
+        // runs a beat later, so a row built fresh (scrolling back through the
+        // Mac table) would otherwise flash its placeholder.
+        init(attachment: Attachment, source: AvatarSource?, theme: ChatTheme,
+             onTap: ((Attachment, PlatformImage, CGRect) -> Void)?) {
+            self.attachment = attachment
+            self.source = source
+            self.theme = theme
+            self.onTap = onTap
+            if let source, let hit = BlobImageLoader.shared.cached(source.blobID, maxPixel: Self.decodeSize(attachment)) {
+                _image = State(initialValue: hit)
+            }
+        }
+
+        // What the feed decodes to: downsampled to its box class, except a Mac
+        // animated GIF, which keeps the full multi-frame NSImage so it plays.
+        private static func decodeSize(_ attachment: Attachment) -> Int? {
+            #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+            attachment.isGIF ? nil : feedImageMaxPixel
+            #else
+            feedImageMaxPixel
+            #endif
+        }
+
         // The thumbnail's live window frame — the lightbox zooms out from here.
         // A non-observed holder, not @State: reactively storing it looped layout
         // (see LiveFrame / #580). Read at tap time only.
@@ -1327,13 +1361,7 @@ public struct MessageBubble: View {
             }
             .task(id: attachment.id) {
                 guard image == nil, let source else { return }
-                // The feed decodes downsampled to its box class; a Mac
-                // animated GIF keeps the full multi-frame NSImage so it plays.
-                #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-                let px: Int? = attachment.isGIF ? nil : feedImageMaxPixel
-                #else
-                let px: Int? = feedImageMaxPixel
-                #endif
+                let px = Self.decodeSize(attachment)
                 if let hit = BlobImageLoader.shared.cached(source.blobID, maxPixel: px) {
                     image = hit // instant — no fade for cached rematerialisation
                     return

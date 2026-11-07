@@ -212,6 +212,55 @@ func writeFile(path, content string, mode os.FileMode) {
 	fmt.Printf("  wrote %s\n", path)
 }
 
+// writeUnits lays down every long-running lchat unit from the embedded copies.
+// Writing a unit changes nothing until a daemon-reload, and a running service
+// keeps its process either way — callers decide what (if anything) restarts.
+func writeUnits(unitDir string) {
+	for name, content := range map[string]string{
+		"lchat-router.service":  unitRouter,
+		"lchat@.service":        unitInstance,
+		"lchat-bot@.service":    unitBot,
+		"lchat-hooks@.service":  unitHooks,
+		"lchat-push.service":    unitPush,
+		"lchat-home.service":    unitHome,
+		"lchat-connect.service": unitConnect,
+		"lchat-links.service":   unitLinks,
+		"lchat-control.service": unitControl,
+		"lchat-cloud.service":   unitCloud,
+		"lchat-tunnel.service":  unitTunnel,
+		"lchat-fetch.service":   unitFetch,
+		"lchat-update.service":  unitUpdate,
+		"lchat-update.timer":    unitUpdateTimer,
+	} {
+		writeFile(filepath.Join(unitDir, name), content, 0o644)
+	}
+}
+
+// routerMemoryLimits pulls the Memory*= lines out of the embedded router unit,
+// so the live-apply below can never drift from what the file says.
+func routerMemoryLimits() []string {
+	var props []string
+	for _, line := range strings.Split(unitRouter, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "MemoryHigh=") || strings.HasPrefix(line, "MemoryMax=") {
+			props = append(props, line)
+		}
+	}
+	return props
+}
+
+// applyRouterMemoryLimits pushes the router unit's memory limits onto the
+// RUNNING router's cgroup. A daemon-reload alone isn't relied on to re-apply
+// resource limits to an already-running service; set-property --runtime does,
+// immediately, and the rewritten unit file keeps them across reboots.
+func applyRouterMemoryLimits() error {
+	props := routerMemoryLimits()
+	if len(props) == 0 {
+		return fmt.Errorf("router unit declares no memory limits")
+	}
+	return systemctl(append([]string{"set-property", "--runtime", "lchat-router"}, props...)...)
+}
+
 // collectorTimers are the status collectors' timer units. They're oneshot +
 // timer (not long-running services), so `enable --now` is the right verb — it
 // enables the timer and fires one pass now, with no active service to leave
@@ -678,6 +727,7 @@ func runBootstrap(args []string) {
 	dataDir := fs.String("data-dir", "/data", "dir for per-instance DBs, env files, the registry, and the acme cache")
 	unitDir := fs.String("unit-dir", "/etc/systemd/system", "systemd unit directory")
 	noStart := fs.Bool("no-start", false, "install units but don't enable/start the router")
+	unitsOnly := fs.Bool("units-only", false, "ONLY rewrite the lchat systemd units + daemon-reload, applying the router's memory limits to the running unit — no restart, no drain, no member-facing blip")
 	collectorsOnly := fs.Bool("collectors-only", false, "refresh ONLY the status collectors (scripts, units, viewer pages) + enable their timers — no service user, no control token, no router restart")
 	linksApex := fs.String("links-apex", "", "make this box the short-link apex for this host (starts the redirector and routes the host at it); without it, a box that isn't already routed as the apex doesn't run the redirector at all")
 	noUpdateTimer := fs.Bool("no-update-timer", false, "ensure the hourly auto-updater is DISABLED instead of enabled (for boxes that must never track a release channel, e.g. the dev mesh)")
@@ -713,6 +763,21 @@ func runBootstrap(args []string) {
 		} else {
 			fmt.Println("bootstrap: root-SSH lockdown already in place — nothing to do")
 		}
+		return
+	}
+
+	// --units-only lands unit-file changes on a live box without restarting
+	// anything. A router restart is a drain — its spaces wake on a peer — so a
+	// unit fix must not need one (the 2026-11-05 OOM began with a drain).
+	if *unitsOnly {
+		writeUnits(*unitDir)
+		if err := systemctl("daemon-reload"); err != nil {
+			die("bootstrap: %v", err)
+		}
+		if err := applyRouterMemoryLimits(); err != nil {
+			die("bootstrap: %v", err)
+		}
+		fmt.Println("bootstrap: units refreshed (router memory limits applied live; nothing restarted) — confirm: systemctl show lchat-router -p MemoryHigh -p MemoryMax")
 		return
 	}
 
@@ -756,22 +821,8 @@ func runBootstrap(args []string) {
 	chownToService(*dataDir)
 	chownToService("/run/lchat")
 
-	write := func(path, content string) { writeFile(path, content, 0o644) }
-	write(filepath.Join(*unitDir, "lchat-router.service"), unitRouter)
-	write(filepath.Join(*unitDir, "lchat@.service"), unitInstance)
-	write(filepath.Join(*unitDir, "lchat-bot@.service"), unitBot)
-	write(filepath.Join(*unitDir, "lchat-hooks@.service"), unitHooks)
-	write(filepath.Join(*unitDir, "lchat-push.service"), unitPush)
-	write(filepath.Join(*unitDir, "lchat-home.service"), unitHome)
-	write(filepath.Join(*unitDir, "lchat-connect.service"), unitConnect)
-	write(filepath.Join(*unitDir, "lchat-links.service"), unitLinks)
-	write(filepath.Join(*unitDir, "lchat-control.service"), unitControl)
-	write(filepath.Join(*unitDir, "lchat-cloud.service"), unitCloud)
-	write(filepath.Join(*unitDir, "lchat-tunnel.service"), unitTunnel)
-	write(filepath.Join(*unitDir, "lchat-fetch.service"), unitFetch)
-	write(filepath.Join(*unitDir, "lchat-update.service"), unitUpdate)
-	write(filepath.Join(*unitDir, "lchat-update.timer"), unitUpdateTimer)
-	write("/etc/tmpfiles.d/lchat.conf", tmpfilesConf)
+	writeUnits(*unitDir)
+	writeFile("/etc/tmpfiles.d/lchat.conf", tmpfilesConf, 0o644)
 	// The status collectors ride along here so the single daemon-reload below
 	// registers their units too; --no-start still lays down the files (like every
 	// other unit), and the started path enables their timers.

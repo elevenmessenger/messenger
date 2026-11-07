@@ -27,6 +27,7 @@ import XCTest
 // Why this exists, and how to read it: docs/performance.md.
 @MainActor
 class FeedPerfTestCase: MacFeedTestCase {
+    override var containerUnderTest: Bool? { false } // the matrix picks with setLayout
 
     struct Tally {
         var cpuMs = 0.0
@@ -159,8 +160,13 @@ class FeedPerfTestCase: MacFeedTestCase {
 
     // "window" = the shipping render window; "all" = every loaded row (the
     // feed's layout before #1573, a stand-in for main's).
+    // "window" = the shipping SwiftUI stack; "all" = that stack with no
+    // render window; "table" = the AppKit table container (FeedTableView,
+    // Debug flag) — which builds rows outside FeedRow, so its rows-built and
+    // probe columns read 0: compare its CPU column with "window".
     func setLayout(_ layout: String) {
         NativeFeedView._testWindowRows = layout == "all" ? Int.max : 60
+        NativeFeedView._testForceTable = layout == "table"
     }
 
     override func tearDown() {
@@ -293,6 +299,16 @@ class FeedPerfTestCase: MacFeedTestCase {
         read(repeats: 4, window: 0.8) { i in
             let m = f.model
             m._testInject(messages: m.messages + [message(90_000 + Int64(i), "Arrival \(i) — see you there.")])
+        }
+    }
+
+    // An arrival through the live fold (ChatFeedModel._testFoldLive): what
+    // the app's socket path publishes, change-log entry included. `arrival`
+    // above replaces the whole list — the same publish for the SwiftUI stack,
+    // but a full rebuild for a container that reads the change log.
+    func arrivalLive(_ f: Fixture) -> Reading {
+        read(repeats: 4, window: 0.8) { i in
+            f.model._testFoldLive(message(95_000 + Int64(i), "Live arrival \(i) — on my way."))
         }
     }
 
