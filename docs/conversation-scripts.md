@@ -147,7 +147,13 @@ Two engines, one spec. Each platform implements:
   `APP_DOWNLOADS`, and native treats both as quiet no-ops). `openPlans` is
   setup's closing plans beat: home's plans page for THIS space
   (`<home>/#upgrade=<host>` — a new tab on web, the system browser natively);
-  like `getApp`, the flow never carries the URL. Plus the
+  like `getApp`, the flow never carries the URL. 🤖 Welcome's phrase nudge
+  (its last beat, when due) adds `makePhrase` — web: home's `#make-phrase`
+  in a new tab (`phrasenudge.js`); native: the make-a-phrase sheet, in place
+  — and `snoozePhraseNudge` (30 days), with the facts `phraseNudge` (this
+  device is the account's only key and there's no phrase, and it isn't
+  snoozed), `deviceNoun` ("browser", "iPhone", "Mac") and, natively,
+  `bridge.hasPhrase` (the nudge's settle). Plus the
   read-only **context bag**: `space.*`, `suggested`, `inviterName`,
   `adminName`, `bridge.enrolled`, `bridge.myName`, and the plans beat's
   `bridge.plansOffered` / `planPrices` / `planList` / `freeStorage` (rendered

@@ -99,6 +99,13 @@ test("withReturnMarks: key + home when signed in, anon alone otherwise", () => {
   assert.equal(withReturnMarks(OK, { anon: true, key: true, home: HOME }),
     "https://chat.example.com/join/abc?su=n1&anon=1");
   assert.equal(withReturnMarks("not a url", { anon: true }), "not a url");
+  // 🤖 sole=1 only rides beside key=1 (the welcome's phrase nudge).
+  assert.equal(withReturnMarks(OK, { key: true, sole: true, home: HOME }),
+    "https://chat.example.com/join/abc?su=n1&key=1&sole=1&home=" + encodeURIComponent(HOME));
+  assert.equal(withReturnMarks(OK, { key: false, sole: true, home: HOME }),
+    "https://chat.example.com/join/abc?su=n1&home=" + encodeURIComponent(HOME));
+  assert.equal(withReturnMarks(OK, { anon: true, key: true, sole: true }),
+    "https://chat.example.com/join/abc?su=n1&anon=1");
 });
 
 test("validAltHome: a typed host or address → a bare https origin", () => {

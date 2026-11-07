@@ -16,6 +16,8 @@ import { runFlow } from "../flow.js";
 import WELCOME_FLOW from "../welcome.flow.js";
 import { startTour } from "../tutorial.js";
 import { APP_DOWNLOADS, appOfferFor } from "../ui.js";
+import { homeOrigin } from "../homeorigin.js";
+import { phraseNudgeDue, snoozePhraseNudge, spendPhraseNudge, makePhraseURL } from "../phrasenudge.js";
 // The run-scoped timer ledger + record-echo wait live with the setup host —
 // one implementation, both conversations (#1377).
 import { delayFor, clearRunTimers, waitForRecordEchoes } from "./setup.js";
@@ -122,6 +124,17 @@ function makeVerb(env) {
         // openInApp — a one-time add-device link fired over the app scheme,
         // the same one the space menu's "Open in the Eleven app" uses).
         return env.openInApp && env.openInApp();
+      case "makePhrase":
+        // 🤖 The phrase nudge's "Make a phrase" (welcome.flow.js
+        // phrase-nudge): the card lives on the Eleven home page — a new tab,
+        // inside the chip's tap, and the conversation carries on here.
+        spendPhraseNudge(localStorage);
+        openOutside(makePhraseURL(homeOrigin()));
+        return;
+      case "snoozePhraseNudge":
+        // 🤖 "Not now": quiet for 30 days on this browser (decision 5).
+        snoozePhraseNudge(localStorage, Date.now());
+        return;
       case "startTour":
         // Reached by "Take the tour" at the end of the welcome — the user has
         // just been talking to Eleven, so skip the tour's own "fancy a tour?"
@@ -191,6 +204,12 @@ export function startWelcome(env) {
     canEnrol: () => !!window.__homeOrigin,
   };
   env.hasPendingThread = !!env.openPendingThread;
+  // 🤖 The phrase nudge's facts (welcome.flow.js phrase-nudge): due only
+  // when home said this browser is the account's ONLY key and the space's
+  // access is saved to that account (phrasenudge.js); the noun for this
+  // surface ("only this browser holds the key").
+  env.phraseNudge = () => phraseNudgeDue({ storage: localStorage, now: Date.now(), enrolled: setupBridge().enrolled() });
+  env.deviceNoun = "browser";
   // The finish's get-the-app line + chips key off this (null → absent).
   env.appOffer = detectAppOffer();
   // Backed-up is real state, not run-local memory: enrolled now, or the access

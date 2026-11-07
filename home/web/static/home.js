@@ -217,6 +217,18 @@ let bandLink = (() => {
 // 🤖 The banner adds &jn=<the space's name> (display-only, untrusted — cleaned
 // like the join card's) so this screen and the saved entry go by the name.
 let { host: claimLinkHost, name: claimLinkName } = parseClaimLink(location.hash);
+// 🤖 A space's welcome sends "Make a phrase" here as #make-phrase (the phrase
+// nudge — web/static/phrasenudge.js): the card opens on the first unlocked
+// list render. It parks in sessionStorage too, so a sign-in round trip that
+// drops the hash (Apple, Google) doesn't lose it.
+let makePhraseLink = (() => {
+  if (location.hash === "#make-phrase") {
+    try { sessionStorage.setItem("home_make_phrase", "1"); } catch { /* the hash alone carries it */ }
+    history.replaceState(null, "", location.pathname + location.search);
+    return true;
+  }
+  try { return sessionStorage.getItem("home_make_phrase") === "1"; } catch { return false; }
+})();
 // A join page sends its visitor here to sign in FIRST (#joinret=<url> — the
 // signup-first join flow). The return URL parks in sessionStorage so it
 // survives the anchor doors' round trips (Apple/Google leave this page and
@@ -260,7 +272,10 @@ function consumeJoinReturn({ anon = false } = {}) {
     }
   } catch { /* no storage — the save falls back to its own card */ }
   try { sessionStorage.removeItem("home_join_return"); } catch {}
-  location.replace(withReturnMarks(url, { anon, key, home: location.origin }));
+  // 🤖 sole: this browser's wrap is the vault's only way in, and no phrase.
+  const sole = key && !!(vault && device && deviceEntryOf(vault.keys, device) &&
+    unlockCount(vault.keys) === 1 && !hasPhraseEntry(vault.keys));
+  location.replace(withReturnMarks(url, { anon, key, home: location.origin, sole }));
   return true;
 }
 
@@ -4443,7 +4458,9 @@ function showVault() {
 
   // A pending #claim=<host> deep link resumes here, the first vault render
   // after sign-in — it needs only the account, not the provisioner ledger.
+  const claiming = !!claimLinkHost;
   consumeClaimLink();
+  if (!claiming) consumeMakePhraseLink(); // 🤖 one deep link per render
 }
 
 // refreshProvisioned learns which spaces this account created and their
@@ -5084,6 +5101,16 @@ function claimStatus(msg, kind) {
 // consumeClaimLink honours a #claim=<host> deep link (the demo banner's "Keep
 // this space") once signed in: opens the claim screen for that host. Cleared
 // either way, so a stale fragment can't re-fire the screen on later renders.
+// 🤖 consumeMakePhraseLink opens the phrase card from the space welcome's
+// deep link — once, and only where a phrase can be made (spaces open, saved).
+function consumeMakePhraseLink() {
+  if (!makePhraseLink || !canMakePhrase()) return false;
+  makePhraseLink = false;
+  try { sessionStorage.removeItem("home_make_phrase"); } catch { /* one-shot either way */ }
+  startPhrase("make", "vault");
+  return true;
+}
+
 function consumeClaimLink() {
   if (!claimLinkHost || !vault) return;
   const host = claimLinkHost;

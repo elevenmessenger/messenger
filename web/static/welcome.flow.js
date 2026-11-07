@@ -278,8 +278,72 @@ export default {
         },
       ],
     },
+    // 🤖 The phrase nudge (docs/onboarding-flows/phrase § H, decision 5c):
+    // the welcome's last beat before "you're all set", and only when the
+    // member's spaces open on exactly ONE device and they have no phrase —
+    // the host's `phraseNudge` read (web: home's sole=1 return mark, see
+    // phrasenudge.js; native: the vault's keys map), already snoozed for 30
+    // days by an earlier "Not now". Reached only through finish's redirect
+    // below. Every outcome records onto this step, silently (empty labels
+    // project nothing), so a second client resuming the run agrees it's
+    // answered.
+    {
+      id: "phrase-nudge",
+      entries: [
+        { if: "done", goto: "finish" },
+        // The native sheet closed with a phrase saved (settle re-enters here).
+        {
+          if: { all: ["vars.phraseOpened", "bridge.hasPhrase"] },
+          recordIfNew: { label: "", value: "made" },
+          sayIfNew: "Done. Your phrase can now open your spaces on any device. I never see it, so keep it somewhere safe.",
+          goto: "finish",
+        },
+      ],
+      settle: { when: { all: ["vars.phraseOpened", "bridge.hasPhrase"] } },
+      bubbles: [
+        { text: "One last thing. Right now only this {deviceNoun|device} holds the key to your spaces. If it’s ever lost, there’s no spare — not even I have one." },
+        { text: "A phrase is a spare key that only you keep: a few words your password manager can save. Want to make one? It takes a minute.", key: "q-phrase" },
+      ],
+      chips: [
+        // Natively the card opens as a sheet, in place; the settle above
+        // carries on once it's saved (and a cancelled sheet leaves both
+        // chips live to try again).
+        {
+          if: "native",
+          label: "Make a phrase",
+          advancing: false,
+          set: { "vars.phraseOpened": true },
+          effect: { verb: "makePhrase" },
+        },
+        // On the web the phrase is made on the Eleven home page (a space's
+        // own origin can't hold the account's key): a new tab, the chip's
+        // tap — and the conversation carries on here.
+        {
+          if: "!native",
+          label: "Make a phrase",
+          spent: "Make a phrase",
+          effect: { verb: "makePhrase" },
+          record: { label: "", value: "opened" },
+          goto: "finish",
+        },
+        {
+          label: "Not now",
+          spent: "Not now",
+          effect: { verb: "snoozePhraseNudge" },
+          record: { label: "", value: "later" },
+          say: "No problem. You can make one any time from Ways to unlock.",
+          goto: "finish",
+        },
+      ],
+    },
     {
       id: "finish",
+      // 🤖 The phrase nudge comes first when it's due — once: never after
+      // finish has recorded (a re-derive after another client finished must
+      // not resurrect it), never after it was answered.
+      entries: [
+        { if: { all: ["phraseNudge", "!done.phrase-nudge", "!done"] }, goto: "phrase-nudge" },
+      ],
       // The completion marker: hosts without the web's localStorage flag (the
       // native embed) read this recorded step to know the conversation is
       // over and must not re-arm.

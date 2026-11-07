@@ -402,7 +402,98 @@
       ]
     },
     {
+      "id": "phrase-nudge",
+      "entries": [
+        {
+          "if": "done",
+          "goto": "finish"
+        },
+        {
+          "if": {
+            "all": [
+              "vars.phraseOpened",
+              "bridge.hasPhrase"
+            ]
+          },
+          "recordIfNew": {
+            "label": "",
+            "value": "made"
+          },
+          "sayIfNew": "Done. Your phrase can now open your spaces on any device. I never see it, so keep it somewhere safe.",
+          "goto": "finish"
+        }
+      ],
+      "settle": {
+        "when": {
+          "all": [
+            "vars.phraseOpened",
+            "bridge.hasPhrase"
+          ]
+        }
+      },
+      "bubbles": [
+        {
+          "text": "One last thing. Right now only this {deviceNoun|device} holds the key to your spaces. If it’s ever lost, there’s no spare — not even I have one."
+        },
+        {
+          "text": "A phrase is a spare key that only you keep: a few words your password manager can save. Want to make one? It takes a minute.",
+          "key": "q-phrase"
+        }
+      ],
+      "chips": [
+        {
+          "if": "native",
+          "label": "Make a phrase",
+          "advancing": false,
+          "set": {
+            "vars.phraseOpened": true
+          },
+          "effect": {
+            "verb": "makePhrase"
+          }
+        },
+        {
+          "if": "!native",
+          "label": "Make a phrase",
+          "spent": "Make a phrase",
+          "effect": {
+            "verb": "makePhrase"
+          },
+          "record": {
+            "label": "",
+            "value": "opened"
+          },
+          "goto": "finish"
+        },
+        {
+          "label": "Not now",
+          "spent": "Not now",
+          "effect": {
+            "verb": "snoozePhraseNudge"
+          },
+          "record": {
+            "label": "",
+            "value": "later"
+          },
+          "say": "No problem. You can make one any time from Ways to unlock.",
+          "goto": "finish"
+        }
+      ]
+    },
+    {
       "id": "finish",
+      "entries": [
+        {
+          "if": {
+            "all": [
+              "phraseNudge",
+              "!done.phrase-nudge",
+              "!done"
+            ]
+          },
+          "goto": "phrase-nudge"
+        }
+      ],
       "record": {
         "label": "You're all set",
         "value": "done"
