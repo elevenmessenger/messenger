@@ -1,0 +1,9 @@
+{
+  "date": "2026-11-07",
+  "operator": "Paul Campbell",
+  "window": "2026-11-06 16:30 – 2026-11-07 14:25 UTC",
+  "why": "first sessions on kepler after its reinstall: checked the fresh box, installed the Carloku fleet agent with ops carloku fleet install, and confirmed it joined fleet eleven over the new tunnel",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1630"
+  ]
+}

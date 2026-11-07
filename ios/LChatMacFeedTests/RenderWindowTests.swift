@@ -14,6 +14,7 @@ import XCTest
 // them. Harness: MacFeedHarness.
 @MainActor
 final class RenderWindowTests: MacFeedTestCase {
+    override var containerUnderTest: Bool? { false } // the stack's render window
 
     override func tearDown() {
         NativeFeedView._testWindowRows = 60

@@ -107,7 +107,7 @@ struct NativeFeedView: View {
     // would re-render the whole list per tick.
     // ObservableObject (with no @Published — geometry writes must never
     // re-render the list) so @StateObject pins ONE instance across struct
-    // re-inits: the swipe monitor closure and the geometry probes have to be
+    // re-inits: the scroll monitor closure and the geometry probes have to be
     // reading and writing the same store.
     private final class FrameStore: ObservableObject {
         var rows: [Int64: CGRect] = [:]
@@ -133,7 +133,7 @@ struct NativeFeedView: View {
             return nil
         }
         // RootView keeps every opened instance's pane MOUNTED at opacity 0, so
-        // hidden panes share the visible one's frame; the swipe monitor must
+        // hidden panes share the visible one's frame; the scroll monitor must
         // only act for the pane actually on screen. A box (not view state) so
         // the monitor closure reads the live value.
         var isActive = true
@@ -216,6 +216,11 @@ struct NativeFeedView: View {
         // out whatever the window admits, and a parked model hands us its
         // whole history — onAppear would be one full-history layout too late.
         let anchorRow = instance.flatMap { app.feedScrollAnchors[$0.id + "|" + thread.id]?.rowID }
+        // 🤖 The table opens on the same saved position (its own terms: the
+        // row's top as a fraction of the viewport). Inside the autoclosure, so
+        // only the first init of a mount builds the controller.
+        _table = StateObject(wrappedValue: Self.tableController(
+            anchor: instance.flatMap { app.feedScrollAnchors[$0.id + "|" + thread.id] }, model: model))
         _windowFloor = State(initialValue: Self.windowFloor(
             ids: model.feedMessages.map(\.id), keeping: anchorRow, rows: Self.renderWindowRows))
         // 🤖 Whatever was left unsent here — this session or a previous
@@ -428,13 +433,8 @@ struct NativeFeedView: View {
     // hand ⌘T whichever mounted last.
     @State private var menuScope = MessageMenuScope()
     @State private var threadMenuScope = MessageMenuScope()
-    // Messages' "Show Times": how far the time gutter is revealed (0…44).
-    // Driven continuously by two-finger horizontal swipes over the feed and
-    // snapped open/closed on release, or toggled whole from the context menu.
-    // Deliberately NOT persisted — it's a peek, not a mode.
-    @State private var timesReveal: CGFloat = 0
-    // The feed's window frame + the swipe monitor handle, for routing
-    // horizontal scroll events (vertical ones pass through untouched). The
+    // The feed's window frame + the scroll monitor handle, for routing
+    // scroll events. The
     // frame is a LiveFrame — read lazily at scroll-event time, never tracked
     // with a per-frame `onChange(of: CGRect)` (window-resize churn — #899).
     @State private var paneFrame = LiveFrame()
@@ -445,18 +445,15 @@ struct NativeFeedView: View {
     // pane, so a closed thread reads .zero — and an empty rect contains
     // nothing, which is exactly "everything goes to the channel composer".
     @State private var threadPaneFrame = LiveFrame()
-    @State private var swipeMonitor: Any?
+    @State private var scrollMonitor: Any?
     // The drag monitor's twin handle: mouse input over the feed is how a text
     // selection moves the offset (AppKit autoscrolls the drag), and it emits no
-    // scroll events, so the swipe monitor alone can't see it.
+    // scroll events, so the scroll monitor alone can't see it.
     @State private var dragMonitor: Any?
     // Identifies this feed's registration on the shared drop router, so a
     // stale unregister (a thread switch's old feed disappearing after the new
     // one registered the same pane key) can't evict the rightful receiver.
     @State private var dropToken = UUID()
-    // True while a horizontal swipe is actively dragging the gutter — the
-    // zero-delta release event snaps only when a drag was in flight.
-    @State private var draggingTimes = false
     // Use the viewport minus equal 14pt margins on either side.
     // Timestamp space is only needed while timestamps are revealed.
     // State, not a frame-store read: window resizes must re-render the rows.
@@ -471,9 +468,9 @@ struct NativeFeedView: View {
         let raw = min(660, max(0, viewport.width - 28))
         let stepped = viewport.width < 480 ? raw : (raw / 16).rounded(.down) * 16
         if stepped != stageWidth { stageWidth = stepped }
+        if viewport.width > 0, !stageKnown { stageKnown = true }
     }
 
-    private var timesShown: Bool { timesReveal > 0 }
     // The clip currently downloading + its 0…1 progress; drives the radial
     // ring on its card. Shown only once the fetch outlives the web's 150ms
     // grace, so a cached/fast load never flashes an empty ring.
@@ -634,7 +631,11 @@ struct NativeFeedView: View {
             // is this file's wedge case. Released at park (onDisappear).
             model.setTrimHold(mountTrimHoldKey, true)
             frames.isActive = isActive
-            installSwipeMonitor()
+            #if DEBUG
+            let probed = frames
+            Self._testStackRows = { probed.rows }
+            #endif
+            installScrollMonitor()
             installDragMonitor()
             registerForDrops()
             installProjector()
@@ -660,8 +661,8 @@ struct NativeFeedView: View {
         .onDisappear {
             // Deliberately NOT model.stop(): parked models keep their socket
             // (the FeedWebCache rule); the cache's eviction stops them.
-            if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
-            swipeMonitor = nil
+            if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+            scrollMonitor = nil
             if let dragMonitor { NSEvent.removeMonitor(dragMonitor) }
             dragMonitor = nil
             frames.dragging = false
@@ -700,19 +701,23 @@ struct NativeFeedView: View {
         // interception — a MentionLink URL opens the member's profile card;
         // every real link keeps the system route.
         .environment(\.mentionIndex, model.mentionIndex)
-        .environment(\.openURL, OpenURLAction { url in
+        .environment(\.openURL, mentionOpenURL)
+    }
+
+    private var mentionOpenURL: OpenURLAction {
+        OpenURLAction { url in
             guard let uid = MentionLink.uid(from: url), let onMemberProfile
             else { return .systemAction }
             onMemberProfile(uid)
             return .handled
-        })
+        }
     }
 
     // The feed column — the scrolling transcript, the channel composer inset
     // and the top integrity banner — split out of body so the docked thread
     // pane can sit BESIDE it (spec §6). The paneFrame tracking stays on this
-    // column: the times-gutter swipe must never claim scrolls made over the
-    // docked pane's own lists.
+    // column: the scroll monitor must never count scrolls made over the docked
+    // pane's own lists.
     // Pagination follows the viewport, not row onAppear: all loaded rows now
     // stay mounted, and mounting a page must not fetch every preceding page.
     // 🤖 Widening the render window comes first: rows already in memory are
@@ -739,9 +744,9 @@ struct NativeFeedView: View {
         // did while the page was being fetched and decrypted.
         if let ref = frames.centreRef,
            feedShows(ref.rowID) {
-            proxy.scrollTo(ref.rowID, anchor: UnitPoint(x: 0, y: ref.fraction))
+            proxy.scrollTo(model.viewID(for: ref.rowID), anchor: UnitPoint(x: 0, y: ref.fraction))
         } else {
-            proxy.scrollTo(oldest, anchor: .top)
+            proxy.scrollTo(model.viewID(for: oldest), anchor: .top)
         }
     }
 
@@ -769,6 +774,45 @@ struct NativeFeedView: View {
     // every open starts narrow again, because the view is rebuilt per thread.
     // nil = render everything loaded.
     @State private var windowFloor: Int64?
+
+    // 🤖 The AppKit table container (FeedTableView) is what ships; the SwiftUI
+    // stack stays one release as the way back (FeedEngine), then goes
+    // (docs/feed-engine-spec.md § Migration).
+    private let useTableFeed = NativeFeedView.tableFeedEnabled
+    @StateObject private var table: FeedTableController
+
+    private static func tableController(anchor: NativeFeedModelCache.FeedScrollAnchor?,
+                                        model: ChatFeedModel) -> FeedTableController {
+        let c = FeedTableController()
+        if let anchor {
+            c.initialAnchor = FeedTableAnchor(id: model.viewID(for: anchor.rowID), fraction: anchor.fraction)
+        }
+        return c
+    }
+    @State private var tableRows = FeedTableRows()
+    // 🤖 Gather's row hover in the table: the same one-tracker-per-feed
+    // design, driven by the table's single tracking area (FeedTableController.
+    // onHoverRow) — the cells are separate hosting views, so they can't share
+    // a coordinate space with a SwiftUI tracking view.
+    @StateObject private var tableHover = MessageHoverTracker()
+    // 🤖 The table gets no rows until the stage width has been measured once
+    // this mount: rows built at the 368pt placeholder all re-wrap a moment
+    // later — the "messages kind of jump" on every switch (Paul, 2026-11-05).
+    @State private var stageKnown = false
+    @State private var tableLoadingOlder = false
+    #if DEBUG
+    nonisolated(unsafe) static var _testForceTable: Bool? // harness seam (TableFeedTests)
+    // The stack's row frames by message id (TableParityTests compares them
+    // with the table's rows).
+    nonisolated(unsafe) static var _testStackRows: (() -> [Int64: CGRect])?
+    #endif
+    static var tableFeedEnabled: Bool {
+        #if DEBUG
+        _testForceTable ?? (FeedEngine.current == FeedEngine.table)
+        #else
+        FeedEngine.current == FeedEngine.table
+        #endif
+    }
     #if DEBUG
     // Harness seam (FeedScaleTests): Int.max renders every loaded row — the
     // pre-window feed — so both can be measured in one process.
@@ -861,7 +905,73 @@ struct NativeFeedView: View {
         model.feedMessages.contains { $0.id == id && shows($0) }
     }
 
-    private var feedAndComposer: some View {
+    // 🤖 The five MacAppState signals this feed answers, shared by both
+    // containers. `proxy` is the SwiftUI stack's; nil = the table.
+    private func appSignals(_ proxy: ScrollViewProxy?) -> FeedAppSignals {
+        FeedAppSignals(
+            // Search hits land on their message: page history until the
+            // target is loaded, then jump-and-wave.
+            onJump: { consumeJump(proxy) },
+            // The header kebab's Threads row (a view up — see MacAppState).
+            onThreadList: { consumeThreadListRequest() },
+            // ⌘R / ⌘T (Message ▸ Reply to / React to Latest Message, issue
+            // #392) — the web feed's two keyboard message verbs, which the Mac
+            // never had. Both act on the surface in FRONT of the reader: the
+            // reply-thread view's messages while it's open, the feed's
+            // otherwise.
+            onReplyLatest: {
+                guard isActive, !model.dmClosed,
+                      let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
+                // With the docked pane open the thread's composer IS the
+                // pane's bar — ⌘R just puts the caret there (its fixed reply
+                // already targets the root); the overlay path stages on the
+                // channel bar as before.
+                if threadDocked, threadRootID != nil {
+                    paneFocused = true
+                } else {
+                    startReply(m)
+                }
+            },
+            // ⇧⌘R (Message ▸ Reply in Thread to Latest Message) — ⌘R's
+            // thread-pane twin, same gate and same "latest" read: the pane's
+            // messages while it's open (so it resolves to the open thread and
+            // just refocuses), the feed's otherwise (opens that message's
+            // thread, root-resolved like the menu verb).
+            onReplyInThreadLatest: {
+                guard isActive, !model.dmClosed,
+                      let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
+                replyInThread(m)
+            },
+            onReactLatest: {
+                guard isActive,
+                      let m = ChatFeedModel.latestReactionTarget(in: hotkeyMessages) else { return }
+                // The menu hangs off the bubble, so the bubble has to be on
+                // screen — and materialised at all, or there's no catcher to
+                // pop it from. A feed scrolled back into history scrolls first
+                // and pops once the row has landed. (The thread view scrolls
+                // itself and opens at the bottom, so it's exempt.)
+                let scope = threadRootID == nil ? menuScope : threadMenuScope
+                let offScreen = proxy == nil ? !table.isRowVisible(id: m.viewID) : !rowOnScreen(m.id)
+                if threadRootID == nil, offScreen {
+                    if let proxy {
+                        withAnimation { proxy.scrollTo(m.viewID, anchor: .bottom) }
+                    } else {
+                        table.scrollIntoView(id: m.viewID)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        scope.popUpMenu(for: m.id)
+                    }
+                    return
+                }
+                // Never straight from the onChange: popping runs a modal
+                // tracking loop, and this one is still inside a view update.
+                DispatchQueue.main.async { scope.popUpMenu(for: m.id) }
+            })
+    }
+
+    // The SwiftUI transcript: a ScrollView over the render window's rows,
+    // pinned and restored by the verify loops below.
+    private var stackTranscript: some View {
         ScrollViewReader { proxy in
             // Lay out the loaded page explicitly. SwiftUI's lazy-row phase
             // cache was repeatedly invalidating row phases in the hang samples.
@@ -926,8 +1036,13 @@ struct NativeFeedView: View {
             // unreadable. Keyed on the FEED's newest row, not the fold's: a
             // thread-only reply arriving (hidden here, shown in the pane)
             // must neither scroll nor pin the transcript.
-            .onChange(of: lastVisibleMessage?.id) { old, id in
+            // 🤖 Watched by viewID: our own send's echo swaps the server id
+            // in under the same row, and that is no arrival — reading `id`
+            // here ran this pin a second time for every message you sent.
+            .onChange(of: lastVisibleMessage?.viewID) { old, id in
                 guard id != nil else { return }
+                // The frame store speaks server ids; map the old row back.
+                let oldID = old.flatMap { o in model.feedMessages.last { $0.viewID == o }?.id }
                 let mine = lastVisibleMessage?.mine == true
                 // Near-bottom only when the previous last row is MATERIALISED
                 // near the viewport. Defaulting the unknown case to true
@@ -938,7 +1053,7 @@ struct NativeFeedView: View {
                 // a reader a screenful up INSIDE a tall newest message as "at
                 // the bottom" and pulled them down to every arrival.
                 let nearBottom = old == nil || FeedGeometry.isNearBottom(
-                    lastRow: old.flatMap { frames.rows[$0] },
+                    lastRow: oldID.flatMap { frames.rows[$0] },
                     viewportHeight: frames.viewport.height)
                 // No materialised rows at all while messages exist = the feed
                 // is showing blank space (the offset outlived a content
@@ -1057,60 +1172,7 @@ struct NativeFeedView: View {
             // 🤖 The five MacAppState signals this feed answers, watched by a
             // zero-size child (FeedAppSignals) so only IT observes MacAppState
             // (see the app property). Same onChange semantics, just hosted there.
-            .background(FeedAppSignals(
-                // Search hits land on their message: page history until the
-                // target is loaded, then jump-and-wave.
-                onJump: { consumeJump(proxy) },
-                // The header kebab's Threads row (a view up — see MacAppState).
-                onThreadList: { consumeThreadListRequest() },
-                // ⌘R / ⌘T (Message ▸ Reply to / React to Latest Message, issue
-                // #392) — the web feed's two keyboard message verbs, which the Mac
-                // never had. Both act on the surface in FRONT of the reader: the
-                // reply-thread view's messages while it's open, the feed's
-                // otherwise.
-                onReplyLatest: {
-                    guard isActive, !model.dmClosed,
-                          let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
-                    // With the docked pane open the thread's composer IS the
-                    // pane's bar — ⌘R just puts the caret there (its fixed reply
-                    // already targets the root); the overlay path stages on the
-                    // channel bar as before.
-                    if threadDocked, threadRootID != nil {
-                        paneFocused = true
-                    } else {
-                        startReply(m)
-                    }
-                },
-                // ⇧⌘R (Message ▸ Reply in Thread to Latest Message) — ⌘R's
-                // thread-pane twin, same gate and same "latest" read: the pane's
-                // messages while it's open (so it resolves to the open thread and
-                // just refocuses), the feed's otherwise (opens that message's
-                // thread, root-resolved like the menu verb).
-                onReplyInThreadLatest: {
-                    guard isActive, !model.dmClosed,
-                          let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
-                    replyInThread(m)
-                },
-                onReactLatest: {
-                    guard isActive,
-                          let m = ChatFeedModel.latestReactionTarget(in: hotkeyMessages) else { return }
-                    // The menu hangs off the bubble, so the bubble has to be on
-                    // screen — and materialised at all, or there's no catcher to
-                    // pop it from. A feed scrolled back into history scrolls first
-                    // and pops once the row has landed. (The thread view scrolls
-                    // itself and opens at the bottom, so it's exempt.)
-                    let scope = threadRootID == nil ? menuScope : threadMenuScope
-                    if threadRootID == nil, !rowOnScreen(m.id) {
-                        withAnimation { proxy.scrollTo(m.id, anchor: .bottom) }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            scope.popUpMenu(for: m.id)
-                        }
-                        return
-                    }
-                    // Never straight from the onChange: popping runs a modal
-                    // tracking loop, and this one is still inside a view update.
-                    DispatchQueue.main.async { scope.popUpMenu(for: m.id) }
-                }))
+            .background(appSignals(proxy))
             // Decide from the old text size's geometry. The new row frames
             // can arrive before onChange, making a reader who was at the
             // bottom look as if they deliberately scrolled into history.
@@ -1218,6 +1280,233 @@ struct NativeFeedView: View {
                 }
             }
         }
+    }
+
+    // 🤖 The table transcript (see useTableFeed). It holds every
+    // loaded row (no render window: it only draws what's on screen), keeps
+    // its own follow state, and lands arrivals and jumps without the verify
+    // loops. Rows are hosted in AppKit cells, outside this view's SwiftUI
+    // tree, so the environment they read is handed to them here.
+    // It extends beneath the frosted header and the composer (as the stack's
+    // ScrollView does), resting clear of them through its content insets, so
+    // messages scroll under both.
+    private var tableTranscript: some View {
+        let feed = stageKnown ? visibleFeedMessages : []
+        // 🤖 Patched from the model's change log, not rebuilt: an arrival
+        // builds ONE row key (FeedTableRows). Everything a row key reads from
+        // outside its message is in the globals, so a change there rebuilds.
+        let items = tableRows.update(
+            count: feed.count, revision: model.feedRevision,
+            changes: { model.feedChanges(since: $0) },
+            globals: TableRowGlobals(chatFontSize: chatFontSize, scheme: scheme,
+                                     stageWidth: stageWidth,
+                                     themeName: themeName, isGroup: isGroup,
+                                     replyTypes: thread.allowedReplyTypes,
+                                     downloadID: videoDownload?.id,
+                                     downloadProgress: videoDownload?.progress,
+                                     danceID: danceID, danceTick: danceTick,
+                                     roster: roster, rowInputs: model.rowInputsRevision)
+        ) { i in
+            FeedTableItem(id: feed[i].viewID, key: TableRowKey(
+                row: rowKey(feed[i], previous: i > 0 ? feed[i - 1] : nil),
+                chatFontSize: chatFontSize, scheme: scheme))
+        }
+        // 🤖 The typing bubble is a PERMANENT last row, near-zero height while
+        // nobody types (the iOS feed's lesson): typing beats come constantly
+        // in agent chats, and a row that came and went made every one a
+        // structural change. Arrivals land just above it.
+        let typing = TypingRowKey(names: model.typing, isGroup: isGroup, themeName: themeName,
+                                  chatFontSize: chatFontSize, scheme: scheme)
+        // The app's intro sits above the oldest message once there's nothing
+        // older to load (the stack's rule, feedRows).
+        let intro = appIntro.flatMap { model.ready && (model.exhausted || feed.isEmpty) ? $0 : nil }
+        let introRows = intro.map {
+            [FeedTableItem(id: Self.introRowID, key: IntroRowKey(text: $0, chatFontSize: chatFontSize, scheme: scheme))]
+        } ?? []
+        let offset = introRows.count
+        let rows = introRows + items + [FeedTableItem(id: Self.typingRowID, key: typing)]
+        return GeometryReader { g in
+          FeedTableView(items: rows, controller: table, layoutWidth: stageWidth,
+                        heightScope: (instance?.id ?? "") + "|" + threadID,
+                        topInset: g.safeAreaInsets.top, bottomInset: g.safeAreaInsets.bottom,
+                        isActive: isActive) { i in
+            tableRow(i - offset, feed: feed, intro: intro)
+                .environment(\.chatFontSize, chatFontSize)
+                // A measuring host has no window to take the appearance from.
+                .environment(\.colorScheme, scheme)
+                .environment(\.mentionIndex, model.mentionIndex)
+                .environment(\.messageMenuScope, menuScope)
+                .environment(\.openURL, mentionOpenURL)
+                .messageHoverTracker(tableHover)
+          }
+          .ignoresSafeArea()
+        }
+        // Your own send always lands you at the newest message, as on the
+        // stack (an arrival from someone else only moves a following reader,
+        // which the table does itself).
+        .onChange(of: lastVisibleMessage?.viewID) { _, _ in
+            if lastVisibleMessage?.mine == true { table.scrollToEnd() }
+        }
+        .onChange(of: model.ready) { _, _ in settleTable() }
+        .onChange(of: table.isSettled) { _, _ in settleTable() }
+        // What a refused ask for older history was waiting on.
+        .onChange(of: isActive) { _, active in if active { table.nearTopAgain() } }
+        .onAppear {
+            if mountSpan == nil, !settled {
+                mountSpan = Perf.begin("feed.mount", slowMs: 500)
+            }
+            let frames = frames
+            table.onNearTop = { frames.isActive && loadOlderInTable() }
+            // The row under the pointer → the hover tracker, keyed by server id
+            // like MessageRowHover. A hidden pane hovers nothing (frames.
+            // isActive follows isActive; this closure outlives the struct).
+            let model = model, hover = tableHover
+            table.onHoverRow = { viewID, window in
+                guard frames.isActive else { return hover.pointerOverRow(nil, in: nil) }
+                let id = viewID.flatMap { v in model.feedMessages.last { $0.viewID == v }?.id }
+                hover.pointerOverRow(id, in: window)
+            }
+            settleTable()
+            consumeThreadListRequest()
+        }
+        .background(appSignals(nil))
+        // Hidden until the table has stopped moving (FeedTableController.
+        // isSettled) — the switcher keeps the outgoing chat on screen until
+        // onSettled, so the switch reads as instant, never as a correction.
+        .opacity(model.ready && table.isSettled ? 1 : 0)
+        .overlay {
+            if !model.ready { ProgressView().controlSize(.small) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if model.ready && table.isSettled && table.isFarFromEnd {
+                Button {
+                    table.scrollToEnd(animated: true)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 28, height: 28)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(.quaternary, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Jump to latest")
+                .help("Jump to latest")
+                // Clear of an always-shown scroll bar, on the bubbles' edge.
+                .padding(.trailing, 10 + (NSScroller.preferredScrollerStyle == .legacy
+                    ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0))
+                .padding(.bottom, 10)
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private static let typingRowID = Int64.min
+    private static let introRowID = Int64.min + 1
+    private struct TypingRowKey: Equatable {
+        let names: [String]
+        let isGroup: Bool
+        let themeName: String
+        let chatFontSize: CGFloat
+        let scheme: ColorScheme
+    }
+    private struct IntroRowKey: Equatable {
+        let text: String
+        let chatFontSize: CGFloat
+        let scheme: ColorScheme
+    }
+
+    // Row `i` of the table: the app's intro (i < 0), a message, or (past the
+    // last one) the typing row.
+    @ViewBuilder
+    private func tableRow(_ i: Int, feed: [ChatFeedModel.Message], intro: String?) -> some View {
+        if i < 0 {
+            // The stack's intro, verbatim (feedRows).
+            Text(intro ?? "")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+                .padding(.vertical, 28)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+        } else if i < feed.count {
+            let m = feed[i]
+            row(m, previous: i > 0 ? feed[i - 1] : nil, proxy: nil)
+                // The stack's slow-send cue, verbatim (feedRows).
+                .opacity(m.pending && m.slow ? 0.55 : 1)
+                .accessibilityHint(m.pending ? (m.slow ? "Still sending" : "Sending") : "")
+        } else if !model.typing.isEmpty {
+            // The stack's typing row, verbatim (feedRows).
+            HStack(spacing: 0) {
+                TypingBubble(theme: theme,
+                             label: isGroup ? typingSummary(model.typing) : nil)
+                Spacer(minLength: 48)
+            }
+            .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
+        } else {
+            Color.clear.frame(height: 0).accessibilityHidden(true)
+        }
+    }
+
+    // FeedRowKey plus what the stack's rows get through the environment and so
+    // redraw without a key — a table cell only changes when its key does.
+    private struct TableRowKey: Equatable {
+        let row: FeedRowKey
+        let chatFontSize: CGFloat
+        let scheme: ColorScheme
+    }
+    private struct TableRowGlobals: Equatable {
+        let chatFontSize: CGFloat
+        let scheme: ColorScheme
+        let stageWidth: CGFloat
+        let themeName: String
+        let isGroup: Bool
+        let replyTypes: GroupReplyTypes
+        let downloadID: String?
+        let downloadProgress: Double?
+        let danceID: Int64?
+        let danceTick: Int
+        let roster: [RosterEntry]
+        let rowInputs: Int
+    }
+
+    // The table lands at the newest row by itself, so "settled" (the
+    // switcher's cue to drop the outgoing feed) is simply "ready".
+    private func settleTable() {
+        guard !settled, model.ready, table.isSettled else { return }
+        settled = true
+        onSettled?()
+        consumeJump(nil)
+        table.nearTopAgain()
+        if let span = mountSpan {
+            mountSpan = nil
+            let count = model.messages.count
+            DispatchQueue.main.async { span.end("\(count) messages") }
+        }
+    }
+
+    // The reader reached the oldest loaded rows: page one back. The table
+    // keeps their row where it was as the page lands at the top.
+    private func loadOlderInTable() -> Bool {
+        guard settled, model.ready, !model.exhausted, !tableLoadingOlder else { return false }
+        tableLoadingOlder = true
+        let loaded = model.messages.count
+        Task {
+            await model.loadOlder()
+            tableLoadingOlder = false
+            // A page landed. If the reader is still at the top (it added no
+            // feed rows, or too few to scroll away), no edge will fire again.
+            // A load that brought nothing isn't retried: that would be a loop.
+            if model.messages.count > loaded { table.nearTopAgain() }
+        }
+        return true
+    }
+
+    private var feedAndComposer: some View {
+        // 🤖 Which container lays the transcript out (see useTableFeed).
+        Group {
+            if useTableFeed { tableTranscript } else { stackTranscript }
+        }
         // The thread view lifts over the FEED pane only (the web's
         // .chatapp-feedwrap overlay) — applied before the composer inset, so
         // the real composer below stays live, staged to the thread's root.
@@ -1263,7 +1552,7 @@ struct NativeFeedView: View {
                 }
             }
         }
-        // Track the feed's window frame so the swipe monitor only claims
+        // Track the feed's window frame so the scroll monitor only counts
         // scroll events that happen over it (read lazily — see paneFrame).
         .trackingFrame(into: paneFrame)
     }
@@ -1308,7 +1597,9 @@ struct NativeFeedView: View {
             FeedRow(key: rowKey(m, previous: previous),
                     content: { AnyView(row(m, previous: previous, proxy: proxy)) })
                 .equatable()
-                .id(m.id)
+                // 🤖 viewID, not id: the echo of our own send must not
+                // rebuild (and re-fade) the bubble it confirms.
+                .id(m.viewID)
                 // Deleted messages implode — a quick shrink-and-
                 // fade where the bubble stood.
                 .transition(.opacity) // plain fade — a scale-implosion removal blanked the whole feed on inset changes
@@ -1468,6 +1759,14 @@ struct NativeFeedView: View {
     // clearing the anchor — so a reader hovering a few points up isn't
     // "restored" away from arriving messages next time.
     private func captureAnchor() {
+        // 🤖 The table keeps its reading position current itself; save it in
+        // the stack's store (server ids, so a reload still finds the row).
+        if useTableFeed {
+            guard instance != nil, table.isSettled else { return }
+            guard let a = table.readingAnchor else { return storeAnchor(nil) }
+            let id = model.feedMessages.last { $0.viewID == a.id }?.id ?? a.id
+            return storeAnchor(.init(rowID: id, fraction: a.fraction))
+        }
         guard instance != nil, frames.viewport.height > 0, !frames.rows.isEmpty else { return }
         if FeedGeometry.isNearBottom(lastRow: lastVisibleMessage.flatMap { frames.rows[$0.id] },
                                      viewportHeight: frames.viewport.height) {
@@ -1519,7 +1818,7 @@ struct NativeFeedView: View {
         // 🤖 A row outside the render window has no frame to scroll to; widen
         // first and let the next round (a beat later) find it laid out.
         if !rowRendered(anchor.rowID) { _ = widenWindow(including: anchor.rowID) }
-        proxy.scrollTo(anchor.rowID, anchor: UnitPoint(x: 0, y: anchor.fraction))
+        proxy.scrollTo(model.viewID(for: anchor.rowID), anchor: UnitPoint(x: 0, y: anchor.fraction))
         guard attempts > 0 else {
             settled = true // close enough — reveal rather than hide forever
             return
@@ -1676,7 +1975,10 @@ struct NativeFeedView: View {
         // function never reveals — so entering it unrevealed would retire the
         // loop that was going to reveal and leave the pane hidden. Preconditions
         // first, side effect second.
-        guard settled, model.ready, let id = lastVisibleMessage?.id else { return }
+        guard settled, model.ready, let last = lastVisibleMessage else { return }
+        // 🤖 The loop follows the ROW (viewID): our own send's echo swaps
+        // `id` mid-loop and must not read as a new newest message.
+        let id = last.id, row = last.viewID
         // The newest correction wins and older ones stand down, so keystroke
         // after keystroke can't stack loops that fight each other.
         let gen: Int
@@ -1723,7 +2025,7 @@ struct NativeFeedView: View {
         // not more pins.
         let delay = attempts > 4 ? 0.05 : 0.3
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard gen == frames.pinGeneration, lastVisibleMessage?.id == id else { return }
+            guard gen == frames.pinGeneration, lastVisibleMessage?.viewID == row else { return }
             if lastRowFlush() {
                 // A verified bottom IS the no-anchor state (the heavy loop's
                 // rule too): the next open of this chat lands at the newest,
@@ -1811,7 +2113,8 @@ struct NativeFeedView: View {
             }
             return
         }
-        guard let id = lastVisibleMessage?.id else {
+        // 🤖 Followed by viewID — see settleBottomGently.
+        guard let row = lastVisibleMessage?.viewID else {
             settled = true // nothing to pin (empty chat)
             return
         }
@@ -1835,7 +2138,7 @@ struct NativeFeedView: View {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             guard gen == frames.pinGeneration else { return }
-            guard lastVisibleMessage?.id == id else {
+            guard lastVisibleMessage?.viewID == row else {
                 settled = true
                 return
             }
@@ -1855,7 +2158,7 @@ struct NativeFeedView: View {
                 // now finds a revealed feed and runs the gentle loop.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                     guard gen == frames.pinGeneration,
-                          lastVisibleMessage?.id == id, !lastRowFlush() else { return }
+                          lastVisibleMessage?.viewID == row, !lastRowFlush() else { return }
                     pinUntilSettled(proxy, attempts: max(attempts - 1, 2), rescues: rescues,
                                     waits: waits, wedgeNudged: wedgeNudged, generation: gen)
                 }
@@ -1903,7 +2206,7 @@ struct NativeFeedView: View {
         let wedged = feedIsWedged()
         if !settled || (wedged && wedgeNudged) {
             if let first = renderedFirstID {
-                proxy.scrollTo(first, anchor: .top)
+                proxy.scrollTo(model.viewID(for: first), anchor: .top)
             }
             return wedgeNudged
         }
@@ -1911,16 +2214,16 @@ struct NativeFeedView: View {
         return wedgeNudged || wedged
     }
 
-    // Messages' two-finger reveal: horizontal-dominant scrolls over the feed
-    // drag the time gutter open (swipe left) or closed (swipe right),
-    // snapping at release; vertical scrolling passes through untouched. A
+    // 🤖 The stack's scroll bookkeeping (the reader's input stamp, the saved
+    // position); it never consumes an event. The table keeps both itself. A
     // local event monitor rather than an overlay view — an NSView in the way
-    // would have to fight the scroll view for every vertical event too.
-    private func installSwipeMonitor() {
+    // would have to fight the scroll view for every event.
+    private func installScrollMonitor() {
+        guard !useTableFeed else { return }
         let frames = frames
-        swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
             // Hidden panes (opacity 0 in RootView's ZStack) share this frame —
-            // only the on-screen pane may claim the swipe.
+            // only the on-screen pane may count the scroll.
             guard frames.isActive,
                   let window = event.window,
                   window === paneFrame.window,
@@ -1944,36 +2247,13 @@ struct NativeFeedView: View {
             let capture = DispatchWorkItem { captureAnchor() }
             frames.anchorDebounce = capture
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: capture)
-
-            // The release event arrives with ZERO deltas, so it must be
-            // handled before any horizontal-dominance check — that guard
-            // silently ate it and the gutter froze wherever it was left.
-            if event.phase == .ended || event.phase == .cancelled {
-                guard draggingTimes else { return event }
-                draggingTimes = false
-                // Spring-loaded release: settle open or shut with a gentle bounce.
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) {
-                    timesReveal = timesReveal > Self.timeGutter / 2 ? Self.timeGutter : 0
-                }
-                return nil
-            }
-            // Momentum after a horizontal fling: swallow it so the feed
-            // doesn't sideways-scroll, but don't keep dragging the gutter.
-            if event.momentumPhase != [] {
-                return abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? nil : event
-            }
-            guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return event }
-
-            // Natural scrolling: fingers left → negative deltaX → reveal grows.
-            draggingTimes = true
-            timesReveal = min(Self.timeGutter, max(0, timesReveal - event.scrollingDeltaX))
-            return nil // consumed
+            return event
         }
     }
 
     // Selecting text is the other way the reader moves this feed: a drag near
     // the pane's edge autoscrolls it, and AppKit does that WITHOUT scroll
-    // events, so the swipe monitor never sees it. This monitor only watches
+    // events, so the scroll monitor never sees it. This monitor only watches
     // (every event passes through untouched) — it exists so the scroll loops
     // know a drag is live and hold off, and so the centre reading stays
     // current through an autoscroll.
@@ -2061,7 +2341,6 @@ struct NativeFeedView: View {
         let isGroup: Bool
         let themeName: String
         let stageWidth: CGFloat
-        let timesReveal: CGFloat
         // 🤖 Per-row slices of feed-global state: only the row that owns the
         // downloading attachment carries its id + progress, and only the dance
         // target carries its tick; every other row holds nil. Keying on the
@@ -2101,7 +2380,7 @@ struct NativeFeedView: View {
                           replyTypes: thread.allowedReplyTypes,
                           canEdit: model.canEdit(m),
                           isGroup: isGroup, themeName: themeName,
-                          stageWidth: stageWidth, timesReveal: timesReveal,
+                          stageWidth: stageWidth,
                           downloadingID: ownsDownload ? videoDownload?.id : nil,
                           downloadingProgress: ownsDownload ? videoDownload?.progress : nil,
                           danceTick: m.id == danceID ? danceTick : nil)
@@ -2109,7 +2388,7 @@ struct NativeFeedView: View {
 
     @ViewBuilder
     private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
-                     proxy: ScrollViewProxy) -> some View {
+                     proxy: ScrollViewProxy?) -> some View {
         if m.action {
             // A /me-style app action line — centred, muted, no bubble
             // (style.css .chatapp-action).
@@ -2182,7 +2461,7 @@ struct NativeFeedView: View {
 
     @ViewBuilder
     private func bubbleRow(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
-                           proxy: ScrollViewProxy) -> some View {
+                           proxy: ScrollViewProxy?) -> some View {
         // The web's exact grouping (chat.js viewItems): a dated separator when
         // the feed opens or the day changes, time-only past a 15-minute gap;
         // a same-sender run only continues when no separator intervenes.
@@ -2225,7 +2504,7 @@ struct NativeFeedView: View {
                               // is the last row and the reader is at the
                               // bottom, re-pin so the posted link stays
                               // visible (verified, like every other pin).
-                              if card != nil, m.id == lastVisibleMessage?.id,
+                              if let proxy, card != nil, m.id == lastVisibleMessage?.id,
                                  FeedGeometry.isNearBottom(lastRow: frames.rows[m.id],
                                                            viewportHeight: frames.viewport.height) {
                                   // Gentle, not the cold-open loop: a card
@@ -2245,28 +2524,25 @@ struct NativeFeedView: View {
                               }
                               return card
                           },
+                          // 🤖 A resolved card renders synchronously, so the
+                          // table's off-screen measure (where .task never
+                          // runs) includes it, and the stack shows it at once.
+                          peekUnfurl: { model.cachedUnfurl($0) },
                           onYouTube: { videoID, start, frame in
                               app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                         sourceFrame: frame)
                           })
-                // Reclaim timestamp space when hidden, including in narrow
-                // app splits. Keep revealed times clear of the message text.
-                .frame(width: max(0, stageWidth - timesReveal),
+                // 🤖 The times' gutter is always reserved, so showing them never
+                // re-wraps a bubble or covers one: yours slide into the space,
+                // everyone else's already leave it clear (Paul, 2026-11-05; the
+                // iOS feed's shape). A transcript theme prints each message's
+                // time inline, so it has no gutter and needs no room for one.
+                .frame(width: max(0, stageWidth - (theme.transcript ? 0 : Self.timeGutter)),
                        alignment: m.mine && !theme.transcript ? .trailing : .leading)
-                .offset(x: m.mine && !theme.transcript ? -timesReveal : 0)
             if !m.mine || theme.transcript { Spacer(minLength: 0) }
         }
-        // Times occupy the trailing space released by the narrower bubble.
-        .overlay(alignment: .trailing) {
-            if timesReveal > 0 {
-                Text(chatTime(m.at))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                    .offset(x: (Self.timeGutter - timesReveal) * 0.6)
-                    .opacity(timesReveal / Self.timeGutter)
-            }
-        }
+        .modifier(TimesGutter(enabled: !theme.transcript, gutter: Self.timeGutter,
+                              shifts: m.mine, time: chatTime(m.at)))
         // Keep Gather's separator spacing and the header's 14pt side insets.
         .padding(EdgeInsets(top: themeName == "gather" && separator != nil ? 2 : (startsRun ? 8 : 2),
                             leading: 14, bottom: 2, trailing: 14))
@@ -3044,13 +3320,13 @@ struct NativeFeedView: View {
             }
         }
         if times && themeName != "gather" {
-            actions.timesShown = timesShown
-            actions.onToggleTimes = {
-                withAnimation(.easeOut(duration: 0.25)) {
-                    timesReveal = timesShown ? 0 : Self.timeGutter
-                }
-            }
+            // Read when the menu opens: a row doesn't rebuild as times toggle.
+            actions.timesShownLive = { FeedTimes.shared.shown }
+            actions.onToggleTimes = { FeedTimes.shared.toggle() }
         }
+        // 🤖 Edit's 15-minute window is a clock: asked when the menu opens,
+        // since a table row isn't rebuilt as it passes.
+        actions.canEditLive = { [model] in model.canEdit(m) }
         if let onMutePerson, !m.mine, let uid = m.raw.uid, !uid.isEmpty {
             let muted = model.mutedPeople.contains(uid)
             actions.senderMuted = muted
@@ -3524,13 +3800,13 @@ struct NativeFeedView: View {
     // loaded, so a target that can't be reached is explained inline like every
     // other jump instead of doing nothing. (This used to carry its own
     // hand-rolled walk ending in a bare `return`.)
-    private func consumeJump(_ proxy: ScrollViewProxy) {
+    private func consumeJump(_ proxy: ScrollViewProxy?) {
         guard let j = app.nativeJump, j.thread == threadID, model.ready else { return }
         app.nativeJump = nil
         jump(to: j.message, proxy: proxy)
     }
 
-    private func jump(to id: Int64, proxy: ScrollViewProxy) {
+    private func jump(to id: Int64, proxy: ScrollViewProxy?) {
         guard let target = model.messages.first(where: { $0.id == id }) else {
             // Not loaded at all — older than the page we hold. Page back for
             // it rather than doing nothing: this is the ordinary case for the
@@ -3545,6 +3821,25 @@ struct NativeFeedView: View {
         // the ordinary scroll below finds it.)
         if !feedShows(id) {
             jumpIntoThread(target)
+            return
+        }
+        // 🤖 The table holds every loaded row and knows where each one is:
+        // no window to widen, no frame to wait for. Land it, then wave.
+        guard let proxy else {
+            // Already fully in view? Don't yank the feed — just wave where it
+            // stands. Otherwise land near the top with the stack's headroom
+            // for the wave, then wave once the scroll has landed.
+            let row = model.viewID(for: id)
+            if table.isRowVisible(id: row) {
+                danceID = id
+                danceTick += 1
+                return
+            }
+            table.scrollTo(id: row, topFraction: 0.06, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                danceID = id
+                danceTick += 1
+            }
             return
         }
         // 🤖 Loaded but outside the render window: widen to take it in, then
@@ -3563,7 +3858,7 @@ struct NativeFeedView: View {
         }
         // Not visible: scroll it near the top, leaving headroom above so the
         // wave's tiptoe stretch + wag never clip at the viewport edge.
-        withAnimation { proxy.scrollTo(id, anchor: UnitPoint(x: 0, y: 0.06)) }
+        withAnimation { proxy.scrollTo(model.viewID(for: id), anchor: UnitPoint(x: 0, y: 0.06)) }
         // Let the scroll land first, then dance.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             danceID = id
@@ -3579,7 +3874,7 @@ struct NativeFeedView: View {
     // Cannot recurse: model.pageBack returning .found means the message IS in
     // model.messages, so the jump below takes its loaded path and can't come
     // back here.
-    private func reveal(_ id: Int64, proxy: ScrollViewProxy) {
+    private func reveal(_ id: Int64, proxy: ScrollViewProxy?) {
         guard revealing == nil, id > 0 else { return }
         revealing = id
         showFeedNote("Looking for that message…", sticky: true) // the outcome replaces it
@@ -3755,534 +4050,5 @@ private struct FeedAppSignals: View {
             .onChange(of: app.replyLatestTick) { _, _ in onReplyLatest() }
             .onChange(of: app.replyInThreadLatestTick) { _, _ in onReplyInThreadLatest() }
             .onChange(of: app.reactLatestTick) { _, _ in onReactLatest() }
-    }
-}
-
-// Attachments staged on the draft: picked → uploading (spinner) → ready.
-// Several can ride one message, like the web's pending list. File scope:
-// NativeFeedView owns the upload pipeline that fills these; MessageComposerBar
-// renders them as chips.
-struct Staged: Identifiable {
-    let id = UUID()
-    let name: String
-    let isImage: Bool
-    var preview: PlatformImage? // image picks show a real thumbnail (web-style)
-    var progress = 0.0          // request-body bytes sent, 0…1
-    var attachment: Attachment? // nil while the encrypt+upload is in flight
-}
-
-// The chat composer as ONE instantiable view — extracted from NativeFeedView
-// so the docked reply-thread pane can mount a SECOND composer, with its own
-// draft and typeahead, beside the main bar. The bar owns only what is
-// genuinely composer-internal (caret, measured field height, the typeahead);
-// everything code outside the composer reaches — the draft (startEdit writes
-// it), focus (pane switches claim/release it), reply/edit staging (thread
-// open/close, ⌘R), the staged uploads (the window drop zone feeds them), the
-// command host — stays with the container and arrives as bindings/values/
-// closures, so a second instance is just a second container state set.
-//
-// The two presentation knobs (the thread-pane spec §6):
-// - fixedReply: nil = the MAIN bar — user-armed reply/edit banners. Non-nil =
-//   a pane bar: the reply target derives fresh at send time (inside the
-//   container's onSend), so no reply banner and no cancel-✕ render here.
-// - allowCommands: false = no slash-command typeahead — "/" text sends
-//   verbatim (the container's onSend skips command routing and passes no
-//   panel). @mention and :emoji: completion still work.
-struct MessageComposerBar<Panel: View>: View {
-    let model: ChatFeedModel
-    let theme: ChatTheme
-    let fixedReply: (() -> ReplyRef?)?
-    let allowCommands: Bool
-    let placeholder: String
-    // The container's pane-visibility + reveal gates the focus handlers key
-    // off — every opened instance's pane stays mounted hidden (RootView's
-    // ZStack), so only the on-screen bar may claim first responder.
-    let isActive: Bool
-    // …and which bar takes the caret when the APP comes forward, which is not
-    // the same question: with a thread pane open the channel bar stands down
-    // from claiming on open/reveal (isActive false — the pane owns the caret
-    // there), yet regaining the app must still land in the CHANNEL's box, not
-    // the thread's (Paul, 2026-08-29). Exactly one bar per screen says true.
-    let focusOnActivate: Bool
-    let settled: Bool
-    let formatAsYouType: Bool
-    @AppStorage(EmojiSkinTone.preferenceKey) private var emojiSkinTone = EmojiSkinTone.standard.rawValue
-    // Typeahead inputs (the web shell.js typeaheadItems' arguments).
-    let roster: [RosterEntry]
-    let myUserId: String
-    let hasBot: Bool
-    let appCommands: [(name: String, desc: String)]
-    let hostRows: [CommandRow]
-    let mentionAvatar: (String) -> AvatarSource?
-    // Container-owned composer state (written from outside the bar — see the
-    // header comment).
-    @Binding var draft: String
-    @Binding var composerFocused: Bool
-    // Programmatic edits (typeahead splice, panel inserts) act on the view via
-    // the controller, so the caret survives them. Container-held: the command
-    // host's sink inserts through it.
-    let controller: MacComposerController
-    let staged: [Staged]
-    let sendQueued: Bool
-    let replyTo: ReplyRef?
-    let editingID: Int64?
-    let routeNotice: String?
-    let busyText: String?
-    // Actions the container supplies — the send path, the staging pipeline
-    // and the command host stay with it (they reach thread/instance state).
-    let onSend: () -> Void
-    let onPickFiles: (() -> Void)?      // nil hides the "+" (default-command threads)
-    let onUnstage: (Staged) -> Void
-    let onCancelReply: () -> Void
-    let onCancelEdit: () -> Void
-    let onDraftChanged: (String) -> Void // typing beat + "/" host pre-warm
-    let onEscapeFallback: () -> Bool     // the container's next Escape layer (command panel)
-    // Whether THIS bar's banner ✕ carries the Escape key equivalent
-    // (.cancelAction). Two bars can show banners at once (channel + docked
-    // pane), and two cancelAction buttons would race on AppKit's
-    // key-equivalent walk — so the container hands the key to exactly one:
-    // the bar whose field has focus, the channel bar when focus is in
-    // neither (today's single-bar behaviour).
-    let ownsCancelKey: Bool
-    // ↑ on an empty draft edits the latest editable message in THIS bar's
-    // SCOPE — the channel feed, or the docked pane's thread — so the
-    // container finds it and stages the edit; returns whether it did.
-    let onEditLatest: () -> Bool
-    let onStagePaste: ((NSPasteboard) -> Bool)?
-    let onStageDrop: ((NSPasteboard) -> Bool)?
-    // The container's command-panel slot, between the typeahead and the
-    // banners (the main bar mounts the command-host webview here; a
-    // commands-off bar passes an EmptyView).
-    let panel: Panel
-
-    // ---- bar-owned state ----------------------------------------------------
-    // The caret as a UTF-16 offset into `draft` — real caret tracking for the
-    // typeahead (the old TextField could only assume caret-at-end).
-    @State private var composerCaret = 0
-    // The field's measured height (1–9 lines), pushed by the field on every
-    // content/width/font change — SwiftUI never re-asks a representable.
-    @State private var composerHeight: CGFloat = 22
-    // The active typeahead: the token under the caret + its ranked candidates.
-    @State private var taToken: ComposerToken?
-    @State private var taItems: [TypeaheadItem] = []
-    @State private var taIndex = 0
-
-    @EnvironmentObject private var app: MacAppState
-    @Environment(\.chatFontSize) private var chatFontSize
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            panel
-            if fixedReply == nil, let replyTo {
-                composerBanner("Replying to \(replyTo.name ?? "")",
-                               detail: replyTo.snippet,
-                               cancelLabel: "Cancel reply") { onCancelReply() }
-            }
-            if editingID != nil {
-                composerBanner("Editing message", detail: nil,
-                               cancelLabel: "Cancel edit") { onCancelEdit() }
-            }
-            VStack(spacing: 0) {
-                // A default command's push-back ("when should I remind you?")
-                // — inline above the composer, occupying layout, never floating.
-                if let routeNotice {
-                    Text(routeNotice)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
-                }
-                composerRow
-                // Transient feedback only (downloads, upload errors) — no
-                // permanent status line.
-                if let busyText {
-                    Text(busyText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(4)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            // iMessage-style: a within-window frost (FrostedBand) — matches the
-            // chat stream's surface exactly at rest (blurring the same window
-            // background it sits on) while messages scrolling underneath ghost
-            // through the glass. Only the input row wears it — the typeahead/
-            // banners above stay transparent floaters.
-            .background(FrostedBand())
-        }
-        // The typeahead is a drop-UP that OVERLAYS the feed, never a row in
-        // this stack. This whole VStack is the bottom safeAreaInset's content,
-        // which SHRINKS the feed's scroll view — and the strip is one row per
-        // candidate, re-ranked on every keystroke, so `/t` → `/th` → `/thr`
-        // moved the entire transcript a row at a time as the list narrowed.
-        // Transparent was not enough: transparent still occupies layout.
-        // Web parity — style.css `.typeahead` is absolutely positioned against
-        // `.composer-float`, a zero-height anchor at the top of the composer
-        // stack, for exactly this reason. (The staged-attachment strip stays in
-        // flow on purpose, on both platforms: floating THAT covered tappable
-        // things at the feed's bottom edge.)
-        //
-        // The alignment-guide flip is the whole trick: aligned `.top`, the
-        // overlay reports its own BOTTOM as its top edge, so it sits directly
-        // above the band and rises with it — a reply banner arming or a photo
-        // staging pushes the strip up, with no height measured anywhere.
-        // .topLEADING, and the width claimed explicitly: measured off-screen, a
-        // plain `.top` overlay centres its child on the band and lets it take
-        // its ideal width, where the in-flow VStack (alignment: .leading) gave
-        // it the full width, left-aligned. Without both of these the card
-        // floats centred and narrow instead of tracking the composer's edges.
-        .overlay(alignment: .topLeading) {
-            // The guide flip MUST sit outside the conditional. Measured
-            // off-screen: a guide set on a view INSIDE an `if` never reaches
-            // the overlay — the overlay aligns the _ConditionalContent
-            // container and reads its default `.top`, so the card was laid out
-            // with its top on the band's top and ran down over the composer
-            // and off the bottom of the window. Outside the `if` it shifts by
-            // the card's full height (measured: 360…458 vs 262…360 for a 98pt
-            // card over a band at 360…400).
-            typeaheadDropUp
-                .alignmentGuide(.top) { $0[.bottom] }
-        }
-        .onChange(of: draft) { _, text in
-            refreshTypeahead()
-            onDraftChanged(text)
-        }
-        // Caret moves (clicks / arrows) can enter or leave a token with the
-        // text unchanged — re-check, like the web composer's keyup handler.
-        .onChange(of: composerCaret) { _, _ in refreshTypeahead() }
-        // The thread's live command rows landing re-ranks an open "/" menu —
-        // this stands in for the direct refreshTypeahead() the container's
-        // command-host sink used to make when the state all lived together.
-        .onChange(of: emojiSkinTone) { _, _ in refreshTypeahead() }
-        .onChange(of: hostRows) { _, _ in refreshTypeahead() }
-    }
-
-    // The token under the REAL caret (MacComposerField tracks it). The field
-    // reports UTF-16, the tokenizer speaks Characters — convert at the
-    // boundary, exactly as the iOS screens do.
-    // The typeahead card, or nothing. Split out so the drop-up's alignment
-    // guide can be applied OUTSIDE this conditional (see the overlay above).
-    @ViewBuilder private var typeaheadDropUp: some View {
-        if !taItems.isEmpty, let token = taToken {
-            TypeaheadStrip(items: taItems, selected: taIndex,
-                           mentionAvatar: mentionAvatar) { pick($0, token: token) }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 4)
-        }
-    }
-
-    private func refreshTypeahead() {
-        let utf16 = min(max(composerCaret, 0), draft.utf16.count)
-        let idx = String.Index(utf16Offset: utf16, in: draft)
-        let charCaret = draft.distance(from: draft.startIndex, to: idx)
-        taToken = composerToken(draft, caret: charCaret)
-        // A commands-off bar never menus a "/" draft — the text sends
-        // verbatim, matching the web pane composer (cfg.commands:false).
-        if !allowCommands, taToken?.kind == .command { taToken = nil }
-        taItems = taToken.map {
-            typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
-                           appCommands: appCommands, displayNames: model.senderNames,
-                           rows: hostRows)
-        } ?? []
-        taIndex = 0
-    }
-
-    // Accept a candidate: splice it over the token (trigger → caret), exactly
-    // like the web's acceptTypeahead.
-    private func pick(_ item: TypeaheadItem, token: ComposerToken) {
-        // Splice trigger → caret, PRESERVING the tail after the caret (the old
-        // TextField assumed caret-at-end and dropped it). Characters → UTF-16
-        // at the boundary; the field edits itself via the controller, so the
-        // caret lands right after the insert.
-        let chars = Array(draft)
-        let utf16 = min(max(composerCaret, 0), draft.utf16.count)
-        let idx = String.Index(utf16Offset: utf16, in: draft)
-        let charCaret = draft.distance(from: draft.startIndex, to: idx)
-        let start = min(token.start, chars.count)
-        let end = min(max(charCaret, start), chars.count)
-        let head = String(chars[0..<start])
-        let span = String(chars[start..<end])
-        controller.insert(item.insert, replacingUTF16: NSRange(
-            location: (head as NSString).length, length: (span as NSString).length))
-        taToken = nil
-        taItems = []
-        composerFocused = true
-    }
-
-    // The staged attachments, Messages-style: INSIDE the input pill, above
-    // the text, so the attachment and its caption visibly travel as one
-    // message. Images show a real rounded thumbnail with the ✕ overlapping
-    // its corner and the upload ring over the middle; files keep a pill.
-    private var stagedChips: some View {
-        HStack(alignment: .top, spacing: 8) {
-            ForEach(staged) { s in
-                if let preview = s.preview {
-                    imageChip(s, preview: preview)
-                } else {
-                    pillChip(s)
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-    }
-
-    private func imageChip(_ s: Staged, preview: PlatformImage) -> some View {
-        ZStack {
-            Image(platform: preview)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 96, height: 96)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            if s.attachment == nil {
-                uploadRing(s.progress)
-                    .frame(width: 26, height: 26)
-            }
-        }
-        // Video thumbs wear a small play badge so they read as clips.
-        .overlay(alignment: .bottomLeading) {
-            if !s.isImage {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.white)
-                    .padding(4)
-                    .background(Circle().fill(.black.opacity(0.55)))
-                    .padding(4)
-            }
-        }
-        .overlay(alignment: .topTrailing) { unstageButton(s).offset(x: 7, y: -7) }
-        .padding(.top, 7) // room for the overlapping ✕
-        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
-    }
-
-    private func pillChip(_ s: Staged) -> some View {
-        HStack(spacing: 6) {
-            if s.attachment == nil {
-                uploadRing(s.progress).frame(width: 15, height: 15)
-            } else {
-                Text(fileIcon(s.name)).font(.system(size: 15))
-            }
-            Text(s.name).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
-            unstageButton(s)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(.primary.opacity(0.06)))
-        .frame(maxWidth: 200)
-    }
-
-    private func uploadRing(_ progress: Double) -> some View {
-        ZStack {
-            Circle().stroke(.white.opacity(0.45), lineWidth: 3)
-            Circle()
-                .trim(from: 0, to: max(0.03, progress))
-                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .animation(.linear(duration: 0.1), value: progress)
-        }
-        .shadow(color: .black.opacity(0.4), radius: 2)
-    }
-
-    private func unstageButton(_ s: Staged) -> some View {
-        Button {
-            onUnstage(s)
-        } label: {
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 15))
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, .gray)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Remove \(s.name)")
-    }
-
-    private var composerRow: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            // The web composer's "+": stage photos and allowlisted documents.
-            // The container passes nil in a default-command thread (To-do) —
-            // text-only surface, matching the web and iOS composers.
-            if let onPickFiles {
-                Button(action: onPickFiles) {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 28)) // same weight as the send button
-                        // Messages.app: a real glyph on the disc — white in
-                        // dark mode, dark grey in light — not the knocked-out
-                        // transparent plus the monochrome fill gave.
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(scheme == .dark ? Color.white : Color(white: 0.3),
-                                         .tertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Attach files")
-                .padding(.bottom, 4)
-            }
-            // ONE pill around attachments and text, the Messages read: what's
-            // staged and what's typed are visibly the same message.
-            VStack(alignment: .leading, spacing: 0) {
-                if !staged.isEmpty {
-                    stagedChips
-                }
-                // The NSTextView-backed field (MacComposerField): a real caret —
-                // mid-text typeahead, Shift/⌥+Return newlines AT the caret (#819),
-                // caret-preserving splices — and the base the rich stages of #890
-                // build on. Plain text at this stage. Typeahead keys route through
-                // the handlers: ↑↓ move, Tab/Return accept, Esc dismisses — Return
-                // falls through to send when no menu is up; ↑ on an empty draft
-                // edits the last message.
-                MacComposerField(
-                    text: $draft,
-                    focused: $composerFocused,
-                    height: $composerHeight,
-                    caret: $composerCaret,
-                    placeholder: placeholder,
-                    fontSize: chatFontSize, // the feed's reading size, like the web composer
-                    // Queued behind an upload = the message is committed; editing
-                    // what's about to auto-send would race it.
-                    isDisabled: sendQueued,
-                    formatAsYouType: formatAsYouType,
-                    controller: controller,
-                    onSend: onSend,
-                    onMoveUp: {
-                        if !taItems.isEmpty {
-                            taIndex = (taIndex + taItems.count - 1) % taItems.count
-                            return true
-                        }
-                        if draft.isEmpty, editingID == nil { return onEditLatest() }
-                        return false
-                    },
-                    onMoveDown: {
-                        guard !taItems.isEmpty else { return false }
-                        taIndex = (taIndex + 1) % taItems.count
-                        return true
-                    },
-                    onAccept: {
-                        guard !taItems.isEmpty, let token = taToken else { return false }
-                        pick(taItems[taIndex], token: token)
-                        return true
-                    },
-                    onEscape: {
-                        if !taItems.isEmpty {
-                            taToken = nil
-                            taItems = []
-                            return true
-                        }
-                        // Deeper Escape layers belong to the container (the
-                        // main bar peels an open command panel here, before
-                        // its reply/edit banners).
-                        return onEscapeFallback()
-                    },
-                    onStagePaste: onStagePaste,
-                    onStageDrop: onStageDrop
-                )
-                    // The field's height is pushed by the field itself (measured
-                    // 1–9 lines) — SwiftUI never re-asks a representable when only
-                    // its content changes.
-                    .frame(height: composerHeight)
-                    // Claim the row's full width (the + and send buttons keep
-                    // their fixed sizes) — without this the HStack centres a
-                    // short pill around the representable's measured width.
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    // Regaining the app drops the caret into the message box, the
-                    // same courtesy the webview shell extends (focusComposer) —
-                    // but ONLY from the pane actually on screen (every instance's
-                    // pane stays mounted at opacity 0, and their writes were
-                    // stealing focus from the visible composer), never over an
-                    // open ⌘K palette (its own handler re-asserts its field), and
-                    // from the CHANNEL's bar rather than an open thread's
-                    // (focusOnActivate — you come back to the conversation, not
-                    // to the reply you were parked in).
-                    .onReceive(NotificationCenter.default.publisher(
-                        for: NSApplication.didBecomeActiveNotification)) { _ in
-                        guard focusOnActivate, !app.showPalette else { return }
-                        DispatchQueue.main.async {
-                            if !app.showPalette { composerFocused = true }
-                        }
-                    }
-                    // Focus on open — asserted again a beat later AND when the
-                    // feed reveals: a FocusState write in onAppear races the
-                    // freshly-inserted (still invisible) field and loses.
-                    .onAppear {
-                        guard isActive else { return }
-                        composerFocused = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                            if isActive { composerFocused = true }
-                        }
-                    }
-                    .onChange(of: settled) { _, isSettled in
-                        if isSettled, isActive { composerFocused = true }
-                    }
-            }
-            // The web composer: a bordered pill on the panel background,
-            // not a filled grey field.
-            .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
-                .fill(.background))
-            .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
-                .strokeBorder(.quaternary, lineWidth: 1))
-            Button(action: onSend) {
-                if sendQueued {
-                    // Queued behind an in-flight upload — the web's .send-waiting.
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 28, height: 28)
-                } else {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(hasContent ? AnyShapeStyle(Color.accentColor)
-                                                    : AnyShapeStyle(.tertiary))
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(!hasContent)
-            .accessibilityLabel("Send")
-            .padding(.bottom, 4)
-        }
-        // Messages.app gives the input pill real breathing room below — the
-        // old 6pt read as cramped against the window edge.
-        .padding(EdgeInsets(top: 8, leading: 10, bottom: 12, trailing: 10))
-    }
-
-    // The container's send path keeps its own twin (fireQueuedSend) — both
-    // read the same draft + staged, so they can't disagree.
-    private var hasContent: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !staged.isEmpty
-    }
-
-    private func composerBanner(_ title: String, detail: String?, cancelLabel: String,
-                                onCancel: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 12, weight: .semibold))
-                if let detail, !detail.isEmpty {
-                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer()
-            Button(action: onCancel) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.tertiary)
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(ownsCancelKey ? .cancelAction : nil)
-            .accessibilityLabel(cancelLabel)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        // Opaque panel card: the banner floats over the feed since the inset
-        // lost its .bar slab, and messages/typing showed straight through it.
-        // A stroked edge, NOT a shadow — a shadow inside safeAreaInset made
-        // the hosted scroll content vanish entirely on macOS.
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(theme.panel.resolved(scheme)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(.primary.opacity(0.10)))
-        .padding(.horizontal, 10)
-        .padding(.top, 6)
     }
 }

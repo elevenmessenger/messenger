@@ -71,6 +71,16 @@ public final class MessageHoverTracker: ObservableObject {
         setHovered(id, displacing: true)
     }
 
+    /// 🤖 For a surface that hit-tests its own rows (the Mac feed's AppKit
+    /// table, whose rows live in separate hosting views and so share no
+    /// coordinate space with a tracking view): the row under the pointer, or
+    /// nil once it has left. Rows still register; they need no rects.
+    public func pointerOverRow(_ id: Int64?, in window: NSWindow?) {
+        lastPoint = nil
+        if id != nil, let window { claim(window) }
+        setHovered(id, displacing: true)
+    }
+
     func row(at point: CGPoint) -> Int64? {
         rows.first { $0.value.contains(point) }?.key
     }
@@ -234,6 +244,12 @@ public extension View {
     // reply-thread pane) follows.
     func messageHoverActive(_ active: Bool) -> some View {
         environment(\.messageHoverActive, active)
+    }
+
+    // 🤖 Hands rows a tracker that something else drives (pointerOverRow) —
+    // for rows hosted outside the surface's SwiftUI tree, like table cells.
+    func messageHoverTracker(_ tracker: MessageHoverTracker) -> some View {
+        environment(\.messageHoverTracker, tracker)
     }
 
     // 🤖 Marks a scrolling list's CONTENT as one hover surface: put it on the

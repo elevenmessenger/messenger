@@ -28,6 +28,7 @@
 //                                  it: a class (FeedPerfGateTests) or Class/testName
 //   ./tools/dev test go [args]     Run Go tests only (args forwarded to go test,
 //                                  e.g. -run TestFoo ./internal/bot)
+//   ./tools/dev test iosfeed [T…]  iPhone feed tests in a simulator (ios/LChatFeedTests)
 //   ./tools/dev perf mac [T…] [--against <sha>]
 //                                  Mac feed perf matrix (docs/performance.md): main-
 //                                  thread CPU + rows built per trigger × theme × rows,
@@ -543,6 +544,50 @@ const commands = {
   // FeedScaleTests (2026-10-04), then after the perf gates. Every class
   // passes alone and in pairs; the cause is not found. A separate process
   // keeps a red run meaning a real failure (docs/performance.md).
+  // The iPhone feed's in-process tests (ios/LChatFeedTests): the real
+  // StockChatFeed in a simulator window over a fake model. Args narrow it to
+  // classes or Class/testName.
+  "test iosfeed": () => {
+    if (needsXcodegen()) {
+      console.log("Generating Xcode project...");
+      run("xcodegen", ["generate"], { cwd: IOS_DIR });
+    }
+    // Its own simulator, so a run never disturbs one another project is using.
+    const simName = "Eleven feed tests";
+    const simctl = (...a) => spawnSync("xcrun", ["simctl", ...a], { encoding: "utf8" });
+    const devices = () => Object.values(JSON.parse(simctl("list", "devices", "available", "-j").stdout).devices).flat();
+    let device = devices().find((d) => d.name === simName);
+    if (!device) {
+      const type = JSON.parse(simctl("list", "devicetypes", "-j").stdout).devicetypes
+        .find((t) => t.name.startsWith("iPhone") && !t.name.includes("SE") && !t.name.includes("Air")); // newest first
+      if (!type || simctl("create", simName, type.identifier).status !== 0) {
+        console.error("Couldn't create an iPhone simulator — check Xcode ▸ Settings ▸ Components has an iOS runtime.");
+        process.exit(1);
+      }
+      device = devices().find((d) => d.name === simName);
+    }
+    const only = (cmdArgs.length ? cmdArgs.map((a) => `LChatFeedTests/${a}`) : ["LChatFeedTests"]);
+    console.log(`Running iPhone feed tests on ${device.name}...`);
+    const result = spawnSync("xcodebuild", [
+      "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
+      "-scheme", "LChat",
+      "-destination", `platform=iOS Simulator,id=${device.udid}`,
+      "-derivedDataPath", path.join(IOS_DIR, "build-iosfeed"),
+      ...only.map((o) => `-only-testing:${o}`),
+      "test",
+    ], { cwd: IOS_DIR, encoding: "utf8", env: goEnv(), maxBuffer: 256 * 1024 * 1024 });
+    const lines = (result.stdout || "").split("\n");
+    const failed = lines.filter((l) => l.includes("error:") || (l.includes("Test Case") && l.includes("failed")));
+    const passed = lines.filter((l) => l.includes("Test Case") && l.includes("passed"));
+    console.log(`${passed.length} passed, ${failed.length} failure lines`);
+    if (result.status !== 0) {
+      console.error(failed.slice(0, 40).join("\n") || result.stderr || "");
+      console.error("iPhone feed tests failed!");
+      process.exit(result.status ?? 1);
+    }
+    console.log("✓ iPhone feed tests passed");
+  },
+
   "test macfeed": () => {
     const runs = cmdArgs.length
       ? [{ only: cmdArgs.map((a) => `LChatMacFeedTests/${a}`) }]
