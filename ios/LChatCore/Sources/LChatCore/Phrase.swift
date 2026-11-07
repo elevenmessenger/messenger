@@ -160,7 +160,10 @@ public enum Phrase {
                                    info: Data(info.utf8), outputByteCount: 32)
         }
         let lookup = hkdf(infoLookup).withUnsafeBytes { Data($0) }.base64urlEncodedString()
-        let authSeed = hkdf(infoAuth).withUnsafeBytes { Data($0) }
+        var authSeed = hkdf(infoAuth).withUnsafeBytes { Data($0) }
+        // The seed bytes we hold are zeroed once the key is built; CryptoKit
+        // keeps its own copy inside the key, dropped with Keys.
+        defer { authSeed.resetBytes(in: 0..<authSeed.count) }
         return Keys(lookupID: lookup,
                     authKey: try Curve25519.Signing.PrivateKey(rawRepresentation: authSeed),
                     kek: hkdf(infoKEK))
@@ -228,11 +231,14 @@ public enum Phrase {
     /// Add (or replace) the phrase: its wrap in the keys map, its saved-on
     /// date INSIDE the encrypted object (obj.phrase = { added }) — never in
     /// the clear header. Every other entry and field rides through untouched.
+    /// `tag` is the account's password-manager tag (below): set only when
+    /// the vault has none — made once, never changed afterwards.
     public static func withPhraseWrap(obj: [String: Any], keys: [String: String], wrap: String,
-                                      added: Double) -> (obj: [String: Any], keys: [String: String]) {
+                                      added: Double, tag: String = "") -> (obj: [String: Any], keys: [String: String]) {
         var obj = obj
         var keys = keys
         obj["phrase"] = ["added": added] as [String: Any]
+        if !tag.isEmpty, accountTag(of: obj).isEmpty { obj["accountTag"] = tag }
         keys[entry] = wrap
         return (obj, keys)
     }
@@ -244,6 +250,47 @@ public enum Phrase {
         obj.removeValue(forKey: "phrase")
         keys.removeValue(forKey: entry)
         return (obj, keys)
+    }
+
+    // ---- the password-manager username (decision 8, amended) -------------------
+
+    /// "Eleven account · K7QX". A fixed "Eleven account" would let a second
+    /// account's phrase overwrite the first in managers that key entries by
+    /// username; the tag is random, per account, and means nothing outside
+    /// it — it rides INSIDE the encrypted vault (obj.accountTag), made once
+    /// and kept by every writer (phrase.js newAccountTag/accountTagOf).
+    static let tagAlphabet = Array("ABCDEFGHJKMNPQRSTVWXYZ23456789") // no 0/O, 1/I/L, U
+
+    /// Four uniform characters: bytes ≥ 240 (= 8·30) are discarded, so
+    /// `b % 30` carries no modulo bias. `rand` is injectable for tests.
+    public static func newAccountTag(_ rand: () -> UInt8 = Phrase.secureByte) -> String {
+        var out = ""
+        while out.count < 4 {
+            let b = rand()
+            if b < 240 { out.append(tagAlphabet[Int(b % 30)]) }
+        }
+        return out
+    }
+
+    public static func secureByte() -> UInt8 {
+        var b: UInt8 = 0
+        precondition(SecRandomCopyBytes(kSecRandomDefault, 1, &b) == errSecSuccess,
+                     "Phrase: the system random source failed")
+        return b
+    }
+
+    /// The vault's tag (^[A-Z0-9]{4}$), or "" when it has none or a bad one.
+    public static func accountTag(of obj: [String: Any]) -> String {
+        guard let t = obj["accountTag"] as? String, t.unicodeScalars.count == 4,
+              t.unicodeScalars.allSatisfy({ ("A"..."Z").contains($0) || ("0"..."9").contains($0) })
+        else { return "" }
+        return t
+    }
+
+    /// The hidden username the save step files the phrase under.
+    public static func username(tag: String) -> String {
+        let base = PhraseCopy.t("save.username")
+        return tag.isEmpty ? base : base + " · " + tag
     }
 
     /// The phrase's saved-on time (epoch ms), 0 when unknown.

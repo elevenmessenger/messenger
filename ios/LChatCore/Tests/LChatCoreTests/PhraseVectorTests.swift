@@ -81,6 +81,11 @@ final class PhraseVectorTests: XCTestCase {
             let mine = try XCTUnwrap(Data(base64urlEncoded:
                 try Phrase.sign(keys, purpose: .login, challengeB64u: challengeB64, rpID: rpID)))
             XCTAssertTrue(pub.isValidSignature(mine, for: msg), "our sig verifies \(input)")
+            // The register-purpose signature verifies under the same key.
+            let regMsg = try Phrase.authMessage(purpose: .register, challenge: challenge, rpID: rpID)
+            let webReg = try XCTUnwrap(Data(base64urlEncoded: try XCTUnwrap(c["sig_register"])))
+            XCTAssertTrue(pub.isValidSignature(webReg, for: regMsg), "the web's sig_register verifies \(input)")
+            XCTAssertFalse(pub.isValidSignature(webReg, for: msg), "a register sig is no login sig")
             // Purpose and RP are bound in: the same signature fails elsewhere.
             XCTAssertFalse(pub.isValidSignature(mine, for:
                 try Phrase.authMessage(purpose: .register, challenge: challenge, rpID: rpID)))
@@ -294,7 +299,8 @@ final class PhraseVectorTests: XCTestCase {
         let keys = ["device/AAAAAAAAAAAAAAAAAAAAAA": "w", "credOpen": "w", "phrase/v1": "w", "future/x": "w"]
         let anchors = [HomeClient.AnchorEntry(kind: "passkey", id: "credSignsOnly"),
                        HomeClient.AnchorEntry(kind: "passkey", id: "credOpen"),
-                       HomeClient.AnchorEntry(kind: "siwa", id: "s")]
+                       HomeClient.AnchorEntry(kind: "siwa", id: "s"),
+                       HomeClient.AnchorEntry(kind: "phrase", id: "phrase")]
         let ways = HomeSync.unlockWays(obj: obj, keys: keys, anchors: anchors, currentID: "", version: "4")
         XCTAssertEqual(ways.rows.map(\.label), ["Safari on Mac"])
         XCTAssertEqual(ways.passwordManager, [
@@ -307,6 +313,35 @@ final class PhraseVectorTests: XCTestCase {
         XCTAssertTrue(ways.saved)
         XCTAssertEqual(ways.unlockCount, 4)
         XCTAssertFalse(HomeSync.unlockWays(obj: [:], keys: [:], anchors: [], currentID: "", version: "0").saved)
+        // Home's listing is the truth: a wrap without a phrase row isn't a phrase…
+        XCTAssertFalse(HomeSync.unlockWays(obj: obj, keys: keys, anchors: Array(anchors.prefix(3)),
+                                           currentID: "", version: "4").hasPhrase)
+        // …and only an unloaded listing lets the vault's wrap stand in.
+        XCTAssertTrue(HomeSync.unlockWays(obj: obj, keys: keys, anchors: nil, currentID: "", version: "4").hasPhrase)
+    }
+
+    func testAccountTag() {
+        // Bytes ≥ 240 are discarded; the rest index b % 30.
+        var bytes: [UInt8] = [240, 255, 0, 29, 30, 239]
+        let tag = Phrase.newAccountTag { bytes.removeFirst() }
+        XCTAssertEqual(tag, "A9A9")
+        XCTAssertTrue(bytes.isEmpty)
+        for _ in 0..<50 {
+            let t = Phrase.newAccountTag()
+            XCTAssertEqual(Phrase.accountTag(of: ["accountTag": t]), t)
+            XCTAssertTrue(t.allSatisfy { "ABCDEFGHJKMNPQRSTVWXYZ23456789".contains($0) })
+        }
+        XCTAssertEqual(Phrase.accountTag(of: ["accountTag": "k7qx"]), "")
+        XCTAssertEqual(Phrase.accountTag(of: ["accountTag": "K7QXZ"]), "")
+        XCTAssertEqual(Phrase.username(tag: "K7QX"), "Eleven account · K7QX")
+        XCTAssertEqual(Phrase.username(tag: ""), "Eleven account")
+        // Made once, never changed: a vault's tag survives a replace.
+        let first = Phrase.withPhraseWrap(obj: [:], keys: [:], wrap: "w", added: 1, tag: "K7QX")
+        XCTAssertEqual(Phrase.accountTag(of: first.obj), "K7QX")
+        let again = Phrase.withPhraseWrap(obj: first.obj, keys: first.keys, wrap: "w2", added: 2, tag: "ZZZZ")
+        XCTAssertEqual(Phrase.accountTag(of: again.obj), "K7QX")
+        // Removing the phrase keeps the tag (it names the account, not the phrase).
+        XCTAssertEqual(Phrase.accountTag(of: Phrase.withoutPhrase(obj: again.obj, keys: again.keys).obj), "K7QX")
     }
 
     // ---- home's answers, the proof pocket, the field's brake --------------------
@@ -320,6 +355,9 @@ final class PhraseVectorTests: XCTestCase {
         XCTAssertEqual(HomeClient.phraseError(status: 409, text: "version conflict"), .vaultChanged)
         XCTAssertEqual(HomeClient.phraseError(status: 409, text: "That phrase is already in use — make a new one"),
                        .phraseTaken)
+        XCTAssertEqual(HomeClient.phraseError(status: 409, text: "that's the last way into this account — add another way to sign in before removing it"),
+                       .lastWayIn)
+        XCTAssertEqual(HomeClient.phraseError(status: 404, text: "no phrase on this account"), .noPhrase)
         XCTAssertEqual(HomeClient.phraseError(status: 500, text: "db error"), .failed(500, "db error"))
     }
 

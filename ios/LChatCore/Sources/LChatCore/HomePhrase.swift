@@ -30,8 +30,11 @@ public enum PhraseError: Error, Equatable {
     case phraseTaken
     /// No saved vault yet — a phrase is only ever made where one exists.
     case notSaved
-    /// Removing it would leave nothing that can open the spaces.
+    /// Removing it would leave nothing that can open the spaces (or no way
+    /// into the account at all — home's last-method guard).
     case lastWayIn
+    /// 404 from remove: home has no phrase on this account (already gone).
+    case noPhrase
     case failed(Int, String)
 
     /// The member-facing line for a make/remove failure (home.js's words).
@@ -44,7 +47,7 @@ public enum PhraseError: Error, Equatable {
         case .lastWayIn: return "That’s the only thing that can open your spaces — add another way to unlock before removing it."
         case .rateLimited: return PhraseCopy.t("signin.rateLimited")
         case .notMatched: return PhraseCopy.t("signin.notMatched")
-        case .vaultChanged, .failed: return "Couldn’t save your phrase — try again."
+        case .vaultChanged, .failed, .noPhrase: return "Couldn’t save your phrase — try again."
         }
     }
 }
@@ -134,6 +137,7 @@ extension HomeClient {
         case 409 where t.contains("version conflict"): return .vaultChanged
         case 409 where t.contains("already in use"): return .phraseTaken
         case 409 where t.contains("last way"): return .lastWayIn
+        case 404: return .noPhrase
         default: return .failed(status, text)
         }
     }
@@ -147,7 +151,8 @@ extension HomeClient {
 /// persistence: a proof is a 5-minute "you just proved it's you", never
 /// worth writing down. Adding or removing a phrase spends one; a link token
 /// alone never may.
-@MainActor
+/// Lock-guarded rather than actor-bound so sign-out's wipe (AppReset, any
+/// thread) can empty it too.
 public enum HomeCeremonyProof {
     /// stateless.go's ceremonyWindow.
     public static let lifetime: TimeInterval = 5 * 60
@@ -155,21 +160,24 @@ public enum HomeCeremonyProof {
     /// so making one never outlives it (home.js PHRASE_PROOF_MIN_MS).
     public static let minimumForMaking: TimeInterval = 3 * 60
 
-    private static var held: (proof: String, expires: Date)?
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var held: (proof: String, expires: Date)?
 
     /// Keep a freshly minted proof (nil/empty ignored).
     public static func note(_ proof: String?, now: Date = Date()) {
         guard let proof, !proof.isEmpty else { return }
-        held = (proof, now.addingTimeInterval(lifetime))
+        lock.withLock { held = (proof, now.addingTimeInterval(lifetime)) }
     }
 
     /// The proof when it has at least `minimum` left, else nil.
     public static func fresh(minimum: TimeInterval = 0, now: Date = Date()) -> String? {
-        guard let held, held.expires.timeIntervalSince(now) > minimum else { return nil }
-        return held.proof
+        lock.withLock {
+            guard let held, held.expires.timeIntervalSince(now) > minimum else { return nil }
+            return held.proof
+        }
     }
 
-    public static func drop() { held = nil }
+    public static func drop() { lock.withLock { held = nil } }
 }
 
 // ---- the vault side ----------------------------------------------------------------
@@ -193,12 +201,23 @@ extension HomeSync {
     }
 
     public static func sealedOptions(token: String, client: HomeClient = HomeClient()) async -> SealedOptions {
+        async let anchorList = try? client.anchors(token: token)
         guard let fetch = try? await client.fetchBlob(token: token),
               let keys = try? HomeCrypto.unpack(fetch.bytes).keys else {
+            _ = await anchorList
             return SealedOptions(phrase: false, passwordManager: false)
         }
-        return SealedOptions(phrase: Phrase.hasEntry(keys),
+        // Home's listing is the truth that a phrase exists; the wrap is what
+        // makes it able to open THIS vault — offer it only with both.
+        let serverHas = Self.serverHasPhrase(await anchorList ?? [])
+        return SealedOptions(phrase: serverHas && Phrase.hasEntry(keys),
                              passwordManager: keys.keys.contains { HomeDeviceKey.kind(of: $0) == .passkey })
+    }
+
+    /// GET /api/anchors lists {kind:"phrase", id:"phrase"} when the account
+    /// has one (home/anchors.go) — the server's truth, not the vault's guess.
+    public static func serverHasPhrase(_ anchors: [HomeClient.AnchorEntry]) -> Bool {
+        anchors.contains { $0.kind == "phrase" }
     }
 
     /// The sealed landing's phrase unlock: open THIS account's stored vault
@@ -247,10 +266,10 @@ extension HomeSync {
             return UnlockWays(rows: [], passwordManager: [], hasPhrase: false, phraseAdded: 0,
                               others: 0, saved: false, unlockCount: 0)
         }
-        let anchors = (try? await client.anchors(token: session.token)) ?? []
+        let anchors = try? await client.anchors(token: session.token)
         guard let fetch = try await client.fetchBlob(token: session.token) else {
-            return UnlockWays(rows: [], passwordManager: passwordManagerKeys(anchors: anchors, keys: [:], obj: [:]),
-                              hasPhrase: false, phraseAdded: 0, others: 0, saved: false, unlockCount: 0)
+            return UnlockWays(rows: [], passwordManager: passwordManagerKeys(anchors: anchors ?? [], keys: [:], obj: [:]),
+                              hasPhrase: serverHasPhrase(anchors ?? []), phraseAdded: 0, others: 0, saved: false, unlockCount: 0)
         }
         let obj = try HomeVault.openRawObject(fetch.bytes, dek: dek)
         let keys = try HomeCrypto.unpack(fetch.bytes).keys
@@ -258,14 +277,15 @@ extension HomeSync {
                           version: fetch.version)
     }
 
-    /// The pure grouping (unit-tested).
-    static func unlockWays(obj: [String: Any], keys: [String: String], anchors: [HomeClient.AnchorEntry],
+    /// The pure grouping (unit-tested). `anchors` nil = the listing didn't
+    /// load; only then does the vault's wrap stand in for home's truth.
+    static func unlockWays(obj: [String: Any], keys: [String: String], anchors: [HomeClient.AnchorEntry]?,
                            currentID: String, version: String) -> UnlockWays {
         let rows = HomeDeviceRemoval.rows(obj: obj, keys: keys, currentID: currentID)
         let others = keys.keys.filter { HomeDeviceKey.kind(of: $0) == .unknown && $0 != Phrase.entry }.count
         return UnlockWays(rows: rows,
-                          passwordManager: passwordManagerKeys(anchors: anchors, keys: keys, obj: obj),
-                          hasPhrase: Phrase.hasEntry(keys),
+                          passwordManager: passwordManagerKeys(anchors: anchors ?? [], keys: keys, obj: obj),
+                          hasPhrase: anchors.map(serverHasPhrase) ?? Phrase.hasEntry(keys),
                           phraseAdded: Phrase.addedAt(obj: obj),
                           others: others,
                           saved: version != "0",
@@ -288,8 +308,10 @@ extension HomeSync {
     /// it WITH the vault write that carries the wrap (one server step). Re-read
     /// and re-applied on a save race, so another device's save is never lost.
     /// `proof` must be fresh (HomeCeremonyProof) — a link token alone never may.
+    /// `tag` is the password-manager tag the save step showed
+    /// (phraseAccountTag); a vault that already has one keeps it.
     @discardableResult
-    public static func registerPhrase(_ keys: Phrase.Keys, proof: String,
+    public static func registerPhrase(_ keys: Phrase.Keys, proof: String, tag: String,
                                       session: HomeSession? = HomeSessionStore.load(),
                                       client: HomeClient = HomeClient()) async throws -> String {
         guard let session, let dek = session.dek else { throw PhraseError.notSaved }
@@ -300,7 +322,7 @@ extension HomeSync {
             guard let fetch = fetched, fetch.version != "0" else { throw PhraseError.notSaved }
             let obj = try HomeVault.openRawObject(fetch.bytes, dek: dek)
             let map = try HomeCrypto.unpack(fetch.bytes).keys
-            let next = Phrase.withPhraseWrap(obj: obj, keys: map, wrap: wrap, added: nowMS)
+            let next = Phrase.withPhraseWrap(obj: obj, keys: map, wrap: wrap, added: nowMS, tag: tag)
             let sealed = try HomeVault.sealRawObject(next.obj, keys: next.keys, dek: dek)
             do {
                 return try await client.phraseRegister(keys, token: session.token, proof: proof,
@@ -312,8 +334,25 @@ extension HomeSync {
         throw PhraseError.vaultChanged
     }
 
-    /// Remove the phrase: drop its wrap and retire it in one server step,
-    /// re-read and re-applied on a save race; never the last way in.
+    /// The password-manager tag the save step files the phrase under: the
+    /// vault's own when it has one (made once, never changed), else a fresh
+    /// one that the save will write. "" when the vault can't be read — the
+    /// save step then shows the plain "Eleven account".
+    public static func phraseAccountTag(session: HomeSession? = HomeSessionStore.load(),
+                                        client: HomeClient = HomeClient()) async -> String {
+        guard let session, let dek = session.dek,
+              let fetch = try? await client.fetchBlob(token: session.token),
+              let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else { return Phrase.newAccountTag() }
+        let have = Phrase.accountTag(of: obj)
+        return have.isEmpty ? Phrase.newAccountTag() : have
+    }
+
+    /// Remove the phrase. ALWAYS shuts the door at home first — POST
+    /// /api/phrase/remove carries the wrap-less re-sealed vault, so the
+    /// phrase stops signing in and stops unlocking in one step. A save race
+    /// (409 version conflict) re-reads and re-applies; 409 "last way" is the
+    /// last-way-in guard; 404 means home has no phrase already — then any
+    /// wrap still in the vault is dropped with a plain blob write.
     public static func removePhrase(proof: String, session: HomeSession? = HomeSessionStore.load(),
                                     client: HomeClient = HomeClient()) async throws {
         guard let session, let dek = session.dek else { throw PhraseError.failed(0, "") }
@@ -323,7 +362,6 @@ extension HomeSync {
             guard let fetch = fetched else { throw PhraseError.failed(0, "") }
             let obj = try HomeVault.openRawObject(fetch.bytes, dek: dek)
             let map = try HomeCrypto.unpack(fetch.bytes).keys
-            guard Phrase.hasEntry(map) else { return }
             let next = Phrase.withoutPhrase(obj: obj, keys: map)
             guard !next.keys.isEmpty else { throw PhraseError.lastWayIn }
             let sealed = try HomeVault.sealRawObject(next.obj, keys: next.keys, dek: dek)
@@ -333,6 +371,13 @@ extension HomeSync {
                 return
             } catch PhraseError.vaultChanged {
                 continue
+            } catch PhraseError.noPhrase {
+                // Already gone at home. Leave no stale wrap behind.
+                guard Phrase.hasEntry(map) else { return }
+                if (try? await client.putBlob(token: session.token, bytes: sealed, ifMatch: fetch.version)) != nil {
+                    return
+                }
+                continue // nil = a 409 race (or transport) — re-read and try again
             }
         }
         throw PhraseError.vaultChanged
