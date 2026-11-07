@@ -1,9 +1,9 @@
 // 🤖 Phrase sign-in — every string the phrase surfaces show, in one place.
 // These are the words Paul signed off in the phrase mockups (docs/
 // onboarding-flows/phrase, "Copy table", 2026-11-05/07): change one here
-// only with the same sign-off. The natives carry the same strings (LChatCore
-// PhraseCopy.swift), and home/test/phrasecopy.test.mjs pins the two
-// together, so a reworded string can't drift between web and app.
+// only with the same sign-off. The native apps carry the same strings, and
+// a test pins the two together, so a reworded string can't drift between
+// web and app.
 //
 // Voice rules this table already obeys (CLAUDE.md): sentence case, lock-and-
 // key words, never "passkey" or "backup" in new copy (decision 12 leaves the
