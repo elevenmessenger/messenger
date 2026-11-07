@@ -15,6 +15,8 @@
 #   ./deploy/ops carloku fleet place    [--apply]      create the app ON the fleet — after the first box joined
 #   ./deploy/ops carloku fleet move     <host> --box <ssh alias> --to <ip> [--apply]
 #                                                      one space: off our router, onto the fleet box, by DNS
+#   ./deploy/ops carloku fleet rollback <host> --box <ssh alias> [--apply]
+#                                                      undo a move: DNS back, lchat readopt, record deleted
 #
 # ORDER (found by `plan`, 2026-10-26): every space's A record points at
 # elevenbox; kepler serves none directly (it is a mesh peer). So kepler goes
@@ -33,12 +35,14 @@
 # our router parked, and the lease means the two can never both be writing.
 # `move` therefore refuses to flip DNS while the lease is still held.
 #
-# ROLLBACK GAP — read before moving a real space. Step 2 of `move` is
-# `lchat remove`, and the only way back today is `lchat add-instance`, which
-# REWRITES /data/<host>.env (push-relay token, home origin…) — lossy. So
-# `move` refuses any space not flagged as a canary until a lossless
-# re-adopt verb exists (CARLOKU_MOVE_REAL=1 overrides, deliberately). The
-# first moves are drills: a canary created on the production box with
+# ROLLBACK: `fleet rollback <host> --box <alias>` undoes a move — the A
+# record goes (the wildcard takes the space back), `lchat readopt` restores
+# the route on the old box from its KEPT env (losslessly: add-instance would
+# rewrite it), with the route facts `move` recorded, and the Carloku record is
+# deleted. `move` still refuses a space that isn't flagged as a canary until
+# a drill has proven the round trip (CARLOKU_MOVE_REAL=1 overrides,
+# deliberately): the first moves are drills on a canary created on the
+# production box with
 # `LCHAT_CANARY_BOX=elevenbox LCHAT_CANARY_DOMAIN=11ch.at ops canary create`.
 #
 # The Carloku deployment's own values, public and the same for every box:
@@ -89,7 +93,7 @@ carlos() { command "$CARLOS_BIN" "$@"; }
 
 die() { echo "ops carloku fleet: $*" >&2; exit 1; }
 say() { echo "ops carloku fleet: $*"; }
-usage() { sed -n '8,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '8,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 verb="${1:-}"; [ $# -gt 0 ] && shift
 APPLY="" BOX="" TO="" ARG="" WITH_DNS="" OPEN_WEB=""
@@ -362,7 +366,7 @@ move)
   [ -n "$row" ] || die "$BOX doesn't route $host (lchat instances) — wrong box, or already moved"
   canary="$(printf '%s\n' "$row" | awk '{print $6}')"
   if [ "$canary" != "canary" ] && [ -z "${CARLOKU_MOVE_REAL:-}" ]; then
-    die "$host is a real space and rollback is lossy today (see this script's header) — drill on a canary first, or CARLOKU_MOVE_REAL=1"
+    die "$host is a real space — drill move + rollback on a canary first, then CARLOKU_MOVE_REAL=1 (see this script's header)"
   fi
   umask 077; mkdir -p "$HOME/secrets"
   printf '%s\n' "$row" > "$HOME/secrets/carloku-move-$host.route"
@@ -386,7 +390,7 @@ move)
   if [ -n "$APPLY" ]; then
     deadline=$(( $(date +%s) + 1200 ))
     while lease_held "$host"; do
-      [ "$(date +%s)" -lt "$deadline" ] || die "lease still held after 20m — investigate before flipping DNS (rollback: re-add the route on $BOX)"
+      [ "$(date +%s)" -lt "$deadline" ] || die "lease still held after 20m — investigate before flipping DNS (rollback: fleet rollback $host --box $BOX)"
       printf '.'; sleep 30
     done; echo
   fi
@@ -407,11 +411,45 @@ move)
   if [ -n "$APPLY" ]; then
     deadline=$(( $(date +%s) + 600 ))
     until curl -fsS --max-time 15 --resolve "$host:443:$TO" -D - -o /dev/null "https://$host/api/version" 2>/dev/null | grep -qi '^x-carlos-version'; do
-      [ "$(date +%s)" -lt "$deadline" ] || die "$TO isn't serving $host after 10m — rollback: delete the A record, re-add the route on $BOX"
+      [ "$(date +%s)" -lt "$deadline" ] || die "$TO isn't serving $host after 10m — rollback: fleet rollback $host --box $BOX"
       printf '.'; sleep 15
     done; echo
-    say "$host is on the fleet. Rollback: delete its A record (the wildcard takes it back) and re-add the route on $BOX."
+    say "$host is on the fleet. Undo: ./deploy/ops carloku fleet rollback $host --box $BOX --apply"
   fi
+  ;;
+
+rollback)
+  host="$ARG"
+  [ -n "$host" ] && [ -n "$BOX" ] || die "usage: fleet rollback <host> --box <old box ssh alias> [--apply]"
+  zone="$(zone_of "$host")"
+  [ -n "$zone" ] || die "$host isn't in a zone on the Eleven DNSimple account — revert its DNS by hand"
+  label="${host%."$zone"}"
+  facts="$HOME/secrets/carloku-move-$host.route"
+  [ -s "$facts" ] || die "no recorded route for $host ($facts) — move records it before removing; without it, pass the facts to lchat readopt by hand"
+  row="$(cat "$facts")"
+  # The columns `lchat instances` prints: host kind status version hibernate canary replication socket.
+  flags=""
+  [ "$(printf '%s' "$row" | awk '{print $5}')" = "yes" ] && flags="$flags --hibernate"
+  [ "$(printf '%s' "$row" | awk '{print $6}')" = "canary" ] && flags="$flags --canary"
+  repl="$(printf '%s' "$row" | awk '{print $7}')"
+  case "$repl" in stream|batched|daily) flags="$flags --replication $repl" ;; esac
+  say "roll $host back onto $BOX (recorded: $row)"
+  # 1. DNS first: no new request reaches the fleet box once its A record goes.
+  say "1/3 delete $host's A record (the *.$zone wildcard takes it back to $BOX)"
+  if [ -n "$APPLY" ]; then
+    dnsimple_token
+    rec="$(dns GET "/zones/$zone/records?name=$label&type=A" | jq -r '.data[0].id // empty')"
+    if [ -n "$rec" ]; then dns DELETE "/zones/$zone/records/$rec" >/dev/null; else say "  no specific A record — nothing to delete"; fi
+  else
+    echo "  would delete: $label.$zone A (DNSimple account $DNSIMPLE_ACCOUNT)"
+  fi
+  # 2. The route back, from the kept env — losslessly.
+  say "2/3 lchat readopt on $BOX:$flags"
+  run ssh "$BOX" "sudo -n /opt/lchat/lchat readopt $host$flags"
+  # 3. The Carloku record goes, so the fleet box stops serving it.
+  say "3/3 delete the instance record on $APP"
+  run carlos instances delete --account "$ACCOUNT" --app "$APP" --host "$host"
+  say "the S3 lease decides who writes: a request may 503 until the fleet box releases it (up to the 15-minute TTL)"
   ;;
 
 *) usage ;;

@@ -49,6 +49,7 @@ var subcommands = []subcommand{
 	// Standing a box up, and putting things on it.
 	{"bootstrap", "install/refresh this box's systemd units, /data, and the router"},
 	{"add-instance", "create a chat instance and route it"},
+	{"readopt", "put a removed instance back from its kept env, losslessly"},
 	{"add-service", "front an already-running backend on a unix socket"},
 	{"add-bot", "provision an instance's bot sidecar"},
 	{"add-hooks", "provision an instance's webhook-ingest sidecar"},

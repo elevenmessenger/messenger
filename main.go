@@ -174,6 +174,9 @@ func main() {
 		case "bootstrap":
 			runBootstrap(os.Args[2:])
 			return
+		case "readopt":
+			runReadopt(os.Args[2:])
+			return
 		case "add-instance":
 			runAddInstance(os.Args[2:])
 			return
