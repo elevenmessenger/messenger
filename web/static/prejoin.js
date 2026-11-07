@@ -94,11 +94,9 @@ export function prejoinStash({ frag, nonce, now }) {
 //   key=1         — home holds the key that opens their list, so the
 //                   silent save will work;
 //   home=<origin> — which home they signed in at ("Sign in somewhere
-//                   else"), validated to a bare https origin;
-//   🤖 sole=1     — beside key=1: this browser is the only thing that opens
-//                   their spaces, and they have no phrase (phrasenudge.js).
+//                   else"), validated to a bare https origin.
 export function readPrejoinReturn({ search, storedJSON, now }) {
-  const none = { returned: false, signedUp: false, anon: false, keyReady: false, soleKey: false, home: "", frag: "" };
+  const none = { returned: false, signedUp: false, anon: false, keyReady: false, home: "", frag: "" };
   const q = new URLSearchParams(search || "");
   const su = q.get("su") || "";
   if (!su) return none;
@@ -112,7 +110,6 @@ export function readPrejoinReturn({ search, storedJSON, now }) {
     signedUp: !anon,
     anon,
     keyReady: !anon && q.get("key") === "1",
-    soleKey: !anon && q.get("key") === "1" && q.get("sole") === "1",
     home: anon ? "" : validHomeOrigin(q.get("home") || ""),
     frag: String(stash.frag || ""),
   };

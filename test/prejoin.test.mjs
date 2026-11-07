@@ -66,7 +66,7 @@ test("round trip: stash then read back on a genuine return", () => {
   const stored = prejoinStash({ frag: "e1.SECRET~Ann~bkey", nonce: "n0nce", now });
   const r = readPrejoinReturn({ search: "?su=n0nce", storedJSON: stored, now: now + 5000 });
   assert.deepEqual(r, {
-    returned: true, signedUp: true, anon: false, keyReady: false, soleKey: false, home: "", frag: "e1.SECRET~Ann~bkey",
+    returned: true, signedUp: true, anon: false, keyReady: false, home: "", frag: "e1.SECRET~Ann~bkey",
   });
 });
 
@@ -86,17 +86,13 @@ test("readPrejoinReturn: key, home and anon marks", () => {
   assert.equal(at("?su=n&home=javascript:alert(1)").home, "");
   // Anonymous: returned (claim), but not signed up, no key, no home.
   const anon = at("?su=n&anon=1&key=1&home=" + encodeURIComponent("https://alt.example.org"));
-  assert.deepEqual(anon, { returned: true, signedUp: false, anon: true, keyReady: false, soleKey: false, home: "", frag: "f" });
-  // 🤖 sole=1 (the phrase nudge's fact) counts only beside key=1, never anon.
-  assert.equal(at("?su=n&key=1&sole=1").soleKey, true);
-  assert.equal(at("?su=n&sole=1").soleKey, false);
-  assert.equal(at("?su=n&anon=1&key=1&sole=1").soleKey, false);
+  assert.deepEqual(anon, { returned: true, signedUp: false, anon: true, keyReady: false, home: "", frag: "f" });
   // Marks without the nonce count for nothing.
   assert.equal(readPrejoinReturn({ search: "?anon=1&key=1", storedJSON: stored, now }).returned, false);
   assert.equal(readPrejoinReturn({ search: "?su=forged&key=1", storedJSON: stored, now }).keyReady, false);
 });
 
-const NONE = { returned: false, signedUp: false, anon: false, keyReady: false, soleKey: false, home: "", frag: "" };
+const NONE = { returned: false, signedUp: false, anon: false, keyReady: false, home: "", frag: "" };
 test("readPrejoinReturn: no marker, forged nonce, stale stash, clock skew", () => {
   const now = 1_000_000;
   const stored = prejoinStash({ frag: "f", nonce: "good", now });

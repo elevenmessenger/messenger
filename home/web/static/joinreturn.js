@@ -149,19 +149,15 @@ export function readJoinContextStash(json, now) {
 // withReturnMarks stamps the trip back: anon=1 ("Continue without signing
 // in"), or key=1 (this tab holds the key that opens the person's list, so the
 // space's silent save will work) and home=<this origin> (so the space
-// remembers where this person signs in). 🤖 sole=1 rides beside key=1 when
-// this browser is the ONLY thing that opens their spaces and there's no
-// phrase yet — the welcome's phrase nudge waits on it (web/static/
-// phrasenudge.js). The su= nonce already on the URL is what makes the space
-// believe any of it.
-export function withReturnMarks(url, { anon = false, key = false, home = "", sole = false } = {}) {
+// remembers where this person signs in). The su= nonce already on the URL is
+// what makes the space believe any of it.
+export function withReturnMarks(url, { anon = false, key = false, home = "" } = {}) {
   let u;
   try { u = new URL(url); } catch { return url; }
   if (anon) {
     u.searchParams.set("anon", "1");
   } else {
     if (key) u.searchParams.set("key", "1");
-    if (key && sole) u.searchParams.set("sole", "1");
     if (home) u.searchParams.set("home", home);
   }
   return u.toString();

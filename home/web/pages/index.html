@@ -1095,6 +1095,16 @@
         <button id="unlock-nudge-later" class="passkey-link" type="button">Not now</button>
       </div>
     </div>
+    <!-- 🤖 The space welcome's "Make a phrase" when this account doesn't
+         need one: more than one way already opens the spaces, or a phrase
+         exists. Inline, never a toast; Ways to unlock is one tap away. -->
+    <div id="phrase-covered" class="unlock-card hidden" role="region" aria-labelledby="phrase-covered-text">
+      <p id="phrase-covered-text">You’re already covered — more than one way can open your spaces. You can see them, or add a phrase, in Ways to unlock.</p>
+      <div class="actions">
+        <button id="phrase-covered-go" class="secondary" type="button">Ways to unlock</button>
+        <button id="phrase-covered-ok" class="passkey-link" type="button">OK</button>
+      </div>
+    </div>
     <!-- 🤖 The sign-out guard: signing out deletes this browser's key, and
          when it's the ONLY thing that opens the vault that would lock the
          saved list for good — so say so first, inline. -->

@@ -10,7 +10,7 @@ import { createPublicKey, verify } from "node:crypto";
 import {
   PHRASE_VERSION, PHRASE_ENTRY, PBKDF2_ITERATIONS, normalisePhrase, derivePhrase, phrasePublicKey,
   phraseAuthMessage, signPhraseChallenge, unwrapDEKWithPhrase, wrapDEKForPhrase, hasPhraseEntry,
-  withPhraseWrap, withoutPhrase, phraseAddedAt, newAccountTag, accountTagOf, phraseUsername,
+  withPhraseWrap, withoutPhrase, phraseAddedAt, newAccountTag, accountTagOf, phraseUsername, makePhraseAnswer,
 } from "../web/static/phrase.js";
 import {
   newPhrase, rerollSlot, typeSlot, insertTyped, addRandomSlot, removeSlot, assemble, strength,
@@ -145,6 +145,14 @@ await test("vault edits keep every entry and field they don't own", async () => 
   assert.deepEqual(without.obj, base.obj);
   assert.ok(!hasPhraseEntry(without.keys));
   assert.equal(phraseAddedAt(without.obj), 0);
+});
+
+await test("#make-phrase never makes over an existing phrase, nor when another way already opens", () => {
+  const only = { "device/AAECAwQFBgcICQoLDA0ODw": "w" };
+  assert.equal(makePhraseAnswer({ serverHasPhrase: false, keys: only }), "card");
+  assert.equal(makePhraseAnswer({ serverHasPhrase: true, keys: only }), "covered", "the server's word wins");
+  assert.equal(makePhraseAnswer({ serverHasPhrase: false, keys: { ...only, [PHRASE_ENTRY]: "p" } }), "covered");
+  assert.equal(makePhraseAnswer({ serverHasPhrase: false, keys: { ...only, "cred-abc": "k" } }), "covered", "a second way in");
 });
 
 await test("a sealed vault with a phrase wrap opens with the phrase alone", async () => {

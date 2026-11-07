@@ -1,3 +1,3 @@
-🤖 Eleven's welcome now mentions a spare key when you need one.
+🤖 Eleven's welcome now offers a spare key.
 
-If your spaces open on only one browser and you haven't made a phrase yet, Eleven offers one as the welcome wraps up. "Make a phrase" opens the Eleven home page in a new tab; "Not now" keeps it quiet for 30 days.
+As the welcome wraps up, Eleven offers to make a phrase, so you can always get back into your spaces even if you lose this device. "Make a phrase" opens the Eleven home page in a new tab, which tells you if you're already covered; "Not now" keeps it quiet for 30 days.

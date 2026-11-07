@@ -151,6 +151,15 @@ export function phraseUsername(base, tag) {
   return tag ? base + " · " + tag : base;
 }
 
+// makePhraseAnswer: what home does with a space welcome's "#make-phrase"
+// (home.js consumeMakePhraseLink) — "card" only when this browser is the
+// ONE way in and there's no phrase (server's word or a wrap); otherwise
+// "covered". Never a plain make over an existing phrase.
+export function makePhraseAnswer({ serverHasPhrase, keys }) {
+  if (serverHasPhrase || hasPhraseEntry(keys)) return "covered";
+  return Object.keys(keys || {}).length > 1 ? "covered" : "card";
+}
+
 // phraseAddedAt is the phrase's saved-on time (epoch ms), 0 when unknown.
 export function phraseAddedAt(obj) {
   const p = obj && obj.phrase;

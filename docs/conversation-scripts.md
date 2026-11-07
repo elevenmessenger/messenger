@@ -148,12 +148,14 @@ Two engines, one spec. Each platform implements:
   setup's closing plans beat: home's plans page for THIS space
   (`<home>/#upgrade=<host>` — a new tab on web, the system browser natively);
   like `getApp`, the flow never carries the URL. 🤖 Welcome's phrase nudge
-  (its last beat, when due) adds `makePhrase` — web: home's `#make-phrase`
-  in a new tab (`phrasenudge.js`); native: the make-a-phrase sheet, in place
-  — and `snoozePhraseNudge` (30 days), with the facts `phraseNudge` (this
-  device is the account's only key and there's no phrase, and it isn't
-  snoozed), `deviceNoun` ("browser", "iPhone", "Mac") and, natively,
-  `bridge.hasPhrase` (the nudge's settle). Plus the
+  (a trailing beat after the recorded finish, when due) adds `makePhrase`
+  — web: home's `#make-phrase` in a new tab, where HOME decides between the
+  card and "already covered" (`phrasenudge.js`); native: the make-a-phrase
+  sheet, in place — and `snoozePhraseNudge` (30 days), with the facts
+  `phraseNudge` (web: back from home signed in with the key ready, access
+  saved, not snoozed — the space is told nothing about the account's keys;
+  native: this device is the vault's only key, no phrase, not snoozed) and,
+  natively, `bridge.hasPhrase` (the native beat's settle). Plus the
   read-only **context bag**: `space.*`, `suggested`, `inviterName`,
   `adminName`, `bridge.enrolled`, `bridge.myName`, and the plans beat's
   `bridge.plansOffered` / `planPrices` / `planList` / `freeStorage` (rendered

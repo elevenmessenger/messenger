@@ -126,13 +126,16 @@ function makeVerb(env) {
         return env.openInApp && env.openInApp();
       case "makePhrase":
         // 🤖 The phrase nudge's "Make a phrase" (welcome.flow.js
-        // phrase-nudge): the card lives on the Eleven home page — a new tab,
-        // inside the chip's tap, and the conversation carries on here.
+        // phrase-nudge-web): home decides — the card, or "already covered"
+        // — in a new tab, inside the chip's tap.
+        env.phraseAnswered = true;
         spendPhraseNudge(localStorage);
         openOutside(makePhraseURL(homeOrigin()));
         return;
       case "snoozePhraseNudge":
-        // 🤖 "Not now": quiet for 30 days on this browser (decision 5).
+        // 🤖 "Not now": quiet for 30 days in this space; the run-local flag
+        // holds even when storage refuses the write.
+        env.phraseAnswered = true;
         snoozePhraseNudge(localStorage, Date.now());
         return;
       case "startTour":
@@ -204,12 +207,11 @@ export function startWelcome(env) {
     canEnrol: () => !!window.__homeOrigin,
   };
   env.hasPendingThread = !!env.openPendingThread;
-  // 🤖 The phrase nudge's facts (welcome.flow.js phrase-nudge): due only
-  // when home said this browser is the account's ONLY key and the space's
-  // access is saved to that account (phrasenudge.js); the noun for this
-  // surface ("only this browser holds the key").
-  env.phraseNudge = () => phraseNudgeDue({ storage: localStorage, now: Date.now(), enrolled: setupBridge().enrolled() });
-  env.deviceNoun = "browser";
+  // 🤖 The phrase nudge's fact (welcome.flow.js phrase-nudge): the member
+  // came back from home signed in, their access here is saved to that
+  // account, and it isn't snoozed (phrasenudge.js) — never twice in a run.
+  env.phraseNudge = () => !env.phraseAnswered &&
+    phraseNudgeDue({ storage: localStorage, now: Date.now(), enrolled: setupBridge().enrolled() });
   // The finish's get-the-app line + chips key off this (null → absent).
   env.appOffer = detectAppOffer();
   // Backed-up is real state, not run-local memory: enrolled now, or the access
