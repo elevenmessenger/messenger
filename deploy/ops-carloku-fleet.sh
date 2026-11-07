@@ -42,7 +42,8 @@
 # `LCHAT_CANARY_BOX=elevenbox LCHAT_CANARY_DOMAIN=11ch.at ops canary create`.
 #
 # The Carloku deployment's own values, public and the same for every box:
-#   CARLOKU_TUNNEL_URL      the edge's tunnel hostname a fleet box dials
+#   CARLOKU_TUNNEL_URL      the edge's tunnel hostname a fleet box dials (armed
+#                           2026-11-07: carlosframework/carloku-infrastructure#33)
 #   CARLOKU_RELEASE_PUBKEY  the root release public key a box verifies every
 #                           release pointer against. Nothing publishes it: it
 #                           was derived (2026-11-07) from the private seed in
@@ -74,7 +75,7 @@ AWS_PROFILE_NAME="${CARLOKU_AWS_PROFILE:-eleven-dev}"
 # family domain, chat.paulca.com) are Paul's personal account and move by hand.
 DNSIMPLE_ACCOUNT="${DNSIMPLE_ACCOUNT:-176940}"
 DNSIMPLE_ZONES="${CARLOKU_DNSIMPLE_ZONES:-11ch.at elevenmessenger.com}"
-TUNNEL_URL="${CARLOKU_TUNNEL_URL:-https://tunnel.oncarlos.com}"
+TUNNEL_URL="${CARLOKU_TUNNEL_URL:-https://tunnel.carloku.com}"
 RELEASE_PUBKEY="${CARLOKU_RELEASE_PUBKEY:-1UO2n4AuOdFSt9dunsZVA0xz8z9yXgyTR5RH3scu0TM=}"
 # carlosframework's release-signing key for SHA256SUMS.txt (platform README
 # § Releasing): the box checks the binary it downloads against it.
