@@ -1,0 +1,500 @@
+{
+  "_about": "🤖 Phrase sign-in contract (home/web/static/phrase.js, phrasewords.js). Regenerate: node home/test/gen-phrase-vector.mjs > home/test/phrase.vectors.json. Pinned by home/test/phrase.test.mjs, home/phrase_test.go and LChatCore PhraseVectorTests.swift. phrase_wrap bytes differ per run (fresh IV); only what they open to is asserted.",
+  "version": "eleven-phrase-v1",
+  "entry": "phrase/v1",
+  "normalisation": "NFKC, lowercase, every run of whitespace and/or '-' becomes one '-', none at either end",
+  "normalise": [
+    {
+      "input": "maple-orbit-gravel-tundra-pickle-sonar-velvet",
+      "canonical": "maple-orbit-gravel-tundra-pickle-sonar-velvet"
+    },
+    {
+      "input": "Maple Orbit  gravel-Tundra",
+      "canonical": "maple-orbit-gravel-tundra"
+    },
+    {
+      "input": "  harbor--quartz lantern\tmosaic\nfalcon  ",
+      "canonical": "harbor-quartz-lantern-mosaic-falcon"
+    },
+    {
+      "input": "- leading and trailing -",
+      "canonical": "leading-and-trailing"
+    },
+    {
+      "input": "t-shirt yo-yo",
+      "canonical": "t-shirt-yo-yo"
+    },
+    {
+      "input": "ＦＵＬＬ　ＷＩＤＴＨ",
+      "canonical": "full-width"
+    },
+    {
+      "input": "Straße CAFÉ",
+      "canonical": "straße-café"
+    },
+    {
+      "input": "",
+      "canonical": ""
+    }
+  ],
+  "kdf": {
+    "pbkdf2": "HMAC-SHA256",
+    "salt": "eleven-phrase-v1",
+    "iterations": 600000,
+    "dklen": 32
+  },
+  "hkdf": {
+    "hash": "SHA-256",
+    "salt": "",
+    "lookup_info": "eleven-phrase-lookup",
+    "auth_info": "eleven-phrase-auth",
+    "kek_info": "eleven-phrase-kek",
+    "length": 32
+  },
+  "kek_check": "first 16 bytes of SHA-256(\"eleven-phrase-kek-check\" ‖ raw KEK), base64url — a test-only fingerprint; the KEK itself never leaves a client",
+  "sig": {
+    "algorithm": "Ed25519 (RFC 8032)",
+    "message": "\"eleven-phrase-auth-v1\" 0x00 purpose 0x00 challenge(32 raw bytes) rp_id(UTF-8)",
+    "purposes": [
+      "register",
+      "login"
+    ],
+    "purpose": "login",
+    "rp_id": "home.elevenmessenger.com",
+    "challenge_b64u": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+  },
+  "dek_raw": "AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK-2vcTL0tk",
+  "cases": [
+    {
+      "input": "maple-orbit-gravel-tundra-pickle-sonar-velvet",
+      "canonical": "maple-orbit-gravel-tundra-pickle-sonar-velvet",
+      "lookup_id": "cxGlkWSQbSnbIU-W5pwVIS2d5COUgUicsvw9RfGp9fg",
+      "pubkey": "z5GPs7peDGbPlvlSQb25CJVaEoWe4TRC0AvZgVBZuj8",
+      "sig": "5zgKOc72_MKnRJC1Pj0qxVmU1QTohxC7XxNhcu51mmJvCB7vDknRzrRYcgYUAuMAWt7Ruw_c_Z0sz1tPnZTVAQ",
+      "kek_check": "Ly9QR6AfNTSIX4p3UTAN-A",
+      "phrase_wrap": "2aOTg704fnKonSQIUiq2g3c9CwQ7rdj8LsDJv4hRy2TvFoxje4By8utruYVEyat7j6EWa5f2sWFncNDb"
+    },
+    {
+      "input": "Falcon ember WILLOW-quartz lantern  Mosaic harbor",
+      "canonical": "falcon-ember-willow-quartz-lantern-mosaic-harbor",
+      "lookup_id": "YSGW7ma5ji6Y37qDtmUG-wW_K9Vl9dxRaZgKza-zrbM",
+      "pubkey": "FuYFvkNmuzUkvGWJ-jjvb8BvT_hMuOeZtAbQ6wtjtGY",
+      "sig": "6WcjaWKx9yNYFVMcsohDJwcBgXKm-ve5FqHbA5MUfmyA2hE-ire21SMW3n_VxJ7iPNH3LhvwDlxBLw3Y91FHDQ",
+      "kek_check": "zVws7VNIJQx0oLicHjfz6g",
+      "phrase_wrap": "DX1OMidZS5FPhyOAZnUam1PYmBG_Qtz8PX6SkiTsKE4BD-W3B6Rzepw8_yOz49IpAKFbjS86XA9IokLU"
+    },
+    {
+      "input": "  harbor--quartz lantern\tmosaic\nfalcon ember-willow  ",
+      "canonical": "harbor-quartz-lantern-mosaic-falcon-ember-willow",
+      "lookup_id": "bJe95H7GvGFAgQmZQgOiOVw5yJ008HUhKWOG56klS60",
+      "pubkey": "o1JY7RNCm-am1GfJsod9IhxivV0TrKHLUuZqym4NMOA",
+      "sig": "XhU4vsjU4gC63d2Xu5yboQpUlKOeKx0ZVyI3LGZBJn0wAUqDVSh0uIoIAUvfWvYhFjGyYuFxIHCdDkNbq31zBg",
+      "kek_check": "n3Az5tn6H25d6tSS5vbzcw",
+      "phrase_wrap": "V_rr88WfDSHsDMXTXiBgrhQn9GZK_dO75_6UPtju46rXmTUUgi9GyqoEWw_ncICIvajDlGnBSTtQgHsj"
+    }
+  ],
+  "strength": {
+    "floor_bits": 74.7,
+    "word_bits": 12.924813,
+    "min_word_len": 3,
+    "rule": "bits = word_bits·K − log2 C(D, K); K = random slots kept, D = max(drawn, K); typed slots earn 0. Problems, in order: too-weak (bits < floor), empty-slot, short-word (< min_word_len Unicode letters/digits in the slot's normalised text).",
+    "cases": [
+      {
+        "note": "fresh seven",
+        "slots": [
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          }
+        ],
+        "drawn": 7,
+        "bits": 90.474,
+        "ok": true,
+        "problems": []
+      },
+      {
+        "note": "one typed over (six of seven) — exactly the floor",
+        "slots": [
+          {
+            "text": "herbert",
+            "random": false
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          }
+        ],
+        "drawn": 7,
+        "bits": 74.742,
+        "ok": true,
+        "problems": []
+      },
+      {
+        "note": "two typed over",
+        "slots": [
+          {
+            "text": "herbert",
+            "random": false
+          },
+          {
+            "text": "park",
+            "random": false
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          }
+        ],
+        "drawn": 7,
+        "bits": 60.232,
+        "ok": false,
+        "problems": [
+          "too-weak"
+        ]
+      },
+      {
+        "note": "two typed, one added",
+        "slots": [
+          {
+            "text": "herbert",
+            "random": false
+          },
+          {
+            "text": "park",
+            "random": false
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          }
+        ],
+        "drawn": 8,
+        "bits": 72.742,
+        "ok": false,
+        "problems": [
+          "too-weak"
+        ]
+      },
+      {
+        "note": "one reroll",
+        "slots": [
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          }
+        ],
+        "drawn": 8,
+        "bits": 87.474,
+        "ok": true,
+        "problems": []
+      },
+      {
+        "note": "typed words inserted",
+        "slots": [
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "in",
+            "random": false
+          },
+          {
+            "text": "the",
+            "random": false
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          }
+        ],
+        "drawn": 7,
+        "bits": 90.474,
+        "ok": false,
+        "problems": [
+          "short-word"
+        ]
+      },
+      {
+        "note": "empty box",
+        "slots": [
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "",
+            "random": false
+          }
+        ],
+        "drawn": 7,
+        "bits": 74.742,
+        "ok": false,
+        "problems": [
+          "empty-slot"
+        ]
+      },
+      {
+        "note": "short word",
+        "slots": [
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "ab",
+            "random": false
+          }
+        ],
+        "drawn": 7,
+        "bits": 90.474,
+        "ok": false,
+        "problems": [
+          "short-word"
+        ]
+      },
+      {
+        "note": "dashes are not letters",
+        "slots": [
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "a-b",
+            "random": false
+          }
+        ],
+        "drawn": 7,
+        "bits": 90.474,
+        "ok": false,
+        "problems": [
+          "short-word"
+        ]
+      },
+      {
+        "note": "five random only",
+        "slots": [
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          },
+          {
+            "text": "abacus",
+            "random": true
+          }
+        ],
+        "drawn": 5,
+        "bits": 64.624,
+        "ok": false,
+        "problems": [
+          "too-weak"
+        ]
+      }
+    ]
+  }
+}
