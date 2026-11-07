@@ -309,7 +309,7 @@ struct RootView: View {
                 // them) are locked on this Mac: approve it from a device you
                 // already use.
                 MacApproveFromDeviceDoor(model: firstRunSignIn, requester: firstRunSignIn.approval) {
-                    EmptyView()
+                    MacSealedPhraseDoor(model: firstRunSignIn) // 🤖 F, when the account has a phrase
                 }
                 .frame(maxWidth: 320)
             } else if firstRunSignIn.phase.busy {

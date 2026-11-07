@@ -49,7 +49,7 @@ final class MacHomeSignIn: ObservableObject {
     /// Which door signed in — the #1112 last-used marker, stored under the
     /// web's key name so the rule reads across platforms (iOS mirrors it the
     /// same way): the last-used method leads the doors next time.
-    enum SignInMethod: String { case passkey, apple, email, google, microsoft, github }
+    enum SignInMethod: String { case passkey, apple, email, google, microsoft, github, phrase }
     static let lastSignInKey = "home_last_signin"
     static var lastSignIn: SignInMethod? {
         UserDefaults.standard.string(forKey: lastSignInKey).flatMap(SignInMethod.init(rawValue:))
@@ -82,6 +82,7 @@ final class MacHomeSignIn: ObservableObject {
         sessionWatch = NotificationCenter.default.publisher(for: HomeSessionStore.didChange)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.refreshSession() } }
+        refreshSealedOptions()
     }
 
     /// The sealed landing's "Approve from a device you already use".
@@ -122,7 +123,7 @@ final class MacHomeSignIn: ObservableObject {
         // nil) is a person unlocking HERE — the only kind that may bring back
         // a device removed in "Your devices" (HomeDeviceRemoval).
         if session.dek != nil, session.fresh != true {
-            let explicit = method == nil || method == .passkey
+            let explicit = method == nil || method == .passkey || method == .phrase
             Task { await HomeSync.ensureDeviceWrap(session: session, explicit: explicit) }
         }
         // Signed in again: the "this device was removed" note has done its job.
@@ -145,6 +146,14 @@ final class MacHomeSignIn: ObservableObject {
             let result: HomeAuth.Result
             do {
                 result = try await HomeAuth(anchor: anchor).signIn()
+                HomeCeremonyProof.note(result.proof)
+            } catch HomeAuthError.signedInWithoutPRF(let token, let proof) {
+                // 🤖 A key that signs in but can't unlock (no PRF): signed in
+                // is still signed in — land it like an identity door (this
+                // Mac's own wrap, or sealed: approve, or a phrase).
+                phase = await finishAnchor(HomeClient.AnchorFinish(token: token, proof: proof, created: false),
+                                           method: .passkey, into: app)
+                return
             } catch let e as ASAuthorizationError where e.code == .canceled {
                 phase = .idle // the member closed the sheet — never bounce them
                 return
@@ -216,6 +225,69 @@ final class MacHomeSignIn: ObservableObject {
         sessionExists = session != nil
         sessionSealed = session.map { $0.dek == nil } ?? false
         removedNotice = HomeRemoval.wasRemoved
+        refreshSealedOptions()
+    }
+
+    // ---- 🤖 phrase sign-in on the Mac (decision 11: sign-in itself stays the
+    // browser flow; the sealed unlock and Ways to unlock are native) ----------
+
+    /// The sealed landing offers "Use a secure phrase" only when the account
+    /// has one (decision 4 — home lists it AND the vault carries its wrap).
+    @Published private(set) var sealedPhrase = false
+
+    func refreshSealedOptions() {
+        guard sessionSealed, let token = HomeSessionStore.load()?.token else {
+            sealedPhrase = false
+            return
+        }
+        Task { sealedPhrase = await HomeSync.sealedOptions(token: token).phrase }
+    }
+
+    /// F: open THIS account's stored vault with the phrase — no phrase
+    /// ceremony; the wrap opening is the check (LChatCore throws .notMatched
+    /// otherwise). A meaningful arrival earns its beat.
+    func unlockWithPhrase(_ canonical: String, into app: MacAppState) async throws {
+        guard let token = HomeSessionStore.load()?.token else { throw PhraseError.failed(0, "") }
+        let floor = Task { try? await Task.sleep(for: .milliseconds(900)) }
+        let keys = try await HomeSync.derivePhrase(canonical)
+        let opened = try await HomeSync.unlockWithPhrase(keys, token: token)
+        await floor.value
+        adopt(HomeSession(token: token, credentialID: "", dek: opened.dek), method: nil)
+        let added = app.applyVault(opened.contents.servers, removed: opened.contents.removed)
+        app.syncHome()
+        phase = added > 0 ? .restored(added) : .emptyBackup
+    }
+
+    /// The confirm step's doors on the Mac: the passkey sheet from the key
+    /// window (it fails without the associated-domain entitlement — the
+    /// step says so and the other doors stand), and Apple's WEB flow.
+    var phraseDoors: PhraseConfirmDoors {
+        PhraseConfirmDoors(passkeyAnchor: { NSApp.keyWindow ?? NSApp.windows.first },
+                           apple: .web { [weak self] in
+                               guard let self else { throw ASWebAuthenticationSessionError(.canceledLogin) }
+                               return try await self.appleIdentityToken()
+                           },
+                           deviceNoun: "Mac")
+    }
+
+    /// Apple's web flow, answering ONLY the identity token — the confirm
+    /// step verifies it for a proof and keeps this Mac's session as it is.
+    func appleIdentityToken() async throws -> String {
+        let state = "mac." + HomeAnchorAuth.mintNonce()
+        var comps = URLComponents(string: "https://appleid.apple.com/auth/authorize")!
+        comps.queryItems = [
+            .init(name: "client_id", value: "com.elevenmessenger.signin"),
+            .init(name: "redirect_uri", value: HomeBase.url.appending(path: "/siwa/return").absoluteString),
+            .init(name: "response_type", value: "code id_token"),
+            .init(name: "response_mode", value: "form_post"),
+            .init(name: "state", value: state),
+        ]
+        defer { webAuthSession = nil }
+        let callback = try await runWebAuth(url: comps.url!)
+        guard let token = Self.siwaCallbackToken(callback, state: state) else {
+            throw HomeClientError.network
+        }
+        return token
     }
 
     // ---- browser-assisted sign-in ------------------------------------------
@@ -345,6 +417,7 @@ final class MacHomeSignIn: ObservableObject {
                 return
             }
             let fin = try await HomeClient().siwaVerify(identityToken: idToken, nonce: "")
+            HomeCeremonyProof.note(fin.proof)
             // The DEK-sync use-gate (#1089, flag-gated): the web-session
             // assertion that just verified is the fresh SiwA assertion the
             // synced item's release requires — same rule as iOS's native
@@ -503,6 +576,7 @@ final class MacHomeSignIn: ObservableObject {
     /// approve-from-a-device (or a passkey) as the unlock.
     private func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod,
                               into app: MacAppState) async -> Phase {
+        HomeCeremonyProof.note(fin.proof) // 🤖 kept for adding a way in (a phrase)
         let landing: HomeSync.AnchorLanding
         do {
             landing = try await HomeSync.landAnchor(token: fin.token, created: fin.created == true)
@@ -641,6 +715,7 @@ struct HomeSignInSection: View {
                         if model.phase.busy { ProgressView().controlSize(.small) }
                     }
                     MacApproveFromDeviceDoor(model: model, requester: model.approval) {
+                        MacSealedPhraseDoor(model: model)
                         Button("Unlock with Your Passkey…") {
                             Task { await model.signIn(into: app) }
                         }
@@ -856,6 +931,7 @@ struct MacSignInDoors: View {
         VStack(spacing: 10) {
             if model.sessionSealed {
                 MacApproveFromDeviceDoor(model: model, requester: model.approval) {
+                    MacSealedPhraseDoor(model: model) // 🤖 F: the second door, when there is one
                     door(.passkey, leading: false)
                 }
             }
@@ -969,6 +1045,10 @@ struct MacSignInDoors: View {
                 .buttonStyle(MacDoorButtonStyle())
                 .disabled(model.phase.busy)
             }
+        case .phrase:
+            // 🤖 Never in the Mac's door list: sign-in stays the browser flow
+            // (decision 11) — a phrase opens a SEALED Mac (MacSealedPhraseDoor).
+            EmptyView()
         case .google, .microsoft, .github:
             // The web-flow doors: a browser sheet over the same session seam
             // — same row geometry, the provider's mark carrying the brand.
@@ -1187,28 +1267,64 @@ enum MacApprovals {
     }
 }
 
-// 🤖 "Your devices…" from the rail's menu — every device that can open the
-// saved spaces (LChatCore HomeDevicesView), with Remove. Removing THIS Mac is
-// signing out, which the rail owns (with its only-way-in confirmation).
-struct MacYourDevicesSheet: View {
+// 🤖 "Ways to unlock…" (was "Your devices…") from the rail's menu — the same
+// three groups as iPhone and the web (LChatCore WaysToUnlockView): devices
+// (with Remove), keys in a password manager, and the phrase (Add / Replace /
+// Remove, each through a native sheet). Removing THIS Mac is signing out,
+// which the rail owns (with its only-way-in confirmation).
+struct MacWaysToUnlockSheet: View {
+    var doors: PhraseConfirmDoors
     var onSignOutHere: () -> Void
     @StateObject private var model = HomeDevicesModel()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Your devices")
+        VStack(alignment: .leading, spacing: 12) {
+            Text(PhraseCopy.t("manage.title"))
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            HomeDevicesView(model: model, deviceNoun: "Mac", onSignOutHere: onSignOutHere)
+                .padding([.horizontal, .top], 20)
+            WaysToUnlockView(model: model, deviceNoun: "Mac", doors: doors, onSignOutHere: onSignOutHere)
             HStack {
                 Spacer()
                 Button("Done") { dismiss() }
+                    .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
             }
+            .padding([.horizontal, .bottom], 20)
         }
-        .padding(20)
-        .frame(width: 440)
+        .frame(width: 480, height: 560)
+    }
+}
+
+// 🤖 The sealed landing's "Use a secure phrase" on the Mac (F) — shown only
+// when the account has one; the field opens in a sheet (Return unlocks, Esc
+// cancels) and a landed unlock closes it.
+struct MacSealedPhraseDoor: View {
+    @EnvironmentObject var app: MacAppState
+    @ObservedObject var model: MacHomeSignIn
+    @State private var open = false
+
+    var body: some View {
+        if model.sealedPhrase {
+            Button(PhraseCopy.t("sealed.phrase")) { open = true }
+                .buttonStyle(.link)
+                .controlSize(.large)
+                .disabled(model.phase.busy)
+                .sheet(isPresented: $open) {
+                    VStack(alignment: .trailing, spacing: 16) {
+                        PhraseEntryView { canonical in
+                            try await model.unlockWithPhrase(canonical, into: app)
+                            open = false
+                        }
+                        Button(PhraseCopy.t("sealed.cancel")) { open = false }
+                            .controlSize(.large)
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    .padding(24)
+                    .frame(width: 440)
+                }
+        }
     }
 }
 
