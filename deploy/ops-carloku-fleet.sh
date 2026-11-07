@@ -434,22 +434,38 @@ rollback)
   repl="$(printf '%s' "$row" | awk '{print $7}')"
   case "$repl" in stream|batched|daily) flags="$flags --replication $repl" ;; esac
   say "roll $host back onto $BOX (recorded: $row)"
-  # 1. DNS first: no new request reaches the fleet box once its A record goes.
-  say "1/3 delete $host's A record (the *.$zone wildcard takes it back to $BOX)"
+  # Order matters (learned on the 2026-11-07 drill): every step that can fail
+  # runs before DNS moves, so a half-done rollback leaves the space where it
+  # was, still serving. The SSH preflight catches a locked agent up front.
+  ssh -o ConnectTimeout=15 "$BOX" true || die "can't reach $BOX over SSH (agent unlocked?) — nothing changed"
+  # 1. The route back on our router, from the kept env — losslessly. It can't
+  #    wake the space yet: the fleet box still holds the lease, so a stray
+  #    request here 503s rather than splitting the writer.
+  say "1/4 lchat readopt on $BOX:$flags"
+  run ssh "$BOX" "sudo -n /opt/lchat/lchat readopt $host$flags"
+  # 2. The Carloku record goes, so the fleet box retires the route, checkpoints
+  #    and releases the lease (seconds, on the drill).
+  say "2/4 delete the instance record on $APP"
+  run carlos instances delete --account "$ACCOUNT" --app "$APP" --host "$host"
+  # 3. The same lease gate as move, in reverse.
+  say "3/4 wait for the fleet box to release the S3 lease"
+  if [ -n "$APPLY" ]; then
+    deadline=$(( $(date +%s) + 1200 ))
+    while lease_held "$host"; do
+      [ "$(date +%s)" -lt "$deadline" ] || die "lease still held after 20m — DNS left on the fleet box; investigate"
+      printf '.'; sleep 15
+    done; echo
+  fi
+  # 4. DNS last: requests move only once our router can actually serve them.
+  say "4/4 delete $host's A record (the *.$zone wildcard takes it back to $BOX)"
   if [ -n "$APPLY" ]; then
     dnsimple_token
     rec="$(dns GET "/zones/$zone/records?name=$label&type=A" | jq -r '.data[0].id // empty')"
     if [ -n "$rec" ]; then dns DELETE "/zones/$zone/records/$rec" >/dev/null; else say "  no specific A record — nothing to delete"; fi
+    say "$host is back on $BOX"
   else
     echo "  would delete: $label.$zone A (DNSimple account $DNSIMPLE_ACCOUNT)"
   fi
-  # 2. The route back, from the kept env — losslessly.
-  say "2/3 lchat readopt on $BOX:$flags"
-  run ssh "$BOX" "sudo -n /opt/lchat/lchat readopt $host$flags"
-  # 3. The Carloku record goes, so the fleet box stops serving it.
-  say "3/3 delete the instance record on $APP"
-  run carlos instances delete --account "$ACCOUNT" --app "$APP" --host "$host"
-  say "the S3 lease decides who writes: a request may 503 until the fleet box releases it (up to the 15-minute TTL)"
   ;;
 
 *) usage ;;
