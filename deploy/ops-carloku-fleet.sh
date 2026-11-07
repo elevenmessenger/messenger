@@ -9,6 +9,9 @@
 #   ./deploy/ops carloku fleet create   [--apply]      the `eleven` fleet on Carloku (no app yet — see place)
 #   ./deploy/ops carloku fleet add-box  <label> [--apply]   register a box; its token goes to ~/secrets, never stdout
 #   ./deploy/ops carloku fleet host-env <label>        the box's /etc/carlos/host.env (non-secret lines + what to add)
+#   ./deploy/ops carloku fleet secrets-key [--apply]   mint the fleet's secrets key (~/secrets) + register its public half
+#   ./deploy/ops carloku fleet install  <label> --box <ssh target> [--apply]
+#                                                      CARLOS onto a freshly reinstalled box: binary, config, bootstrap
 #   ./deploy/ops carloku fleet place    [--apply]      create the app ON the fleet — after the first box joined
 #   ./deploy/ops carloku fleet move     <host> --box <ssh alias> --to <ip> [--apply]
 #                                                      one space: off our router, onto the fleet box, by DNS
@@ -38,9 +41,15 @@
 # first moves are drills: a canary created on the production box with
 # `LCHAT_CANARY_BOX=elevenbox LCHAT_CANARY_DOMAIN=11ch.at ops canary create`.
 #
-# Two inputs only the Carloku operator can supply, both refused loudly rather
-# than guessed:
-#   CARLOKU_TUNNEL_URL  the Carloku edge's tunnel hostname a fleet box dials
+# The Carloku deployment's own values, public and the same for every box:
+#   CARLOKU_TUNNEL_URL      the edge's tunnel hostname a fleet box dials
+#   CARLOKU_RELEASE_PUBKEY  the root release public key a box verifies every
+#                           release pointer against. Nothing publishes it: it
+#                           was derived (2026-11-07) from the private seed in
+#                           the flagship account's SSM /carlos/release-key,
+#                           in the operator's own terminal. A wrong value fails
+#                           closed — the box refuses to adopt any release.
+# And one input only the Carloku operator can act on:
 #   the app's instance domain (11ch.at) — `carlos instances enable -domain`
 #                       works in store mode only (deployment-bucket creds), so
 #                       `create` prints that one command for the operator.
@@ -65,6 +74,14 @@ AWS_PROFILE_NAME="${CARLOKU_AWS_PROFILE:-eleven-dev}"
 # family domain, chat.paulca.com) are Paul's personal account and move by hand.
 DNSIMPLE_ACCOUNT="${DNSIMPLE_ACCOUNT:-176940}"
 DNSIMPLE_ZONES="${CARLOKU_DNSIMPLE_ZONES:-11ch.at elevenmessenger.com}"
+TUNNEL_URL="${CARLOKU_TUNNEL_URL:-https://tunnel.oncarlos.com}"
+RELEASE_PUBKEY="${CARLOKU_RELEASE_PUBKEY:-1UO2n4AuOdFSt9dunsZVA0xz8z9yXgyTR5RH3scu0TM=}"
+# carlosframework's release-signing key for SHA256SUMS.txt (platform README
+# § Releasing): the box checks the binary it downloads against it.
+CARLOS_RELEASES_PUBKEY="R+EO3qQ47VsuKl9Qq/pkDXBucPYvzp5lU2ut4zpnJPc="
+# Local secret files, all 0600 under ~/secrets, never printed.
+SECRETS_KEY_FILE="$HOME/secrets/carloku-fleet-$FLEET-secrets.env"
+AWS_CREDS_FILE="$HOME/secrets/carloku-fleet-$FLEET-aws.credentials"
 
 CARLOS_BIN="${CARLOS:-carlos}"
 carlos() { command "$CARLOS_BIN" "$@"; }
@@ -74,12 +91,14 @@ say() { echo "ops carloku fleet: $*"; }
 usage() { sed -n '8,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 verb="${1:-}"; [ $# -gt 0 ] && shift
-APPLY="" BOX="" TO="" ARG=""
+APPLY="" BOX="" TO="" ARG="" WITH_DNS="" OPEN_WEB=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1; shift ;;
     --box) BOX="${2:-}"; shift 2 ;;
     --to) TO="${2:-}"; shift 2 ;;
+    --dns) WITH_DNS=1; shift ;;
+    --open-web) OPEN_WEB=1; shift ;;
     -h|--help) usage ;;
     -*) die "unknown flag $1" ;;
     *) ARG="$1"; shift ;;
@@ -133,6 +152,37 @@ dnsimple_token() {
 dns() {  # dns <method> <path> [json] — DNSimple v2, Eleven account
   curl -fsS -X "$1" "https://api.dnsimple.com/v2/$DNSIMPLE_ACCOUNT$2" \
     -H "Authorization: Bearer $DNSIMPLE_TOKEN" -H "Content-Type: application/json" ${3:+-d "$3"}
+}
+
+# host_env <label>: the box's non-secret host.env lines. One copy, used by
+# both host-env (to read) and install (to write), so they can't drift.
+host_env() {
+  cat <<EOF
+# /etc/carlos/host.env — fleet box $FLEET/$1 (written by ops carloku fleet)
+AWS_SHARED_CREDENTIALS_FILE=/etc/carlos/credentials
+CARLOS_FLEET=$FLEET
+CARLOS_FLEET_BOX=$1
+CARLOS_REGION=fleet/$FLEET
+CARLOS_STATUS_PREFIX=fleets/$FLEET/
+CARLOS_RELEASE_PUBKEY=$RELEASE_PUBKEY
+CARLOS_TUNNEL_URL=$TUNNEL_URL
+CARLOS_TUNNEL_NAME=$FLEET/$1
+# Park spaces exactly where Eleven's router parked them.
+CARLOS_HIBERNATE_BUCKET=$BUCKET
+CARLOS_HIBERNATE_REGION=$REGION
+CARLOS_HIBERNATE_PREFIX=$PREFIX
+CARLOS_LAYOUT_DEFAULT=flat
+# Never set CARLOS_HOST_CLAIM (it moves leases under g-* generations) or
+# PLATFORM_APPS_DOMAIN (it orders wildcards our DNSimple token can't issue).
+EOF
+  if [ -n "$WITH_DNS" ]; then
+    cat <<EOF
+# Wildcard certs for our zones (needs CARLOS_DNSIMPLE_TOKEN); without these
+# the box issues per-host certs over HTTP-01 instead.
+CARLOS_DNS_PROVIDER=dnsimple
+CARLOS_WILDCARD_DOMAINS=$DNSIMPLE_ZONES
+EOF
+  fi
 }
 
 case "$verb" in
@@ -189,44 +239,109 @@ add-box)
   ;;
 
 host-env)
-  [ -n "$ARG" ] || die "usage: fleet host-env <label>"
-  [ -n "${CARLOKU_TUNNEL_URL:-}" ] || die "set CARLOKU_TUNNEL_URL — the Carloku edge's tunnel hostname (ask the Carloku operator; never an http:// edge)"
-  # The non-secret lines, ready to stage as /etc/carlos/host.env on a box
-  # reinstalled clean and bootstrapped with `carlos bootstrap -offcloud`
-  # (platform infra/remote-host.md). Secrets are named, not printed.
-  cat <<EOF
-# /etc/carlos/host.env — fleet box $FLEET/$ARG (generated by ops carloku fleet host-env)
-CARLOS_FLEET=$FLEET
-CARLOS_FLEET_BOX=$ARG
-CARLOS_REGION=fleet/$FLEET
-CARLOS_TUNNEL_URL=$CARLOKU_TUNNEL_URL
-CARLOS_TUNNEL_NAME=$FLEET/$ARG
-AWS_SHARED_CREDENTIALS_FILE=/etc/carlos/credentials
-# Serve directly with our own certs: no deployment bucket on a fleet box.
-CARLOS_DNS_PROVIDER=dnsimple
-CARLOS_WILDCARD_DOMAINS=$DNSIMPLE_ZONES
-# Park spaces exactly where Eleven's router parked them.
-CARLOS_HIBERNATE_BUCKET=$BUCKET
-CARLOS_HIBERNATE_REGION=$REGION
-CARLOS_HIBERNATE_PREFIX=$PREFIX
-# CARLOS_RELEASE_PUBKEY / CARLOS_TUNNEL_URL are this deployment's: the
-# console's Fleet page (console.carloku.com/a/$ACCOUNT/fleet) shows both.
-CARLOS_LAYOUT_DEFAULT=flat
-# Never set CARLOS_HOST_CLAIM (it moves leases under g-* generations) or
-# PLATFORM_APPS_DOMAIN (it orders wildcards our DNSimple token can't issue).
-EOF
+  [ -n "$ARG" ] || die "usage: fleet host-env <label> [--dns]"
+  host_env "$ARG"
   cat >&2 <<EOF
 
-ops carloku fleet: add these secret lines on the box itself, from your own terminal:
-  CARLOS_TUNNEL_TOKEN=<contents of ~/secrets/carloku-fleet-$FLEET-$ARG.token>
-  CARLOS_DNSIMPLE_TOKEN=<Bitwarden: $BW_ITEM_DNSIMPLE>
-  CARLOS_RELEASE_PUBKEY=<the Carloku deployment's release public key>
-  CARLOS_SECRETS_KEY=<private half of: carlos secrets genkey — on the fleet's boxes only>
-then register the public half once: carlos fleets secrets-key $FLEET <pubkey>
-(until you do, apps on the fleet can't hold secrets),
-and /etc/carlos/credentials (0640 root:carlos): static keys that can read/write
-s3://$BUCKET/$PREFIX/* and nothing else.
+ops carloku fleet: install adds the secret lines itself, from ~/secrets:
+  CARLOS_TUNNEL_TOKEN   ~/secrets/carloku-fleet-$FLEET-$ARG.token   (fleet add-box)
+  CARLOS_SECRETS_KEY    $SECRETS_KEY_FILE   (fleet secrets-key)
+  CARLOS_DNSIMPLE_TOKEN Bitwarden '$BW_ITEM_DNSIMPLE' — only with --dns
+and /etc/carlos/credentials from $AWS_CREDS_FILE (IAM user carloku-$FLEET-…,
+infra/prod/hibernate.tf): static keys for s3://$BUCKET only.
 EOF
+  ;;
+
+secrets-key)
+  # Every secret and credential for an app on the fleet is sealed to this
+  # key's public half; the private half lives in each box's host.env and in
+  # ~/secrets on the operator's machine, nowhere else.
+  if [ -s "$SECRETS_KEY_FILE" ]; then
+    say "secrets key already minted ($SECRETS_KEY_FILE)"
+  elif [ -n "$APPLY" ]; then
+    ( umask 077; mkdir -p "$HOME/secrets"; carlos secrets genkey > "$SECRETS_KEY_FILE" )
+    grep -q '^CARLOS_SECRETS_KEY=.' "$SECRETS_KEY_FILE" || { rm -f "$SECRETS_KEY_FILE"; die "genkey printed no key"; }
+    say "secrets key minted to $SECRETS_KEY_FILE (0600)"
+  else
+    echo "  would run: carlos secrets genkey > $SECRETS_KEY_FILE (0600)"
+  fi
+  pub="$(sed -n 's/^CARLOS_SECRETS_PUBKEY=//p' "$SECRETS_KEY_FILE" 2>/dev/null || true)"
+  if [ -n "$pub" ]; then
+    run carlos fleets secrets-key --account "$ACCOUNT" "$FLEET" "$pub"
+  else
+    echo "  would run: carlos fleets secrets-key --account $ACCOUNT $FLEET <its public half>"
+  fi
+  ;;
+
+install)
+  # A freshly reinstalled Debian-family box (systemd, amd64/arm64) reached as
+  # a sudoer over SSH. Writes only what CARLOS's remote-host runbook asks for
+  # (platform infra/remote-host.md): the binary, /etc/carlos/{credentials,
+  # host.env}, then `carlos bootstrap -offcloud` and the edge unit. Secrets
+  # stream over SSH stdin from ~/secrets — never argv, never this terminal.
+  [ -n "$ARG" ] && [ -n "$BOX" ] || die "usage: fleet install <label> --box <ssh target> [--dns] [--open-web] [--apply]"
+  token_file="$HOME/secrets/carloku-fleet-$FLEET-$ARG.token"
+  for f in "$token_file" "$SECRETS_KEY_FILE" "$AWS_CREDS_FILE"; do
+    [ -s "$f" ] || die "missing $f (add-box / secrets-key / the IAM key — see host-env)"
+  done
+  on() { ssh -o ConnectTimeout=15 "$BOX" "$@"; }
+  facts="$(on 'sudo -n true && echo sudo=ok; uname -m; command -v openssl curl sha256sum systemctl | wc -l')" \
+    || die "can't reach $BOX as a passwordless sudoer"
+  printf '%s\n' "$facts" | grep -qx 'sudo=ok' || die "$BOX: sudo -n refused"
+  case "$(printf '%s\n' "$facts" | sed -n 2p)" in
+    x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) die "$BOX: unsupported arch" ;;
+  esac
+  [ "$(printf '%s\n' "$facts" | sed -n 3p)" = 4 ] || die "$BOX lacks one of openssl curl sha256sum systemctl"
+  version="${CARLOKU_HOST_VERSION:-$(curl -fsS https://apt.carlosframework.com/latest.txt)}"
+  [ -n "$version" ] || die "couldn't read the current CARLOS version"
+  say "$BOX → fleet box $FLEET/$ARG: carlos $version linux-$arch, tunnel $TUNNEL_URL${WITH_DNS:+, wildcard certs}${OPEN_WEB:+, ufw opens 80/443}"
+  if [ -z "$APPLY" ]; then
+    echo "  would: download + signature-check carlos-linux-$arch $version → /opt/carlos/carlos"
+    echo "  would: write /etc/carlos/credentials (0600) from $AWS_CREDS_FILE"
+    echo "  would: write /etc/carlos/host.env (0600) — the host-env lines + tunnel token + secrets key${WITH_DNS:+ + DNSimple token}"
+    [ -n "$OPEN_WEB" ] && echo "  would: ufw allow 80/tcp + 443/tcp (spaces served directly, not through the tunnel)"
+    echo "  would: carlos bootstrap -offcloud; systemctl start carlos-edge; wait for 'tunnel connected'"
+    exit 0
+  fi
+  [ -n "$WITH_DNS" ] && dnsimple_token
+
+  say "binary"
+  on "set -eu; d=\$(mktemp -d); cd \$d
+    rel=https://github.com/carlosframework/releases/releases/download/$version
+    curl -fsSLO \$rel/carlos-linux-$arch; curl -fsSLO \$rel/SHA256SUMS.txt; curl -fsSLO \$rel/SHA256SUMS.txt.sig
+    printf '\\060\\052\\060\\005\\006\\003\\053\\145\\160\\003\\041\\000' > pub.der
+    echo '$CARLOS_RELEASES_PUBKEY' | base64 -d >> pub.der
+    base64 -d SHA256SUMS.txt.sig > sig.bin
+    openssl pkeyutl -verify -pubin -inkey pub.der -keyform DER -rawin -in SHA256SUMS.txt -sigfile sig.bin
+    sha256sum -c --ignore-missing SHA256SUMS.txt
+    sudo -n install -D -m 0755 carlos-linux-$arch /opt/carlos/carlos
+    cd /; rm -rf \$d; /opt/carlos/carlos version"
+
+  say "credentials + host.env"
+  on "sudo -n install -d -m 0755 /etc/carlos && sudo -n sh -c 'umask 077; cat > /etc/carlos/credentials'" < "$AWS_CREDS_FILE"
+  {
+    host_env "$ARG"
+    printf 'CARLOS_TUNNEL_TOKEN=%s\n' "$(cat "$token_file")"
+    grep '^CARLOS_SECRETS_KEY=' "$SECRETS_KEY_FILE"
+    [ -n "$WITH_DNS" ] && printf 'CARLOS_DNSIMPLE_TOKEN=%s\n' "$DNSIMPLE_TOKEN"
+    true
+  } | on "sudo -n sh -c 'umask 077; cat > /etc/carlos/host.env'"
+
+  if [ -n "$OPEN_WEB" ]; then
+    say "firewall: 80/443"
+    on "sudo -n ufw allow 80/tcp >/dev/null && sudo -n ufw allow 443/tcp >/dev/null && sudo -n ufw status | grep -E '^(80|443)/tcp '"
+  fi
+
+  say "bootstrap"
+  on "sudo -n /opt/carlos/carlos bootstrap -offcloud && sudo -n systemctl start carlos-edge.service"
+  say "waiting for the tunnel (up to 2 minutes)…"
+  if on "for i in \$(seq 1 24); do sudo -n journalctl -u carlos-edge --since '-5min' --no-pager -o cat | grep -q 'tunnel connected' && exit 0; sleep 5; done; exit 1"; then
+    say "$FLEET/$ARG connected. Confirm it on the console's fleet page (heartbeat freshness), not 'fleets ls'."
+  else
+    say "no 'tunnel connected' yet — last edge log lines:"
+    on "sudo -n journalctl -u carlos-edge --no-pager -o cat -n 25" | grep -v -i -E 'token|secret|key=' || true
+    exit 1
+  fi
   ;;
 
 move)
