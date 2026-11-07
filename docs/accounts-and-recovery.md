@@ -19,7 +19,8 @@ native approve-from-another-device, the recovery-passkey offer, and the native O
 doors (server legs done, client work open) — see *Phasing* below, per-item.
 (The **paper recovery kit** that used to sit in this list was cut on
 2026-07-25 — Paul: recovery is a passkey, never a passphrase or a printed
-code; the recovery-passkey section below replaces it.)
+code; the recovery-passkey section below replaces it. 🤖 Reopened for a
+*generated* word phrase on 2026-11-05 — § Phrase sign-in.)
 This document supersedes the *Invariants* section of
 `onboarding-and-home-server.md` — the "no email, no social login, ever" line —
 after that invariant was field-falsified by real lockouts. Everything else in
@@ -700,6 +701,90 @@ find in a drawer.
   entries in the guardian's vault (above), and the guardian's ladder is the
   redundancy.
 
+## 🤖 Phrase sign-in
+
+**Decision (Paul, 2026-11-05, signed off 2026-11-07): the 2026-07-25 "never
+a passphrase" line above is reopened for one thing — a GENERATED word
+phrase**, ported from Keymail's phrase sign-in. Never a user-chosen
+passphrase: the words are drawn by the client from the EFF large list, and
+typed words earn nothing (below). The mockups and their 13 decisions are the
+spec of record (`docs/onboarding-flows/phrase/`). Why: a key saved in a
+password manager without PRF (Bitwarden, LastPass, Windows Hello…) can
+prove who you are but can't unlock — until now a dead end — and a phrase is
+the last resort that survives losing every device and the platform account
+at once.
+
+**Two jobs, one secret.** A phrase is both a **door** (it signs in with
+nothing else — "Use a secure phrase" in Other ways, and it may lead the card
+as the last-used method like any door) and a **key** (an unlock on the
+sealed card, shown only when the account has one). An account becomes
+phrase-only only by removing its other ways in; there is no phrase sign-up.
+
+**Crypto** (`home/web/static/phrase.js`; LChatCore twin; vectors
+`home/test/phrase.vectors.json`, pinned by node, Go and Swift):
+
+    canonical = NFKC, lowercase, every run of whitespace/"-" → one "-", trimmed
+    seed      = PBKDF2-HMAC-SHA256(canonical, salt "eleven-phrase-v1", 600 000, 32)
+    lookup_id = HKDF-SHA256(seed, "", "eleven-phrase-lookup")   → names the account
+    auth key  = Ed25519 seed HKDF(seed, "", "eleven-phrase-auth") → signs challenges
+    KEK       = HKDF(seed, "", "eleven-phrase-kek")             → AES-GCM-256
+    signed    = "eleven-phrase-auth-v1" 0x00 purpose 0x00 challenge(32) home-host
+
+Every string is Eleven's own, so a Keymail phrase can never collide with an
+Eleven one. The KEK wraps the existing vault DEK as one more keys-map entry,
+`"phrase/v1": base64url(iv ‖ AES-GCM(KEK, rawDEK))` — a passkey wrap's
+shape under a name nothing else can take — and its saved-on date rides
+inside the encrypted object (`obj.phrase.added`). Every reader skips it and
+every writer round-trips it (§ The device-held key's contract); a phrase
+wrap can't be forged without the phrase, so a DEK it opens is trusted like a
+passkey's.
+
+**Server** (`home/phrase.go`): `phrase_logins(lookup_id, user_id, version,
+pubkey)` in SQLite; `phrase/<lookupId>` pointer + `users/<uid>.phrase` on
+S3. Begin/login mirror every other door (a link token + a ceremony proof,
+so confirm, add-a-way and combine all work for a phrase-only account); one
+401 for an unknown phrase and a wrong signature alike; a per-client-IP
+brake (10 tries, then one per 6 s). Register and remove carry the re-sealed
+vault and land atomically with the row (one SQLite transaction; a
+crash-ordered sequence on S3 that never grants more than was there), under
+the same If-Match rule as `PUT /api/blob`.
+
+**Adding a phrase needs a fresh ceremony proof**, exactly like adding a
+passkey or an anchor: a stolen link token must never become a permanent way
+in that mints proofs. So "Make a phrase" opens straight to the card when
+this tab signed in within the last couple of minutes (or just saved a key
+in a password manager), and otherwise confirms it's you first. That is the
+one place the build departs from the mockup G caption ("no extra Confirm
+it's you step") — deliberately, for this reason.
+
+**What the server learns — the new metadata:** per account with a phrase,
+a lookup id and an Ed25519 public key, so it knows *that* an account has a
+phrase (one bit, the price of decision 4's honest sealed card) and when it
+was set. Never the phrase, the seed, the signing key or the KEK.
+
+**The offline-guessing threat, stated plainly.** Whoever steals the
+database can test phrase guesses against a lookup id (or public key)
+without touching any vault — inherent to signing in with nothing but a
+phrase, and the reason a per-user salt is impossible (a phrase-only person
+has no username to fetch one by). What makes that hopeless is strength,
+counted not estimated: each random word is a uniform draw from 7,776
+(12.925 bits); a typed word earns nothing; keeping K of D drawn words costs
+log₂C(D, K) for the choice. The floor is **74.7 bits** — six random words
+kept of seven drawn — so typing over any one word of a fresh phrase still
+passes, and below it "Use this phrase" stays off. Each guess also costs the
+attacker one PBKDF2-600k; at roughly 15,000 guesses/s per high-end GPU and a
+million phrase accounts sharing the salt, cracking *any one* account at the
+floor is on the order of tens of thousands of GPU-years. Raising the cost
+later is a new version (new salt, new entry name), never an edit.
+
+**What replacing doesn't do** (the UI says so): replacing stops the old
+phrase signing in and removes its wrap, but the DEK underneath is unchanged
+— an old phrase plus an old copy of the vault could still open it. Full
+recovery from a leaked phrase is a DEK rotation (follow-up work, shared with
+device removal). Removing a phrase follows the devices rule: only while
+something else can still open the spaces, and never the account's last way
+in.
+
 ## Control-plane recovery (why the owner can always re-admit)
 
 The admin token is authorisation, not decryption — its hash lives in the
@@ -731,6 +816,7 @@ step, which is what makes this rung safe to gate on identity alone.
 | Home server | blind indexes; one extra wrapped copy of the DEK per anchor; 🤖 an opaque device tag per link token and revoked-token hashes (§ Removing a device); each approving device's push address — APNs token or Web Push endpoint (§ Approval pushes) |
 | A guardian | everything their managed member can see (disclosed at creation) |
 | A found hardware key | nothing without its PIN — and the credential is revocable from the account |
+| 🤖 Home server, per phrase | a lookup id + an Ed25519 public key (so: that the account has a phrase, and since when) — a slow guess-checker for a database thief at the 74.7-bit floor, never a way to sign in or decrypt (§ Phrase sign-in) |
 | A compromised home server | still nothing readable (invariant 4) |
 
 ## Phasing

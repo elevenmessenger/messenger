@@ -76,6 +76,26 @@ POST /api/device-session/revoke  bearer link token + {key}, a key only a DEK
                               next 401 carries X-Eleven-Session: removed.
 ```
 
+🤖 Phrase sign-in (phrase.go — design + threat model in
+`docs/accounts-and-recovery.md § Phrase sign-in`): a generated word phrase
+that is both a door and a key. The server holds a lookup id and an Ed25519
+public key per phrase, never the phrase or anything that unlocks.
+
+```
+POST /api/phrase/begin        {purpose: login|register} → {session, challenge};
+                              per-client-IP brake (10, then 1 per 6 s).
+POST /api/phrase/login        ?session; {lookup_id, sig} → {token, proof} — the
+                              same answer as every other door; one 401 for an
+                              unknown phrase and a wrong signature alike.
+POST /api/phrase/register     ?session; X-Ceremony-Proof + bearer link token
+                              (same account); {lookup_id, pubkey, sig, version,
+                              blob, if_match} — the phrase row and the vault
+                              write that carries its "phrase/v1" wrap land
+                              together. Replaces any earlier phrase.
+POST /api/phrase/remove       X-Ceremony-Proof + bearer link token; {blob,
+                              if_match}; never the account's last way in.
+```
+
 🤖 Approval pushes (approvalpush.go): `GET /api/push/config` (public:
 whether pushes are offered + the VAPID public key), `POST
 /api/push/register` (link token; `{kind:"apns", device_token, sandbox}` or
