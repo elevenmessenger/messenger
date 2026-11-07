@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -184,16 +185,14 @@ public struct PhraseEntryView: View {
                 revealed = false
             } catch let e as PhraseError {
                 busy = false
-                let line: String
-                switch e {
-                case .notMatched, .rateLimited: line = gate.failed(e)
-                default: line = e.saveMessage
-                }
-                status = (.error, line)
+                // Not-matched / rate-limited count down locally; anything else
+                // gets the web's plain fallback (phrasecard.js friendlyMessage)
+                // — never saveMessage, whose words are about MAKING a phrase.
+                status = (.error, gate.failed(e))
                 focused = true
             } catch {
                 busy = false
-                status = (.error, (error as? LocalizedError)?.errorDescription ?? "Something went wrong — try again.")
+                status = (.error, (error as? LocalizedError)?.errorDescription ?? PhraseEntryGate.fallbackLine)
                 focused = true
             }
         }
@@ -240,6 +239,17 @@ public final class PhraseCardModel: ObservableObject {
         guard state.slots.count > 1 else { return }
         state = state.removing(i)
         focus = max(0, i - 1)
+    }
+
+    /// Empty every trace of the phrase once the card is finished with
+    /// (saved, cancelled or dismissed) — the words don't linger in memory.
+    public func wipe() {
+        state = PhraseWords.State(slots: [], drawn: 0)
+        step = .edit
+        saving = false
+        status = nil
+        savedTick = false
+        focus = nil
     }
 }
 
@@ -377,8 +387,9 @@ private struct PhraseEditStep: View {
                 .font(.body.monospaced())
                 .autocorrectionDisabled()
                 #if os(iOS)
+                // The default keyboard, not .asciiCapable: the web takes any
+                // word the person types (accents, Greek, …), so the apps must too.
                 .textInputAutocapitalization(.never)
-                .keyboardType(.asciiCapable)
                 #endif
                 .fixedSize()
                 .frame(minWidth: 44)
@@ -408,6 +419,24 @@ private struct PhraseEditStep: View {
             .foregroundStyle(Color.accentColor)
             .help(PhraseCopy.t("card.newWord"))
             .accessibilityLabel(PhraseCopy.t("card.newWordFor", ["n": n]))
+            #if os(iOS)
+            // Software keyboards don't send Backspace from an empty field, so
+            // the web's Backspace-in-an-empty-box (onKeyPress above, which
+            // still serves hardware keyboards) needs a visible twin here.
+            // iOS-only copy: it isn't in the shared PhraseCopy table.
+            if slot.text.isEmpty, model.state.slots.count > 1 {
+                Button {
+                    model.remove(i)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .frame(width: PhraseMetrics.rerollSize, height: PhraseMetrics.rerollSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Remove word \(n)")
+            }
+            #endif
         }
         .padding(.leading, 10)
         .frame(minHeight: PhraseMetrics.boxHeight)
@@ -447,11 +476,22 @@ private struct PhraseSaveStep: View {
                 // The same phrase in a NEW-password field, so the system's own
                 // save prompt files it under "Eleven account" for this home —
                 // the same Passwords entry the web uses (decision 11).
+                // It can never take focus or a tap: a focused .newPassword
+                // field invites Strong Password AutoFill, whose generated
+                // value would replace the phrase the person just saved. It
+                // stays enabled and in the hierarchy (a disabled field may not
+                // be offered for saving) and VoiceOver still reads its label.
+                // ⚠️ Verify on a real device that the system's save prompt
+                // still appears with the field non-interactive — the
+                // simulator's AutoFill doesn't exercise it.
                 SecureField(PhraseCopy.t("save.fieldLabel"), text: .constant(model.phrase))
                     .textContentType(.newPassword)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.large)
+                    .focusable(false)
+                    .allowsHitTesting(false)
                     .accessibilityLabel(PhraseCopy.t("save.fieldLabel"))
+                    .accessibilityRespondsToUserInteraction(false)
                 Button(copied ? PhraseCopy.t("save.copied") : PhraseCopy.t("save.copy"), action: copy)
                     .controlSize(.large)
                     .frame(minHeight: PhraseMetrics.rerollSize)
@@ -478,6 +518,9 @@ private struct PhraseSaveStep: View {
                 }
                 .controlSize(.large)
                 .disabled(model.saving)
+                #if os(macOS)
+                .keyboardShortcut(.cancelAction) // Esc steps back, like the edit step's Cancel
+                #endif
                 Spacer(minLength: 0)
                 Button(action: save) {
                     Text(PhraseCopy.t("save.submit")).frame(minWidth: 140)
@@ -492,12 +535,26 @@ private struct PhraseSaveStep: View {
         }
     }
 
+    /// The phrase is a key, so the copy is as short-lived as the platform
+    /// allows: on iPhone it stays on this device (no Universal Clipboard
+    /// hand-off) and expires after 90 seconds; on the Mac it's marked
+    /// concealed (nspasteboard.org) so clipboard managers don't keep history.
+    private static let clipboardLifetime: TimeInterval = 90
+    #if canImport(AppKit) && !canImport(UIKit)
+    private static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    #endif
+
     private func copy() {
         #if canImport(UIKit)
-        UIPasteboard.general.string = model.phrase
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: model.phrase]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(Self.clipboardLifetime)])
         #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(model.phrase, forType: .string)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.declareTypes([.string, Self.concealedType], owner: nil)
+        pb.setString(model.phrase, forType: .string)
+        pb.setString("", forType: Self.concealedType)
         #endif
         copied = true
         Task {

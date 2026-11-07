@@ -63,10 +63,13 @@ public enum Phrase {
                 inRun = false
             }
         }
-        var result = String(out)
-        if result.hasPrefix("-") { result.removeFirst() }
-        if result.hasSuffix("-") { result.removeLast() }
-        return result
+        // Trim on SCALARS, like JS's /^-|-$/: a String's hasPrefix/removeFirst
+        // work on grapheme clusters, so "-" followed by a combining mark
+        // (U+0301) would be one Character and survive the trim here while the
+        // web drops the "-" — two keys for one phrase.
+        if out.first == "-" { out.removeFirst() }
+        if out.last == "-" { out.removeLast() }
+        return String(out)
     }
 
     /// JavaScript's String.prototype.toLowerCase: the Unicode default full

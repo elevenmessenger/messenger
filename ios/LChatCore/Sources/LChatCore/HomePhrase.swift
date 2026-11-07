@@ -30,26 +30,48 @@ public enum PhraseError: Error, Equatable {
     case phraseTaken
     /// No saved vault yet — a phrase is only ever made where one exists.
     case notSaved
-    /// Removing it would leave nothing that can open the spaces (or no way
-    /// into the account at all — home's last-method guard).
+    /// Removing it would leave nothing in the vault that can open the spaces
+    /// (the local guard — the devices rule).
     case lastWayIn
+    /// 409 "last way": removing it would leave no way into the ACCOUNT at
+    /// all (home's last-method guard) — a different fix, so different words.
+    case lastMethod
     /// 404 from remove: home has no phrase on this account (already gone).
     case noPhrase
     case failed(Int, String)
 
-    /// The member-facing line for a make/remove failure (home.js's words).
+    /// The member-facing line for a make failure (home.js's words).
     public var saveMessage: String {
         switch self {
         case .confirm: return "That took a little while — confirm it’s you again, then make your phrase."
-        case .wrongAccount: return "That confirmation was for a different account. Confirm it’s you with the account you’re signed in to."
+        case .wrongAccount: return Self.wrongAccountLine
         case .phraseTaken: return "That phrase can’t be used — go back and swap a word."
         case .notSaved: return "Your spaces aren’t saved yet — save one first, then make your phrase."
-        case .lastWayIn: return "That’s the only thing that can open your spaces — add another way to unlock before removing it."
+        case .lastWayIn: return Self.lastWayInLine
+        case .lastMethod: return Self.lastMethodLine
         case .rateLimited: return PhraseCopy.t("signin.rateLimited")
         case .notMatched: return PhraseCopy.t("signin.notMatched")
         case .vaultChanged, .failed, .noPhrase: return "Couldn’t save your phrase — try again."
         }
     }
+
+    /// The member-facing line for a remove failure (home.js doRemovePhrase).
+    public var removeMessage: String {
+        switch self {
+        case .confirm: return "That took a little while — confirm it’s you again, then remove it."
+        case .wrongAccount: return Self.wrongAccountLine
+        case .lastWayIn: return Self.lastWayInLine
+        case .lastMethod: return Self.lastMethodLine
+        case .rateLimited: return PhraseCopy.t("signin.rateLimited")
+        default: return "Couldn’t remove it."
+        }
+    }
+
+    static let wrongAccountLine = "That confirmation was for a different account. Confirm it’s you with the account you’re signed in to."
+    /// The vault guard (home.js startRemovePhrase / doRemovePhrase).
+    public static let lastWayInLine = "That’s the only thing that can open your spaces — add another way to unlock before removing it."
+    /// Home's last-method guard (home.js doRemovePhrase's "last-method").
+    static let lastMethodLine = "That’s the last way into your account — add another way to sign in before removing it."
 }
 
 extension HomeClient {
@@ -136,7 +158,7 @@ extension HomeClient {
         case 403: return .wrongAccount
         case 409 where t.contains("version conflict"): return .vaultChanged
         case 409 where t.contains("already in use"): return .phraseTaken
-        case 409 where t.contains("last way"): return .lastWayIn
+        case 409 where t.contains("last way"): return .lastMethod
         case 404: return .noPhrase
         default: return .failed(status, text)
         }
@@ -183,7 +205,9 @@ public enum HomeCeremonyProof {
 // ---- the vault side ----------------------------------------------------------------
 
 extension HomeSync {
-    private static var nowMS: Double { Date().timeIntervalSince1970 * 1000 }
+    /// Whole epoch ms, like the web's Date.now() — a fractional value would
+    /// serialise as 1762…123.456 in obj.phrase.added, unlike every other writer.
+    private static var nowMS: Double { (Date().timeIntervalSince1970 * 1000).rounded(.down) }
 
     /// Derive off the caller's actor — PBKDF2-600k takes a noticeable beat
     /// and must never stall the main thread.
@@ -342,7 +366,7 @@ extension HomeSync {
                                         client: HomeClient = HomeClient()) async -> String {
         guard let session, let dek = session.dek,
               let fetch = try? await client.fetchBlob(token: session.token),
-              let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else { return Phrase.newAccountTag() }
+              let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else { return "" }
         let have = Phrase.accountTag(of: obj)
         return have.isEmpty ? Phrase.newAccountTag() : have
     }
@@ -350,8 +374,9 @@ extension HomeSync {
     /// Remove the phrase. ALWAYS shuts the door at home first — POST
     /// /api/phrase/remove carries the wrap-less re-sealed vault, so the
     /// phrase stops signing in and stops unlocking in one step. A save race
-    /// (409 version conflict) re-reads and re-applies; 409 "last way" is the
-    /// last-way-in guard; 404 means home has no phrase already — then any
+    /// (409 version conflict) re-reads and re-applies; 409 "last way" is
+    /// home's last-method guard (.lastMethod) and an empty keys map the
+    /// vault's own (.lastWayIn); 404 means home has no phrase already — then any
     /// wrap still in the vault is dropped with a plain blob write.
     public static func removePhrase(proof: String, session: HomeSession? = HomeSessionStore.load(),
                                     client: HomeClient = HomeClient()) async throws {
@@ -414,9 +439,13 @@ public struct PhraseEntryGate: Equatable {
             }
             return locked(now: now) ? PhraseCopy.t("signin.rateLimited") : PhraseCopy.t("signin.notMatched")
         default:
-            return "Something went wrong — try again."
+            return Self.fallbackLine
         }
     }
+
+    /// phrasecard.js friendlyMessage's fallback — the entry field's line for
+    /// every failure that isn't a miss or a brake.
+    public static let fallbackLine = "Something went wrong — try again."
 
     public mutating func succeeded() { misses = 0 }
 }

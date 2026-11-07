@@ -49,6 +49,14 @@ final class PhraseVectorTests: XCTestCase {
         XCTAssertEqual(Phrase.normalise("a\u{FEFF}b"), "a-b")
         // JS's toLowerCase applies the Final_Sigma rule ("ΣΑΣ" → "σας").
         XCTAssertEqual(Phrase.normalise("ΣΑΣ ΟΔΟΣ"), "σας-οδος")
+        // The end trim is per SCALAR, like JS's /^-|-$/: a combining mark
+        // after an edge "-" makes one grapheme with it, but the web still
+        // drops the "-" and keeps the mark. Expected values computed with
+        // node: s.normalize("NFKC").toLowerCase()
+        //   .replace(/[\s-]+/g,"-").replace(/^-|-$/g,"")
+        XCTAssertEqual(Phrase.normalise("-\u{301}maple"), "\u{301}maple")
+        XCTAssertEqual(Phrase.normalise("maple orbit-\u{301}"), "maple-orbit-\u{301}")
+        XCTAssertEqual(Phrase.normalise("-\u{301}maple-\u{301}"), "\u{301}maple-\u{301}")
     }
 
     /// Every derived value, byte for byte; the signature by verification
@@ -356,7 +364,16 @@ final class PhraseVectorTests: XCTestCase {
         XCTAssertEqual(HomeClient.phraseError(status: 409, text: "That phrase is already in use — make a new one"),
                        .phraseTaken)
         XCTAssertEqual(HomeClient.phraseError(status: 409, text: "that's the last way into this account — add another way to sign in before removing it"),
-                       .lastWayIn)
+                       .lastMethod)
+        // The two "last way" guards say different things: the account's
+        // last sign-in method vs the vault's last key (home.js's two lines).
+        XCTAssertEqual(PhraseError.lastMethod.removeMessage,
+                       "That’s the last way into your account — add another way to sign in before removing it.")
+        XCTAssertEqual(PhraseError.lastWayIn.removeMessage,
+                       "That’s the only thing that can open your spaces — add another way to unlock before removing it.")
+        XCTAssertEqual(PhraseError.confirm.removeMessage,
+                       "That took a little while — confirm it’s you again, then remove it.")
+        XCTAssertEqual(PhraseError.failed(500, "x").removeMessage, "Couldn’t remove it.")
         XCTAssertEqual(HomeClient.phraseError(status: 404, text: "no phrase on this account"), .noPhrase)
         XCTAssertEqual(HomeClient.phraseError(status: 500, text: "db error"), .failed(500, "db error"))
     }
@@ -390,6 +407,14 @@ final class PhraseVectorTests: XCTestCase {
         var h = PhraseEntryGate()
         XCTAssertEqual(h.failed(.rateLimited, now: t0), PhraseCopy.t("signin.rateLimited"))
         XCTAssertTrue(h.locked(now: t0))
+        // Anything else at the entry field is the web's plain fallback — never
+        // the make-a-phrase lines (saveMessage) — and it costs no try.
+        var f = PhraseEntryGate()
+        for e: PhraseError in [.confirm, .failed(0, ""), .vaultChanged, .wrongAccount, .notSaved] {
+            XCTAssertEqual(f.failed(e, now: t0), "Something went wrong — try again.")
+        }
+        XCTAssertEqual(f.misses, 0)
+        XCTAssertFalse(f.locked(now: t0))
     }
 
     func testCopyFillsPlaceholders() {

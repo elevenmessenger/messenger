@@ -17,6 +17,9 @@ public final class HomeDevicesModel: ObservableObject {
     @Published public private(set) var passwordManager: [HomeSync.PasswordManagerKey] = []
     @Published public private(set) var hasPhrase = false
     @Published public private(set) var phraseAdded: Double = 0
+    /// Keys-map entries in the vault — the remove-phrase guard's "something
+    /// else can open the spaces" (home.js unlockCount).
+    @Published public private(set) var unlockCount = 0
     /// The spaces are open here AND saved — what cutting a new key needs.
     @Published public private(set) var canMakePhrase = false
     @Published public private(set) var loading = false
@@ -37,6 +40,7 @@ public final class HomeDevicesModel: ObservableObject {
             passwordManager = w.passwordManager
             hasPhrase = w.hasPhrase
             phraseAdded = w.phraseAdded
+            unlockCount = w.unlockCount
             canMakePhrase = w.saved && HomeSessionStore.load()?.dek != nil
         } catch {
             say("Couldn’t load your devices — check your connection and try again.", error: true)
@@ -57,6 +61,18 @@ public final class HomeDevicesModel: ObservableObject {
         await load()
     }
 
+    /// The web's startRemovePhrase guard, run BEFORE any confirm step: when
+    /// the phrase is the only key in the vault, removing it would leave the
+    /// spaces unopenable — say so instead of asking "it's really you" for a
+    /// removal that can't happen. False = refused (the line is showing).
+    public func phraseRemovable() -> Bool {
+        guard unlockCount >= 2 else {
+            say(PhraseError.lastWayInLine, error: true)
+            return false
+        }
+        return true
+    }
+
     /// Remove the phrase with a fresh proof (the host's confirm step got it).
     public func removePhrase(proof: String) async {
         guard busyID == nil else { return }
@@ -68,9 +84,7 @@ public final class HomeDevicesModel: ObservableObject {
             say("Removed.", error: false)
         } catch let e as PhraseError {
             if e == .confirm || e == .wrongAccount { HomeCeremonyProof.drop() }
-            say(e == .lastWayIn ? e.saveMessage
-                : e == .confirm || e == .wrongAccount ? e.saveMessage.replacingOccurrences(of: "make your phrase", with: "remove it")
-                : "Couldn’t remove it.", error: true)
+            say(e.removeMessage, error: true)
         } catch {
             say("Couldn’t remove it.", error: true)
         }

@@ -49,6 +49,9 @@ public final class PhraseConfirmModel: ObservableObject {
 
     @Published public private(set) var rungs: [Rung] = []
     @Published public private(set) var loaded = false
+    /// The anchors listing didn't load — the step offers Try again rather
+    /// than claiming the account has no way to confirm.
+    @Published public private(set) var loadFailed = false
     @Published public private(set) var busy: Rung?
     @Published public var status: String?
     @Published public var phraseOpen = false
@@ -66,7 +69,15 @@ public final class PhraseConfirmModel: ObservableObject {
     /// the vault's phrase wrap) that this platform can run.
     func load() async {
         guard let token = HomeSessionStore.load()?.token else { loaded = true; return }
-        let kinds = Set(((try? await HomeClient().anchors(token: token)) ?? []).map(\.kind))
+        loadFailed = false
+        loaded = false
+        guard let anchors = try? await HomeClient().anchors(token: token) else {
+            rungs = []
+            loadFailed = true
+            loaded = true
+            return
+        }
+        let kinds = Set(anchors.map(\.kind))
         // Home lists the phrase as an anchor (anchors.go) — its truth decides.
         let hasPhrase = kinds.contains("phrase")
         var r: [Rung] = []
@@ -205,12 +216,21 @@ public struct PhraseConfirmView: View {
             Text("Confirm it’s you")
                 .font(.title2.weight(.bold))
                 .accessibilityAddTraits(.isHeader)
-            Text("Changing your sign-in options needs a quick check — confirm it's you and you'll carry straight on.")
+            Text(why)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let note { PhraseStatusLine(kind: .error, text: note) }
             if !model.loaded {
                 ProgressView().frame(maxWidth: .infinity)
+            } else if model.loadFailed {
+                PhraseStatusLine(kind: .error, text: "Couldn't load your sign-in options — try again.")
+                Button {
+                    Task { await model.load() }
+                } label: {
+                    Text("Try again").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             } else if model.phraseOpen {
                 PhraseEntryView(showsHeading: false, submitTitle: PhraseCopy.t("signin.submit")) { canonical in
                     try await model.confirmPhrase(canonical)
@@ -222,7 +242,8 @@ public struct PhraseConfirmView: View {
             } else if let step = model.emailStep {
                 emailForm(step)
             } else if model.rungs.isEmpty {
-                Text("Open Ways to unlock on home.elevenmessenger.com to do this from a browser where you can sign in.")
+                // The host comes from HomeBase, so a dev/overridden home names itself.
+                Text("Open Ways to unlock on \(HomeBase.url.host ?? HomeBase.url.absoluteString) to do this from a browser where you can sign in.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -233,6 +254,14 @@ public struct PhraseConfirmView: View {
             }
         }
         .task { if !model.loaded { await model.load() } }
+    }
+
+    /// home.js openMethodsConfirmStep's lead line: "with any of these" once
+    /// there's a choice of rungs on screen.
+    private var why: String {
+        model.loaded && !model.loadFailed && model.rungs.count > 1 && !model.phraseOpen && model.emailStep == nil
+            ? "Changing your sign-in options needs a quick check — confirm it's you with any of these and you'll carry straight on."
+            : "Changing your sign-in options needs a quick check — confirm it's you and you'll carry straight on."
     }
 
     @ViewBuilder private func rungButton(_ rung: PhraseConfirmModel.Rung) -> some View {
@@ -386,6 +415,7 @@ public struct PhraseMakeSheet: View {
             }
         }
         .interactiveDismissDisabled(card.saving)
+        .onDisappear(perform: wipe)
         #else
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
@@ -403,18 +433,31 @@ public struct PhraseMakeSheet: View {
         }
         .frame(width: 520)
         .frame(minHeight: 520, idealHeight: 640)
+        .onDisappear(perform: wipe)
         #endif
+    }
+
+    /// Finished or dismissed: the phrase doesn't outlive the sheet in memory
+    /// (the card model can, briefly, while SwiftUI tears the sheet down).
+    private func wipe() {
+        card.wipe()
+        confirm.onConfirmed = {}
     }
 
     @ViewBuilder private var content: some View {
         if confirming {
             PhraseConfirmView(model: confirm, note: confirmNote)
                 .onAppear {
+                    // The confirm model (owned here) holds this closure, so it
+                    // captures the two bindings, never the sheet — and it's
+                    // cleared on the way out, so neither keeps the other alive.
+                    let note = $confirmNote, step = $confirming
                     confirm.onConfirmed = {
-                        confirmNote = nil
-                        confirming = false
+                        note.wrappedValue = nil
+                        step.wrappedValue = false
                     }
                 }
+                .onDisappear { confirm.onConfirmed = {} }
         } else {
             PhraseCardView(model: card, replacing: mode == .replace, onSave: save,
                            onCancel: { onFinished(false) },
@@ -529,7 +572,9 @@ public struct WaysToUnlockView: View {
                         making = model.hasPhrase ? .replace : .add
                     }
                     if model.hasPhrase {
-                        Button("Remove", role: .destructive) { removingPhrase = true }
+                        // The last-key guard runs first: never ask "are you
+                        // sure?" for a removal that can't happen.
+                        Button("Remove", role: .destructive) { if model.phraseRemovable() { removingPhrase = true } }
                             .disabled(model.busyID != nil)
                             .accessibilityLabel("Remove your phrase")
                     }
@@ -566,7 +611,7 @@ public struct WaysToUnlockView: View {
                 Task { await model.load() }
             }
         }
-        .sheet(isPresented: $confirmForRemove) {
+        .sheet(isPresented: $confirmForRemove, onDismiss: { removeConfirm.onConfirmed = {} }) {
             confirmSheet
         }
     }
@@ -587,12 +632,21 @@ public struct WaysToUnlockView: View {
     }
 
     private func startRemovePhrase() {
+        // home.js startRemovePhrase: the last-key guard BEFORE the confirm
+        // step, so nobody proves it's them for a removal that's refused.
+        guard model.phraseRemovable() else { return }
         if let proof = HomeCeremonyProof.fresh() {
             Task { await model.removePhrase(proof: proof) }
         } else {
+            // The closure is held by removeConfirm, which this view owns —
+            // so it captures the devices model and the sheet's binding, never
+            // the view (whose StateObject would close the loop), and the
+            // sheet's onDismiss clears it anyway.
+            let devices = model
+            let sheet = $confirmForRemove
             removeConfirm.onConfirmed = {
-                confirmForRemove = false
-                if let proof = HomeCeremonyProof.fresh() { Task { await model.removePhrase(proof: proof) } }
+                sheet.wrappedValue = false
+                if let proof = HomeCeremonyProof.fresh() { Task { await devices.removePhrase(proof: proof) } }
             }
             confirmForRemove = true
         }

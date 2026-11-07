@@ -235,12 +235,22 @@ final class MacHomeSignIn: ObservableObject {
     /// has one (decision 4 — home lists it AND the vault carries its wrap).
     @Published private(set) var sealedPhrase = false
 
+    /// The in-flight read — every session change starts a new one, and an
+    /// older answer (for an account since signed out of) must never land last.
+    private var sealedOptionsTask: Task<Void, Never>?
+
     func refreshSealedOptions() {
+        sealedOptionsTask?.cancel()
         guard sessionSealed, let token = HomeSessionStore.load()?.token else {
+            sealedOptionsTask = nil
             sealedPhrase = false
             return
         }
-        Task { sealedPhrase = await HomeSync.sealedOptions(token: token).phrase }
+        sealedOptionsTask = Task {
+            let phrase = await HomeSync.sealedOptions(token: token).phrase
+            guard !Task.isCancelled else { return }
+            sealedPhrase = phrase
+        }
     }
 
     /// F: open THIS account's stored vault with the phrase — no phrase

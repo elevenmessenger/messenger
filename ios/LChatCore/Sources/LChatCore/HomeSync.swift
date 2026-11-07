@@ -83,6 +83,10 @@ public enum HomeSessionStore {
 
     public static func clear() {
         Keychain.clear(account: account)
+        // A ceremony proof belongs to the session that minted it — switching
+        // account or being signed out remotely must not leave the previous
+        // account's "you just proved it's you" lying around for the next one.
+        HomeCeremonyProof.drop()
         announce()
     }
 
