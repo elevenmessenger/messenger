@@ -1,0 +1,9 @@
+{
+  "date": "2026-11-05",
+  "operator": "Paul Campbell",
+  "window": "12:55–13:05 UTC",
+  "why": "read-only check of kepler before its Carloku fleet reinstall: listed its instances and update status",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1606"
+  ]
+}
