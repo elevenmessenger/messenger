@@ -74,7 +74,12 @@ export function beginLogin() {
 // create() fires within the click (see above); omit to fetch inline (fallback).
 // Some authenticators evaluate PRF at create time; the rest only during an
 // assertion, which this handles so the caller always gets a usable PRF output.
-export async function runRegister(prefetched) {
+// 🤖 { allowNoPrf: true } keeps a key that can sign in but can't unlock (a
+// password manager without PRF — Bitwarden, LastPass, Windows Hello…):
+// registration still finishes and prf comes back null, so the caller can
+// keep it as a way to sign in and offer the phrase (Ways to unlock's E).
+// Without it, today's rule stands: no PRF, no registration.
+export async function runRegister(prefetched, { allowNoPrf = false } = {}) {
   const { session, options } = prefetched || await apiJSON("/api/register/begin", { method: "POST" });
   const publicKey = decodePublicKeyOptions(options.publicKey);
   publicKey.extensions = { ...publicKey.extensions, prf: { eval: { first: prfEvalInput() } } };
@@ -83,7 +88,8 @@ export async function runRegister(prefetched) {
     cred = await navigator.credentials.create({ publicKey });
   } catch (e) { e.phase = "create"; throw e; }
   const ext = cred.getClientExtensionResults();
-  if (!ext.prf?.enabled && !ext.prf?.results) {
+  const noPrf = !ext.prf?.enabled && !ext.prf?.results;
+  if (noPrf && !allowNoPrf) {
     throw new Error("no-prf"); // caller shows the "manager can't protect a backup" copy
   }
   const fin = await apiJSON("/api/register/finish?session=" + encodeURIComponent(session), {
@@ -92,6 +98,7 @@ export async function runRegister(prefetched) {
     body: JSON.stringify(credentialToJSON(cred)),
   });
   let prf = prfOutputOf(cred);
+  if (noPrf) return { token: fin.token, credId: fin.credential_id, prf: null, proof: fin.proof };
   if (!prf) {
     // Enabled but not evaluated at create time — one assertion gets the output.
     // The challenge is local: PRF eval happens on the authenticator, no server check.
@@ -108,6 +115,7 @@ export async function runRegister(prefetched) {
     } catch (e) { e.phase = "prf-assertion"; throw e; }
     prf = prfOutputOf(assertion);
   }
+  if (!prf && allowNoPrf) return { token: fin.token, credId: fin.credential_id, prf: null, proof: fin.proof };
   if (!prf) throw new Error("no PRF output from this passkey");
   // proof: register/finish answers exactly like login/finish (finishCeremony),
   // so a fresh ceremony proof rides along for immediate gated ops.

@@ -55,6 +55,12 @@ type Server struct {
 	// limiter rate-limits the ceremony begin endpoints per IP — the abuse
 	// surface of an open, anonymous registration endpoint.
 	limiter *rateLimiter
+	// 🤖 phraseLimiter brakes the phrase door per client IP (phrase.go):
+	// route-keyed buckets, so begin and login each get their own budget.
+	phraseLimiter *rateLimiter
+	// rpID is this home's host — bound into every phrase signature, so one
+	// can never be replayed against another home server.
+	rpID string
 	// Sign in with Apple (siwa.go): the accepted token audiences (iOS bundle
 	// id + web Services ID), the account-keying pepper, and Apple's JWKS
 	// cache. Both empty/nil → the endpoints answer 404 (feature off).
@@ -397,6 +403,10 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 		wa:          wa,
 		keys:        keys,
 		limiter:     newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
+		// 🤖 Ten phrase tries cold, then one back every six seconds — a person
+		// mistyping never notices; a script gets ten a minute.
+		phraseLimiter: newRateLimiter(10, 1.0/6),
+		rpID:          u.Hostname(),
 		page:        page,
 		pageHashes:  inlineScriptHashes(page),
 		origin:      strings.TrimRight(origin, "/"),
@@ -495,6 +505,13 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/oidc/github/verify", s.rateLimited(s.githubVerify))
 	mux.HandleFunc("GET /oidc/return", s.rateLimited(s.oauthCodeReturn))
 	// The email anchor (email.go): request a sign-in code, redeem it.
+	// 🤖 Phrase sign-in (phrase.go): a door (login → token + proof) and a key
+	// (register/remove ride the vault write). Its own per-client-IP brake —
+	// not the shared ceremony limiter, which behind the router is one bucket.
+	mux.HandleFunc("POST /api/phrase/begin", s.phraseBegin)
+	mux.HandleFunc("POST /api/phrase/login", s.phraseLogin)
+	mux.HandleFunc("POST /api/phrase/register", s.phraseRegister)
+	mux.HandleFunc("POST /api/phrase/remove", s.phraseRemove)
 	mux.HandleFunc("POST /api/email/request", s.rateLimited(s.emailRequest))
 	mux.HandleFunc("POST /api/email/verify", s.rateLimited(s.emailVerify))
 
@@ -938,10 +955,18 @@ func (rl *rateLimiter) allow(key string) bool {
 	defer rl.mu.Unlock()
 	now := time.Now()
 	if len(rl.buckets) > 10000 {
+		// 🤖 Refill-aware: a bucket that has refilled by now is no state,
+		// whatever its stored count says.
 		for k, b := range rl.buckets {
-			if b.tokens >= rl.burst || now.Sub(b.last) > time.Hour {
+			if b.tokens+now.Sub(b.last).Seconds()*rl.perSec >= rl.burst || now.Sub(b.last) > time.Hour {
 				delete(rl.buckets, k)
 			}
+		}
+		// 🤖 Hard cap: a flood of distinct keys (all still draining) must not
+		// grow memory without bound — forgetting them forgives history,
+		// which is the restart behaviour anyway.
+		if len(rl.buckets) > 50000 {
+			rl.buckets = map[string]*bucket{}
 		}
 	}
 	b, ok := rl.buckets[key]
