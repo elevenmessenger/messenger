@@ -12,8 +12,8 @@ public *ledger* repo is still roadmap — see `docs/planet-scale.md`).
   replication health.
 - **The books** (`books.html` + `books.json`) — two clearly-headed halves.
   **Income**, in aggregate: active paid subscriptions (total and by tier —
-  tier names are the public price book), MRR in EUR, and gross collected this
-  month. **Expenditure**, itemized per provider (AWS, Hetzner, Anthropic API,
+  tier names are the public price book), MRR in EUR, and gross collected in
+  three windows — this month, this year, and all-time. **Expenditure**, itemized per provider (AWS, Hetzner, Anthropic API,
   claude.ai, DNSimple, Apple Developer). Each section renders independently:
   a degraded income feed shows its notice inside the Income section and never
   hides Expenditure.
@@ -288,9 +288,12 @@ configured / Stripe is unreachable):
   "available": true,
   "currency": "eur",
   "month": "2026-07",
+  "year": "2026",
   "subscriptions": { "active": 3, "by_tier": [ { "tier": "friends", "count": 2 } ] },
   "mrr_cents": 1600,
   "collected_month_cents": 1200,
+  "collected_ytd_cents": 1200,
+  "collected_total_cents": 1500,
   "connect": { "gmv_month_cents": 1450, "commission_month_cents": 145 },
   "expenses": { "month": "2026-07", "providers": [
     { "provider": "aws", "month_to_date_cents": 1234, "currency": "usd" },
@@ -304,9 +307,13 @@ configured / Stripe is unreachable):
 ```
 
 MRR sums each active subscription item's `unit_amount × quantity` normalized
-to a month (yearly ÷ 12, etc.), EUR items only. Collected-this-month is the
-gross of positive `charge`/`payment` balance transactions since the month
-started (refunds and payouts excluded — it's gross income, not net cash).
+to a month (yearly ÷ 12, etc.), EUR items only. The collected figures are the
+gross of positive `charge`/`payment` balance transactions (refunds and
+payouts excluded — it's gross income, not net cash), windowed on each
+transaction's `created`: since the month started, since the year started
+(YTD), and all-time — the whole Stripe history, which is the whole income
+history. The month counter resetting to zero on the 1st is by design; the
+wider windows are what carry continuity across the rollover.
 
 `connect` is spaces selling to their own members through Stripe Connect
 (in-space subscriptions charge directly on the space admin's connected
