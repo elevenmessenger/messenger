@@ -467,18 +467,41 @@ struct StockChatFeed: UIViewControllerRepresentable {
             // so persisted keys silently never matched across real launches.
             var textHash: UInt64 = 0xcbf29ce484222325
             for b in m.text.utf8 { textHash = (textHash ^ UInt64(b)) &* 0x100000001b3 }
+            // ⚠️ THE RULE FOR THIS KEY: it must describe what the row DRAWS,
+            // not just which message it is. The cache is process-global AND
+            // persisted, so any drawn input missing here leaves the row in
+            // the frame it had before that input landed — and a row short by
+            // even a line doesn't clip or scroll, it TRUNCATES: SwiftUI meets
+            // the short proposal by dropping the bubble's last line, ellipsis
+            // and all, with no way for the reader to get it back (Paul's
+            // 2026-09-05 sighting). The two ROSTER-resolved inputs below are
+            // exactly that class: they resolve after the fold publishes, so
+            // rows get measured before them.
+            //
             // Both counts are in the key because both DRAW: replyCount is the
             // root's "N Replies" tally, threadReplyCount the same line on a
             // quoted reply's card. A row whose thread grows 1 -> 2 gains ~15pt
             // it never had, and this cache outlives the reconfigure that
-            // noticed the change (process-global, and persisted), so without
-            // them the row keeps its pre-link frame and lays out clipped.
+            // noticed the change, so without them the row keeps its pre-link
+            // frame and lays out clipped.
+            //
+            // The sender header only when it's DRAWN (group, run start, not
+            // mine) — and by its resolved text, since the roster's label can
+            // arrive after a nameless payload was measured (the header line
+            // appears, ~18pt the row never had) and a long name wraps.
+            let sender = hooks.isGroup && startsRun && !m.mine
+                ? hooks.senderName(m) : ""
+            // @mention chips resize runs, so the roster's revision belongs in
+            // the key — but ONLY for a text that could carry one, or every
+            // roster change would re-measure the whole feed.
+            let mentionRev = m.text.contains("@")
+                ? (hooks.mentionIndex()?.rev ?? 0) : 0
             return "\(id)|\(m.at)|\(m.edited)|\(textHash)|" +
                 "\(m.reactions.count)|\(m.attachments.count)|" +
                 "\(m.reply != nil)|\(m.action)|\(hooks.foldsAsMuted(m))|" +
                 "\(m.replyCount)|\(m.threadReplyCount)|" +
                 "\(sep)|\(startsRun)|\(width)|\(hooks.chatFontSize)|" +
-                "\(hooks.themeName)|\(hooks.isGroup)"
+                "\(hooks.themeName)|\(hooks.isGroup)|\(sender)|\(mentionRev)"
         }
 
         // A row's content resolved something AFTER its measurement (an unfurl
@@ -521,11 +544,21 @@ struct StockChatFeed: UIViewControllerRepresentable {
                 .removeDuplicates()
                 .sink { [weak self] in self?.setTyping($0) }
                 .store(in: &cancellables)
+            // Render-level inputs the ROWS resolve by reading the model back
+            // (senderName, the mention index, muting) — unlike the two sinks
+            // above, this one can't use the emitted value. @Published emits in
+            // willSet, so reading here would re-render and RE-MEASURE against
+            // the value being replaced: the rows would keep their pre-roster
+            // heights, then draw the resolved name into them on the next
+            // recycle — a bubble truncated mid-sentence in a frame measured
+            // before its sender had a name (Paul, 2026-09-05). A hop to the
+            // next main-queue turn lets the property land first.
             model.$senderNames.removeDuplicates().map { _ in () }
                 .merge(with: model.$mutedPeople.removeDuplicates().map { _ in () })
                 .merge(with: model.$revealedMuted.removeDuplicates().map { _ in () })
                 .merge(with: model.$mentionIndex.removeDuplicates().map { _ in () })
                 .dropFirst(4)
+                .receive(on: DispatchQueue.main)
                 .sink { [weak self] in self?.reconfigureAll() }
                 .store(in: &cancellables)
             // An empty chat has no first layout to anchor — end the mount
