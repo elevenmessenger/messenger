@@ -1,0 +1,7 @@
+{
+  "date": "2026-08-03",
+  "operator": "Paul Campbell",
+  "window": "19:20–19:30 UTC (approx)",
+  "why": "TestFlight-tooling session: read-only doctor preflight probed the dev mesh boxes; status-page copy to the router box attempted but never connected (tunnel down), so the freshly accrued carbon tally (PR #1412) still awaits its push",
+  "refs": ["#1411", "#1412"]
+}
