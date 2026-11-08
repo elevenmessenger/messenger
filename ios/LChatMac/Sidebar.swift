@@ -112,7 +112,7 @@ struct Sidebar: View {
         }
         .sheet(isPresented: $showApprove) { MacApproveDeviceSheet(inbox: approvals) }
         .sheet(isPresented: $showDevices) {
-            MacYourDevicesSheet {
+            MacWaysToUnlockSheet(doors: signOut.phraseDoors) {
                 showDevices = false
                 Task {
                     soleWayIn = await HomeSync.isSoleWayIn()
@@ -218,9 +218,10 @@ struct Sidebar: View {
                 // 🤖 An unlocked Mac can approve this account's new devices.
                 if session.dek != nil {
                     Button("Approve a new device…") { showApprove = true }
-                    // 🤖 Every device that can open the saved spaces, with
-                    // Remove (it sticks: signed out, approve again).
-                    Button("Your devices…") { showDevices = true }
+                    // 🤖 Ways to unlock (was "Your devices…"): every device,
+                    // password-manager key and phrase that opens the saved
+                    // spaces; device Remove sticks (signed out, approve again).
+                    Button(PhraseCopy.t("manage.menu") + "…") { showDevices = true }
                 }
                 Button("Sign Out…") {
                     // Look first: if this Mac is the vault's only way in,

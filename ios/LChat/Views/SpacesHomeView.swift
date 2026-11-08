@@ -134,7 +134,7 @@ struct SpacesHomeView: View {
         .sheet(isPresented: $showUnlock) { UnlockSpacesSheet(model: signIn) }
         .sheet(isPresented: $showApprove) { ApproveDeviceSheet(inbox: inbox) }
         .sheet(isPresented: $showDevices) {
-            YourDevicesSheet {
+            WaysToUnlockSheet(doors: signIn.phraseDoors) {
                 showDevices = false
                 onSignOut()
             }
@@ -223,12 +223,13 @@ struct SpacesHomeView: View {
                         Label("Approve a new device",
                               systemImage: inbox.hasRequest ? "lock.shield.fill" : "lock.shield")
                     }
-                    // 🤖 Your devices — every device that can open the saved
-                    // spaces, with Remove (it sticks: signed out, approve again).
+                    // 🤖 Ways to unlock (was "Your devices") — every device,
+                    // password-manager key and phrase that opens the saved
+                    // spaces; device Remove sticks (signed out, approve again).
                     Button {
                         showDevices = true
                     } label: {
-                        Label("Your devices", systemImage: "laptopcomputer.and.iphone")
+                        Label(PhraseCopy.t("manage.menu"), systemImage: "key")
                     }
                 }
                 Button(role: .destructive, action: onSignOut) {
