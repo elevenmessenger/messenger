@@ -66,7 +66,7 @@ import {
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
 import {
   PHRASE_ENTRY, derivePhrase, wrapDEKForPhrase, unwrapDEKWithPhrase, hasPhraseEntry,
-  withPhraseWrap, withoutPhrase, phraseAddedAt, newAccountTag, accountTagOf, phraseUsername,
+  withPhraseWrap, withoutPhrase, phraseAddedAt, newAccountTag, accountTagOf, phraseUsername, makePhraseAnswer,
 } from "/static/phrase.js";
 import { phraseLogin, phraseRegisterer, phraseRemove, phraseError } from "/static/phraseauth.js";
 import { mountPhraseCard, mountPhraseEntry } from "/static/phrasecard.js";
@@ -217,6 +217,18 @@ let bandLink = (() => {
 // 🤖 The banner adds &jn=<the space's name> (display-only, untrusted — cleaned
 // like the join card's) so this screen and the saved entry go by the name.
 let { host: claimLinkHost, name: claimLinkName } = parseClaimLink(location.hash);
+// 🤖 A space's welcome sends "Make a phrase" here as #make-phrase (the phrase
+// nudge — web/static/phrasenudge.js): the card opens on the first unlocked
+// list render. It parks in sessionStorage too, so a sign-in round trip that
+// drops the hash (Apple, Google) doesn't lose it.
+let makePhraseLink = (() => {
+  if (location.hash === "#make-phrase") {
+    try { sessionStorage.setItem("home_make_phrase", "1"); } catch { /* the hash alone carries it */ }
+    history.replaceState(null, "", location.pathname + location.search);
+    return true;
+  }
+  try { return sessionStorage.getItem("home_make_phrase") === "1"; } catch { return false; }
+})();
 // A join page sends its visitor here to sign in FIRST (#joinret=<url> — the
 // signup-first join flow). The return URL parks in sessionStorage so it
 // survives the anchor doors' round trips (Apple/Google leave this page and
@@ -260,7 +272,10 @@ function consumeJoinReturn({ anon = false } = {}) {
     }
   } catch { /* no storage — the save falls back to its own card */ }
   try { sessionStorage.removeItem("home_join_return"); } catch {}
-  location.replace(withReturnMarks(url, { anon, key, home: location.origin }));
+  // 🤖 sole: this browser's wrap is the vault's only way in, and no phrase.
+  const sole = key && !!(vault && device && deviceEntryOf(vault.keys, device) &&
+    unlockCount(vault.keys) === 1 && !hasPhraseEntry(vault.keys));
+  location.replace(withReturnMarks(url, { anon, key, home: location.origin, sole }));
   return true;
 }
 
@@ -1753,6 +1768,7 @@ function signOut({ removed = false } = {}) {
   $("unlock-nudge").classList.add("hidden");
   $("signout-guard").classList.add("hidden");
   $("phrase-make").classList.add("hidden");
+  $("phrase-covered").classList.add("hidden");
   $("phrase-card").replaceChildren();
   resetPhraseStep();
   if (phraseEntry) phraseEntry.reset(); // no phrase lingers in the page
@@ -4443,7 +4459,9 @@ function showVault() {
 
   // A pending #claim=<host> deep link resumes here, the first vault render
   // after sign-in — it needs only the account, not the provisioner ledger.
+  const claiming = !!claimLinkHost;
   consumeClaimLink();
+  if (!claiming) consumeMakePhraseLink(); // 🤖 one deep link per render
 }
 
 // refreshProvisioned learns which spaces this account created and their
@@ -5084,6 +5102,26 @@ function claimStatus(msg, kind) {
 // consumeClaimLink honours a #claim=<host> deep link (the demo banner's "Keep
 // this space") once signed in: opens the claim screen for that host. Cleared
 // either way, so a stale fragment can't re-fire the screen on later renders.
+// 🤖 consumeMakePhraseLink answers the space welcome's "Make a phrase" —
+// once, and only where a phrase can be made (spaces open, saved). HOME
+// decides, from its own truth (the space was told nothing): the card when
+// this browser is the only way in and there's no phrase; otherwise the
+// short "already covered" note pointing at Ways to unlock — never a plain
+// make over an existing phrase (replacing has its own honest note there).
+async function consumeMakePhraseLink() {
+  if (!makePhraseLink || !canMakePhrase()) return false;
+  makePhraseLink = false;
+  try { sessionStorage.removeItem("home_make_phrase"); } catch { /* one-shot either way */ }
+  await ensureAnchorsFresh();
+  if (makePhraseAnswer({ serverHasPhrase: serverHasPhrase(), keys: vault.keys }) === "covered") {
+    $("phrase-covered").classList.remove("hidden");
+    $("phrase-covered-go").focus();
+    return true;
+  }
+  startPhrase("make", "vault");
+  return true;
+}
+
 function consumeClaimLink() {
   if (!claimLinkHost || !vault) return;
   const host = claimLinkHost;
@@ -6108,6 +6146,8 @@ if (location.hash === "#approve") history.replaceState(null, "", location.pathna
 $("devices-add").addEventListener("click", startAddUnlock);
 // 🤖 Phrase sign-in's wiring (the phrase section above).
 $("unlock-nudge-make").addEventListener("click", () => startPhrase("make", "vault"));
+$("phrase-covered-go").addEventListener("click", () => { $("phrase-covered").classList.add("hidden"); openDevices(); });
+$("phrase-covered-ok").addEventListener("click", () => { $("phrase-covered").classList.add("hidden"); $("account-menu-btn").focus(); });
 $("wu-phrase-go").addEventListener("click", () =>
   startPhrase(accountHasPhrase() ? "replace" : "add", "devices"));
 $("otherways-phrase").addEventListener("click", openPhraseStep);

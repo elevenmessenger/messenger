@@ -1151,6 +1151,97 @@ await test("setup: enrolment confirmed while on keys-waiting settles through", a
   assert.equal(h.transcript.some((t) => /One more reminder/.test(t.text)), false);
 });
 
+// ---- 🤖 the phrase nudge (welcome.flow.js phrase-nudge; decision 5) -----------
+
+const INTRO = "One last thing. Make a secure phrase so you can always get back into your spaces, even if you lose this device — not even I keep a spare.";
+
+await test("welcome: no phrase nudge unless it's due — the run ends at the finish as before", async () => {
+  const h = harness({ enrolled: true, envExtra: welcomeEnv() });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Paul");
+  await h.tap("Skip for now"); // photo
+  assert.equal(h.transcript.some((t) => /One last thing/.test(t.text)), false);
+  assert.equal(h.records.some((r) => r.step === "phrase-nudge"), false);
+  assert.deepEqual(h.records.at(-1), { step: "finish", label: "You're all set", value: "done" });
+  assert.ok(h.ended, "ended");
+});
+
+await test("welcome (web): the nudge TRAILS a recorded finish; Make a phrase hands over to home", async () => {
+  const h = harness({ enrolled: true, envExtra: welcomeEnv({ phraseNudge: true }) });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Paul");
+  await h.tap("Skip for now"); // photo
+  // Finish recorded + markWelcomeDone ran BEFORE the nudge said anything.
+  const finishAt = h.records.findIndex((r) => r.step === "finish");
+  assert.ok(finishAt >= 0, "finish recorded on arrival");
+  assert.ok(h.verbLog.find((v) => v[0] === "markWelcomeDone"));
+  const at = (pred) => h.transcript.findIndex(pred);
+  assert.ok(at((t) => t.extra.key === "q-finish") < at((t) => t.extra.key === "q-phrase-intro"), "a trailing beat");
+  assert.equal(h.transcript.find((t) => t.extra.key === "q-phrase-intro").text, INTRO, "no device claim in the shared log");
+  assert.deepEqual(h.transcript.find((t) => t.extra.key === "q-phrase").chips, ["Make a phrase", "Not now"]);
+  assert.equal(h.ended, undefined, "the beat is live");
+  await h.tap("Make a phrase");
+  assert.ok(h.verbLog.find((v) => v[0] === "makePhrase"));
+  assert.deepEqual(h.records.at(-1), { step: "phrase-nudge", label: "", value: "opened" });
+  assert.ok(h.ended, "and the run ends");
+  assert.equal(h.pendingDelays.filter((d) => d.ms === 700).length, 0, "no settle poll on the web");
+});
+
+await test("welcome: Not now snoozes, says so, and ends", async () => {
+  const h = harness({ enrolled: true, envExtra: welcomeEnv({ phraseNudge: true }) });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Paul");
+  await h.tap("Skip for now");
+  await h.tap("Not now");
+  assert.ok(h.verbLog.find((v) => v[0] === "snoozePhraseNudge"));
+  assert.ok(h.transcript.find((t) => t.text === "No problem. You can make one any time from Ways to unlock."));
+  assert.deepEqual(h.records.at(-1), { step: "phrase-nudge", label: "", value: "later" });
+  assert.ok(h.ended);
+});
+
+await test("welcome (native): the sheet stays in place; a saved phrase settles through with Eleven's word", async () => {
+  let hasPhrase = false;
+  const h = harness({ homeSignedIn: true, envExtra: welcomeEnv({ native: true, phraseNudge: true }) });
+  h.env.bridge.hasPhrase = () => hasPhrase;
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  await h.answer("Paul");
+  await tick();
+  assert.ok(h.records.find((r) => r.step === "finish"), "finish first");
+  assert.ok(h.transcript.find((t) => t.text === INTRO));
+  await h.tap("Make a phrase");
+  assert.ok(h.verbLog.find((v) => v[0] === "makePhrase"));
+  assert.equal(h.records.some((r) => r.step === "phrase-nudge"), false, "nothing recorded while the sheet is up");
+  hasPhrase = true;
+  const settle = h.pendingDelays.filter((d) => d.ms === 700).at(-1);
+  assert.ok(settle, "the native beat arms a settle poll");
+  settle.fn();
+  await tick();
+  await tick();
+  assert.deepEqual(h.records.at(-1), { step: "phrase-nudge", label: "", value: "made" });
+  assert.ok(h.transcript.find((t) => /^Done\. Your phrase can now open your spaces on any device/.test(t.text)));
+  assert.ok(h.ended);
+});
+
+await test("welcome: an answered nudge never comes back on a re-derive; an undue one ends at once", async () => {
+  for (const [done, nudge] of [[{ finish: true, "phrase-nudge": true }, true], [{ finish: true }, false]]) {
+    const h = harness({ enrolled: true, done: { access: true, name: true, photo: true, ...done },
+      envExtra: welcomeEnv({ phraseNudge: nudge }) });
+    h.env.accessBackedUp = () => true;
+    runFlow(WELCOME_FLOW, h.env, h.io);
+    await tick();
+    assert.equal(h.transcript.some((t) => /One last thing/.test(t.text)), false, JSON.stringify(done));
+    assert.ok(h.ended);
+  }
+});
+
 // ---- native bundle drift gate ------------------------------------------------
 // The Swift interpreter (ios/.../FlowEngine.swift) runs byte-derived copies of
 // these flow documents (Flows/*.json). Regenerate after editing a flow:

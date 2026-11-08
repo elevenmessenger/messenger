@@ -23,6 +23,7 @@ import {
 import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
 import { launchEnrol, shrinkToDataURI, setSpaceName } from "/static/backup.js";
 import { homeOrigin, rememberHomeOrigin, validHomeOrigin } from "/static/homeorigin.js";
+import { noteHomeReturn } from "/static/phrasenudge.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
@@ -71,6 +72,9 @@ const prejoin = (() => {
       if (!location.hash && r.frag) history.replaceState(null, "", location.pathname + "#" + r.frag);
     } catch {}
     if (r.home) rememberHomeOrigin(r.home);
+    // 🤖 Back from home signed in with the key ready — the welcome's phrase
+    // nudge offers itself (phrasenudge.js); home decides the rest.
+    noteHomeReturn(localStorage, r.signedUp && r.keyReady);
   }
   return r;
 })();
