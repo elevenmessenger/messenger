@@ -173,7 +173,7 @@ import { begin as perfBegin, afterPaint, sinceLoad } from "/static/perf.js"; // 
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
 import { parseInviteFragment, buildInviteLink, parseInviteLink } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
-import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
+import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges, setSpaceName } from "/static/backup.js";
 import { homeOrigin } from "/static/homeorigin.js";
 import {
   needsHomeScreen,
@@ -627,7 +627,7 @@ async function bootstrapBranding() {
   // path below stashes from the opened blob instead. name_set separates a
   // chosen name from the compiled-in default: a default never brands a row.
   if (!g.sealed) {
-    if (g.name_set && g.name) spaceBrandName = g.name;
+    if (g.name_set && g.name) { spaceBrandName = g.name; setSpaceName(g.name); }
     if (g.avatar) spaceAvatarSrc = "/api/server-avatar";
     return;
   }
@@ -680,7 +680,7 @@ async function bootstrapBranding() {
   // name + photo). The seal captured whatever name the space had, chosen or
   // not, so there's no name_set gate to apply here.
   if (sealedBranding) {
-    if (sealedBranding.name) spaceBrandName = sealedBranding.name;
+    if (sealedBranding.name) { spaceBrandName = sealedBranding.name; setSpaceName(sealedBranding.name); }
     spaceAvatarSrc = (await sealedServerAvatarURL()) || "";
   }
 }
@@ -727,6 +727,8 @@ async function resealBranding(patch) {
       setSealedBranding(next);
       if (next.name) {
         document.title = next.name;
+        spaceBrandName = next.name;
+        setSpaceName(next.name);
         paintSpaceName();
       }
     }
@@ -3024,7 +3026,12 @@ function renderApp() {
           const keep = document.createElement("a");
           keep.className = "demo-banner-keep";
           keep.textContent = "Keep this space";
-          keep.href = window.__homeOrigin + "/#claim=" + encodeURIComponent(location.host);
+          // 🤖 &jn= carries the space's CHOSEN name (spaceBrandName — never
+          // the compiled-in default) so home's claim screen can say "Keep
+          // <name>". Display-only there; home never saves it.
+          const jn = spaceBrandName;
+          keep.href = window.__homeOrigin + "/#claim=" + encodeURIComponent(location.host) +
+            (jn ? "&jn=" + encodeURIComponent(jn) : "");
           keep.target = "_blank";
           keep.rel = "noopener";
           banner.append(keep);
@@ -6037,6 +6044,8 @@ async function saveGroupSettings(patch) {
     const r = await fetch("/api/admin/group", { method: "POST", headers: adminAuth(), body: JSON.stringify(body) });
     if (r.ok && patch.name) {
       document.title = patch.name;
+      spaceBrandName = patch.name;
+      setSpaceName(patch.name);
       paintSpaceName();
     }
     return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";

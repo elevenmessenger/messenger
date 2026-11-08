@@ -28,7 +28,7 @@ public final class CreateSpaceModel: ObservableObject, Identifiable {
     public let id = UUID()
     public enum Stage: Equatable {
         case slide                      // the instrument (also hosts snap/build)
-        case ready(host: String)        // claimed — the confetti beat, then straight in
+        case ready                      // claimed — the confetti beat, then straight in
     }
 
     @Published public private(set) var stage: Stage = .slide
@@ -217,7 +217,7 @@ public final class CreateSpaceModel: ObservableObject, Identifiable {
                     phase = .done
                     haptics.success()
                     if !reduceMotion { confetti.spawn(in: size) }
-                    stage = .ready(host: URL(string: inst.origin)?.host ?? inst.origin)
+                    stage = .ready
                     // The confetti beat, then straight into the space — no
                     // naming step (the admin console renames any time).
                     Task { @MainActor in
@@ -428,8 +428,8 @@ public struct CreateSpaceView: View {
                         .foregroundStyle(.red)
                         .multilineTextAlignment(.center)
                 }
-            case .ready(let host):
-                readyPane(host: host)
+            case .ready:
+                readyPane
             }
         }
         .padding(28)
@@ -451,16 +451,16 @@ public struct CreateSpaceView: View {
 
     // The confetti beat: no forms, no buttons — the space opens on its own a
     // moment later (naming lives in the admin console whenever they want it).
-    private func readyPane(host: String) -> some View {
+    // 🤖 No address line: the new space has no name yet, and its sqid address
+    // means nothing to a person (SpaceNaming).
+    private var readyPane: some View {
         VStack(spacing: 14) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 44))
                 .foregroundStyle(.green)
+                .accessibilityHidden(true)
             Text("Your space is ready")
                 .font(.title2.weight(.semibold))
-            Text(host)
-                .font(.callout.monospaced())
-                .foregroundStyle(.secondary)
             ProgressView()
                 .controlSize(.small)
                 .padding(.top, 6)

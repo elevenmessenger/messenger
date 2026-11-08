@@ -144,7 +144,10 @@
     line-height: 1.2; letter-spacing: -0.015em; overflow-wrap: anywhere;
   }
   .join-sub { margin: 0 0 18px; overflow-wrap: anywhere; }
-  .join-sub.hidden, #join-more-wrap.hidden { display: none; }
+  /* 🤖 The quiet anti-spoofing line (joinreturn.js joinWhereLine): only for a
+     custom-domain / self-hosted destination, never an Eleven-hosted one. */
+  .join-where { margin: -10px 0 18px; color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+  .join-sub.hidden, .join-where.hidden, #join-more-wrap.hidden { display: none; }
   #join-more-menu [role="menuitem"] { white-space: nowrap; }
   #join-elsewhere-form { display: flex; gap: 8px; }
   #join-elsewhere-form input { flex: 1; min-width: 0; }
@@ -685,6 +688,11 @@
   ul.servers li a.name:hover { text-decoration: underline; }
   /* The storage meter's reading, under the name — quieter still. */
   ul.servers li .srv-usage { color: var(--muted); opacity: .75; font-size: .72rem; line-height: 1.3; }
+  /* 🤖 The address, shown ONLY under twins (same name, or several unnamed) —
+     the one thing that tells them apart (serverlist.js spaceDetails). Full
+     --muted, no extra fade: it has to stay readable. */
+  .srv-detail { color: var(--muted); font-size: .72rem; line-height: 1.3; overflow-wrap: anywhere; }
+  #stern-detail.hidden { display: none; }
   /* Star toggle: a quiet outline star that fills gold when on. */
   .star {
     flex: none; background: none; border: none; padding: 2px; cursor: pointer;
@@ -854,7 +862,9 @@
        pending, main.card.joining swaps the Eleven lockup for this heading on
        every join step (the doors, the "…" steps, the key step). Name and photo
        are untrusted display text — set via textContent / a validated data:
-       URI, never markup; the host line under the doors is the guard. -->
+       URI, never markup. 🤖 The guard against a crafted name is the quiet
+       #join-where line under the doors — shown only when the destination
+       isn't Eleven-hosted (joinreturn.js joinWhereLine). -->
   <div id="join-head" class="join-head hidden">
     <img id="join-photo" class="join-photo" src="/static/icon-512.png" width="64" height="64" alt="" />
     <h1 id="join-title" class="join-title">Join this space</h1>
@@ -869,11 +879,13 @@
        vs sign-up split. Create-a-passkey appears only after a failed
        ceremony (#newhere). -->
   <div id="signed-out">
-    <!-- 🤖 Join mode only: where this leads (the host — the display half of the
-         redirect guard) and the "…" menu holding the two ways that aren't
-         signing in here. Pinned to the card's top-right corner, like the
-         signed-in account menu. -->
+    <!-- 🤖 Join mode only: where this leads (by name — plus, for a space
+         outside Eleven's own hosting, a quiet line with its address: the
+         display half of the redirect guard) and the "…" menu holding the two
+         ways that aren't signing in here. Pinned to the card's top-right
+         corner, like the signed-in account menu. -->
     <p id="join-sub" class="create-sub join-sub hidden"></p>
+    <p id="join-where" class="join-where hidden"></p>
     <div id="join-more-wrap" class="kebab-wrap hidden">
       <button id="join-more-btn" class="icon-kebab" type="button" aria-label="More ways to join"
               aria-haspopup="menu" aria-expanded="false" aria-controls="join-more-menu"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg></button>
@@ -1283,7 +1295,7 @@
        hosted page, so this screen is just the choice + the handoff. -->
   <div id="upgrade" class="hidden screen">
     <button id="upgrade-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-    <h2 class="create-title">Upgrade <span id="upgrade-host"></span></h2>
+    <h2 class="create-title">Upgrade <span id="upgrade-name"></span></h2>
     <p class="create-sub">An upgraded space gets a bigger storage allowance, and helps keep free spaces free.
        You'll pay on Stripe's secure page — we never see your card, name, or email.</p>
     <!-- The honor-band row (docs/pricing-bands.md): four open prices, any
@@ -1303,7 +1315,7 @@
        this account's list exactly like a create. -->
   <div id="claim" class="hidden screen">
     <button id="claim-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-    <h2 class="create-title">Keep <span id="claim-host"></span></h2>
+    <h2 class="create-title" id="claim-title">Keep your demo space</h2>
     <p class="create-sub">Claiming stops this demo space's 24-hour countdown —
        it becomes one of your free spaces, saved to your list, and everything
        in it stays.</p>
@@ -1335,15 +1347,15 @@
     </div>
     <div id="archive-stern" class="hidden">
       <h2 class="create-title danger-ink" id="stern-title">Delete your access?</h2>
-      <p class="create-sub stern-copy" id="stern-intro">Deleting <b id="stern-name"></b> removes your only
-         saved way back into <b id="stern-host"></b>. If you're not signed in to it on
+      <p class="create-sub stern-copy" id="stern-intro">Deleting <b id="stern-name"></b><span id="stern-detail" class="srv-detail hidden"></span> removes your only
+         saved way back into it. If you're not signed in to it on
          another device, you'll lose access <b>forever</b> — there will be no way back
          in. <b>This cannot be undone.</b></p>
       <!-- The last-admin hold: revealed when the space itself reports this is its
            ONLY admin key — deleting the last saved copy would orphan the space. -->
       <p class="create-sub stern-copy danger-ink hidden" id="sole-admin-note"></p>
       <input id="delete-arm" type="text" autocomplete="off" autocapitalize="off"
-             spellcheck="false" aria-label="Type the space address to confirm">
+             spellcheck="false" aria-label="Type the space's name to confirm">
       <button id="delete-access" type="button" class="btn-danger" disabled>Delete forever</button>
       <!-- Owner-only, revealed once ownership is confirmed: also destroy the space
            itself, for everyone. Gated by the same typed confirmation + a passkey.

@@ -898,7 +898,7 @@ struct CommandPalette: View {
         case .chat(let c):
             chatRow(c, highlighted: highlighted)
         case .server(let s):
-            serverRow(s, initial: inits[s.id] ?? "?", highlighted: highlighted)
+            serverRow(s, initial: inits[s.id] ?? "", highlighted: highlighted)
         }
     }
 
@@ -937,22 +937,30 @@ struct CommandPalette: View {
     }
 
     // Another server, TinyStart-style: colour badge with the instance initial,
-    // "Switch to <name>" + host.
+    // "Switch to <name>" — plus the address only for a twin (MacAppState.twinDetail).
     @ViewBuilder
     private func serverRow(_ chat: SavedChat, initial: String, highlighted: Bool) -> some View {
         rowShell(highlighted: highlighted, action: { pick(.server(chat)) }) {
             statusDot(current: false)
-            Text(initial)
-                .font(.system(size: 16, weight: .semibold))
-                .lineLimit(1).minimumScaleFactor(0.6)
+            Group {
+                if initial.isEmpty {
+                    Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 14))
+                } else {
+                    Text(initial)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                }
+            }
                 .foregroundStyle(.white)
                 .frame(width: 38, height: 38)
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color(hue: app.hue(for: chat.id), saturation: 0.55, brightness: 0.78)))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Switch to \(app.serverName(chat))").font(.system(size: 16, weight: .semibold))
-                if let host = chat.origin?.host, host != app.serverName(chat) {
-                    Text(host).font(.system(size: 12)).foregroundStyle(.secondary)
+                let twin = app.twinDetail(chat)
+                if !twin.isEmpty {
+                    Text(twin).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
             }
         }

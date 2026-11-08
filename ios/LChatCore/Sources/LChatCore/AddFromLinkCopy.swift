@@ -11,7 +11,10 @@ import Foundation
 //
 // Vocabulary rule for everything here: no "passkey", no "backup" — the member
 // hears about their Eleven account and unlocking their spaces, never the
-// mechanism.
+// mechanism. 🤖 And a space goes by its NAME, never its address (SpaceNaming):
+// callers pass the name the destination's own branding reports
+// (InviteSpacePreview), or "" when it isn't known — then the copy says "a
+// space" / "this space", never a host.
 
 /// Where the member's Eleven account stands for this device — what decides
 /// the sheet's copy and whether sign-in leads.
@@ -32,16 +35,26 @@ public enum AddLinkAccountState: Equatable {
 }
 
 public enum AddFromLinkCopy {
-    /// The confirm card's explanation line under "Add this space?".
+    /// "You opened an invite for Family." — or "…to a space." when unnamed.
+    static func opened(_ spaceName: String) -> String {
+        spaceName.isEmpty ? "You opened an invite to a space." : "You opened an invite for \(spaceName)."
+    }
+
+    /// The confirm card's heading: "Join Family?", else "Add this space?".
+    public static func title(spaceName: String) -> String {
+        spaceName.isEmpty ? "Add this space?" : "Join \(spaceName)?"
+    }
+
+    /// The confirm card's explanation line under the heading.
     /// `device` is the platform's own noun ("iPhone", "iPad", "Mac").
-    public static func body(host: String, device: String, state: AddLinkAccountState) -> String {
+    public static func body(spaceName: String, device: String, state: AddLinkAccountState) -> String {
         switch state {
         case .signedIn:
-            return "You opened an invite for \(host). It joins this \(device) and syncs to your Eleven account."
+            return "\(opened(spaceName)) It joins this \(device) and syncs to your Eleven account."
         case .sealed:
-            return "You opened an invite for \(host). It joins this \(device), and syncs to your Eleven account once you unlock your spaces."
+            return "\(opened(spaceName)) It joins this \(device), and syncs to your Eleven account once you unlock your spaces."
         case .signedOut:
-            return "You opened an invite for \(host). It joins this \(device) only — you're not signed in to Eleven."
+            return "\(opened(spaceName)) It joins this \(device) only — you're not signed in to Eleven."
         }
     }
 
@@ -59,8 +72,8 @@ public enum AddFromLinkCopy {
     }
 
     /// The sign-in-first card's line: why signing in leads.
-    public static func signInFirstBody(host: String) -> String {
-        "You opened an invite for \(host). Sign in to Eleven first, and this space stays with you on all your devices."
+    public static func signInFirstBody(spaceName: String) -> String {
+        "\(opened(spaceName)) Sign in to Eleven first, and this space stays with you on all your devices."
     }
 
     /// The same, on the Mac's paste form before a link is in the field.
@@ -70,8 +83,9 @@ public enum AddFromLinkCopy {
     /// The "…" menu's one choice, and the in-between step it opens.
     public static let continueWithoutSigningIn = "Continue without signing in"
     public static let withoutSigningInTitle = "Continue without signing in?"
-    public static func withoutSigningInBody(host: String, device: String) -> String {
-        "Without signing in, your access to \(host) lives only on this \(device). If you lose it, you'll need a new invite to get back in."
+    public static func withoutSigningInBody(spaceName: String, device: String) -> String {
+        let space = spaceName.isEmpty ? "this space" : spaceName
+        return "Without signing in, your access to \(space) lives only on this \(device). If you lose it, you'll need a new invite to get back in."
     }
     public static let signInInstead = "Sign in instead"
 
