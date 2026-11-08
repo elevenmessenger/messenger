@@ -1728,7 +1728,11 @@ public final class ThreadStore: ObservableObject {
                 let b64 = raw.base64urlEncodedString()
                 guard let derived = try? InviteCrypto.derive(t),
                       let selfWrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: userPub),
-                      let wrapped = try? derived.wrapKey.encryptJSON(["threadKey": b64]),
+                      // The suggested name rides the sealed payload too, so a
+                      // short link's fragment can be just e1.<T> (shell.js
+                      // dmInvitePayload; docs/short-links.md).
+                      let wrapped = try? derived.wrapKey.encryptJSON(
+                          name.isEmpty ? ["threadKey": b64] : ["threadKey": b64, "name": String(name.prefix(64))]),
                       let labelBlob = try? ik.encryptJSON(name) else { return nil }
                 return (derived.id, wrapped, selfWrapped, labelBlob, derived.claimHash)
             }.value
@@ -1744,7 +1748,8 @@ public final class ThreadStore: ObservableObject {
             rememberInviteBindKey(uid: uid, bindKey: bindKey)
         }
         await refresh()
-        let link = instance.origin + "/join/join#" + InviteCrypto.fragment(t, name: name)
+        let link = buildInviteLink(origin: instance.origin, shortLinks: await api.shortLinksLive(),
+                                   t: t, name: name, hintsSealed: true)
         return (link, nil)
     }
 

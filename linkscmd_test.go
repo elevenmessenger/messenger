@@ -83,20 +83,27 @@ func TestLinksServesAppleAppSiteAssociation(t *testing.T) {
 			Details []struct {
 				AppIDs     []string `json:"appIDs"`
 				Components []struct {
-					Path string `json:"/"`
+					Path     string `json:"/"`
+					Fragment string `json:"#"`
 				} `json:"components"`
 			} `json:"details"`
 		} `json:"applinks"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&body) != nil || len(body.Applinks.Details) != 1 {
+	if json.NewDecoder(resp.Body).Decode(&body) != nil || len(body.Applinks.Details) != 2 {
 		t.Fatalf("unexpected aasa body")
 	}
-	d := body.Applinks.Details[0]
-	if len(d.AppIDs) != 1 || d.AppIDs[0] != appleAppID {
-		t.Fatalf("appIDs = %v, want [%q]", d.AppIDs, appleAppID)
+	// 🤖 One entry per app id (iOS honours only the first entry naming an id):
+	// the iPhone app gets short invites + permalinks, the Mac short invites —
+	// matched on the "e1." fragment so the bare apex stays in the browser.
+	ios, mac := body.Applinks.Details[0], body.Applinks.Details[1]
+	if len(ios.AppIDs) != 1 || ios.AppIDs[0] != appleAppID || len(mac.AppIDs) != 1 || mac.AppIDs[0] != appleMacAppID {
+		t.Fatalf("appIDs = %v / %v", ios.AppIDs, mac.AppIDs)
 	}
-	if len(d.Components) != 1 || d.Components[0].Path != "/l/*" {
-		t.Fatalf("components = %v, want /l/*", d.Components)
+	if len(ios.Components) != 2 || ios.Components[0].Path != "/*" || ios.Components[0].Fragment != "e1.*" || ios.Components[1].Path != "/l/*" {
+		t.Fatalf("iOS components = %+v", ios.Components)
+	}
+	if len(mac.Components) != 1 || mac.Components[0].Path != "/*" || mac.Components[0].Fragment != "e1.*" {
+		t.Fatalf("Mac components = %+v", mac.Components)
 	}
 }
 

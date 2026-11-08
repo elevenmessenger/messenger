@@ -366,6 +366,11 @@ clients recognise invites offline and instantly; we mint the links, so this
 costs nothing. Old-format links keep working via an `/api/group` probe.
 OS-level interception (tap in iMessage) is the universal-links story above.
 
+🤖 **Short links (2026-11-05).** Spaces at `<label>.11ch.at` now share
+invites from the bare apex — `https://11ch.at/<label>#e1.<T>` — and the
+`e1.` fingerprint is what lets the apps recognise and expand that shape
+locally. Format, reasoning, security and rollout: `docs/short-links.md`.
+
 ## 6. Direct invites to a group chat
 
 An invite can carry a **target thread id**; the claim flow ships that thread's

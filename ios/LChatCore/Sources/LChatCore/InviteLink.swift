@@ -55,23 +55,79 @@ public func savedInstance(forInviteLink link: String, in instances: [SavedInstan
     return instances.first { norm($0.origin) == want }
 }
 
-// Validate a new-format `/join/<slug>#<T>` link and reduce it to (origin, joinURL).
-// The fragment secret may carry the "e1." app-hint prefix or not (older links) —
-// both pass; join.js strips the prefix. Legacy `#k=` links are rejected — this
-// client targets only the keypair model.
+// 🤖 Short invite links (docs/short-links.md): a space at <label>.11ch.at
+// shares https://11ch.at/<label>#e1.<T>, which the apex redirects to
+// https://<label>.11ch.at/join/join (the browser carries the fragment along).
+// The apps never need the redirector: parseJoinLink expands the short form
+// locally. The apex list is compiled in — never taken from a server — so a
+// compromised instance can't point the short form, and the secret riding it,
+// at a domain it controls. Pinned with invite.js and the Go twins by
+// test/invite-links.vectors.json (InviteLinkVectorTests).
+public let shortLinkApexes = ["11ch.at", "dev.11ch.at"]
+
+/// The space label a short link may name: the provisioner's sqid alphabet
+/// (lowercase base36), 3–32 characters.
+func isShortLinkLabel(_ s: String) -> Bool {
+    guard s.count >= 3, s.count <= 32 else { return false }
+    return s.unicodeScalars.allSatisfy { $0.isASCII && (("a"..."z").contains($0) || ("0"..."9").contains($0)) }
+}
+
+/// "https://cnz.11ch.at" → "https://11ch.at/cnz"; "" when the origin has no
+/// short form (custom domains, hyphenated canaries, ports, http).
+public func shortInviteBase(origin: String) -> String {
+    guard origin.hasPrefix("https://") else { return "" }
+    let host = String(origin.dropFirst("https://".count)).lowercased()
+    guard !host.isEmpty, !host.contains(where: { ":/@".contains($0) }) else { return "" }
+    for apex in shortLinkApexes where host.hasSuffix("." + apex) {
+        let label = String(host.dropLast(apex.count + 1))
+        if isShortLinkLabel(label) { return "https://\(apex)/\(label)" }
+    }
+    return ""
+}
+
+/// invite.js buildInviteLink: the shareable link for an invite secret.
+/// `shortLinks` is the server's yes/no (LChatAPI.shortLinksLive);
+/// `hintsSealed` means the name/branding key also ride the invite's sealed
+/// payload, so a short link can leave them out of its fragment. Long links
+/// always carry them — an older app reading one only looks in the fragment.
+public func buildInviteLink(origin: String, shortLinks: Bool, t: String,
+                            name: String = "", b: String = "", hintsSealed: Bool = false) -> String {
+    let base = shortLinks ? shortInviteBase(origin: origin) : ""
+    if !base.isEmpty {
+        return base + "#" + (hintsSealed ? InviteCrypto.fragment(t, name: "") : InviteCrypto.fragment(t, name: name, b: b))
+    }
+    return origin + "/join/join#" + InviteCrypto.fragment(t, name: name, b: b)
+}
+
+// Validate an invite link and reduce it to (origin, joinURL). Two shapes:
+//   - long: `<origin>/join/<slug>#<T>` — the fragment secret may carry the
+//     "e1." app-hint prefix or not (older links); legacy `#k=` links are
+//     rejected (this client targets only the keypair model);
+//   - short: `https://<apex>/<label>#e1.<T>`, expanded to the join page the
+//     apex redirects to, so every caller sees the long shape.
 public func parseJoinLink(_ raw: String) -> (origin: String, joinURL: URL)? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let c = URLComponents(string: trimmed),
-          let scheme = c.scheme, let host = c.host,
+          let scheme = c.scheme?.lowercased(), let host = c.host?.lowercased(), !host.isEmpty,
           scheme == "http" || scheme == "https",
-          c.path.contains("/join/"),
-          let frag = c.fragment, !frag.isEmpty, !frag.contains("k="),
-          let joinURL = URL(string: trimmed)
+          c.user == nil, c.password == nil,
+          let frag = c.percentEncodedFragment, !frag.isEmpty, !frag.contains("k="),
+          SpaceClaim.inviteSecret(fromFragment: frag) != nil
     else { return nil }
-    var o = URLComponents()
-    o.scheme = scheme
-    o.host = host
-    o.port = c.port
-    guard let origin = o.url else { return nil }
-    return (origin.absoluteString, joinURL)
+    if c.path.contains("/join/") {
+        guard let joinURL = URL(string: trimmed) else { return nil }
+        var o = URLComponents()
+        o.scheme = scheme
+        o.host = host
+        o.port = c.port
+        guard let origin = o.url else { return nil }
+        return (origin.absoluteString, joinURL)
+    }
+    let label = String(c.percentEncodedPath.dropFirst())
+    guard scheme == "https", c.port == nil, shortLinkApexes.contains(host),
+          c.percentEncodedPath.hasPrefix("/"), isShortLinkLabel(label),
+          frag.hasPrefix("e1.") else { return nil }
+    let origin = "https://\(label).\(host)"
+    guard let joinURL = URL(string: origin + "/join/join#" + frag) else { return nil }
+    return (origin, joinURL)
 }

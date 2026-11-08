@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -177,6 +178,11 @@ func (l *linksServer) handler() http.Handler {
 	// Safari — mirrors serveAASA (main.go) for /join/*, scoped to /l/*.
 	mux.HandleFunc("GET /.well-known/apple-app-site-association", serveLinkAASA)
 	mux.HandleFunc("GET /l/{host}", l.serveLinkRedirect)
+	// 🤖 Short invite links (shortlinks.go, docs/short-links.md): the apex's
+	// single-segment paths are space labels. The capability document is how
+	// an instance learns this apex serves them before it lets clients mint.
+	mux.HandleFunc("GET "+shortLinkCapabilityPath, serveShortLinkCapability)
+	mux.HandleFunc("GET /{label}", serveShortInviteRedirect)
 	// Everything else — most notably the bare apex — has no content of its
 	// own here, so send it to the real marketing site.
 	mux.HandleFunc("/", serveLinksRoot)
@@ -187,9 +193,88 @@ func serveLinksRoot(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, linksMarketingURL, http.StatusFound)
 }
 
+// serveLinkAASA lets a tapped apex link open the app. Two shapes:
+//   - /l/* (message permalinks) — the iPhone app only, as before;
+//   - a short invite (/<label>#e1.…) — both apps. Matching on the "e1."
+//     fragment, not just the path, keeps the bare apex and every other page
+//     in the browser; the app's own parser (LChatCore parseJoinLink) is the
+//     real gate, and a tap only ever pre-fills its confirm sheet.
+//
+// One details entry per app id: when an id appears in more than one entry,
+// iOS honours only the first.
 func serveLinkAASA(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, `{"applinks":{"details":[{"appIDs":[%q],"components":[{"/":"/l/*"}]}]}}`, appleAppID)
+	const invite = `{"/":"/*","#":"e1.*","comment":"short invite links"}`
+	fmt.Fprintf(w, `{"applinks":{"details":[{"appIDs":[%q],"components":[%s,{"/":"/l/*"}]},{"appIDs":[%q],"components":[%s]}]}}`,
+		appleAppID, invite, appleMacAppID, invite)
+}
+
+// serveShortLinkCapability tells instances (shortlinks.go probeShortLinkApex)
+// that this apex redirects short invite links. Versioned by its one field:
+// a future link shape bumps it, and instances keep minting the shape they
+// know until the apex serves it.
+func serveShortLinkCapability(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprint(w, `{"invites":1}`)
+}
+
+// serveShortInviteRedirect sends https://<apex>/<label> to the space's join
+// page, https://<label>.<apex>/join/join. The browser re-attaches the
+// original #fragment (the invite secret) because Location carries none —
+// the same mechanism /l/<host> relies on — so the secret never reaches this
+// service or the instance. It is not an open redirect: the target is built,
+// never looked up or copied from input — always one sqid-shaped label
+// (shortLinkLabelRe) directly under the host this request arrived on, which
+// for any real browser is the apex the link named.
+//
+// No live-check, unlike /l/<host>: the target is always inside our own
+// domain, and probing would mark a hibernated space dead while it wakes. A
+// label with no space behind it gets the router's unknown-host answer; a
+// path that can't be a label gets a page here saying so.
+func serveShortInviteRedirect(w http.ResponseWriter, r *http.Request) {
+	label := r.PathValue("label")
+	apex := strings.ToLower(r.Host)
+	if h, _, err := net.SplitHostPort(apex); err == nil {
+		apex = h
+	}
+	if !shortLinkLabelRe.MatchString(label) || !validLinkHost.MatchString(apex) {
+		serveShortLinkNotFound(w)
+		return
+	}
+	// no-referrer keeps the apex path out of the space's Referer; no-store so
+	// a shared cache never pins a redirect.
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, "https://"+label+"."+apex+"/join/join", http.StatusFound)
+}
+
+// shortLinkNotFoundPage is static on purpose: nothing from the request is
+// echoed back, so there is nothing to inject.
+const shortLinkNotFoundPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>This link doesn't lead anywhere</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,-apple-system,sans-serif;background:#f6f5fb;color:#1d1b26}
+main{max-width:26rem;padding:2rem;text-align:center}
+h1{font-size:1.4rem;margin:0 0 .5rem}
+a{color:#4b2fc4}
+@media (prefers-color-scheme:dark){body{background:#15131c;color:#ecebf2}a{color:#c4b8ff}}
+</style></head>
+<body><main>
+<h1>This link doesn't lead anywhere</h1>
+<p>It may have been cut short when it was copied. Check you have the whole link, or ask whoever sent it for a new one.</p>
+<p><a href="https://elevenmessenger.com">About Eleven</a></p>
+</main></body></html>
+`
+
+func serveShortLinkNotFound(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	w.WriteHeader(http.StatusNotFound)
+	fmt.Fprint(w, shortLinkNotFoundPage)
 }
 
 func (l *linksServer) serveLinkRedirect(w http.ResponseWriter, r *http.Request) {

@@ -1,5 +1,5 @@
 import { randomSecret, deriveInvite } from "/static/crypto.js";
-import { buildInviteFragment } from "/static/invite.js";
+import { buildInviteFragment, buildInviteLink } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { formatBytes } from "/static/format.js";
 
@@ -648,8 +648,28 @@ async function mintInvite(label, userId, agent, config, grantsAdmin, tierID) {
   }
   // Neutral slug (the path reaches the server); a person's suggested name rides
   // in the #fragment, which browsers never send to the server.
-  const frag = buildInviteFragment(T, agent ? "" : label);
-  return { link: `${location.origin}/join/join#${frag}` };
+  if (agent) {
+    // An agent invite is pasted into a sidecar's config, never shared with a
+    // person — it keeps the long form the sidecar has always read.
+    return { link: `${location.origin}/join/join#${buildInviteFragment(T)}` };
+  }
+  // 🤖 A person's invite goes short once the apex serves it (docs/short-links.md).
+  // This invite has no sealed payload, so the name stays in the fragment.
+  return { link: buildInviteLink({ origin: location.origin, shortLinks: await shortLinksLive(), T, name: label }) };
+}
+
+// 🤖 Whether this space's links apex serves short invite links — /api/group's
+// short_links, read once per page. A failed read just means long links.
+let shortLinksKnown = null;
+async function shortLinksLive() {
+  if (shortLinksKnown === null) {
+    try {
+      shortLinksKnown = (await (await fetch("/api/group")).json()).short_links === true;
+    } catch {
+      shortLinksKnown = false;
+    }
+  }
+  return shortLinksKnown;
 }
 
 async function loadUsers() {
