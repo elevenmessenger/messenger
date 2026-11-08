@@ -586,7 +586,10 @@ func TestInclusionProofEndToEnd(t *testing.T) {
 	// A never-checkpointed message (posted after the sweep) returns no proofs
 	// but a committed_to that proves it's merely too recent, not missing.
 	m2, _ := srv.db.insertMessage("t1", "future", "a")
-	resp2, _ := http.Get(ts.URL + "/api/checkpoint-proof?token=" + tok + "&msg=" + strconv.FormatInt(m2.ID, 10))
+	resp2, err := http.Get(ts.URL + "/api/checkpoint-proof?token=" + tok + "&msg=" + strconv.FormatInt(m2.ID, 10))
+	if err != nil {
+		t.Fatalf("checkpoint-proof: %v", err)
+	}
 	defer resp2.Body.Close()
 	var body2 struct {
 		Proofs      []any `json:"proofs"`
