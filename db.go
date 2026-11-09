@@ -212,7 +212,7 @@ func (db *DB) updateChannel() string {
 	if !validChannel(v) {
 		return defaultChannel
 	}
-	return v
+	return followedChannel(v)
 }
 func (db *DB) setUpdateChannel(c string) error { return db.setConfig("update_channel", c) }
 
