@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import LChatCore
+import os
 
 // The Mac native composer's text input — the NSTextView-backed field the
 // SwiftUI TextField couldn't be: it has a real caret (mid-text typeahead, and
@@ -633,7 +634,24 @@ final class ComposerTextView: NSTextView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        stageableDrag(sender) ? .copy : super.draggingEntered(sender)
+        logBypass(sender)
+        return stageableDrag(sender) ? .copy : super.draggingEntered(sender)
+    }
+
+    // The window-wide drop zone sits above this field, so an external file
+    // drag reaching it means the zone was bypassed — the case where a drop
+    // misbehaves with no router line at all. Once per drag session; error
+    // level so it persists for `log show`.
+    private var loggedBypass: Int?
+    private func logBypass(_ sender: NSDraggingInfo) {
+        guard sender.draggingSource == nil,
+              loggedBypass != sender.draggingSequenceNumber else { return }
+        let pb = sender.draggingPasteboard
+        guard pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+                || pb.canReadObject(forClasses: [NSFilePromiseReceiver.self], options: nil)
+                || pb.availableType(from: [.png, .tiff]) != nil else { return }
+        loggedBypass = sender.draggingSequenceNumber
+        Logger.identity.error("drop router: composer field got a file drag — window drop zone bypassed (stages: \(self.onStageDrop != nil, privacy: .public))")
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {

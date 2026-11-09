@@ -54,6 +54,13 @@ final class PaneDropRouter {
     func canDrop(over key: String?) -> Bool {
         key.flatMap { entries[$0] } != nil
     }
+    // Why canDrop said no, for the drop zone's refusal log line. The drag is
+    // refused on entry, before any performDrop, so the "drop bounced" line
+    // never fires for it. Names only: pane keys are window id + space origin.
+    func refusalReason(over key: String?) -> String {
+        guard let key else { return "no chat selected" }
+        return "no feed registered for \(key) (\(entries.count) registered)"
+    }
     /// `point` is where the file was dropped, in SwiftUI `.global` space
     /// (top-left origin, measured from the window's content view) — the space
     /// `LiveFrame.rect` answers in, so the receiving feed can test it against
