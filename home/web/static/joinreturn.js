@@ -224,6 +224,44 @@ export function lapsedJoinLine(name) {
     : "Joining that space timed out — open your invite link again to finish.";
 }
 
+// 🤖 joinSwitched: the tab painted "Join <A>", but the return it's about to
+// take now points somewhere else — another tab opened a second invite and
+// overwrote the shared stash. Never follow that silently: the person thinks
+// they're joining A. True only when both are known and differ.
+export function joinSwitched(paintedURL, takenURL) {
+  return !!paintedURL && !!takenURL && paintedURL !== takenURL;
+}
+
+// 🤖 The magic-link binding. The email door's link opens a NEW tab, and only
+// that tab may take the join (joinSeenHere) — but only for the address the
+// join tab actually asked a code for. Without the binding, any #email= boot
+// within the hour (someone else's link, an old mail) would carry a pending
+// join it had nothing to do with. Short-lived: a code works for 15 minutes.
+export const JOIN_EMAIL_KEY = "home_join_email";
+const JOIN_EMAIL_MAX_AGE_MS = 20 * 60 * 1000;
+
+export function stashJoinEmail(email, now) {
+  return JSON.stringify({ v: 1, email: String(email || "").trim().toLowerCase(), at: now });
+}
+
+// joinEmailMatches: the marker is fresh and names this link's address
+// (case-insensitive — the server's whole normalisation is lowercase).
+export function joinEmailMatches(json, email, now) {
+  let s = null;
+  try { s = JSON.parse(json || "null"); } catch { return false; }
+  if (!s || typeof s.email !== "string" || typeof s.at !== "number" || !s.email) return false;
+  if (now < s.at || now - s.at > JOIN_EMAIL_MAX_AGE_MS) return false;
+  return s.email === String(email || "").trim().toLowerCase();
+}
+
+// emailFromLinkHash: the address in a "#email=<addr>&code=<6 digits>" boot
+// fragment (the same shape home.js's magic-link boot accepts), or "".
+export function emailFromLinkHash(hash) {
+  const m = /^#email=([^&]*)&code=\d{6}$/.exec(hash || "");
+  if (!m) return "";
+  try { return decodeURIComponent(m[1]); } catch { return ""; }
+}
+
 // withReturnMarks stamps the trip back: anon=1 ("Continue without signing
 // in"), or key=1 (this tab holds the key that opens the person's list, so the
 // space's silent save will work) and home=<this origin> (so the space

@@ -28,3 +28,19 @@ test("NO_WEBAUTHN_LINE: plain, no mechanism words", () => {
   assert.ok(!/passkey|backup/i.test(NO_WEBAUTHN_LINE));
   assert.ok(/isn’t saved yet/.test(NO_WEBAUTHN_LINE));
 });
+
+// 🤖 The join's hands-free save keeps a one-moment face over the card. Any
+// path that ASKS the person something must lift it first, or the save hangs
+// behind the face with no visible way on (the replace guard did).
+import { readFileSync } from "node:fs";
+test("enroll.js: every prompt shows the card before asking", () => {
+  const src = readFileSync(new URL("../web/static/enroll.js", import.meta.url), "utf8");
+  for (const fn of ["confirmReplace", "offerUnlockAtHome", "offerCreate"]) {
+    const at = src.indexOf("function " + fn + "(");
+    assert.ok(at >= 0, fn + " exists");
+    const body = src.slice(at, src.indexOf("\n}\n", at));
+    const ask = body.search(/actions\.textContent = ""|new Promise/);
+    const show = body.indexOf("showBody()");
+    assert.ok(show >= 0 && show < ask, fn + " calls showBody() before building its prompt");
+  }
+});

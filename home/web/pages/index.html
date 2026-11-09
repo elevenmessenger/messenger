@@ -1022,6 +1022,18 @@
     <p class="status" id="join-key-status" aria-live="polite"></p>
   </div>
 
+  <!-- 🤖 Another tab opened a different invite while this one was joining
+       (the pending join is shared across tabs): ask before following it
+       (home.js showJoinSwitch). The name is link-supplied — textContent. -->
+  <div id="join-switch-step" class="hidden screen">
+    <h2 class="create-title" id="join-switch-title" tabindex="-1">Join a different space?</h2>
+    <p class="create-sub" id="join-switch-note"></p>
+    <div class="actions">
+      <button id="join-switch-go" type="button">Join that space</button>
+      <button id="join-switch-no" class="passkey-link" type="button">Not now</button>
+    </div>
+  </div>
+
   <!-- Inline status only — never a floating toast (product-wide rule). -->
   <p class="status" id="status"></p>
 

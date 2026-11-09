@@ -189,6 +189,7 @@ function afterReuseFailed() {
 // second account, so point home instead, where any way to unlock (or a
 // device they already use) opens it once for good.
 function offerUnlockAtHome() {
+  showBody(); // a prompt: never behind the auto save's one-moment face
   const actions = $("actions");
   actions.textContent = "";
   setStatus("You’re signed in, but this browser can’t open your saved spaces yet. Unlock them on your Eleven home page, then come back and try again.");
@@ -496,6 +497,7 @@ function enable() { setBusy(false); }
 // sign-in just came back empty — with a way back to sign-in so a returning
 // user who dismissed the prompt can't fragment into a second account.
 function offerCreate() {
+  showBody(); // a prompt: never behind the auto save's one-moment face
   const actions = $("actions");
   actions.textContent = "";
   setStatus("No sign-in was found on this device — or the prompt was cancelled.");
@@ -525,6 +527,10 @@ function offerCreate() {
 // fragment's (attacker-influenced) name or the space's address. All text is
 // set via textContent, never interpolated as HTML.
 function confirmReplace(existing) {
+  // 🤖 This asks the person something, so the card must be up: the join's
+  // hands-free save keeps the one-moment face over it, and a replace guard
+  // waiting behind that face would hang the save invisibly.
+  showBody();
   return new Promise((resolve) => {
     const actions = $("actions");
     actions.textContent = "";

@@ -54,7 +54,8 @@ import {
 import { mountFader } from "/static/fader.js";
 import {
   parseJoinContext, validJoinReturn, stashJoinReturn, JOIN_RETURN_KEY, takeJoinReturn, peekJoinReturn, joinReturnStatus,
-  lapsedJoinLine, withReturnMarks, validAltHome, forwardJoinURL, joinWhereLine, parseClaimLink,
+  lapsedJoinLine, joinSwitched, JOIN_EMAIL_KEY, stashJoinEmail, joinEmailMatches, emailFromLinkHash,
+  withReturnMarks, validAltHome, forwardJoinURL, joinWhereLine, parseClaimLink,
 } from "/static/joinreturn.js";
 import {
   PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
@@ -241,7 +242,9 @@ let makePhraseLink = (() => {
 // 🤖 localStorage, so the email door's magic link — which opens a NEW tab —
 // still finds it (joinreturn.js § JOIN_RETURN_KEY); taken once, by
 // whichever tab completes sign-in (consumeJoinReturn).
-const JOIN_TAB_KEY = "home_join_tab"; // sessionStorage: this tab started the join (joinSeenHere)
+// sessionStorage: the return URL THIS tab's invite started (joinSeenHere,
+// paintedJoinURL) — tab-scoped, so it survives the anchor doors' reloads.
+const JOIN_TAB_KEY = "home_join_tab";
 function joinStores() {
   const out = [];
   try { out.push(localStorage); } catch { /* storage denied */ }
@@ -254,13 +257,16 @@ function joinStores() {
     try { localStorage.setItem(JOIN_RETURN_KEY, stashJoinReturn(jc.url, Date.now(), jc)); } catch { /* no storage — plain sign-in */ }
     try {
       sessionStorage.removeItem(JOIN_RETURN_KEY); // a newer invite supersedes a tab's older one
-      sessionStorage.setItem(JOIN_TAB_KEY, "1");
+      sessionStorage.setItem(JOIN_TAB_KEY, jc.url);
     } catch { /* storage denied */ }
     history.replaceState(null, "", location.pathname + location.search);
   }
 }
+// 🤖 joinDeclined: "Not now" on the switch prompt — this tab stops joining
+// (the pending invite stays for the tab that opened it).
+let joinDeclined = false;
 function joinContext() {
-  if (!joinSeenHere) return null; // see joinSeenHere
+  if (!joinSeenHere || joinDeclined) return null; // see joinSeenHere
   return peekJoinReturn(joinStores(), Date.now());
 }
 function joinReturnURL() {
@@ -274,7 +280,8 @@ let lapsedJoin = null;
 // 🤖 joinSeenHere: only two tabs may take a pending join — the one the
 // invite itself opened (marked JOIN_TAB_KEY, tab-scoped, when it stashed),
 // and one booting from the sign-in email's magic link (#email=), the new tab
-// that used to lose it. Nothing else: a home tab left open since yesterday
+// that used to lose it — and only when the join tab asked a code for that
+// very address (JOIN_EMAIL_KEY; joinEmailMatches). Nothing else: a home tab left open since yesterday
 // re-renders its list now and then (showVaultIfVisible), and an ordinary
 // visit within the hour shouldn't be steered by a #joinret= link some other
 // page opened — the worst a crafted one could then do is ride a magic-link
@@ -285,9 +292,40 @@ const joinSeenHere = (() => {
   });
   if (!pending) return false;
   let thisTab = false;
-  try { thisTab = sessionStorage.getItem(JOIN_TAB_KEY) === "1" || !!sessionStorage.getItem(JOIN_RETURN_KEY); } catch { /* storage denied */ }
-  return thisTab || location.hash.indexOf("#email=") === 0;
+  try { thisTab = !!sessionStorage.getItem(JOIN_TAB_KEY) || !!sessionStorage.getItem(JOIN_RETURN_KEY); } catch { /* storage denied */ }
+  if (thisTab) return true;
+  const linkEmail = emailFromLinkHash(location.hash);
+  if (!linkEmail) return false;
+  try { return joinEmailMatches(localStorage.getItem(JOIN_EMAIL_KEY) || "", linkEmail, Date.now()); } catch { return false; }
 })();
+// 🤖 paintedJoinURL: the return this tab is joining — its own invite (the
+// tab marker), or for the magic link's tab whatever was pending when it
+// booted. The stash is shared across tabs, so another tab's invite can
+// overwrite it; every point that would follow it compares first
+// (joinSwitched) and ASKS rather than sending someone who thinks they're
+// joining one space into another (showJoinSwitch).
+let paintedJoinURL = (() => {
+  if (!joinSeenHere) return "";
+  try {
+    const own = sessionStorage.getItem(JOIN_TAB_KEY) || "";
+    if (own) return own;
+  } catch { /* storage denied */ }
+  const c = peekJoinReturn(joinStores(), Date.now());
+  return c ? c.url : "";
+})();
+// joinSwitchPending: the shared stash now names a different invite than the
+// one this tab is joining (null when it doesn't).
+function joinSwitchPending() {
+  const c = joinContext();
+  return c && joinSwitched(paintedJoinURL, c.url) ? c : null;
+}
+// takeJoinHere consumes the pending join and this tab's bindings to it.
+function takeJoinHere() {
+  const t = takeJoinReturn(joinStores(), Date.now());
+  try { sessionStorage.removeItem(JOIN_TAB_KEY); } catch { /* storage denied */ }
+  try { localStorage.removeItem(JOIN_EMAIL_KEY); } catch { /* storage denied */ }
+  return t;
+}
 // consumeJoinReturn: the redirect back. True = navigating; callers stop rendering.
 // 🤖 The trip back carries marks the space trusts only behind its own nonce
 // (joinreturn.js withReturnMarks): anon=1 for "Continue without signing in";
@@ -298,7 +336,12 @@ const joinSeenHere = (() => {
 // for that save (sessionreuse.js § PENDING_KEYS_KEY).
 function consumeJoinReturn({ anon = false } = {}) {
   if (!joinSeenHere) return false;
-  const taken = takeJoinReturn(joinStores(), Date.now());
+  if (joinDeclined) return false;
+  // 🤖 Another tab swapped the pending invite since this tab started: ask,
+  // don't follow (joinSwitched). Leaves the stash in place.
+  const switched = joinSwitchPending();
+  if (switched) { showJoinSwitch(switched); return true; }
+  const taken = takeJoinHere();
   if (taken.lapsed) lapsedJoin = taken.lapsed;
   if (!taken.live) return false;
   const url = taken.live.url;
@@ -1336,6 +1379,12 @@ async function sendEmailCode(e) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email }),
     }), spinFloor]);
+    // 🤖 Mid-join, bind the join to this address: the mail's magic link opens
+    // a new tab, which may carry the join on only for the address asked here
+    // (joinSeenHere; joinreturn.js § JOIN_EMAIL_KEY).
+    if (joinReturnURL()) {
+      try { localStorage.setItem(JOIN_EMAIL_KEY, stashJoinEmail(email, Date.now())); } catch { /* the code still works in this tab */ }
+    }
     // The server answers the same 200 known-or-not (no enumeration), so this
     // line is honest for everyone.
     // The code step takes the address step's PLACE — not a row below it.
@@ -1462,8 +1511,8 @@ function showVaultIfVisible() {
 function showSealedVault({ forApproval = false } = {}) {
   if (joinReturnURL() && !forApproval) { ensureVaultKeyForJoin("unlock"); return; }
   // 🤖 A join that lapsed before sign-in finished says so here too.
-  if (joinSeenHere && !joinReturnURL()) {
-    const t = takeJoinReturn(joinStores(), Date.now());
+  if (joinSeenHere && !joinDeclined && !joinReturnURL()) {
+    const t = takeJoinHere();
     if (t.lapsed) lapsedJoin = t.lapsed;
   }
   if (lapsedJoin) setStatus(joinLapsedLine(), "error");
@@ -1509,6 +1558,8 @@ function showSealedVault({ forApproval = false } = {}) {
 function renderJoinCard() {
   const c = joinContext();
   if (!c) return;
+  if (joinSwitched(paintedJoinURL, c.url)) { showJoinSwitch(c); return; } // ask first
+  if (!paintedJoinURL) paintedJoinURL = c.url;
   document.querySelector("main.card").classList.add("joining");
   $("join-head").classList.remove("hidden");
   $("join-title").textContent = c.name ? "Join " + c.name : "Join a space";
@@ -1538,7 +1589,7 @@ function joinName() {
 
 // The join steps swap the card like every other step (the doors hide, the
 // step shows, focus lands on its heading); Back reverses it.
-const JOIN_STEPS = ["join-anon-step", "join-elsewhere-step", "join-key-step"];
+const JOIN_STEPS = ["join-anon-step", "join-elsewhere-step", "join-key-step", "join-switch-step"];
 function hideJoinSteps() {
   for (const id of JOIN_STEPS) $(id).classList.add("hidden");
 }
@@ -1654,6 +1705,8 @@ function goSignInElsewhere(e) {
 // can't keep a key (IndexedDB blocked → no DEK was minted), and "unlock".
 let joinKeyBegin = null;
 function ensureVaultKeyForJoin(mode) {
+  const switched = joinSwitchPending(); // 🤖 another tab's invite: ask first
+  if (switched) { showJoinSwitch(switched); return; }
   if (mode === "create" && dekKey && vault) { consumeJoinReturn(); return; }
   const ceremonyOK = !!window.PublicKeyCredential;
   // No way to make or open a key here (no WebAuthn; or a cold-opened session
@@ -1725,6 +1778,60 @@ function joinTakenElsewhere() {
   document.querySelector("main.card").classList.remove("joining");
   $("join-head").classList.add("hidden");
   setStatus("You carried on joining in another tab — you can close this one.", "ok");
+}
+
+// 🤖 showJoinSwitch: the shared stash now names a different invite than the
+// one this tab set out to join (another tab opened it). Following it would
+// send someone who thinks they're joining A into B — so ask, inline. The
+// name is untrusted (link-supplied): textContent only.
+let joinSwitchCtx = null;
+function showJoinSwitch(ctx) {
+  joinSwitchCtx = ctx;
+  hideJoinSteps();
+  $("signed-out").classList.add("hidden");
+  $("reassure").classList.add("hidden");
+  resetEmailDoor();
+  resetOtherWays();
+  if (state.token) hideVault();
+  setStatus("");
+  const name = ctx.name || "another space";
+  $("join-switch-note").textContent = "Another invite was opened in another tab, to join " + name +
+    ". Join " + name + " instead?";
+  $("join-switch-go").textContent = ctx.name ? "Join " + ctx.name : "Join that space";
+  $("join-switch-step").classList.remove("hidden");
+  $("join-switch-title").focus();
+}
+// Yes: this tab now joins the new invite — onwards (signed in) or back to
+// the card for it (not yet signed in, which keeps the door choice theirs).
+function acceptJoinSwitch() {
+  const ctx = joinSwitchCtx;
+  joinSwitchCtx = null;
+  $("join-switch-step").classList.add("hidden");
+  if (!ctx) return;
+  paintedJoinURL = ctx.url;
+  try { sessionStorage.setItem(JOIN_TAB_KEY, ctx.url); } catch { /* storage denied */ }
+  if (state.token) {
+    if (!consumeJoinReturn()) joinLapsed();
+    return;
+  }
+  $("signed-out").classList.remove("hidden");
+  $("reassure").classList.remove("hidden");
+  renderJoinCard();
+}
+// Not now: this tab stops joining; the invite stays pending for its own tab.
+function declineJoinSwitch() {
+  joinSwitchCtx = null;
+  joinDeclined = true;
+  try { sessionStorage.removeItem(JOIN_TAB_KEY); } catch { /* storage denied */ }
+  $("join-switch-step").classList.add("hidden");
+  document.querySelector("main.card").classList.remove("joining");
+  $("join-head").classList.add("hidden");
+  if (state.token) {
+    if (vault) showVault(); else showSealedVault();
+    return;
+  }
+  $("signed-out").classList.remove("hidden");
+  $("reassure").classList.remove("hidden");
 }
 
 function joinKeyStatus(msg, kind) {
@@ -6022,9 +6129,19 @@ $("join-anon-go").addEventListener("click", () => {
 // 🤖 The pending join is shared across this origin's tabs (localStorage);
 // when another tab takes it, this one stands its join card down.
 window.addEventListener("storage", (e) => {
-  if (e.key !== JOIN_RETURN_KEY || e.newValue !== null || !joinSeenHere) return;
-  if (joinReturnStatus(e.oldValue || "", Date.now()).live) joinTakenElsewhere(); // a lapsed one just expired
+  if (e.key !== JOIN_RETURN_KEY || !joinSeenHere || joinDeclined) return;
+  if (e.newValue === null) {
+    if (joinReturnStatus(e.oldValue || "", Date.now()).live) joinTakenElsewhere(); // a lapsed one just expired
+    return;
+  }
+  // Another tab opened a different invite while this one is joining: ask
+  // now, rather than at the moment sign-in finishes.
+  const next = joinReturnStatus(e.newValue, Date.now()).live;
+  if (next && joinSwitched(paintedJoinURL, next.url) && !state.token &&
+      document.querySelector("main.card").classList.contains("joining")) showJoinSwitch(next);
 });
+$("join-switch-go").addEventListener("click", acceptJoinSwitch);
+$("join-switch-no").addEventListener("click", declineJoinSwitch);
 $("join-elsewhere-back").addEventListener("click", () => closeJoinStep("join-elsewhere-step"));
 $("join-elsewhere-form").addEventListener("submit", goSignInElsewhere);
 $("join-key-skip").addEventListener("click", () => {

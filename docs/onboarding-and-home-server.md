@@ -189,10 +189,15 @@ up signed in with the space she was invited to nowhere. Four leaks plugged:
   tab-scoped (`sessionStorage`), so that tab signed in to an empty list and
   the invite was never claimed. It now lives in home's `localStorage`
   (`joinreturn.js § JOIN_RETURN_KEY`, same one-hour life and guards). Only
-  the invite's own tab or a tab booting from the magic link may take it
-  (`joinSeenHere` — a home tab left open since yesterday, or an ordinary
-  visit, is never steered by it), and taking it removes it, so a second tab
-  gets the plain list; a tab still showing the join card stands it
+  the invite's own tab (a tab-scoped marker naming its return) or a tab
+  booting from the magic link *for the address that tab asked a code for*
+  (`JOIN_EMAIL_KEY`, 20 minutes) may take it (`joinSeenHere` — a home tab
+  left open since yesterday, an ordinary visit, or someone else's link is
+  never steered by it), and taking it removes it, so a second tab gets the
+  plain list. Because the stash is shared, a second invite opened in another
+  tab can overwrite it: a tab never follows a return other than the one it
+  set out to join without asking ("Join a different space?" —
+  `showJoinSwitch`); a tab still showing the join card stands it
   down ("You carried on joining in another tab"). Still never the invite
   secret — just the space's return URL with its nonce.
 - **Lapses are said, not swallowed.** Home names a join whose hour ran out

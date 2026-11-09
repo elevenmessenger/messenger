@@ -7,6 +7,7 @@ import {
   parseJoinContext, cleanSpaceName, validIconDataURI, readJoinContextStash,
   withReturnMarks, validAltHome, forwardJoinURL, elevenHosted, joinWhereLine, parseClaimLink,
   JOIN_RETURN_KEY, joinReturnStatus, takeJoinReturn, peekJoinReturn, lapsedJoinLine,
+  joinSwitched, stashJoinEmail, joinEmailMatches, emailFromLinkHash,
 } from "../web/static/joinreturn.js";
 
 const OK = "https://chat.example.com/join/abc?su=n1";
@@ -229,4 +230,38 @@ test("lapsedJoinLine: names the space when it can, cleaned", () => {
   assert.equal(lapsedJoinLine("Book club"), "Joining Book club timed out — open your invite link again to finish.");
   assert.equal(lapsedJoinLine(""), "Joining that space timed out — open your invite link again to finish.");
   assert.equal(lapsedJoinLine("a‮b"), "Joining ab timed out — open your invite link again to finish.");
+});
+
+// 🤖 Another tab's invite can overwrite the shared stash: a tab that set out
+// to join A must ask before following B, never just go.
+test("joinSwitched: only a known, different destination counts", () => {
+  const B = "https://other.example.com/join/xyz?su=n2";
+  assert.equal(joinSwitched(OK, B), true);
+  assert.equal(joinSwitched(OK, OK), false);
+  assert.equal(joinSwitched("", B), false, "a tab that never painted one adopts what's pending");
+  assert.equal(joinSwitched(OK, ""), false);
+});
+
+// 🤖 The magic link's tab may carry the join on only for the address the
+// join tab asked a code for, and only while that code could still work.
+test("joinEmailMatches: same address (any case), fresh only", () => {
+  const now = 50_000_000;
+  const m = stashJoinEmail("  Esther@Example.com ", now);
+  assert.equal(joinEmailMatches(m, "esther@example.com", now + 60_000), true);
+  assert.equal(joinEmailMatches(m, "ESTHER@example.com", now + 60_000), true);
+  assert.equal(joinEmailMatches(m, "someone@example.com", now + 60_000), false, "someone else's link carries nothing");
+  assert.equal(joinEmailMatches(m, "esther@example.com", now + 21 * 60_000), false, "past the code's life");
+  assert.equal(joinEmailMatches(m, "esther@example.com", now - 1), false, "a future stamp is never trusted");
+  assert.equal(joinEmailMatches("", "esther@example.com", now), false);
+  assert.equal(joinEmailMatches("junk", "esther@example.com", now), false);
+  assert.equal(joinEmailMatches(stashJoinEmail("", now), "", now), false, "an empty address never matches");
+});
+
+test("emailFromLinkHash: the magic link's address, exactly its shape", () => {
+  assert.equal(emailFromLinkHash("#email=esther%40example.com&code=123456"), "esther@example.com");
+  assert.equal(emailFromLinkHash("#email=a%2Bb%40example.com&code=123456"), "a+b@example.com");
+  assert.equal(emailFromLinkHash("#email=esther%40example.com&code=12345"), "", "a truncated code isn't the link");
+  assert.equal(emailFromLinkHash("#email=%&code=123456"), "");
+  assert.equal(emailFromLinkHash("#joinret=x"), "");
+  assert.equal(emailFromLinkHash(""), "");
 });
