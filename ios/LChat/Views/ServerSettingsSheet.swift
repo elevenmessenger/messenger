@@ -19,6 +19,7 @@ struct ServerSettingsSheet: View {
     // Perf recording consent (app-wide, like the theme): Debug builds default
     // on, Release waits for this switch — see Perf.swift.
     @AppStorage(Perf.consentKey) private var perfDiagnostics = Perf.defaultEnabled
+    @State private var notifyPermission: NotifyNudge.Permission?
     @State private var perfSummary: String?
     @State private var perfReportURL: URL?
 
@@ -148,11 +149,39 @@ struct ServerSettingsSheet: View {
                 } footer: {
                     Text(perfFooter)
                 }
+                // 🤖 Where notifications stand, and the one door that works
+                // for each answer (review P1-26): never asked → ask here;
+                // turned off → the system's own Settings page.
                 Section {
-                    Text("Notifications are managed in Settings ▸ Notifications ▸ Eleven.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    switch notifyPermission {
+                    case .notAsked:
+                        Button("Turn on notifications") {
+                            Task { @MainActor in
+                                if await NotifyNudge.request() {
+                                    UIApplication.shared.registerForRemoteNotifications()
+                                }
+                                notifyPermission = await NotifyNudge.permission()
+                            }
+                        }
+                    case .denied:
+                        Text("Notifications are turned off for Eleven.")
+                        Button("Open Settings") {
+                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                    case .allowed:
+                        Text("Notifications are on.")
+                            .foregroundStyle(.secondary)
+                    case nil:
+                        EmptyView()
+                    }
+                } header: {
+                    Text("Notifications")
+                } footer: {
+                    Text("Choose sounds and banners in Settings ▸ Notifications ▸ Eleven.")
                 }
+                .task { notifyPermission = await NotifyNudge.permission() }
             }
             // 🤖 By name, never the address (SpaceNaming).
             .navigationTitle(store.instanceName.isEmpty ? store.instance.displayName : store.instanceName)

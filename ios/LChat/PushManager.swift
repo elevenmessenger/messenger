@@ -114,12 +114,19 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
         return VideoOrientation.allowsLandscape ? .allButUpsideDown : .portrait
     }
 
-    /// Ask for permission (first time) and (re)register. Call whenever the app
-    /// has at least one instance — repeat calls are cheap and idempotent.
+    /// (Re)register for pushes — but only when the member has ALREADY allowed
+    /// notifications. It never asks: the system prompt is raised only by the
+    /// composer's "Get a heads-up when … replies?" offer (NotifyNudge), at
+    /// the moment the value is obvious. Cheap and idempotent; call whenever
+    /// the app has at least one space.
     func enablePush() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-            guard granted else { return }
-            DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
+            default:
+                break
+            }
         }
     }
 

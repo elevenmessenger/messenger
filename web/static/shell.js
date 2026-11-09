@@ -5414,6 +5414,7 @@ const draftSaves = new Map(); // threadId → tail of its chained draftSave call
 // apply identically); blobs, uploads, unfurls, and history pages reuse the
 // original machinery — the app itself never touches crypto or tokens.
 setChatAppHost({
+  sentMessage: (threadId) => maybeOfferPush(threadId),
   // A thread with no other members (self threads — the setup conversation, app
   // threads): notices there are implicitly private, so no "Only visible to you".
   soloThread: (threadId) => {
@@ -9092,6 +9093,57 @@ function showNoInvite() {
     // can't run): the join form is the only door — show it up front.
     showJoinForm();
   }
+}
+
+// 🤖 The web's notification offer (onboarding review P1-21). The web never
+// asked at all: the only way in was ⋮ → Turn on notifications. Now the first
+// message you send — the moment you'd want to hear back — earns one private
+// line in that chat, "Get a heads-up when Priya replies?", whose "Turn on"
+// chip is the click the browser's permission prompt needs. Only where push
+// works here and now (not iOS Safari before install, where the welcome
+// points at the app instead), only while the browser has never been asked,
+// once per page load, and "Not now" holds it back for two weeks.
+const PUSH_OFFER_SNOOZE_KEY = "lchat_push_offer_until";
+const PUSH_OFFER_SNOOZE_MS = 14 * 24 * 60 * 60 * 1000;
+let pushOffered = false;
+function maybeOfferPush(threadId) {
+  if (pushOffered || embed || !session) return;
+  if (!pushAvailable() || pushEnabled() || pushDenied()) return;
+  if (typeof Notification !== "undefined" && Notification.permission !== "default") return;
+  if (Number(localStorage.getItem(PUSH_OFFER_SNOOZE_KEY) || "0") > Date.now()) return;
+  const t = threads.find((x) => x.id === threadId);
+  if (!t || t.kind === "self") return; // an app or Eleven thread: no one to hear back from
+  pushOffered = true;
+  const who = t.kind === "dm" ? (threadName[t.id] || "").trim() : "";
+  // A beat later, so the sent message's echo has landed and the offer sits
+  // UNDER it (notices anchor just above the newest message at insertion).
+  setTimeout(() => offerPush(threadId, who), 1500);
+}
+function offerPush(threadId, who) {
+  appendNotice(threadId, {
+    sender: "Eleven",
+    at: Date.now(),
+    text: who ? `Get a heads-up when ${who} replies?` : "Get a heads-up when someone replies?",
+    short: "Notifications offered",
+    actions: [
+      {
+        label: "Turn on",
+        run: async () => {
+          await subscribePush(session);
+          appendNotice(threadId, {
+            sender: "Eleven",
+            at: Date.now(),
+            text: pushEnabled() ? "Notifications are on." : "Notifications stay off — you can turn them on any time from the ⋮ menu.",
+            short: pushEnabled() ? "Notifications on" : "Notifications off",
+          });
+        },
+      },
+      {
+        label: "Not now",
+        run: () => localStorage.setItem(PUSH_OFFER_SNOOZE_KEY, String(Date.now() + PUSH_OFFER_SNOOZE_MS)),
+      },
+    ],
+  });
 }
 
 // ---- helpers ------------------------------------------------------------

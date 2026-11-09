@@ -909,7 +909,10 @@ struct NativeChatScreen: View {
                         if model.dmClosed {
                             dmClosedBanner
                         } else {
-                            composer
+                            VStack(spacing: 0) {
+                                if let notifyOffer { notifyNudgeBar(notifyOffer) }
+                                composer
+                            }
                         }
                     }
                     // Measured for the feed's rest inset — the feed extends
@@ -1954,6 +1957,7 @@ struct NativeChatScreen: View {
         if model.send(wireDraft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
             staged = []
+            maybeOfferNotifications()
             // Overlay model only: sending from an open thread view keeps it
             // open and re-stages the reply to its root — the new reply folds
             // in live and the next send continues the same thread, like
@@ -1961,6 +1965,59 @@ struct NativeChatScreen: View {
             // channel — the pane's own composer carries the thread.
             if threadRootID != nil, !threadDocked { stageThreadReply() } else { replyTo = nil }
         }
+    }
+
+    // 🤖 The "Get a heads-up when … replies?" offer (NotifyNudge): shown above
+    // the composer after the first message sent, once per launch, while the
+    // system has never been asked. Its "Turn on" is the app's ONLY
+    // notification permission prompt.
+    @State private var notifyOffer: String?
+    private static var notifyOfferedThisLaunch = false
+
+    private func maybeOfferNotifications() {
+        guard !Self.notifyOfferedThisLaunch, notifyOffer == nil else { return }
+        Task { @MainActor in
+            guard await NotifyNudge.offerNow(), !Self.notifyOfferedThisLaunch else { return }
+            Self.notifyOfferedThisLaunch = true
+            let direct = thread.kind == "dm" && thread.appId == nil
+            withAnimation(.easeOut(duration: 0.2)) {
+                notifyOffer = NotifyNudge.prompt(isDirect: direct, otherName: thread.title)
+            }
+        }
+    }
+
+    private func notifyNudgeBar(_ prompt: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "bell.badge")
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            Text(prompt)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button(NotifyNudge.notNow) {
+                NotifyNudge.snooze()
+                withAnimation(.easeIn(duration: 0.15)) { notifyOffer = nil }
+            }
+            .buttonStyle(.borderless)
+            .font(.subheadline)
+            Button(NotifyNudge.turnOn) {
+                Task { @MainActor in
+                    if await NotifyNudge.request() {
+                        UIApplication.shared.registerForRemoteNotifications()
+                    }
+                    withAnimation(.easeIn(duration: 0.15)) { notifyOffer = nil }
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     @State private var showThemeSettings = false
