@@ -181,6 +181,7 @@ public final class ElevenConversationModel: ObservableObject {
                let entry = envRoster.first(where: { $0.user_id == other }) {
                 inviter = entry.label
                 pendingThreadId = dm.id
+                inviterThread = dm
             }
         }
         env.flags["inviterName"] = .string(inviter)
@@ -275,6 +276,8 @@ public final class ElevenConversationModel: ObservableObject {
     /// The name this member has PUBLISHED in this space (their encrypted
     /// roster label), or "" — see startEngine's note on #1376.
     private var publishedName = ""
+    /// The invite's DM (welcome only): where "Tom joined" goes.
+    private var inviterThread: ChatThread?
     private var envThreads: [ChatThread] = []
 
     // Folds dedupe on CONVERSATION state (said keys, recorded steps, pending
@@ -622,9 +625,13 @@ extension ElevenConversationModel: FlowIO {
             let raw = args.first?.stringValue ?? ""
             let capped = String(raw.prefix(32))
             guard !capped.isEmpty else { return .bool(false) }
+            let arriving = publishedName.isEmpty
             await publishLabel(capped)
             publishedName = capped
             onNameSet?(capped)
+            if appId == "welcome", arriving, let dm = inviterThread {
+                await announceArrival(in: dm, name: capped)
+            }
             return .null
         case "setGroupName":
             let name = (args.first?.stringValue ?? "").trimmingCharacters(in: .whitespaces)
@@ -683,6 +690,26 @@ extension ElevenConversationModel: FlowIO {
             return .null
         default:
             return .null // unknown/web-only verbs are quiet no-ops natively
+        }
+    }
+
+    // 🤖 "Tom joined" — the web's announceArrival twin. Once per space, the
+    // moment a joiner first gives their name, an ordinary encrypted action
+    // message lands in the invite's DM, so the inviter hears about it (push
+    // included). The server can't write that line: names are E2E.
+    private func announceArrival(in dm: ChatThread, name: String) async {
+        let marker = "lchat.arrived|" + instance.id + "|" + dm.id
+        guard !UserDefaults.standard.bool(forKey: marker), let api,
+              let key = try? GroupKey(base64url: dm.threadKeyB64) else { return }
+        struct Arrival: Encodable {
+            let name: String; let text: String; let ts: Int64; let action: Bool; let uid: String?
+        }
+        let payload = Arrival(name: name, text: "\(name) joined",
+                              ts: Int64(Date().timeIntervalSince1970 * 1000), action: true,
+                              uid: myUserId.isEmpty ? nil : myUserId)
+        guard let blob = try? key.encryptJSON(payload) else { return }
+        if await api.postMessage(thread: dm.id, blob: blob) {
+            UserDefaults.standard.set(true, forKey: marker)
         }
     }
 

@@ -216,7 +216,7 @@ import { anyComposerHasText, formatAsYouTypePref, setFormatAsYouType, classicCom
 Object.assign(verbs, {
   openThread, loadThreads, renderThreadList, renderActiveSurfaces,
   paintThreadHeader, modal, toast, displayName, threadAvatarFor,
-  announceJoin, announceLeave, announceRemove, sendChatText,
+  announceJoin, announceLeave, announceRemove, announceArrival, sendChatText,
   loadBlobBytes, chatAppFor, chatAppLoadOlder, stashAppPane,
   resolveRename, showList, paintHeaderAvatar,
   loadTiers, setNickname, syncThreadKeysToSW,
@@ -6990,6 +6990,24 @@ async function announceJoin(threadId, uids) {
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+}
+
+// 🤖 announceArrival: a joiner tells the person who invited them they've
+// arrived ("Tom joined"), once, the moment they've given their name in
+// Eleven's welcome (mockup flow 6 / the inviter's "Tom joined 🎉" banner).
+// The server can't write that line — names are E2E — so the joiner's own
+// client posts it into the invite's DM as an ordinary encrypted action
+// message, and it reaches the inviter like any message (push included).
+const ARRIVED_PREFIX = "lchat_arrived_";
+async function announceArrival(threadId) {
+  const key = threadKeys[threadId];
+  if (!key || !session || !session.name || !ws || ws.readyState !== WebSocket.OPEN) return;
+  try { if (localStorage.getItem(ARRIVED_PREFIX + threadId)) return; } catch { /* announce anyway */ }
+  const payload = { name: session.name, text: `${session.name} joined`, ts: Date.now(), action: true };
+  if (myUserId) payload.uid = myUserId;
+  const blob = await encrypt(key, payload);
+  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+  try { localStorage.setItem(ARRIVED_PREFIX + threadId, "1"); } catch { /* once is best effort */ }
 }
 
 // Announce that we're leaving a group, as our final act before the server drops

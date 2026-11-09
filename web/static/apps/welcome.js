@@ -90,7 +90,10 @@ function makeVerb(env) {
       case "setMyName":
         // The same cap the profile rename applies — enforced here so the
         // suggested-name chip and the typed path can't diverge.
-        return bridge.setMyName(String(args[0]).slice(0, 32));
+        // 🤖 …and, the first time, tell the inviter they've arrived
+        // ("Tom joined" in the invite's DM — onboardingui's arrived).
+        return Promise.resolve(bridge.setMyName(String(args[0]).slice(0, 32)))
+          .then((r) => { if (env.arrived) env.arrived(); return r; });
       case "adoptProfilePhoto":
         return bridge.adoptProfilePhoto(env.threadId, args[0], args[1]);
       case "savePasskey":
