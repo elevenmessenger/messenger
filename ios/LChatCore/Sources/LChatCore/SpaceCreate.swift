@@ -168,8 +168,16 @@ public enum SpaceClaim {
         var inst = SavedInstance(origin: origin, deviceToken: token,
                                  screenName: screenName,
                                  userPub: keypair.pub, userPriv: keypair.priv)
-        inst.myUserId = await api.roster()
-            .first(where: { $0.public_key == keypair.pub })?.user_id ?? ""
+        // A roster read straight after registering the key can miss us; an
+        // empty id would skip the welcome thread below for good (nothing
+        // re-arms it — #1376's "no welcome, everyone is Someone"), so give
+        // the roster a few short breaths first.
+        for attempt in 0..<4 {
+            inst.myUserId = await api.roster()
+                .first(where: { $0.public_key == keypair.pub })?.user_id ?? ""
+            if !inst.myUserId.isEmpty || attempt == 3 { break }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
 
         // First member of a brand-new space: bootstrap the instance key
         // (shell.js setupInstanceKey's mint branch) so labels, profile photos
