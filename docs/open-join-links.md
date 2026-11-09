@@ -60,18 +60,31 @@ narrow way the group name is. It must never carry a joiner's details.
 
 ### Knock (joiner)
 
+🤖 Signed off as a mock 2026-11-09 (onboarding-review site, `/join-links/flow.html`):
+a join link reuses onboarding flow 2's door and its one shared "How should
+<space> see you?" screen, so asking to join feels the same as being invited.
+
 1. The joiner opens the link. The join page shows the space's branding (group
    name, server avatar, description), which is already served to invite-link
    holders (CLAUDE.md § branding), so no new plaintext is exposed.
-2. Their browser generates their ECDH keypair, exactly as a normal join does.
-3. They enter a display name and an optional note ("I'm Sam from the running
-   club"). Both are **user content**, so the browser seals them to each admin's
-   public key (the same sealing reports use, `docs/moderation.md`). The server
-   stores `join_requests(id, link_id, pubkey, sealed_intro, created_at,
-   status)` and rate-limits by IP and by link.
+2. Sign-in first: the page hands them to home (`goSignInFirst`, kind `knock`),
+   asking for the name step with a note (`&jp=1&jq=1`,
+   docs/onboarding-and-home-server.md § Sign-in-first invites, contract v3).
+   Every door ends on that step — signed in, or continuing without an account.
+   Home returns the name and note in the return URL's fragment.
+3. Back on the space, the browser generates their ECDH keypair and seals the
+   name and note to each admin's public key (the same sealing reports use,
+   `docs/moderation.md`). The server stores `join_requests(id, link_id,
+   pubkey, sealed_intro, created_at, status)` and rate-limits by IP and link.
 4. The joiner gets a **pending token** scoped to one thing: polling their own
    request's status. The server stores only its hash on the request row. It is
    not a device token, so it can't read threads, the roster, or blobs.
+5. Approved, the page carries their name into the session (published locked
+   under the instance key) and Eleven's welcome skips its name question; a
+   signed-in joiner's space is saved to their account hands-free.
+
+Where home can't run the name step (a self-hosted space with no home, or a
+home older than contract v3) the page asks the name and note on its own form.
 
 ### Approve (admins only)
 

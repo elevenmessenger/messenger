@@ -28,9 +28,11 @@ const MAX_AGE_MS = 60 * 60 * 1000;
 // after signing in, is the flow contradicting itself. They meet the sign-in
 // once more at the end, where it belongs: the setup conversation's keys-home
 // step, adding this space's key to the account they already have.
+// 🤖 "knock" is an open join link's request (docs/open-join-links.md): the
+// same door, then home's name step with a note for the admins.
 export function offerPrejoin({ kind, homeOrigin, embed, native, signedUp, fromHome }) {
   if (embed || native || signedUp || fromHome) return false;
-  if (kind !== "join" && kind !== "setup") return false;
+  if (kind !== "join" && kind !== "setup" && kind !== "knock") return false;
   return typeof homeOrigin === "string" && homeOrigin.startsWith("http");
 }
 

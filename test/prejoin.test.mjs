@@ -12,6 +12,8 @@ const base = { kind: "join", homeOrigin: HOME, embed: false, native: false, sign
 test("offerPrejoin: fresh join/setup kinds with a home server", () => {
   assert.equal(offerPrejoin(base), true);
   assert.equal(offerPrejoin({ ...base, kind: "setup" }), true);
+  // 🤖 An open join link's request goes through the same door.
+  assert.equal(offerPrejoin({ ...base, kind: "knock" }), true);
 });
 
 test("offerPrejoin: never for established or unsupported contexts", () => {

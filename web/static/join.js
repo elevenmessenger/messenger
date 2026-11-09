@@ -513,10 +513,60 @@ async function startKnock(L, fragB) {
   }
   if (!info.ok) return showError(joinLinkClosedMessage(info.reason));
   const spaceDesc = await applyBranding(info, fragB);
-  showWelcome("knock", () => showKnockForm(L, info.admins || []), spaceDesc, { skipPrejoin: true });
+  const admins = info.admins || [];
+  // Back from home's door with the name step answered (onboarding flow 2's
+  // shared screen, with the note for the admins): ask straight away.
+  if (prejoin.returned && returnProfile) {
+    showLoader();
+    const sent = await sendKnock(L, admins, returnProfile.name, returnProfile.note);
+    if (sent.error) {
+      // Let them see and fix it on the page's own form, name already in.
+      return showKnockForm(L, admins, { name: returnProfile.name, note: returnProfile.note, error: sent.error });
+    }
+    return;
+  }
+  // Sign in first on home (its name step asks the name and note), where home
+  // speaks that contract; otherwise — self-hosted, no home — this page's own
+  // form asks instead (goSignInFirst falls back to the card).
+  showWelcome("knock", () => showKnockForm(L, admins), spaceDesc);
 }
 
-function showKnockForm(L, admins) {
+// sendKnock seals the joiner's name and note to each admin in this browser,
+// asks to join, and on success parks the request and shows the waiting card.
+// Returns { error } with words for the person when it didn't go through.
+async function sendKnock(L, admins, name, note) {
+  let kp, blobs;
+  try {
+    kp = await generateUserKeypair();
+    // Sealed per admin in this browser: the server stores blobs it can't open.
+    const intro = { v: 1, name: name.slice(0, 32), note: (note || "").slice(0, 280) };
+    blobs = await Promise.all(
+      admins.map(async (a) => ({ admin_id: a.user_id, blob: await sealForPub(a.public_key, intro) })),
+    );
+  } catch {
+    return { error: "Something went wrong preparing your request. Try again." };
+  }
+  let r, out;
+  try {
+    r = await fetch(`/api/join-link/${encodeURIComponent(L)}/knock`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ public_key: kp.publicKey, blobs }),
+    });
+    out = await r.json().catch(() => ({}));
+  } catch {
+    return { error: "Couldn't reach the server. Try again." };
+  }
+  if (r.status === 429) return { error: "Lots of requests right now. Try again in a little while." };
+  if (r.status === 410) { showError(joinLinkClosedMessage("closed")); return {}; }
+  if (!r.ok || !out.token) return { error: "Your request didn't go through. Try again." };
+  const stash = { link: L, token: out.token, pub: kp.publicKey, priv: kp.privateKey, name, at: Date.now() };
+  try { localStorage.setItem(KNOCK_STASH_KEY, knockStash({ ...stash, now: stash.at })); } catch {}
+  waitForApproval(stash);
+  return {};
+}
+
+function showKnockForm(L, admins, prefill = {}) {
   card.classList.remove("onboard", "status");
   card.innerHTML = "";
   card.appendChild(document.getElementById("knock-tpl").content.cloneNode(true));
@@ -526,46 +576,23 @@ function showKnockForm(L, admins) {
   const noteIn = card.querySelector("#knock-note");
   const err = card.querySelector("#knock-error");
   const send = card.querySelector("#knock-send");
-  nameIn.focus();
+  if (prefill.name) nameIn.value = prefill.name;
+  if (prefill.note) noteIn.value = prefill.note;
   const fail = (msg) => {
     err.textContent = msg;
     err.classList.remove("hidden");
     send.disabled = false;
   };
+  if (prefill.error) fail(prefill.error);
+  nameIn.focus();
   card.querySelector("#knock-form").onsubmit = async (e) => {
     e.preventDefault();
     const name = nameIn.value.trim();
     if (!name) return nameIn.focus();
     send.disabled = true;
     err.classList.add("hidden");
-    let kp, blobs;
-    try {
-      kp = await generateUserKeypair();
-      // Sealed per admin in this browser: the server stores blobs it can't open.
-      const intro = { v: 1, name: name.slice(0, 32), note: noteIn.value.trim().slice(0, 280) };
-      blobs = await Promise.all(
-        admins.map(async (a) => ({ admin_id: a.user_id, blob: await sealForPub(a.public_key, intro) })),
-      );
-    } catch {
-      return fail("Something went wrong preparing your request. Try again.");
-    }
-    let r, out;
-    try {
-      r = await fetch(`/api/join-link/${encodeURIComponent(L)}/knock`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ public_key: kp.publicKey, blobs }),
-      });
-      out = await r.json().catch(() => ({}));
-    } catch {
-      return fail("Couldn't reach the server. Try again.");
-    }
-    if (r.status === 429) return fail("Lots of requests right now. Try again in a little while.");
-    if (r.status === 410) return showError(joinLinkClosedMessage("closed"));
-    if (!r.ok || !out.token) return fail("Your request didn't go through. Try again.");
-    const stash = { link: L, token: out.token, pub: kp.publicKey, priv: kp.privateKey, name, at: Date.now() };
-    try { localStorage.setItem(KNOCK_STASH_KEY, knockStash({ ...stash, now: stash.at })); } catch {}
-    waitForApproval(stash);
+    const sent = await sendKnock(L, admins, name, noteIn.value.trim());
+    if (sent.error) fail(sent.error);
   };
 }
 
@@ -602,10 +629,23 @@ async function waitForApproval(stash) {
       clearKnockStash();
       document.removeEventListener("visibilitychange", onVisible);
       // The same token is now this member's device token, and the server
-      // registered their public key at approval. From here it's a fresh
-      // join: Eleven's welcome asks their name (pre-filled with this one).
-      localStorage.setItem(SESSION_KEY, JSON.stringify({ token: stash.token, name: "", userPub: stash.pub, userPriv: stash.priv }));
-      markWelcomePending(stash.name);
+      // registered their public key at approval. They already told us their
+      // name (home's name step, or this page's form), so it goes into the
+      // session — published locked once the space key arrives — and Eleven's
+      // welcome skips its name question (named: welcome.flow.js resumedIf).
+      const session = { token: stash.token, name: stash.name || "", userPub: stash.pub, userPriv: stash.priv };
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      try {
+        localStorage.setItem("lchat_welcome_pending", JSON.stringify({ suggested: stash.name || "", named: !!stash.name }));
+      } catch {}
+      // Signed in on the way here (this same page load): save the space to
+      // their account hands-free, exactly as a claimed invite does.
+      if (autoEnrolOnClaim({
+        signedUp: prejoin.signedUp, keyReady: prejoin.keyReady, fromHome,
+        homeOrigin: homeOrigin(), embed: !!window.__lchatEmbed,
+      })) {
+        return launchEnrol(session, { auto: true });
+      }
       showLoader();
       await plugIn();
       location.href = "/";
@@ -782,7 +822,10 @@ async function goSignInFirst(kind, onContinue, spaceDesc) {
   // 🤖 A fresh joiner names themselves on home's shared step (onboarding
   // flow 2), once — where home speaks that contract. A setup link's admin
   // is asked in the setup conversation instead.
-  const askName = kind === "join" && homeSupportsJoinProfile(features);
+  const askName = (kind === "join" || kind === "knock") && homeSupportsJoinProfile(features);
+  // A join-link request NEEDS the name step (it's what the admins see); a
+  // home that can't run it gets this page's own form instead.
+  if (kind === "knock" && !askName) return showWelcome(kind, onContinue, spaceDesc, { skipPrejoin: true });
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
   const nonce = bytesToB64url(b);
@@ -801,7 +844,7 @@ async function goSignInFirst(kind, onContinue, spaceDesc) {
       icon = (await shrinkToDataURI(await (await fetch(serverPhotoURL)).blob(), 96)) || "";
     } catch { /* no photo — home shows the name alone */ }
   }
-  location.replace(homeSigninURL(home, location.origin, location.pathname, nonce, { name, icon, askName }));
+  location.replace(homeSigninURL(home, location.origin, location.pathname, nonce, { name, icon, askName, askNote: kind === "knock" }));
 }
 
 async function finish(id, name, pub, priv, wrappedSelf = "") {
