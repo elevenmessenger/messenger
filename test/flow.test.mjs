@@ -777,6 +777,27 @@ await test("welcome: native without an Eleven session records the device, not an
   assert.equal(h.transcript.some((t) => /Before anything else/.test(t.text)), false, "no pitch");
 });
 
+// 🤖 A joiner who signed in on the way here but whose save never landed
+// (bridge.saveOwed — backup.js isSaveOwed): the access step says exactly
+// that, with Retry, instead of pitching a sign-in they've just done.
+await test("welcome access: a signed-in join whose save didn't land says so, with Retry", async () => {
+  const h = harness({ envExtra: welcomeEnv() });
+  h.env.bridge.saveOwed = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  assert.ok(h.transcript.some((t) => /isn't saved to your Eleven account yet/.test(t.text)), "names the failure plainly");
+  assert.equal(h.transcript.some((t) => /Before anything else/.test(t.text)), false, "no from-scratch pitch");
+  assert.ok((h.lastChips || []).find((c) => c.label === "Retry"), "offers Retry");
+  await h.tap("Retry");
+  assert.ok(h.verbLog.find((v) => v[0] === "savePasskey"), "Retry runs the same save");
+
+  const plain = harness({ envExtra: welcomeEnv() }); // no saveOwed on the bridge (older host / native)
+  runFlow(WELCOME_FLOW, plain.env, plain.io);
+  await tick();
+  assert.ok(plain.transcript.some((t) => /Before anything else/.test(t.text)), "the ordinary pitch otherwise");
+  assert.ok((plain.lastChips || []).find((c) => c.label === "Sign in (recommended)"));
+});
+
 // The quick-form fast path: both conversations' FIRST interactive step offers
 // a right-aligned "Fill in a form instead" chip whose tap opens the host form
 // (the openQuickForm verb) WITHOUT consuming the step — the conversation stays

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   PREJOIN_STASH_KEY, offerPrejoin, prejoinStash, readPrejoinReturn, homeSigninURL,
-  autoEnrolOnClaim, claimOnReturn, joinContextParams, homeSupportsSigninFirst, JOIN_RETURN_VERSION,
+  autoEnrolOnClaim, claimOnReturn, joinContextParams, homeSupportsSigninFirst, JOIN_RETURN_VERSION, prejoinLostMessage,
 } from "../web/static/prejoin.js";
 
 const HOME = "https://home.example.com";
@@ -66,7 +66,7 @@ test("round trip: stash then read back on a genuine return", () => {
   const stored = prejoinStash({ frag: "e1.SECRET~Ann~bkey", nonce: "n0nce", now });
   const r = readPrejoinReturn({ search: "?su=n0nce", storedJSON: stored, now: now + 5000 });
   assert.deepEqual(r, {
-    returned: true, signedUp: true, anon: false, keyReady: false, home: "", frag: "e1.SECRET~Ann~bkey",
+    returned: true, signedUp: true, anon: false, keyReady: false, home: "", frag: "e1.SECRET~Ann~bkey", lost: "",
   });
 });
 
@@ -86,28 +86,43 @@ test("readPrejoinReturn: key, home and anon marks", () => {
   assert.equal(at("?su=n&home=javascript:alert(1)").home, "");
   // Anonymous: returned (claim), but not signed up, no key, no home.
   const anon = at("?su=n&anon=1&key=1&home=" + encodeURIComponent("https://alt.example.org"));
-  assert.deepEqual(anon, { returned: true, signedUp: false, anon: true, keyReady: false, home: "", frag: "f" });
+  assert.deepEqual(anon, { returned: true, signedUp: false, anon: true, keyReady: false, home: "", frag: "f", lost: "" });
   // Marks without the nonce count for nothing.
   assert.equal(readPrejoinReturn({ search: "?anon=1&key=1", storedJSON: stored, now }).returned, false);
   assert.equal(readPrejoinReturn({ search: "?su=forged&key=1", storedJSON: stored, now }).keyReady, false);
 });
 
-const NONE = { returned: false, signedUp: false, anon: false, keyReady: false, home: "", frag: "" };
+const NONE = { returned: false, signedUp: false, anon: false, keyReady: false, home: "", frag: "", lost: "" };
+// 🤖 A ?su= return that can't finish still says WHY (lost), so the page can
+// tell the person to open the invite again instead of blaming the link.
+const MISSING = { ...NONE, lost: "missing" };
+const EXPIRED = { ...NONE, lost: "expired" };
 test("readPrejoinReturn: no marker, forged nonce, stale stash, clock skew", () => {
   const now = 1_000_000;
   const stored = prejoinStash({ frag: "f", nonce: "good", now });
   assert.deepEqual(readPrejoinReturn({ search: "", storedJSON: stored, now }),
-    NONE);
+    NONE, "no ?su= — nothing was lost");
   assert.deepEqual(readPrejoinReturn({ search: "?su=evil", storedJSON: stored, now }),
-    NONE);
+    MISSING);
   assert.deepEqual(readPrejoinReturn({ search: "?su=good", storedJSON: stored, now: now + 61 * 60 * 1000 }),
-    NONE);
+    EXPIRED);
   assert.deepEqual(readPrejoinReturn({ search: "?su=good", storedJSON: stored, now: now - 1000 }),
-    NONE);
+    MISSING);
   assert.deepEqual(readPrejoinReturn({ search: "?su=good", storedJSON: "not json", now }),
-    NONE);
+    MISSING);
   assert.deepEqual(readPrejoinReturn({ search: "?su=good", storedJSON: "", now }),
-    NONE);
+    MISSING);
+  // A lost return never carries the secret or any trusted mark.
+  const late = readPrejoinReturn({ search: "?su=good&key=1&home=https%3A%2F%2Fh.example.org", storedJSON: stored, now: now + 2 * 60 * 60 * 1000 });
+  assert.equal(late.frag, "");
+  assert.equal(late.keyReady, false);
+  assert.equal(late.home, "");
+});
+
+test("prejoinLostMessage: friendly, actionable, never 'missing its secret'", () => {
+  assert.equal(prejoinLostMessage("expired"), "This sign-in took too long. Open your invite link again to join.");
+  assert.match(prejoinLostMessage("missing"), /Open your invite link again to join/);
+  for (const why of ["expired", "missing"]) assert.doesNotMatch(prejoinLostMessage(why), /secret/);
 });
 
 test("homeSigninURL: return URL rides the fragment, encoded, no invite secret", () => {

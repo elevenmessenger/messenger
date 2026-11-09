@@ -31,6 +31,19 @@ await test("enrolled → hidden", () => {
   assert.equal(backupBannerState({ enrolled: true, dismissed: false, snoozedUntil: 0, now }), "hidden");
 });
 
+// 🤖 A signed-in join whose save never landed must not vanish behind a
+// snooze, a deferral or an old opt-out — it says so ("owed") until it's
+// saved or the person waves it off.
+await test("save owed → owed, over every quiet rule but enrolment", () => {
+  const base = { enrolled: false, dismissed: false, snoozedUntil: 0, now, saveOwed: true };
+  assert.equal(backupBannerState(base), "owed");
+  assert.equal(backupBannerState({ ...base, dismissed: true }), "owed");
+  assert.equal(backupBannerState({ ...base, snoozedUntil: now + 7 * DAY }), "owed");
+  assert.equal(backupBannerState({ ...base, deferredAt: now, remindStage: 0 }), "owed");
+  assert.equal(backupBannerState({ ...base, enrolled: true }), "hidden", "saved after all → nothing to say");
+  assert.equal(backupBannerState({ ...base, saveOwed: false }), "show");
+});
+
 await test("snoozed in the future → hidden", () => {
   assert.equal(backupBannerState({ enrolled: false, dismissed: false, snoozedUntil: now + 7 * DAY, now }), "hidden");
 });

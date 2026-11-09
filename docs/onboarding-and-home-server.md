@@ -182,6 +182,41 @@ path:
 6. The error card's "Already a member? Sign in" is unchanged (it now follows
    a remembered alternative home too).
 
+🤖 **Where a join could quietly get lost (fixed 2026-11-09).** A tester ended
+up signed in with the space she was invited to nowhere. Four leaks plugged:
+
+- **The email's magic link opens a new tab.** The pending return used to be
+  tab-scoped (`sessionStorage`), so that tab signed in to an empty list and
+  the invite was never claimed. It now lives in home's `localStorage`
+  (`joinreturn.js § JOIN_RETURN_KEY`, same one-hour life and guards). Only
+  the invite's own tab (a tab-scoped marker naming its return) or a tab
+  booting from the magic link *for the address that tab asked a code for*
+  (`JOIN_EMAIL_KEY`, 20 minutes) may take it (`joinSeenHere` — a home tab
+  left open since yesterday, an ordinary visit, or someone else's link is
+  never steered by it), and taking it removes it, so a second tab gets the
+  plain list. Because the stash is shared, a second invite opened in another
+  tab can overwrite it: a tab never follows a return other than the one it
+  set out to join without asking ("Join a different space?" —
+  `showJoinSwitch`); a tab still showing the join card stands it
+  down ("You carried on joining in another tab"). Still never the invite
+  secret — just the space's return URL with its nonce.
+- **Lapses are said, not swallowed.** Home names a join whose hour ran out
+  ("Joining <name> timed out. Open your invite link again to finish.", for a
+  day after); the space's join page says "This sign-in took too long. Open
+  your invite link again to join." instead of "This link is missing its
+  secret." (`prejoin.js readPrejoinReturn` → `lost`). A second tab returning
+  to an already-finished join just lands in the chat.
+- **`/enroll` no longer refuses browsers without WebAuthn up front.** The
+  live-session save needs none (in-app browsers often lack it), so it runs
+  first; "this browser can't" appears only when a ceremony is truly next
+  (`enrollgate.js`).
+- **A save that doesn't land says so.** A signed-in joiner whose save was
+  launched and never confirmed — or who came back without the key that makes
+  it possible — is marked `lchat_home_save_owed` on the space origin until an
+  enrolment confirms. Eleven's access step then says "you signed in to
+  Eleven, but this space isn't saved to your Eleven account yet" with
+  **Retry**, and the sidebar banner shows the same, outranking snoozes.
+
 Web only: the native apps' add-chat flows own their sign-in and are handled
 separately.
 

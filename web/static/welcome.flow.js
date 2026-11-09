@@ -81,17 +81,21 @@ export default {
           // Segments, so only the noun changes between surfaces (see the
           // setup flow's keys step).
           text: [
-            "Before anything else, let's make sure you can't lose your way in. 🔑\n\n",
-            { if: "native", text: "Your access to this space lives in a key that exists only on this device — there's no username or password, and nobody can reset it for you. If you lose the device, your access goes with it.\n\n" },
-            { if: "!native", text: "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n" },
-            { if: "native", text: "Sign in with Eleven and your access is safe — it's saved to your account, and every device you sign in on can open this space." },
-            { if: "!native", text: "Sign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on." },
+            // 🤖 A signed-in join whose save didn't land (bridge.saveOwed):
+            // they JUST signed in, so the ordinary pitch would read as if
+            // they hadn't — say what actually happened, and offer the retry.
+            { if: "bridge.saveOwed", text: "One thing first: you signed in to Eleven, but this space isn't saved to your Eleven account yet. For now, your key to it lives only in this browser. 🔑\n\nTap Retry and I'll save it, and you'll be brought straight back." },
+            { if: "!bridge.saveOwed", text: "Before anything else, let's make sure you can't lose your way in. 🔑\n\n" },
+            { if: { all: ["!bridge.saveOwed", "native"] }, text: "Your access to this space lives in a key that exists only on this device — there's no username or password, and nobody can reset it for you. If you lose the device, your access goes with it.\n\n" },
+            { if: { all: ["!bridge.saveOwed", "!native"] }, text: "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n" },
+            { if: { all: ["!bridge.saveOwed", "native"] }, text: "Sign in with Eleven and your access is safe — it's saved to your account, and every device you sign in on can open this space." },
+            { if: { all: ["!bridge.saveOwed", "!native"] }, text: "Sign in with Eleven and your access is safe — one tap, your face or fingerprint, and you'll be brought straight back so we can carry on." },
           ],
         },
       ],
       chips: [
         {
-          label: "Sign in (recommended)",
+          label: { if: "bridge.saveOwed", then: "Retry", else: "Sign in (recommended)" },
           advancing: false,
           effect: { verb: "savePasskey" },
           probe: { afterMs: 1500, unless: { any: ["bridge.enrolled", "bridge.homeSignedIn"] }, goto: "access-waiting" },

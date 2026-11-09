@@ -18,10 +18,10 @@ import { parseInviteFragment } from "/static/invite.js";
 import { appSchemeFrom } from "/static/ui.js";
 import {
   PREJOIN_STASH_KEY, offerPrejoin, claimOnReturn, prejoinStash, readPrejoinReturn, homeSigninURL, autoEnrolOnClaim,
-  homeSupportsSigninFirst,
+  homeSupportsSigninFirst, prejoinLostMessage,
 } from "/static/prejoin.js";
 import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
-import { launchEnrol, shrinkToDataURI, setSpaceName } from "/static/backup.js";
+import { launchEnrol, shrinkToDataURI, setSpaceName, markSaveOwed } from "/static/backup.js";
 import { homeOrigin, rememberHomeOrigin, validHomeOrigin } from "/static/homeorigin.js";
 import { noteHomeReturn } from "/static/phrasenudge.js";
 import { inAppBrowser, realBrowser } from "/static/inappbrowser.js";
@@ -77,6 +77,9 @@ const prejoin = (() => {
     // nudge offers itself (phrasenudge.js); home decides the rest.
     noteHomeReturn(localStorage, r.signedUp && r.keyReady);
   }
+  // 🤖 A stash past its hour can never finish anything — drop it (the page
+  // says what to do instead; see init).
+  if (r.lost === "expired") { try { localStorage.removeItem(PREJOIN_STASH_KEY); } catch {} }
   return r;
 })();
 // fragName / fragB are `let`: a short link (docs/short-links.md) leaves them
@@ -110,12 +113,24 @@ function init() {
   // Already installed? The link in this URL is likely spent — go to the app,
   // which signs in via paste-to-join.
   if (isStandalone && !window.__lchatEmbed) return location.replace("/");
+  if (!T && prejoin.lost) return lostReturn();
   if (!T) return showError("This link is missing its secret.", { signin: true });
   // 🤖 Opened inside Instagram/Facebook/TikTok's own browser: say so before
   // anything touches the invite (inappbrowser.js has the why).
   const iab = window.__lchatEmbed ? "" : inAppBrowser(navigator.userAgent);
   if (iab) return showInApp(iab);
   start();
+}
+
+// 🤖 lostReturn: back from the home sign-in, but this browser no longer
+// holds the invite it parked (past its hour, or never here). Someone already
+// in this space — a second tab finishing the same join, say — just goes to
+// the chat; anyone else hears the fix (open the invite link again), not "this
+// link is missing its secret", which blamed a link that was fine.
+async function lostReturn() {
+  const existing = window.__lchatEmbed ? null : await liveSession();
+  if (existing) return location.replace("/");
+  showError(prejoinLostMessage(prejoin.lost));
 }
 
 // showInApp asks someone in an app's built-in browser to open the link in
@@ -632,6 +647,11 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     setSpaceName(brandingName); // the saved entry's name: chosen names only
     return launchEnrol({ token: claim.token, name, userPub: pub, userPriv: priv }, { auto: true });
   }
+  // 🤖 Signed in at home, but without the key that makes the silent save
+  // possible: the space isn't in their account, and they just signed in —
+  // so Eleven and the banner say so plainly ("isn't saved yet" + Retry)
+  // instead of pitching a sign-in they've already done.
+  if (prejoin.signedUp && !window.__lchatEmbed) markSaveOwed();
   await plugIn();
   location.href = "/"; // drop the fragment from the URL bar
 }

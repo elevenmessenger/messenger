@@ -6,6 +6,8 @@ import {
   parseJoinReturn, validJoinReturn, stashJoinReturn, readJoinReturnStash,
   parseJoinContext, cleanSpaceName, validIconDataURI, readJoinContextStash,
   withReturnMarks, validAltHome, forwardJoinURL, elevenHosted, joinWhereLine, parseClaimLink,
+  JOIN_RETURN_KEY, joinReturnStatus, takeJoinReturn, peekJoinReturn, lapsedJoinLine,
+  joinSwitched, stashJoinEmail, joinEmailMatches, emailFromLinkHash,
 } from "../web/static/joinreturn.js";
 
 const OK = "https://chat.example.com/join/abc?su=n1";
@@ -155,4 +157,111 @@ test("parseClaimLink: host + a cleaned, display-only name", () => {
   assert.deepEqual(parseClaimLink("#claim=cnz.11ch.at:8443"), { host: "", name: "" }, "no ports");
   assert.deepEqual(parseClaimLink("#claim=cnz.11ch.at&x=1"), { host: "", name: "" });
   assert.deepEqual(parseClaimLink(""), { host: "", name: "" });
+});
+
+// 🤖 The cross-tab join return (Esther's lost invite): the email door's magic
+// link opens a NEW tab, so the pending return lives in localStorage and is
+// taken exactly once by whichever tab finishes signing in.
+function fakeStore(init = {}) {
+  const m = new Map(Object.entries(init));
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => { m.set(k, String(v)); },
+    removeItem: (k) => { m.delete(k); },
+    has: (k) => m.has(k),
+  };
+}
+const HOUR = 60 * 60 * 1000;
+
+test("joinReturnStatus: live within the hour, lapsed for a day after, then nothing", () => {
+  const at = 10_000_000;
+  const s = stashJoinReturn(OK, at, { name: "Book club" });
+  assert.equal(joinReturnStatus(s, at + 1000).live.url, OK);
+  assert.equal(joinReturnStatus(s, at + 1000).lapsed, null);
+  assert.deepEqual(joinReturnStatus(s, at + HOUR + 1), { live: null, lapsed: { name: "Book club" } });
+  assert.deepEqual(joinReturnStatus(s, at + 25 * HOUR + 1), { live: null, lapsed: null }, "a day-old lapse stays quiet");
+  assert.deepEqual(joinReturnStatus(s, at - 1), { live: null, lapsed: null }, "a future stamp is never trusted");
+  assert.deepEqual(joinReturnStatus(stashJoinReturn("https://evil.example.com/x", at), at + 2 * HOUR), { live: null, lapsed: null }, "a bad URL never earns a lapse line");
+  assert.deepEqual(joinReturnStatus("junk", at), { live: null, lapsed: null });
+});
+
+test("takeJoinReturn: consumed once — a second tab reads nothing", () => {
+  const now = 10_000_000;
+  const shared = fakeStore({ [JOIN_RETURN_KEY]: stashJoinReturn(OK, now, { name: "Book club" }) });
+  // Tab B (the magic link's new tab) and tab A (the invite's own tab) share
+  // localStorage but each has its own sessionStorage.
+  const tabB = [shared, fakeStore()];
+  const tabA = [shared, fakeStore()];
+  assert.equal(peekJoinReturn(tabA, now + 1000).url, OK, "both tabs can see it pending");
+  const first = takeJoinReturn(tabB, now + 1000);
+  assert.equal(first.live.url, OK);
+  assert.equal(first.live.name, "Book club");
+  assert.equal(shared.has(JOIN_RETURN_KEY), false, "taking removes it");
+  assert.deepEqual(takeJoinReturn(tabA, now + 2000), { live: null, lapsed: null }, "the other tab can't take it again");
+  assert.equal(peekJoinReturn(tabA, now + 2000), null);
+});
+
+test("takeJoinReturn: a tab parked before the move (sessionStorage) still finishes", () => {
+  const now = 10_000_000;
+  const session = fakeStore({ [JOIN_RETURN_KEY]: stashJoinReturn(OK, now) });
+  const local = fakeStore();
+  assert.equal(peekJoinReturn([local, session], now + 1).url, OK);
+  assert.equal(takeJoinReturn([local, session], now + 1).live.url, OK);
+  assert.equal(session.has(JOIN_RETURN_KEY), false);
+});
+
+test("takeJoinReturn: a lapsed return is cleared and reported, never followed", () => {
+  const now = 10_000_000;
+  const local = fakeStore({ [JOIN_RETURN_KEY]: stashJoinReturn(OK, now, { name: "Book club" }) });
+  assert.deepEqual(takeJoinReturn([local], now + 2 * HOUR), { live: null, lapsed: { name: "Book club" } });
+  assert.equal(local.has(JOIN_RETURN_KEY), false);
+  assert.deepEqual(takeJoinReturn([local], now + 2 * HOUR), { live: null, lapsed: null }, "said once");
+});
+
+test("takeJoinReturn: a store that throws is skipped, not fatal", () => {
+  const now = 10_000_000;
+  const broken = { getItem() { throw new Error("denied"); }, removeItem() { throw new Error("denied"); } };
+  const session = fakeStore({ [JOIN_RETURN_KEY]: stashJoinReturn(OK, now) });
+  assert.equal(takeJoinReturn([broken, session], now + 1).live.url, OK);
+  assert.equal(peekJoinReturn([broken], now), null);
+});
+
+test("lapsedJoinLine: names the space when it can, cleaned", () => {
+  assert.equal(lapsedJoinLine("Book club"), "Joining Book club timed out. Open your invite link again to finish.");
+  assert.equal(lapsedJoinLine(""), "Joining that space timed out. Open your invite link again to finish.");
+  assert.equal(lapsedJoinLine("a‮b"), "Joining ab timed out. Open your invite link again to finish.");
+});
+
+// 🤖 Another tab's invite can overwrite the shared stash: a tab that set out
+// to join A must ask before following B, never just go.
+test("joinSwitched: only a known, different destination counts", () => {
+  const B = "https://other.example.com/join/xyz?su=n2";
+  assert.equal(joinSwitched(OK, B), true);
+  assert.equal(joinSwitched(OK, OK), false);
+  assert.equal(joinSwitched("", B), false, "a tab that never painted one adopts what's pending");
+  assert.equal(joinSwitched(OK, ""), false);
+});
+
+// 🤖 The magic link's tab may carry the join on only for the address the
+// join tab asked a code for, and only while that code could still work.
+test("joinEmailMatches: same address (any case), fresh only", () => {
+  const now = 50_000_000;
+  const m = stashJoinEmail("  Esther@Example.com ", now);
+  assert.equal(joinEmailMatches(m, "esther@example.com", now + 60_000), true);
+  assert.equal(joinEmailMatches(m, "ESTHER@example.com", now + 60_000), true);
+  assert.equal(joinEmailMatches(m, "someone@example.com", now + 60_000), false, "someone else's link carries nothing");
+  assert.equal(joinEmailMatches(m, "esther@example.com", now + 21 * 60_000), false, "past the code's life");
+  assert.equal(joinEmailMatches(m, "esther@example.com", now - 1), false, "a future stamp is never trusted");
+  assert.equal(joinEmailMatches("", "esther@example.com", now), false);
+  assert.equal(joinEmailMatches("junk", "esther@example.com", now), false);
+  assert.equal(joinEmailMatches(stashJoinEmail("", now), "", now), false, "an empty address never matches");
+});
+
+test("emailFromLinkHash: the magic link's address, exactly its shape", () => {
+  assert.equal(emailFromLinkHash("#email=esther%40example.com&code=123456"), "esther@example.com");
+  assert.equal(emailFromLinkHash("#email=a%2Bb%40example.com&code=123456"), "a+b@example.com");
+  assert.equal(emailFromLinkHash("#email=esther%40example.com&code=12345"), "", "a truncated code isn't the link");
+  assert.equal(emailFromLinkHash("#email=%&code=123456"), "");
+  assert.equal(emailFromLinkHash("#joinret=x"), "");
+  assert.equal(emailFromLinkHash(""), "");
 });

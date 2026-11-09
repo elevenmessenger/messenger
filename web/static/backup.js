@@ -46,13 +46,24 @@ const SNOOZE_MS = 7 * 24 * 60 * 60 * 1000; // "remind me later" = ~7 days
 export const REMIND_RUNGS_MS = [24, 72, 168].map((h) => h * 60 * 60 * 1000);
 const DEFERRED_KEY = "lchat_backup_deferred_at"; // unix-ms the setup skip happened
 const STAGE_KEY = "lchat_backup_remind_stage"; // reminders dismissed so far (0..)
+// 🤖 SAVE_OWED_KEY: unix-ms when this person SIGNED IN to Eleven on the way
+// into this space but the space didn't reach their account — the join's
+// silent save was launched and never confirmed, or home handed them back
+// without the key that makes that save possible. Cleared the moment an
+// enrolment confirms (markEnrolled). It's what turns a quiet failure into a
+// plain "isn't saved to your Eleven account yet" + Retry (the banner's
+// "owed" face, and Eleven's access step via the bridge).
+const SAVE_OWED_KEY = "lchat_home_save_owed";
 
 // backupBannerState is the PURE visibility rule (no DOM, no storage), so it's
 // unit-testable. Enrolment and a permanent dismissal hide it forever; an active
 // deferral schedule (a setup-time skip) hides it until its next rung is due; a
 // live snooze hides it until it expires; otherwise we nudge.
-export function backupBannerState({ enrolled, dismissed, snoozedUntil, deferredAt, remindStage, now }) {
+// 🤖 saveOwed (a signed-in join whose save didn't land) outranks every quiet
+// rule but enrolment: "owed" is the face that says so plainly, with Retry.
+export function backupBannerState({ enrolled, dismissed, snoozedUntil, deferredAt, remindStage, now, saveOwed = false }) {
   if (enrolled) return "hidden";
+  if (saveOwed) return "owed";
   if (dismissed) return "hidden";
   if (deferredAt && (remindStage || 0) < REMIND_RUNGS_MS.length) {
     return now < deferredAt + REMIND_RUNGS_MS[remindStage || 0] ? "hidden" : "show";
@@ -81,6 +92,24 @@ function remindStage() {
 // isEnrolled reads the local record set once the home server confirms a backup.
 export function isEnrolled() {
   return localStorage.getItem(ENROLLED_KEY) === "1";
+}
+
+// markEnrolled records a confirmed save — and settles any owed one.
+function markEnrolled() {
+  localStorage.setItem(ENROLLED_KEY, "1");
+  localStorage.removeItem(SAVE_OWED_KEY);
+}
+
+// 🤖 markSaveOwed / isSaveOwed — see SAVE_OWED_KEY. Storage-denied browsers
+// simply never show the owed face (the ordinary banner rules still apply).
+export function markSaveOwed() {
+  try { localStorage.setItem(SAVE_OWED_KEY, String(Date.now())); } catch { /* private mode */ }
+}
+export function isSaveOwed() {
+  try { return !isEnrolled() && !!localStorage.getItem(SAVE_OWED_KEY); } catch { return false; }
+}
+function clearSaveOwed() {
+  try { localStorage.removeItem(SAVE_OWED_KEY); } catch { /* private mode */ }
 }
 
 function isDismissed() {
@@ -178,9 +207,41 @@ export function initBackupBanner(session, opts = {}) {
     deferredAt: deferredAt(),
     remindStage: remindStage(),
     now: opts.now ?? Date.now(),
+    saveOwed: isSaveOwed(),
   });
+  if (state === "owed") return renderOwedBanner(el, session);
   if (state !== "show") return; // leaves it .hidden
   renderBanner(el, session);
+}
+
+// 🤖 renderOwedBanner: the person signed in to Eleven on the way here, but
+// this space never reached their account. Say exactly that — not the
+// generic "keep your access safe" pitch, which reads as if they'd never
+// signed in — and offer the save again. "Not now" settles the owed state;
+// the ordinary reminder rules take it from there.
+function renderOwedBanner(el, session) {
+  el.textContent = "";
+  prefetchServerIcon();
+  const title = document.createElement("div");
+  title.className = "backup-banner-title";
+  title.textContent = "Your space isn’t saved to your Eleven account yet";
+  const body = document.createElement("div");
+  body.className = "backup-banner-body";
+  body.textContent = "You signed in, but saving this space didn’t finish. For now, your access lives only in this browser.";
+  const cta = document.createElement("button");
+  cta.className = "backup-banner-cta";
+  cta.textContent = "Retry";
+  cta.setAttribute("aria-label", "Retry saving this space to your Eleven account");
+  cta.addEventListener("click", () => launchEnrol(session));
+  const later = document.createElement("button");
+  later.className = "backup-banner-dismiss linkish";
+  later.textContent = "Not now";
+  later.addEventListener("click", () => {
+    clearSaveOwed();
+    removeBanner();
+  });
+  el.append(title, body, cta, later);
+  el.classList.remove("hidden");
 }
 
 function renderBanner(el, session) {
@@ -262,6 +323,10 @@ export function launchEnrol(session, opts = {}) {
   const stay = native || isStandalonePWA();
   const nonce = randomNonce();
   localStorage.setItem(PENDING_KEY, nonce);
+  // 🤖 The join's silent save is owed until it confirms (the return marker,
+  // or the completion poll): a Cancel on /enroll, a Back, or an error there
+  // lands in the chat with the owed face instead of nothing at all.
+  if (opts.auto) markSaveOwed();
   const payload = {
     v: 1,
     nonce, // echoed back in the return fragment to prove the redirect is genuine
@@ -369,7 +434,7 @@ export function startEnrolPoll() {
       } else if (r.ok) {
         misses = 0;
         if ((await r.json()).done) {
-          localStorage.setItem(ENROLLED_KEY, "1");
+          markEnrolled();
           localStorage.removeItem(PENDING_KEY);
           removeBanner();
           return stop();
@@ -404,7 +469,7 @@ export function checkEnrolReturn() {
   const pending = localStorage.getItem(PENDING_KEY);
   const ok = !!pending && got === pending;
   if (ok) {
-    localStorage.setItem(ENROLLED_KEY, "1");
+    markEnrolled();
     localStorage.removeItem(PENDING_KEY);
   }
   // Drop the marker fragment either way (the return URL carries only our marker).
@@ -483,7 +548,7 @@ export async function checkRestoreReturn() {
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
     // This session came straight from the backup, so this browser is already
     // backed up — don't nag with the "save securely" banner.
-    localStorage.setItem(ENROLLED_KEY, "1");
+    markEnrolled();
     return session;
   } catch {
     return null;
