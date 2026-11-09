@@ -156,7 +156,18 @@ public final class ElevenConversationModel: ObservableObject {
         guard let api, let flow = AppFlows.flow(appId) else { return }
         let env = FlowEnv()
         env.flags["native"] = .bool(true)
-        env.flags["suggested"] = .string("")
+        // 🤖 #1376 / review P0-10: the device's screenName for this space is
+        // copied from another space at join (the add-from-link sheets carry
+        // the name you already go by). It is a SUGGESTION, not an answer:
+        // treating it as answered (bridge.myName) made a second-space join
+        // skip the greeting and the name step ("Welcome back — let's pick up
+        // where we left off") and never publish a label, so everyone saw
+        // "Someone". The welcome's answered-name is the label PUBLISHED here;
+        // the carried name becomes the one-tap "I'm Sam" chip.
+        let mine = envRoster.first(where: { $0.user_id == myUserId })
+        publishedName = (mine?.label_blob?.isEmpty == false) ? (mine?.label ?? "") : ""
+        let carried = instance.screenName.trimmingCharacters(in: .whitespacesAndNewlines)
+        env.flags["suggested"] = .string(appId == "welcome" && publishedName.isEmpty ? carried : "")
         // The roster carries no role natively — the greeting falls back to
         // "run by one of its members" (setup's creator IS the admin anyway).
         env.flags["adminName"] = .string("")
@@ -183,7 +194,10 @@ public final class ElevenConversationModel: ObservableObject {
         }
         let name = await api.groupName()
         env.space = ["name": .string(name), "nameSet": .bool(!name.isEmpty)]
-        env.live["bridge.myName"] = { [instance] in .string(instance.screenName) }
+        env.live["bridge.myName"] = { [weak self, instance] in
+            guard let self, self.appId == "welcome" else { return .string(instance.screenName) }
+            return .string(self.publishedName)
+        }
         env.live["bridge.enrolled"] = { .bool(false) }
         env.live["bridge.fromHome"] = { .bool(false) }
         // Is this device actually signed in to Eleven? Read LIVE, per lookup:
@@ -256,6 +270,9 @@ public final class ElevenConversationModel: ObservableObject {
     }
 
     private var envRoster: [RosterEntry] = []
+    /// The name this member has PUBLISHED in this space (their encrypted
+    /// roster label), or "" — see startEngine's note on #1376.
+    private var publishedName = ""
     private var envThreads: [ChatThread] = []
 
     // Folds dedupe on CONVERSATION state (said keys, recorded steps, pending
@@ -604,6 +621,7 @@ extension ElevenConversationModel: FlowIO {
             let capped = String(raw.prefix(32))
             guard !capped.isEmpty else { return .bool(false) }
             await publishLabel(capped)
+            publishedName = capped
             onNameSet?(capped)
             return .null
         case "setGroupName":
