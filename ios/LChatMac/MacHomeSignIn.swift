@@ -687,12 +687,17 @@ private final class WebAuthPresenter: NSObject, ASWebAuthenticationPresentationC
 struct HomeSignInSection: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
+    @ObservedObject private var save = HomeSaveStatus.shared
     @State private var confirmSignOut = false
     @State private var soleWayIn = false
 
     var body: some View {
         Group {
             if model.sessionExists {
+                // 🤖 A save that didn't reach the account (MacSaveLine).
+                if save.state.isBehind {
+                    MacSaveLine(sealed: model.sessionSealed, inSettings: true)
+                }
                 LabeledContent("Signed in") {
                     Button("Sign Out…") {
                         // 🤖 Look first: if this Mac is the only way into the
@@ -785,6 +790,7 @@ struct HomeSignInSection: View {
 // against a sealed backup lands signed in with the passkey door promoted to
 // "unlock" (the identity-vs-key split, exactly as on iOS/web).
 struct MacFirstRun: View {
+    @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
 
     var body: some View {
@@ -821,7 +827,14 @@ struct MacFirstRun: View {
                 .padding(.bottom, 56)
             } else {
                 MacSignInDoors(model: model)
-                    .padding(.bottom, 48)
+                // 🤖 The way in with an invite link in hand — Spaces ▸ Add
+                // from link…, one click from here. Signed in with nothing on
+                // this Mac it's the main act, so it leads; signed out it's
+                // the quiet second path under the doors.
+                Button("Add from link…") { app.requestAddFromLink() }
+                    .buttonStyle(.link)
+                    .padding(.top, 8)
+                    .padding(.bottom, 40)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -836,15 +849,13 @@ struct MacFirstRun: View {
                 .font(.footnote).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         case .emptyBackup:
-            Text("Signed in — nothing saved on this account yet. Join a space in your browser first.")
-                .font(.callout).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            signedInEmptyLine
         case .sealed:
-            // Deliberately NOTHING: "signed in but locked" reads as noise
-            // when no spaces are visible (Paul: if you can't see your
-            // spaces, you're not signed in). The unlock button — a passkey
-            // icon and five words — is the whole story.
-            EmptyView()
+            // 🤖 Signed in, locked, nothing on this Mac: say so. This
+            // reverses the earlier "sealed says nothing" call — with no
+            // spaces AND no word, members took the sealed landing for a
+            // sign-out (the join-loss report).
+            signedInEmptyLine
         case .restored(let n):
             // Visible only in the beat before the rail fills and RootView
             // swaps this screen out.
@@ -856,9 +867,19 @@ struct MacFirstRun: View {
         case .working:
             Text("Confirming it’s you…")
                 .font(.callout).foregroundStyle(.secondary)
-        case .idle, .syncing:
+        case .idle:
+            // 🤖 A relaunch with a stored session: still signed in.
+            if model.sessionExists { signedInEmptyLine } else { EmptyView() }
+        case .syncing:
             EmptyView()
         }
+    }
+
+    private var signedInEmptyLine: some View {
+        Text(model.sessionSealed ? AddFromLinkCopy.signedInLocked : AddFromLinkCopy.signedInEmpty)
+            .font(.callout).foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -891,7 +912,10 @@ struct MacSignInDoors: View {
         Group {
             if let step = emailStep {
                 emailDoor(step)
-            } else if model.phase.signedIn || model.sessionSealed {
+            } else if model.phase.signedIn || model.sessionExists {
+                // 🤖 A stored session is a landed sign-in even when this
+                // launch ran no ceremony (phase .idle after a relaunch) —
+                // never the doors again, which read as signed out.
                 landed
             } else {
                 doors

@@ -83,6 +83,8 @@ struct RootView: View {
     // 🤖 Approve from a device you already use — the app-wide inbox; its
     // request shows inline above this window's detail pane.
     @ObservedObject private var approvals = MacApprovals.inbox
+    // 🤖 Whether this Mac's spaces reached the Eleven account (MacSaveLine).
+    @ObservedObject private var save = HomeSaveStatus.shared
 
     // The create-a-space takeover (the rail's + / File ▸ New Space, via
     // app.createSpaceTick). Non-nil = the instrument owns the window.
@@ -155,6 +157,17 @@ struct RootView: View {
                     .padding(.top, 30) // clears the hidden title bar's traffic lights
                     .padding(.bottom, 10)
                     .frame(maxWidth: .infinity)
+                    Divider()
+                }
+                // 🤖 A save to the account that didn't land: a standing line
+                // above the pane until a later save does.
+                if firstRunSignIn.sessionExists, save.state.isBehind, !app.chats.isEmpty {
+                    MacSaveLine(sealed: firstRunSignIn.sessionSealed)
+                        .frame(maxWidth: 560)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 30) // clears the hidden title bar's traffic lights
+                        .padding(.bottom, 10)
+                        .frame(maxWidth: .infinity)
                     Divider()
                 }
                 // A device asking to open your spaces: inline above the pane

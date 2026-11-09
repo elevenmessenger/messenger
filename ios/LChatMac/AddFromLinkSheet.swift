@@ -27,6 +27,9 @@ struct AddFromLinkSheet: View {
     @State private var busy = false
     @State private var error: String?
     @State private var hint: String?
+    // 🤖 The invite that arrived from outside (and was parked in the
+    // Keychain) — forgotten on a join or an explicit Cancel, kept otherwise.
+    @State private var arrivedLink: String?
 
     private enum Step { case confirm, signIn, withoutSigningIn }
     @State private var step: Step = .confirm
@@ -44,6 +47,7 @@ struct AddFromLinkSheet: View {
     private func consumePendingLink() {
         if let pending = app.pendingAddLink {
             link = pending
+            arrivedLink = pending
             app.pendingAddLink = nil
         }
         if let h = app.addFromLinkHint {
@@ -140,7 +144,7 @@ struct AddFromLinkSheet: View {
             linkField
             errorLine
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
                 Spacer()
@@ -154,7 +158,9 @@ struct AddFromLinkSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(busy || !linkValid)
+                // 🤖 Enabled for anything typed, so a link that doesn't
+                // work gets its reason inline instead of a dead button.
+                .disabled(busy || trimmed.isEmpty)
             }
         }
     }
@@ -210,7 +216,7 @@ struct AddFromLinkSheet: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
                     .disabled(signIn.phase.busy)
                 Spacer()
@@ -270,7 +276,8 @@ struct AddFromLinkSheet: View {
             .textFieldStyle(.roundedBorder)
             .disabled(busy)
             .onSubmit { if step == .confirm { add() } }
-            .accessibilityLabel("Invite link")
+            .onChange(of: link) { _, _ in error = nil } // the reason waits for the next try
+            .accessibilityLabel(AddFromLinkCopy.fieldLabel)
     }
 
     @ViewBuilder private var errorLine: some View {
@@ -297,17 +304,35 @@ struct AddFromLinkSheet: View {
         if let existing = savedInstance(forInviteLink: trimmed, in: app.instances) {
             app.selection = app.chats.first(where: { $0.origin?.absoluteString == existing.origin })?.id
                 ?? app.selection
+            PendingInviteStore.shared.clear(ifLink: trimmed) // the space is already here
             dismiss()
             return
         }
         add()
     }
 
+    /// Cancel is the member saying no: forget the parked invite. (Closing
+    /// any other way — quitting — keeps it for the next launch.)
+    private func cancel() {
+        if let arrivedLink { PendingInviteStore.shared.clear(ifLink: arrivedLink) }
+        dismiss()
+    }
+
     private func add() {
-        let trimmed = self.trimmed
-        guard !busy, parseJoinLink(trimmed) != nil else {
-            if !trimmed.isEmpty { error = "That doesn't look like an Eleven invite link." }
+        guard !busy else { return }
+        // 🤖 The shared check (InviteLinkInput) — it unwraps a pasted
+        // elevenmessenger://add link and says WHY a link won't work.
+        let trimmed: String
+        switch InviteLinkInput.check(self.trimmed) {
+        case .empty:
             return
+        case .invalid(let problem):
+            let message = InviteLinkInput.message(problem)
+            error = message
+            AccessibilityNotification.Announcement(message).post()
+            return
+        case .valid(let link):
+            trimmed = link
         }
         busy = true
         error = nil
@@ -319,6 +344,8 @@ struct AddFromLinkSheet: View {
                     ?? app.instances.first?.screenName ?? ""
                 let inst = try await SpaceClaim.claim(setupLink: trimmed, screenName: screenName)
                 app.addInstance(inst) // Keychain + rail + select + vault push (a no-op signed out)
+                PendingInviteStore.shared.clear(ifLink: trimmed)
+                if let arrivedLink { PendingInviteStore.shared.clear(ifLink: arrivedLink) }
                 dismiss()
             } catch {
                 self.error = (error as? LocalizedError)?.errorDescription

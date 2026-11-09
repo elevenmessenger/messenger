@@ -77,7 +77,10 @@ struct LChatMacApp: App {
                     .environmentObject(appDelegate.gentleReminder)
             }
                 .frame(minWidth: 820, minHeight: 560)
-                .onAppear { appDelegate.appState = app }
+                .onAppear {
+                    appDelegate.appState = app
+                    app.restorePendingInvite()
+                }
                 .onOpenURL { url in
                     // The browser sign-in handoff (elevenmessenger://
                     // home-session#…): claimed first, always.
@@ -446,9 +449,24 @@ final class MacAppState: ObservableObject {
     @discardableResult
     func receiveOpenedURL(_ url: URL) -> Bool {
         guard let link = pendingInviteLink(fromOpenedURL: url) else { return false }
+        // 🤖 Parked in the Keychain too (PendingInviteStore — this device
+        // only, an hour): quitting mid-sign-in no longer loses the invite.
+        PendingInviteStore.shared.save(link)
         pendingAddLink = link
         NSApp.activate(ignoringOtherApps: true)
         return true
+    }
+
+    /// 🤖 A parked invite whose sheet never finished (the app quit, or the
+    /// window closed under it): offer it again at launch. One for a space
+    /// this Mac already holds is spent — drop it, never a duplicate member.
+    func restorePendingInvite() {
+        guard pendingAddLink == nil, let link = PendingInviteStore.shared.load() else { return }
+        if savedInstance(forInviteLink: link, in: instances) != nil {
+            PendingInviteStore.shared.clear()
+            return
+        }
+        pendingAddLink = link
     }
 
     func requestCreateSpace() { createSpaceTick += 1 }
@@ -712,8 +730,12 @@ final class MacAppState: ObservableObject {
     func pullHome() {
         // 🤖 A fresh account whose first vault write didn't land (offline at
         // the time): try again now — push writes it only with spaces to save.
-        if HomeSessionStore.load()?.fresh == true { syncHome() }
+        let fresh = HomeSessionStore.load()?.fresh == true
+        if fresh { syncHome() }
         Task { @MainActor in
+            // 🤖 …and a save that didn't land last time (MacSaveLine's "Not
+            // saved to your Eleven account yet") retries on each activation.
+            if !fresh, HomeSaveStatus.shared.state == .failed { syncHome() }
             if let contents = await HomeSync.pull() {
                 _ = applyVault(contents.servers, removed: contents.removed)
             }
