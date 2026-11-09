@@ -173,7 +173,7 @@ import { begin as perfBegin, afterPaint, sinceLoad } from "/static/perf.js"; // 
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
 import { parseInviteFragment, buildInviteLink, parseInviteLink } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
-import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges, setSpaceName } from "/static/backup.js";
+import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
 import { homeOrigin } from "/static/homeorigin.js";
 import {
   needsHomeScreen,
@@ -6502,6 +6502,9 @@ setSetupBridge({
   },
   savePasskey: () => launchEnrol(session),
   enrolled: () => isEnrolled(),
+  // 🤖 Signed in to Eleven on the way in, but this space's save never
+  // landed (backup.js § SAVE_OWED_KEY) — the access step says so plainly.
+  saveOwed: () => isSaveOwed(),
   // Did this person arrive via their Eleven sign-in page (create-a-space)? Set
   // by join.js from the link's ?src=home; steers the key step's copy only.
   fromHome: () => {

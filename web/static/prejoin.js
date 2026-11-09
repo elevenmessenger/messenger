@@ -95,15 +95,24 @@ export function prejoinStash({ frag, nonce, now }) {
 //                   silent save will work;
 //   home=<origin> — which home they signed in at ("Sign in somewhere
 //                   else"), validated to a bare https origin.
+//
+// 🤖 lost says why a ?su= return found no invite to finish, so the page can
+// say something a person can act on instead of "missing its secret":
+//   "expired" — this browser's stash matched but ran past its hour;
+//   "missing" — no matching stash here at all (another browser opened the
+//               return, storage was cleared, or another tab already used it).
+// "" whenever there's no ?su= or the return is genuine.
 export function readPrejoinReturn({ search, storedJSON, now }) {
-  const none = { returned: false, signedUp: false, anon: false, keyReady: false, home: "", frag: "" };
+  const none = { returned: false, signedUp: false, anon: false, keyReady: false, home: "", frag: "", lost: "" };
   const q = new URLSearchParams(search || "");
   const su = q.get("su") || "";
   if (!su) return none;
+  const missing = { ...none, lost: "missing" };
   let stash = null;
-  try { stash = JSON.parse(storedJSON || "null"); } catch { return none; }
-  if (!stash || typeof stash.nonce !== "string" || stash.nonce !== su) return none;
-  if (typeof stash.at !== "number" || now < stash.at || now - stash.at > MAX_AGE_MS) return none;
+  try { stash = JSON.parse(storedJSON || "null"); } catch { return missing; }
+  if (!stash || typeof stash.nonce !== "string" || stash.nonce !== su) return missing;
+  if (typeof stash.at !== "number" || now < stash.at) return missing;
+  if (now - stash.at > MAX_AGE_MS) return { ...none, lost: "expired" };
   const anon = q.get("anon") === "1";
   return {
     returned: true,
@@ -112,7 +121,16 @@ export function readPrejoinReturn({ search, storedJSON, now }) {
     keyReady: !anon && q.get("key") === "1",
     home: anon ? "" : validHomeOrigin(q.get("home") || ""),
     frag: String(stash.frag || ""),
+    lost: "",
   };
+}
+
+// 🤖 prejoinLostMessage: the join page's line for a return that can't
+// finish (readPrejoinReturn's lost). Both point at the one fix that works —
+// the invite link itself, whose secret is still good unless someone used it.
+export function prejoinLostMessage(lost) {
+  if (lost === "expired") return "This sign-in took too long — open your invite link again to join.";
+  return "This browser doesn’t have your invite any more — open your invite link again to join.";
 }
 
 // 🤖 The display-only invite context handed to the home card ("Join <name>"),

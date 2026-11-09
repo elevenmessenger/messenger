@@ -202,6 +202,9 @@ export function startWelcome(env) {
   env.bridge = {
     myName: () => setupBridge().myName(),
     enrolled: () => setupBridge().enrolled(),
+    // 🤖 A signed-in join whose save didn't land (backup.js isSaveOwed);
+    // optional on the bridge, so an older host just reads false.
+    saveOwed: () => { const b = setupBridge(); return !!(b.saveOwed && b.saveOwed()); },
     // Whether signing in is possible at all — self-hosted spaces have no home
     // server, and the flow skips the un-actionable ask (#1377).
     canEnrol: () => !!window.__homeOrigin,
