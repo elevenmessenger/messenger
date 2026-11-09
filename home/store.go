@@ -213,12 +213,41 @@ type vaultStore interface {
 	listOidcAnchors(uid, provider string) ([]Anchor, error)
 	deleteOidcAnchor(uid, provider, subHash string) (deleted, last bool, err error)
 
+	// ---- 🤖 phrase sign-in (phrase.go; phrase/<lookupId> pointers) ----
+	//
+	// At most one phrase per account. Its row and its keys-map wrap (inside
+	// the vault blob) change TOGETHER: setPhrase and removePhrase take the new
+	// blob + If-Match and are atomic per backend (one transaction / a
+	// crash-ordered write sequence), so a phrase that signs in but can't
+	// unlock — or the reverse — never persists.
+
+	// phraseUser resolves a lookup id to its account and record. found=false
+	// (nil error) for an unknown id; an error is a broken store, never
+	// mistaken for a wrong phrase.
+	phraseUser(lookupID string) (uid string, rec phraseRecord, found bool, err error)
+	// phraseFor returns the account's phrase, if it has one.
+	phraseFor(uid string) (rec phraseRecord, found bool, err error)
+	// setPhrase makes rec the account's one phrase (replacing any earlier
+	// one) and writes blob at ifMatch, atomically. errPhraseTaken when the
+	// lookup id is another account's; errPhraseVaultConflict (with the
+	// CURRENT version, "0" when none) when ifMatch is stale — nothing changes
+	// in either case. Returns the new blob version.
+	setPhrase(uid string, rec phraseRecord, blob []byte, ifMatch string) (version string, err error)
+	// removePhrase retires the account's phrase and writes blob at ifMatch,
+	// atomically. errNoPhrase when there is none; errLastMethod when the
+	// phrase is the account's only way in (the guard every other removal
+	// shares); errPhraseVaultConflict as setPhrase.
+	removePhrase(uid string, blob []byte, ifMatch string) (version string, err error)
+
 	// ---- account merge (#1098) ----
 
 	// mergeAccounts folds the absorbed account into the survivor: EVERY
 	// sign-in anchor (siwa, email, oidc), passkey credential, and device link
 	// token moves from absorbed to survivor, then the absorbed user record is
-	// deleted. Identifiers cannot collide across accounts by construction —
+	// deleted. 🤖 The absorbed account's PHRASE does not move — it is retired:
+	// its wrap opened the absorbed vault, which is gone by then, so carrying
+	// it over would make a door into the survivor that unlocks nothing (and
+	// the survivor may hold a phrase of its own; one per account). Identifiers cannot collide across accounts by construction —
 	// each anchor hash / credential id / token hash is a globally-unique
 	// pointer to exactly one account — so a move never conflicts. Link tokens
 	// move (rather than die) so the absorbed account's other devices keep

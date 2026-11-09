@@ -34,7 +34,7 @@ import {
   unlockWithDevice, wrapDEKForDevice, withDeviceWrap, deviceEntryOf, deviceWrapCount,
   listUnlockDevices, mergeDeviceMeta, pruneDeviceMeta, unlockCount, strandsVault, deviceLabel, askToKeepStorage,
   isTombstoned, withRemovedDevice, withoutTombstone, mergeTombstones, reconcileTombstones,
-  deviceRevokeKey, deviceSessionTag,
+  deviceRevokeKey, deviceSessionTag, keyEntryKind,
 } from "/static/devicekey.js";
 import {
   commitFor, sasFor, formatSAS, spokenSAS, newApprovalKeys, sealLabel, openLabel,
@@ -49,11 +49,12 @@ import {
   partitionServers, partitionArchived, setArchived, spaceRestoreURL,
   toggleStar, moveInGroup, orderServers, filterServers, soleAdminHold,
   addTombstone, clearTombstone, mergeRemoved,
+  spaceLabel, spaceName, spaceDetails, deleteArmPhrase, deleteArmMatches,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
 import {
   parseJoinContext, validJoinReturn, stashJoinReturn, readJoinContextStash,
-  withReturnMarks, validAltHome, forwardJoinURL,
+  withReturnMarks, validAltHome, forwardJoinURL, joinWhereLine, parseClaimLink,
 } from "/static/joinreturn.js";
 import {
   PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
@@ -63,6 +64,13 @@ import {
   currentPushState, enableApprovalPush, refreshApprovalPush, disableApprovalPush,
 } from "/static/homepush.js";
 import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal, capNote } from "/static/fx.js";
+import {
+  PHRASE_ENTRY, derivePhrase, wrapDEKForPhrase, unwrapDEKWithPhrase, hasPhraseEntry,
+  withPhraseWrap, withoutPhrase, phraseAddedAt, newAccountTag, accountTagOf, phraseUsername, makePhraseAnswer,
+} from "/static/phrase.js";
+import { phraseLogin, phraseRegisterer, phraseRemove, phraseError } from "/static/phraseauth.js";
+import { mountPhraseCard, mountPhraseEntry } from "/static/phrasecard.js";
+import { t as pt } from "/static/phrasecopy.js";
 
 // ---- session state ----------------------------------------------------------
 // The identity-vs-key split, applied to persistence (stay signed in, Option
@@ -147,9 +155,11 @@ function archiveStatus(msg, kind) {
   el.className = "status" + (kind ? " " + kind : "");
 }
 
-// hostOf is the display host for a saved url, tolerant of a non-URL value.
+// hostOf is a saved url's host, tolerant of a non-URL value — the KEY the
+// provisioner's ledger and billing calls use. 🤖 Never a label: a space goes
+// by its name on screen (labelOf → serverlist.js spaceLabel), not its address.
 function hostOf(url) { try { return new URL(url).host; } catch { return url || ""; } }
-function labelOf(s) { return s.name || hostOf(s.url); }
+const labelOf = spaceLabel;
 
 // fmtBytes renders a storage reading for members: decimal units (matching how
 // storage is priced), one decimal for GB, whole numbers below.
@@ -204,7 +214,21 @@ let bandLink = (() => {
 // A demo space's countdown banner deep-links here as #claim=<host>; waits in
 // the fragment through sign-in — a demo needs no account, so its claimant
 // often has to create their sign-in first, and the claim resumes after.
-let claimLinkHost = ((location.hash.match(/^#claim=([A-Za-z0-9.-]+)$/) || [])[1] || "").toLowerCase();
+// 🤖 The banner adds &jn=<the space's name> (display-only, untrusted — cleaned
+// like the join card's) so this screen and the saved entry go by the name.
+let { host: claimLinkHost, name: claimLinkName } = parseClaimLink(location.hash);
+// 🤖 A space's welcome sends "Make a phrase" here as #make-phrase (the phrase
+// nudge — web/static/phrasenudge.js): the card opens on the first unlocked
+// list render. It parks in sessionStorage too, so a sign-in round trip that
+// drops the hash (Apple, Google) doesn't lose it.
+let makePhraseLink = (() => {
+  if (location.hash === "#make-phrase") {
+    try { sessionStorage.setItem("home_make_phrase", "1"); } catch { /* the hash alone carries it */ }
+    history.replaceState(null, "", location.pathname + location.search);
+    return true;
+  }
+  try { return sessionStorage.getItem("home_make_phrase") === "1"; } catch { return false; }
+})();
 // A join page sends its visitor here to sign in FIRST (#joinret=<url> — the
 // signup-first join flow). The return URL parks in sessionStorage so it
 // survives the anchor doors' round trips (Apple/Google leave this page and
@@ -248,7 +272,10 @@ function consumeJoinReturn({ anon = false } = {}) {
     }
   } catch { /* no storage — the save falls back to its own card */ }
   try { sessionStorage.removeItem("home_join_return"); } catch {}
-  location.replace(withReturnMarks(url, { anon, key, home: location.origin }));
+  // 🤖 sole: this browser's wrap is the vault's only way in, and no phrase.
+  const sole = key && !!(vault && device && deviceEntryOf(vault.keys, device) &&
+    unlockCount(vault.keys) === 1 && !hasPhraseEntry(vault.keys));
+  location.replace(withReturnMarks(url, { anon, key, home: location.origin, sole }));
   return true;
 }
 
@@ -516,7 +543,7 @@ async function removeKeyEntry(token, name) {
 function setSignedOutBusy(busy) {
   for (const id of ["apple-signin", "google-signin", "microsoft-signin", "github-signin",
     "email-signin", "email-send", "email-verify", "other-ways", "otherways-apple",
-    "otherways-google", "otherways-microsoft", "otherways-github", "otherways-email"]) $(id).disabled = busy;
+    "otherways-google", "otherways-microsoft", "otherways-github", "otherways-email", "otherways-phrase"]) $(id).disabled = busy;
   for (const id of ["signin", "create-passkey", "unlock-passkey", "otherways-passkey"]) {
     $(id).disabled = busy || !window.PublicKeyCredential;
   }
@@ -552,6 +579,7 @@ const DOORS = {
   google: true,     // Android/ChromeOS's platform door (client id below)
   microsoft: true,  // Windows's platform door (client id below)
   github: false,    // set below — lit by the page's per-instance client id
+  phrase: true,     // 🤖 the phrase field (phrase.go) — leads only as last-used
 };
 const GITHUB_CLIENT_ID =
   (document.querySelector('meta[name="github-client-id"]') || {}).content || "";
@@ -606,6 +634,9 @@ function composeCard() {
   passkey.className = primary === "passkey" ? "" : "passkey-link hidden";
   // DOM order is focus order: the one door, then the link. append MOVES the
   // existing (already-wired) nodes; hidden doors stay parked, unfocusable.
+  // 🤖 The phrase door is the field itself (composePhraseDoor), not a button.
+  composePhraseDoor(primary);
+  if (primary === "phrase") { $("main-doors").append($("phrase-door-main"), $("other-ways")); return; }
   $("main-doors").append({ apple, email, passkey, google, microsoft, github }[primary], $("other-ways"));
 }
 
@@ -630,19 +661,20 @@ async function signIn() {
     showVault();
     return;
   }
-  if (!prf) {
-    setStatus("Signed in, but this browser didn't return a PRF result, so your spaces can't be unlocked here.", "error");
+  const { keys } = unpackBlob(got.bytes);
+  const wrapped = keys[credId];
+  if (!prf || !wrapped) {
+    // 🤖 A key that signs in but can't unlock here (no PRF, or no wrap of
+    // its own): signed in is still signed in. This browser's own wrap may
+    // open the list; otherwise the sealed card (approve, or a phrase).
     setSignedOutBusy(false);
+    setStatus("");
+    if (await openWithThisDevice(got)) { showVault(); return; }
+    vault = null;
+    showSealedVault();
     return;
   }
   const kek = await kekFromPRF(prf);
-  const { keys } = unpackBlob(got.bytes);
-  const wrapped = keys[credId];
-  if (!wrapped) {
-    setStatus("That sign-in can't unlock these spaces.", "error");
-    setSignedOutBusy(false);
-    return;
-  }
   const dek = await unwrapDEK(wrapped, kek);
   const opened = await openBlob(got.bytes, dek);
   await adoptDEK(dek);
@@ -1397,6 +1429,7 @@ function showSealedVault({ forApproval = false } = {}) {
   $("reassure").classList.add("hidden");
   resetEmailDoor(); // arriving from the email door hides it
   resetOtherWays(); // …and from the all-ways step likewise
+  resetPhraseStep(); // 🤖 …and from the phrase door
   $("vault").classList.remove("hidden");
   $("open-create").classList.add("hidden");
   $("space-search").classList.add("hidden");
@@ -1406,7 +1439,10 @@ function showSealedVault({ forApproval = false } = {}) {
   $("signout-guard").classList.add("hidden");
   $("approve-card").classList.add("hidden");
   $("vault-sealed").classList.remove("hidden");
+  $("sealed-phrase-slot").classList.add("hidden");
+  $("sealed-phrase-cancel").classList.add("hidden");
   paintNewDevice();
+  paintSealedOptions(); // 🤖 F: the phrase option only when the vault has one
 }
 
 // ---- 🤖 sign-in-first invites --------------------------------------------------
@@ -1420,30 +1456,41 @@ function showSealedVault({ forApproval = false } = {}) {
 
 // renderJoinCard dresses the signed-out card for a pending join. The name and
 // photo are untrusted (anyone can craft the link): textContent and a
-// validated data: URI only, and the host line always says where this goes.
+// validated data: URI only.
+// 🤖 The space goes by its NAME and photo here, never its address (Paul,
+// 2026-11-05). The anti-spoofing guard that used to be an always-on host line
+// is now joinWhereLine: silent for an Eleven-hosted space (every page there is
+// Eleven's own, so the sqid address told a person nothing), one quiet line for
+// a custom-domain or self-hosted space — the case where a crafted name could
+// front a page Eleven doesn't vouch for, and the address is worth a glance.
 function renderJoinCard() {
   const c = joinContext();
   if (!c) return;
-  const host = hostOf(c.url);
-  const name = c.name || host;
   document.querySelector("main.card").classList.add("joining");
   $("join-head").classList.remove("hidden");
-  $("join-title").textContent = c.name ? "Join " + c.name : "Continue to " + host;
+  $("join-title").textContent = c.name ? "Join " + c.name : "Join a space";
   if (c.icon) {
     $("join-photo").src = c.icon; // validated data:image URI (joinreturn.js); never markup
-    $("join-photo").alt = name;
+    $("join-photo").alt = c.name; // "" (decorative) when there's no name to give it
   }
-  $("join-sub").textContent = "Sign in to join. You’ll head straight back to " + host + ".";
+  $("join-sub").textContent = c.name
+    ? "Sign in to join, and you’ll head straight back to " + c.name + "."
+    : "Sign in to join, and you’ll head straight back to the space.";
   $("join-sub").classList.remove("hidden");
+  const where = joinWhereLine(c.url);
+  $("join-where").textContent = where;
+  $("join-where").classList.toggle("hidden", !where);
   $("join-more-wrap").classList.remove("hidden");
-  $("join-anon-note").textContent = "Without signing in, your access to " + name +
+  $("join-anon-note").textContent = "Without signing in, your access to " + joinName() +
     " lives only in this browser. If it’s cleared or lost, you’ll need a new invite to get back in.";
   $("demo-offer").classList.add("hidden");
 }
 
+// joinName is the space as the join steps' prose names it: the link's name,
+// else a neutral "this space" — never the address.
 function joinName() {
   const c = joinContext();
-  return c ? (c.name || hostOf(c.url)) : "";
+  return c ? (c.name || "this space") : "";
 }
 
 // The join steps swap the card like every other step (the doors hide, the
@@ -1721,6 +1768,14 @@ function signOut({ removed = false } = {}) {
   $("devices").classList.add("hidden");
   $("unlock-nudge").classList.add("hidden");
   $("signout-guard").classList.add("hidden");
+  $("phrase-make").classList.add("hidden");
+  $("phrase-covered").classList.add("hidden");
+  $("phrase-card").replaceChildren();
+  resetPhraseStep();
+  if (phraseEntry) phraseEntry.reset(); // no phrase lingers in the page
+  pendingAccountTag = "";
+  sealedInfo = { phrase: false, passkey: null };
+  armedPhraseRemove = false;
   armedDevice = "";
   if (!removed && nd.id && ND_LIVE.has(nd.phase)) approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
   stopApprovals();
@@ -1818,7 +1873,10 @@ function devicesStatus(msg, kind) {
 function openDevices() {
   hideVault();
   armedDevice = "";
+  armedPhraseRemove = false;
   devicesStatus("");
+  devicesFlash("");
+  loadPmAnchors(); // 🤖 the password-manager group fills in as it arrives
   $("devices").classList.remove("hidden");
   renderDevices();
   $("devices-title").focus();
@@ -1838,6 +1896,7 @@ function startAddUnlock() {
   $("devices").classList.add("hidden");
   $("unlock-nudge").classList.add("hidden");
   $("signout-guard").classList.add("hidden");
+  passkeyFlavour = "unlock"; // 🤖 E's words, and Back returns to Ways to unlock
   startAddPasskey();
 }
 
@@ -1853,7 +1912,12 @@ function renderDevices() {
     for (const d of rows) ul.append(deviceRow(d));
     box.append(ul);
   }
-  const others = unlockCount(vault && vault.keys, livePasskeys) - rows.length;
+  // 🤖 Keys in a password manager and the phrase list in their own groups;
+  // "others" is what's left — entries a newer build wrote.
+  const others = Object.keys((vault && vault.keys) || {})
+    .filter((k) => keyEntryKind(k) === "unknown" && k !== PHRASE_ENTRY).length;
+  renderPmGroup();
+  renderPhraseGroup();
   $("devices-note").textContent = others > 0
     ? (others === 1 ? "1 other way to unlock is set up, too." : others.toLocaleString() + " other ways to unlock are set up, too.")
     : "";
@@ -2048,10 +2112,9 @@ function startSignOut() {
 }
 
 // The nudge shows while exactly one thing — this browser — can open the
-// saved list. "Not now" snoozes it for five days on this browser — shorter
-// than Safari's 7-day clear of storage for sites you haven't used, so the
-// nudge always comes back before the key it's warning about can vanish.
-const NUDGE_SNOOZE_MS = 5 * 24 * 60 * 60 * 1000;
+// saved list. 🤖 It leads with "Make a phrase" (H); "Not now" snoozes it for
+// 30 days on this browser (decision 5).
+const NUDGE_SNOOZE_MS = 30 * 24 * 60 * 60 * 1000;
 function nudgeSnoozed() {
   try { return Number(localStorage.getItem("home_unlock_nudge_until") || "0") > Date.now(); } catch { return false; }
 }
@@ -2060,8 +2123,7 @@ function soleUnlockIsThisBrowser() {
     deviceEntryOf(vault.keys, device) && unlockCount(vault.keys, livePasskeys) === 1);
 }
 function paintUnlockNudge() {
-  $("unlock-nudge").classList.toggle("hidden",
-    !soleUnlockIsThisBrowser() || nudgeSnoozed() || !window.PublicKeyCredential);
+  $("unlock-nudge").classList.toggle("hidden", !soleUnlockIsThisBrowser() || nudgeSnoozed());
 }
 
 // ---- approve from a device you already use (🤖 rung 3 — approvals.js) ------------
@@ -2112,8 +2174,14 @@ function paintNewDevice() {
   const cancel = $("approve-new-cancel");
   const live = ND_LIVE.has(nd.phase);
   box.classList.toggle("hidden", nd.phase === "idle" || nd.phase === "cancelled" || nd.phase === "done");
-  $("approve-start").classList.toggle("hidden", live);
-  $("unlock-passkey").classList.toggle("hidden", live || !window.PublicKeyCredential);
+  // 🤖 F: "Use a secure phrase" only when the vault carries a phrase wrap
+  // (decision 4); the password-manager link only when it carries a key's.
+  // The phrase field, once unfolded, has the card to itself (Cancel folds it).
+  const phraseOpen = !$("sealed-phrase-slot").classList.contains("hidden");
+  $("approve-start").classList.toggle("hidden", live || phraseOpen);
+  $("sealed-phrase").classList.toggle("hidden", live || phraseOpen || !sealedInfo.phrase);
+  $("unlock-passkey").classList.toggle("hidden",
+    live || phraseOpen || !window.PublicKeyCredential || sealedInfo.passkey === false);
   code.classList.toggle("hidden", nd.phase !== "comparing");
   match.classList.toggle("hidden", !(nd.phase === "comparing" && !nd.confirmed));
   // Mid-join, a finished attempt also gets a way back to the join's step.
@@ -2413,6 +2481,12 @@ function dropProof() {
   ceremonyProof = null;
   try { sessionStorage.removeItem("home_proof"); } catch { /* nothing stored */ }
 }
+// 🤖 freshProofFor: the proof only when it has at least `ms` left — the
+// phrase card checks before it opens, so making a phrase never outlives it.
+function freshProofFor(ms) {
+  const p = freshProof();
+  return p && ceremonyProof.expires - ms > Date.now() ? p : null;
+}
 function freshProof() {
   if (!ceremonyProof) {
     try { ceremonyProof = JSON.parse(sessionStorage.getItem("home_proof") || "null"); } catch { /* mangled — an empty pocket */ }
@@ -2515,10 +2589,14 @@ function intentToken(intent) {
   if (intent.kind === "remove") return "remove:" + intent.anchorKind + ":" + intent.id;
   if (intent.kind === "verify-email") return "add-email";
   if (intent.kind === "combine-finish") return ""; // the combine context is memory-only
+  // 🤖 phrase intents carry where they started (only the kind + origin ride).
+  if (/-phrase$/.test(intent.kind)) return intent.kind + ":" + (intent.from || "devices");
   return intent.kind; // add-email | add-passkey | add-apple
 }
 function parseIntentToken(s) {
   if (["add-email", "add-passkey", "add-apple", "add-google", "add-microsoft", "add-github"].includes(s)) return { kind: s };
+  const ph = /^(add|replace|make|remove)-phrase:(devices|vault|methods)$/.exec(s || "");
+  if (ph) return ph[1] === "remove" ? { kind: "remove-phrase", from: ph[2], armed: false } : { kind: ph[1] + "-phrase", from: ph[2] };
   const m = /^remove:([^:]+):(.+)$/.exec(s || "");
   return m ? { kind: "remove", anchorKind: m[1], id: m[2] } : null;
 }
@@ -2533,6 +2611,20 @@ function runIntent(intent, proof) {
     case "add-google": startAddOidc("google", null); return;
     case "add-microsoft": startAddOidc("microsoft", null); return;
     case "add-github": startAddOidc("github", null); return;
+    // 🤖 phrase sign-in: the card opens (or, after a reload, the removal
+    // re-arms rather than auto-deleting — the anchors rule).
+    case "add-phrase": case "replace-phrase": case "make-phrase":
+      phraseMakeFrom = intent.from || "devices";
+      if (!canMakePhrase()) { for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden"); openDevices(); return; }
+      openPhraseMake(intent.kind.replace("-phrase", ""));
+      return;
+    case "remove-phrase":
+      for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden");
+      openDevices();
+      if (!canMakePhrase()) return;
+      if (intent.armed === false) { armedPhraseRemove = true; renderPhraseGroup(); focusPhraseRow(); return; }
+      doRemovePhrase(proof);
+      return;
     case "verify-email":
       // In-memory only (never serialized): retry the exact typed code — it
       // survived, link mode gates on the proof BEFORE redeeming (email.go).
@@ -2597,6 +2689,8 @@ function backToMethodsList(msg, kind, { reload = true } = {}) {
 // no half-finished round trip greets the next visit.
 function resetMethodsSteps() {
   // The confirm step.
+  $("methods-confirm-phrase").classList.add("hidden");
+  $("methods-cphrase").classList.add("hidden");
   $("methods-confirm-passkey").classList.add("hidden");
   $("methods-confirm-apple").classList.add("hidden");
   $("methods-confirm-google").classList.add("hidden");
@@ -2698,7 +2792,9 @@ function renderMethods() {
   if (anchors && anchors.length) {
     const ul = document.createElement("ul");
     ul.className = "methods";
-    for (const a of anchors) ul.append(methodRow(a));
+    // 🤖 The phrase is managed in Ways to unlock (decision 7 keeps the two
+    // lists apart) — its removal must re-seal the vault.
+    for (const a of anchors) if (a.kind !== "phrase") ul.append(methodRow(a));
     box.append(ul);
   } else if (anchors) {
     // Can't normally happen (a signed-in account always has a way in) — a
@@ -3026,8 +3122,9 @@ function resumeIntent() {
 // door equally (stateless.go's ceremonyUser), so the step offers every one
 // the account has, never passkey-or-bust. Apple doubles as the fallback for
 // an account whose listing hasn't loaded (the pre-anchors shape).
-const CONFIRM_RUNGS = ["passkey", "apple", "google", "microsoft", "github", "email"];
+const CONFIRM_RUNGS = ["passkey", "apple", "google", "microsoft", "github", "email", "phrase"];
 function confirmRungAvailable(rung) {
+  if (rung === "phrase") return accountHasPhrase(); // 🤖 a phrase-only account's one rung
   const kinds = new Set((anchors || []).map((x) => x.kind));
   if (rung === "passkey") return !!window.PublicKeyCredential && kinds.has("passkey");
   if (rung === "apple") return DOORS.apple && kinds.has("siwa");
@@ -3052,13 +3149,18 @@ function openMethodsConfirmStep(note) {
     passkey: $("methods-confirm-passkey"), apple: $("methods-confirm-apple"),
     google: $("methods-confirm-google"), microsoft: $("methods-confirm-microsoft"),
     github: $("methods-confirm-github"), email: $("methods-confirm-email"),
+    phrase: $("methods-confirm-phrase"),
   };
   for (const [rung, btn] of Object.entries(btns)) btn.classList.toggle("hidden", !rungs.includes(rung));
   // DOM order is focus order — append MOVES the wired nodes into rung order.
   for (const rung of rungs) $("methods-confirm-actions").append(btns[rung]);
   const why = $("methods-confirm-why");
   if (note) confirmStatus(note, "error");
-  if (rungs.length === 1 && rungs[0] === "email") {
+  if (rungs.length === 1 && rungs[0] === "phrase") {
+    // 🤖 The one rung is the phrase: straight to its field.
+    why.textContent = "Changing your sign-in options needs a quick check — confirm it's you and you'll carry straight on.";
+    openConfirmPhrase();
+  } else if (rungs.length === 1 && rungs[0] === "email") {
     btns.email.classList.add("hidden"); // the one rung — straight to its form
     why.textContent = "Changing your sign-in options needs a quick check — enter the email address you sign in with and we'll send a code.";
     $("methods-cemail").classList.remove("hidden");
@@ -3308,8 +3410,20 @@ async function finishEmailAdd(email, code, proof) {
 // one (webauthn.go's register/begin).
 let passkeyAddBegin = null;
 
+// 🤖 passkeyFlavour: "signin" (Sign-in options' "Add a passkey") or
+// "unlock" (Ways to unlock's "Add another way to unlock" — E's words, and
+// Back returns there).
+let passkeyFlavour = "signin";
 function openMethodsPasskeyStep() {
   resetMethodsSteps();
+  const unlock = passkeyFlavour === "unlock";
+  $("methods-passkey-title").textContent = unlock ? pt("noprf.title") : "Add another passkey";
+  $("methods-passkey-sub").textContent = unlock ? pt("noprf.sub")
+    : "Create a passkey on this device or in your password manager — one more one-tap way into this account.";
+  $("methods-passkey-create").textContent = unlock ? pt("noprf.save") : "Create the passkey";
+  $("methods-passkey-back").setAttribute("aria-label", unlock ? "Back to ways to unlock" : "Back to sign-in options");
+  $("methods-passkey-create").classList.remove("hidden");
+  $("methods-passkey-noprf").classList.add("hidden");
   showMethodsScreen("methods-passkey");
   $("methods-passkey-create").focus();
   prefetchPasskeyAddBegin();
@@ -3343,8 +3457,17 @@ async function addPasskeyCeremony() {
       // activation — the retry tap then uses the fresh prefetch below.
       begin = await apiJSON("/api/register/begin", { method: "POST", headers: { "X-Ceremony-Proof": proof } });
     }
-    const reg = await runRegister(begin);
+    const reg = await runRegister(begin, { allowNoPrf: true });
     noteProof(reg.proof);
+    if (!reg.prf) {
+      // 🤖 E: kept as a way to sign in — and the phrase offered right here,
+      // where the spaces are open (the register just minted a fresh proof).
+      passkeyStepStatus(pt("noprf.kept"), "ok");
+      $("methods-passkey-create").classList.add("hidden");
+      $("methods-passkey-noprf").classList.toggle("hidden", !canMakePhrase());
+      if (canMakePhrase()) $("noprf-make").focus(); else $("methods-passkey-title").focus();
+      return;
+    }
     // When this tab holds the DEK, wrap it for the new credential too — the
     // passkey then OPENS the list, not just signs in. A saved vault saves
     // now; 🤖 an unsaved one (a fresh account, no space yet — an empty
@@ -3359,6 +3482,7 @@ async function addPasskeyCeremony() {
         if (vault.version !== "0") await saveVault(); else stashPendingKeys();
       } catch { /* the passkey works for sign-in; the wrap can land later */ }
     }
+    if (passkeyFlavour === "unlock") { leavePasskeyStep(); devicesStatus("Added — it opens your spaces.", "ok"); return; }
     backToMethodsList("Passkey added — one tap next time on this device.", "ok");
   } catch (e) {
     prefetchPasskeyAddBegin(); // options were spent — ready a retry
@@ -3739,6 +3863,567 @@ async function combineFinish(movedSpaces = 0) {
   if (movedSpaces > 0 && vault) provisioned = null; // the ledger may know the new spaces
 }
 
+// ---- 🤖 phrase sign-in (phrase.js, phraseauth.js, phrasecard.js) -----------------
+//
+// A generated word phrase is one more way in, with both jobs: a DOOR (it
+// signs in and mints a ceremony proof, like every other door — phrase.go)
+// and a KEY (its KEK wraps the DEK as the vault's "phrase/v1" entry). The
+// screens follow the signed-off mockups (docs/onboarding-flows/phrase):
+//   A/D  "Use a secure phrase" in the all-ways step (or leading, last-used)
+//   F    the sealed card's phrase unlock — only when the vault has a wrap
+//   G    Ways to unlock: add / replace / remove
+//   B/C  the make → save card
+//   E/H  the nudges: a key that can't unlock, and "only this browser"
+// The phrase, the seed, the signing key and the KEK never leave this tab
+// and are never stored; every use re-derives (PBKDF2-600k) and drops.
+//
+// ONE entry form serves every place a phrase is typed — the main card when
+// it leads, the door step, the sealed card, the confirm step — and moves
+// between them; phraseEntryMode says which job a submit does.
+
+// Every phrase call reports a removed session the same way as everything
+// else here (sessionreuse.js), then goes on as a plain fetch.
+const phraseDeps = {
+  fetch: async (...a) => { const r = await fetch(...a); checkRemoved(r); return r; },
+};
+
+let phraseEntry = null;    // the mounted entry form (mountPhraseEntry)
+let phraseEntryMode = "door"; // "door" | "sealed" | "confirm"
+let phraseCard = null;     // the mounted make card (mountPhraseCard), per opening
+let phraseMakeFrom = "devices"; // where Back / Done return: "devices" | "vault" | "methods"
+let sealedInfo = { phrase: false, passkey: null }; // what the sealed vault's keys map offers
+let armedPhraseRemove = false;
+const PHRASE_PROOF_MIN_MS = 3 * 60 * 1000; // a card opens only with this much proof left
+
+function userError(msg) {
+  const e = new Error(msg);
+  e.userMessage = msg;
+  return e;
+}
+
+// moveEntry parks the one entry form in a slot and says what it's for.
+function moveEntry(slotId, mode) {
+  phraseEntryMode = mode;
+  $(slotId).append($("phrase-entry"));
+  phraseEntry.reset();
+}
+
+function mountPhraseEntryOnce() {
+  if (phraseEntry) return;
+  phraseEntry = mountPhraseEntry($("phrase-entry"), {
+    device: "browser",
+    onSubmit: (canonical) => {
+      if (phraseEntryMode === "sealed") return unlockSealedWithPhrase(canonical);
+      if (phraseEntryMode === "confirm") return confirmWithPhrase(canonical);
+      return signInWithPhrase(canonical);
+    },
+  });
+}
+
+// A meaningful arrival earns a beat (700–1200ms): the remembered line reads
+// before the list replaces it.
+const PHRASE_BEAT_MS = 900;
+const beat = () => new Promise((r) => setTimeout(r, PHRASE_BEAT_MS));
+
+// The door (A, D): sign in with the phrase, then open the list with its wrap.
+async function signInWithPhrase(canonical) {
+  setSignedOutBusy(true);
+  try {
+    const derived = await derivePhrase(canonical);
+    const res = await phraseLogin(derived, phraseDeps);
+    state.token = res.token;
+    noteProof(res.proof);
+    markSignedIn("phrase");
+    persistSession(res.token, "phrase");
+    dekKey = null;
+    const got = await fetchBlob(res.token);
+    let opened = false;
+    if (got) {
+      const keys = unpackBlob(got.bytes).keys;
+      if (hasPhraseEntry(keys)) {
+        try {
+          const dek = await unwrapDEKWithPhrase(keys[PHRASE_ENTRY], derived.kek);
+          const o = await openBlob(got.bytes, dek);
+          await adoptDEK(dek); // a phrase wrap can't be forged without the phrase
+          vault = { obj: o.obj, keys: o.keys, version: got.version };
+          opened = true;
+        } catch { /* a wrap this phrase can't open — fall through to this browser's own */ }
+      }
+      if (!opened) opened = await openWithThisDevice(got);
+    }
+    await beat();
+    setSignedOutBusy(false);
+    resetPhraseStep();
+    if (!got) { await startFreshVault(null); showVault(); return; }
+    if (!opened) { vault = null; showSealedVault(); return; }
+    showVault();
+    vaultStatus(pt("signin.remembered", { device: "browser" }), "ok");
+    ensureDeviceWrap({ explicit: true }).then(showVaultIfVisible).catch(() => {});
+  } catch (e) {
+    setSignedOutBusy(false);
+    throw e;
+  }
+}
+
+function openPhraseStep() {
+  mountPhraseEntryOnce();
+  resetOtherWays();
+  $("signed-out").classList.add("hidden");
+  $("reassure").classList.add("hidden");
+  setStatus("");
+  moveEntry("phrase-step-slot", "door");
+  $("phrase-step").classList.remove("hidden");
+  phraseEntry.focus();
+}
+
+function closePhraseStep() {
+  resetPhraseStep();
+  openOtherWays();
+  $("otherways-phrase").focus();
+}
+
+function resetPhraseStep() {
+  $("phrase-step").classList.add("hidden");
+}
+
+// composePhraseDoor: when the phrase is this browser's last-used door, the
+// field itself leads the main card (the mockup's "Last used: Phrase").
+function composePhraseDoor(primary) {
+  const slot = $("phrase-door-main");
+  const leads = primary === "phrase";
+  slot.classList.toggle("hidden", !leads);
+  if (leads) { mountPhraseEntryOnce(); moveEntry("phrase-door-main", "door"); }
+}
+
+// ---- F: the sealed card --------------------------------------------------------
+
+// paintSealedOptions: which other unlocks this account offers here. The
+// phrase option shows only when the SERVER lists a phrase (decision 4 — its
+// one bit of truth) AND the vault carries its wrap (what the unlock needs);
+// the quiet password-manager link only when a key's wrap is there.
+async function paintSealedOptions() {
+  sealedInfo = { phrase: false, passkey: null };
+  paintNewDevice();
+  try {
+    if (!state.token) return;
+    const [got] = await Promise.all([fetchBlob(state.token), ensureAnchorsFresh()]);
+    const keys = got ? unpackBlob(got.bytes).keys : {};
+    sealedInfo = {
+      phrase: serverHasPhrase() && hasPhraseEntry(keys),
+      passkey: Object.keys(keys).some((k) => keyEntryKind(k) === "passkey"),
+    };
+  } catch { /* offline or removed — the approve door still stands */ }
+  paintNewDevice();
+}
+
+// serverHasPhrase: the anchors listing's phrase row (anchors.go) — the
+// server's word, not a guess from the vault header.
+function serverHasPhrase() {
+  return !!(anchors && anchors.some((a) => a.kind === "phrase"));
+}
+
+// ensureAnchorsFresh reloads the anchors listing (quietly).
+async function ensureAnchorsFresh() {
+  try {
+    const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
+    anchors = r.anchors || [];
+  } catch { /* the last listing (or none) stands */ }
+}
+
+function openSealedPhrase() {
+  mountPhraseEntryOnce();
+  moveEntry("sealed-phrase-slot", "sealed");
+  $("sealed-phrase-slot").classList.remove("hidden");
+  $("sealed-phrase-cancel").classList.remove("hidden");
+  paintNewDevice();
+  phraseEntry.focus();
+}
+
+function closeSealedPhrase() {
+  $("sealed-phrase-slot").classList.add("hidden");
+  $("sealed-phrase-cancel").classList.add("hidden");
+  paintNewDevice();
+  if (!$("sealed-phrase").classList.contains("hidden")) $("sealed-phrase").focus();
+}
+
+// unlockSealedWithPhrase opens THIS account's stored vault with the phrase —
+// no server call beyond the blob read: the wrap opening IS the check (and a
+// phrase wrap can't be forged without the phrase, so the DEK it yields is
+// trusted like a passkey's). Wrong phrases count down locally the same way
+// the door does (phrasecard.js).
+async function unlockSealedWithPhrase(canonical) {
+  const got = await fetchBlob(state.token);
+  const keys = got ? unpackBlob(got.bytes).keys : {};
+  if (!got || !hasPhraseEntry(keys)) throw phraseError("not-matched");
+  const derived = await derivePhrase(canonical);
+  let dek;
+  try {
+    dek = await unwrapDEKWithPhrase(keys[PHRASE_ENTRY], derived.kek);
+  } catch {
+    throw phraseError("not-matched");
+  }
+  const o = await openBlob(got.bytes, dek);
+  await adoptDEK(dek);
+  vault = { obj: o.obj, keys: o.keys, version: got.version };
+  await beat();
+  $("sealed-phrase-slot").classList.add("hidden");
+  $("sealed-phrase-cancel").classList.add("hidden");
+  showVault();
+  vaultStatus(pt("signin.remembered", { device: "browser" }), "ok");
+  ensureDeviceWrap({ explicit: true }).then(showVaultIfVisible).catch(() => {});
+}
+
+// ---- the confirm step's phrase rung --------------------------------------------
+
+// confirmWithPhrase: a fresh phrase sign-in, keeping ONLY its proof (the
+// tab's session stays as it is — exactly the passkey rung's rule).
+async function confirmWithPhrase(canonical) {
+  const derived = await derivePhrase(canonical);
+  const { proof } = await phraseLogin(derived, phraseDeps);
+  noteProof(proof);
+  $("methods-cphrase").classList.add("hidden");
+  resumeIntent();
+}
+
+function openConfirmPhrase() {
+  mountPhraseEntryOnce();
+  $("methods-confirm-phrase").classList.add("hidden");
+  moveEntry("methods-cphrase", "confirm");
+  $("methods-cphrase").classList.remove("hidden");
+  phraseEntry.focus();
+}
+
+// accountHasPhrase: the server's listing decides (one bit of documented
+// metadata); before it has loaded, an open vault's wrap stands in.
+function accountHasPhrase() {
+  if (anchors) return serverHasPhrase();
+  return !!(vault && hasPhraseEntry(vault.keys)) || sealedInfo.phrase;
+}
+
+// ---- B/C: making a phrase --------------------------------------------------------
+
+// canMakePhrase: only where the spaces are already open AND saved — a
+// phrase is another key to the same lock, so the lock must be open to cut
+// it, and the server takes the phrase only with the vault write that
+// carries its wrap.
+function canMakePhrase() {
+  return !!(vault && dekKey && vault.version !== "0");
+}
+
+// startPhrase is every "Make a phrase" / "Add a phrase" / "Replace your
+// phrase": adding a way in needs a fresh proof (phrase.go — a link token
+// alone never may), so the confirm step runs first when the pocket can't
+// cover the time it takes to make one.
+async function startPhrase(mode, from) {
+  phraseMakeFrom = from;
+  if (!canMakePhrase()) return;
+  if (freshProofFor(PHRASE_PROOF_MIN_MS)) { openPhraseMake(mode); return; }
+  await ensureAnchorsForConfirm();
+  hideVault();
+  $("devices").classList.add("hidden");
+  pendingIntent = { kind: mode + "-phrase", from };
+  openMethodsConfirmStep();
+}
+
+// ensureAnchorsForConfirm: the confirm step offers the doors this account
+// actually has (its anchors listing) — load it when nothing has yet, so a
+// phrase change from the spaces list or Ways to unlock never sees the
+// Apple-only fallback.
+async function ensureAnchorsForConfirm() {
+  if (anchors) return;
+  try {
+    const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
+    anchors = r.anchors || [];
+  } catch { /* the confirm step's own fallback stands */ }
+}
+
+// The account's password-manager tag (phrase.js newAccountTag) — kept from
+// the vault, or made now and saved with the phrase.
+let pendingAccountTag = "";
+function phraseAccountTag() {
+  const have = accountTagOf(vault && vault.obj);
+  if (have) return have;
+  if (!pendingAccountTag) pendingAccountTag = newAccountTag();
+  return pendingAccountTag;
+}
+
+function openPhraseMake(mode) {
+  hideVault();
+  for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
+  $("devices").classList.add("hidden");
+  const title = $("phrase-make-title");
+  const titled = mode === "add" || mode === "replace";
+  title.classList.toggle("hidden", !titled);
+  title.textContent = mode === "replace" ? pt("manage.replace") : titled ? pt("manage.add") : "";
+  $("phrase-replace-note").classList.toggle("hidden", mode !== "replace");
+  $("phrase-make-back").setAttribute("aria-label",
+    phraseMakeFrom === "vault" ? "Back to your spaces" : phraseMakeFrom === "methods" ? "Back to sign-in options" : "Back to ways to unlock");
+  $("phrase-make").classList.remove("hidden");
+  phraseCard = mountPhraseCard($("phrase-card"), {
+    heading: titled ? "h3" : "h2",
+    username: phraseUsername(pt("save.username"), phraseAccountTag()),
+    onSave: savePhrase,
+    onDone: () => closePhraseMake(true),
+  });
+  if (titled) title.focus(); else phraseCard.focus();
+}
+
+function closePhraseMake(saved) {
+  $("phrase-make").classList.add("hidden");
+  $("phrase-card").replaceChildren();
+  phraseCard = null;
+  if (phraseMakeFrom === "methods") {
+    showMethodsScreen("methods");
+    $("methods-title").focus();
+    loadAnchors();
+  } else if (phraseMakeFrom === "vault") {
+    showVault();
+    $("account-menu-btn").focus();
+  } else {
+    openDevices();
+    if (saved) devicesFlash(pt("save.done"));
+  }
+}
+
+// savePhrase: derive, wrap the DEK under the phrase KEK, and register the
+// phrase WITH the vault write that carries its wrap (one server step —
+// phrase.go). Re-read and re-applied on a save race, so another device's
+// save is never lost to it.
+async function savePhrase(canonical) {
+  const proof = freshProof();
+  if (!proof) throw userError("That took a little while — confirm it’s you again, then make your phrase.");
+  const derived = await derivePhrase(canonical);
+  const wrap = await wrapDEKForPhrase(dekKey, derived.kek);
+  const tag = phraseAccountTag();
+  const registerer = await phraseRegisterer(derived, phraseDeps);
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const got = await fetchBlob(state.token);
+      if (!got) throw userError("Your spaces aren’t saved yet — save one first, then make your phrase.");
+      const o = await openBlob(got.bytes, dekKey);
+      const next = withPhraseWrap({ obj: o.obj, keys: o.keys }, wrap, Date.now(), tag);
+      const sealed = await sealBlob(next.obj, dekKey, next.keys);
+      try {
+        const { version } = await registerer.register({ token: state.token, proof, blob: sealed, ifMatch: got.version });
+        vault = { obj: next.obj, keys: next.keys, version };
+        pendingAccountTag = "";
+        anchors = null; // the listing now has a phrase row — re-read when next needed
+        return;
+      } catch (e) {
+        if (e && e.code === "vault-changed") continue;
+        if (e && e.code === "confirm") throw userError("That took a little while — confirm it’s you again, then make your phrase.");
+        if (e && e.code === "phrase-taken") throw userError("That phrase can’t be used — go back and swap a word.");
+        throw e;
+      }
+    }
+    throw userError("Couldn’t save your phrase — try again.");
+  } finally {
+    registerer.done(); // the signing seed is zeroed whatever happened
+  }
+}
+
+// ---- G: the phrase in Ways to unlock ------------------------------------------------
+
+function devicesFlash(msg) {
+  const el = $("devices-flash");
+  el.textContent = msg || "";
+  el.className = "status" + (msg ? " ok" : "");
+}
+
+function fmtPhraseDate(ms) {
+  const d = new Date(ms);
+  const opts = { day: "numeric", month: "short" };
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString(undefined, opts);
+}
+
+function renderPhraseGroup() {
+  const list = $("wu-phrase-list");
+  list.textContent = "";
+  const has = accountHasPhrase();
+  const ul = document.createElement("ul");
+  ul.className = "methods";
+  const li = document.createElement("li");
+  li.dataset.key = "phrase";
+  const main = document.createElement("div");
+  main.className = "method-main";
+  const name = document.createElement("span");
+  name.className = "method-name";
+  name.textContent = pt("manage.phrase");
+  const sub = document.createElement("span");
+  sub.className = "method-added";
+  const added = has ? phraseAddedAt(vault.obj) : 0;
+  sub.textContent = has
+    ? (added ? pt("manage.phrase.set", { date: fmtPhraseDate(added) }) : "Opens your spaces on any device.")
+    : pt("manage.phrase.none");
+  main.append(name, sub);
+  li.append(main);
+  if (has && canMakePhrase()) {
+    if (armedPhraseRemove) {
+      li.classList.add("armed");
+      const why = document.createElement("p");
+      why.className = "row-confirm";
+      why.id = "phrase-remove-confirm";
+      why.textContent = "Remove your phrase? It will stop signing you in and stop opening your spaces.";
+      const yes = document.createElement("button");
+      yes.type = "button";
+      yes.className = "pill danger-ink";
+      yes.textContent = "Remove";
+      yes.setAttribute("aria-label", "Yes, remove your phrase");
+      yes.setAttribute("aria-describedby", why.id);
+      yes.addEventListener("click", () => startRemovePhrase());
+      const no = document.createElement("button");
+      no.type = "button";
+      no.className = "pill";
+      no.textContent = "Keep";
+      no.setAttribute("aria-label", "Keep your phrase");
+      no.addEventListener("click", () => { armedPhraseRemove = false; renderPhraseGroup(); focusPhraseRow(); });
+      li.append(yes, no, why);
+    } else {
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "pill";
+      rm.textContent = "Remove";
+      rm.setAttribute("aria-label", "Remove your phrase");
+      rm.addEventListener("click", () => { armedPhraseRemove = true; renderPhraseGroup(); focusPhraseRow(); });
+      li.append(rm);
+    }
+  }
+  ul.append(li);
+  list.append(ul);
+  const go = $("wu-phrase-go");
+  go.textContent = pt(has ? "manage.replace" : "manage.add");
+  go.classList.toggle("hidden", !canMakePhrase());
+}
+
+function focusPhraseRow() {
+  const b = $("wu-phrase-list").querySelector("button");
+  if (b) b.focus(); else $("devices-title").focus();
+}
+
+// The password-manager group: every key the account has saved in a manager
+// (its sign-in methods' passkeys), marked by what it can do — open the
+// spaces (a wrap in the vault) or only sign in (no PRF). Names come from
+// the encrypted method labels; the plain fallback never says "passkey".
+let pmAnchors = null;
+async function loadPmAnchors() {
+  try {
+    const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
+    anchors = r.anchors || []; // the confirm step reads the same listing
+    pmAnchors = anchors.filter((a) => a.kind === "passkey");
+  } catch { pmAnchors = null; }
+  if (!$("devices").classList.contains("hidden")) { renderPmGroup(); renderPhraseGroup(); }
+}
+
+function renderPmGroup() {
+  const keys = (vault && vault.keys) || {};
+  const ids = new Set((pmAnchors || []).map((a) => a.id));
+  for (const k of Object.keys(keys)) if (keyEntryKind(k) === "passkey") ids.add(k);
+  const box = $("wu-pm-list");
+  box.textContent = "";
+  $("wu-pm").classList.toggle("hidden", !ids.size);
+  if (!ids.size) return;
+  const ul = document.createElement("ul");
+  ul.className = "methods";
+  for (const id of ids) {
+    const opens = !!keys[id];
+    const li = document.createElement("li");
+    const main = document.createElement("div");
+    main.className = "method-main";
+    const name = document.createElement("span");
+    name.className = "method-name";
+    name.textContent = methodLabel("passkey/" + id) || "A key in your password manager";
+    const badge = document.createElement("span");
+    badge.className = "method-added wu-badge " + (opens ? "opens" : "signs");
+    const glyph = document.createElement("span");
+    glyph.setAttribute("aria-hidden", "true");
+    glyph.textContent = opens ? "✓" : "ⓘ";
+    badge.append(glyph, document.createTextNode(" " + pt(opens ? "manage.pm.opens" : "manage.pm.signsOnly")));
+    main.append(name, badge);
+    li.append(main);
+    ul.append(li);
+  }
+  box.append(ul);
+}
+
+async function startRemovePhrase() {
+  armedPhraseRemove = false;
+  if (unlockCount(vault && vault.keys) < 2) {
+    renderPhraseGroup();
+    devicesStatus("That’s the only thing that can open your spaces — add another way to unlock before removing it.", "error");
+    return;
+  }
+  const p = freshProof();
+  if (p) { doRemovePhrase(p); return; }
+  await ensureAnchorsForConfirm();
+  hideVault();
+  $("devices").classList.add("hidden");
+  pendingIntent = { kind: "remove-phrase", from: "devices" };
+  openMethodsConfirmStep();
+}
+
+// doRemovePhrase drops the wrap and retires the phrase in one server step,
+// re-read and re-applied on a save race; never removes the last way to
+// open the spaces (the devices rule).
+async function doRemovePhrase(proof) {
+  devicesStatus("Removing…", "busy");
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const got = await fetchBlob(state.token);
+      if (!got) throw userError("Couldn’t remove it.");
+      const o = await openBlob(got.bytes, dekKey);
+      const next = withoutPhrase({ obj: o.obj, keys: o.keys });
+      if (!Object.keys(next.keys).length) {
+        throw userError("That’s the only thing that can open your spaces — add another way to unlock before removing it.");
+      }
+      const sealed = await sealBlob(next.obj, dekKey, next.keys);
+      // Always the server: the vault header can't say whether the phrase
+      // still signs in — only home knows, and only its remove retires it.
+      try {
+        const { version } = await phraseRemove({ token: state.token, proof, blob: sealed, ifMatch: got.version }, phraseDeps);
+        vault = { obj: next.obj, keys: next.keys, version };
+      } catch (e) {
+        if (e && e.code === "vault-changed") continue;
+        if (e && e.code === "last-method") {
+          throw userError("That’s the last way into your account — add another way to sign in before removing it.");
+        }
+        if (!(e && e.code === "no-phrase")) throw e;
+        // Already gone at home: just make sure no wrap is left behind.
+        if (hasPhraseEntry(o.keys)) {
+          const v = await putBlob(state.token, sealed, got.version);
+          if (v === null) continue;
+          vault = { obj: next.obj, keys: next.keys, version: v };
+        } else {
+          vault = { obj: o.obj, keys: o.keys, version: got.version };
+        }
+      }
+      anchors = null;
+      await ensureAnchorsFresh();
+      renderDevices();
+      devicesStatus("Removed.", "ok");
+      $("devices-title").focus();
+      return;
+    }
+    throw userError("Couldn’t remove it.");
+  } catch (e) {
+    if (e && e.removed) return;
+    renderDevices();
+    devicesStatus((e && e.userMessage) || "Couldn’t remove it.", "error");
+  }
+  $("devices-title").focus();
+}
+
+// leavePasskeyStep: the add-a-key step's way out, back where it came from.
+function leavePasskeyStep() {
+  if (passkeyFlavour === "unlock") {
+    passkeyFlavour = "signin";
+    for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden");
+    openDevices();
+    return;
+  }
+  backToMethodsList("", "", { reload: false });
+}
+
 // ---- spaces list --------------------------------------------------------------
 
 // hideVault parks the spaces screen for a sibling screen (or sign-out). The
@@ -3768,6 +4453,8 @@ function showVault() {
   $("reassure").classList.add("hidden");
   resetEmailDoor(); // arriving from the email door hides it
   resetOtherWays(); // …and from the all-ways step likewise
+  resetPhraseStep(); // 🤖 …and from the phrase door
+  $("phrase-make").classList.add("hidden");
   $("create").classList.add("hidden");
   $("archive").classList.add("hidden");
   $("vault-sealed").classList.add("hidden");
@@ -3851,14 +4538,19 @@ function showVault() {
   // Back from a completed checkout: thank inline, then re-read the ledger a few
   // seconds later — the webhook that flips the badge can lag the redirect.
   if (upgradedHost) {
-    vaultStatus("Payment received — " + upgradedHost + " is upgraded. Thank you!", "ok");
+    // By name when the space is on this list; never the bare address.
+    const up = (vault.obj.servers || []).find((sv) => hostOf(sv.url).toLowerCase() === upgradedHost.toLowerCase());
+    const upName = up ? spaceName(up) : "";
+    vaultStatus("Payment received — " + (upName || "your space") + " is upgraded. Thank you!", "ok");
     upgradedHost = "";
     setTimeout(() => { provisioned = null; if (vault && !$("vault").classList.contains("hidden")) showVault(); }, 5000);
   }
 
   // A pending #claim=<host> deep link resumes here, the first vault render
   // after sign-in — it needs only the account, not the provisioner ledger.
+  const claiming = !!claimLinkHost;
   consumeClaimLink();
+  if (!claiming) consumeMakePhraseLink(); // 🤖 one deep link per render
 }
 
 // refreshProvisioned learns which spaces this account created and their
@@ -4011,6 +4703,25 @@ function sectionHeading(text) {
   return h;
 }
 
+// twinDetail is the address of a saved space whose label collides with another
+// entry's (active or archived), else "" — the only on-screen use of a space's
+// address in the list.
+function twinDetail(s) {
+  return spaceDetails((vault && vault.obj.servers) || []).get(s.url) || "";
+}
+// a11yLabelOf is labelOf plus the twin's address, so a screen reader's
+// "Archive Unnamed space" buttons stay distinguishable too.
+function a11yLabelOf(s) {
+  const twin = twinDetail(s);
+  return twin ? labelOf(s) + " (" + twin + ")" : labelOf(s);
+}
+function detailLine(text) {
+  const d = document.createElement("span");
+  d.className = "srv-detail";
+  d.textContent = text;
+  return d;
+}
+
 function serverList(group, sortable) {
   const ul = document.createElement("ul");
   ul.className = "servers";
@@ -4034,7 +4745,7 @@ function serverRow(s, sortable) {
   star.type = "button";
   star.className = "star" + (s.starred ? " on" : "");
   star.textContent = s.starred ? "★" : "☆";
-  star.setAttribute("aria-label", (s.starred ? "Unstar " : "Star ") + labelOf(s));
+  star.setAttribute("aria-label", (s.starred ? "Unstar " : "Star ") + a11yLabelOf(s));
   // Star/reorder act on the ACTIVE list only; archived entries ride along at the
   // tail untouched (they never render a star or grip).
   star.addEventListener("click", () => {
@@ -4051,11 +4762,13 @@ function serverRow(s, sortable) {
   // straight back here; restore.js reuses this tab's unlocked home session.
   name.href = spaceRestoreURL(s.url);
   name.textContent = labelOf(s);
-  // Spaces go by name here — the address stays off the row. It survives as a
-  // hover tooltip, which also tells twin-named spaces apart. (Unnamed spaces
-  // already show their host as the label, so the tooltip would just repeat it.)
-  if (s.name) name.title = hostOf(s.url);
+  // Spaces go by name here — the address stays off the row. 🤖 It survives
+  // only on TWINS (two "Family"s, several unnamed), as a quiet visible line
+  // (not a tooltip: touch and screen readers need it too) — the one thing
+  // that tells them apart (serverlist.js spaceDetails).
   main.append(name);
+  const twin = twinDetail(s);
+  if (twin) main.append(detailLine(twin));
 
   // Billing state, for spaces this account created (the provisioner's ledger):
   // upgraded rows carry a quiet Supporter badge; free ones offer Upgrade.
@@ -4072,7 +4785,7 @@ function serverRow(s, sortable) {
     manage.type = "button";
     manage.className = "row-manage";
     manage.textContent = "Manage";
-    manage.setAttribute("aria-label", "Manage the subscription for " + labelOf(s));
+    manage.setAttribute("aria-label", "Manage the subscription for " + a11yLabelOf(s));
     manage.addEventListener("click", () => openPortal(hostOf(s.url), manage));
     row.append(badge, manage);
     // A cancelled subscription runs out at paid_until — say so, quietly.
@@ -4105,7 +4818,7 @@ function serverRow(s, sortable) {
     up.type = "button";
     up.className = "row-upgrade";
     up.textContent = "Upgrade";
-    up.setAttribute("aria-label", "Upgrade " + labelOf(s));
+    up.setAttribute("aria-label", "Upgrade " + a11yLabelOf(s));
     up.addEventListener("click", () => openUpgrade(s));
     li.append(up);
   }
@@ -4116,7 +4829,7 @@ function serverRow(s, sortable) {
   const arch = document.createElement("button");
   arch.type = "button";
   arch.className = "row-archive";
-  arch.setAttribute("aria-label", "Archive " + labelOf(s));
+  arch.setAttribute("aria-label", "Archive " + a11yLabelOf(s));
   arch.innerHTML = ARCHIVE_SVG;
   arch.addEventListener("click", () => archiveSpace(s));
   li.append(arch);
@@ -4128,7 +4841,7 @@ function serverRow(s, sortable) {
     const handle = document.createElement("button");
     handle.type = "button";
     handle.className = "drag-handle";
-    handle.setAttribute("aria-label", "Reorder " + labelOf(s));
+    handle.setAttribute("aria-label", "Reorder " + a11yLabelOf(s));
     handle.innerHTML = GRIP_SVG;
     handle.addEventListener("pointerdown", (e) => startDrag(e, li));
     handle.addEventListener("keydown", (e) => {
@@ -4293,7 +5006,7 @@ function openUpgrade(s, fromLink) {
   if (!fromLink) tierLink = "";
   hideVault();
   $("upgrade").classList.remove("hidden");
-  $("upgrade-host").textContent = hostOf(s.url);
+  $("upgrade-name").textContent = labelOf(s);
   upgradeStatus("");
   if (bandLink) {
     selectedBand = bandLink;
@@ -4478,21 +5191,47 @@ function claimStatus(msg, kind) {
 // consumeClaimLink honours a #claim=<host> deep link (the demo banner's "Keep
 // this space") once signed in: opens the claim screen for that host. Cleared
 // either way, so a stale fragment can't re-fire the screen on later renders.
+// 🤖 consumeMakePhraseLink answers the space welcome's "Make a phrase" —
+// once, and only where a phrase can be made (spaces open, saved). HOME
+// decides, from its own truth (the space was told nothing): the card when
+// this browser is the only way in and there's no phrase; otherwise the
+// short "already covered" note pointing at Ways to unlock — never a plain
+// make over an existing phrase (replacing has its own honest note there).
+async function consumeMakePhraseLink() {
+  if (!makePhraseLink || !canMakePhrase()) return false;
+  makePhraseLink = false;
+  try { sessionStorage.removeItem("home_make_phrase"); } catch { /* one-shot either way */ }
+  await ensureAnchorsFresh();
+  if (makePhraseAnswer({ serverHasPhrase: serverHasPhrase(), keys: vault.keys }) === "covered") {
+    $("phrase-covered").classList.remove("hidden");
+    $("phrase-covered-go").focus();
+    return true;
+  }
+  startPhrase("make", "vault");
+  return true;
+}
+
 function consumeClaimLink() {
   if (!claimLinkHost || !vault) return;
   const host = claimLinkHost;
+  const name = claimLinkName;
   claimLinkHost = "";
+  claimLinkName = "";
   history.replaceState(null, "", location.pathname + location.search);
-  openClaim(host);
+  openClaim(host, name);
 }
 
 // openClaim shows the one-confirm claim screen. No pre-checks here — the
 // provisioner's answers (quota, not-a-demo, expired) are member-facing and
 // shown verbatim, so asking twice would only add a failure mode.
-function openClaim(host) {
+// 🤖 By name: the saved entry's (trusted) if this space is already on the
+// list, else the banner's (display-only, never saved) — never the address.
+function openClaim(host, linkName) {
   hideVault();
   $("claim").classList.remove("hidden");
-  $("claim-host").textContent = host;
+  const saved = (vault.obj.servers || []).find((sv) => hostOf(sv.url).toLowerCase() === host);
+  const name = (saved && spaceName(saved)) || linkName || "";
+  $("claim-title").textContent = name ? "Keep " + name : "Keep your demo space";
   claimStatus("");
   const go = $("claim-go");
   go.hidden = false;
@@ -4511,7 +5250,7 @@ function closeClaim() {
 // encrypted list exactly like a create — sign-in always finds the way back.
 async function doClaim(host, btn) {
   btn.disabled = true;
-  claimStatus("Claiming " + host + "…", "busy");
+  claimStatus("Claiming your space…", "busy");
   try {
     const res = await fetch("/api/spaces/claim", {
       method: "POST",
@@ -4521,8 +5260,13 @@ async function doClaim(host, btn) {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.message || body.error || `Couldn't claim this space (HTTP ${res.status}).`);
     const url = body.url || "https://" + host;
-    vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
-    vault.obj.servers.push({ url, name: host });
+    // 🤖 Already on the list (e.g. saved from the space's own banner)? Keep
+    // that entry WHOLE — its credentials, star and place. Otherwise an
+    // address-only stub: the banner's name is display-only (anyone can craft
+    // a #claim link), so it's never saved — enrolment brings the real one.
+    if (!(vault.obj.servers || []).some((s) => s.url === url)) {
+      vault.obj.servers = [...(vault.obj.servers || []), { url }];
+    }
     vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
     try {
       await saveVault();
@@ -4594,9 +5338,11 @@ async function requestSpace() {
     throw new Error(reply.message || reply.error || `Couldn't create a space (HTTP ${res.status}).`);
   }
   const url = reply.url;
-  const host = new URL(url).host;
   vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
-  vault.obj.servers.push({ url, name: host });
+  // 🤖 An address-only stub: no name yet (it's born nameless), and never the
+  // address standing in for one — the list shows "Unnamed space" until the
+  // enrolment entry merges the real name over it.
+  vault.obj.servers.push({ url });
   vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
   try {
     await saveVault();
@@ -4604,7 +5350,7 @@ async function requestSpace() {
     // The space exists even if the vault save raced — still confirm it; the
     // entry lands on the next successful save.
   }
-  return { host, setupLink: reply.setup_link };
+  return { setupLink: reply.setup_link };
 }
 
 // ---- the pay-first claim (a drain) ----------------------------------------------
@@ -4652,14 +5398,13 @@ async function claimPaidCreate(session, region) {
     }
     if (!res.ok) throw new Error(reply.message || reply.error || `Couldn't finish the setup (HTTP ${res.status}).`);
     const url = reply.url;
-    const host = new URL(url).host;
     vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== url);
-    vault.obj.servers.push({ url, name: host });
+    vault.obj.servers.push({ url }); // address-only stub — see requestSpace
     vault.obj.removed = clearTombstone(vault.obj.removed, url);
     try { await saveVault(); } catch { /* the space exists; the entry lands on the next save */ }
     clearPendingCreate();
     $("create-building").classList.add("hidden");
-    showNewSpaceResult(host, reply.setup_link);
+    showNewSpaceResult(reply.setup_link);
   } catch (e) {
     // Retriable (the provisioner said the payment is safe): keep the marker
     // and offer Try again right here.
@@ -4753,7 +5498,7 @@ const CHECK_SVG =
 // showNewSpaceResult fills the confirmation pane inside the create screen: a
 // sealed check, the new space's name, and the one-time setup link (the admin
 // flow — never the bare instance URL). The Done button is static in the markup.
-function showNewSpaceResult(host, setupLink) {
+function showNewSpaceResult(setupLink) {
   const body = $("new-space-body");
   body.textContent = "";
 
@@ -4764,11 +5509,9 @@ function showNewSpaceResult(host, setupLink) {
   const title = document.createElement("p");
   title.className = "created-name";
   title.textContent = "Your space is ready";
-
-  const hostLine = document.createElement("p");
-  hostLine.className = "sub";
-  hostLine.textContent = host;
-  body.append(check, title, hostLine);
+  // 🤖 No address line: a new space has no name yet (Eleven asks for one in
+  // the setup conversation), and its sqid address means nothing to a person.
+  body.append(check, title);
 
   if (setupLink) {
     const a = document.createElement("a");
@@ -4820,7 +5563,7 @@ function ensureFader() {
       $("create-back").classList.add("hidden");
       return requestSpace();
     },
-    onReady: (r) => showNewSpaceResult(r.host, r.setupLink),
+    onReady: (r) => showNewSpaceResult(r.setupLink),
     // Every failure is a plain inline error with a way back — never a plan
     // screen: creating a space is never gated on paying. (Plans come up at
     // the END of Eleven's setup conversation, inside the new space.)
@@ -4880,6 +5623,11 @@ let sternShell = false;
 // it also cancels that subscription (the provisioner enforces it), and the
 // ceremony copy must say so.
 let sternPaid = false;
+// 🤖 sternHost: the open space's address — the provisioner's key for a destroy,
+// held here rather than read back off the page (it's no longer shown).
+// sternArm: what the person types to arm the delete (its name, or "delete").
+let sternHost = "";
+let sternArm = "delete";
 
 // openArchive shows the archive screen (the archived-spaces list).
 function openArchive() {
@@ -4932,8 +5680,9 @@ function archiveRow(s) {
   const name = document.createElement("span"); // plain text — archived spaces stay quiet
   name.className = "name";
   name.textContent = labelOf(s);
-  if (s.name) name.title = hostOf(s.url);
   main.append(name);
+  const twin = twinDetail(s); // the address only to tell twins apart (see serverRow)
+  if (twin) main.append(detailLine(twin));
 
   const unarch = document.createElement("button");
   unarch.type = "button";
@@ -4984,10 +5733,17 @@ async function openArchiveDelete(s) {
   sternShell = false;
   sternPaid = false;
   const host = hostOf(s.url);
+  sternHost = host; // the provisioner's key for destroy — never shown
+  sternArm = deleteArmPhrase(s);
   $("stern-name").textContent = labelOf(s);
-  $("stern-host").textContent = host;
+  // A twin's address beside its name, so it's clear WHICH "Unnamed space" goes.
+  const twin = twinDetail(s);
+  $("stern-detail").textContent = twin ? " (" + twin + ")" : "";
+  $("stern-detail").classList.toggle("hidden", !twin);
   $("delete-arm").value = "";
-  $("delete-arm").placeholder = host;
+  $("delete-arm").placeholder = sternArm;
+  $("delete-arm").setAttribute("aria-label", sternArm === "delete"
+    ? "Type delete to confirm" : "Type the space's name to confirm");
   $("delete-access").disabled = true;
   $("sole-admin-note").classList.add("hidden");
   $("destroy-zone").classList.add("hidden");
@@ -5083,14 +5839,14 @@ function updateSternHold() {
   const paidLine = sternPaid ? ["Its subscription is cancelled with it — no further charges. "] : [];
   if (!sternSoleAdmin && !sternShell) { note.classList.add("hidden"); return; }
   if (sternShell) {
-    const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
+    const host = Object.assign(document.createElement("b"), { textContent: labelOf(archiving) });
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
       host, " was never set up — it has no members and no way in, but it's still ",
       "running. Destroying it removes it. ", ...paidLine, noUndo,
     );
   } else if (destroyOnly) {
-    const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
+    const host = Object.assign(document.createElement("b"), { textContent: labelOf(archiving) });
     const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
     note.replaceChildren(
       "This is the only admin key for ", host, " — deleting just your access would ",
@@ -5147,7 +5903,7 @@ async function deleteAccess() {
 async function destroyForEveryone() {
   if (!archiving) return;
   const s = archiving;
-  const host = $("stern-host").textContent;
+  const host = sternHost;
   const btn = $("destroy-forever");
   btn.disabled = true;
   archiveStatus("Confirm it’s you…", "busy");
@@ -5213,8 +5969,9 @@ if (claimLinkHost && !(state.token && state.dek)) {
 }
 
 // Arriving from a space's invite link while signed out: the join card —
-// "Join <name>", where it leads (host included — the display half of the
-// redirect guard), and the "…" menu (renderJoinCard).
+// "Join <name>", where it leads (by name; the address only for a space outside
+// Eleven's own hosting — the display half of the redirect guard), and the "…"
+// menu (renderJoinCard).
 if (joinReturnURL()) renderJoinCard();
 
 if (window.PublicKeyCredential) {
@@ -5230,6 +5987,7 @@ setSignedOutBusy(false); // paints the no-WebAuthn disable onto the passkey cont
 $("signin").addEventListener("click", () => signIn().catch(onSignInError));
 $("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
 $("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
+mountPhraseEntryOnce(); // 🤖 the one phrase field, parked in its door step until needed
 $("apple-signin").addEventListener("click", startAppleSignIn);
 $("google-signin").addEventListener("click", (e) => startOidcSignIn("google", e));
 $("microsoft-signin").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
@@ -5475,7 +6233,24 @@ if ("serviceWorker" in navigator) {
 // checks the inbox as it appears) is up — drop it from the address.
 if (location.hash === "#approve") history.replaceState(null, "", location.pathname + location.search);
 $("devices-add").addEventListener("click", startAddUnlock);
-$("unlock-nudge-add").addEventListener("click", startAddUnlock);
+// 🤖 Phrase sign-in's wiring (the phrase section above).
+$("unlock-nudge-make").addEventListener("click", () => startPhrase("make", "vault"));
+$("phrase-covered-go").addEventListener("click", () => { $("phrase-covered").classList.add("hidden"); openDevices(); });
+$("phrase-covered-ok").addEventListener("click", () => { $("phrase-covered").classList.add("hidden"); $("account-menu-btn").focus(); });
+$("wu-phrase-go").addEventListener("click", () =>
+  startPhrase(accountHasPhrase() ? "replace" : "add", "devices"));
+$("otherways-phrase").addEventListener("click", openPhraseStep);
+$("phrase-back").addEventListener("click", closePhraseStep);
+$("sealed-phrase").addEventListener("click", openSealedPhrase);
+$("sealed-phrase-cancel").addEventListener("click", closeSealedPhrase);
+$("methods-confirm-phrase").addEventListener("click", openConfirmPhrase);
+$("phrase-make-back").addEventListener("click", () => closePhraseMake(false));
+$("noprf-make").addEventListener("click", () => {
+  const from = passkeyFlavour === "unlock" ? "devices" : "methods";
+  passkeyFlavour = "signin";
+  startPhrase("make", from);
+});
+$("noprf-later").addEventListener("click", leavePasskeyStep);
 $("unlock-nudge-later").addEventListener("click", () => {
   try { localStorage.setItem("home_unlock_nudge_until", String(Date.now() + NUDGE_SNOOZE_MS)); } catch { /* shows again next time */ }
   $("unlock-nudge").classList.add("hidden");
@@ -5486,7 +6261,14 @@ $("unlock-nudge-later").addEventListener("click", () => {
 $("how-signin").addEventListener("click", () => { closeAccountMenu(false); openMethods(); });
 $("methods-back").addEventListener("click", closeMethods);
 $("methods-confirm-back").addEventListener("click", () => {
+  const from = pendingIntent && /-phrase$/.test(pendingIntent.kind) ? (pendingIntent.from || "devices") : "";
   pendingIntent = null; // backing out cancels the parked change
+  // 🤖 A phrase change came from Ways to unlock or the spaces list — back there.
+  if (from === "devices" || from === "vault") {
+    for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden");
+    if (from === "devices") openDevices(); else showVault();
+    return;
+  }
   backToMethodsList("", "", { reload: false });
 });
 $("methods-confirm-passkey").addEventListener("click", confirmMethodsPasskey);
@@ -5500,7 +6282,7 @@ $("methods-cemail-code-form").addEventListener("submit", cemailVerify);
 $("methods-email-back").addEventListener("click", () => backToMethodsList("", "", { reload: false }));
 $("methods-email-form").addEventListener("submit", methodsEmailSend);
 $("methods-email-code-form").addEventListener("submit", methodsEmailVerify);
-$("methods-passkey-back").addEventListener("click", () => backToMethodsList("", "", { reload: false }));
+$("methods-passkey-back").addEventListener("click", leavePasskeyStep);
 $("methods-passkey-create").addEventListener("click", addPasskeyCeremony);
 // The combine step (#1098's merge): offer → prove → its spaces → the merge.
 $("combine-offer-go").addEventListener("click", openCombineStep);
@@ -5526,11 +6308,12 @@ $("claim-back").addEventListener("click", closeClaim);
 $("archive-cancel").addEventListener("click", closeArchiveStern);
 $("delete-access").addEventListener("click", deleteAccess);
 $("destroy-forever").addEventListener("click", destroyForEveryone);
-// The typed address arms both delete actions — exact match only. The last-admin
-// hold outranks arming for "Delete your access" (destroy is the sanctioned path,
-// so it still arms).
+// The typed name (or "delete", for a space without a typeable one) arms both
+// delete actions — matched forgivingly (serverlist.js deleteArmMatches). The
+// last-admin hold outranks arming for "Delete your access" (destroy is the
+// sanctioned path, so it still arms).
 $("delete-arm").addEventListener("input", () => {
-  const armed = $("delete-arm").value.trim() === $("stern-host").textContent;
+  const armed = deleteArmMatches($("delete-arm").value, sternArm);
   $("delete-access").disabled = !armed || sternSoleAdmin;
   $("destroy-forever").disabled = !armed;
 });

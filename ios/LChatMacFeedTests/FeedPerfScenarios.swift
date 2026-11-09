@@ -31,6 +31,7 @@ final class FeedPerfScenarios: FeedPerfTestCase {
             let f = mountStage(rows: rows)
             report("switch", theme: theme, layout: layout, rows: rows, switchThread(f))
             report("arrival", theme: theme, layout: layout, rows: rows, arrival(f))
+            report("arrival-live", theme: theme, layout: layout, rows: rows, arrivalLive(f))
             report("keystroke", theme: theme, layout: layout, rows: rows, keystroke(f))
             report("presence", theme: theme, layout: layout, rows: rows, presencePublish(f))
             report("app-publish", theme: theme, layout: layout, rows: rows, unrelatedAppPublish(f))
@@ -45,6 +46,7 @@ final class FeedPerfScenarios: FeedPerfTestCase {
     func testGatherWindow() throws { try requested(); matrix(theme: "gather", layout: "window") }
     func testClassicAllRows() throws { try requested(); matrix(theme: "classic", layout: "all") }
     func testGatherAllRows() throws { try requested(); matrix(theme: "gather", layout: "all") }
+    func testClassicTable() throws { try requested(); matrix(theme: "classic", layout: "table") }
 
     // The same feed WITHOUT RootView's window-level modifiers, every row laid
     // out: set against testClassicAllRows' readings (chrome on, otherwise

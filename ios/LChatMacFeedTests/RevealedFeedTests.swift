@@ -167,6 +167,7 @@ final class RevealedFeedTests: MacFeedTestCase {
     // Now: the entry hands a revealed feed to the gentle loop, whose failed
     // verify is a layout nudge — the offset never rises, and the row lands.
     func testForcedVerifyFailuresNeverJoltARevealedFeed() {
+        NativeFeedView._testForceTable = false // the stack's pin loops
         let (model, thread) = makeModel(history())
         let sv = mount(model, thread)
         let before = offset(sv)

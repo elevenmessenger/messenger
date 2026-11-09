@@ -388,6 +388,14 @@ open with the note itself) carry the 🤖 on their first line.
   invite check) — messages, uploads, blob downloads, unfurl, push subscribe.
 - **Pull pure logic into a testable module** rather than burying it in DOM code,
   then test it (see `format.js`/`ui.js` + `test/*.mjs`).
+- 🤖 **The Mac transcript is an AppKit table** (`ios/LChatMac/FeedTableView.swift`,
+  `docs/feed-engine-spec.md`): SwiftUI rows in `NSHostingController` cells, keyed
+  on `Message.viewID`. A row reports its own height, so nothing has to know what
+  can grow. Rows live outside `NativeFeedView`'s SwiftUI tree, so anything a row
+  reads from the environment is handed over in `tableTranscript`, and anything a
+  row draws that can change belongs in its key. The SwiftUI stack stays for one
+  release as the way back (`defaults write com.elevenmessenger.messenger.mac
+  feedEngine stack`), then goes.
 - 🤖 **Mac feed performance is checked by hand, every time** (there is no CI): a
   PR touching `NativeFeedView`, `ChatFeedModel`, `RootView` or a theme runs
   `./tools/dev test macfeed` (its perf gates included) and pastes the
@@ -751,6 +759,8 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  (empty keychain) — a window shows for ~10s.
                                    #  T narrows it: FeedPerfGateTests, Class/testName.
                                    #  Includes the perf GATES (docs/performance.md).
+./tools/dev test iosfeed [T…]      # iPhone feed tests (ios/LChatFeedTests): the real
+                                   #  StockChatFeed in a simulator over a fake model.
 ./tools/dev perf mac [T…] [--against <sha>]
                                    # Mac feed perf matrix (docs/performance.md): main-
                                    #  thread CPU ms + rows built per trigger × theme ×

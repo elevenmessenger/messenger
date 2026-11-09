@@ -154,7 +154,8 @@ struct ServerSettingsSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle(store.instance.hostLabel)
+            // 🤖 By name, never the address (SpaceNaming).
+            .navigationTitle(store.instanceName.isEmpty ? store.instance.displayName : store.instanceName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 // "Done" becomes "Save" the moment the name is edited — no

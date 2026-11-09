@@ -567,6 +567,17 @@ public struct LChatAPI {
         return Self.chosenName(r.name, nameSet: r.name_set)
     }
 
+    /// 🤖 Whether this space's links apex serves short invite links
+    /// (docs/short-links.md) — a yes/no only: the short form itself comes from
+    /// the instance origin + the compiled apex list (InviteLink.swift), so a
+    /// lying server can't steer an invite's secret anywhere else. False on any
+    /// failure, which just means a long link.
+    public func shortLinksLive() async -> Bool {
+        struct Resp: Codable { let short_links: Bool? }
+        let r = try? await getJSON("/api/group", Resp.self, authed: false)
+        return r?.short_links == true
+    }
+
     /// Public per-instance branding: the display name ("" when never named —
     /// see groupName) plus whether a server photo is set. Both are public
     /// (shown during add-a-chat, before any key exists). `sealed` tells a

@@ -1,0 +1,10 @@
+{
+  "date": "2026-11-05",
+  "operator": "Paul Campbell",
+  "window": "13:00–13:25 UTC",
+  "why": "drained kepler's router ahead of its Carloku reinstall, undid the drain when spaces went unavailable, and read elevenbox's router log and memory limits to find the cause (an out-of-memory kill)",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1613",
+    "https://github.com/elevenmessenger/messenger/pull/1611"
+  ]
+}

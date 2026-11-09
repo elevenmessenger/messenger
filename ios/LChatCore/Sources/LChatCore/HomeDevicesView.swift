@@ -1,17 +1,27 @@
 import SwiftUI
 
-// 🤖 "Your devices" — the web's account-menu list (home.js § your devices),
-// one copy for iOS and the Mac. Every device whose own wrap can open the
-// saved list, oldest first, this one marked. Removing another device makes
-// it stick (HomeSync.removeDevice): it's signed out of Eleven and needs
-// approving again; removing THIS one is signing out, which the host owns
-// (with its own only-way-in guard). Feedback is inline; the only modal is
-// the platform's own are-you-sure, as for Sign out.
+// 🤖 "Ways to unlock" (was "Your devices") — the web's account-menu screen
+// (home.js § your devices / phrase sign-in G), one model for iOS and the
+// Mac; the view is WaysToUnlockView (PhraseFlows.swift). Every device whose
+// own wrap can open the saved list, oldest first, this one marked; keys in a
+// password manager, each marked by whether it opens the spaces; and the
+// phrase. Removing another device makes it stick (HomeSync.removeDevice):
+// it's signed out of Eleven and needs approving again; removing THIS one is
+// signing out, which the host owns (with its own only-way-in guard).
+// Feedback is inline; the only modal is the platform's own are-you-sure.
 
 @MainActor
 public final class HomeDevicesModel: ObservableObject {
     @Published public private(set) var rows: [HomeDeviceRemoval.Row] = []
     @Published public private(set) var others = 0
+    @Published public private(set) var passwordManager: [HomeSync.PasswordManagerKey] = []
+    @Published public private(set) var hasPhrase = false
+    @Published public private(set) var phraseAdded: Double = 0
+    /// Keys-map entries in the vault — the remove-phrase guard's "something
+    /// else can open the spaces" (home.js unlockCount).
+    @Published public private(set) var unlockCount = 0
+    /// The spaces are open here AND saved — what cutting a new key needs.
+    @Published public private(set) var canMakePhrase = false
     @Published public private(set) var loading = false
     @Published public private(set) var busyID: String?
     /// The inline result line, and whether it's an error.
@@ -24,9 +34,14 @@ public final class HomeDevicesModel: ObservableObject {
         loading = true
         defer { loading = false }
         do {
-            let r = try await HomeSync.deviceRows()
-            rows = r.rows
-            others = r.others
+            let w = try await HomeSync.unlockWays()
+            rows = w.rows
+            others = w.others
+            passwordManager = w.passwordManager
+            hasPhrase = w.hasPhrase
+            phraseAdded = w.phraseAdded
+            unlockCount = w.unlockCount
+            canMakePhrase = w.saved && HomeSessionStore.load()?.dek != nil
         } catch {
             say("Couldn’t load your devices — check your connection and try again.", error: true)
         }
@@ -46,6 +61,39 @@ public final class HomeDevicesModel: ObservableObject {
         await load()
     }
 
+    /// The web's startRemovePhrase guard, run BEFORE any confirm step: when
+    /// the phrase is the only key in the vault, removing it would leave the
+    /// spaces unopenable — say so instead of asking "it's really you" for a
+    /// removal that can't happen. False = refused (the line is showing).
+    public func phraseRemovable() -> Bool {
+        guard unlockCount >= 2 else {
+            say(PhraseError.lastWayInLine, error: true)
+            return false
+        }
+        return true
+    }
+
+    /// Remove the phrase with a fresh proof (the host's confirm step got it).
+    public func removePhrase(proof: String) async {
+        guard busyID == nil else { return }
+        busyID = "phrase"
+        defer { busyID = nil }
+        say("Removing…", error: false)
+        do {
+            try await HomeSync.removePhrase(proof: proof)
+            say("Removed.", error: false)
+        } catch let e as PhraseError {
+            if e == .confirm || e == .wrongAccount { HomeCeremonyProof.drop() }
+            say(e.removeMessage, error: true)
+        } catch {
+            say("Couldn’t remove it.", error: true)
+        }
+        await load()
+    }
+
+    /// A success line after a sheet closes ("Your phrase is saved.").
+    public func flash(_ s: String) { say(s, error: false) }
+
     private func say(_ s: String, error: Bool) {
         status = s
         statusIsError = error
@@ -56,95 +104,5 @@ public final class HomeDevicesModel: ObservableObject {
         guard n > 0 else { return nil }
         return n == 1 ? "1 other way to unlock is set up, too."
             : "\(n.formatted()) other ways to unlock are set up, too."
-    }
-}
-
-public struct HomeDevicesView: View {
-    @ObservedObject var model: HomeDevicesModel
-    /// "This iPhone" / "This Mac".
-    let deviceNoun: String
-    /// Removing this device = signing out; the host runs its own sign-out
-    /// (and its only-way-in confirmation).
-    let onSignOutHere: () -> Void
-    @State private var confirming: HomeDeviceRemoval.Row?
-
-    public init(model: HomeDevicesModel, deviceNoun: String = HomeDeviceKey.deviceNoun,
-                onSignOutHere: @escaping () -> Void) {
-        self.model = model
-        self.deviceNoun = deviceNoun
-        self.onSignOutHere = onSignOutHere
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Signing in proves it’s you. These devices hold the key that opens your saved spaces.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if model.loading && model.rows.isEmpty {
-                ProgressView().frame(maxWidth: .infinity)
-            } else if model.rows.isEmpty {
-                Text("No devices keep a key to your spaces yet.")
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(model.rows) { row in
-                        rowView(row)
-                        if row.id != model.rows.last?.id { Divider() }
-                    }
-                }
-            }
-            if let line = HomeDevicesModel.othersLine(model.others) {
-                Text(line).font(.footnote).foregroundStyle(.secondary)
-            }
-            if let status = model.status {
-                Text(status)
-                    .font(.callout)
-                    .foregroundStyle(model.statusIsError ? Color.red : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .task { await model.load() }
-        .confirmationDialog(confirming.map { "Remove \($0.label)?" } ?? "",
-                            isPresented: Binding(get: { confirming != nil },
-                                                 set: { if !$0 { confirming = nil } }),
-                            titleVisibility: .visible,
-                            presenting: confirming) { row in
-            Button("Remove", role: .destructive) { Task { await model.remove(row) } }
-            Button("Keep", role: .cancel) {}
-        } message: { _ in
-            Text(HomeRemoval.confirmMessage())
-        }
-    }
-
-    @ViewBuilder private func rowView(_ row: HomeDeviceRemoval.Row) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.label).fontWeight(.semibold)
-                if let sub = subline(row) {
-                    Text(sub).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 8)
-            if model.busyID == row.id {
-                ProgressView()
-            } else if row.current {
-                Button("Sign out", action: onSignOutHere)
-                    .accessibilityLabel("Sign out of this \(deviceNoun)")
-            } else {
-                Button("Remove") { confirming = row }
-                    .disabled(model.busyID != nil)
-                    .accessibilityLabel("Remove \(row.label)")
-            }
-        }
-        .padding(.vertical, 8)
-    }
-
-    private func subline(_ row: HomeDeviceRemoval.Row) -> String? {
-        if row.current { return "This \(deviceNoun)" }
-        guard row.added > 0 else { return nil }
-        let d = Date(timeIntervalSince1970: row.added / 1000)
-        return "Added " + d.formatted(date: .abbreviated, time: .omitted)
     }
 }

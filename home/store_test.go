@@ -775,6 +775,110 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 		}
 	})
 
+	// 🤖 Phrase sign-in: the row and the blob move together, every refusal
+	// leaves both untouched, and the phrase counts as a way in.
+	t.Run("Phrase", func(t *testing.T) {
+		st := newStore(t)
+		if err := st.createUser("u1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.createUser("u2"); err != nil {
+			t.Fatal(err)
+		}
+		v1, _, err := st.putBlob("u1", []byte("one"), "0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := st.phraseFor("u1"); err != nil || found {
+			t.Fatalf("phraseFor before: found=%v err=%v", found, err)
+		}
+		recA := phraseRecord{LookupID: "lookup-a", Pubkey: "pub-a", Version: phraseVersion, CreatedAt: 100}
+
+		// Stale If-Match: conflict with the current version, nothing written.
+		if cur, err := st.setPhrase("u1", recA, []byte("two"), "999"); !errors.Is(err, errPhraseVaultConflict) || cur != v1 {
+			t.Fatalf("stale setPhrase: want conflict at %q, got %q %v", v1, cur, err)
+		}
+		if _, _, found, _ := st.phraseUser("lookup-a"); found {
+			t.Fatal("a refused setPhrase left the phrase resolvable")
+		}
+		v2, err := st.setPhrase("u1", recA, []byte("two"), v1)
+		if err != nil {
+			t.Fatalf("setPhrase: %v", err)
+		}
+		if data, cur, _, _ := st.getBlob("u1"); string(data) != "two" || cur != v2 {
+			t.Fatalf("blob after setPhrase: %q at %q, want two at %q", data, cur, v2)
+		}
+		if uid, rec, found, err := st.phraseUser("lookup-a"); err != nil || !found || uid != "u1" || rec != recA {
+			t.Fatalf("phraseUser: %q %+v %v %v", uid, rec, found, err)
+		}
+		if rec, found, _ := st.phraseFor("u1"); !found || rec != recA {
+			t.Fatalf("phraseFor: %+v %v", rec, found)
+		}
+
+		// The same lookup id can't attach to another account.
+		if _, _, err := st.putBlob("u2", []byte("u2"), "0"); err != nil {
+			t.Fatal(err)
+		}
+		_, u2ver, _, _ := st.getBlob("u2")
+		if _, err := st.setPhrase("u2", recA, []byte("u2b"), u2ver); !errors.Is(err, errPhraseTaken) {
+			t.Fatalf("taken: want errPhraseTaken, got %v", err)
+		}
+		if data, _, _, _ := st.getBlob("u2"); string(data) != "u2" {
+			t.Fatalf("a refused taken-phrase wrote the blob: %q", data)
+		}
+
+		// Replace: the old lookup id stops resolving.
+		recB := phraseRecord{LookupID: "lookup-b", Pubkey: "pub-b", Version: phraseVersion, CreatedAt: 200}
+		v3, err := st.setPhrase("u1", recB, []byte("three"), v2)
+		if err != nil {
+			t.Fatalf("replace: %v", err)
+		}
+		if _, _, found, _ := st.phraseUser("lookup-a"); found {
+			t.Fatal("the replaced phrase still resolves")
+		}
+		if uid, _, found, _ := st.phraseUser("lookup-b"); !found || uid != "u1" {
+			t.Fatal("the new phrase doesn't resolve")
+		}
+		// The released lookup id may now attach elsewhere.
+		if _, err := st.setPhrase("u2", recA, []byte("u2c"), u2ver); err != nil {
+			t.Fatalf("released lookup id on another account: %v", err)
+		}
+
+		// u1's only way in is now the phrase: removing it is the last-method guard.
+		if _, err := st.removePhrase("u1", []byte("four"), v3); !errors.Is(err, errLastMethod) {
+			t.Fatalf("remove last way in: want errLastMethod, got %v", err)
+		}
+		if conflict, err := st.insertEmailAnchor("u1", "mail-1"); err != nil || conflict {
+			t.Fatal(err)
+		}
+		// …and with the phrase present, the email anchor isn't the last way in.
+		if conflict, err := st.insertSiwaAnchor("u1", "siwa-1"); err != nil || conflict {
+			t.Fatal(err)
+		}
+		if deleted, last, err := st.deleteSiwaAnchor("u1", "siwa-1"); err != nil || !deleted || last {
+			t.Fatalf("drop siwa beside email+phrase: %v %v %v", deleted, last, err)
+		}
+		if cur, err := st.removePhrase("u1", []byte("four"), "999"); !errors.Is(err, errPhraseVaultConflict) || cur != v3 {
+			t.Fatalf("stale removePhrase: %q %v", cur, err)
+		}
+		v4, err := st.removePhrase("u1", []byte("four"), v3)
+		if err != nil {
+			t.Fatalf("removePhrase: %v", err)
+		}
+		if data, cur, _, _ := st.getBlob("u1"); string(data) != "four" || cur != v4 {
+			t.Fatalf("blob after remove: %q %q", data, cur)
+		}
+		if _, _, found, _ := st.phraseUser("lookup-b"); found {
+			t.Fatal("a removed phrase still resolves")
+		}
+		if _, err := st.removePhrase("u1", []byte("five"), v4); !errors.Is(err, errNoPhrase) {
+			t.Fatalf("remove again: want errNoPhrase, got %v", err)
+		}
+		if deleted, last, err := st.deleteEmailAnchor("u1", "mail-1"); err != nil || deleted || !last {
+			t.Fatalf("with the phrase gone, the email is the last way in again: %v %v %v", deleted, last, err)
+		}
+	})
+
 	// Ceremony proofs deliberately have no contract entry: they left the store
 	// entirely — stateless HMAC tokens, tested in stateless_test.go.
 }

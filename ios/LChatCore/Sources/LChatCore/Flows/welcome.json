@@ -562,6 +562,132 @@
           "say": "You're all set. 👍 I'm here whenever you want me — just say hello, or type `/` to see what I can do."
         }
       ],
+      "auto": "phrase-nudge"
+    },
+    {
+      "id": "phrase-nudge",
+      "entries": [
+        {
+          "if": "done",
+          "goto": "welcome-end"
+        },
+        {
+          "if": "!phraseNudge",
+          "goto": "welcome-end"
+        },
+        {
+          "if": "!native",
+          "goto": "phrase-nudge-web"
+        },
+        {
+          "if": {
+            "all": [
+              "vars.phraseOpened",
+              "bridge.hasPhrase"
+            ]
+          },
+          "recordIfNew": {
+            "label": "",
+            "value": "made"
+          },
+          "sayIfNew": "Done. Your phrase can now open your spaces on any device. I never see it, so keep it somewhere safe.",
+          "goto": "welcome-end"
+        }
+      ],
+      "settle": {
+        "when": {
+          "all": [
+            "vars.phraseOpened",
+            "bridge.hasPhrase"
+          ]
+        }
+      },
+      "bubbles": [
+        {
+          "text": "One last thing. Make a secure phrase so you can always get back into your spaces, even if you lose this device — not even I keep a spare.",
+          "key": "q-phrase-intro"
+        },
+        {
+          "text": "A phrase is a spare key that only you keep: a few words your password manager can save. Want to make one? It takes a minute.",
+          "key": "q-phrase"
+        }
+      ],
+      "chips": [
+        {
+          "label": "Make a phrase",
+          "advancing": false,
+          "set": {
+            "vars.phraseOpened": true
+          },
+          "effect": {
+            "verb": "makePhrase"
+          }
+        },
+        {
+          "label": "Not now",
+          "spent": "Not now",
+          "effect": {
+            "verb": "snoozePhraseNudge"
+          },
+          "record": {
+            "label": "",
+            "value": "later"
+          },
+          "say": "No problem. You can make one any time from Ways to unlock.",
+          "goto": "welcome-end"
+        }
+      ]
+    },
+    {
+      "id": "phrase-nudge-web",
+      "entries": [
+        {
+          "if": "done.phrase-nudge",
+          "goto": "welcome-end"
+        }
+      ],
+      "bubbles": [
+        {
+          "text": "One last thing. Make a secure phrase so you can always get back into your spaces, even if you lose this device — not even I keep a spare.",
+          "key": "q-phrase-intro"
+        },
+        {
+          "text": "A phrase is a spare key that only you keep: a few words your password manager can save. Want to make one? It takes a minute.",
+          "key": "q-phrase"
+        }
+      ],
+      "chips": [
+        {
+          "label": "Make a phrase",
+          "spent": "Make a phrase",
+          "effect": {
+            "verb": "makePhrase"
+          },
+          "record": {
+            "step": "phrase-nudge",
+            "label": "",
+            "value": "opened"
+          },
+          "goto": "welcome-end"
+        },
+        {
+          "label": "Not now",
+          "spent": "Not now",
+          "effect": {
+            "verb": "snoozePhraseNudge"
+          },
+          "record": {
+            "step": "phrase-nudge",
+            "label": "",
+            "value": "later"
+          },
+          "say": "No problem. You can make one any time from Ways to unlock.",
+          "goto": "welcome-end"
+        }
+      ]
+    },
+    {
+      "id": "welcome-end",
       "end": true
     }
   ]

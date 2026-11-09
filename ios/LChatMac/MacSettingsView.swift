@@ -60,7 +60,7 @@ struct MacSettingsView: View {
             Section("Profile") {
                 Picker("Space", selection: $selectedInstanceID) {
                     ForEach(app.instances) { inst in
-                        Text(inst.displayName).tag(Optional(inst.id))
+                        Text(app.instances.pickerLabel(for: inst)).tag(Optional(inst.id)) // address only for twins
                     }
                 }
                 .disabled(savingPhoto)

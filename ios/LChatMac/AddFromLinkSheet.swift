@@ -33,6 +33,9 @@ struct AddFromLinkSheet: View {
     // Set by the warning step's "Continue without signing in": the confirm
     // step's copy then says what's true (this Mac only).
     @State private var chosenAnonymous = false
+    // 🤖 The pasted invite's space by its own name + photo (its public
+    // branding, read from the destination — not the link), never its address.
+    @StateObject private var preview = InviteSpacePreview()
 
     /// The browser handoff's pre-fill (onOpenURL / the universal link stash
     /// the validated link; see LChatMacApp): consumed once, so a later manual
@@ -51,9 +54,8 @@ struct AddFromLinkSheet: View {
 
     private var trimmed: String { link.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var linkValid: Bool { parseJoinLink(trimmed) != nil }
-    private var host: String {
-        parseJoinLink(trimmed).flatMap { URL(string: $0.origin)?.host } ?? "this space"
-    }
+    private var origin: String? { parseJoinLink(trimmed)?.origin }
+    private var spaceName: String { linkValid ? preview.name : "" }
     private var accountState: AddLinkAccountState {
         AddLinkAccountState(sessionExists: signIn.sessionExists, sessionSealed: signIn.sessionSealed)
     }
@@ -86,6 +88,41 @@ struct AddFromLinkSheet: View {
         // phase only after the account peek.
         .onChange(of: signIn.sessionExists) { _, _ in proceedAfterSignIn() }
         .onChange(of: signIn.phase) { _, _ in proceedAfterSignIn() }
+        .task(id: origin) { await preview.load(origin: origin) }
+    }
+
+    // ---- the space's face + the anti-spoofing line ---------------------------
+
+    /// Once a valid link names a space we can read: its photo + name, so the
+    /// member sees WHICH space before joining.
+    @ViewBuilder private var spaceChip: some View {
+        if linkValid, !preview.name.isEmpty {
+            HStack(spacing: 10) {
+                if let data = preview.photo, let image = NSImage(data: data) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 32, height: 32)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .accessibilityHidden(true)
+                }
+                Text(preview.name)
+                    .font(.body.weight(.semibold))
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    /// Quiet, and only for a space outside Eleven's own hosting (custom domain
+    /// / self-hosted) — where its address is worth a glance (SpaceNaming).
+    @ViewBuilder private var whereLine: some View {
+        let line = linkValid ? (origin.map { SpaceNaming.whereLine(origin: $0) } ?? "") : ""
+        if !line.isEmpty {
+            Text(line)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // ---- the plain confirm (signed in, or anonymous by choice) --------------
@@ -94,10 +131,12 @@ struct AddFromLinkSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add a space from a link")
                 .font(.headline)
+            spaceChip
             Text(hint ?? confirmBody)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            whereLine
             linkField
             errorLine
             HStack {
@@ -125,7 +164,7 @@ struct AddFromLinkSheet: View {
         // reached signed out by choosing to (the warning step), and then the
         // copy says exactly that.
         let state: AddLinkAccountState = chosenAnonymous ? .signedOut : accountState
-        return linkValid ? AddFromLinkCopy.body(host: host, device: "Mac", state: state)
+        return linkValid ? AddFromLinkCopy.body(spaceName: spaceName, device: "Mac", state: state)
                          : AddFromLinkCopy.pasteBody(device: "Mac", state: state)
     }
 
@@ -139,11 +178,13 @@ struct AddFromLinkSheet: View {
                 Spacer()
                 moreMenu
             }
-            Text(hint ?? (linkValid ? AddFromLinkCopy.signInFirstBody(host: host)
+            spaceChip
+            Text(hint ?? (linkValid ? AddFromLinkCopy.signInFirstBody(spaceName: spaceName)
                                     : AddFromLinkCopy.signInFirstPasteBody))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            whereLine
             linkField
             if case .failed(let msg) = signIn.phase {
                 Label(msg, systemImage: "exclamationmark.triangle")
@@ -203,7 +244,7 @@ struct AddFromLinkSheet: View {
             Label(AddFromLinkCopy.withoutSigningInTitle, systemImage: "exclamationmark.triangle")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text(AddFromLinkCopy.withoutSigningInBody(host: host, device: "Mac"))
+            Text(AddFromLinkCopy.withoutSigningInBody(spaceName: spaceName, device: "Mac"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -225,7 +266,7 @@ struct AddFromLinkSheet: View {
     }
 
     private var linkField: some View {
-        TextField("https://…/join/…", text: $link)
+        TextField("https://11ch.at/…", text: $link)
             .textFieldStyle(.roundedBorder)
             .disabled(busy)
             .onSubmit { if step == .confirm { add() } }

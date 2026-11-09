@@ -87,7 +87,7 @@ final class ContributeUITests: XCTestCase {
         let allow = springboard.alerts.buttons["Allow"].firstMatch
         if allow.waitForExistence(timeout: 4) { allow.tap() }
         app.activate()
-        let space = app.staticTexts["127.0.0.1"].firstMatch
+        let space = app.staticTexts["Unnamed space"].firstMatch // an unnamed dev server
         if space.waitForExistence(timeout: 15) { space.tap() }
         let row = app.staticTexts["Contribute"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 25), app.debugDescription)

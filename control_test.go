@@ -1218,3 +1218,61 @@ func TestAddInstanceSetupLinkPublicFallback(t *testing.T) {
 		t.Errorf("error should name both paths: %v", res2.SetupErr)
 	}
 }
+
+// readopt (the undo for a Carloku fleet move) puts a removed space back
+// LOSSLESSLY: every key of its kept env survives — add-instance would
+// rewrite the file and drop the push-relay token and any `lchat env set`
+// key — its live build is kept, and no setup invite is minted.
+func TestAddInstanceReadoptKeepsTheEnvAndBuild(t *testing.T) {
+	reg := controlTestEnv(t)
+	const host = "kept.example.com"
+	var calls []string
+	systemctl = func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+	confirmPublicReady = func(h, _ string) { calls = append(calls, "confirm "+h) }
+
+	// What `lchat remove` leaves behind: the env file and the live link.
+	kept := map[string]string{
+		"LCHAT_ADMIN_TOKEN":      "kept-admin-token",
+		"LCHAT_PUSH_RELAY_URL":   "https://push.example.com",
+		"LCHAT_PUSH_RELAY_TOKEN": "kept-relay-token",
+		"LCHAT_FETCH_URL":        "https://fetch.example.com",
+	}
+	if err := writeEnvFile(filepath.Join(instanceDataDir, host+".env"), kept); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "old")
+	writeFakeBinary(t, src, "old-binary")
+	if err := stageVersion(src, "old1111"); err != nil {
+		t.Fatal(err)
+	}
+	if err := pointLive(host, "old1111"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := addInstance(reg, addInstanceOpts{Host: host, AdminToken: "kept-admin-token", Hibernate: true, Readopt: true})
+	if err != nil {
+		t.Fatalf("readopt: %v", err)
+	}
+	if res.SetupLink != "" || res.SetupErr != nil {
+		t.Errorf("readopt minted a setup link: %q, %v", res.SetupLink, res.SetupErr)
+	}
+	got, err := readEnvFile(filepath.Join(instanceDataDir, host+".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range kept {
+		if got[k] != v {
+			t.Errorf("env %s = %q after readopt, want the kept %q", k, got[k], v)
+		}
+	}
+	rt, err := reg.get(host)
+	if err != nil || rt == nil || rt.Status != "ready" || !rt.Hibernate {
+		t.Fatalf("route = %+v, %v; want a ready hibernating route", rt, err)
+	}
+	if v, _ := liveVersion(host); v != "old1111" || rt.Version != "old1111" {
+		t.Errorf("live = %q, route version = %q; want the kept old1111", v, rt.Version)
+	}
+}

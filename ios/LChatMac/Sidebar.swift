@@ -112,7 +112,7 @@ struct Sidebar: View {
         }
         .sheet(isPresented: $showApprove) { MacApproveDeviceSheet(inbox: approvals) }
         .sheet(isPresented: $showDevices) {
-            MacYourDevicesSheet {
+            MacWaysToUnlockSheet(doors: signOut.phraseDoors) {
                 showDevices = false
                 Task {
                     soleWayIn = await HomeSync.isSoleWayIn()
@@ -124,11 +124,11 @@ struct Sidebar: View {
 
     private func icon(_ chat: SavedChat) -> some View {
         ServerIcon(
-            initial: app.initials()[chat.id] ?? "?",
+            initial: app.initials()[chat.id] ?? "",
             image: app.avatars[chat.id],
             hue: app.hue(for: chat.id),
             selected: app.selection == chat.id,
-            tooltip: app.serverName(chat)
+            tooltip: app.pickerLabel(chat) // + the address only for a twin
         ) { app.selection = chat.id }
         .opacity(dragging?.id == chat.id ? 0.5 : 1)
         .contextMenu {
@@ -218,9 +218,10 @@ struct Sidebar: View {
                 // 🤖 An unlocked Mac can approve this account's new devices.
                 if session.dek != nil {
                     Button("Approve a new device…") { showApprove = true }
-                    // 🤖 Every device that can open the saved spaces, with
-                    // Remove (it sticks: signed out, approve again).
-                    Button("Your devices…") { showDevices = true }
+                    // 🤖 Ways to unlock (was "Your devices…"): every device,
+                    // password-manager key and phrase that opens the saved
+                    // spaces; device Remove sticks (signed out, approve again).
+                    Button(PhraseCopy.t("manage.menu") + "…") { showDevices = true }
                 }
                 Button("Sign Out…") {
                     // Look first: if this Mac is the vault's only way in,
@@ -274,7 +275,7 @@ struct Sidebar: View {
 
     private func menuRowLabel(_ chat: SavedChat) -> some View {
         Label {
-            Text(app.serverName(chat))
+            Text(app.pickerLabel(chat))
         } icon: {
             if let icon = menuIcon(chat) { Image(nsImage: icon) }
         }
@@ -311,8 +312,10 @@ struct Sidebar: View {
     // Per-instance branding for the rail: the friendly name (icon initial + tooltip)
     // and the server photo. /api/group is public (no token) — name + whether a photo
     // is set are server-known metadata, not E2EE content — so this works for
-    // new-format chats too (where `session` is nil). Falls back to the host until it
-    // loads. Only fetches the photo bytes when /api/group says one exists, and skips
+    // new-format chats too (where `session` is nil). Until it loads (or for a sealed
+    // space) serverName falls back to the decrypted native name, then "Unnamed
+    // space" — never the host (SpaceNaming).
+    // Only fetches the photo bytes when /api/group says one exists, and skips
     // instances whose photo we already have, unless an embedded upload/removal
     // explicitly requests fresh branding for that origin.
     private func loadNames(onlyOrigin: String? = nil, refreshAvatars: Bool = false) async {
@@ -365,15 +368,28 @@ private struct ServerIcon: View {
                     .frame(width: 46, height: 46)
                     .clipShape(shape)
             } else {
-                Text(initial)
-                    .font(.title3.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .background(shape.fill(Color(hue: hue, saturation: 0.55, brightness: 0.78)))
+                // 🤖 No name yet → a neutral glyph, not letters from the address.
+                Group {
+                    if initial.isEmpty {
+                        Image(systemName: "bubble.left.and.bubble.right.fill").font(.body)
+                    } else {
+                        Text(initial)
+                            .font(.title3.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                    }
+                }
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background(shape.fill(Color(hue: hue, saturation: 0.55, brightness: 0.78)))
             }
         }
+            // The icon is a tap target with no text of its own — VoiceOver
+            // reads the space's name (the same one the tooltip shows).
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(tooltip)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { action() }
             .frame(maxWidth: .infinity)
             .overlay(alignment: .leading) {
                 // Discord-style selection pill: flush against the rail's left edge,

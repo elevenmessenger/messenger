@@ -75,6 +75,31 @@ public final class ElevenConversationModel: ObservableObject {
     /// the plans page is home's, outside the app, and that's where choosing
     /// a plan happens (an accepted App Store trade, Paul 2026-10-03).
     public var openExternalURL: ((URL) -> Void)?
+    /// 🤖 The welcome's phrase nudge "Make a phrase" chip: the host presents
+    /// the make-a-phrase sheet in place (PhraseMakeSheet) and reports back
+    /// through phraseSheetFinished — the beat's settle carries on from there.
+    public var makePhrase: (() -> Void)?
+    /// Set once the host's sheet saved a phrase (the beat's bridge.hasPhrase).
+    private var phraseSaved = false
+
+    /// The host's report from the make-a-phrase sheet.
+    public func phraseSheetFinished(saved: Bool) {
+        if saved { phraseSaved = true }
+    }
+
+    /// 🤖 "Not now" quiets the nudge for 30 days on this device (decision 5).
+    nonisolated static let phraseNudgeSnoozeKey = "phrase_nudge_until"
+    nonisolated static let phraseNudgeSnooze: TimeInterval = 30 * 24 * 60 * 60
+
+    /// Due when this device's own wrap is the vault's ONE way in, home lists
+    /// no phrase, and it isn't snoozed — the web's soleUnlockIsThisBrowser,
+    /// read natively (the app holds the account's vault; the space never does).
+    nonisolated static func phraseNudgeDue(_ ways: HomeSync.UnlockWays, now: Date = Date(),
+                               defaults: UserDefaults = .standard) -> Bool {
+        if defaults.double(forKey: phraseNudgeSnoozeKey) > now.timeIntervalSince1970 { return false }
+        return ways.saved && !ways.hasPhrase && ways.unlockCount == 1
+            && ways.rows.count == 1 && (ways.rows.first?.current ?? false)
+    }
     /// Home's plans page for this space, settled before the setup flow runs
     /// (nil = no plans beat: paid / demo / self-hosted, or no home origin).
     var plansURL: URL?
@@ -178,6 +203,18 @@ public final class ElevenConversationModel: ObservableObject {
         // the free tier said plainly and the paid plans talked through from
         // the live price book — the web's apps/setup.js fetchPlanBook twin.
         // Settled before the engine starts so every getter stays synchronous.
+        // 🤖 The welcome's trailing phrase nudge (welcome.flow.js
+        // phrase-nudge): settled before the engine starts so the getter stays
+        // synchronous; a host with no sheet wired never offers it.
+        if appId == "welcome" {
+            var due = false
+            if makePhrase != nil, HomeSessionStore.load()?.dek != nil,
+               let ways = try? await HomeSync.unlockWays() {
+                due = Self.phraseNudgeDue(ways)
+            }
+            env.flags["phraseNudge"] = .bool(due)
+            env.live["bridge.hasPhrase"] = { [weak self] in .bool(self?.phraseSaved ?? false) }
+        }
         if appId == "setup" {
             let beat = await loadPlanBeat(api: api)
             env.live["bridge.plansOffered"] = { .bool(beat.offered) }
@@ -613,6 +650,13 @@ extension ElevenConversationModel: FlowIO {
             return .null
         case "openQuickForm":
             openQuickForm?()
+            return .null
+        case "makePhrase":
+            makePhrase?()
+            return .null
+        case "snoozePhraseNudge":
+            UserDefaults.standard.set(Date().timeIntervalSince1970 + Self.phraseNudgeSnooze,
+                                      forKey: Self.phraseNudgeSnoozeKey)
             return .null
         default:
             return .null // unknown/web-only verbs are quiet no-ops natively

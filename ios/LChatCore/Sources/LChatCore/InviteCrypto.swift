@@ -66,13 +66,21 @@ public enum InviteCrypto {
         return HMAC<SHA256>.isValidAuthenticationCode(macData, authenticating: pubData, using: SymmetricKey(data: keyData))
     }
 
-    /// invite.js buildInviteFragment: "e1.<T>" or "e1.<T>~<encoded name>".
-    /// "~" is escaped in the name (unlike encodeURIComponent) so it can never
-    /// collide with the slot separator — the web builder does the same.
-    public static func fragment(_ tB64: String, name: String) -> String {
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-_.!*'()") // encodeURIComponent's survivors, minus "~"
+    /// invite.js buildInviteFragment: "e1.<T>", "e1.<T>~<encoded name>", or
+    /// "e1.<T>~<encoded name>~<branding key>" (name slot kept, possibly empty,
+    /// whenever b is present). "~" is escaped in the name (unlike
+    /// encodeURIComponent) so it can never collide with the slot separator —
+    /// the web builder does the same.
+    public static func fragment(_ tB64: String, name: String, b: String = "") -> String {
+        // ASCII only, exactly encodeURIComponent's survivors minus "~":
+        // CharacterSet.alphanumerics would pass "ë" through unescaped where
+        // the web encodes it.
+        var allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        allowed.insert(charactersIn: "-_.!*'()")
         let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
-        return "e1." + tB64 + (encoded.isEmpty ? "" : "~" + encoded)
+        var f = "e1." + tB64
+        if !encoded.isEmpty || !b.isEmpty { f += "~" + encoded }
+        if !b.isEmpty { f += "~" + b }
+        return f
     }
 }

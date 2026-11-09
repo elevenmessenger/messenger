@@ -5,7 +5,12 @@ import {
   buildInviteFragment,
   hasInviteFingerprint,
   INVITE_PREFIX,
+  SHORT_LINK_APEXES,
+  shortInviteBase,
+  buildInviteLink,
+  parseInviteLink,
 } from "../web/static/invite.js";
+import { readFileSync } from "node:fs";
 
 let failures = 0;
 async function test(name, fn) {
@@ -117,6 +122,51 @@ await test("branding key: new builders escape ~ so names with ~ round-trip besid
     name: "Zoë ~ ✨",
     b: "k3m7p2qx4f",
   });
+});
+
+// ---- 🤖 short invite links: the shared vector contract ----------------------
+const V = JSON.parse(readFileSync(new URL("./invite-links.vectors.json", import.meta.url), "utf8"));
+
+await test("short links: the compiled apex list matches the vectors", () => {
+  assert.deepEqual(SHORT_LINK_APEXES, V.apexes);
+});
+
+for (const v of V.short_base) {
+  await test(`shortInviteBase(${v.origin}) = ${JSON.stringify(v.base)}`, () => {
+    assert.equal(shortInviteBase(v.origin), v.base);
+  });
+}
+
+for (const v of V.parse) {
+  await test(`parseInviteLink(${JSON.stringify(v.link)})${v.invalid ? " rejects" : ""}`, () => {
+    const p = parseInviteLink(v.link);
+    if (v.invalid) return assert.equal(p, null);
+    assert.ok(p, "should parse");
+    assert.equal(p.origin, v.origin);
+    assert.equal(p.joinURL, v.join_url);
+    assert.equal(p.short, v.short);
+    // The expanded join URL reads exactly like a long link would.
+    assert.equal(parseInviteLink(p.joinURL).origin, v.origin);
+  });
+}
+
+for (const v of V.build) {
+  await test(`buildInviteLink → ${v.link}`, () => {
+    const link = buildInviteLink({
+      origin: v.origin, shortLinks: v.short_links, T: v.T, name: v.name, b: v.b, hintsSealed: v.hints_sealed,
+    });
+    assert.equal(link, v.link);
+    // Whatever was built parses back to the same space and secret.
+    const p = parseInviteLink(link);
+    assert.equal(p.origin, v.origin);
+    assert.equal(parseInviteFragment(p.fragment).T, v.T);
+  });
+}
+
+await test("short links: the secret never leaves the fragment", () => {
+  const link = buildInviteLink({ origin: "https://cnz.11ch.at", shortLinks: true, T: "Kp3xR9vQ2mWb7nLc4tYh8A", hintsSealed: true });
+  const u = new URL(link);
+  assert.ok(!u.pathname.includes("Kp3x") && !u.search.includes("Kp3x"));
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

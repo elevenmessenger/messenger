@@ -54,11 +54,17 @@ public final class HomeAuth: NSObject {
         }
         // Apple's Swift overlay hands the PRF output back as a SymmetricKey; its
         // raw bytes are exactly what the web feeds HKDF, so byte-compat holds.
-        guard let prfKey = cred.prf?.first else { throw HomeAuthError.noPRF }
-        let prf = prfKey.withUnsafeBytes { Data($0) }
+        let prf = (cred.prf?.first).map { $0.withUnsafeBytes { Data($0) } }
 
         let json = try Self.assertionJSON(cred)
         let fin = try await client.finish(register: false, session: begin.session, credentialJSON: json)
+        // 🤖 A key that signs in but can't unlock (no PRF — many third-party
+        // managers): signed in is still signed in. Finish the ceremony and
+        // hand the session back, so the caller lands it sealed (approve from
+        // a device, or a phrase) instead of a dead end — the web's E/F rule.
+        guard let prf else {
+            throw HomeAuthError.signedInWithoutPRF(token: fin.token, proof: fin.proof)
+        }
         return Result(token: fin.token, proof: fin.proof,
                       credentialID: fin.credential_id, prf: prf)
     }
@@ -174,4 +180,9 @@ extension HomeAuth: ASAuthorizationControllerDelegate, ASAuthorizationController
     }
 }
 
-public enum HomeAuthError: Error { case badOptions, wrongCredential, noPRF }
+public enum HomeAuthError: Error {
+    case badOptions, wrongCredential, noPRF
+    /// 🤖 The login ceremony finished (a session exists) but the key returned
+    /// no PRF, so it can't open the vault: land it like an identity door.
+    case signedInWithoutPRF(token: String, proof: String?)
+}

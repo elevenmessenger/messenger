@@ -44,7 +44,15 @@ MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 SystemCallArchitectures=native
-MemoryMax=256M
+# Hibernated instances the activator wakes run as CHILDREN of the router, in
+# this unit's cgroup — so this cap covers the router plus every woken space,
+# not the router alone. A flat 256M was OOM-killed on 2026-11-05 when a mesh
+# drain moved a dozen spaces onto one box at once; the kill orphaned their S3
+# leases and kept them dark for the 15m lease TTL. Size it to the box instead:
+# MemoryHigh throttles + reclaims first, MemoryMax is the backstop that still
+# leaves headroom for the sibling services.
+MemoryHigh=50%
+MemoryMax=70%
 TasksMax=256
 
 [Install]

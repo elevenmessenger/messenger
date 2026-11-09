@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
   parseJoinReturn, validJoinReturn, stashJoinReturn, readJoinReturnStash,
   parseJoinContext, cleanSpaceName, validIconDataURI, readJoinContextStash,
-  withReturnMarks, validAltHome, forwardJoinURL,
+  withReturnMarks, validAltHome, forwardJoinURL, elevenHosted, joinWhereLine, parseClaimLink,
 } from "../web/static/joinreturn.js";
 
 const OK = "https://chat.example.com/join/abc?su=n1";
@@ -122,4 +122,37 @@ test("forwardJoinURL: the same return, handed to another home", () => {
   // Round-trips through the other home's own parser.
   const back = parseJoinContext(new URL(forwardJoinURL("https://alt.example.org/", { ...ctx, icon: ICON })).hash);
   assert.deepEqual(back, { url: OK, name: "Book club", icon: ICON });
+});
+
+// 🤖 A space goes by its name on screen; the address appears only as the quiet
+// anti-spoofing line, and only for a destination outside Eleven's own hosting.
+test("elevenHosted: the fleet's own domains, https on the default port only", () => {
+  assert.equal(elevenHosted("https://cnz.11ch.at/join/x"), true);
+  assert.equal(elevenHosted("https://test-x.fi.dev.11ch.at/join/x"), true);
+  assert.equal(elevenHosted("https://aqua-dune-54.spaces.elevenmessenger.com/join/x"), true);
+  assert.equal(elevenHosted("https://11ch.at/join/x"), false, "the bare apex is the redirector, not a space");
+  assert.equal(elevenHosted("https://evil11ch.at/join/x"), false, "suffix match is on a label boundary");
+  assert.equal(elevenHosted("https://cnz.11ch.at.evil.com/join/x"), false);
+  assert.equal(elevenHosted("https://try-abc.11relay.com/join/x"), false, "relays front arbitrary servers");
+  assert.equal(elevenHosted("http://cnz.11ch.at/join/x"), false);
+  assert.equal(elevenHosted("https://cnz.11ch.at:8443/join/x"), false);
+  assert.equal(elevenHosted("not a url"), false);
+});
+
+test("joinWhereLine: silent for Eleven-hosted, one plain line otherwise", () => {
+  assert.equal(joinWhereLine("https://cnz.11ch.at/join/abc?su=n"), "");
+  assert.equal(joinWhereLine(OK), "This space lives at chat.example.com.");
+  assert.equal(joinWhereLine("http://localhost:8080/join/abc"), "This space lives at localhost:8080.");
+  assert.equal(joinWhereLine("garbage"), "");
+  assert.ok(!joinWhereLine("https://abc.11ch.at/join/x").includes("11ch.at"), "a sqid address never reaches the card");
+});
+
+test("parseClaimLink: host + a cleaned, display-only name", () => {
+  assert.deepEqual(parseClaimLink("#claim=CNZ.11ch.at"), { host: "cnz.11ch.at", name: "" });
+  assert.deepEqual(parseClaimLink("#claim=cnz.11ch.at&jn=Book%20club"), { host: "cnz.11ch.at", name: "Book club" });
+  assert.deepEqual(parseClaimLink("#claim=cnz.11ch.at&jn=%"), { host: "cnz.11ch.at", name: "" }, "malformed encoding drops the name only");
+  assert.deepEqual(parseClaimLink("#claim=cnz.11ch.at&jn=a%E2%80%AEb"), { host: "cnz.11ch.at", name: "ab" }, "bidi controls stripped");
+  assert.deepEqual(parseClaimLink("#claim=cnz.11ch.at:8443"), { host: "", name: "" }, "no ports");
+  assert.deepEqual(parseClaimLink("#claim=cnz.11ch.at&x=1"), { host: "", name: "" });
+  assert.deepEqual(parseClaimLink(""), { host: "", name: "" });
 });

@@ -29,6 +29,10 @@ async function mintDeviceLink() {
     });
     if (!res.ok) throw new Error("server");
     // Neutral slug; the name rides in the #fragment (never sent to the server).
+    // 🤖 Deliberately never the short 11ch.at form (docs/short-links.md): this
+    // secret unwraps the member's whole identity, so it isn't routed through
+    // one more service (the apex redirector) just to save characters on a
+    // link that travels by QR code or password manager, not by chat.
     return `${location.origin}/join/join#${buildInviteFragment(T, session.name, brandingB || "")}`;
   } catch {
     return null;
