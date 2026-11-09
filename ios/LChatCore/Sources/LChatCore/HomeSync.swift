@@ -107,12 +107,21 @@ public enum HomeSync {
     /// their read-modify-write cycles and drop one.
     public static func pushSoon(instances: [SavedInstance]) {
         guard HomeSessionStore.load() != nil else { return }
+        // 🤖 Every queued push reports how it ended (HomeSaveStatus), so a
+        // write that didn't land shows as a standing inline line with a
+        // Retry instead of vanishing silently.
+        Task { @MainActor in HomeSaveStatus.shared.noteSaving() }
         queue = (queue ?? Task {}).then {
             // 🤖 Read the session when the push RUNS, not when it was queued:
             // an earlier push in the chain may have written the first vault
             // (clearing `fresh`) or demoted the session to sealed.
-            guard let session = HomeSessionStore.load() else { return }
-            await push(instances: instances, session: session)
+            let outcome: HomePushOutcome
+            if let session = HomeSessionStore.load() {
+                outcome = await pushOutcome(instances: instances, session: session)
+            } else {
+                outcome = .signedOut
+            }
+            await MainActor.run { HomeSaveStatus.shared.note(outcome) }
         }
     }
 
@@ -158,50 +167,61 @@ public enum HomeSync {
     @discardableResult
     public static func push(instances: [SavedInstance], session: HomeSession,
                             client: HomeClient = HomeClient()) async -> Bool {
-        guard let dek = session.dek else { return false }
+        await pushOutcome(instances: instances, session: session, client: client) == .landed
+    }
+
+    /// 🤖 push, saying HOW it ended — what HomeSaveStatus turns into the
+    /// inline "not saved yet" / "unlock to save" lines. Same retry as ever
+    /// (one refetch + reapply on a version race).
+    public static func pushOutcome(instances: [SavedInstance], session: HomeSession,
+                                   client: HomeClient = HomeClient()) async -> HomePushOutcome {
+        guard let dek = session.dek else { return .locked }
         for _ in 0..<2 {
             let fetched: HomeClient.BlobFetch?
-            do { fetched = try await client.fetchBlob(token: session.token) } catch { return false }
+            do { fetched = try await client.fetchBlob(token: session.token) } catch { return .failed }
             guard let fetch = fetched else {
                 // 🤖 No vault yet. Only a session that MINTED its DEK for this
                 // blob-less account may create one, and only once there's a
                 // space to save — nothing is written before that, so
                 // blob-existence stays home's creation-eligibility gate (the
                 // web's startVaultHere rule).
-                guard session.fresh == true, !instances.isEmpty else { return false }
+                guard session.fresh == true else { return .failed }
+                guard !instances.isEmpty else { return .nothingToWrite }
                 switch await createFirstVault(instances: instances, session: session, dek: dek,
                                               client: client) {
                 case .landed:
                     markWritten(session)
-                    return true
+                    return .landed
                 case .raced:
                     continue // another device wrote first — refetch (and likely demote)
                 case .failed:
-                    return false
+                    return .failed
                 }
             }
             guard let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else {
-                if session.fresh == true { demote(session) }
-                return false
+                // 🤖 A fresh key another device beat to the account's first
+                // vault: demoted to locked — the unlock will save these.
+                if session.fresh == true { demote(session); return .locked }
+                return .failed
             }
             if session.fresh == true { markWritten(session) }
             // 🤖 This device was removed in "Your devices": stop writing.
             if let device = HomeDeviceKey.load(), HomeDeviceRemoval.isTombstoned(obj: obj, id: device.id) {
                 HomeRemoval.signOutRemoved()
-                return false
+                return .signedOut
             }
 
             let patched = patchedVault(obj, instances: instances)
             guard let sealed = try? HomeVault.sealRawObject(patched, existingEnvelope: fetch.bytes,
                                                             dek: dek)
-            else { return false }
+            else { return .failed }
             if let _ = try? await client.putBlob(token: session.token, bytes: sealed,
                                                  ifMatch: fetch.version) {
-                return true
+                return .landed
             }
             // nil = 409 (someone else wrote meanwhile) → loop refetches + reapplies.
         }
-        return false
+        return .failed
     }
 
     /// The pure patch step of push — the device's list upserted into the raw

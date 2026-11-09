@@ -58,8 +58,8 @@ public enum AddFromLinkCopy {
         }
     }
 
-    /// The Mac's paste form, before a valid link is in the field (iOS has no
-    /// paste-a-link, so no host to name yet).
+    /// The Mac's paste form, before a valid link is in the field (no space
+    /// to name yet).
     public static func pasteBody(device: String, state: AddLinkAccountState) -> String {
         switch state {
         case .signedIn:
@@ -91,4 +91,23 @@ public enum AddFromLinkCopy {
 
     /// VoiceOver label for the "…" (ellipsis) menu button.
     public static let moreOptionsLabel = "More options"
+
+    // ---- 🤖 adding from a link by hand (the join-loss fixes) ---------------
+
+    /// The first-run screen once signed in with nothing on this device: say
+    /// it's a real sign-in (not a signed-out screen) and point at the
+    /// add-from-a-link field right beneath. Replaces the old dead end, "Join
+    /// a space in your browser first."
+    public static let signedInEmpty = "Signed in — no spaces saved yet. Got an invite link? Add it here."
+    /// The same, when the account's saved spaces are locked on this device.
+    public static let signedInLocked = "Signed in — unlock your spaces, or add one from an invite link."
+
+    /// The paste affordance itself (iOS's field + Paste button; the menus'
+    /// item that opens it).
+    public static let addFromLinkTitle = "Add from a link"
+    public static let fieldLabel = "Invite link"
+    public static let fieldPrompt = "Paste an invite link"
+    public static let continueButton = "Continue"
+    /// Signed out on the first-run screen, the field folds behind this.
+    public static let haveALink = "Have an invite link?"
 }
