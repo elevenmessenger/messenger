@@ -48,6 +48,8 @@ ops — the operator command surface
                                         space invites: links that let a brand-new person
                                         create a space (configure/mint: own terminal)
   ./deploy/ops drain   <box> [--apply]  take a router box out of the mesh cleanly (dry run until --apply)
+  ./deploy/ops router  restart <box> [--update] [--apply]
+                                        graceful router restart (+ update pass), then check every space answers
   ./deploy/ops retire  <host> [--box b] [--apply]
                                         take a space out of service, data kept (dry run until --apply)
   ./deploy/ops ledger  "why..."         draft the public SSH-access why-entry
@@ -91,6 +93,7 @@ case "$verb" in
   homepush) exec "$here/ops-homepush.sh" "$@" ;;
   spaceinvite) exec "$here/ops-spaceinvite.sh" "$@" ;;
   drain)   exec "$here/ops-drain.sh"   "$@" ;;
+  router)  exec "$here/ops-router.sh"  "$@" ;;
   retire)  exec "$here/ops-retire.sh"  "$@" ;;
   ledger)  exec "$here/ops-ledger.sh"  "$@" ;;
   mesh)    exec "$here/ops-mesh.sh"    "$@" ;;
