@@ -1,10 +1,11 @@
 {
   "date": "2026-11-09",
   "operator": "Paul Campbell",
-  "window": "18:30–20:20 UTC",
-  "why": "Dev mesh: deployed the join name-step branch (lchat + home) to both dev boxes, and created, deployed and read the links of a dev canary to test it",
+  "window": "18:30–19:56 UTC",
+  "why": "Dev mesh: deployed the join name-step branch (lchat + home) to both dev boxes, and created a dev canary and deployed the name-step and join-link branches to it for testing",
   "refs": [
     "https://github.com/elevenmessenger/messenger/pull/1641",
-    "https://github.com/elevenmessenger/messenger/pull/1650"
+    "https://github.com/elevenmessenger/messenger/pull/1650",
+    "https://github.com/elevenmessenger/messenger/pull/1599"
   ]
 }
