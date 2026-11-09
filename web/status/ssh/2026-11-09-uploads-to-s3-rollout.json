@@ -1,0 +1,11 @@
+{
+  "date": "2026-11-09",
+  "operator": "Paul Campbell",
+  "window": "2026-11-09, several sessions through 23:00 UTC",
+  "why": "counted each space's upload records against the files on disk to find which uploads kepler's reinstall lost (metadata only), turned on S3 uploads for every space, restarted the router onto the build that applies setting changes to awake spaces, and checked every space's uploads reached S3",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1653",
+    "https://github.com/elevenmessenger/messenger/pull/1657",
+    "https://github.com/elevenmessenger/messenger/pull/1658"
+  ]
+}
