@@ -144,7 +144,7 @@ lchat add-instance test-x.11ch.at --hibernate --replication daily   # born on a 
   <tr><td>Is it running?</td><td><code>systemctl status lchat@&lt;host&gt;</code></td><td><code>ss -xlH | grep &lt;host&gt;</code> — a bound socket means awake; no socket means asleep (which is normal, not a fault)</td></tr>
   <tr><td>Its logs?</td><td><code>journalctl -u lchat@&lt;host&gt;</code></td><td><code>journalctl -u lchat-router</code> — the child&rsquo;s output flows through the router&rsquo;s journal, alongside the activator&rsquo;s own wake/sleep/lease lines</td></tr>
   <tr><td>Restart it?</td><td><code>systemctl restart lchat@&lt;host&gt;</code></td><td>Usually unnecessary — but any request wakes it, and <code>lchat hibernate &lt;host&gt; --off</code> then <code>--on</code> is the full reset</td></tr>
-  <tr><td>Change its configuration?</td><td>Edit <code>/data/&lt;host&gt;.env</code>, restart the unit</td><td>Edit the same file; it is re-read at the next wake automatically</td></tr>
+  <tr><td>Change its configuration?</td><td>Edit <code>/data/&lt;host&gt;.env</code>, restart the unit</td><td>Edit the same file (<code>lchat env set</code>); it is re-read at the next wake, and an awake space is cycled onto it by the router within a few minutes (🤖 the same graceful cycle a new build gets)</td></tr>
   <tr><td>Deploy a version to it?</td><td><code>lchat deploy &lt;host&gt; --version &lt;ver&gt;</code> (restart + health check)</td><td>Same command — but it only repoints the link; the new build runs at the next wake, with no health check, so keep <code>rollback</code> in mind</td></tr>
 </table>
 </div>

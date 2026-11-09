@@ -53,6 +53,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +65,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -327,7 +330,7 @@ type activatorSvc struct {
 	backend actBackend
 	due     actDueStore
 	now     func() time.Time             // a seam for the unit tests' clock
-	liveVer func(string) (string, error) // live/<host> symlink target; a seam for tests
+	liveVer func(string) (string, error) // what a fresh spawn would run (build + settings); a seam for tests
 
 	// mesh, when non-nil, is the multi-box placement layer (mesh.go): requests
 	// for hosts whose HRW owner is another live box are proxied there, and the
@@ -349,7 +352,7 @@ func newActivator(cfg hibernateConfig, backend actBackend, due actDueStore) *act
 		backend: backend,
 		due:     due,
 		now:     time.Now,
-		liveVer: liveVersion,
+		liveVer: liveSpawnKey,
 		entries: make(map[string]*actEntry),
 	}
 }
@@ -807,12 +810,15 @@ func (a *activatorSvc) sweepOnce() {
 		// wake, so a long upload past the ~10s drain is cut exactly as a restart
 		// would cut it. A pinned canary never trips this: the updater leaves its
 		// symlink alone, so spawnVersion still matches. See
-		// docs/awake-instance-convergence.md.
+		// docs/awake-instance-convergence.md. The same cycle carries a changed
+		// env file (spawnKey folds a fingerprint of it in), so `lchat env set`
+		// reaches awake spaces too — bot-sidecar hosts never sleep, and
+		// waiting for a wake would mean never.
 		cur, readErr := a.liveVer(e.host)
 		cycle, next := convergeDecision(cur, readErr, e.spawnVersion, e.staleSince, now, convergeGrace)
 		e.staleSince = next
 		if cycle && cycled < maxConvergeCyclesPerSweep {
-			log.Printf("activator: %s serving %s but live symlink is now %s — cycling onto the new build", e.host, e.spawnVersion, cur)
+			log.Printf("activator: %s serving %s but a fresh start would run %s — cycling onto the new build/settings", e.host, e.spawnVersion, cur)
 			a.beginStopLocked(e)
 			cycled++
 			continue
@@ -1230,7 +1236,7 @@ func (b *s3Backend) start(ctx context.Context, rt Route) (actProc, string, error
 	// residual sub-exec race (a repoint between this read and Start) is in the
 	// safe direction — we'd record the older version, so the sweep cycles once
 	// too often rather than never. Empty on a read error: the sweep won't cycle.
-	spawnVer, _ := liveVersion(host)
+	spawnVer := spawnKey(liveVersionOrEmpty(host), fileEnv)
 	if err := cmd.Start(); err != nil {
 		return nil, "", err
 	}
@@ -1356,4 +1362,44 @@ func (p *childProc) stop(ctx context.Context) error {
 		<-p.done
 		return fmt.Errorf("instance did not exit on SIGTERM; killed")
 	}
+}
+
+// spawnKey is what an awake child's convergence is checked against: the build
+// it execs plus a fingerprint of the env it was handed. Either changing (a
+// ship repoints live/<host>; `lchat env set` rewrites <host>.env) makes the
+// child stale, and the sweep cycles it. Empty when the build is unknown — no
+// comparison, no cycle, exactly as before.
+func spawnKey(ver string, env map[string]string) string {
+	if ver == "" {
+		return ""
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		fmt.Fprintf(h, "%s=%s\n", k, env[k])
+	}
+	return ver + "+env." + hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+// liveSpawnKey: the spawnKey a wake right now would record. A read error is
+// returned as-is so convergeDecision treats it as unknown (no cycle).
+func liveSpawnKey(host string) (string, error) {
+	ver, err := liveVersion(host)
+	if err != nil || ver == "" {
+		return ver, err
+	}
+	env, err := readEnvFile(filepath.Join(instanceDataDir, host+".env"))
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return spawnKey(ver, env), nil
+}
+
+func liveVersionOrEmpty(host string) string {
+	v, _ := liveVersion(host)
+	return v
 }

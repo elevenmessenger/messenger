@@ -121,8 +121,10 @@ func runEnvSet(args []string) {
 			fmt.Printf("  %s: set %s (restarted)\n", h, strings.Join(keys, ", "))
 		default:
 			// Hibernating (or simply stopped): the activator layers the env
-			// file over each spawn, so the change rides the next wake.
-			fmt.Printf("  %s: set %s (not running — applies on next start/wake)\n", h, strings.Join(keys, ", "))
+			// file over each spawn, so the change rides the next wake — and an
+			// AWAKE hibernating space is cycled onto it by the router's next
+			// sweep (activator.go spawnKey).
+			fmt.Printf("  %s: set %s (hibernating: applies at its next wake, or within a few minutes if awake)\n", h, strings.Join(keys, ", "))
 		}
 	}
 }

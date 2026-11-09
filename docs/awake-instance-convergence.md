@@ -142,6 +142,18 @@ extends the existing convergence machinery rather than adding a new one.
   and re-spawned on wake, so it's sidecar-safe. This automates exactly what the
   manual `hibernate --off`/`--on` flip did by hand.
 
+### 🤖 Settings changes ride the same cycle (2026-11-09)
+
+The thing compared is no longer the bare build: `spawnKey` is the build plus
+a fingerprint of the env file the child was spawned with, and the sweep reads
+the same pair back (`liveSpawnKey`). So `lchat env set` on an awake
+hibernating space makes it stale exactly as a ship does, and the same graceful
+cycle carries the new settings in — before this, an awake space (and every
+bot-sidecar space, which never sleeps) kept its old env until something else
+restarted it, which `blobs-on`'s rollout hit. The fingerprint is over the
+parsed, sorted `KEY=value` pairs, so comments, blank lines and key order in
+the file never trigger a cycle; an unknown build still disables the check.
+
 ## Why this shape, not the first proposal
 
 The original proposal (kept in git history) added a per-host `cycle` verb to a
