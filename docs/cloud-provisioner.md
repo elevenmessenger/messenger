@@ -640,6 +640,33 @@ band's portal offers plan switches inside that band only; band changes go
 through the home surface, where they can be messaged. Bands without an entry
 fall back to `LCHAT_STRIPE_PORTAL_CONFIG`.
 
+## 🤖 Space invites — a first space without having one
+
+Creating a space is gated on already having one (home's `not_eligible`), so a
+brand-new person has no way in. A **space invite** is the operator's door
+through that gate (mockup flow 1): a link `<home>/s/<code>[#Name]` that lets
+one new account create one space. Design in `home/spaceinvite.go`:
+
+- The code is a **signed token**, not a stored row: version, expiry, a random
+  nonce, and an HMAC under `LCHAT_HOME_SPACE_INVITE_KEY` (≥32 bytes, base64).
+  Home only verifies it, and records the nonce write-once against the first
+  account that creates with it (`space_invite_redemptions` in SQLite,
+  `spaceinvites/<nonce>` on S3). That account may retry; anyone else is told
+  it's been used. The invite never reaches the provisioner.
+- `#Name` is display-only ("Hi Maya — you're invited to start a space") and
+  never reaches a server.
+- Minting needs only the key: `LCHAT_HOME_SPACE_INVITE_KEY=… home
+  space-invite -for Maya -days 14` prints the link. No endpoint mints.
+- Unset key = feature off: the landing page says this home doesn't create
+  spaces, and the gate is unchanged.
+
+The landing page signs the person in (the usual doors), opens the create
+straight away, and after "Your space is ready" goes on into the space's
+setup by itself, so the one-time setup link is never left on a screen.
+
+Not built yet: an `ops` verb that mints with the key from the vault, and
+Eleven's operator-only `/invite` → "A new space of their own".
+
 ## Enabling it on a box
 
 ```sh

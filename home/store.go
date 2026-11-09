@@ -79,6 +79,14 @@ type vaultStore interface {
 	// ---- user metadata (users/<uid>) ----
 
 	createUser(uid string) error
+
+	// ---- 🤖 space invites (spaceinvite.go) ----
+
+	// redeemSpaceInvite binds a space invite's nonce to the FIRST account that
+	// uses it (write-once) and returns that owner — uid itself when this call
+	// (or an earlier one by the same account) won, another uid when the
+	// invite was already someone else's.
+	redeemSpaceInvite(nonce, uid string) (owner string, err error)
 	// credentialsFor returns the user's WebAuthn credentials in enrolment order.
 	credentialsFor(uid string) ([]webauthn.Credential, error)
 	// insertCredential stores a verified credential and the creds/<credId>

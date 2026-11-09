@@ -879,6 +879,24 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 		}
 	})
 
+	// 🤖 Space invites (spaceinvite.go): write-once, first account wins, and
+	// the winner can come back (a retried create) without losing it.
+	t.Run("SpaceInviteRedeemOnce", func(t *testing.T) {
+		st := newStore(t)
+		if owner, err := st.redeemSpaceInvite("nonce-1", "u1"); err != nil || owner != "u1" {
+			t.Fatalf("first redeem: %q %v", owner, err)
+		}
+		if owner, err := st.redeemSpaceInvite("nonce-1", "u1"); err != nil || owner != "u1" {
+			t.Fatalf("same account again: %q %v", owner, err)
+		}
+		if owner, err := st.redeemSpaceInvite("nonce-1", "u2"); err != nil || owner != "u1" {
+			t.Fatalf("another account: want owner u1, got %q %v", owner, err)
+		}
+		if owner, err := st.redeemSpaceInvite("nonce-2", "u2"); err != nil || owner != "u2" {
+			t.Fatalf("a different invite: %q %v", owner, err)
+		}
+	})
+
 	// Ceremony proofs deliberately have no contract entry: they left the store
 	// entirely — stateless HMAC tokens, tested in stateless_test.go.
 }

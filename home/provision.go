@@ -251,29 +251,40 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	// needs a space you were invited into — so this keeps creation invite-gated
 	// (not open to the world) without the server ever reading the E2E-encrypted
 	// list. The client hides the button too; this is the boundary behind it.
+	// One read of the (optional) body: the region choice and, when the gate is
+	// on, the solved proof of work ride together — and, for a first space,
+	// the operator's space invite. A missing or empty body decodes to the
+	// zero value — auto-assign the region, and (pow on) fall to pow_required
+	// below.
+	var req struct {
+		Region    string `json:"region"`
+		Name      string `json:"name"`
+		Challenge string `json:"challenge"`
+		Nonce     string `json:"nonce"`
+		Invite    string `json:"invite"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req)
 	if _, _, hasBlob, err := s.store.getBlob(uid); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"error": "create_failed", "message": "could not check your account",
 		})
 		return
 	} else if !hasBlob {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error":   "not_eligible",
-			"message": "You need at least one Eleven space before you can create a new one.",
-		})
-		return
+		// 🤖 …unless an operator's space invite opens the door
+		// (spaceinvite.go): single-use, bound to the first account to use it.
+		if s.spaceInvites != nil && strings.TrimSpace(req.Invite) != "" {
+			if msg := s.redeemSpaceInviteFor(req.Invite, uid); msg != "" {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "invite_invalid", "message": msg})
+				return
+			}
+		} else {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error":   "not_eligible",
+				"message": "You need at least one Eleven space before you can create a new one.",
+			})
+			return
+		}
 	}
-	// One read of the (optional) body: the region choice and, when the gate is
-	// on, the solved proof of work ride together. A missing or empty body
-	// decodes to the zero value — auto-assign the region, and (pow on) fall to
-	// pow_required below.
-	var req struct {
-		Region    string `json:"region"`
-		Name      string `json:"name"`
-		Challenge string `json:"challenge"`
-		Nonce     string `json:"nonce"`
-	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req)
 	// The proof-of-work gate (pow.go): when enabled, creation carries a solved
 	// challenge. Checked AFTER the cheap gates so an ineligible caller never
 	// burns CPU for a refusal, and before the provisioner is ever dialed.

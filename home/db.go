@@ -150,6 +150,14 @@ CREATE TABLE IF NOT EXISTS phrase_logins (
   pubkey     TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+-- 🤖 Space invites (spaceinvite.go): which account used each invite. The
+-- invite itself is a signed token and never stored; only its nonce, once
+-- redeemed, so it can't make a second space for someone else.
+CREATE TABLE IF NOT EXISTS space_invite_redemptions (
+  nonce      TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS push_registrations (
   token_hash   TEXT PRIMARY KEY,
   kind         TEXT NOT NULL,
@@ -161,6 +169,16 @@ CREATE TABLE IF NOT EXISTS push_registrations (
   updated_at   INTEGER NOT NULL
 );`)
 	return err
+}
+
+func (s *sqliteStore) redeemSpaceInvite(nonce, uid string) (string, error) {
+	if _, err := s.sql.Exec(`INSERT OR IGNORE INTO space_invite_redemptions (nonce, user_id, created_at) VALUES (?, ?, ?)`,
+		nonce, uid, time.Now().Unix()); err != nil {
+		return "", err
+	}
+	var owner string
+	err := s.sql.QueryRow(`SELECT user_id FROM space_invite_redemptions WHERE nonce = ?`, nonce).Scan(&owner)
+	return owner, err
 }
 
 func (s *sqliteStore) siwaUser(subHash string) (string, bool) {
