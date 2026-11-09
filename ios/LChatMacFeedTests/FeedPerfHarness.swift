@@ -11,23 +11,23 @@ import XCTest
 // (RootWindowChrome + DetailDropNet, shared with RootView, never copied) —
 // then driven by the triggers a member actually causes: a thread switch, a
 // first open, an arrival, a keystroke, a presence/sidebar publish, an
-// unrelated MacAppState publish, scroll-back widening the render window, a
-// Text Size change.
+// unrelated MacAppState publish, scrolling back to the top of what's loaded,
+// a Text Size change.
 //
 // Each trigger is read two ways (Tally):
 // - COUNTS, from the app's DEBUG counters (NativeFeedView._test*,
-//   WindowPreferenceCounters): rows built, feed passes, preference combines.
+//   FeedTableCoordinator._testRowsMeasured, WindowPreferenceCounters): rows
+//   built, rows measured, feed passes, preference combines.
 //   Deterministic, so FeedPerfGateTests can gate on them on any machine.
 // - The MAIN THREAD's CPU time (CLOCK_THREAD_CPUTIME_ID — the tests run on
-//   main), not wall time: the settle loops wait on asyncAfter beats, and wall
-//   time would mostly measure those sleeps. Machine-dependent, so absolute
+//   main), not wall time: the harness waits on asyncAfter beats and run-loop
+//   pumps, and wall time would mostly measure those sleeps. Machine-dependent, so absolute
 //   values are only ever compared on one machine (./tools/dev perf mac) and
 //   gates use ratios at most.
 //
 // Why this exists, and how to read it: docs/performance.md.
 @MainActor
 class FeedPerfTestCase: MacFeedTestCase {
-    override var containerUnderTest: Bool? { false } // the matrix picks with setLayout
 
     struct Tally {
         var cpuMs = 0.0
@@ -36,19 +36,18 @@ class FeedPerfTestCase: MacFeedTestCase {
         var gatherFilters = 0
         var tooltipReduces = 0
         var profileReduces = 0
-        // One per laid-out row per layout pass (the rows' geometry probes):
-        // the layout work a trigger costs, which a row Equatable skip doesn't
-        // hide — a Text Size change builds no rows but re-lays every one.
-        var probes = 0
+        // Rows the table had to measure (an off-screen sizing pass each): the
+        // layout work a trigger costs beyond the rows it builds.
+        var measured = 0
 
-        static func now() -> Tally {
+        @MainActor static func now() -> Tally {
             Tally(cpuMs: Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000,
                   feedPasses: NativeFeedView._testFeedPasses,
                   rowBodies: NativeFeedView._testRowBodies,
                   gatherFilters: NativeFeedView._testGatherFilters,
                   tooltipReduces: WindowPreferenceCounters.railTooltipReduces,
                   profileReduces: WindowPreferenceCounters.railProfileReduces,
-                  probes: NativeFeedView._testProbeRuns)
+                  measured: FeedTableCoordinator._testRowsMeasured)
         }
 
         static func - (a: Tally, b: Tally) -> Tally {
@@ -56,7 +55,7 @@ class FeedPerfTestCase: MacFeedTestCase {
                   rowBodies: a.rowBodies - b.rowBodies, gatherFilters: a.gatherFilters - b.gatherFilters,
                   tooltipReduces: a.tooltipReduces - b.tooltipReduces,
                   profileReduces: a.profileReduces - b.profileReduces,
-                  probes: a.probes - b.probes)
+                  measured: a.measured - b.measured)
         }
     }
 
@@ -71,9 +70,9 @@ class FeedPerfTestCase: MacFeedTestCase {
         var gatherFilters: Int { runs.map(\.gatherFilters).max() ?? 0 }
         var tooltipReduces: Int { runs.map(\.tooltipReduces).max() ?? 0 }
         var profileReduces: Int { runs.map(\.profileReduces).max() ?? 0 }
-        // Layout passes vary by a settle round between repeats, so the probe
-        // count reads as the median, like CPU.
-        var probes: Int { let s = runs.map(\.probes).sorted(); return s.isEmpty ? 0 : s[s.count / 2] }
+        // Measuring can vary by a settle round between repeats, so it reads as
+        // the median, like CPU.
+        var measured: Int { let s = runs.map(\.measured).sorted(); return s.isEmpty ? 0 : s[s.count / 2] }
     }
 
     // ---- the stage: a stand-in for NativeChatView -------------------------
@@ -158,20 +157,8 @@ class FeedPerfTestCase: MacFeedTestCase {
         UserDefaults.standard.set(name, forKey: "nativeTheme")
     }
 
-    // "window" = the shipping render window; "all" = every loaded row (the
-    // feed's layout before #1573, a stand-in for main's).
-    // "window" = the shipping SwiftUI stack; "all" = that stack with no
-    // render window; "table" = the AppKit table container (FeedTableView,
-    // Debug flag) — which builds rows outside FeedRow, so its rows-built and
-    // probe columns read 0: compare its CPU column with "window".
-    func setLayout(_ layout: String) {
-        NativeFeedView._testWindowRows = layout == "all" ? Int.max : 60
-        NativeFeedView._testForceTable = layout == "table"
-    }
-
     override func tearDown() {
         retireWindow()
-        NativeFeedView._testWindowRows = 60
         if themeTouched {
             if let savedTheme { UserDefaults.standard.set(savedTheme, forKey: "nativeTheme") }
             else { UserDefaults.standard.removeObject(forKey: "nativeTheme") }
@@ -183,7 +170,7 @@ class FeedPerfTestCase: MacFeedTestCase {
 
     // ---- content ---------------------------------------------------------
 
-    // A long thread that looks like a real one (FeedScaleTests' shape):
+    // A long thread that looks like a real one:
     // mostly short lines, a wall of text every 25th row, a photo every 15th
     // (laid out from its w/h — the blob never loads here).
     func longHistory(_ n: Int, base: Int64) -> [ChatFeedModel.Message] {
@@ -223,8 +210,8 @@ class FeedPerfTestCase: MacFeedTestCase {
 
     // ---- mounting --------------------------------------------------------
 
-    // Two n-row chats on one stage, the first mounted and pumped until its
-    // opening pin lands. `chrome` adds RootView's window-level modifiers.
+    // Two n-row chats on one stage, the first mounted and pumped until it
+    // reveals itself. `chrome` adds RootView's window-level modifiers.
     func mountStage(rows n: Int, chrome: Bool = true) -> Fixture {
         retireWindow()
         let app = MacAppState()
@@ -304,8 +291,8 @@ class FeedPerfTestCase: MacFeedTestCase {
 
     // An arrival through the live fold (ChatFeedModel._testFoldLive): what
     // the app's socket path publishes, change-log entry included. `arrival`
-    // above replaces the whole list — the same publish for the SwiftUI stack,
-    // but a full rebuild for a container that reads the change log.
+    // above replaces the whole list — a full rebuild of the row keys, since
+    // the table reads the change log.
     func arrivalLive(_ f: Fixture) -> Reading {
         read(repeats: 4, window: 0.8) { i in
             f.model._testFoldLive(message(95_000 + Int64(i), "Live arrival \(i) — on my way."))
@@ -335,8 +322,8 @@ class FeedPerfTestCase: MacFeedTestCase {
         read(repeats: 3, window: 1.2) { i in knobs.fontSize = i % 2 == 0 ? 16 : 15 }
     }
 
-    // The reader scrolls back to the top of what is laid out — under the
-    // render window, a widen by one window's worth of rows already in memory.
+    // The reader scrolls back to the top of what is loaded — the table asks
+    // for older history there.
     func scrollBack(_ f: Fixture) -> Reading {
         read(repeats: 2, window: 1.0) { _ in
             guard let sv = Self.feedScrollView(in: f.host) else { return XCTFail("no feed scroll view") }
@@ -344,7 +331,7 @@ class FeedPerfTestCase: MacFeedTestCase {
         }
     }
 
-    // A fresh mount of an n-row chat until its opening pin lands.
+    // A fresh mount of an n-row chat until it reveals itself.
     func firstOpen(rows n: Int, chrome: Bool = true) -> Reading {
         var runs: [Tally] = []
         for _ in 0..<3 {
@@ -378,7 +365,7 @@ class FeedPerfTestCase: MacFeedTestCase {
             "cpuAll": r.runs.map { ($0.cpuMs * 10).rounded() / 10 },
             "rowBodies": r.rowBodies, "feedPasses": r.feedPasses, "gatherFilters": r.gatherFilters,
             "tooltipReduces": r.tooltipReduces, "profileReduces": r.profileReduces,
-            "probes": r.probes,
+            "measured": r.measured,
         ]
         let data = (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
         print("PERF " + (String(data: data, encoding: .utf8) ?? "{}"))

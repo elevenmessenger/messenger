@@ -1,9 +1,10 @@
 # 🤖 Feed engine spec (iOS + Mac)
 
-Status, 2026-11-06: **the Mac half is built and on `main`.** The AppKit table
+Status, 2026-11-09: **the Mac half is built and on `main`.** The AppKit table
 is the default (#1596 to #1627), steps 1 to 4 and step 6 for the Mac are done,
-and step 5 (deleting the stack) waits one release. On iOS, only stable row
-identity has landed; its `StockChatFeed` doesn't read the change log yet.
+and step 5 (deleting the stack) is a draft PR that merges once 0.9.15 has had
+time with members. On iOS, only stable row identity has landed; its
+`StockChatFeed` doesn't read the change log yet.
 Written 2026-10-30 as a draft for discussion, and kept as the record of why.
 
 ## Why this exists
@@ -168,7 +169,11 @@ wait until a profile says the model matters.
 4. **Parity on the rest**: hover chrome, swipe, drag-and-drop, the menu
    catcher, unread anchor — then flip the default.
 5. **Delete** the SwiftUI stack, the pin loops, the render window and the
-   geometry probes one release later.
+   geometry probes one release later. Done in the step-5 PR (merges after
+   0.9.15 has had time with members): `NativeFeedView` has one container,
+   the `feedEngine` default and the Debug ▸ Message list switch are gone,
+   and so are `FeedGeometry` and the off-screen probe tool that only the
+   stack's pin rules used.
 6. **Change sets + incremental indexes** in LChatCore (both platforms).
 
 **Measured after step 3 (#1603, 2026-11-05)**, Debug CPU ms, classic theme, 200 / 1,000
@@ -197,9 +202,11 @@ shipping layout, one noisy run: arrival-live 30 / 34 vs stack ~46 to 59; switch
 built twice, once to measure and once to draw. Rows are fresh
 hosts that report their own height, so a late link card or a photo corrects
 the row instead of clipping it. The stack's behaviour tests now run against
-the table; `TEST_RUNNER_FEED_ENGINE=stack` re-runs them on the stack, and
-`defaults write com.elevenmessenger.messenger.mac feedEngine stack` is the
-member-side way back until step 5.
+the table. Until step 5, `TEST_RUNNER_FEED_ENGINE=stack` re-ran them on the
+stack and `defaults write com.elevenmessenger.messenger.mac feedEngine stack`
+was the member-side way back; step 5 removes both. The stack-vs-table height
+comparison (`TableParityTests`) became a table-only check: every row is at
+least as tall as its own SwiftUI content wants, so a clipped row still fails.
 
 Not verified: VoiceOver over the table has not been checked by hand, and the
 test harness can't see SwiftUI's accessibility tree under either container.

@@ -7,12 +7,11 @@ import XCTest
 
 // 🤖 The in-process Mac feed harness: the REAL NativeFeedView, mounted in an
 // off-screen window over a fake ChatFeedModel, observed black-box through the
-// NSScrollView SwiftUI hosts it in. The feed's self-correcting scroll loops
-// (NativeFeedView: pinUntilSettled / settleBottomGently / restoreUntilSettled)
-// are where every "pane jumping" report has lived, and none of them was
-// testable before this — the iOS twin (LChatFeedTests) covers the UIKit
-// container only. Born from the tall-arrival jolt, 2026-09-02; the base class
-// split out when the revealed-feed tests joined the arrival ones (2026-09-03).
+// transcript's NSScrollView (the AppKit table, FeedTableView). Born from the
+// tall-arrival jolt, 2026-09-02, when the transcript was a SwiftUI stack with
+// self-correcting scroll loops — where every "pane jumping" report lived; the
+// tests read only the offset, so they carried over to the table unchanged
+// (the iOS twin, LChatFeedTests, covers the UIKit container).
 //
 // Off-screen means exactly that (the window sits at -12000,-12000), but the
 // HOST app still launches: run through `./tools/dev test macfeed`, which gives
@@ -45,24 +44,8 @@ class MacFeedTestCase: XCTestCase {
     let knobs = Knobs()
     var window: NSWindow?
 
-    // 🤖 Which container a class is about: nil = whichever ships (the table).
-    // Behaviour tests read the transcript black-box, so they judge any
-    // container; `TEST_RUNNER_FEED_ENGINE=stack ./tools/dev test macfeed` runs
-    // them against the SwiftUI stack, while it's still the way back. A class
-    // about the stack's own machinery (its render window, its pin loops)
-    // overrides this with false.
-    var containerUnderTest: Bool? {
-        ProcessInfo.processInfo.environment["FEED_ENGINE"] == "stack" ? false : nil
-    }
-
-    override func setUp() {
-        super.setUp()
-        NativeFeedView._testForceTable = containerUnderTest
-    }
-
     override func tearDown() {
         retireWindow()
-        NativeFeedView._testForceTable = nil
         super.tearDown()
     }
 
@@ -85,8 +68,8 @@ class MacFeedTestCase: XCTestCase {
                               edited: false)
     }
 
-    // A wall of text: a long reply, a pasted paragraph — a row that
-    // materialises far taller than the lazy stack's estimate.
+    // A wall of text: a long reply, a pasted paragraph — a row far taller
+    // than its neighbours.
     func wall(lines: Int) -> String {
         String(repeating: "A long line of chat that wraps and wraps across the bubble. ",
                count: lines)
@@ -122,8 +105,8 @@ class MacFeedTestCase: XCTestCase {
 
     // ---- the window ----------------------------------------------------
 
-    // Mounts the feed and pumps until its opening pin has revealed it — the
-    // offset resting at the content's end.
+    // Mounts the feed and pumps until it has revealed itself — the offset
+    // resting at the content's end.
     // 🤖 `instance` turns on the per-space features (scroll memory among
     // them) — nil keeps the mount minimal, as most tests want.
     func mount(_ model: ChatFeedModel, _ thread: ChatThread, app: MacAppState? = nil, width: CGFloat = 520,
@@ -149,7 +132,7 @@ class MacFeedTestCase: XCTestCase {
     }
 
     // The composer band is a bottom safeAreaInset, so it moves the scroll
-    // view's own height (measured — see FeedGeometry.lastRowIsFlush). A test
+    // view's visible height. A test
     // can't type into the composer, but it can move the viewport the same way
     // the band does: resize the window. Negative = the band grew (a draft
     // wrapping a line, a staged photo); positive = it shrank (the draft
@@ -200,18 +183,15 @@ class MacFeedTestCase: XCTestCase {
     func offset(_ sv: NSScrollView) -> CGFloat { sv.contentView.bounds.origin.y }
 
     // Where the offset rests with the newest row flush against the bottom
-    // edge: the document's end less the clip height, plus the bottom inset
-    // SwiftUI's safeAreaInset (the composer band) applies to the scroll view.
-    // Measured in the off-screen probe this harness grew from: offset 3460
-    // against docH 3898, clip 500, inset 68.
+    // edge: the document's end less the clip height, plus the bottom content
+    // inset that keeps the newest row clear of the composer band.
     func endOffset(_ sv: NSScrollView) -> CGFloat {
         (sv.documentView?.frame.height ?? 0) - sv.contentView.bounds.height + sv.contentInsets.bottom
     }
 
     // The reader scrolling back — a programmatic scroll of the clip view, the
-    // way AppKit itself moves it. It stamps no reader input (the feed's
-    // monitors watch NSEvents), so it is a POSITION, not a live gesture: the
-    // loops see a reader who scrolled up a while ago and has settled.
+    // way AppKit itself moves it: a POSITION, not a live gesture (no NSEvent),
+    // so the feed sees a reader who scrolled up a while ago and has settled.
     func scrollUp(_ sv: NSScrollView, by dy: CGFloat) {
         var origin = sv.contentView.bounds.origin
         origin.y -= dy

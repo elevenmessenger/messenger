@@ -4,7 +4,7 @@
 //
 //   1. parsePerfLines — every `PERF {json}` line the tests printed.
 //   2. a table: scenario × theme × layout × rows → main-thread CPU ms and the
-//      counts (rows built, layout probes, feed passes, gather filters).
+//      counts (rows built, rows measured, feed passes, gather filters).
 //   3. one JSON record per run appended to a LOCAL history file — never
 //      committed, so there are no shared baseline numbers to go stale:
 //      <git common dir>/lchat-perf/mac-history.jsonl (shared by every
@@ -106,7 +106,7 @@ export function printTable(results, prevByKey) {
   const prev = new Map([...prevByKey].map(([k, v]) => [k, v.r]));
   const head = [pad("scenario", 12), pad("theme", 8), pad("layout", 7), lpad("rows", 5),
     pad(" chrome", 7), lpad("cpu ms", 9), lpad("Δcpu", 6), lpad("rows built", 11), lpad("Δ", 5),
-    lpad("probes", 7), lpad("passes", 7), lpad("filters", 8)].join(" ");
+    lpad("measured", 9), lpad("passes", 7), lpad("filters", 8)].join(" ");
   console.log(head);
   console.log("-".repeat(head.length));
   const order = (r) => [r.theme, r.layout, r.chrome ? 1 : 0, r.scenario, r.rows].join("|");
@@ -116,7 +116,7 @@ export function printTable(results, prevByKey) {
     console.log([pad(r.scenario, 12), pad(r.theme, 8), pad(r.layout, 7), lpad(r.rows, 5),
       pad(r.chrome ? " yes" : " no", 7), lpad(r.cpuMs.toFixed(1), 9), lpad(delta(r.cpuMs, p?.cpuMs), 6),
       lpad(r.rowBodies, 11), lpad(dRows == null ? "" : (dRows > 0 ? `+${dRows}` : `${dRows}`), 5),
-      lpad(r.probes ?? "", 7), lpad(r.feedPasses, 7), lpad(r.gatherFilters, 8)].join(" "));
+      lpad(r.measured ?? "", 9), lpad(r.feedPasses, 7), lpad(r.gatherFilters, 8)].join(" "));
   }
 }
 
@@ -132,7 +132,7 @@ export function printRatios(results) {
     lines.push(`  ${pad(r.scenario, 12)} ${pad(r.theme, 8)} ${pad(r.layout, 7)}${r.chrome ? "" : " (bare)"}` +
       `  cpu ×${(r.cpuMs / small.cpuMs).toFixed(2)}` +
       (small.rowBodies > 0 ? `   rows built ×${(r.rowBodies / small.rowBodies).toFixed(2)}` : "") +
-      (small.probes > 0 ? `   probes ×${(r.probes / small.probes).toFixed(2)}` : ""));
+      (small.measured > 0 ? `   measured ×${(r.measured / small.measured).toFixed(2)}` : ""));
   }
   if (!lines.length) return;
   console.log("\n1,000 rows ÷ 200 rows:");

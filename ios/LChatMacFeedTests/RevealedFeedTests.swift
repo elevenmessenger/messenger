@@ -13,6 +13,7 @@ import XCTest
 // scrolled me all the way back up here" — the heavy pin loop, entered on a
 // visible pane, jolting to the top of loaded history on its first failed
 // verify, and a keystroke's band-resize loop then stranding the feed there.
+// Those loops went with the SwiftUI stack; the table is held to the same bar.
 // Harness: MacFeedHarness.
 @MainActor
 final class RevealedFeedTests: MacFeedTestCase {
@@ -155,35 +156,6 @@ final class RevealedFeedTests: MacFeedTestCase {
         pump(1.8)
         XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 12,
                        "a hidden notice must not become the bottom-scroll target")
-    }
-
-    // The rule itself, under duress. The pin verify is forced to fail three
-    // times (the harness seam — an idle process cannot make a row land past
-    // its estimate on cue, and that failed first verify is the measured
-    // trigger of every jolt report); a Text Size change then enters the pin
-    // machinery on a revealed feed. Before: that trigger ran the heavy loop,
-    // whose failed verify jolted to the top of loaded history — a
-    // full-height jump up and back, on a pane the reader was looking at.
-    // Now: the entry hands a revealed feed to the gentle loop, whose failed
-    // verify is a layout nudge — the offset never rises, and the row lands.
-    func testForcedVerifyFailuresNeverJoltARevealedFeed() {
-        NativeFeedView._testForceTable = false // the stack's pin loops
-        let (model, thread) = makeModel(history())
-        let sv = mount(model, thread)
-        let before = offset(sv)
-        XCTAssertEqual(before, endOffset(sv), accuracy: 12)
-        XCTAssertGreaterThan(before, 1000, "sixty rows put the top of history well out of reach")
-
-        NativeFeedView._testVerifyFailures = 3
-        defer { NativeFeedView._testVerifyFailures = 0 }
-        knobs.fontSize = 16
-
-        let seen = watch(sv, 1.8)
-        XCTAssertEqual(NativeFeedView._testVerifyFailures, 0, "the forced failures were all consumed — the loop ran")
-        XCTAssertGreaterThan(seen.lowest, before - 100,
-                             "the offset went \(Int(before - seen.lowest))pt up-feed on a failed verify — the top-of-history jolt")
-        XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 12,
-                       "the newest row is flush once the verifies pass (offset \(offset(sv)), end \(endOffset(sv)))")
     }
 
     // James's flow, shape for shape: a two-line draft has grown the band; the

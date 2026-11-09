@@ -541,7 +541,7 @@ const commands = {
   // own. After the rest of the suite has mounted its long feeds in the same
   // process, that class's first test crashes (EXC_BAD_ACCESS in the test
   // method, as its NSOpenPanel subclass comes up) — first seen after
-  // FeedScaleTests (2026-10-04), then after the perf gates. Every class
+  // FeedScaleTests (2026-10-04, since deleted), then after the perf gates. Every class
   // passes alone and in pairs; the cause is not found. A separate process
   // keeps a red run meaning a real failure (docs/performance.md).
   // The iPhone feed's in-process tests (ios/LChatFeedTests): the real
@@ -610,10 +610,10 @@ const commands = {
   },
 
   // The Mac feed's performance matrix (docs/performance.md): FeedPerfScenarios
-  // in its OWN xcodebuild (the scale scenarios share a process badly — see
-  // FeedScaleTests), PERF lines collected into a table, a local history file
+  // in its OWN xcodebuild (long feeds mounted back to back share a process
+  // badly), PERF lines collected into a table, a local history file
   // and a delta vs this machine's previous run. Args: test names to narrow it
-  // (testGatherWindow …), --against <sha> to compare with a specific run.
+  // (testGatherTable …), --against <sha> to compare with a specific run.
   "perf mac": () => {
     const againstAt = cmdArgs.indexOf("--against");
     const against = againstAt >= 0 ? cmdArgs[againstAt + 1] : undefined;

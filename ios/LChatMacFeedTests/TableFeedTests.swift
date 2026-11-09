@@ -5,23 +5,16 @@ import XCTest
 @testable import Eleven
 @testable import LChatCore
 
-// 🤖 The REAL NativeFeedView with the table container switched on
-// (NativeFeedView._testForceTable): the arrival/pin scenarios the stack's
-// tests guard (ArrivalPinTests, RevealedFeedTests), held to the same bar on
-// the table, plus the counts the table makes possible. Harness:
-// MacFeedHarness; table contract on its own: FeedTableTests.
+// 🤖 The REAL NativeFeedView over its table container: the arrival/pin
+// scenarios ArrivalPinTests and RevealedFeedTests guard, plus the counts the
+// table makes possible. Harness: MacFeedHarness; table contract on its own:
+// FeedTableTests.
 @MainActor
 final class TableFeedTests: MacFeedTestCase {
 
     override func setUp() {
         super.setUp()
-        NativeFeedView._testForceTable = true
         FeedTableCoordinator._testForgetHeights()
-    }
-
-    override func tearDown() {
-        NativeFeedView._testForceTable = nil
-        super.tearDown()
     }
 
     // ---- a chat switch should be invisible (Paul, 2026-11-05: "every time I
@@ -90,7 +83,7 @@ final class TableFeedTests: MacFeedTestCase {
         }
     }
 
-    // The newest bubble keeps the stack's breathing room above the composer
+    // The newest bubble keeps its breathing room above the composer
     // ("the bottom message was slightly obscured by the composer").
     func testTheNewestRowClearsTheComposer() {
         let (model, thread) = makeModel(history())
@@ -543,15 +536,7 @@ final class TableSwitchTests: MacFeedTestCase {
 
     override func setUp() {
         super.setUp()
-        // TEST_RUNNER_SWITCH_ENGINE=stack runs it against the SwiftUI stack —
-        // the control that shows this test sees the hop Paul reported.
-        NativeFeedView._testForceTable = ProcessInfo.processInfo.environment["SWITCH_ENGINE"] != "stack"
         FeedTableCoordinator._testForgetHeights()
-    }
-
-    override func tearDown() {
-        NativeFeedView._testForceTable = nil
-        super.tearDown()
     }
 
     private func feed(_ id: String, base: Int64) -> (ChatFeedModel, ChatThread) {
@@ -592,8 +577,8 @@ final class TableSwitchTests: MacFeedTestCase {
                 RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
                 // Visible = the cover has dropped: only the incoming feed is mounted.
                 guard s.outgoing == nil else { continue }
-                // The transcript: the one tall scroll view left (either
-                // container — the composer's views are short).
+                // The transcript: the one tall scroll view left (the
+                // composer's views are short).
                 var tall: [NSScrollView] = []
                 func walk(_ v: NSView) {
                     if let sv = v as? NSScrollView, sv.frame.height > 300 { tall.append(sv) }
