@@ -200,7 +200,11 @@ func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
 	// joiner over with no card of its own: a home that doesn't answer 2 would
 	// strand them (no way back, and no way to join without an account), so
 	// the space falls back to its classic welcome card instead.
-	out["join_return"] = 2
+	// 3 = also the shared "How should <space> see you?" step (&jp=1, &jq=1
+	// for a join-link note; the answer rides back in the return fragment)
+	// and returns to the open join link page (/ask). A space that sees 2
+	// still uses the card, just without the name step.
+	out["join_return"] = 3
 	// Spaces probe this cross-origin from their join page. Everything here is
 	// public (booleans, region names, a public OAuth client id) and nothing
 	// is credentialed, so any origin may read it.

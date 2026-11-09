@@ -56,6 +56,7 @@ import {
   parseJoinContext, validJoinReturn, stashJoinReturn, JOIN_RETURN_KEY, takeJoinReturn, peekJoinReturn, joinReturnStatus,
   lapsedJoinLine, joinSwitched, JOIN_EMAIL_KEY, stashJoinEmail, joinEmailMatches, emailFromLinkHash,
   withReturnMarks, validAltHome, forwardJoinURL, joinWhereLine, parseClaimLink,
+  cleanPersonName, cleanNote,
 } from "/static/joinreturn.js";
 import {
   PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
@@ -363,6 +364,13 @@ function takeJoinHere() {
 // the space's silent save (/enroll's session reuse) only works then. A
 // fresh account's key that has no list written under it yet is parked
 // for that save (sessionreuse.js § PENDING_KEYS_KEY).
+// 🤖 When the space asked for it (&jp=1), the name step comes first, once:
+// every way back passes through here, so this is the one place it can't be
+// skipped — peeked, never taken, so the pending join survives the step. Its
+// answer (joinProfile) rides the return fragment. The app path skips it: the
+// app runs its own join.
+let joinProfile = null;
+let joinNameAnon = false;
 function consumeJoinReturn({ anon = false, app = false } = {}) {
   if (!joinSeenHere) return false;
   if (joinDeclined) return false;
@@ -370,6 +378,13 @@ function consumeJoinReturn({ anon = false, app = false } = {}) {
   // don't follow (joinSwitched). Leaves the stash in place.
   const switched = joinSwitchPending();
   if (switched) { showJoinSwitch(switched); return true; }
+  if (!app) {
+    const jc = joinContext();
+    if (jc && jc.askName && !joinProfile) {
+      openJoinNameStep(anon);
+      return true;
+    }
+  }
   const taken = takeJoinHere();
   if (taken.lapsed) lapsedJoin = taken.lapsed;
   if (!taken.live) return false;
@@ -388,7 +403,7 @@ function consumeJoinReturn({ anon = false, app = false } = {}) {
   // 🤖 sole: this browser's wrap is the vault's only way in, and no phrase.
   const sole = key && !!(vault && device && deviceEntryOf(vault.keys, device) &&
     unlockCount(vault.keys) === 1 && !hasPhraseEntry(vault.keys));
-  location.replace(withReturnMarks(url, { anon, key, home: location.origin, sole }));
+  location.replace(withReturnMarks(url, { anon, key, home: location.origin, sole, profile: joinProfile }));
   return true;
 }
 
@@ -1633,7 +1648,7 @@ function joinName() {
 
 // The join steps swap the card like every other step (the doors hide, the
 // step shows, focus lands on its heading); Back reverses it.
-const JOIN_STEPS = ["join-anon-step", "join-elsewhere-step", "join-key-step", "join-switch-step"];
+const JOIN_STEPS = ["join-anon-step", "join-elsewhere-step", "join-key-step", "join-switch-step", "join-name-step"];
 function hideJoinSteps() {
   for (const id of JOIN_STEPS) $(id).classList.add("hidden");
 }
@@ -1791,6 +1806,36 @@ function ensureVaultKeyForJoin(mode) {
   joinKeyStatus("", "");
   $("join-key-step").classList.remove("hidden");
   $("join-key-title").focus();
+}
+
+// 🤖 openJoinNameStep: onboarding flow 2's one shared screen — "How should
+// <space> see you?" — reached from every door, signed in or not (anon is
+// remembered for the trip back). A join-link request (&jq=1) adds a note for
+// the admins and says plainly that an admin lets people in. Nothing typed
+// here touches this server: it's handed to the space in the return fragment,
+// which publishes the name locked under its own key.
+function openJoinNameStep(anon) {
+  joinNameAnon = anon;
+  const c = joinContext() || {};
+  renderJoinCard();
+  $("signed-out").classList.add("hidden");
+  $("reassure").classList.add("hidden");
+  resetEmailDoor();
+  resetOtherWays();
+  hideVault();
+  hideJoinSteps();
+  setStatus("");
+  const name = joinName();
+  $("join-name-title").textContent = "How should " + name + " see you?";
+  $("join-name-sub").textContent = c.askNote
+    ? "An admin lets new people in. Tell them who you are."
+    : "Only people in " + name + " see this. You can change it any time.";
+  $("join-note-wrap").classList.toggle("hidden", !c.askNote);
+  $("join-name-go").textContent = c.askNote ? "Ask to join" : (c.name ? "Join " + c.name : "Join");
+  $("join-name-go").disabled = false;
+  $("join-name-status").textContent = "";
+  $("join-name-step").classList.remove("hidden");
+  $("join-name-title").focus();
 }
 
 // 🤖 The return is parked for an hour (joinreturn.js). If it lapses mid-step,
@@ -6325,6 +6370,23 @@ $("join-switch-go").addEventListener("click", acceptJoinSwitch);
 $("join-switch-no").addEventListener("click", declineJoinSwitch);
 $("join-elsewhere-back").addEventListener("click", () => closeJoinStep("join-elsewhere-step"));
 $("join-elsewhere-form").addEventListener("submit", goSignInElsewhere);
+$("join-name-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const name = cleanPersonName($("join-name-input").value);
+  if (!name) {
+    $("join-name-status").textContent = "Add the name people there should see.";
+    $("join-name-input").focus();
+    return;
+  }
+  joinProfile = { name, note: cleanNote($("join-note-input").value) };
+  $("join-name-go").disabled = true;
+  if (consumeJoinReturn({ anon: joinNameAnon })) return;
+  // The hour-long return lapsed while they typed: say so, don't go dead.
+  joinProfile = null;
+  $("join-name-go").disabled = false;
+  if (joinNameAnon) setStatus(joinLapsedLine(), "error");
+  else joinLapsed();
+});
 $("join-key-skip").addEventListener("click", () => {
   $("join-key-go").disabled = true;
   $("join-key-skip").disabled = true;

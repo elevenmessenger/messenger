@@ -128,6 +128,16 @@ input {
 }
 input:focus-visible { outline: 2px solid var(--accent); border-color: transparent; }
 
+/* 🤖 The join path's name step (index.html #join-name-step). */
+.join-name-form { display: grid; gap: 6px; text-align: left; margin-top: 14px; }
+.join-name-form label { font-size: 13px; color: var(--muted); margin-top: 6px; }
+.join-name-form textarea {
+  font: inherit; border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px;
+  background: var(--panel); color: var(--ink); resize: vertical; min-height: 4.5em;
+}
+.join-name-form textarea:focus-visible { outline: 2px solid var(--accent); border-color: transparent; }
+.join-name-form button { margin-top: 10px; }
+
 /* CLI paste handoff: the sealed sign-in code a terminal user copies back.
    Monospace + break-anywhere so the base64url block wraps cleanly. */
 .code-wrap { display: grid; gap: 10px; margin-top: 14px; justify-items: center; }

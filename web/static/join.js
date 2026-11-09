@@ -18,7 +18,7 @@ import { parseInviteFragment } from "/static/invite.js";
 import { appSchemeFrom, appOfferFor, APP_DOWNLOADS } from "/static/ui.js";
 import {
   PREJOIN_STASH_KEY, offerPrejoin, claimOnReturn, prejoinStash, readPrejoinReturn, homeSigninURL, autoEnrolOnClaim,
-  homeSupportsSigninFirst, prejoinLostMessage,
+  homeSupportsSigninFirst, prejoinLostMessage, homeSupportsJoinProfile, readReturnProfile,
 } from "/static/prejoin.js";
 import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
 import { launchEnrol, shrinkToDataURI, setSpaceName, markSaveOwed } from "/static/backup.js";
@@ -63,14 +63,19 @@ const isStandalone =
 // remembered for this space, so the save that follows — and every later
 // "Sign in" — goes to the home this person actually uses ("Sign in
 // somewhere else"), not blindly to the configured default.
+// 🤖 The name step's answer (home's "How should <space> see you?") rides the
+// return fragment as #jp=…: read it BEFORE the invite fragment is restored
+// over it, and only behind the matched nonce.
+let returnProfile = null;
 const prejoin = (() => {
   let stored = "";
   try { stored = localStorage.getItem(PREJOIN_STASH_KEY) || ""; } catch {}
   const r = readPrejoinReturn({ search: location.search, storedJSON: stored, now: Date.now() });
   if (r.returned) {
     try { localStorage.removeItem(PREJOIN_STASH_KEY); } catch {}
+    returnProfile = readReturnProfile(location.hash);
     try {
-      if (!location.hash && r.frag) history.replaceState(null, "", location.pathname + "#" + r.frag);
+      if ((!location.hash || returnProfile) && r.frag) history.replaceState(null, "", location.pathname + "#" + r.frag);
     } catch {}
     if (r.home) rememberHomeOrigin(r.home);
     // 🤖 Back from home signed in with the key ready — the welcome's phrase
@@ -383,7 +388,7 @@ async function start() {
         const kp = await generateUserKeypair();
         const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
         markWelcomePending(fragName);
-        finish(id, "", kp.publicKey, kp.privateKey, wrappedSelf);
+        finish(id, joinedName(), kp.publicKey, kp.privateKey, wrappedSelf);
       },
       spaceDesc,
     );
@@ -446,7 +451,7 @@ async function start() {
       showStatus("Setting up…");
       const kp = await generateUserKeypair();
       markWelcomePending(fragName);
-      finish(id, "", kp.publicKey, kp.privateKey);
+      finish(id, joinedName(), kp.publicKey, kp.privateKey);
     },
     spaceDesc,
   );
@@ -462,8 +467,16 @@ addEventListener("hashchange", () => location.reload());
 
 function markWelcomePending(suggested) {
   try {
-    localStorage.setItem("lchat_welcome_pending", JSON.stringify({ suggested: suggested || "" }));
+    // named: the joiner already answered home's name step, so the session
+    // carries their name and the welcome skips its question without
+    // greeting them as if they were coming back (welcome.flow.js resumedIf).
+    localStorage.setItem("lchat_welcome_pending", JSON.stringify({ suggested: suggested || "", named: !!joinedName() }));
   } catch {}
+}
+
+// The name the joiner gave on home's shared step, or "" (Eleven asks in chat).
+function joinedName() {
+  return (returnProfile && returnProfile.name) || "";
 }
 
 // The welcome card: the invite is inspected (a non-consuming GET) but nothing is
@@ -590,6 +603,10 @@ async function goSignInFirst(kind, onContinue, spaceDesc) {
     if (r.ok) features = await r.json();
   } catch { /* unreachable, slow, or blocked — the classic card */ }
   if (!homeSupportsSigninFirst(features)) return showWelcome(kind, onContinue, spaceDesc, { skipPrejoin: true });
+  // 🤖 A fresh joiner names themselves on home's shared step (onboarding
+  // flow 2), once — where home speaks that contract. A setup link's admin
+  // is asked in the setup conversation instead.
+  const askName = kind === "join" && homeSupportsJoinProfile(features);
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
   const nonce = bytesToB64url(b);
@@ -608,7 +625,7 @@ async function goSignInFirst(kind, onContinue, spaceDesc) {
       icon = (await shrinkToDataURI(await (await fetch(serverPhotoURL)).blob(), 96)) || "";
     } catch { /* no photo — home shows the name alone */ }
   }
-  location.replace(homeSigninURL(home, location.origin, location.pathname, nonce, { name, icon }));
+  location.replace(homeSigninURL(home, location.origin, location.pathname, nonce, { name, icon, askName }));
 }
 
 async function finish(id, name, pub, priv, wrappedSelf = "") {

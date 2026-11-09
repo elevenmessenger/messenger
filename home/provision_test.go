@@ -67,8 +67,8 @@ func TestFeaturesAdvertisesJoinReturnCrossOrigin(t *testing.T) {
 	}
 	var f map[string]any
 	json.NewDecoder(resp.Body).Decode(&f)
-	if f["join_return"] != float64(2) {
-		t.Errorf("join_return = %v, want 2", f["join_return"])
+	if f["join_return"] != float64(3) {
+		t.Errorf("join_return = %v, want 3", f["join_return"])
 	}
 }
 

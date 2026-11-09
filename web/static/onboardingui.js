@@ -144,6 +144,9 @@ export async function maybeStartWelcome() {
       threadId: id,
       live,
       suggested: (pending.suggested || "").slice(0, 32),
+      // Named on home's shared step before claiming: the name step is
+      // already answered, which must not read as "welcome back".
+      namedAtJoin: pending.named === true,
       inviterName,
       adminName: (adminEntry && adminEntry.label) || "",
       openPendingThread,
