@@ -51,6 +51,13 @@ final class InviteLinkReceiverTests: XCTestCase {
 }
 
 final class AddFromLinkCopyTests: XCTestCase {
+    func testAlreadyInCopyNamesTheSpaceAndYou() {
+        XCTAssertEqual(AddFromLinkCopy.alreadyInTitle(space: "Northwind"), "You're already in Northwind")
+        XCTAssertTrue(AddFromLinkCopy.alreadyInBody(name: "Sam").contains("as Sam"))
+        XCTAssertFalse(AddFromLinkCopy.alreadyInBody(name: "").contains("as ."), "no empty name")
+        XCTAssertEqual(AddFromLinkCopy.alreadyInOpen(space: "Northwind"), "Open Northwind")
+    }
+
     func testAccountState() {
         XCTAssertEqual(AddLinkAccountState(sessionExists: false, sessionSealed: false), .signedOut)
         XCTAssertEqual(AddLinkAccountState(sessionExists: false, sessionSealed: true), .signedOut,
@@ -88,6 +95,10 @@ final class AddFromLinkCopyTests: XCTestCase {
             AddFromLinkCopy.withoutSigningInBody(spaceName: "Family", device: "iPhone"),
             AddFromLinkCopy.continueWithoutSigningIn,
             AddFromLinkCopy.signInInstead,
+            AddFromLinkCopy.alreadyInTitle(space: "Northwind"),
+            AddFromLinkCopy.alreadyInBody(name: "Sam"),
+            AddFromLinkCopy.alreadyInBody(name: ""),
+            AddFromLinkCopy.alreadyInOpen(space: "Northwind"),
         ]
         for line in all {
             XCTAssertFalse(line.lowercased().contains("passkey"), line)

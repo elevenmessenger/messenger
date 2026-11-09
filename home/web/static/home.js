@@ -32,7 +32,7 @@ import {
 import {
   DEVICE_PREFIX, MAX_DEVICE_WRAPS, ensureDevice, loadDevice, forgetDevice, trustDEK,
   unlockWithDevice, wrapDEKForDevice, withDeviceWrap, deviceEntryOf, deviceWrapCount,
-  listUnlockDevices, mergeDeviceMeta, pruneDeviceMeta, unlockCount, deviceLabel,
+  listUnlockDevices, mergeDeviceMeta, pruneDeviceMeta, unlockCount, strandsVault, deviceLabel, askToKeepStorage,
   isTombstoned, withRemovedDevice, withoutTombstone, mergeTombstones, reconcileTombstones,
   deviceRevokeKey, deviceSessionTag, keyEntryKind,
 } from "/static/devicekey.js";
@@ -499,6 +499,7 @@ async function ensureDeviceWrap({ explicit = false } = {}) {
       }
     }
     bindThisDevice();
+    askToKeepStorage(); // also for devices minted before the ask existed
   }
   stashPendingKeys();
 }
@@ -2202,7 +2203,7 @@ function focusDeviceRow(id) {
 
 async function removeDevice(d) {
   armedDevice = "";
-  if (unlockCount(vault && vault.keys) < 2) {
+  if (unlockCount(vault && vault.keys, livePasskeys) < 2) {
     // removeDeviceFromVault would refuse anyway: nothing may remove the last way in.
     renderDevices();
     devicesStatus("That’s the only thing that can open your spaces — add another way to unlock before removing it.", "error");
@@ -2250,7 +2251,7 @@ async function removeDeviceFromVault(id) {
     if (!got) return false;
     const opened = await openBlob(got.bytes, dekKey);
     const had = !!opened.keys[DEVICE_PREFIX + id];
-    if (had && unlockCount(opened.keys) < 2) {
+    if (had && unlockCount(opened.keys, livePasskeys) < 2) {
       throw new Error("That’s the only thing that can open your spaces — add another way to unlock before removing it.");
     }
     const next = withRemovedDevice({ obj: opened.obj, keys: opened.keys }, id, Date.now());
@@ -2289,7 +2290,7 @@ function nudgeSnoozed() {
 }
 function soleUnlockIsThisBrowser() {
   return !!(vault && dekKey && vault.version !== "0" && device &&
-    deviceEntryOf(vault.keys, device) && unlockCount(vault.keys) === 1);
+    deviceEntryOf(vault.keys, device) && unlockCount(vault.keys, livePasskeys) === 1);
 }
 function paintUnlockNudge() {
   $("unlock-nudge").classList.toggle("hidden", !soleUnlockIsThisBrowser() || nudgeSnoozed());
@@ -2722,6 +2723,20 @@ function passkeyStepStatus(msg, kind) {
 // are-you-sure state, so re-renders keep it armed.
 let anchors = null;
 let armedRemove = "";
+// livePasskeys is the account's passkey credential ids (null = not known
+// yet) — what unlockCount needs to ignore a removed passkey's leftover wrap.
+// Kept fresh by every anchors listing, and fetched quietly when the list
+// opens so the sole-unlock guards are right without visiting Sign-in options.
+let livePasskeys = null;
+function noteAnchors(list) {
+  livePasskeys = (list || []).filter((x) => x.kind === "passkey").map((x) => x.id);
+}
+async function refreshLivePasskeys() {
+  try {
+    const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
+    noteAnchors(r.anchors);
+  } catch { /* unknown stays unknown — the guards count every entry */ }
+}
 // pendingIntent is the change the confirm step interrupted, AS DATA — the one
 // continuation system behind every confirm path. In-page ceremonies resume it
 // from memory (payloads intact); the confirm-with-Apple round trip carries
@@ -2886,6 +2901,7 @@ async function loadAnchors() {
   try {
     const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
     anchors = r.anchors || [];
+    noteAnchors(anchors);
     renderMethods();
   } catch (e) {
     methodsStatus(e.message || "Couldn't load your sign-in options — try again.", "error");
@@ -3203,11 +3219,21 @@ function performRemove(a) {
 async function doRemoveAnchor(a, proof) {
   methodsStatus("Removing…", "busy");
   try {
+    if (a.kind === "passkey" && await passkeyIsLastUnlock(a.id)) {
+      methodsStatus("That passkey is the only thing that can open your saved spaces. Add another way to unlock in Your devices first, then remove it.", "error");
+      armedRemove = "";
+      renderMethods();
+      return;
+    }
     await apiJSON("/api/anchors/" + encodeURIComponent(a.kind) + "/" + encodeURIComponent(a.id), {
       method: "DELETE",
       headers: { "X-Ceremony-Proof": proof },
     });
     methodsStatus("Removed.", "ok");
+    // The wrap goes FIRST, awaited: the label save below seals this tab's
+    // copy of the keys map, so it must already be the post-removal one or
+    // it would write the dead wrap straight back.
+    if (a.kind === "passkey") await dropPasskeyWrap(a.id);
     setMethodLabel(a.kind + "/" + a.id, "").catch(() => { /* orphaned label — harmless */ });
   } catch (e) {
     methodsStatus((e && e.message) || "Couldn't remove it.", "error");
@@ -3215,6 +3241,40 @@ async function doRemoveAnchor(a, proof) {
   await loadAnchors(); // either way — a refusal means the list needs truth
   // The focused row may just have vanished — never strand focus on <body>.
   if (document.activeElement === document.body) $("methods-title").focus();
+}
+
+// passkeyIsLastUnlock: would removing this passkey leave the saved list with
+// nothing that can open it? The server only refuses removing the last way to
+// SIGN IN; an account can sign in with Apple or email and still have its
+// spaces locked under this one passkey (no browser key yet, or a removed
+// device). Reads the header from the server when this tab is sealed — the
+// keys map is cleartext, so no DEK is needed to count.
+async function passkeyIsLastUnlock(id) {
+  let keys = vault && vault.keys;
+  if (!keys) {
+    const got = await fetchBlob(state.token);
+    if (!got) return false; // nothing saved, nothing to strand
+    keys = unpackBlob(got.bytes).keys;
+  }
+  return strandsVault(keys, id, livePasskeys);
+}
+
+// dropPasskeyWrap removes a just-deleted passkey's wrap from the saved list —
+// both this tab's copy (an account that has never saved anything has ONLY
+// that copy, and its first save would write the dead wrap out) and the
+// stored header (header-only, no DEK, so it works from a sealed tab). Best
+// effort: a leftover wrap is inert, and the guards ignore it once the
+// listing has refreshed.
+async function dropPasskeyWrap(id) {
+  if (vault && vault.keys && id in vault.keys && Object.keys(vault.keys).length > 1) {
+    const next = { ...vault.keys };
+    delete next[id];
+    vault.keys = next;
+  }
+  try {
+    const r = await removeKeyEntry(state.token, id);
+    if (r && vault) { vault.keys = r.keys; vault.version = r.version; }
+  } catch { /* inert leftover; livePasskeys already discounts it */ }
 }
 
 function resumeIntent() {
@@ -3765,16 +3825,26 @@ async function combineVaultStage() {
   if (!got) { combineFinish(0); return; } // (a) nothing to move
   combine.absorbedBlob = got;
   combineStatus("");
+  // This browser may already open the other account's list — it was signed
+  // in to it before, and its device key holds a wrap there. Then no passkey
+  // is needed at all, which is the usual case now passkeys are optional.
+  device = device || await ensureDevice();
+  combine.absorbedDeviceDek = device ? await unlockWithDevice(unpackBlob(got.bytes).keys, device) : null;
+  const canDevice = !!combine.absorbedDeviceDek;
   const canCeremony = !!window.PublicKeyCredential && combine.absorbedPasskeyIds.length > 0;
   // The union needs the SURVIVOR side open too: its DEK in hand and at least
   // one wrapped copy of it to seal under (a keys-less PUT would mint a blob
   // nobody could ever open).
   const canUnion = !!dekKey && !!vault && Object.keys(vault.keys || {}).length > 0;
   $("combine-vault").classList.remove("hidden");
-  $("combine-unlock").classList.toggle("hidden", !(canCeremony && canUnion));
+  $("combine-unlock").classList.toggle("hidden", !((canDevice || canCeremony) && canUnion));
+  $("combine-unlock").textContent = canDevice ? "Bring its spaces over" : "Unlock its spaces with its passkey";
   $("combine-skip").classList.remove("hidden");
   const note = $("combine-vault-note");
-  if (canCeremony && canUnion) {
+  if (canDevice && canUnion) {
+    note.textContent = "The other account has saved spaces, and this browser can open them. They’ll move over with everything else.";
+    $("combine-unlock").focus();
+  } else if (canCeremony && canUnion) {
     note.textContent = "The other account has saved spaces. Unlock them with that account’s passkey and they’ll move over with everything else.";
     $("combine-unlock").focus();
     prefetchLogin(); // the unlock ceremony wants gesture-fresh options
@@ -3782,8 +3852,11 @@ async function combineVaultStage() {
     note.textContent = "The other account has saved spaces, but your own spaces are locked right now, so they can’t be brought over. Go back and unlock your spaces with your passkey first — or combine without its spaces.";
     $("combine-skip").focus();
   } else {
-    note.textContent = "The other account has saved spaces, but it has no passkey to unlock them, so they can’t be brought over.";
-    $("combine-skip").focus();
+    // Never steer toward the destructive skip: the list isn't lost, it's just
+    // locked to that account's own devices. Say how to bring it, and leave
+    // focus on the way back.
+    note.textContent = "The other account has saved spaces, but nothing on this browser can open them. To bring them over, add a passkey to that account on a device where its spaces open, then combine again. Or combine without them.";
+    $("combine-back").focus();
   }
 }
 
@@ -3794,6 +3867,7 @@ async function combineVaultStage() {
 async function combineUnlock() {
   const btn = $("combine-unlock");
   btn.disabled = true;
+  if (combine.absorbedDeviceDek) { await combineAbsorb(combine.absorbedDeviceDek, null); return; }
   combineStatus("Confirm with the OTHER account’s passkey…", "busy");
   let fin;
   try {
@@ -3818,11 +3892,25 @@ async function combineUnlock() {
   combine.absorbedProof = fin.proof;
   combine.absorbedExpires = Date.now() + PROOF_TTL_MS;
   try {
-    if (!fin.prf) throw new Error("That passkey didn’t return the key material needed to unlock (no PRF) — try another device, or combine without its spaces.");
+    if (!fin.prf) throw new Error("That passkey can’t unlock spaces in this browser — try it on another device, or combine without its spaces.");
     const kek = await kekFromPRF(fin.prf);
     const wrapped = unpackBlob(combine.absorbedBlob.bytes).keys[fin.credId];
     if (!wrapped) throw new Error("That passkey can’t unlock the other account’s spaces.");
     const absDek = await unwrapDEK(wrapped, kek);
+    await combineAbsorb(absDek, { credId: fin.credId, kek });
+  } catch (e) {
+    combineStatus((e && e.message) || "Couldn’t bring its spaces over.", "error");
+    btn.disabled = false;
+  }
+}
+
+// combineAbsorb opens the absorbed list with its DEK (from this browser's
+// key, or the absorbed passkey's ceremony), unions it into the survivor's,
+// and finishes the merge. passkey, when the DEK came from one, also gets a
+// wrap of the SURVIVOR's DEK so that passkey opens the combined list.
+async function combineAbsorb(absDek, passkey) {
+  const btn = $("combine-unlock");
+  try {
     const opened = await openBlob(combine.absorbedBlob.bytes, absDek);
     combineStatus("Bringing its spaces over…", "busy");
     // Union under saveVault's rules: absorbed first, survivor overlays
@@ -3843,7 +3931,7 @@ async function combineUnlock() {
     // The absorbed passkey just proved AND unlocked — after the merge it
     // signs into the survivor, so wrap the survivor's DEK for it too: it
     // should OPEN the combined list, not hit the sealed prompt.
-    vault.keys[fin.credId] = await wrapDEK(dekKey, kek);
+    if (passkey) vault.keys[passkey.credId] = await wrapDEK(dekKey, passkey.kek);
     await saveVault(); // CAS PUT of the survivor's union, retrying once
     await deleteAbsorbedBlob(); // client-first ordering: emptied before merge
     combineFinish(movedSpaces);
@@ -4547,6 +4635,7 @@ function showVault() {
   $("vault").classList.remove("hidden");
   $("open-create").classList.toggle("hidden", !canCreateSpace()); // the + to create
   paintUnlockNudge();
+  if (livePasskeys === null) refreshLivePasskeys().then(paintUnlockNudge);
   paintApprover();
   if (ap.phase === "idle") scheduleInbox(0); // look for a browser asking to be approved
 

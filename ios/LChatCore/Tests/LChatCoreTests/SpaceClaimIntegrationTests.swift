@@ -156,4 +156,89 @@ final class SpaceClaimIntegrationTests: XCTestCase {
         }
         XCTAssertNotNil(welcome, "a member-invite claim creates Eleven's welcome thread (#1376)")
     }
+    // 🤖 Named to sort AFTER testClaimSetupInviteAgainstRealServer: that test
+    // needs a fresh server (its claimer mints the instance key), and XCTest
+    // runs a class's tests alphabetically.
+    // Flow 4 (review P0-6): an invite opened by someone ALREADY in the
+    // space never mints a second member. Plain member invite → just open
+    // (and the invite stays unspent); co-admin invite → promoted; DM invite
+    // → that chat, joined as the existing member.
+    func testThenAdoptInvitesForASpaceYoureAlreadyIn() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let origin = env["LCHAT_ITEST_ORIGIN"], let admin = env["LCHAT_ITEST_ADMIN_TOKEN"] else {
+            throw XCTSkip("set LCHAT_ITEST_ORIGIN + LCHAT_ITEST_ADMIN_TOKEN to run")
+        }
+        let base = URL(string: origin)!
+        func mint(_ extra: [String: Any]) async throws -> String {
+            let t = InviteCrypto.randomSecret()
+            let d = try InviteCrypto.derive(t)
+            var req = URLRequest(url: base.appending(path: "/api/admin/key-invites"))
+            req.httpMethod = "POST"
+            req.setValue("Bearer " + admin, forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            var body: [String: Any] = ["id": d.id, "claim_hash": d.claimHash, "label": "Adopt",
+                                       "expires": Int(Date().addingTimeInterval(3600).timeIntervalSince1970)]
+            body.merge(extra) { _, b in b }
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode, 200, "invite mint failed")
+            return t
+        }
+        func live(_ t: String) async throws -> Bool {
+            let d = try InviteCrypto.derive(t)
+            let (data, _) = try await URLSession.shared.data(from: base.appending(path: "/api/key-invite/\(d.id)"))
+            struct Info: Decodable { let ok: Bool? }
+            return (try? JSONDecoder().decode(Info.self, from: data))?.ok == true
+        }
+
+        // Someone already in the space (a member, via a plain invite).
+        let tMember = try await mint([:])
+        let me = try await SpaceClaim.claim(setupLink: origin + "/join/m#" + tMember, screenName: "Sam")
+        let api = LChatAPI(baseURL: base, token: me.deviceToken)
+
+        // 1. A plain member invite: open the space, spend nothing.
+        let tPlain = try await mint([:])
+        let plain = try await SpaceClaim.adopt(link: origin + "/join/m#" + tPlain, as: me)
+        XCTAssertEqual(plain, .open)
+        let plainStillLive = try await live(tPlain)
+        XCTAssertTrue(plainStillLive, "an unspent member invite can be passed on")
+
+        // 2. A co-admin invite: the existing member is promoted.
+        let tAdmin = try await mint(["grants_admin": true])
+        let promoted = try await SpaceClaim.adopt(link: origin + "/join/a#" + tAdmin, as: me)
+        XCTAssertEqual(promoted, .promoted)
+        let adminSpent = try await live(tAdmin)
+        XCTAssertFalse(adminSpent, "the co-admin invite is used up")
+
+        // 3. A DM invite another member minted ("message me") — opened by
+        // someone already in the space, it joins that chat as themselves.
+        let tOther = try await mint([:])
+        let other = try await SpaceClaim.claim(setupLink: origin + "/join/m#" + tOther, screenName: "Priya")
+        let tDM = InviteCrypto.randomSecret()
+        let dDM = try InviteCrypto.derive(tDM)
+        let threadKey = ECIES.randomAESKey()
+        let sealed = try dDM.wrapKey.encryptJSON(["threadKey": threadKey.base64urlEncodedString(), "from": "Sam"])
+        let selfWrapped = try ECIES.wrap(rawKey: threadKey, recipientPubB64: other.userPub)
+        let labelBlob = try GroupKey(rawKey: ECIES.randomAESKey()).encryptJSON("Friend")
+        var inv = URLRequest(url: base.appending(path: "/api/invites"))
+        inv.httpMethod = "POST"
+        inv.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        inv.httpBody = try JSONSerialization.data(withJSONObject: [
+            "token": other.deviceToken, "id": dDM.id, "label_blob": labelBlob, "wrapped": sealed,
+            "self_wrapped": selfWrapped, "claim_hash": dDM.claimHash,
+        ])
+        let (_, invResp) = try await URLSession.shared.data(for: inv)
+        XCTAssertEqual((invResp as? HTTPURLResponse)?.statusCode, 200, "DM invite mint failed")
+        let dm = try await SpaceClaim.adopt(link: origin + "/join/d#" + tDM, as: me)
+        guard case .openThread(let tid) = dm else { return XCTFail("a DM invite opens its chat, got \(dm)") }
+        XCTAssertFalse(tid.isEmpty)
+
+        // Never a second identity: the chat's people are exactly the two
+        // members who already existed (the placeholder never gets a key).
+        let keyed = Set(await api.roster().map(\.public_key).filter { !$0.isEmpty })
+        XCTAssertEqual(keyed, [me.userPub, other.userPub],
+                       "the DM pairs the two existing members — no new identity appears")
+        let myThreads = await api.threads()
+        XCTAssertTrue(myThreads.contains { $0.id == tid }, "the DM is ours, as ourselves")
+    }
 }

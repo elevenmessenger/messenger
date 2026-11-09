@@ -24,6 +24,7 @@ import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
 import { launchEnrol, shrinkToDataURI, setSpaceName, markSaveOwed } from "/static/backup.js";
 import { homeOrigin, rememberHomeOrigin, validHomeOrigin } from "/static/homeorigin.js";
 import { noteHomeReturn } from "/static/phrasenudge.js";
+import { inAppBrowser, realBrowser } from "/static/inappbrowser.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
@@ -114,6 +115,10 @@ function init() {
   if (isStandalone && !window.__lchatEmbed) return location.replace("/");
   if (!T && prejoin.lost) return lostReturn();
   if (!T) return showError("This link is missing its secret.", { signin: true });
+  // 🤖 Opened inside Instagram/Facebook/TikTok's own browser: say so before
+  // anything touches the invite (inappbrowser.js has the why).
+  const iab = window.__lchatEmbed ? "" : inAppBrowser(navigator.userAgent);
+  if (iab) return showInApp(iab);
   start();
 }
 
@@ -126,6 +131,33 @@ async function lostReturn() {
   const existing = window.__lchatEmbed ? null : await liveSession();
   if (existing) return location.replace("/");
   showError(prejoinLostMessage(prejoin.lost));
+}
+
+// showInApp asks someone in an app's built-in browser to open the link in
+// their real one. "Continue here anyway" stays — a person who can't switch
+// (or doesn't want to) can still join; we only make the risk plain.
+function showInApp(appName) {
+  const browser = realBrowser(navigator.userAgent);
+  card.classList.remove("status");
+  card.classList.add("onboard");
+  card.innerHTML = "";
+  card.appendChild(document.getElementById("inapp-tpl").content.cloneNode(true));
+  card.querySelector("#inapp-title").textContent = `Open this in ${browser} to join`;
+  card.querySelector("#inapp-sub").textContent =
+    `${appName}'s built-in browser can't keep you signed in, so joining here could lose your place. ` +
+    `Tap the ••• menu and choose to open it in ${browser} — or copy the link and paste it there.`;
+  const status = card.querySelector("#inapp-status");
+  card.querySelector("#inapp-copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      status.textContent = `Copied — paste it into ${browser}'s address bar.`;
+    } catch {
+      status.textContent = "Couldn't copy it here — press and hold the address at the top instead.";
+    }
+  };
+  card.querySelector("#inapp-here").onclick = () => { showLoader(); start(); };
+  showCard();
+  card.querySelector("#inapp-copy").focus();
 }
 
 // The claim secret derived from T (proves knowledge of the invite secret when

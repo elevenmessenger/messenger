@@ -56,6 +56,11 @@ struct AddFromLinkSheet: View {
     private var linkValid: Bool { parseJoinLink(trimmed) != nil }
     private var origin: String? { parseJoinLink(trimmed)?.origin }
     private var spaceName: String { linkValid ? preview.name : "" }
+    /// The identity this Mac already holds for the link's space, if any —
+    /// then the sheet opens it as you and never claims (flow 4, review P0-6).
+    private var existing: SavedInstance? {
+        linkValid ? savedInstance(forInviteLink: trimmed, in: app.instances) : nil
+    }
     private var accountState: AddLinkAccountState {
         AddLinkAccountState(sessionExists: signIn.sessionExists, sessionSealed: signIn.sessionSealed)
     }
@@ -129,10 +134,11 @@ struct AddFromLinkSheet: View {
 
     private var confirmStep: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Add a space from a link")
+            Text(existing.map { AddFromLinkCopy.alreadyInTitle(space: $0.displayName) } ?? "Add a space from a link")
                 .font(.headline)
+                .accessibilityAddTraits(.isHeader)
             spaceChip
-            Text(hint ?? confirmBody)
+            Text(existing.map { AddFromLinkCopy.alreadyInBody(name: $0.screenName) } ?? hint ?? confirmBody)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -149,7 +155,11 @@ struct AddFromLinkSheet: View {
                 } label: {
                     HStack(spacing: 6) {
                         if busy { ProgressView().controlSize(.small) }
-                        Text(busy ? "Joining…" : "Add Space")
+                        if let existing {
+                            Text(AddFromLinkCopy.alreadyInOpen(space: existing.displayName))
+                        } else {
+                            Text(busy ? "Joining…" : "Add Space")
+                        }
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -294,16 +304,43 @@ struct AddFromLinkSheet: View {
         guard step == .signIn, signIn.sessionExists, !signIn.phase.busy, !busy else { return }
         step = .confirm
         guard linkValid else { return } // signed in now; the field still needs a link
-        if let existing = savedInstance(forInviteLink: trimmed, in: app.instances) {
-            app.selection = app.chats.first(where: { $0.origin?.absoluteString == existing.origin })?.id
-                ?? app.selection
-            dismiss()
+        if let existing {
+            openExisting(existing) // the restore brought this space back: open it as you
             return
         }
         add()
     }
 
+    /// Opens a space you're already in through the link: a chat link joins
+    /// that chat as you, a co-admin link promotes you, anything else just
+    /// opens the space (SpaceClaim.adopt). Never a second membership — a
+    /// claim here would mint a new keypair and addInstance would save it
+    /// over who you are in this space, on every device.
+    private func openExisting(_ inst: SavedInstance) {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        let link = trimmed
+        Task { @MainActor in
+            do {
+                let outcome = try await SpaceClaim.adopt(link: link, as: inst)
+                app.selection = app.chats.first(where: { $0.origin?.absoluteString == inst.origin })?.id
+                    ?? app.selection
+                if case .openThread(let tid) = outcome {
+                    // Parks until the space's threads are in hand (the same
+                    // seam a notification tap uses).
+                    app.nativeOpenThread = tid
+                }
+                dismiss()
+            } catch {
+                self.error = (error as? LocalizedError)?.errorDescription ?? "Couldn't open that space."
+                busy = false
+            }
+        }
+    }
+
     private func add() {
+        if let existing { openExisting(existing); return } // never claim twice
         let trimmed = self.trimmed
         guard !busy, parseJoinLink(trimmed) != nil else {
             if !trimmed.isEmpty { error = "That doesn't look like an Eleven invite link." }
