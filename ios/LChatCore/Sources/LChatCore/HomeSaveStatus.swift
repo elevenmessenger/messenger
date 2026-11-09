@@ -94,8 +94,10 @@ public final class HomeSaveStatus: ObservableObject {
 
     func noteSaving() {
         // Keep a standing "needs unlock" through a push that will only
-        // land on it again — no flicker to "saving" and back.
-        if state != .needsUnlock { set(.saving) }
+        // land on it again — no flicker to "saving" and back. Once the
+        // session holds a key (just unlocked), this push is the real one.
+        if state == .needsUnlock, HomeSessionStore.load()?.dek == nil { return }
+        set(.saving)
     }
 
     func note(_ outcome: HomePushOutcome) {

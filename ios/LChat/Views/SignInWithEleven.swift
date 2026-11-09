@@ -684,9 +684,33 @@ private final class WebAuthPresenter: NSObject, ASWebAuthenticationPresentationC
 // simply). The email door is a card step of its own, the web's screen-swap
 // pattern: address → code → session, serial, with a back affordance.
 struct SignInFirstRun: View {
+    @EnvironmentObject var app: AppState
     @ObservedObject var model: HomeSignInModel
+    // 🤖 Signed out, the add-from-a-link field folds behind "Have an invite
+    // link?" (signing in leads); signed in with nothing here it's the main act.
+    @State private var linkFieldOpen = false
+
+    /// 🤖 Signed in on this device with no spaces on it — after a sign-in
+    /// whose account held none, or on any relaunch since. Without this the
+    /// screen fell back to the sign-in doors and the member looked signed
+    /// out (the join-loss report).
+    private var signedInEmpty: Bool { model.sessionExists && !model.phase.busy }
 
     var body: some View {
+        // At the largest text sizes (or with the keyboard up for the link
+        // field) the screen outgrows the display — so it scrolls, while the
+        // min height keeps the usual centred layout whenever it fits. One
+        // view tree either way: swapping trees would drop the field's focus.
+        GeometryReader { geo in
+            ScrollView {
+                content.frame(minHeight: geo.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             Spacer()
             VStack(spacing: 16) {
@@ -731,11 +755,27 @@ struct SignInFirstRun: View {
                 .padding(.bottom, 48)
             } else {
                 SignInDoors(model: model)
+                addFromLink
             }
         }
         .padding()
     }
 
+    // ---- 🤖 add from a link -------------------------------------------------
+
+    @ViewBuilder private var addFromLink: some View {
+        if signedInEmpty || linkFieldOpen {
+            AddFromLinkField(onLink: { app.offerInvite($0) })
+                .padding(.horizontal, 32)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+        } else {
+            Button(AddFromLinkCopy.haveALink) { linkFieldOpen = true }
+                .font(.subheadline.weight(.medium))
+                .frame(minHeight: 44)
+                .padding(.bottom, 8)
+        }
+    }
     // ---- status -------------------------------------------------------------
 
     @ViewBuilder private var statusLine: some View {
@@ -744,8 +784,7 @@ struct SignInFirstRun: View {
             Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
         case .emptyBackup:
-            Text("Signed in — nothing saved on this account yet. Join a space in your browser first.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            signedInEmptyLine
         case .backedUp(let n):
             Label("Saved \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
@@ -755,13 +794,22 @@ struct SignInFirstRun: View {
         case .failed(let msg):
             Label(msg, systemImage: "exclamationmark.triangle")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        case .idle, .syncing, .sealed:
-            // Sealed deliberately says NOTHING here: "signed in but locked"
-            // reads as noise when no spaces are visible (Paul: if you can't
-            // see your spaces, you're not signed in). The unlock button — a
-            // passkey icon and five words — is the whole story.
+        case .idle, .sealed:
+            // 🤖 Signed in with nothing on this device (a relaunch after an
+            // empty sign-in, or a locked account): say so, so the screen
+            // doesn't read as signed out. This reverses the earlier "sealed
+            // says nothing" call — with no spaces AND no word, members took
+            // the sealed landing for a sign-out (the join-loss report).
+            if model.sessionExists { signedInEmptyLine } else { EmptyView() }
+        case .syncing:
             EmptyView()
         }
+    }
+
+    private var signedInEmptyLine: some View {
+        Text(model.sessionSealed ? AddFromLinkCopy.signedInLocked : AddFromLinkCopy.signedInEmpty)
+            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -802,7 +850,10 @@ struct SignInDoors: View {
         Group {
             if let step = emailStep {
                 emailDoor(step)
-            } else if model.phase.signedIn || model.sessionSealed {
+            } else if model.phase.signedIn || model.sessionExists {
+                // 🤖 A stored session is a landed sign-in even when this
+                // launch hasn't run a ceremony (phase .idle after a relaunch)
+                // — never the doors again, which read as signed out.
                 landed
             } else {
                 doors
