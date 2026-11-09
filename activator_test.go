@@ -1567,3 +1567,31 @@ func TestEnsureLiveLinkPropagatesMaterializeError(t *testing.T) {
 		t.Fatal("live symlink should not exist after a failed materialize")
 	}
 }
+
+// spawnKey folds the env into the convergence key: a settings change makes an
+// awake child stale exactly like a new build does, ordering and comments in the
+// file don't, and an unknown build still disables the comparison.
+func TestSpawnKeyTracksEnv(t *testing.T) {
+	a := spawnKey("v1", map[string]string{"A": "1", "B": "2"})
+	if b := spawnKey("v1", map[string]string{"B": "2", "A": "1"}); a != b {
+		t.Errorf("map order changed the key: %q vs %q", a, b)
+	}
+	if c := spawnKey("v1", map[string]string{"A": "1", "B": "3"}); c == a {
+		t.Error("a changed value left the key unchanged — env set would never reach an awake space")
+	}
+	if d := spawnKey("v2", map[string]string{"A": "1", "B": "2"}); d == a {
+		t.Error("a new build left the key unchanged")
+	}
+	if len(a) < 7 || a[:7] != "v1+env." {
+		t.Errorf("key %q doesn't lead with the build", a)
+	}
+	if spawnKey("", map[string]string{"A": "1"}) != "" {
+		t.Error("an unknown build must yield no key (no comparison, no cycle)")
+	}
+	// The cycle itself is convergeDecision's, unchanged: different keys past
+	// grace cycle; equal keys don't.
+	now := time.Now()
+	if cycle, _ := convergeDecision(spawnKey("v1", map[string]string{"A": "2"}), nil, a, now.Add(-2*convergeGrace), now, convergeGrace); !cycle {
+		t.Error("a settings change past grace did not cycle")
+	}
+}
