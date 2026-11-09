@@ -491,8 +491,8 @@ struct RootView: View {
                     nav.selectInstance(fallbackInstance, remember: false)
                 }
             }
-            // Someone with chats wants to hear about them (no-op without the
-            // push entitlement; asks permission the first time).
+            // Keep pushes registered for someone who's already allowed them.
+            // Never asks here — the ask is the composer's offer (NotifyNudge).
             if !app.instances.isEmpty { push.enablePush() }
             // A cold-launch notification tap is already waiting here (delivered
             // before this view could subscribe) — route it now.
@@ -853,8 +853,8 @@ struct RootView: View {
     // there yet (ThreadListView's first-load overlay).
     private func select(_ inst: SavedInstance) {
         if inst.id != nav.instanceID {
-            // First join included: ask for notification permission the moment
-            // there's a chat worth hearing about, and (re)register this instance.
+            // (Re)register this instance for pushes if they're allowed. The
+            // permission ask itself waits for the first message sent.
             push.enablePush()
             push.subscribeNewInstance(inst)
             nav.selectInstance(inst)

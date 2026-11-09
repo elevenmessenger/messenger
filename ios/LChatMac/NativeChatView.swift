@@ -208,6 +208,7 @@ struct NativeChatView: View {
         .onAppear {
             publishPaletteChats()
             refreshNotificationStatus()
+            maybeOfferNotifications()
             dragZones.isActive = isActive
             live.isActive = isActive
             installWindowDragMonitor()
@@ -1535,6 +1536,54 @@ struct NativeChatView: View {
         }
     }
 
+    // 🤖 The Mac's "Get a heads-up…" offer (NotifyNudge): the app no longer
+    // asks for notification permission at launch, over an empty window. Once
+    // a space is open, a quiet line at the top of its chat list offers it,
+    // and only "Turn on" raises the system prompt. Once per launch; "Not
+    // now" snoozes it.
+    @State private var notifyOffer: String?
+    private static var notifyOfferedThisLaunch = false
+
+    private func maybeOfferNotifications() {
+        guard !Self.notifyOfferedThisLaunch else { return }
+        Task { @MainActor in
+            guard await NotifyNudge.offerNow(), !Self.notifyOfferedThisLaunch else { return }
+            Self.notifyOfferedThisLaunch = true
+            withAnimation(.easeOut(duration: 0.2)) { notifyOffer = NotifyNudge.spacePrompt }
+        }
+    }
+
+    private func notifyNudgeBar(_ prompt: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(prompt, systemImage: "bell.badge")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button(NotifyNudge.turnOn) {
+                    Task { @MainActor in
+                        _ = await NotifyNudge.request()
+                        refreshNotificationStatus()
+                        withAnimation(.easeIn(duration: 0.15)) { notifyOffer = nil }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Button(NotifyNudge.notNow) {
+                    NotifyNudge.snooze()
+                    withAnimation(.easeIn(duration: 0.15)) { notifyOffer = nil }
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+    }
+
     // Tapping an avatar that has a real photo zooms it into the lightbox
     // (nil-op for initials-only circles).
     private func openAvatarLightbox(named name: String) -> (PlatformImage, CGRect) -> Void {
@@ -1595,6 +1644,7 @@ struct NativeChatView: View {
                 // silently vanished. Inline (scrolls with the rows), with a
                 // one-click way back to everything.
                 if filtering { filterChip }
+                if let notifyOffer { notifyNudgeBar(notifyOffer) }
                 if theme.groupedChatList {
                     GatherChatSections(threads: visibleThreads,
                                        spaceApps: store.spaceApps, registry: store.registry,

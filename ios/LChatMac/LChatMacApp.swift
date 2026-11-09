@@ -311,9 +311,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             ChatTextSize.bump(+1)
             return nil
         }
+        // Delegate only — never ask here. Asking at launch, over an empty
+        // window, gets a reflexive "Don't Allow" that's permanent; the ask
+        // is the chat list's "Get a heads-up…" offer (NotifyNudge).
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     // Show the banner even when Eleven is frontmost — the web layer already dropped

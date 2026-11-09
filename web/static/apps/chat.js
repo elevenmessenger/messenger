@@ -4229,6 +4229,9 @@ function buildSkeleton(el, ctx) {
     // yank a reader who'd scrolled it for nothing they can see.
     onSent: (payload) => {
       if (!(payload.replyTo && payload.replyTo.thread)) pinNext.add(ctx.threadId);
+      // 🤖 The host's after-a-send moment: the web's notification offer
+      // ("Get a heads-up when … replies?") rides it (shell.js maybeOfferPush).
+      if (host && host.sentMessage) host.sentMessage(ctx.threadId);
       if (threadSid && !threadDocked) stageThreadReply();
       else block.api.cancelReply();
     },
