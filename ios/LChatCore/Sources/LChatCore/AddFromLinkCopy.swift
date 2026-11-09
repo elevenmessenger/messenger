@@ -89,6 +89,18 @@ public enum AddFromLinkCopy {
     }
     public static let signInInstead = "Sign in instead"
 
+    /// 🤖 The card for an invite to a space this device is ALREADY in (flow 4,
+    /// review P0-6): it opens the space as you rather than claiming a second
+    /// membership. The invite may still turn out to be a chat link (opens
+    /// that chat) or a co-admin link (promotes you) — the button covers both.
+    public static func alreadyInTitle(space: String) -> String { "You're already in \(space)" }
+    public static func alreadyInBody(name: String) -> String {
+        name.isEmpty
+            ? "Opening this link takes you there as yourself — it never adds you a second time."
+            : "You're in as \(name). Opening this link takes you there as yourself — it never adds you a second time."
+    }
+    public static func alreadyInOpen(space: String) -> String { "Open \(space)" }
+
     /// VoiceOver label for the "…" (ellipsis) menu button.
     public static let moreOptionsLabel = "More options"
 

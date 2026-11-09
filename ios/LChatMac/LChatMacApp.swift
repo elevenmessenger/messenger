@@ -459,13 +459,11 @@ final class MacAppState: ObservableObject {
 
     /// 🤖 A parked invite whose sheet never finished (the app quit, or the
     /// window closed under it): offer it again at launch. One for a space
-    /// this Mac already holds is spent — drop it, never a duplicate member.
+    /// this Mac already holds comes back too: the sheet adopts it as the
+    /// existing you (opens the space, a chat, a co-admin promotion), never
+    /// a second membership.
     func restorePendingInvite() {
         guard pendingAddLink == nil, let link = PendingInviteStore.shared.load() else { return }
-        if savedInstance(forInviteLink: link, in: instances) != nil {
-            PendingInviteStore.shared.clear()
-            return
-        }
         pendingAddLink = link
     }
 

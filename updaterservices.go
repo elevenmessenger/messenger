@@ -79,7 +79,7 @@ func fileSHA256(path string) (string, error) {
 // control swap, failures log and never fail the pass — the instances above
 // already converged.
 func serviceBinariesUpdate(m *releaseManifest, bake *firstSeenState, poisoned map[string]bool, dryRun, ignoreBake bool) {
-	channel := envOr("LCHAT_CONTROL_CHANNEL", defaultChannel)
+	channel := followedChannel(envOr("LCHAT_CONTROL_CHANNEL", defaultChannel))
 	if channel == "off" {
 		return
 	}

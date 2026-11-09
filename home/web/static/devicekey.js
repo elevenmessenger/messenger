@@ -107,8 +107,28 @@ export function deviceLabel(ua, { maxTouchPoints = 0 } = {}) {
 
 // unlockCount counts the keys-map entries that can open the vault (devices +
 // passkeys; unknown kinds counted too — they may be a newer build's way in).
-export function unlockCount(keys) {
-  return Object.keys(keys || {}).length;
+// livePasskeys, when known (the account's passkey anchor ids), drops passkey
+// wraps whose credential is gone: removing a passkey in Sign-in options
+// deletes the credential, and its leftover wrap can never open anything
+// again. Counting it would let the sole-unlock guards (sign-out, Your
+// devices) believe a second way in exists when it doesn't. null = unknown
+// (listing not loaded) — count every entry, the pre-anchors behaviour.
+export function unlockCount(keys, livePasskeys = null) {
+  const live = livePasskeys ? new Set(livePasskeys) : null;
+  return Object.keys(keys || {})
+    .filter((k) => !live || keyEntryKind(k) !== "passkey" || live.has(k)).length;
+}
+
+// strandsVault: would deleting the wrap named `name` leave a keys map that
+// nothing can open? (The guard before removing a passkey in Sign-in options —
+// the server only refuses removing the last way to SIGN IN, not the last way
+// to UNLOCK.) A name that isn't in the map strands nothing.
+export function strandsVault(keys, name, livePasskeys = null) {
+  if (!keys || !(name in keys)) return false;
+  const rest = { ...keys };
+  delete rest[name];
+  const live = livePasskeys ? livePasskeys.filter((x) => x !== name) : null;
+  return unlockCount(rest, live) === 0;
 }
 
 export function deviceWrapCount(keys) {
@@ -277,10 +297,26 @@ export async function ensureDevice() {
       checks: [],
     };
     await putDevice(rec);
+    askToKeepStorage();
     // Read back: a private-mode browser may accept the put and still refuse
     // to keep a CryptoKey — only a record we can load counts.
     return await loadDevice();
   } catch { return null; }
+}
+
+// askToKeepStorage asks the browser not to clear this origin's storage on
+// its own. The device key can be the ONLY thing that opens a person's saved
+// spaces (a fresh Apple/Google/email account has no passkey), and browsers
+// evict unpersisted storage: Safari clears script-written storage for a site
+// that hasn't been interacted with in 7 days, which a joiner who only ever
+// passes through home on the way to their space easily hits. Best effort and
+// silent in Chrome/Edge/Safari; Firefox may show its own permission prompt.
+export function askToKeepStorage() {
+  try {
+    const st = globalThis.navigator && navigator.storage;
+    if (!st || !st.persist) return;
+    st.persisted().then((p) => p || st.persist()).catch(() => { /* still works, just evictable */ });
+  } catch { /* no StorageManager */ }
 }
 
 // trustDEK records a DEK this device received legitimately (created it, a

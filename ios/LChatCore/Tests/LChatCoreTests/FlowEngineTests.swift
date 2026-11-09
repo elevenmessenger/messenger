@@ -404,6 +404,30 @@ final class FlowEngineTests: XCTestCase {
         XCTAssertFalse(io.lastChips?.contains { $0.label.hasSuffix(" app") } ?? false)
     }
 
+    // 🤖 #1376 / review P0-10: a member joining a SECOND space carries the
+    // name they go by — as a suggestion. The model passes it as `suggested`
+    // with an empty bridge.myName (no label published here yet), so the
+    // joiner is greeted (never "Welcome back") and names themselves in one
+    // tap, which publishes the label everyone else sees.
+    func testNativeSecondSpaceJoinGreetsAndOffersTheCarriedName() async throws {
+        let flow = try moduleFlow("welcome")
+        let io = Harness()
+        let env = nativeEnv(name: "") // nothing published in this space yet
+        env.flags["suggested"] = .string("Sam")
+        env.flags["inviterName"] = .string("Lena")
+        let engine = FlowEngine(flow: flow, env: env, io: io)
+        engine.start()
+        await io.settle()
+        defer { withExtendedLifetime(engine) {} }
+
+        XCTAssertTrue(io.transcript.first?.text.contains("Lena invited you") ?? false, "greeted, not resumed")
+        XCTAssertFalse(io.transcript.contains { $0.text.contains("Welcome back") })
+        XCTAssertTrue(io.lastChips?.contains { $0.label == "I'm Sam" } ?? false, "the carried name is one tap")
+        await io.tap("I'm Sam")
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "setMyName" && $0.1.first == .string("Sam") },
+                      "the tap publishes the name in this space")
+    }
+
     // 🤖 Twin of the JS "native signed out — the finish reminder speaks of this
     // device": the parting reminder used to say "only in this browser" inside
     // the app. A signed-out native run that waves the sign-in off gets the

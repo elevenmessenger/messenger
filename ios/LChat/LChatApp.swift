@@ -92,15 +92,12 @@ final class AppState: ObservableObject {
         PendingInviteStore.shared.clear(ifLink: link)
     }
 
-    /// Bring back a parked invite's card (launch / return to the app). An
-    /// invite for a space this device already holds is spent — drop it
-    /// rather than offer a duplicate membership.
+    /// Bring back a parked invite's card (launch / return to the app). One
+    /// for a space this device already holds comes back too: the card
+    /// adopts it as the existing you (opens the space, a chat, a co-admin
+    /// promotion), never a second membership.
     func restorePendingInvite() {
         guard pendingAddLink == nil, let link = PendingInviteStore.shared.load() else { return }
-        if savedInstance(forInviteLink: link, in: instances) != nil {
-            PendingInviteStore.shared.clear()
-            return
-        }
         pendingAddLink = PendingAddLink(link: link)
     }
 
@@ -640,10 +637,18 @@ struct RootView: View {
         // 🤖 Only a join or an explicit Cancel forgets the invite; the card
         // going away any other way leaves it parked for the next return.
         .sheet(item: $app.pendingAddLink) { pending in
-            AddFromLinkConfirm(link: pending.link, signIn: signIn, onAdded: { inst in
+            AddFromLinkConfirm(link: pending.link, signIn: signIn, onAdded: { inst, threadID in
+                // Joined OR adopted as an existing you: either way the
+                // invite is used up — forget the parked copy.
                 app.finishInvite(pending.link)
                 app.pendingAddLink = nil
                 select(inst)
+                // A chat link adopted as you (flow 4): land in that chat
+                // through the same seam a notification tap uses.
+                if let threadID {
+                    push.pendingThreadOrigin = inst.origin
+                    push.pendingThreadID = threadID
+                }
             }, onCancel: {
                 app.finishInvite(pending.link)
             })

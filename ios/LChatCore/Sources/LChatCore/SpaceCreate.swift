@@ -168,8 +168,16 @@ public enum SpaceClaim {
         var inst = SavedInstance(origin: origin, deviceToken: token,
                                  screenName: screenName,
                                  userPub: keypair.pub, userPriv: keypair.priv)
-        inst.myUserId = await api.roster()
-            .first(where: { $0.public_key == keypair.pub })?.user_id ?? ""
+        // A roster read straight after registering the key can miss us; an
+        // empty id would skip the welcome thread below for good (nothing
+        // re-arms it — #1376's "no welcome, everyone is Someone"), so give
+        // the roster a few short breaths first.
+        for attempt in 0..<4 {
+            inst.myUserId = await api.roster()
+                .first(where: { $0.public_key == keypair.pub })?.user_id ?? ""
+            if !inst.myUserId.isEmpty || attempt == 3 { break }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
 
         // First member of a brand-new space: bootstrap the instance key
         // (shell.js setupInstanceKey's mint branch) so labels, profile photos
@@ -225,6 +233,68 @@ public enum SpaceClaim {
             }
         }
         return inst
+    }
+
+    /// 🤖 What an invite means when this device ALREADY holds an identity for
+    /// its space (the onboarding review's P0-6): never a second member. A
+    /// claim mints a fresh keypair, and saving it over the existing record
+    /// would replace who you are here — on this device and, through the
+    /// vault push, on every device. The web's join.js has the same three
+    /// "adopt" answers; this is their native twin:
+    /// - a DM invite ({threadKey}) joins that chat as you (POST …/adopt with
+    ///   the DM key wrapped to your existing key) → `.openThread`;
+    /// - a co-admin invite (grants_admin) promotes you → `.promoted`;
+    /// - anything else (a plain member invite, an add-device link, a dead or
+    ///   unreachable link) just opens the space you're in, and leaves a live
+    ///   member invite unspent so it can be passed on → `.open`.
+    public enum ExistingSpaceInvite: Equatable {
+        case open
+        case openThread(String)
+        case promoted
+    }
+
+    public static func adopt(link: String, as existing: SavedInstance) async throws -> ExistingSpaceInvite {
+        guard let (_, joinURL) = parseJoinLink(link),
+              let base = URL(string: existing.origin),
+              let t = inviteSecret(fromFragment: joinURL.fragment ?? ""),
+              let derived = try? InviteCrypto.derive(t) else { return .open }
+        struct InviteInfo: Decodable { let ok: Bool?; let wrapped: String?; let grants_admin: Bool? }
+        guard let info: InviteInfo = try? await getJSON(base.appending(path: "/api/key-invite/\(derived.id)")),
+              info.ok == true else { return .open }
+
+        struct AdoptResp: Decodable { let ok: Bool?; let thread_id: String? }
+        func adoptCall(wrapped: String) async throws -> AdoptResp {
+            do {
+                return try await postJSON(base.appending(path: "/api/key-invite/\(derived.id)/adopt"),
+                                          body: ["token": existing.deviceToken, "wrapped": wrapped,
+                                                 "claim_secret": derived.claimSecret])
+            } catch {
+                throw SpaceClaimError("Couldn't reach that space — check your connection and try again.")
+            }
+        }
+        let used = "This invite has been used or is no longer valid. Ask for a new one."
+
+        if let w = info.wrapped, !w.isEmpty {
+            struct InvitePayload: Decodable { let priv: String?; let threadKey: String? }
+            guard let payload = try? derived.wrapKey.decryptJSON(InvitePayload.self, blob: w),
+                  payload.priv == nil, // an add-device link: you're already signed in here
+                  let tk = payload.threadKey, let raw = Data(base64urlEncoded: tk),
+                  let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: existing.userPub)
+            else { return .open }
+            let r = try await adoptCall(wrapped: wrapped)
+            // A refusal here is usually your OWN invite (you tapped the link
+            // you sent — the server won't DM you with yourself) or one
+            // already spent. Either way you're in the space: open it, never
+            // an error card over a space you belong to.
+            guard r.ok == true, let tid = r.thread_id, !tid.isEmpty else { return .open }
+            return .openThread(tid)
+        }
+        if info.grants_admin == true {
+            let r = try await adoptCall(wrapped: "")
+            guard r.ok == true else { throw SpaceClaimError(used) }
+            return .promoted
+        }
+        return .open
     }
 
     /// The invite secret from a `#fragment`: strip the "e1." app-hint prefix
