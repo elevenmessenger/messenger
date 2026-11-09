@@ -11,8 +11,10 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -26,13 +28,17 @@ func runEnvCmd(args []string) {
 	if len(args) < 1 {
 		die(`usage: lchat env set <host>|--all KEY=VALUE [KEY=VALUE…]
 
-  set   upsert KEY=VALUE lines in /data/<host>.env and restart the instance
-        (--all: every registry instance except canaries; hibernating
-        instances get the file now and pick it up on their next wake)`)
+  set     upsert KEY=VALUE lines in /data/<host>.env and restart the instance
+          (--all: every registry instance except canaries; hibernating
+          instances get the file now and pick it up on their next wake)
+  export  print a space's env as KEY=VALUE lines, plus its web-push keys as
+          LCHAT_VAPID_KEYS — SECRETS: pipe it somewhere, never to a terminal`)
 	}
 	switch args[0] {
 	case "set":
 		runEnvSet(args[1:])
+	case "export":
+		runEnvExport(args[1:])
 	default:
 		die("env: unknown command %q", args[0])
 	}
@@ -137,4 +143,57 @@ func envSetOne(host string, pairs map[string]string) error {
 		return err
 	}
 	return matchOwner(path, instanceDataDir)
+}
+
+// runEnvExport prints everything a space needs to run on another box that
+// isn't already in its database: its env file, plus the web-push keypair the
+// server keeps in <db>.vapid (outside the DB on purpose — the DB replicates
+// to S3). ops carloku fleet move pipes this straight into the space's
+// Carloku environment bundle; the output is secrets, so it is never meant
+// for a terminal or a log.
+func runEnvExport(args []string) {
+	if len(args) != 1 || !validHost(strings.ToLower(strings.TrimSpace(args[0]))) {
+		die("usage: lchat env export <host>")
+	}
+	lines, err := envExport(instanceDataDir, strings.ToLower(strings.TrimSpace(args[0])))
+	if err != nil {
+		die("env export: %v", err)
+	}
+	for _, l := range lines {
+		fmt.Println(l)
+	}
+}
+
+// envExport is runEnvExport's testable core: sorted KEY=VALUE lines.
+func envExport(dataDir, host string) ([]string, error) {
+	env, err := readEnvFile(filepath.Join(dataDir, host+".env"))
+	if err != nil {
+		return nil, err
+	}
+	if len(env) == 0 {
+		return nil, fmt.Errorf("no env for %s (is it on this box?)", host)
+	}
+	if b, err := os.ReadFile(filepath.Join(dataDir, host+".vapid")); err == nil {
+		var k struct{ Public, Private string }
+		if json.Unmarshal(b, &k) != nil || k.Public == "" || k.Private == "" {
+			return nil, fmt.Errorf("%s.vapid is malformed — fix it before moving the space", host)
+		}
+		compact, _ := json.Marshal(k)
+		env["LCHAT_VAPID_KEYS"] = string(compact)
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read %s.vapid: %v", host, err)
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if strings.ContainsAny(env[k], "\n\r") {
+			return nil, fmt.Errorf("%s holds a newline — can't be carried as one KEY=VALUE line", k)
+		}
+		out = append(out, k+"="+env[k])
+	}
+	return out, nil
 }

@@ -383,6 +383,7 @@ func main() {
 	// Blob mirror + audit sweeps (blobmirror.go, #992). No-op unless the
 	// store is mirrored; tests call mirrorOnce/auditBlobsOnce directly.
 	s.startBlobMirror()
+	s.startBlobMigrate()
 	// Tamper evidence: fold new journal rows into signed checkpoints
 	// (checkpoint.go). Tests call sweepCheckpoint directly.
 	go s.runCheckpointer()

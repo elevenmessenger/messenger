@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -174,6 +175,17 @@ func (db *DB) ensureVAPID() (pub, priv string, err error) {
 		// A transient DB error here must not mint a fresh pair (the delete
 		// below would then destroy the intact legacy rows) — retry next boot.
 		return "", "", fmt.Errorf("vapid config read: %v / %v", errPub, errPriv)
+	}
+	// A space moved to a box without its keyfile (a Carloku fleet box) gets
+	// the pair from its env, sealed there by the move (lchat env export →
+	// LCHAT_VAPID_KEYS). Minting instead would silently break every
+	// browser's push subscription.
+	if seeded := strings.TrimSpace(os.Getenv("LCHAT_VAPID_KEYS")); seeded != "" && (!okPub || !okPriv) {
+		var k struct{ Public, Private string }
+		if err := json.Unmarshal([]byte(seeded), &k); err != nil || k.Public == "" || k.Private == "" {
+			return "", "", fmt.Errorf("LCHAT_VAPID_KEYS is set but malformed; fix it rather than mint a new pair (breaks existing push subscriptions)")
+		}
+		pub, priv, okPub, okPriv = k.Public, k.Private, true, true
 	}
 	if !okPub || !okPriv {
 		priv, pub, err = webpush.GenerateVAPIDKeys()
