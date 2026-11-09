@@ -39,6 +39,11 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops homepush configure [--dev] [--rotate] [--rotate-vapid]
                                  # OWN TERMINAL: relay token + VAPID pair -> home's env
 ./deploy/ops homepush verify [--dev]  # both transports live after the restart
+./deploy/ops spaceinvite status  # read-only: does home accept space invites?
+./deploy/ops spaceinvite configure [--rotate]
+                                 # OWN TERMINAL: space-invite key -> home's env
+./deploy/ops spaceinvite mint [Name] [--days N]
+                                 # OWN TERMINAL: print one "start a space" link
 ./deploy/ops ledger "why..."     # draft the public SSH-access why-entry
 ./deploy/ops pages push          # committed web/status data -> the status box
 ```
@@ -56,7 +61,8 @@ one place scripts and vault agree: scripts read exactly what it says and fail
 crisply when the vault doesn't match (never a fuzzy search), and renaming a
 vault item is a reviewed PR there plus the vault edit, in step.
 
-🤖 `ops homepush configure` is the one verb that *writes* secrets: it mints
+🤖 `ops homepush configure` (and `ops spaceinvite configure`, the same shape
+for home's space-invite key) writes secrets: it mints
 home's push-relay token (with the relay admin token from the vault's
 `push.env` note) and a VAPID pair, merges them into the vault's `home.env`
 note **first** — that note is the only readable copy of `/data/home.env`,
