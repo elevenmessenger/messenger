@@ -188,10 +188,11 @@ up signed in with the space she was invited to nowhere. Four leaks plugged:
 - **The email's magic link opens a new tab.** The pending return used to be
   tab-scoped (`sessionStorage`), so that tab signed in to an empty list and
   the invite was never claimed. It now lives in home's `localStorage`
-  (`joinreturn.js § JOIN_RETURN_KEY`, same one-hour life and guards). Only a
-  tab opened *during* the join may take it (`joinSeenHere` — a home tab left
-  open since yesterday is never yanked off), and taking it removes it, so a
-  second tab gets the plain list; a tab still showing the join card stands it
+  (`joinreturn.js § JOIN_RETURN_KEY`, same one-hour life and guards). Only
+  the invite's own tab or a tab booting from the magic link may take it
+  (`joinSeenHere` — a home tab left open since yesterday, or an ordinary
+  visit, is never steered by it), and taking it removes it, so a second tab
+  gets the plain list; a tab still showing the join card stands it
   down ("You carried on joining in another tab"). Still never the invite
   secret — just the space's return URL with its nonce.
 - **Lapses are said, not swallowed.** Home names a join whose hour ran out

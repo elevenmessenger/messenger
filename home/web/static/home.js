@@ -241,6 +241,7 @@ let makePhraseLink = (() => {
 // 🤖 localStorage, so the email door's magic link — which opens a NEW tab —
 // still finds it (joinreturn.js § JOIN_RETURN_KEY); taken once, by
 // whichever tab completes sign-in (consumeJoinReturn).
+const JOIN_TAB_KEY = "home_join_tab"; // sessionStorage: this tab started the join (joinSeenHere)
 function joinStores() {
   const out = [];
   try { out.push(localStorage); } catch { /* storage denied */ }
@@ -251,7 +252,10 @@ function joinStores() {
   const jc = parseJoinContext(location.hash);
   if (jc && validJoinReturn(jc.url)) {
     try { localStorage.setItem(JOIN_RETURN_KEY, stashJoinReturn(jc.url, Date.now(), jc)); } catch { /* no storage — plain sign-in */ }
-    try { sessionStorage.removeItem(JOIN_RETURN_KEY); } catch {} // a newer invite supersedes a tab's older one
+    try {
+      sessionStorage.removeItem(JOIN_RETURN_KEY); // a newer invite supersedes a tab's older one
+      sessionStorage.setItem(JOIN_TAB_KEY, "1");
+    } catch { /* storage denied */ }
     history.replaceState(null, "", location.pathname + location.search);
   }
 }
@@ -267,13 +271,23 @@ function joinReturnURL() {
 // return is taken and painted once on the list (showVault) — the person
 // gets "open your invite link again", not a silent plain list.
 let lapsedJoin = null;
-// 🤖 joinSeenHere: only a tab that was opened DURING the join (the invite's
-// own tab, or the magic link's new one) may take it. A home tab left open
-// since yesterday re-renders its list now and then (showVaultIfVisible) and
-// must not be yanked off to a join page it never saw.
-const joinSeenHere = joinStores().some((st) => {
-  try { return !!st.getItem(JOIN_RETURN_KEY); } catch { return false; }
-});
+// 🤖 joinSeenHere: only two tabs may take a pending join — the one the
+// invite itself opened (marked JOIN_TAB_KEY, tab-scoped, when it stashed),
+// and one booting from the sign-in email's magic link (#email=), the new tab
+// that used to lose it. Nothing else: a home tab left open since yesterday
+// re-renders its list now and then (showVaultIfVisible), and an ordinary
+// visit within the hour shouldn't be steered by a #joinret= link some other
+// page opened — the worst a crafted one could then do is ride a magic-link
+// sign-in to a join page the person can close (validJoinReturn's floor).
+const joinSeenHere = (() => {
+  const pending = joinStores().some((st) => {
+    try { return !!st.getItem(JOIN_RETURN_KEY); } catch { return false; }
+  });
+  if (!pending) return false;
+  let thisTab = false;
+  try { thisTab = sessionStorage.getItem(JOIN_TAB_KEY) === "1" || !!sessionStorage.getItem(JOIN_RETURN_KEY); } catch { /* storage denied */ }
+  return thisTab || location.hash.indexOf("#email=") === 0;
+})();
 // consumeJoinReturn: the redirect back. True = navigating; callers stop rendering.
 // 🤖 The trip back carries marks the space trusts only behind its own nonce
 // (joinreturn.js withReturnMarks): anon=1 for "Continue without signing in";
