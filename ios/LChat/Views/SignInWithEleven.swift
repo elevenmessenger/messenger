@@ -776,6 +776,7 @@ struct SignInFirstRun: View {
                 .padding(.bottom, 8)
         }
     }
+
     // ---- status -------------------------------------------------------------
 
     @ViewBuilder private var statusLine: some View {

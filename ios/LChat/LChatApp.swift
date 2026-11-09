@@ -729,7 +729,6 @@ struct RootView: View {
         Task { await HomePush.registerIfReady(apnsHex: PushManager.storedToken, sandbox: PushManager.sandbox) }
     }
 
-    // The silent vault pull (no-op when signed out or rate-limited).
     /// 🤖 The pending-invite restore, kept off the create-a-space takeover —
     /// the card would land underneath it.
     private func restoreInvite() {
@@ -737,6 +736,7 @@ struct RootView: View {
         app.restorePendingInvite()
     }
 
+    // The silent vault pull (no-op when signed out or rate-limited).
     private func pullHome() {
         // 🤖 A fresh account whose first vault write didn't land (offline at
         // the time): try again now — push writes it only with spaces to save.
