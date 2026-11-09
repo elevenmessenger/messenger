@@ -134,6 +134,7 @@ input:focus-visible { outline: 2px solid var(--accent); border-color: transparen
 .join-name-form textarea {
   font: inherit; border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px;
   background: var(--panel); color: var(--ink); resize: vertical; min-height: 4.5em;
+  width: 100%; box-sizing: border-box;
 }
 .join-name-form textarea:focus-visible { outline: 2px solid var(--accent); border-color: transparent; }
 .join-name-form button { margin-top: 10px; }
