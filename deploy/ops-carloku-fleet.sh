@@ -13,6 +13,9 @@
 #   ./deploy/ops carloku fleet install  <label> --box <ssh target> [--apply]
 #                                                      CARLOS onto a freshly reinstalled box: binary, config, bootstrap
 #   ./deploy/ops carloku fleet place    [--apply]      create the app ON the fleet — after the first box joined
+#   ./deploy/ops carloku fleet blobs-on --box <ssh alias> [--apply]
+#                                                      every space on a router box: uploads to S3 (blobs/{host})
+#   ./deploy/ops carloku fleet app-env  [--apply]      the Carloku app's upload store (one time; sealed key)
 #   ./deploy/ops carloku fleet move     <host> --box <ssh alias> --to <ip> [--apply]
 #                                                      one space: off our router, onto the fleet box, by DNS
 #   ./deploy/ops carloku fleet rollback <host> --box <ssh alias> [--apply]
@@ -87,6 +90,13 @@ CARLOS_RELEASES_PUBKEY="R+EO3qQ47VsuKl9Qq/pkDXBucPYvzp5lU2ut4zpnJPc="
 # Local secret files, all 0600 under ~/secrets, never printed.
 SECRETS_KEY_FILE="$HOME/secrets/carloku-fleet-$FLEET-secrets.env"
 AWS_CREDS_FILE="$HOME/secrets/carloku-fleet-$FLEET-aws.credentials"
+# Uploads (blobs) live beside the databases in the same bucket, one prefix per
+# space. The router fleet reaches them with the activator's inherited AWS
+# credentials; on Carloku the platform strips AWS_* from a space's process,
+# so the app carries its own key: IAM user eleven-app-blobs, blobs/* only
+# (infra/prod/hibernate.tf).
+BLOB_PREFIX="blobs/{host}"
+BLOB_KEY_FILE="$HOME/secrets/eleven-app-blobs-aws.credentials"
 
 CARLOS_BIN="${CARLOS:-carlos}"
 carlos() { command "$CARLOS_BIN" "$@"; }
@@ -349,6 +359,33 @@ install)
   fi
   ;;
 
+blobs-on)
+  # Every space on a router box writes new uploads to S3, and each one's
+  # migration sweep (server: blobmigrate.go) copies its pre-flip disk uploads
+  # across at its next start. lchat env set --all restarts awake spaces (a
+  # blip) and leaves hibernating ones to pick it up when they next wake.
+  [ -n "$BOX" ] || die "usage: fleet blobs-on --box <ssh alias> [--apply]"
+  say "uploads to s3://$BUCKET/$BLOB_PREFIX for every space on $BOX"
+  run ssh "$BOX" "sudo -n /opt/lchat/lchat env set --all LCHAT_BLOB_S3_BUCKET=$BUCKET 'LCHAT_BLOB_S3_PREFIX=$BLOB_PREFIX' LCHAT_BLOB_S3_REGION=$REGION"
+  ;;
+
+app-env)
+  # The Carloku app's default bundle: where every space's uploads go, and the
+  # key to reach them (sealed to the fleet's secrets key). Values come from
+  # a 0600 file and go straight onto carlos's argv — never printed here.
+  say "app $APP: uploads to s3://$BUCKET/$BLOB_PREFIX (key from $BLOB_KEY_FILE)"
+  [ -s "$BLOB_KEY_FILE" ] || die "missing $BLOB_KEY_FILE — mint a key for IAM user eleven-app-blobs into it ([default] format, 0600)"
+  run carlos env set --account "$ACCOUNT" --app "$APP" LCHAT_BLOB_S3_BUCKET="$BUCKET" "LCHAT_BLOB_S3_PREFIX=$BLOB_PREFIX" LCHAT_BLOB_S3_REGION="$REGION"
+  ak="$(awk -F' *= *' '$1=="aws_access_key_id"{print $2}' "$BLOB_KEY_FILE")"
+  sk="$(awk -F' *= *' '$1=="aws_secret_access_key"{print $2}' "$BLOB_KEY_FILE")"
+  [ -n "$ak" ] && [ -n "$sk" ] || die "$BLOB_KEY_FILE lacks aws_access_key_id / aws_secret_access_key"
+  if [ -n "$APPLY" ]; then
+    carlos secrets set --account "$ACCOUNT" --app "$APP" "LCHAT_BLOB_S3_ACCESS_KEY=$ak" "LCHAT_BLOB_S3_SECRET_KEY=$sk"
+  else
+    echo "  would seal: LCHAT_BLOB_S3_ACCESS_KEY LCHAT_BLOB_S3_SECRET_KEY into $APP's default bundle"
+  fi
+  ;;
+
 move)
   host="$ARG"
   [ -n "$host" ] && [ -n "$BOX" ] && [ -n "$TO" ] || die "usage: fleet move <host> --box <old box ssh alias> --to <fleet box IPv4> [--apply]"
@@ -372,13 +409,54 @@ move)
   printf '%s\n' "$row" > "$HOME/secrets/carloku-move-$host.route"
   say "0/5 route recorded to ~/secrets/carloku-move-$host.route: $row"
 
+  # 0b. Its uploads must already be in S3 — on a box disk they'd be left
+  #     behind (kepler's reinstall lost five that way). Wake it so its
+  #     migration sweep runs, then wait for the disk dir to empty.
+  disk_blobs() { ssh "$BOX" "find /data/$host-blobs -maxdepth 1 -type f ! -name '.*' ! -name '*.part' 2>/dev/null | wc -l" | tr -d ' '; }
+  left="$(disk_blobs)"
+  if [ "${left:-0}" != 0 ]; then
+    say "0b $left upload(s) still only on $BOX's disk — waking $host so its migration sweep moves them to S3"
+    if [ -n "$APPLY" ]; then
+      curl -fsS --max-time 30 -o /dev/null "https://$host/api/version" || true
+      deadline=$(( $(date +%s) + 300 ))
+      while [ "$(disk_blobs)" != 0 ]; do
+        [ "$(date +%s)" -lt "$deadline" ] || die "uploads still on $BOX's disk after 5m — is S3 on for it (fleet blobs-on)? Nothing moved."
+        printf '.'; sleep 10
+      done; echo
+    else
+      echo "  would wake https://$host and wait for /data/$host-blobs to empty"
+    fi
+  else
+    say "0b uploads: none left on $BOX's disk"
+  fi
+  # 0c. Its settings (push relay token, entitlement, admin token…) and its
+  #     web-push keys, into a per-space bundle sealed to the fleet's key.
+  #     Read over SSH into memory and handed to carlos — never printed, never
+  #     on disk here. The app-wide upload settings stay in the default bundle.
+  envname="$label"
+  say "0c settings → sealed environment bundle '$envname' on $APP"
+  exported="$(ssh "$BOX" "sudo -n /opt/lchat/lchat env export $host")" || die "lchat env export failed on $BOX (a build with #1653?) — nothing moved"
+  pairs=()
+  while IFS= read -r line; do
+    case "$line" in ""|LCHAT_BLOB_S3_*) continue ;; esac
+    pairs+=("$line")
+  done <<<"$exported"
+  unset exported
+  [ "${#pairs[@]}" -gt 0 ] || die "no settings exported for $host — nothing moved"
+  printf '  keys: '; for p in "${pairs[@]}"; do printf '%s ' "${p%%=*}"; done; echo
+  if [ -n "$APPLY" ]; then
+    carlos secrets set --account "$ACCOUNT" --app "$APP" --environment "$envname" "${pairs[@]}" >/dev/null
+  else
+    echo "  would seal those into environment '$envname'"
+  fi
+  unset pairs
   # 1. The space exists on the fleet first, so the first request after the
   #    DNS flip finds a route there.
   if carlos instances list --account "$ACCOUNT" --app "$APP" 2>/dev/null | grep -qw "$host"; then
     say "1/5 instance record $host already exists on $APP"
   else
     say "1/5 create the instance record on $APP"
-    run carlos instances create --account "$ACCOUNT" --app "$APP" --host "$host" --channel edge
+    run carlos instances create --account "$ACCOUNT" --app "$APP" --host "$host" --channel edge --environment "$envname"
   fi
   # 2. Our router stops serving it and tombstones the mesh peers, so nothing
   #    on our side wakes it again; data stays in /data and in S3.

@@ -121,6 +121,41 @@ resource "aws_iam_user_policy" "carloku_fleet_eleven" {
   policy = data.aws_iam_policy_document.activator_prod.json
 }
 
+# The Carloku eleven app's upload store: spaces on a Carloku fleet box read
+# and write their attachments under blobs/<host>/ in this bucket, but the
+# platform strips AWS credentials from a space's process, so the app carries
+# its own key (sealed into its config by `ops carloku fleet app-env`). Scoped
+# to blobs/* only — never the database replicas beside it. Key minted by
+# hand, never in tofu state.
+resource "aws_iam_user" "eleven_app_blobs" {
+  name = "eleven-app-blobs"
+}
+
+data "aws_iam_policy_document" "eleven_app_blobs" {
+  statement {
+    sid       = "ListBlobsPrefix"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.prod_instances.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["blobs/*"]
+    }
+  }
+
+  statement {
+    sid       = "ReadWriteBlobs"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.prod_instances.arn}/blobs/*"]
+  }
+}
+
+resource "aws_iam_user_policy" "eleven_app_blobs" {
+  name   = "eleven-app-blobs"
+  user   = aws_iam_user.eleven_app_blobs.name
+  policy = data.aws_iam_policy_document.eleven_app_blobs.json
+}
+
 output "prod_instances_bucket" {
   value = aws_s3_bucket.prod_instances.bucket
 }
