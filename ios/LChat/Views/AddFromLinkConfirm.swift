@@ -29,7 +29,9 @@ struct AddFromLinkConfirm: View {
     /// new space and drops the pending link. Also called with an EXISTING
     /// space when a sign-in from this sheet just restored the one the invite
     /// is for (opening it beats spending the invite on a duplicate member).
-    let onAdded: (SavedInstance) -> Void
+    /// The thread id, when present, is a chat the invite opened as you (a
+    /// "message me" link adopted by an existing member) — open straight to it.
+    let onAdded: (SavedInstance, String?) -> Void
 
     private enum Step { case confirm, signIn, withoutSigningIn }
     @State private var step: Step
@@ -44,7 +46,7 @@ struct AddFromLinkConfirm: View {
     // instead of naming an address. Unknown (sealed / unreachable) → neutral.
     @StateObject private var preview = InviteSpacePreview()
 
-    init(link: String, signIn: HomeSignInModel, onAdded: @escaping (SavedInstance) -> Void) {
+    init(link: String, signIn: HomeSignInModel, onAdded: @escaping (SavedInstance, String?) -> Void) {
         self.link = link
         self.signIn = signIn
         self.onAdded = onAdded
@@ -61,6 +63,10 @@ struct AddFromLinkConfirm: View {
     private var origin: String? { parseJoinLink(link)?.origin }
     private var spaceName: String { preview.name }
 
+    /// The identity this device already holds for the invite's space, if
+    /// any — then the sheet opens it as you and never claims (flow 4, P0-6).
+    private var existing: SavedInstance? { savedInstance(forInviteLink: link, in: app.instances) }
+
     private var accountState: AddLinkAccountState {
         AddLinkAccountState(sessionExists: signIn.sessionExists, sessionSealed: signIn.sessionSealed)
     }
@@ -69,7 +75,8 @@ struct AddFromLinkConfirm: View {
         ScrollView {
             Group {
                 switch step {
-                case .confirm: confirmCard
+                case .confirm:
+                    if let existing { alreadyInCard(existing) } else { confirmCard }
                 case .signIn: signInCard
                 case .withoutSigningIn: withoutSigningInCard
                 }
@@ -142,6 +149,38 @@ struct AddFromLinkConfirm: View {
                 HStack(spacing: 6) {
                     if busy { ProgressView().controlSize(.small) }
                     Text(busy ? "Joining…" : "Add Space")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(busy)
+            Button("Cancel") { dismiss() }
+                .disabled(busy)
+        }
+    }
+
+    // ---- already in this space (flow 4) ---------------------------------------
+
+    private func alreadyInCard(_ inst: SavedInstance) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 44))
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            Text(AddFromLinkCopy.alreadyInTitle(space: inst.displayName))
+                .font(.title3.bold())
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+            Text(AddFromLinkCopy.alreadyInBody(name: inst.screenName))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            errorLine
+            Button { openExisting(inst) } label: {
+                HStack(spacing: 6) {
+                    if busy { ProgressView().controlSize(.small) }
+                    Text(AddFromLinkCopy.alreadyInOpen(space: inst.displayName))
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -267,14 +306,35 @@ struct AddFromLinkConfirm: View {
     private func proceedAfterSignIn() {
         guard step == .signIn, signIn.sessionExists, !signIn.phase.busy, !busy else { return }
         step = .confirm
-        if let existing = savedInstance(forInviteLink: link, in: app.instances) {
-            onAdded(existing)
+        if let existing {
+            openExisting(existing) // the restore brought this space back: open it as you
             return
         }
         add()
     }
 
+    /// Opens a space you're already in through the invite: a chat link joins
+    /// that chat as you, a co-admin link promotes you, anything else just
+    /// opens the space (SpaceClaim.adopt). Never a second membership.
+    private func openExisting(_ inst: SavedInstance) {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        Task { @MainActor in
+            do {
+                switch try await SpaceClaim.adopt(link: link, as: inst) {
+                case .open, .promoted: onAdded(inst, nil)
+                case .openThread(let tid): onAdded(inst, tid)
+                }
+            } catch {
+                self.error = (error as? LocalizedError)?.errorDescription ?? "Couldn't open that space."
+                busy = false
+            }
+        }
+    }
+
     private func add() {
+        if let existing { openExisting(existing); return } // never claim twice
         guard !busy else { return }
         busy = true
         error = nil
@@ -286,7 +346,7 @@ struct AddFromLinkConfirm: View {
                     ?? app.instances.first?.screenName ?? ""
                 let inst = try await SpaceClaim.claim(setupLink: link, screenName: screenName)
                 app.add(inst) // Keychain + list + vault push (a no-op signed out)
-                onAdded(inst) // RootView: select + dismiss the pending link
+                onAdded(inst, nil) // RootView: select + dismiss the pending link
             } catch {
                 self.error = (error as? LocalizedError)?.errorDescription
                     ?? "Couldn't add that space."

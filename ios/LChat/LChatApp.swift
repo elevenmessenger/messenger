@@ -591,9 +591,15 @@ struct RootView: View {
         // model, so a sign-in landing there is the same sign-in every other
         // surface sees (first-run folds, home's account menu updates).
         .sheet(item: $app.pendingAddLink) { pending in
-            AddFromLinkConfirm(link: pending.link, signIn: signIn) { inst in
+            AddFromLinkConfirm(link: pending.link, signIn: signIn) { inst, threadID in
                 app.pendingAddLink = nil
                 select(inst)
+                // A chat link adopted as you (flow 4): land in that chat
+                // through the same seam a notification tap uses.
+                if let threadID {
+                    push.pendingThreadOrigin = inst.origin
+                    push.pendingThreadID = threadID
+                }
             }
         }
         // A sign-in that RESTORED spaces onto a fresh device: when exactly
