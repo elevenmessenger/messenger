@@ -10,6 +10,7 @@
 <link rel="icon" type="image/png" href="/static/icon-192.png">
 <link rel="apple-touch-icon" href="/static/icon-512.png">
 <link rel="stylesheet" href="/static/home.css">
+<link rel="stylesheet" href="/static/phrase.css">
 <style>
   /* The landing is a single centered card: the Eleven mark, the sign-in
      doors (composed per browser — see composeCard in home.js), and a
@@ -144,7 +145,10 @@
     line-height: 1.2; letter-spacing: -0.015em; overflow-wrap: anywhere;
   }
   .join-sub { margin: 0 0 18px; overflow-wrap: anywhere; }
-  .join-sub.hidden, #join-more-wrap.hidden { display: none; }
+  /* 🤖 The quiet anti-spoofing line (joinreturn.js joinWhereLine): only for a
+     custom-domain / self-hosted destination, never an Eleven-hosted one. */
+  .join-where { margin: -10px 0 18px; color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+  .join-sub.hidden, .join-where.hidden, #join-more-wrap.hidden { display: none; }
   #join-more-menu [role="menuitem"] { white-space: nowrap; }
   #join-elsewhere-form { display: flex; gap: 8px; }
   #join-elsewhere-form input { flex: 1; min-width: 0; }
@@ -685,6 +689,11 @@
   ul.servers li a.name:hover { text-decoration: underline; }
   /* The storage meter's reading, under the name — quieter still. */
   ul.servers li .srv-usage { color: var(--muted); opacity: .75; font-size: .72rem; line-height: 1.3; }
+  /* 🤖 The address, shown ONLY under twins (same name, or several unnamed) —
+     the one thing that tells them apart (serverlist.js spaceDetails). Full
+     --muted, no extra fade: it has to stay readable. */
+  .srv-detail { color: var(--muted); font-size: .72rem; line-height: 1.3; overflow-wrap: anywhere; }
+  #stern-detail.hidden { display: none; }
   /* Star toggle: a quiet outline star that fills gold when on. */
   .star {
     flex: none; background: none; border: none; padding: 2px; cursor: pointer;
@@ -854,7 +863,9 @@
        pending, main.card.joining swaps the Eleven lockup for this heading on
        every join step (the doors, the "…" steps, the key step). Name and photo
        are untrusted display text — set via textContent / a validated data:
-       URI, never markup; the host line under the doors is the guard. -->
+       URI, never markup. 🤖 The guard against a crafted name is the quiet
+       #join-where line under the doors — shown only when the destination
+       isn't Eleven-hosted (joinreturn.js joinWhereLine). -->
   <div id="join-head" class="join-head hidden">
     <img id="join-photo" class="join-photo" src="/static/icon-512.png" width="64" height="64" alt="" />
     <h1 id="join-title" class="join-title">Join this space</h1>
@@ -869,11 +880,13 @@
        vs sign-up split. Create-a-passkey appears only after a failed
        ceremony (#newhere). -->
   <div id="signed-out">
-    <!-- 🤖 Join mode only: where this leads (the host — the display half of the
-         redirect guard) and the "…" menu holding the two ways that aren't
-         signing in here. Pinned to the card's top-right corner, like the
-         signed-in account menu. -->
+    <!-- 🤖 Join mode only: where this leads (by name — plus, for a space
+         outside Eleven's own hosting, a quiet line with its address: the
+         display half of the redirect guard) and the "…" menu holding the two
+         ways that aren't signing in here. Pinned to the card's top-right
+         corner, like the signed-in account menu. -->
     <p id="join-sub" class="create-sub join-sub hidden"></p>
+    <p id="join-where" class="join-where hidden"></p>
     <div id="join-more-wrap" class="kebab-wrap hidden">
       <button id="join-more-btn" class="icon-kebab" type="button" aria-label="More ways to join"
               aria-haspopup="menu" aria-expanded="false" aria-controls="join-more-menu"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg></button>
@@ -889,6 +902,7 @@
       <button id="github-signin" class="gh-btn hidden" type="button"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>Continue with GitHub</button>
       <button id="email-signin" class="secondary" type="button">Continue with email</button>
       <button id="signin" class="passkey-link" type="button"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>Sign in with a passkey</button>
+      <div id="phrase-door-main" class="phrase-slot hidden"></div>
       <button id="other-ways" class="passkey-link" type="button">Other ways to sign in</button>
     </div>
 
@@ -942,6 +956,7 @@
     <div class="actions">
       <button id="otherways-passkey" class="secondary" type="button"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>Sign in with a passkey</button>
       <button id="otherways-email" class="secondary" type="button">Continue with email</button>
+      <button id="otherways-phrase" class="secondary" type="button"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="1" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="6" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Use a secure phrase</button>
     </div>
     <div class="path-divider">For those oppressed by convenience…</div>
     <div class="actions">
@@ -952,6 +967,17 @@
     </div>
   </div>
 
+  <!-- 🤖 Phrase sign-in (D): one masked field, reached from "Use a secure
+       phrase" in the all-ways step. The field itself (phrasecard.js
+       mountPhraseEntry) is ONE node that moves to wherever a phrase is
+       typed: here, the main card when it leads, the sealed card, the
+       confirm step. Same screen-swap pattern as the email door. -->
+  <div id="phrase-step" class="hidden screen">
+    <button id="phrase-back" class="icon-back" type="button" aria-label="Back to other ways"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title" id="phrase-step-title" tabindex="-1">Sign in with your phrase</h2>
+    <p class="create-sub">Type it or paste it. Spaces or dashes both work.</p>
+    <div id="phrase-step-slot" class="phrase-slot"><div id="phrase-entry"></div></div>
+  </div>
   <!-- 🤖 "…" → Continue without signing in: say plainly what that costs,
        then let them choose. Signing in stays the primary button. -->
   <div id="join-anon-step" class="hidden screen">
@@ -1013,7 +1039,7 @@
                 aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="8" cy="3" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="8" cy="13" r="1.5"/></svg></button>
         <div id="account-menu" class="menu-pop hidden" role="menu" aria-label="Account menu">
           <button id="how-signin" type="button" role="menuitem">Sign-in options</button>
-          <button id="open-devices" type="button" role="menuitem">Your devices</button>
+          <button id="open-devices" type="button" role="menuitem">Ways to unlock</button>
           <button id="signout" type="button" role="menuitem">Sign out</button>
         </div>
       </div>
@@ -1040,7 +1066,12 @@
           <button id="approve-new-cancel" class="passkey-link" type="button">Cancel</button>
         </div>
       </div>
-      <button id="unlock-passkey" type="button" class="secondary"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>Unlock your spaces with your passkey</button>
+      <!-- 🤖 Phrase unlock (F): shown only when this account's vault carries
+           a phrase wrap; unfolds the one field in place. -->
+      <button id="sealed-phrase" class="secondary hidden" type="button"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="1" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="6" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Use a secure phrase</button>
+      <div id="sealed-phrase-slot" class="phrase-slot hidden"></div>
+      <button id="sealed-phrase-cancel" class="passkey-link hidden" type="button">Cancel</button>
+      <button id="unlock-passkey" type="button" class="passkey-link">Unlock with your password manager</button>
     </div>
     <!-- 🤖 The approving half (approvals.js): an unlocked list notices another
          browser of this account asking, and — after the person compares the
@@ -1058,10 +1089,20 @@
     <!-- 🤖 The gentle nudge: shown while exactly one thing can open this
          vault (this browser). Dismissable for a while; never blocking. -->
     <div id="unlock-nudge" class="unlock-card hidden" role="region" aria-label="Another way to unlock">
-      <p>Only this browser can open your saved spaces. Add another way to unlock them, so losing it never locks you out.</p>
+      <p>Only this browser can open your saved spaces. Make a phrase, so losing it never locks you out.</p>
       <div class="actions">
-        <button id="unlock-nudge-add" class="secondary" type="button">Add another way to unlock</button>
+        <button id="unlock-nudge-make" type="button">Make a phrase</button>
         <button id="unlock-nudge-later" class="passkey-link" type="button">Not now</button>
+      </div>
+    </div>
+    <!-- 🤖 The space welcome's "Make a phrase" when this account doesn't
+         need one: more than one way already opens the spaces, or a phrase
+         exists. Inline, never a toast; Ways to unlock is one tap away. -->
+    <div id="phrase-covered" class="unlock-card hidden" role="region" aria-labelledby="phrase-covered-text">
+      <p id="phrase-covered-text">You’re already covered — more than one way can open your spaces. You can see them, or add a phrase, in Ways to unlock.</p>
+      <div class="actions">
+        <button id="phrase-covered-go" class="secondary" type="button">Ways to unlock</button>
+        <button id="phrase-covered-ok" class="passkey-link" type="button">OK</button>
       </div>
     </div>
     <!-- 🤖 The sign-out guard: signing out deletes this browser's key, and
@@ -1084,9 +1125,24 @@
        arms an inline are-you-sure, like Sign-in options. -->
   <div id="devices" class="hidden screen">
     <button id="devices-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-    <h2 class="create-title" id="devices-title" tabindex="-1">Your devices</h2>
-    <p class="create-sub">Signing in proves it’s you. These devices hold the key that opens your saved spaces.</p>
-    <div id="devices-list"></div>
+    <h2 class="create-title" id="devices-title" tabindex="-1">Ways to unlock</h2>
+    <p class="create-sub">Signing in proves it’s you. These hold the key that opens your saved spaces.</p>
+    <p class="status" id="devices-flash" role="status"></p>
+    <section class="wu-group" aria-labelledby="wu-devices-h">
+      <h3 id="wu-devices-h">Devices</h3>
+      <div id="devices-list"></div>
+    </section>
+    <section class="wu-group hidden" id="wu-pm" aria-labelledby="wu-pm-h">
+      <h3 id="wu-pm-h">In your password manager</h3>
+      <div id="wu-pm-list"></div>
+    </section>
+    <section class="wu-group" id="wu-phrase" aria-labelledby="wu-phrase-h">
+      <h3 id="wu-phrase-h">Phrase</h3>
+      <div id="wu-phrase-list"></div>
+      <div class="actions">
+        <button id="wu-phrase-go" class="secondary" type="button">Add a phrase</button>
+      </div>
+    </section>
     <p class="anchor-note devices-foot" id="devices-note"></p>
     <!-- 🤖 Approval pushes on this browser (homepush.js): off / on / blocked,
          or hidden where the browser (or this home) can't push. -->
@@ -1146,7 +1202,9 @@
       <button id="methods-confirm-microsoft" class="ms-btn hidden" type="button"><svg viewBox="0 0 21 21" width="15" height="15" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#F25022"/><rect x="11" y="1" width="9" height="9" fill="#7FBA00"/><rect x="1" y="11" width="9" height="9" fill="#00A4EF"/><rect x="11" y="11" width="9" height="9" fill="#FFB900"/></svg>Confirm with Microsoft</button>
       <button id="methods-confirm-github" class="gh-btn hidden" type="button"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>Confirm with GitHub</button>
       <button id="methods-confirm-email" class="secondary hidden" type="button">Email me a code</button>
+      <button id="methods-confirm-phrase" class="secondary hidden" type="button"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="1" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="6" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Use a secure phrase</button>
     </div>
+    <div id="methods-cphrase" class="phrase-slot hidden"></div>
     <div id="methods-cemail" class="email-mini hidden">
       <form id="methods-cemail-form">
         <input id="methods-cemail-addr" type="email" required autocomplete="email"
@@ -1192,12 +1250,36 @@
   <div id="methods-passkey" class="hidden screen">
     <button id="methods-passkey-back" class="icon-back" type="button" aria-label="Back to sign-in options"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <h2 class="create-title" id="methods-passkey-title" tabindex="-1">Add another passkey</h2>
-    <p class="create-sub">Create a passkey on this device or in your password
+    <p class="create-sub" id="methods-passkey-sub">Create a passkey on this device or in your password
        manager — one more one-tap way into this account.</p>
     <div class="actions">
       <button id="methods-passkey-create" class="secondary" type="button">Create the passkey</button>
     </div>
     <p class="status" id="methods-passkey-status"></p>
+    <!-- 🤖 E: a key saved in a password manager that can sign in but not
+         unlock (no PRF) is KEPT as a sign-in — say plainly what it can't
+         do, and offer the phrase right here. -->
+    <div id="methods-passkey-noprf" class="note-card hidden" role="region" aria-label="This key can’t unlock your spaces">
+      <p>Your password manager can sign you in, but it can't unlock your spaces. Make a phrase to do that.</p>
+      <div class="actions">
+        <button id="noprf-make" type="button">Make a phrase</button>
+        <button id="noprf-later" class="passkey-link" type="button">Not now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 🤖 Make / add / replace a phrase (B, C): the card (phrasecard.js
+       mountPhraseCard) under an optional screen title — "Add a phrase" /
+       "Replace your phrase" from Ways to unlock; none from the nudges,
+       where the card's own "Make your phrase" is the title. Replacing
+       says plainly what it does and doesn't do. -->
+  <div id="phrase-make" class="hidden screen">
+    <button id="phrase-make-back" class="icon-back" type="button" aria-label="Back"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title hidden" id="phrase-make-title" tabindex="-1"></h2>
+    <div id="phrase-replace-note" class="note-card hidden">
+      <p>Your old phrase stops working as soon as you save the new one. Your spaces stay locked with the same key, so someone who has both your old phrase and an old copy of Eleven’s saved data could still open them. Replacing your phrase doesn’t protect against that.</p>
+    </div>
+    <div id="phrase-card"></div>
   </div>
 
   <!-- Combine your accounts (#1098) — the serial step behind the 409 offer.
@@ -1283,7 +1365,7 @@
        hosted page, so this screen is just the choice + the handoff. -->
   <div id="upgrade" class="hidden screen">
     <button id="upgrade-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-    <h2 class="create-title">Upgrade <span id="upgrade-host"></span></h2>
+    <h2 class="create-title">Upgrade <span id="upgrade-name"></span></h2>
     <p class="create-sub">An upgraded space gets a bigger storage allowance, and helps keep free spaces free.
        You'll pay on Stripe's secure page — we never see your card, name, or email.</p>
     <!-- The honor-band row (docs/pricing-bands.md): four open prices, any
@@ -1303,7 +1385,7 @@
        this account's list exactly like a create. -->
   <div id="claim" class="hidden screen">
     <button id="claim-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-    <h2 class="create-title">Keep <span id="claim-host"></span></h2>
+    <h2 class="create-title" id="claim-title">Keep your demo space</h2>
     <p class="create-sub">Claiming stops this demo space's 24-hour countdown —
        it becomes one of your free spaces, saved to your list, and everything
        in it stays.</p>
@@ -1335,15 +1417,15 @@
     </div>
     <div id="archive-stern" class="hidden">
       <h2 class="create-title danger-ink" id="stern-title">Delete your access?</h2>
-      <p class="create-sub stern-copy" id="stern-intro">Deleting <b id="stern-name"></b> removes your only
-         saved way back into <b id="stern-host"></b>. If you're not signed in to it on
+      <p class="create-sub stern-copy" id="stern-intro">Deleting <b id="stern-name"></b><span id="stern-detail" class="srv-detail hidden"></span> removes your only
+         saved way back into it. If you're not signed in to it on
          another device, you'll lose access <b>forever</b> — there will be no way back
          in. <b>This cannot be undone.</b></p>
       <!-- The last-admin hold: revealed when the space itself reports this is its
            ONLY admin key — deleting the last saved copy would orphan the space. -->
       <p class="create-sub stern-copy danger-ink hidden" id="sole-admin-note"></p>
       <input id="delete-arm" type="text" autocomplete="off" autocapitalize="off"
-             spellcheck="false" aria-label="Type the space address to confirm">
+             spellcheck="false" aria-label="Type the space's name to confirm">
       <button id="delete-access" type="button" class="btn-danger" disabled>Delete forever</button>
       <!-- Owner-only, revealed once ownership is confirmed: also destroy the space
            itself, for everyone. Gated by the same typed confirmation + a passkey.

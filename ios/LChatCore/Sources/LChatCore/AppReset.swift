@@ -10,6 +10,9 @@ import Security
 // survive app deletion on iOS.
 public enum AppReset {
     public static func wipeAll() {
+        // 🤖 A ceremony proof is "you just proved it's you" — never outlives
+        // the sign-out that ends who "you" is here.
+        HomeCeremonyProof.drop()
         // Whole-service deletes (no account = every item), with and without
         // the app-family access group — matching how the stores write.
         for service in ["com.lchat.client", "com.lchat.client.threadkeys"] {

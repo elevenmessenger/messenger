@@ -1,0 +1,1348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>🤖 Phrase sign-in — mockups for sign-off</title>
+<link rel="icon" type="image/png" href="icon-192.png">
+<!-- 🤖 Written by an LLM (Claude) on 2026-11-05. MOCKUPS ONLY — no product code.
+     Fully static: no external fonts, scripts, or CDNs. Ported from Keymail's
+     phrase sign-in (keymaildev/keymail amadan/main: phrasecard.js, phrasecopy.js,
+     signindoors.js, docs/superpowers/specs/2026-10-30-phrase-signin-design.md).
+     Every string the mocks show comes from the COPY object in the script below,
+     which also renders the copy table, so the two never drift. -->
+<style>
+/* ---------- product tokens (mirror home.css: the classic theme) ---------- */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f7fb, #15171c);
+  --panel: light-dark(#ffffff, #1d2026);
+  --ink: light-dark(#1c2333, #e7e9f0);
+  --muted: light-dark(#5a6170, #9aa1b3);
+  --border: light-dark(#e7e9f0, rgba(255,255,255,.10));
+  --line: light-dark(#cfd3de, rgba(255,255,255,.22));
+  --accent: light-dark(#5666f0, #7d8bff);
+  --accent-ink: light-dark(#ffffff, #0a0e2a);
+  --accent-soft: light-dark(#eceefe, #262b47);
+  --quiet: light-dark(#eef0f6, #2a2e38);
+  --shadow: light-dark(rgba(20,30,80,.10), rgba(0,0,0,.55));
+  --danger: light-dark(#b93a0a, #f0936b);
+  --ok: light-dark(#237a41, #58b97e);
+  --warn: light-dark(#8a5300, #e2a64a);
+  --plan: light-dark(#7a4fd6, #b39cff);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  /* iOS / macOS system-ish surfaces */
+  --ios-bg: light-dark(#f2f2f7, #000000);
+  --ios-card: light-dark(#ffffff, #1c1c1e);
+  --ios-sec: light-dark(#6c6c70, #aeaeb2);
+  --ios-fill: light-dark(rgba(118,118,128,.14), rgba(118,118,128,.28));
+  --ios-sep: light-dark(rgba(60,60,67,.18), rgba(84,84,88,.6));
+  --mac-win: light-dark(#ececec, #2a2a2c);
+  --mac-content: light-dark(#ffffff, #1e1e1e);
+  --frame-chrome: light-dark(#e9ebf1, #2b2e36);
+  --frame-edge: light-dark(#c9ccd6, #3a3e48);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 64px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { transition: none !important; animation: none !important; } }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--font); }
+a { color: var(--accent); }
+code { font-family: var(--mono); font-size: .9em; background: var(--quiet); padding: 0 4px; border-radius: 4px; }
+button { font: inherit; }
+
+/* ---------- page chrome ---------- */
+.pg-head { padding: 28px 32px 6px; max-width: 1240px; }
+.pg-head h1 { margin: 0 0 4px; font-size: 28px; display: flex; align-items: center; gap: 12px; letter-spacing: -0.01em; }
+.pg-head h1 img { width: 40px; height: 40px; border-radius: 10px; }
+.pg-sub { color: var(--muted); margin: 0; max-width: 980px; }
+.ai-mark { display: inline-block; margin-top: 10px; font-size: 13px; padding: 3px 10px; border-radius: 999px;
+  background: color-mix(in srgb, var(--plan) 14%, transparent); color: var(--plan); font-weight: 600; }
+.pg-nav { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); padding: 10px 32px; display: flex; gap: 6px;
+  flex-wrap: wrap; align-items: center; }
+.pg-nav a { text-decoration: none; color: var(--ink); background: var(--panel); border: 1px solid var(--border);
+  padding: 4px 11px; border-radius: 999px; font-size: 13px; white-space: nowrap; min-height: 28px; display: inline-flex; align-items: center; }
+.pg-nav a:hover, .pg-nav a:focus-visible { border-color: var(--accent); outline: none; }
+.theme-switch { margin-left: auto; display: inline-flex; gap: 2px; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 999px; padding: 2px; }
+.theme-switch button { border: 0; background: transparent; color: var(--muted); padding: 3px 10px; border-radius: 999px;
+  font-size: 13px; cursor: pointer; min-height: 26px; }
+.theme-switch button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.theme-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main.pg { padding: 0 32px 80px; }
+section.pg-sec { margin-top: 44px; max-width: 1400px; }
+section.pg-sec > h2 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
+.pg-sec > h2 .letter { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 8px;
+  background: var(--accent); color: var(--accent-ink); font-size: 16px; margin-right: 8px; vertical-align: 2px; }
+.lede { max-width: 920px; color: var(--muted); margin: 0 0 14px; }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px 22px; max-width: 1240px; }
+.decisions { margin: 0; padding-left: 22px; }
+.decisions > li { margin: 0 0 12px; }
+.decisions > li b { display: block; }
+.decisions .rec { color: var(--muted); font-size: 14px; }
+.decisions .rec::before { content: "Recommendation: "; font-weight: 600; color: var(--ok); }
+.stage { display: flex; flex-wrap: wrap; gap: 34px 30px; align-items: flex-start; margin-top: 8px; }
+.shot { display: flex; flex-direction: column; gap: 10px; max-width: 100%; }
+.cap { max-width: 420px; font-size: 13.5px; color: var(--muted); }
+.cap b { color: var(--ink); }
+.plat { display: inline-block; font: 700 10.5px/1.6 var(--mono); letter-spacing: .06em; text-transform: uppercase;
+  padding: 0 7px; border-radius: 4px; background: var(--quiet); color: var(--ink); margin-right: 6px; }
+.ctrls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+.ctrls button { border: 1px solid var(--border); background: var(--panel); color: var(--ink); border-radius: 999px;
+  padding: 3px 11px; cursor: pointer; min-height: 28px; font-size: 13px; }
+.ctrls button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.ctrls button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.flow-arrow { align-self: center; color: var(--muted); font-size: 22px; }
+.copy-table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.copy-table th, .copy-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.copy-table th { font-size: 12px; letter-spacing: .03em; color: var(--muted); font-weight: 600; background: var(--panel); }
+.copy-table td.id { font: 12px var(--mono); color: var(--muted); white-space: nowrap; }
+.copy-table td.km { color: var(--muted); font-size: 13px; }
+.copy-table td.where { font-size: 12.5px; color: var(--muted); min-width: 220px; }
+.copy-table .cnote { margin-top: 4px; font-style: italic; max-width: 320px; }
+.copy-table .grp td { background: var(--quiet); font-weight: 600; font-size: 13px; }
+.status-pill { font: 700 10px/1.7 var(--mono); padding: 0 6px; border-radius: 4px; text-transform: uppercase; letter-spacing: .05em; }
+.status-pill.new { background: color-mix(in srgb, var(--plan) 18%, transparent); color: var(--plan); }
+.status-pill.adapted { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.status-pill.same { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.status-pill.existing { background: var(--quiet); color: var(--muted); }
+
+/* ---------- device frames ---------- */
+.f-browser { width: 470px; max-width: 100%; border-radius: 12px; border: 1px solid var(--frame-edge); overflow: hidden;
+  box-shadow: 0 10px 30px var(--shadow); background: var(--bg); }
+.f-browser .bar { background: var(--frame-chrome); padding: 8px 10px; display: flex; gap: 6px; align-items: center; border-bottom: 1px solid var(--frame-edge); }
+.f-browser .bar i { width: 10px; height: 10px; border-radius: 50%; background: var(--frame-edge); display: inline-block; }
+.f-browser .url { flex: 1; margin-left: 8px; background: var(--panel); color: var(--muted); border-radius: 6px; font: 12px/1.9 var(--mono);
+  padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.f-browser .view { padding: 26px 16px 30px; min-height: 600px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.f-phone { width: 380px; max-width: 100%; border-radius: 52px; border: 11px solid #121316; background: var(--ios-bg);
+  box-shadow: 0 0 0 1px var(--frame-edge), 0 10px 30px var(--shadow); overflow: hidden; position: relative; }
+.f-phone .sbar { height: 46px; display: flex; align-items: center; justify-content: space-between; padding: 6px 28px 0;
+  font: 600 15px var(--font); color: var(--ink); position: relative; }
+.f-phone .sbar::after { content: ""; position: absolute; left: 50%; top: 9px; transform: translateX(-50%); width: 112px; height: 32px; border-radius: 20px; background: #000; }
+.f-phone .screen { height: 740px; position: relative; display: flex; flex-direction: column; overflow: hidden; }
+.f-phone .home-ind { position: absolute; bottom: 7px; left: 50%; transform: translateX(-50%); width: 130px; height: 5px; border-radius: 3px; background: var(--ink); opacity: .85; z-index: 9; }
+.f-mac { width: 640px; max-width: 100%; border-radius: 12px; border: 1px solid var(--frame-edge); overflow: hidden;
+  box-shadow: 0 14px 36px var(--shadow); background: var(--mac-win); position: relative; }
+.f-mac .bar { height: 30px; display: flex; gap: 8px; align-items: center; padding: 0 12px; border-bottom: 1px solid var(--frame-edge);
+  font: 600 13px var(--font); color: var(--muted); }
+.f-mac .bar i { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.f-mac .bar i:nth-child(1) { background: #ff5f57; } .f-mac .bar i:nth-child(2) { background: #febc2e; } .f-mac .bar i:nth-child(3) { background: #28c840; }
+.f-mac .bar span { flex: 1; text-align: center; margin-right: 56px; }
+.f-mac .view { min-height: 560px; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; background: var(--mac-content); }
+
+/* ---------- the mocks (product look) ---------- */
+.m { color: var(--ink); font-family: var(--font); text-align: left; }
+.m :focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 2px; }
+.m p { margin: 0; }
+.m .hidden { display: none !important; }
+/* home card */
+.hcard { background: var(--panel); border: 1px solid var(--border); border-radius: 24px; padding: 28px; width: 100%; max-width: 420px;
+  box-shadow: 0 12px 40px var(--shadow); text-align: center; display: flex; flex-direction: column; gap: 12px; position: relative; }
+.brand { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 10px; }
+.brand img { width: 64px; height: 64px; border-radius: 15px; display: block; }
+.brand-word { font-weight: 500; font-size: 26px; letter-spacing: -0.02em; }
+.actions { display: flex; flex-direction: column; gap: 10px; }
+.btn { font-weight: 600; cursor: pointer; border: none; border-radius: 999px; padding: 11px 18px; background: var(--accent);
+  color: var(--accent-ink); line-height: 1.2; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; font-size: 16px; position: relative; }
+.btn.secondary { background: var(--quiet); color: var(--ink); }
+.btn.apple { background: #000; color: #fff; border: 1px solid light-dark(#000, rgba(255,255,255,.28)); }
+.btn.google, .btn.ms { background: light-dark(#fff, #131314); color: light-dark(#1f1f1f, #e3e3e3); border: 1px solid light-dark(#747775, #8e918f); }
+.btn.gh { background: #24292f; color: #fff; border: 1px solid light-dark(#24292f, rgba(255,255,255,.28)); }
+.btn.auto { width: auto; }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.busy { color: transparent; }
+.btn.busy::after { content: ""; position: absolute; inset: 0; margin: auto; width: 18px; height: 18px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent-ink) 40%, transparent); border-top-color: var(--accent-ink); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.quiet { background: none; border: none; padding: 6px 0; font: inherit; font-size: 14px; font-weight: 600; color: var(--muted);
+  cursor: pointer; text-decoration: underline; min-height: 32px; align-self: center; }
+.icon-back { position: absolute; left: 18px; top: 18px; width: 36px; height: 36px; border-radius: 50%; border: none;
+  background: var(--quiet); color: var(--ink); display: grid; place-items: center; cursor: pointer; }
+.h-title { margin: 6px 0 0; font-size: 21px; font-weight: 500; letter-spacing: -0.01em; }
+.h-sub { color: var(--muted); font-size: 14.5px; margin: 0; }
+.divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; margin: 4px 0; }
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.note-card { padding: 12px 14px; border-radius: 14px; background: var(--quiet); font-size: 14px; line-height: 1.45; text-align: left;
+  display: flex; flex-direction: column; gap: 10px; }
+.note-card .row { display: flex; gap: 10px; align-items: flex-start; }
+.note-card .row svg { flex: none; margin-top: 2px; color: var(--accent); }
+.status { font-size: 14px; color: var(--muted); min-height: 0; text-align: left; display: flex; gap: 8px; align-items: flex-start; }
+.status:empty { display: none; }
+.status.err { color: var(--danger); font-weight: 500; }
+.status.ok { color: var(--ok); font-weight: 600; }
+.status svg { flex: none; margin-top: 2px; }
+.new-pin { position: absolute; top: -9px; right: -8px; font: 700 10px/1.6 var(--mono); letter-spacing: .06em; text-transform: uppercase;
+  background: var(--plan); color: #fff; padding: 0 6px; border-radius: 4px; pointer-events: none; z-index: 2; }
+.anno-new { outline: 2px dashed var(--plan); outline-offset: 3px; }
+.sas { font: 650 30px var(--mono); letter-spacing: .08em; text-align: center; font-variant-numeric: tabular-nums; }
+/* spaces list */
+.vault-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.vault-head h2 { font-size: 19px; font-weight: 400; margin: 0; }
+.kebab { width: 32px; height: 32px; border-radius: 50%; border: none; background: transparent; color: var(--muted); cursor: default; display: grid; place-items: center; }
+.space-row { display: flex; align-items: center; gap: 12px; padding: 8px 6px; border-radius: 12px; text-align: left; }
+.space-row .av { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; font-weight: 700; color: #fff; flex: none; }
+.space-row .nm { font-weight: 600; } .space-row .hs { color: var(--muted); font-size: 13px; }
+.locked-row { opacity: .55; filter: grayscale(.6); }
+/* phrase entry (single field) */
+.pfield-label { font-size: 14px; font-weight: 600; text-align: left; }
+.pfield-row { position: relative; display: flex; }
+.pfield { width: 100%; min-height: 48px; padding: 0 76px 0 14px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--panel);
+  color: var(--ink); font: 17px var(--font); }
+.pfield:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.pfield[aria-invalid="true"] { border-color: var(--danger); }
+.pfield::placeholder { color: color-mix(in srgb, var(--muted) 80%, transparent); }
+.reveal { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); min-width: 60px; min-height: 34px; border: none; border-radius: 8px;
+  background: transparent; color: var(--accent); font-weight: 600; font-size: 14px; cursor: pointer; }
+.reveal:hover { background: var(--accent-soft); }
+.pentry { display: flex; flex-direction: column; gap: 10px; text-align: left; }
+
+/* ---------- the phrase card (Keymail's layout) ---------- */
+.pc { display: flex; flex-direction: column; gap: 16px; min-width: 0; text-align: left; }
+.pc-title { margin: 0; font-size: 23px; line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; }
+.pc-title:focus { outline: none; }
+.pc.embedded .pc-title { font-size: 16px; letter-spacing: 0; }
+.pc-intro, .pc-note, .pc-hint { color: var(--muted); font-size: 14px; line-height: 1.5; }
+.pc-intro-pair { display: flex; flex-direction: column; gap: 6px; }
+.pc-why { font-size: 15px; line-height: 1.5; color: var(--ink); }
+.pc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding-left: 2px; }
+.pc-item { position: relative; display: flex; max-width: 100%; }
+.pc-dash { position: absolute; top: 0; bottom: 0; left: -16px; width: 16px; display: grid; place-items: center; color: var(--muted); font-weight: 600; pointer-events: none; }
+.pc-box { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; padding: 0 4px 0 12px; border: 1.5px solid var(--line);
+  border-radius: 12px; background: var(--panel); }
+.pc-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+.pc-box.yours { border-style: dashed; background: var(--quiet); }
+.pc-word { width: 6ch; min-width: 3ch; padding: 8px 0; border: 0; outline: 0; background: transparent; font: 17px var(--font); color: var(--ink); }
+.pc-word:focus-visible { outline: none; }
+.pc-tag { display: none; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.pc-box.yours .pc-tag { display: inline-block; }
+.pc-new { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
+.pc-new:hover { background: var(--accent-soft); color: var(--accent); }
+.pc-add { align-self: flex-start; width: auto; min-height: 36px; padding: 6px 14px; font-size: 14px; background: var(--quiet); color: var(--ink); }
+.pc-meter { display: block; height: 6px; border-radius: 999px; background: var(--accent-soft); overflow: hidden; }
+.pc-fill { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--warn); transition: width .2s; }
+.pc-meter.ok .pc-fill { background: var(--ok); }
+.pc-say { margin-top: -8px !important; color: var(--muted); font-size: 14px; min-height: 1.5em; display: flex; gap: 6px; align-items: flex-start; }
+.pc-say.ok { color: var(--ok); font-weight: 600; }
+.pc-say.weak { color: var(--warn); font-weight: 500; }
+.pc-say svg { flex: none; margin-top: 3px; }
+.pc-warn { font-size: 15px; line-height: 1.5; }
+.pc-readout { padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); color: var(--ink); font: 16px/1.4 var(--mono);
+  overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.pc-field { display: flex; flex-direction: column; gap: 6px; }
+.pc-label { font-size: 14px; font-weight: 600; }
+.pc-field-row { display: flex; align-items: center; gap: 8px; }
+.pc-saved { flex: 1; min-width: 0; min-height: 44px; padding: 0 14px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--quiet);
+  font: 17px var(--font); color: var(--ink); }
+.pc-copy { width: auto; min-width: 84px; min-height: 44px; }
+.pc-confirm { display: flex; align-items: flex-start; gap: 10px; font-weight: 500; line-height: 24px; cursor: pointer; }
+.pc-confirm input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--accent); }
+.pc-done { display: flex; flex-direction: column; gap: 12px; align-items: center; text-align: center; padding: 10px 0; }
+.pc-done .tick { width: 56px; height: 56px; border-radius: 50%; background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); display: grid; place-items: center; }
+.pc-done b { font-size: 18px; }
+
+/* ---------- iOS skin ---------- */
+.ios { font-family: -apple-system, var(--font); color: var(--ink); }
+.ios .navbar { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; min-height: 44px; font-size: 17px; }
+.ios .navbar .nb-title { font-weight: 600; }
+.ios .navbar button { border: none; background: none; color: var(--accent); font-size: 17px; cursor: pointer; min-height: 44px; min-width: 44px; padding: 0 4px; }
+.ios .scroll { flex: 1; overflow-y: auto; padding: 4px 20px 28px; }
+.ios .pc-title { font-size: 28px; font-weight: 700; letter-spacing: .01em; }
+.ios .pc-box { min-height: 48px; border-radius: 12px; background: var(--ios-card); border-color: var(--ios-sep); }
+.ios .pc-box.yours { background: var(--ios-fill); }
+.ios .pc-new { width: 36px; height: 36px; color: var(--accent); }
+.ios .pc-add { border-radius: 10px; background: var(--ios-fill); color: var(--accent); }
+.ios .pc-intro, .ios .pc-note, .ios .pc-hint, .ios .h-sub { color: var(--ios-sec); }
+.ios .btn { border-radius: 12px; min-height: 50px; font-size: 17px; font-weight: 600; }
+.ios .btn.secondary { background: var(--ios-fill); color: var(--accent); }
+.ios .pc-saved { background: var(--ios-fill); border-color: transparent; }
+.ios .pc-readout { background: var(--ios-card); border: 1px solid var(--ios-sep); }
+.ios .pfield { background: var(--ios-card); border-color: var(--ios-sep); }
+.ios .quiet { color: var(--ios-sec); text-decoration: none; font-weight: 500; font-size: 15px; }
+.ios .bottom { padding: 12px 20px 30px; display: flex; flex-direction: column; gap: 12px; }
+.ios .firstrun { flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center; padding: 0 22px; }
+.ios .firstrun .mark { width: 76px; height: 76px; border-radius: 18px; }
+.ios .firstrun h3 { margin: 16px 0 0; font-size: 22px; font-weight: 600; }
+.ios .firstrun .tag { color: var(--ios-sec); font-size: 16px; margin-top: 6px; }
+.ios .firstrun .statusline { margin-top: 14px; min-height: 22px; font-size: 16px; color: var(--ios-sec); max-width: 300px; }
+.ios .firstrun .statusline.ok { color: var(--ok); }
+.sheet-scrim { position: absolute; inset: 0; background: rgba(0,0,0,.32); z-index: 5; opacity: 0; transition: opacity .25s; display: flex; align-items: flex-end; }
+.sheet-scrim.open { opacity: 1; }
+.sheet { width: 100%; max-height: 94%; background: var(--ios-bg); border-radius: 14px 14px 0 0; transform: translateY(100%); transition: transform .3s ease;
+  display: flex; flex-direction: column; overflow: hidden; }
+.sheet-scrim.open .sheet { transform: none; }
+.sheet .grab { width: 38px; height: 5px; border-radius: 3px; background: var(--ios-sep); margin: 7px auto 0; }
+.ios-alert { position: absolute; left: 0; right: 0; bottom: 0; z-index: 8; background: var(--ios-card); border-radius: 22px 22px 0 0; padding: 18px 18px 34px;
+  box-shadow: 0 -8px 30px rgba(0,0,0,.25); display: flex; flex-direction: column; gap: 10px; text-align: center; }
+.ios-alert .key { width: 46px; height: 46px; margin: 0 auto; border-radius: 12px; background: #8e8e93; color: #fff; display: grid; place-items: center; }
+.ios-alert h4 { margin: 0; font-size: 19px; }
+.ios-alert p { color: var(--ios-sec); font-size: 15px; }
+.ios-alert .btn { background: #007aff; color: #fff; }
+.ios-alert .btn.secondary { background: var(--ios-fill); color: #007aff; }
+.sys-tag { position: absolute; top: 8px; right: 10px; font: 700 9.5px/1.6 var(--mono); letter-spacing: .05em; text-transform: uppercase;
+  background: var(--quiet); color: var(--muted); padding: 0 6px; border-radius: 4px; }
+/* iOS grouped list */
+.m .glist-h { font-size: 13px; color: var(--ios-sec); margin: 22px 16px 6px; }
+.glist { background: var(--ios-card); border-radius: 12px; overflow: hidden; }
+.glist .gi { display: flex; align-items: center; gap: 12px; padding: 11px 16px; min-height: 48px; border-bottom: 1px solid var(--ios-sep); font-size: 16px; }
+.glist .gi:last-child { border-bottom: none; }
+.glist .gi .sub { font-size: 13px; color: var(--ios-sec); }
+.glist .gi .grow { flex: 1; min-width: 0; }
+.glist .gi button.link { border: none; background: none; color: var(--accent); font-size: 16px; padding: 0; cursor: pointer; min-height: 32px; }
+.m .glist-f { font-size: 13px; color: var(--ios-sec); margin: 6px 16px 0; }
+.ico-tile { width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center; color: #fff; flex: none; }
+/* chat */
+.chat-head { display: flex; align-items: center; gap: 10px; padding: 6px 14px 10px; border-bottom: 1px solid var(--ios-sep); }
+.chat-head img { width: 34px; height: 34px; border-radius: 9px; }
+.chat-head b { font-size: 16px; }
+.chat-feed { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+.bub-row { display: flex; gap: 8px; align-items: flex-end; }
+.bub-row img { width: 26px; height: 26px; border-radius: 7px; flex: none; }
+.bub-row .sp { width: 26px; flex: none; }
+.bub { background: light-dark(#eef0f6, #2a2e38); border-radius: 18px; padding: 9px 13px; max-width: 78%; font-size: 15.5px; line-height: 1.4; }
+.bub-row.me { justify-content: flex-end; }
+.bub-row.me .bub { background: var(--accent); color: var(--accent-ink); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding-left: 34px; }
+.chip { border: 1.5px solid color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); background: var(--panel);
+  border-radius: 999px; padding: 6px 14px; font-size: 15px; font-weight: 600; cursor: pointer; min-height: 36px; }
+.chip.lead { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.composer { margin: 8px 12px 30px; border: 1px solid var(--ios-sep); border-radius: 20px; padding: 9px 14px; color: var(--ios-sec); font-size: 15px; background: var(--ios-card); }
+.m .daysep { text-align: center; color: var(--ios-sec); font-size: 12px; margin: 4px 0; }
+
+/* ---------- Mac skin ---------- */
+.mac { font-family: var(--font); font-size: 13.5px; }
+.mac .pc-title { font-size: 20px; }
+.mac .pc-box { min-height: 36px; border-radius: 8px; padding-left: 10px; }
+.mac .pc-word { font-size: 15px; padding: 5px 0; }
+.mac .pc-new { width: 28px; height: 28px; border-radius: 6px; }
+.mac .btn { border-radius: 7px; min-height: 30px; padding: 5px 16px; font-size: 13.5px; font-weight: 500; width: auto; }
+.mac .btn.secondary { background: light-dark(#fff, #4a4a4e); color: var(--ink); border: 1px solid light-dark(#c8c8cc, transparent); box-shadow: 0 1px 1px rgba(0,0,0,.06); }
+.mac .pc-add { min-height: 30px; padding: 4px 12px; font-size: 13.5px; border-radius: 7px; }
+.mac .pc-saved, .mac .pfield { min-height: 34px; border-radius: 7px; font-size: 15px; }
+.mac .pc-readout { font-size: 15px; }
+.mac .mac-btns { display: flex; justify-content: flex-end; gap: 10px; align-items: center; }
+.mac-sheet { background: var(--mac-content); border: 1px solid var(--frame-edge); border-radius: 12px; width: 500px; max-width: 100%; padding: 22px 24px;
+  box-shadow: 0 18px 44px rgba(0,0,0,.28); }
+.mac-dim { position: absolute; inset: 0; background: color-mix(in srgb, var(--mac-win) 70%, transparent); display: flex; align-items: flex-start; justify-content: center; padding-top: 24px; }
+.mac-alert { position: absolute; z-index: 6; top: 70px; left: 50%; transform: translateX(-50%); width: 280px; background: var(--mac-content); border-radius: 12px;
+  border: 1px solid var(--frame-edge); box-shadow: 0 20px 50px rgba(0,0,0,.35); padding: 18px; text-align: center; display: flex; flex-direction: column; gap: 10px; }
+.mac-alert .key { width: 48px; height: 48px; margin: 0 auto; border-radius: 12px; background: #8e8e93; color: #fff; display: grid; place-items: center; }
+.mac-alert h4 { margin: 0; font-size: 14px; }
+.mac-alert p { font-size: 12.5px; color: var(--muted); }
+.mac-alert .btn { width: 100%; background: #007aff; color: #fff; }
+.mac-alert .btn.secondary { background: light-dark(#e4e4e8, #4a4a4e); color: var(--ink); border: none; }
+.mac-firstrun { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; width: 320px; }
+.mac-firstrun img { width: 76px; height: 76px; border-radius: 18px; }
+.mac-firstrun h3 { margin: 0; font-size: 22px; font-weight: 600; }
+</style>
+</head>
+<body>
+<header class="pg-head" id="top">
+  <h1><img src="icon-192.png" alt="">🤖 Phrase sign-in — mockups for sign-off</h1>
+  <p class="pg-sub">A generated word phrase as one more way to open your spaces: for people whose password manager can sign them in but can't unlock (no PRF), and as the last resort if every device is lost. Ported from Keymail's phrase sign-in: same 7-box card, same counting rule (typed words earn nothing, 74.7-bit floor), same save step and single-field entry. The screens below are <b>interactive</b> — reroll a word, type over one and watch the meter, tick the box, show and hide the phrase. The wordlist is a small sample, not the real generator.</p>
+  <span class="ai-mark">🤖 Written by Claude for Paul's review · 2026-11-05 · mockups only, nothing built</span>
+</header>
+<nav class="pg-nav" aria-label="Sections">
+  <a href="#decisions">Decisions</a>
+  <a href="#a">A · Other ways</a>
+  <a href="#b">B · Make</a>
+  <a href="#c">C · Save</a>
+  <a href="#d">D · Sign in</a>
+  <a href="#e">E · Can't unlock</a>
+  <a href="#f">F · New device</a>
+  <a href="#g">G · Ways to unlock</a>
+  <a href="#h">H · Nudge</a>
+  <a href="#copy">Copy table</a>
+  <span class="theme-switch" role="group" aria-label="Colour scheme">
+    <button type="button" data-scheme="" aria-pressed="true">Auto</button>
+    <button type="button" data-scheme="light" aria-pressed="false">Light</button>
+    <button type="button" data-scheme="dark" aria-pressed="false">Dark</button>
+  </span>
+</nav>
+
+<main class="pg">
+
+<!-- ============================ DECISIONS ============================ -->
+<section class="pg-sec" id="decisions">
+  <h2>Decisions to sign off</h2>
+  <p class="lede">Each has a recommendation; the mockups below follow it. Where they don't, the caption says so.</p>
+  <p class="lede"><b>Applied from Paul's first review (5 Nov):</b> the door now reads "Use a secure phrase" (A, D, F; "your" stays only where you're typing a phrase you already have), and the "Make your phrase" card opens with why it's a phrase and not a password. Both are in the copy table with a note on each choice.</p>
+  <div class="panel">
+    <ol class="decisions">
+      <li><b>7 boxes or 6?</b> The floor stays 74.7 bits either way (six random words kept). With 7 you can type over any one word of a fresh phrase and still pass; with 6, any change at all means adding a word.
+        <div class="rec">7, as Keymail shipped. Typing one word of your own is the main way people make it memorable.</div></li>
+      <li><b>Is the phrase also a sign-in door, or unlock-only?</b> As a door (A, D) it signs you in <i>and</i> opens your spaces with nothing else — the true last resort when every device <i>and</i> the Apple/Google account are gone. Unlock-only (F) means you always sign in another way first.
+        <div class="rec">Both. A row in "Other ways to sign in" (never the leading door unless this browser last used it), and an unlock option on the sealed card.</div></li>
+      <li><b>Can a phrase ever be the leading door?</b> The one-door rule promotes the last-used method. Keymail does promote the phrase.
+        <div class="rec">Yes, same rule as every other door — see the "Last used" switch under A.</div></li>
+      <li><b>On the sealed card, show "Use a secure phrase" always, or only when the account has one?</b> Showing it only when one exists means the server knows whether an account has a phrase (one bit of metadata, not a key).
+        <div class="rec">Only when the account has one. A dead button is worse than the bit.</div></li>
+      <li><b>When to nudge.</b> (a) Always, right after a password-manager key turns out to sign in only (E). (b) The home page's existing "only this browser" card gains "Make a phrase" (H, web). (c) Once, at the end of Eleven's welcome, only if exactly one device holds the key and there's no phrase (H, iPhone). "Not now" quiets it for 30 days; never a badge.
+        <div class="rec">All three, each shown at most once per snooze. Never at first sign-up — the device key is enough to start.</div></li>
+      <li><b>Where the phrase is made from a chat.</b> Making one needs your spaces open on that device. In the web chat (a space's own origin) the "Make a phrase" chip opens home in a new tab; on iPhone and Mac it opens a native sheet in place.
+        <div class="rec">As described. The chip is the user's tap, so it's fine for it to leave the chat (the "command answers in place" rule).</div></li>
+      <li><b>Rename "Your devices" to "Ways to unlock"</b> (G), listing devices, password-manager keys (each marked "Opens your spaces" or "Signs you in, but can't unlock") and the phrase. "Sign-in options" stays separate (who you are vs. what opens your spaces).
+        <div class="rec">Yes.</div></li>
+      <li><b>What the password manager files the phrase under.</b> Eleven accounts have no username. The save form carries a hidden username so managers pair it.
+        <div class="rec">"Eleven account" (shown in the iOS save prompt and the manager list). A per-account label would need a name we don't have.</div></li>
+      <li><b>The honest "Replace your phrase" note</b> (G): replacing stops the old phrase working, but doesn't change the key underneath, so old phrase + an old copy of Eleven's saved data could still open your spaces.
+        <div class="rec">Keep it, as Keymail does. The UI must not promise more.</div></li>
+      <li><b>One light confirmation, no retype.</b> A required "I've saved my phrase" tick, no "type it back".
+        <div class="rec">Yes, as Keymail.</div></li>
+      <li><b>iOS / Mac parity.</b> Both apps build the card in SwiftUI (no webview), derive the key natively (PBKDF2 via CommonCrypto, same parameters as web), and save through AutoFill (<code>.newPassword</code> + the <code>webcredentials:home.elevenmessenger.com</code> associated domain) so the phrase lands in the same Passwords entry the web uses. iOS first, Mac in the same change. Mac uses large controls so targets stay ≥ 24 px.
+        <div class="rec">As described. Mac sign-in itself stays the browser flow today; only the sealed unlock (F) and Ways to unlock (G) need native phrase entry.</div></li>
+      <li><b>The word "passkey".</b> New copy here never says it ("a key in your password manager" instead). The existing "Sign in with a passkey" row (A) and the iOS passkey door are shown as shipped.
+        <div class="rec">Rename those in a separate copy pass, not this feature.</div></li>
+      <li><b>English only.</b> The EFF list is English; other languages' lists are later work. Normalisation (spaces or dashes, any case) is the cross-platform contract, with test vectors like the event vectors.</li>
+      <li><b>Removing a phrase</b> follows the devices rule: allowed only while something else can still open your spaces. Not mocked.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============================ A ============================ -->
+<section class="pg-sec" id="a">
+  <h2><span class="letter">A</span>Home sign-in: "Use a secure phrase" in other ways</h2>
+  <p class="lede">The card keeps one door. "Other ways to sign in" unfolds the rest, and the phrase joins the first group, after email: the ways that don't depend on a big platform. Click through: Other ways → Use a secure phrase → type the demo phrase.</p>
+  <div class="stage">
+    <div class="shot">
+      <div class="f-browser"><div class="bar"><i></i><i></i><i></i><span class="url">home.elevenmessenger.com</span></div>
+        <div class="view m" id="mount-a"></div></div>
+      <div class="ctrls" id="ctrls-a">Last used on this browser:
+        <button type="button" data-last="apple" aria-pressed="true">Apple</button>
+        <button type="button" data-last="phrase" aria-pressed="false">Phrase</button>
+        <button type="button" data-reset>Start again</button></div>
+      <div class="cap"><span class="plat">Web</span><b>When:</b> anyone signed out at home. The card shows one door (last used, else the platform's). Flip "Last used" to Phrase to see the field lead the card. Demo phrase: <code>maple orbit gravel tundra pickle sonar velvet</code>.</div>
+    </div>
+    <div class="flow-arrow" aria-hidden="true">→</div>
+    <div class="shot">
+      <div class="f-browser"><div class="bar"><i></i><i></i><i></i><span class="url">home.elevenmessenger.com</span></div>
+        <div class="view m" id="mount-a2"></div></div>
+      <div class="ctrls" id="ctrls-a2"><button type="button" data-reset>Start again</button></div>
+      <div class="cap"><span class="plat">Web</span><b>"Other ways to sign in", unfolded.</b> "Use a secure phrase" is the third row, after email, above the platform divider. The dashed purple outline and the "new" pin are annotations, not UI. Click it to reach D.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ B ============================ -->
+<section class="pg-sec" id="b">
+  <h2><span class="letter">B</span>Make your phrase</h2>
+  <p class="lede">The card opens with one line on why it's a phrase and not a password, then how to shape it. Seven boxes, each a random word. ↻ swaps a word for a new one. Typing over a box makes it "yours" (dashed border plus a label, not colour alone) and earns nothing. A space ends a word and opens a new box, so you can add your own words between the random ones. Backspace in an empty box removes it. "Use this phrase" stays off until the meter reaches the floor. Try typing over two words.</p>
+  <div class="stage">
+    <div class="shot">
+      <div class="f-browser"><div class="bar"><i></i><i></i><i></i><span class="url">home.elevenmessenger.com</span></div>
+        <div class="view m"><div class="hcard" id="mount-b-web"></div></div></div>
+      <div class="cap"><span class="plat">Web</span><b>When:</b> after "Make a phrase" (E, H) or "Add a phrase" (G). Only on a device where your spaces are already open: a phrase is another key to the same lock, so it needs the lock open to cut it.</div>
+    </div>
+    <div class="shot">
+      <div class="f-phone"><div class="sbar"><span>9:41</span><span>●●●</span></div>
+        <div class="screen ios m" id="mount-b-ios"></div><div class="home-ind"></div></div>
+      <div class="cap"><span class="plat">iPhone</span>A sheet, same card in SwiftUI. Boxes are 48 pt tall, ↻ hits 44 pt. Autocorrect and auto-capitalisation are off in the boxes.</div>
+    </div>
+    <div class="shot">
+      <div class="f-mac"><div class="bar"><i></i><i></i><i></i><span>Eleven</span></div>
+        <div class="view mac m" style="background:var(--mac-win)"><div class="mac-sheet" id="mount-b-mac"></div></div></div>
+      <div class="cap"><span class="plat">Mac</span>A sheet over the window. Return uses the phrase when it's ready; Esc cancels.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ C ============================ -->
+<section class="pg-sec" id="c">
+  <h2><span class="letter">C</span>Save it</h2>
+  <p class="lede">The whole phrase as plain text (select it, write it down), the same phrase in a read-only password field with a hidden username so password managers offer to save it, a Copy button, and a required "I've saved my phrase" tick. Back returns to the boxes exactly as they were.</p>
+  <div class="stage">
+    <div class="shot">
+      <div class="f-browser"><div class="bar"><i></i><i></i><i></i><span class="url">home.elevenmessenger.com</span></div>
+        <div class="view m"><div class="hcard" id="mount-c-web"></div></div></div>
+      <div class="cap"><span class="plat">Web</span>Field is <code>type=password autocomplete=new-password</code>, value set as a property (never in the markup). Copy appears only where the clipboard works; otherwise the readout is selected.</div>
+    </div>
+    <div class="shot">
+      <div class="f-phone"><div class="sbar"><span>9:41</span><span>●●●</span></div>
+        <div class="screen ios m" id="mount-c-ios"></div><div class="home-ind"></div></div>
+      <div class="cap"><span class="plat">iPhone</span>Tick the box and tap "Save phrase": iOS's own Passwords prompt appears (system UI, grey "system" tag), filed under <i>Eleven account</i> for home.elevenmessenger.com, so the web finds it too.</div>
+    </div>
+    <div class="shot">
+      <div class="f-mac"><div class="bar"><i></i><i></i><i></i><span>Eleven</span></div>
+        <div class="view mac m" style="background:var(--mac-win)"><div class="mac-sheet" id="mount-c-mac"></div></div></div>
+      <div class="cap"><span class="plat">Mac</span>Same, with macOS's own save dialog after "Save phrase".</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ D ============================ -->
+<section class="pg-sec" id="d">
+  <h2><span class="letter">D</span>Sign in with your phrase</h2>
+  <p class="lede">One masked field with Show/Hide. Spaces, dashes and capitals don't matter, so pasting or password-manager fill just works. One error for everything ("didn't match"), whether the phrase is wrong or belongs to no account. After 5 misses it asks you to wait. On success this device keeps its own key, so it won't ask again.</p>
+  <div class="stage">
+    <div class="shot">
+      <div class="f-browser"><div class="bar"><i></i><i></i><i></i><span class="url">home.elevenmessenger.com</span></div>
+        <div class="view m" id="mount-d-web"></div></div>
+      <div class="ctrls" id="ctrls-d"><button type="button" data-fill="wrong">Try a wrong phrase</button><button type="button" data-fill="right">Try the right one</button><button type="button" data-reset>Start again</button></div>
+      <div class="cap"><span class="plat">Web</span><b>When:</b> "Use a secure phrase" in other ways, or the leading door if it was last used here.</div>
+    </div>
+    <div class="shot">
+      <div class="f-browser"><div class="bar"><i></i><i></i><i></i><span class="url">home.elevenmessenger.com</span></div>
+        <div class="view m" id="mount-d-err"></div></div>
+      <div class="ctrls" id="ctrls-d2"><button type="button" data-reset>Replay the error</button></div>
+      <div class="cap"><span class="plat">Web</span><b>Error state.</b> Red border on the field plus an icon and words (not colour alone), announced politely, focus back in the field with the text selected. Unknown and wrong phrases get the same words, so the screen never says whether an account exists.</div>
+    </div>
+    <div class="shot">
+      <div class="f-phone"><div class="sbar"><span>9:41</span><span>●●●</span></div>
+        <div class="screen ios m" id="mount-d-ios"></div><div class="home-ind"></div></div>
+      <div class="cap"><span class="plat">iPhone</span>First run: the door list gains "Use a secure phrase" under other ways; tapping it opens the field as a sheet. The field is a <code>SecureField</code> with <code>.password</code> content type, so AutoFill offers the saved phrase above the keyboard.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ E ============================ -->
+<section class="pg-sec" id="e">
+  <h2><span class="letter">E</span>A key that signs in but can't unlock</h2>
+  <p class="lede">Someone adds a key in their password manager (LastPass, Bitwarden, Windows Hello…) that can't do the unlocking part (no PRF). Today that's a dead end. Instead we keep it as a sign-in, say plainly what it can't do, and offer the phrase right there. "Make a phrase" opens the card (B) in place.</p>
+  <div class="stage">
+    <div class="shot">
+      <div class="f-browser"><div class="bar"><i></i><i></i><i></i><span class="url">home.elevenmessenger.com</span></div>
+        <div class="view m"><div class="hcard" id="mount-e-web"></div></div></div>
+      <div class="ctrls" id="ctrls-e"><button type="button" data-reset>Start again</button></div>
+      <div class="cap"><span class="plat">Web</span><b>When:</b> right after the password manager saves a key that can't unlock (Ways to unlock → Add another way). Only offered where your spaces are open — a brand-new device with such a key lands on F instead.</div>
+    </div>
+    <div class="shot">
+      <div class="f-phone"><div class="sbar"><span>9:41</span><span>●●●</span></div>
+        <div class="screen ios m" id="mount-e-ios"></div><div class="home-ind"></div></div>
+      <div class="cap"><span class="plat">iPhone</span>Same moment in Settings → Ways to unlock, after the system sheet saves a key to a third-party manager.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ F ============================ -->
+<section class="pg-sec" id="f">
+  <h2><span class="letter">F</span>New device, sealed after Apple sign-in</h2>
+  <p class="lede">Signed in, but this device can't open the spaces yet. Approving from a device you already use stays the lead. "Use a secure phrase" sits under it — only if the account has a phrase — and unfolds the single field in place. Unlocking once means this device remembers.</p>
+  <div class="stage">
+    <div class="shot">
+      <div class="f-browser"><div class="bar"><i></i><i></i><i></i><span class="url">home.elevenmessenger.com</span></div>
+        <div class="view m"><div class="hcard" id="mount-f-web"></div></div></div>
+      <div class="ctrls" id="ctrls-f"><button type="button" data-reset>Start again</button></div>
+      <div class="cap"><span class="plat">Web</span><b>When:</b> a sign-in (Apple, Google, email…) on a browser with no key of its own yet. The existing "Unlock with your password manager" option stays below as a quiet link when the account has such a key.</div>
+    </div>
+    <div class="shot">
+      <div class="f-phone"><div class="sbar"><span>9:41</span><span>●●●</span></div>
+        <div class="screen ios m" id="mount-f-ios"></div><div class="home-ind"></div></div>
+      <div class="cap"><span class="plat">iPhone</span>The sealed first-run landing (<code>SignInFirstRun</code>): the approve door leads, "Use a secure phrase" is the second door, "Sign in a different way" stays the escape.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ G ============================ -->
+<section class="pg-sec" id="g">
+  <h2><span class="letter">G</span>Ways to unlock</h2>
+  <p class="lede">"Your devices" becomes "Ways to unlock": devices, keys in your password manager (each says whether it opens your spaces, in words and an icon), and the phrase. With no phrase: "Add a phrase". With one: "Replace your phrase", which states plainly what replacing does and doesn't do.</p>
+  <div class="stage">
+    <div class="shot">
+      <div class="f-browser"><div class="bar"><i></i><i></i><i></i><span class="url">home.elevenmessenger.com</span></div>
+        <div class="view m"><div class="hcard" id="mount-g-web"></div></div></div>
+      <div class="ctrls" id="ctrls-g">Account has a phrase:
+        <button type="button" data-has="0" aria-pressed="true">No</button>
+        <button type="button" data-has="1" aria-pressed="false">Yes</button></div>
+      <div class="cap"><span class="plat">Web</span><b>When:</b> account menu → Ways to unlock. No extra "Confirm it's you" step: this tab already has the spaces open, which is what cutting a new key needs.</div>
+    </div>
+    <div class="shot">
+      <div class="f-phone"><div class="sbar"><span>9:41</span><span>●●●</span></div>
+        <div class="screen ios m" id="mount-g-ios"></div><div class="home-ind"></div></div>
+      <div class="cap"><span class="plat">iPhone</span>Settings → Ways to unlock, as an inset grouped list. Mac: the same three groups in its settings window.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ H ============================ -->
+<section class="pg-sec" id="h">
+  <h2><span class="letter">H</span>Optional nudge</h2>
+  <p class="lede">Only when exactly one device holds the key and there's no phrase. Once, and "Not now" quiets it for 30 days. In Eleven's voice in the welcome; as the existing inline card on the home page (never a toast).</p>
+  <div class="stage">
+    <div class="shot">
+      <div class="f-phone"><div class="sbar"><span>9:41</span><span>●●●</span></div>
+        <div class="screen ios m" id="mount-h-ios"></div><div class="home-ind"></div></div>
+      <div class="ctrls" id="ctrls-h"><button type="button" data-reset>Start again</button></div>
+      <div class="cap"><span class="plat">iPhone</span><b>When:</b> the last beat of Eleven's welcome (before the app links), for a member whose spaces open on this device only. "Make a phrase" opens the card as a sheet, in place. On the web chat the chip opens home in a new tab instead.</div>
+    </div>
+    <div class="shot">
+      <div class="f-browser"><div class="bar"><i></i><i></i><i></i><span class="url">home.elevenmessenger.com</span></div>
+        <div class="view m"><div class="hcard" id="mount-h-web"></div></div></div>
+      <div class="cap"><span class="plat">Web</span>The home page's existing "Only this browser can open your saved spaces" card, now leading with "Make a phrase". "Add another way to unlock" stays in Ways to unlock.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ COPY ============================ -->
+<section class="pg-sec" id="copy">
+  <h2>Copy table</h2>
+  <p class="lede">Every string the mocks show, from the one object the mocks render from. <span class="status-pill same">same</span> = Keymail's approved words unchanged, <span class="status-pill adapted">adapted</span> = Keymail's string changed for Eleven (original alongside), <span class="status-pill new">new</span> = no Keymail equivalent, <span class="status-pill existing">existing</span> = already shipped in Eleven, shown for context. iOS/macOS system prompts aren't ours and aren't listed.</p>
+  <div class="panel" style="padding:0;overflow:auto"><table class="copy-table" id="copy-table">
+    <thead><tr><th>Id</th><th>Eleven string</th><th>Status</th><th>Keymail original</th><th>Where</th></tr></thead><tbody></tbody></table></div>
+</section>
+</main>
+
+<script>
+// 🤖 Mock-only script. Not the real generator: a small sample wordlist, and
+// "verification" compares against one demo phrase. The strength rule IS the
+// real one from Keymail's spec §4: bits = 12.925·K − log2 C(D, K), where D is
+// every random word ever drawn and K the random words kept; typed words earn 0.
+"use strict";
+
+// ---- copy (single source for the mocks AND the table) ---------------------
+// s: status (same | adapted | new | existing), km: Keymail original, w: where.
+const COPY = {
+  // sign-in door + entry
+  "door.phrase":          { t: "Use a secure phrase", s: "adapted", km: "Sign in with your phrase", w: "A (other ways row), D (iPhone first-run door)", n: "\u201ca\u201d, not \u201cyour\u201d: offered to everyone signed out, most of whom don't have a phrase yet. \u201csecure\u201d says why it's there (Paul, 5 Nov).", g: "Sign-in door and entry" },
+  "signin.title":         { t: "Sign in with your phrase", s: "same", km: "Sign in with your phrase", w: "D", n: "\u201cyour\u201d kept: you only get here to type one you already have." },
+  "signin.sub":           { t: "Type it or paste it. Spaces or dashes both work.", s: "new", w: "D" },
+  "signin.label":         { t: "Your phrase", s: "same", km: "Your phrase", w: "D, F (field label; also the iPhone sheet title)", n: "\u201cyour\u201d kept: it's the field for an existing phrase." },
+  "signin.placeholder":   { t: "word-word-word-word…", s: "same", km: "word-word-word-word…", w: "D, F" },
+  "signin.show":          { t: "Show", s: "same", km: "Show", w: "D, F" },
+  "signin.hide":          { t: "Hide", s: "same", km: "Hide", w: "D, F" },
+  "signin.showLabel":     { t: "Show your phrase", s: "new", w: "D, F (screen reader)" },
+  "signin.hideLabel":     { t: "Hide your phrase", s: "new", w: "D, F (screen reader)" },
+  "signin.submit":        { t: "Unlock", s: "same", km: "Unlock", w: "D, F" },
+  "signin.busy":          { t: "Unlocking your spaces…", s: "adapted", km: "Unlocking with your phrase…", w: "D, F" },
+  "signin.notMatched":    { t: "That phrase didn't match. Check each word and try again.", s: "adapted", km: "That phrase doesn't match an account here. Check each word and try again.", w: "D, F" },
+  "signin.rateLimited":   { t: "Too many tries. Wait a minute, then try again.", s: "same", km: "Too many tries. Wait a minute, then try again.", w: "D, F" },
+  "signin.remembered":    { t: "Unlocked. This {device} will open your spaces from now on.", s: "new", w: "D, F" },
+  "otherways.title":      { t: "Other ways to sign in", s: "existing", w: "A" },
+  "otherways.sub":        { t: "We don't store your data no matter what method you use.", s: "existing", w: "A" },
+  // make
+  "card.title":           { t: "Make your phrase", s: "same", km: "Make your phrase", w: "B", g: "Make your phrase" },
+  "card.why":             { t: "Eleven doesn't use passwords \u2014 they're too easy to guess and too often reused. A few random words are far harder to crack, and easier to remember.", s: "new", w: "B (first line of the card, all platforms)", n: "Why a phrase and not a password (Paul, 5 Nov). Replaces the intro's opening \u201cThese words are a key to your spaces.\u201d so the card still has two short paragraphs, not three." },
+  "card.intro":           { t: "Swap any word you don't like for a new one, or type your own words around them to make a sentence you'll remember.", s: "adapted", km: "These words are your key. Swap any you don't like for new ones, or type your own words around them to make a sentence you'll remember.", w: "B" },
+  "card.newWord":         { t: "New word", s: "same", km: "New word", w: "B (tooltip)" },
+  "card.newWordFor":      { t: "New word for word {n}", s: "same", km: "New word for word {n}", w: "B (screen reader)" },
+  "card.wordLabel":       { t: "Word {n}", s: "same", km: "Word {n}", w: "B (screen reader)" },
+  "card.addWord":         { t: "Add a word", s: "same", km: "Add a word", w: "B" },
+  "card.yours":           { t: "yours", s: "same", km: "yours", w: "B" },
+  "card.typedHint":       { t: "Your own words make it memorable. The random ones make it strong.", s: "same", km: "Your own words make it memorable. The random ones make it strong.", w: "B" },
+  "card.meter.ok":        { t: "Strong enough", s: "same", km: "Strong enough", w: "B" },
+  "card.meter.tooWeak":   { t: "Not strong enough yet. Add a word to make up for the ones you changed.", s: "same", km: "Not strong enough yet. Add a word to make up for the ones you changed.", w: "B" },
+  "card.meter.emptySlot": { t: "Fill in every box.", s: "same", km: "Fill in every box.", w: "B" },
+  "card.meter.shortWord": { t: "Each word needs at least three letters.", s: "same", km: "Each word needs at least three letters.", w: "B" },
+  "card.continue":        { t: "Use this phrase", s: "same", km: "Use this phrase", w: "B" },
+  "card.cancel":          { t: "Cancel", s: "existing", w: "B, C (native)" },
+  // save
+  "save.title":           { t: "Save your phrase", s: "same", km: "Save your phrase", w: "C", g: "Save it" },
+  "save.body":            { t: "Eleven never sees your phrase and keeps no spare. If you lose it, and none of your devices can open your spaces, they stay locked for good.", s: "adapted", km: "Keymail never sees your phrase, so it can't recover it. If you lose it and nothing else you have can open your mail, it's gone for good.", w: "C" },
+  "save.fieldLabel":      { t: "Your phrase", s: "same", km: "Your phrase", w: "C" },
+  "save.copy":            { t: "Copy", s: "same", km: "Copy", w: "C" },
+  "save.copied":          { t: "Copied", s: "same", km: "Copied", w: "C" },
+  "save.pmHint":          { t: "Let your password manager save it, or write it down somewhere safe.", s: "same", km: "Let your password manager save it, or write it down somewhere safe.", w: "C" },
+  "save.confirm":         { t: "I've saved my phrase", s: "same", km: "I've saved my phrase", w: "C" },
+  "save.submit":          { t: "Save phrase", s: "same", km: "Save phrase", w: "C" },
+  "save.back":            { t: "Back", s: "same", km: "Back", w: "C" },
+  "save.busy":            { t: "Saving your phrase…", s: "adapted", km: "Locking your mail with your phrase…", w: "C" },
+  "save.username":        { t: "Eleven account", s: "new", w: "C (hidden username for password managers)" },
+  "save.done":            { t: "Your phrase is saved.", s: "same", km: "Your phrase is saved.", w: "C, G" },
+  "save.doneSub":         { t: "It can open your spaces on any device, even if you lose every one you use today.", s: "new", w: "C" },
+  "save.doneBtn":         { t: "Done", s: "new", w: "C" },
+  // no PRF
+  "noprf.title":          { t: "Add another way to unlock", s: "existing", w: "E", g: "A key that can't unlock" },
+  "noprf.sub":            { t: "Save a key in your password manager. It's one more way to open your spaces, even if you lose this device.", s: "new", w: "E" },
+  "noprf.save":           { t: "Save a key in your password manager", s: "new", w: "E (renames “Create the passkey”)" },
+  "noprf.notice":         { t: "Your password manager can sign you in, but it can't unlock your spaces. Make a phrase to do that.", s: "adapted", km: "Your password manager can sign you in, but it can't lock your mail. Make a phrase to do that.", w: "E" },
+  "noprf.kept":           { t: "The key is saved as a way to sign in.", s: "new", w: "E" },
+  "make":                 { t: "Make a phrase", s: "new", w: "E, H" },
+  "notNow":               { t: "Not now", s: "existing", w: "E, H" },
+  // sealed
+  "sealed.note":          { t: "Your spaces are saved, but this browser can’t open them yet. Approve it from a device you already use, or unlock with another way you’ve set up — once, and it’ll remember.", s: "existing", w: "F (web)", g: "New device, sealed" },
+  "sealed.approve":       { t: "Approve from a device you already use", s: "existing", w: "F" },
+  "sealed.phrase":        { t: "Use a secure phrase", s: "new", w: "F (second option on the sealed card, web + iPhone)", n: "Same words as the door, so the label never changes between screens. Still right if decision 4 lands on \u201calways show it\u201d, when the person may not have one." },
+  "sealed.waiting":       { t: "On a device where your spaces already open, go to the Eleven home page. It will ask to approve this browser.", s: "existing", w: "F (web)" },
+  "sealed.cancel":        { t: "Cancel", s: "existing", w: "F" },
+  "sealed.otherKey":      { t: "Unlock with your password manager", s: "new", w: "F (renames “Unlock your spaces with your passkey”)" },
+  "sealed.ios":           { t: "Your spaces are saved in your Eleven account. Open them here from a device where they already open.", s: "existing", w: "F (iPhone)" },
+  "sealed.switch":        { t: "Sign in a different way", s: "existing", w: "F (iPhone)" },
+  // manage
+  "manage.menu":          { t: "Ways to unlock", s: "new", w: "G (account menu; replaces “Your devices”)", g: "Ways to unlock" },
+  "manage.title":         { t: "Ways to unlock", s: "new", w: "G" },
+  "manage.sub":           { t: "Signing in proves it’s you. These hold the key that opens your saved spaces.", s: "adapted", km: "(Eleven’s “Your devices” sub, unchanged but for “These devices” → “These”)", w: "G" },
+  "manage.devices":       { t: "Devices", s: "new", w: "G" },
+  "manage.thisDevice":    { t: "This browser", s: "new", w: "G" },
+  "manage.pm":            { t: "In your password manager", s: "new", w: "G" },
+  "manage.pm.opens":      { t: "Opens your spaces", s: "new", w: "G" },
+  "manage.pm.signsOnly":  { t: "Signs you in, but can't unlock", s: "new", w: "G" },
+  "manage.phrase":        { t: "Phrase", s: "new", w: "G" },
+  "manage.phrase.none":   { t: "A phrase opens your spaces on any device, even if you lose every one listed here.", s: "new", w: "G" },
+  "manage.phrase.set":    { t: "Saved {date}. Opens your spaces on any device.", s: "new", w: "G" },
+  "manage.add":           { t: "Add a phrase", s: "same", km: "Add a phrase", w: "G" },
+  "manage.replace":       { t: "Replace your phrase", s: "same", km: "Replace your phrase", w: "G" },
+  "manage.replace.body":  { t: "Your old phrase stops working as soon as you save the new one. Your spaces stay locked with the same key, so someone who has both your old phrase and an old copy of Eleven’s saved data could still open them. Replacing your phrase doesn’t protect against that.", s: "adapted", km: "Your old phrase stops working as soon as you save the new one. Your mail stays locked with the same keys, so someone who has both your old phrase and an old copy of Keymail's data could still open it. Replacing your phrase doesn't protect against that.", w: "G" },
+  "manage.addWay":        { t: "Add another way to unlock", s: "existing", w: "G" },
+  // nudge
+  "nudge.chat1":          { t: "One last thing. Right now only this iPhone holds the key to your spaces. If it’s ever lost, there’s no spare — not even I have one.", s: "new", w: "H (Eleven, iPhone; “iPhone” → “Mac” / “browser” per device)", g: "Nudge" },
+  "nudge.chat2":          { t: "A phrase is a spare key that only you keep: a few words your password manager can save. Want to make one? It takes a minute.", s: "new", w: "H" },
+  "nudge.done":           { t: "Done. Your phrase can now open your spaces on any device. I never see it, so keep it somewhere safe.", s: "new", w: "H" },
+  "nudge.later":          { t: "No problem. You can make one any time from Ways to unlock.", s: "new", w: "H" },
+  "nudge.home":           { t: "Only this browser can open your saved spaces. Make a phrase, so losing it never locks you out.", s: "adapted", km: "(Eleven’s existing nudge: “…Add another way to unlock them, so losing it never locks you out.”)", w: "H (web home)" },
+};
+function t(id, vars = {}) {
+  const c = COPY[id];
+  if (!c) { console.warn("missing copy", id); return id; }
+  return c.t.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+}
+
+// ---- tiny DOM helper (textContent only; innerHTML only for static icons) --
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k === "html") n.innerHTML = v; // static, in-code strings only
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "value") n.value = v;
+    else if (v === true) n.setAttribute(k, "");
+    else n.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) n.append(c.nodeType ? c : document.createTextNode(c));
+  return n;
+}
+function put(node, ...kids) { node.replaceChildren(...kids.flat().filter((k) => k != null && k !== false)); }
+const ICON = {
+  refresh: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
+  plus: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  back: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  apple: '<svg viewBox="0 0 814 1000" width="14" height="17" fill="currentColor" aria-hidden="true"><path d="M788.1 340.9c-5.8 4.5-108.2 62.2-108.2 190.5 0 148.4 130.3 200.9 134.2 202.2-.6 3.2-20.7 71.9-68.7 141.9-42.8 61.6-87.5 123.1-155.5 123.1s-85.5-39.5-164-39.5c-76.5 0-103.7 40.8-165.9 40.8s-105.6-57-155.5-127C46.7 790.7 0 663 0 541.8c0-194.4 126.4-297.5 250.8-297.5 66.1 0 121.2 43.4 162.7 43.4 39.5 0 101.1-46 176.3-46 28.5 0 130.9 2.6 198.3 99.2zm-234-181.5c31.1-36.9 53.1-88.1 53.1-139.3 0-7.1-.6-14.3-1.9-20.1-50.6 1.9-110.8 33.7-147.1 75.8-28.5 32.4-55.1 83.6-55.1 135.5 0 7.8 1.3 15.6 1.9 18.1 3.2.6 8.4 1.3 13.6 1.3 45.4 0 102.5-30.4 135.5-71.3z"/></svg>',
+  gh: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>',
+  ms: '<svg viewBox="0 0 21 21" width="15" height="15" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#F25022"/><rect x="11" y="1" width="9" height="9" fill="#7FBA00"/><rect x="1" y="11" width="9" height="9" fill="#00A4EF"/><rect x="11" y="11" width="9" height="9" fill="#FFB900"/></svg>',
+  google: '<svg viewBox="0 0 48 48" width="16" height="16" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>',
+  pk: '<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>',
+  words: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="2" y="6.5" width="20" height="11" rx="3"/><circle cx="7" cy="12" r="1.1" fill="currentColor"/><circle cx="11" cy="12" r="1.1" fill="currentColor"/><circle cx="15" cy="12" r="1.1" fill="currentColor"/><path d="M18.5 9.5v5"/></svg>',
+  warn: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>',
+  check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  bigcheck: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  info: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v6M12 7.5v.01"/></svg>',
+  key: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4.5"/><path d="m11.2 11.8 8.3-8.3M16.5 6.5l2.5 2.5M14.5 8.5l2 2"/></svg>',
+  lock: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>',
+  laptop: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>',
+  phone: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>',
+  dots: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>',
+  chev: '<svg width="9" height="14" viewBox="0 0 9 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 2 5 5-5 5"/></svg>',
+};
+const ico = (name) => el("span", { html: ICON[name], style: "display:inline-flex" });
+
+// ---- words + the strength rule -------------------------------------------
+// A sample of everyday words in the EFF-large style (3–9 letters). The real
+// card draws from the full 7,776-word EFF list, ≈12.925 bits per word.
+const WORDS = ("acorn almanac amber anchor anthem apron arcade armchair atlas attic autumn avocado badge bagel balcony bamboo banjo barley basin "+
+  "beacon beaver bedrock biscuit blanket blossom bonfire boulder bramble breeze brisket bubble buckle bugle bunny cabin cactus camel canoe canvas "+
+  "caramel cargo carousel cashew castle cedar cellar cello chalk chapel cherry chestnut chimney cider cinnamon citrus clover cobalt cocoa comet "+
+  "compass copper coral cottage cradle crayon cricket crumpet cupcake dahlia daisy denim dolphin donkey dragon driftwood dune easel ember emerald "+
+  "falcon fennel ferry fiddle fig flannel flute fossil fountain foxglove gadget galaxy garnet gazebo geyser ginger glacier goblet gondola gravel "+
+  "griffin guitar hammock harbor harvest hazel hedgehog helmet heron hickory honey horizon igloo indigo island ivory jasmine jelly jigsaw jungle "+
+  "kayak kettle kitten koala ladder lagoon lantern lava lemon lilac linen lobster locket lotus lunar magnet mango maple marble marsh meadow "+
+  "melody mermaid meteor mitten monsoon mosaic muffin mustard napkin nectar nutmeg oasis oatmeal octopus olive onion orbit orchard otter oyster "+
+  "paddle pancake panther papaya parade parcel parsley pebble pelican pepper pickle pigeon pillow pinecone pistachio planet plum pocket polka "+
+  "poncho popcorn porch possum pretzel prism puffin pumpkin puzzle quarry quill quilt rabbit raccoon radish raft rainbow raisin raven ribbon "+
+  "riddle river robin rocket rooster saddle saffron sailboat salmon sandal sapphire satchel sawdust scarf seashell sequin sherbet shovel "+
+  "silver skillet sleigh snorkel sonar sorbet sparrow spinach sprout squash squirrel starfish summit sunbeam sundial swan sycamore tadpole "+
+  "tangerine teapot thimble thistle thunder tiger timber toffee tomato topaz torch tortoise trellis trolley trumpet tulip tundra turnip "+
+  "tuxedo umbrella unicorn valley velvet violin volcano waffle walnut walrus wander wasabi weasel whistle willow window wombat yarn yodel zebra zephyr").split(" ");
+const WORD_BITS = Math.log2(7776);
+const FLOOR = 74.7;
+function randWord() {
+  const a = new Uint32Array(1);
+  const lim = Math.floor(2 ** 32 / WORDS.length) * WORDS.length;
+  do crypto.getRandomValues(a); while (a[0] >= lim);
+  return WORDS[a[0] % WORDS.length];
+}
+function log2C(n, k) { let s = 0; for (let i = 1; i <= k; i++) s += Math.log2((n - k + i) / i); return s; }
+function newPhrase(n = 7, preset) {
+  const slots = (preset || Array.from({ length: n }, randWord)).map((w) => ({ text: w, random: true }));
+  return { slots, drawn: slots.length };
+}
+function strength(st) {
+  const K = st.slots.filter((s) => s.random).length;
+  const bits = WORD_BITS * K - log2C(st.drawn, K);
+  const problems = [];
+  if (st.slots.some((s) => s.text.trim() === "")) problems.push("card.meter.emptySlot");
+  if (st.slots.some((s) => s.text.trim() !== "" && s.text.replace(/[^\p{L}\p{N}]/gu, "").length < 3)) problems.push("card.meter.shortWord");
+  if (bits < FLOOR) problems.push("card.meter.tooWeak");
+  return { bits, ok: problems.length === 0, problems };
+}
+function assemble(st) { return normalise(st.slots.map((s) => s.text).join("-")); }
+function normalise(s) { return s.normalize("NFKC").toLowerCase().trim().replace(/[\s-]+/g, "-"); }
+const DEMO = "maple-orbit-gravel-tundra-pickle-sonar-velvet";
+const SAVE_PRESET = ["lantern", "cobalt", "otter", "meadow", "pretzel", "summit", "violin"];
+
+let seq = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---- the phrase card -------------------------------------------------------
+// skin: web | ios | mac. host: an element that can hold a system save prompt
+// (phone screen / mac view) — the prompt is drawn there on submit.
+function phraseCard({ skin = "web", embedded = false, startAt = "edit", onDone, onCancel, host } = {}) {
+  const id = ++seq;
+  let st = startAt === "save" ? newPhrase(7, SAVE_PRESET) : newPhrase();
+  const root = el("section", { class: "pc" + (embedded ? " embedded" : "") });
+  const H = embedded ? "h3" : "h2";
+
+  function footer(primary, secondary) {
+    // Native: Cancel + primary, bottom-right on Mac; stacked on iPhone.
+    if (skin === "mac") return el("div", { class: "mac-btns" }, secondary, primary);
+    return el("div", { class: "actions" }, primary, secondary);
+  }
+
+  // --- editor ---
+  function renderEditor(focus) {
+    put(root);
+    const titleId = "pc-t-" + id;
+    const title = el(H, { class: "pc-title", id: titleId, tabindex: "-1" }, t("card.title"));
+    const intro = el("div", { class: "pc-intro-pair" }, el("p", { class: "pc-why" }, t("card.why")), el("p", { class: "pc-intro" }, t("card.intro")));
+    const row = el("div", { class: "pc-row", role: "group", "aria-labelledby": titleId });
+    const add = el("button", { type: "button", class: "btn pc-add", onclick: () => { st.slots.push({ text: randWord(), random: true }); st.drawn++; drawRow(); } },
+      ico("plus"), t("card.addWord"));
+    const fill = el("span", { class: "pc-fill" });
+    const bar = el("span", { class: "pc-meter", "aria-hidden": "true" }, fill);
+    const say = el("p", { class: "pc-say", "aria-live": "polite" });
+    const hint = el("p", { class: "pc-hint", hidden: true }, t("card.typedHint"));
+    const next = el("button", { type: "button", class: "btn", disabled: true, onclick: () => { if (strength(st).ok) renderSave(); } }, t("card.continue"));
+    const cancel = (skin !== "web" && onCancel) ? el("button", { type: "button", class: skin === "mac" ? "btn secondary" : "quiet", onclick: onCancel }, t("card.cancel")) : null;
+    let inputs = [];
+
+    function update() {
+      const s = strength(st);
+      fill.style.width = Math.min(100, (s.bits / FLOOR) * 100) + "%";
+      bar.classList.toggle("ok", s.ok);
+      const text = s.ok ? t("card.meter.ok") : s.problems.map((p) => t(p)).join(" ");
+      if (say.dataset.text !== text) {
+        say.dataset.text = text;
+        put(say, ico(s.ok ? "check" : "warn"), el("span", {}, text));
+      }
+      say.className = "pc-say " + (s.ok ? "ok" : "weak");
+      hint.hidden = !st.slots.some((x) => !x.random);
+      next.disabled = !s.ok;
+    }
+    function fit(inp) { inp.style.width = Math.max(4, [...inp.value].length + 1) + "ch"; }
+    function focusAt(i) { const n = inputs[Math.max(0, Math.min(i, inputs.length - 1))]; if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }
+    function setText(i, text) { const c = st.slots[i]; if (!(c.random && c.text === text)) st.slots[i] = { text, random: false }; }
+
+    function drawRow(after) {
+      put(row); inputs = [];
+      st.slots.forEach((slot, i) => {
+        const n = i + 1;
+        const input = el("input", { type: "text", class: "pc-word", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "aria-label": t("card.wordLabel", { n }) });
+        input.value = slot.text; fit(input);
+        const box = el("span", { class: "pc-box" + (slot.random ? "" : " yours") }, input, el("span", { class: "pc-tag" }, t("card.yours")),
+          el("button", { type: "button", class: "pc-new", "aria-label": t("card.newWordFor", { n }), title: t("card.newWord"), html: ICON.refresh,
+            onclick: (e) => { st.slots[i] = { text: randWord(), random: true }; st.drawn++; drawRow(() => row.querySelectorAll(".pc-new")[i].focus()); } }));
+        input.addEventListener("input", (e) => {
+          if (e.isComposing) return;
+          const v = input.value;
+          if (!/\s/.test(v)) { setText(i, v); box.classList.toggle("yours", !st.slots[i].random); fit(input); update(); return; }
+          if (v.trim() === "") { input.value = ""; setText(i, ""); box.classList.add("yours"); fit(input); update(); return; }
+          const parts = v.split(/\s+/);
+          let at = i, focusTo;
+          if (parts[0] === "") { parts.shift(); st.slots.splice(i, 0, { text: "", random: false }); at = i + 1; focusTo = i; }
+          const [head, ...rest] = parts;
+          setText(at, head);
+          rest.forEach((w, j) => st.slots.splice(at + 1 + j, 0, { text: w, random: false }));
+          drawRow(() => focusAt(focusTo ?? at + rest.length));
+        });
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Backspace" && input.value === "" && st.slots.length > 1) { e.preventDefault(); st.slots.splice(i, 1); drawRow(() => focusAt(i - 1)); }
+          else if (e.key === "Enter") { e.preventDefault(); if (!next.disabled) next.click(); }
+        });
+        inputs.push(input);
+        row.append(el("span", { class: "pc-item" }, i ? el("span", { class: "pc-dash", "aria-hidden": "true" }, "-") : null, box));
+      });
+      update();
+      if (after) after();
+    }
+    root.append(title, intro, row, add, bar, say, hint, footer(next, cancel));
+    drawRow();
+    if (focus) title.focus();
+  }
+
+  // --- save it ---
+  function renderSave() {
+    put(root);
+    const phrase = assemble(st);
+    const title = el(H, { class: "pc-title", tabindex: "-1" }, t("save.title"));
+    const readout = el("p", { class: "pc-readout" }, phrase);
+    const fid = "pc-f-" + id;
+    // Mock: the field is NOT inside a <form>, so the page you're reading
+    // doesn't trip your real password manager into saving the demo phrase.
+    const field = el("input", { type: "password", id: fid, class: "pc-saved", autocomplete: "new-password", readonly: true, spellcheck: "false" });
+    field.value = phrase;
+    const user = el("input", { type: "text", autocomplete: "username", readonly: true, hidden: true, value: t("save.username") });
+    const canCopy = typeof navigator.clipboard?.writeText === "function";
+    const copyBtn = el("button", { type: "button", class: "btn secondary pc-copy" }, t("save.copy"));
+    let timer = 0;
+    copyBtn.addEventListener("click", () => {
+      const sel = () => { const r = document.createRange(); r.selectNodeContents(readout); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
+      if (!canCopy) return sel();
+      navigator.clipboard.writeText(phrase).then(() => {
+        copyBtn.textContent = t("save.copied"); clearTimeout(timer); timer = setTimeout(() => (copyBtn.textContent = t("save.copy")), 2000);
+      }, sel);
+    });
+    const tick = el("input", { type: "checkbox" });
+    const status = el("p", { class: "status", "aria-live": "polite" });
+    const submit = el("button", { type: "button", class: "btn", disabled: true }, t("save.submit"));
+    const back = el("button", { type: "button", class: skin === "mac" ? "btn secondary" : "quiet", onclick: () => renderEditor(true) }, t("save.back"));
+    tick.addEventListener("change", () => { submit.disabled = !tick.checked; });
+    submit.addEventListener("click", async () => {
+      if (!tick.checked) return;
+      if (skin !== "web" && host) await systemSavePrompt(skin, host);
+      submit.disabled = true; submit.classList.add("busy"); back.disabled = true; tick.disabled = true;
+      status.textContent = t("save.busy");
+      await sleep(900);
+      renderDone();
+    });
+    root.append(user, title, el("p", { class: "pc-warn" }, t("save.body")), readout,
+      el("div", { class: "pc-field" }, el("label", { class: "pc-label", for: fid }, t("save.fieldLabel")),
+        el("div", { class: "pc-field-row" }, field, copyBtn)),
+      el("p", { class: "pc-note" }, t("save.pmHint")),
+      el("label", { class: "pc-confirm" }, tick, el("span", {}, t("save.confirm"))),
+      status, footer(submit, back));
+    title.focus({ preventScroll: true });
+  }
+
+  function renderDone() {
+    put(root);
+    const done = el("button", { type: "button", class: "btn", onclick: () => { if (onDone) onDone(); else { st = newPhrase(); renderEditor(true); } } }, t("save.doneBtn"));
+    root.append(el("div", { class: "pc-done", role: "status" },
+      el("div", { class: "tick", html: ICON.bigcheck }), el("b", {}, t("save.done")), el("p", { class: "pc-intro" }, t("save.doneSub"))),
+      skin === "mac" ? el("div", { class: "mac-btns" }, done) : done);
+  }
+
+  if (startAt === "save") renderSave(); else renderEditor(false);
+  root.reset = () => { st = startAt === "save" ? newPhrase(7, SAVE_PRESET) : newPhrase(); startAt === "save" ? renderSave() : renderEditor(false); };
+  return root;
+}
+
+// The OS's own save-password prompt (implied; system UI, not ours).
+function systemSavePrompt(skin, host) {
+  return new Promise((resolve) => {
+    const close = () => { box.remove(); resolve(); };
+    let box;
+    if (skin === "ios") {
+      box = el("div", { class: "ios-alert", role: "dialog", "aria-label": "Save password" },
+        el("span", { class: "sys-tag" }, "system"),
+        el("div", { class: "key", html: ICON.key }),
+        el("h4", {}, "Save Password?"),
+        el("p", {}, "Save this password in Passwords for “home.elevenmessenger.com” as “" + t("save.username") + "”?"),
+        el("button", { type: "button", class: "btn", onclick: close }, "Save Password"),
+        el("button", { type: "button", class: "btn secondary", onclick: close }, "Not Now"));
+    } else {
+      box = el("div", { class: "mac-alert", role: "dialog", "aria-label": "Save password" },
+        el("span", { class: "sys-tag" }, "system"),
+        el("div", { class: "key", html: ICON.key }),
+        el("h4", {}, "Would you like to save this password?"),
+        el("p", {}, "“" + t("save.username") + "” for home.elevenmessenger.com will be saved in Passwords."),
+        el("button", { type: "button", class: "btn", onclick: close }, "Save Password"),
+        el("button", { type: "button", class: "btn secondary", onclick: close }, "Not Now"));
+    }
+    host.append(box);
+    box.querySelector("button").focus();
+  });
+}
+
+// ---- the single phrase field (sign in / unlock) ----------------------------
+function phraseEntry({ device = "browser", onSuccess, withTitle = false } = {}) {
+  const id = "pe-" + ++seq;
+  let misses = 0;
+  const input = el("input", { type: "password", id, class: "pfield", autocomplete: "current-password", placeholder: t("signin.placeholder"),
+    autocapitalize: "off", autocorrect: "off", spellcheck: "false", "aria-describedby": id + "-s" });
+  const reveal = el("button", { type: "button", class: "reveal", "aria-label": t("signin.showLabel"), "aria-pressed": "false" }, t("signin.show"));
+  reveal.addEventListener("click", () => {
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    reveal.textContent = t(show ? "signin.hide" : "signin.show");
+    reveal.setAttribute("aria-label", t(show ? "signin.hideLabel" : "signin.showLabel"));
+    reveal.setAttribute("aria-pressed", String(show));
+  });
+  const status = el("p", { class: "status", id: id + "-s", "aria-live": "polite" });
+  const submit = el("button", { type: "submit", class: "btn" }, t("signin.submit"));
+  const form = el("form", { class: "pentry", autocomplete: "off" },
+    el("label", { class: "pfield-label", for: id }, t("signin.label")),
+    el("div", { class: "pfield-row" }, input, reveal), status, submit);
+  input.addEventListener("input", () => { if (input.getAttribute("aria-invalid")) { input.removeAttribute("aria-invalid"); put(status); status.className = "status"; } });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!input.value.trim()) return input.focus();
+    if (misses >= 5) return;
+    status.className = "status"; put(status, el("span", {}, t("signin.busy")));
+    submit.classList.add("busy"); submit.disabled = true; input.disabled = true;
+    await sleep(850); // the real thing: PBKDF2-600k, ~0.5–1s
+    submit.classList.remove("busy"); submit.disabled = false; input.disabled = false;
+    if (normalise(input.value) === DEMO) {
+      status.className = "status ok"; put(status, ico("check"), el("span", {}, t("signin.remembered", { device })));
+      await sleep(700);
+      onSuccess && onSuccess();
+      return;
+    }
+    misses++;
+    input.setAttribute("aria-invalid", "true");
+    status.className = "status err";
+    put(status, ico("warn"), el("span", {}, t(misses >= 5 ? "signin.rateLimited" : "signin.notMatched")));
+    if (misses >= 5) submit.disabled = true;
+    input.focus(); input.select();
+  });
+  form.fill = (v) => { input.value = v; form.requestSubmit(); };
+  form.focusField = () => input.focus();
+  return form;
+}
+
+// ---- shared bits -----------------------------------------------------------
+function brand() { return el("div", { class: "brand" }, el("img", { src: "icon-192.png", alt: "Eleven", width: 64, height: 64 }), el("div", { class: "brand-word" }, "Eleven")); }
+function backBtn(label, fn) { return el("button", { type: "button", class: "icon-back", "aria-label": label, html: ICON.back, onclick: fn }); }
+const SPACES = [["Family", "fam.11ch.at", "#e0795a"], ["Book club", "q7x.11ch.at", "#3f9c8f"], ["Five-a-side", "k2m.11ch.at", "#5666f0"]];
+function spacesList(locked) {
+  return el("div", {}, ...SPACES.map(([n, h, c]) => el("div", { class: "space-row" + (locked ? " locked-row" : "") },
+    el("div", { class: "av", style: "background:" + c }, n[0]), el("div", {}, el("div", { class: "nm" }, n), el("div", { class: "hs" }, h)))));
+}
+function vaultHead() { return el("div", { class: "vault-head" }, el("h2", {}, "Your Eleven spaces"), el("span", { class: "kebab", html: ICON.dots, "aria-hidden": "true" })); }
+function newPin(btn) { btn.classList.add("anno-new"); btn.append(el("span", { class: "new-pin", "aria-hidden": "true" }, "new")); return btn; }
+function pressGroup(container, attr, onPick) {
+  container.querySelectorAll(`[${attr}]`).forEach((b) => b.addEventListener("click", () => {
+    container.querySelectorAll(`[${attr}]`).forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    onPick(b.getAttribute(attr));
+  }));
+}
+function iosSheet(screen, content, label) {
+  const sheet = el("div", { class: "sheet", role: "dialog", "aria-label": label }, el("div", { class: "grab" }), content);
+  const scrim = el("div", { class: "sheet-scrim" }, sheet);
+  screen.append(scrim);
+  requestAnimationFrame(() => requestAnimationFrame(() => scrim.classList.add("open")));
+  return { scrim, close: () => { scrim.classList.remove("open"); setTimeout(() => scrim.remove(), 300); } };
+}
+
+// ============================ A ============================
+function screenA(mountId, ctrlsId, startWays) {
+  const mount = document.getElementById(mountId);
+  let last = "apple";
+  function card(...kids) { put(mount, el("div", { class: "hcard" }, ...kids)); }
+  const unchanged = (s) => () => { s.textContent = "Mock: this door is unchanged."; };
+  function main() {
+    const s = el("p", { class: "status" });
+    const other = el("button", { type: "button", class: "quiet", onclick: ways }, "Other ways to sign in");
+    if (last === "phrase") {
+      card(brand(), phraseEntry({ onSuccess: spaces }), other);
+    } else {
+      card(brand(), el("div", { class: "actions" }, el("button", { type: "button", class: "btn apple", onclick: unchanged(s) }, ico("apple"), "Continue with Apple"), other), s);
+    }
+  }
+  function ways(focus = true) {
+    const s = el("p", { class: "status" });
+    const phraseBtn = newPin(el("button", { type: "button", class: "btn secondary", onclick: phrase }, ico("words"), t("door.phrase")));
+    card(backBtn("Back to sign-in", main), el("h2", { class: "h-title" }, t("otherways.title")), el("p", { class: "h-sub" }, t("otherways.sub")),
+      el("div", { class: "actions" },
+        el("button", { type: "button", class: "btn secondary", onclick: unchanged(s) }, ico("pk"), "Sign in with a passkey"),
+        el("button", { type: "button", class: "btn secondary", onclick: unchanged(s) }, "Continue with email"),
+        phraseBtn),
+      el("div", { class: "divider" }, "For those oppressed by convenience…"),
+      el("div", { class: "actions" },
+        el("button", { type: "button", class: "btn apple", onclick: unchanged(s) }, ico("apple"), "Continue with Apple"),
+        el("button", { type: "button", class: "btn gh", onclick: unchanged(s) }, ico("gh"), "Continue with GitHub"),
+        el("button", { type: "button", class: "btn ms", onclick: unchanged(s) }, ico("ms"), "Continue with Microsoft"),
+        el("button", { type: "button", class: "btn google", onclick: unchanged(s) }, ico("google"), "Continue with Google")), s);
+    if (focus) phraseBtn.focus({ preventScroll: true });
+  }
+  function phrase() {
+    const pe = phraseEntry({ onSuccess: spaces });
+    card(backBtn("Back to other ways", ways), el("h2", { class: "h-title" }, t("signin.title")), el("p", { class: "h-sub" }, t("signin.sub")), pe);
+    pe.focusField();
+  }
+  function spaces() { card(vaultHead(), spacesList(false)); }
+  const begin = () => (startWays ? ways(false) : main());
+  begin();
+  const c = document.getElementById(ctrlsId);
+  if (c.querySelector("[data-last]")) pressGroup(c, "data-last", (v) => { last = v; main(); });
+  c.querySelector("[data-reset]").addEventListener("click", begin);
+}
+screenA("mount-a", "ctrls-a", false);
+screenA("mount-a2", "ctrls-a2", true);
+
+// ============================ B ============================
+(function screenB() {
+  // web
+  const w = document.getElementById("mount-b-web");
+  w.append(backBtn("Back to ways to unlock", () => {}), el("div", { style: "height:30px" }), phraseCard({ skin: "web" }));
+  // iPhone
+  const ios = document.getElementById("mount-b-ios");
+  const pcI = phraseCard({ skin: "ios", host: ios, onCancel: () => pcI.reset() });
+  ios.append(el("div", { class: "scroll", style: "padding-top:14px" }, pcI));
+  // Mac
+  const mac = document.getElementById("mount-b-mac");
+  const pcM = phraseCard({ skin: "mac", host: mac.parentElement, onCancel: () => pcM.reset() });
+  mac.append(pcM);
+})();
+
+// ============================ C ============================
+(function screenC() {
+  const w = document.getElementById("mount-c-web");
+  w.append(backBtn("Back to ways to unlock", () => {}), el("div", { style: "height:30px" }), phraseCard({ skin: "web", startAt: "save" }));
+  const ios = document.getElementById("mount-c-ios");
+  const pcI = phraseCard({ skin: "ios", startAt: "save", host: ios });
+  ios.append(el("div", { class: "scroll", style: "padding-top:14px" }, pcI));
+  const mac = document.getElementById("mount-c-mac");
+  mac.append(phraseCard({ skin: "mac", startAt: "save", host: mac.parentElement }));
+})();
+
+// ============================ D ============================
+(function screenD() {
+  function webEntry(mountId, ctrlsId, prefillWrong) {
+    const mount = document.getElementById(mountId);
+    let pe;
+    function step() {
+      pe = phraseEntry({ onSuccess: () => put(mount, el("div", { class: "hcard" }, vaultHead(), spacesList(false))) });
+      put(mount, el("div", { class: "hcard" }, backBtn("Back to other ways", () => {}), el("h2", { class: "h-title" }, t("signin.title")),
+        el("p", { class: "h-sub" }, t("signin.sub")), pe));
+      if (prefillWrong) pe.fill("maple orbit gravel tundra pickle sonar violet");
+    }
+    step();
+    const c = document.getElementById(ctrlsId);
+    c.querySelector('[data-fill="wrong"]')?.addEventListener("click", () => { if (!pe.isConnected) step(); pe.fill("maple orbit gravel tundra pickle sonar violet"); });
+    c.querySelector('[data-fill="right"]')?.addEventListener("click", () => { if (!pe.isConnected) step(); pe.fill("Maple Orbit gravel-tundra pickle sonar velvet"); });
+    c.querySelector("[data-reset]").addEventListener("click", step);
+  }
+  webEntry("mount-d-web", "ctrls-d", false);
+  webEntry("mount-d-err", "ctrls-d2", true);
+
+  // iPhone first run with doors unfolded
+  const ios = document.getElementById("mount-d-ios");
+  function firstRun(statusText, ok) {
+    const sl = el("p", { class: "statusline" + (ok ? " ok" : "") }, statusText || "");
+    const openPhrase = () => {
+      let sh;
+      const pe2 = phraseEntry({ device: "iPhone", onSuccess: () => { sh.close(); firstRun("3 spaces restored.", true); } });
+      sh = iosSheet(ios, el("div", {}, el("div", { class: "navbar" }, el("button", { type: "button", onclick: () => sh.close() }, "Cancel"), el("span", { class: "nb-title" }, t("signin.label")), el("span", { style: "width:52px" })),
+        el("div", { class: "scroll" }, el("h2", { class: "pc-title", style: "font-size:28px;font-weight:700;margin:6px 0 4px" }, t("signin.title")), el("p", { class: "h-sub", style: "margin-bottom:14px" }, t("signin.sub")), pe2)), t("signin.title"));
+      setTimeout(() => pe2.focusField(), 320);
+    };
+    put(ios, 
+      el("div", { class: "firstrun" }, el("div", { style: "flex:1" }), el("img", { class: "mark", src: "icon-192.png", alt: "" }), el("h3", {}, "Welcome to Eleven"), el("p", { class: "tag" }, "Secure group chat"), sl, el("div", { style: "flex:1" })),
+      el("div", { class: "bottom" },
+        el("button", { type: "button", class: "btn apple" }, ico("apple"), "Continue with Apple"),
+        el("button", { type: "button", class: "btn secondary" }, "Continue with email"),
+        el("button", { type: "button", class: "btn secondary" }, ico("pk"), "Sign in with a passkey"),
+        newPin(el("button", { type: "button", class: "btn secondary", onclick: openPhrase }, ico("words"), t("door.phrase")))));
+  }
+  firstRun();
+})();
+
+// ============================ E ============================
+(function screenE() {
+  const mount = document.getElementById("mount-e-web");
+  function start() {
+    const go = el("button", { type: "button", class: "btn secondary" }, ico("key"), t("noprf.save"));
+    go.addEventListener("click", async () => { go.classList.add("busy"); go.disabled = true; await sleep(1000); result(); });
+    put(mount, backBtn("Back to ways to unlock", () => {}), el("h2", { class: "h-title" }, t("noprf.title")), el("p", { class: "h-sub" }, t("noprf.sub")),
+      el("div", { class: "actions" }, go),
+      el("p", { class: "h-sub", style: "font-size:13px" }, "Mock: pressing it pretends your password manager saved a key that can't unlock."));
+  }
+  function result() {
+    const make = el("button", { type: "button", class: "btn", onclick: () => makeIt() }, t("make"));
+    put(mount, backBtn("Back to ways to unlock", start), el("h2", { class: "h-title" }, t("noprf.title")),
+      el("p", { class: "status ok", style: "justify-content:center" }, ico("check"), el("span", {}, t("noprf.kept"))),
+      el("div", { class: "note-card", role: "region", "aria-label": "Your spaces aren't unlocked by this key" },
+        el("div", { class: "row" }, ico("info"), el("p", {}, t("noprf.notice"))),
+        el("div", { class: "actions" }, make, el("button", { type: "button", class: "quiet", onclick: start }, t("notNow")))));
+    make.focus({ preventScroll: true });
+  }
+  function makeIt() { put(mount, backBtn("Back", result), el("div", { style: "height:30px" }), phraseCard({ skin: "web", onDone: start })); }
+  result();
+  document.querySelector("#ctrls-e [data-reset]").addEventListener("click", start);
+
+  // iPhone: settings → ways to unlock → the notice
+  const ios = document.getElementById("mount-e-ios");
+  function iosNotice() {
+    put(ios, 
+      el("div", { class: "navbar" }, el("button", { type: "button" }, "‹ Back"), el("span", { class: "nb-title" }, t("noprf.title")), el("span", { style: "width:52px" })),
+      el("div", { class: "scroll" },
+        el("p", { class: "status ok", style: "margin:14px 0" }, ico("check"), el("span", {}, t("noprf.kept"))),
+        el("div", { class: "glist", style: "padding:16px;display:flex;flex-direction:column;gap:14px" },
+          el("div", { style: "display:flex;gap:10px" }, el("span", { style: "color:var(--accent)", html: ICON.info }), el("p", { style: "font-size:16px" }, t("noprf.notice"))),
+          el("button", { type: "button", class: "btn", onclick: () => {
+            let sh; const pc = phraseCard({ skin: "ios", host: ios, onCancel: () => sh.close(), onDone: () => sh.close() });
+            sh = iosSheet(ios, el("div", { class: "scroll", style: "padding-top:10px" }, pc), t("card.title"));
+          } }, t("make")),
+          el("button", { type: "button", class: "quiet" }, t("notNow")))));
+  }
+  iosNotice();
+})();
+
+// ============================ F ============================
+(function screenF() {
+  const mount = document.getElementById("mount-f-web");
+  function sealed() {
+    const approve = el("button", { type: "button", class: "btn" }, t("sealed.approve"));
+    const usePhrase = newPin(el("button", { type: "button", class: "btn secondary" }, ico("words"), t("sealed.phrase")));
+    const slot = el("div", { class: "actions" });
+    const waiting = el("div", { class: "note-card hidden", role: "region", "aria-label": "Approve this browser" });
+    approve.addEventListener("click", async () => {
+      waiting.classList.remove("hidden"); approve.classList.add("hidden");
+      put(waiting, el("p", { "aria-live": "polite" }, t("sealed.waiting")), el("button", { type: "button", class: "quiet", onclick: sealed }, t("sealed.cancel")));
+    });
+    usePhrase.addEventListener("click", () => {
+      const pe = phraseEntry({ onSuccess: () => put(mount, vaultHead(), spacesList(false)) });
+      put(slot, pe, el("button", { type: "button", class: "quiet", onclick: sealed }, t("sealed.cancel")));
+      approve.classList.add("hidden"); waiting.classList.add("hidden");
+      pe.focusField();
+    });
+    slot.append(usePhrase);
+    put(mount, vaultHead(), el("p", { class: "h-sub", style: "text-align:left" }, t("sealed.note")),
+      el("div", { class: "actions" }, approve, waiting), slot,
+      el("button", { type: "button", class: "quiet" }, t("sealed.otherKey")));
+  }
+  sealed();
+  document.querySelector("#ctrls-f [data-reset]").addEventListener("click", sealed);
+
+  const ios = document.getElementById("mount-f-ios");
+  function landing(statusText, ok) {
+    const sl = el("p", { class: "statusline" + (ok ? " ok" : "") }, statusText || "");
+    const doors = el("div", { class: "bottom" });
+    if (!ok) {
+      doors.append(
+        el("p", { class: "h-sub", style: "font-size:15px;text-align:center" }, t("sealed.ios")),
+        el("button", { type: "button", class: "btn" }, t("sealed.approve")),
+        newPin(el("button", { type: "button", class: "btn secondary", onclick: () => {
+          let sh;
+          const pe = phraseEntry({ device: "iPhone", onSuccess: () => { sh.close(); landing("3 spaces restored.", true); } });
+          sh = iosSheet(ios, el("div", {}, el("div", { class: "navbar" }, el("button", { type: "button", onclick: () => sh.close() }, "Cancel"), el("span", { class: "nb-title" }, t("signin.label")), el("span", { style: "width:52px" })),
+            el("div", { class: "scroll" }, pe)), t("signin.label"));
+          setTimeout(() => pe.focusField(), 320);
+        } }, ico("words"), t("sealed.phrase"))),
+        el("button", { type: "button", class: "quiet" }, t("sealed.switch")));
+    }
+    put(ios, 
+      el("div", { class: "firstrun" }, el("div", { style: "flex:1" }), el("img", { class: "mark", src: "icon-192.png", alt: "" }), el("h3", {}, "Welcome to Eleven"), sl, el("div", { style: "flex:1" })),
+      doors);
+  }
+  landing();
+})();
+
+// ============================ G ============================
+(function screenG() {
+  const mount = document.getElementById("mount-g-web");
+  let has = false;
+  const row = (icon, name, sub, extra) => el("div", { class: "space-row", style: "padding:9px 4px" },
+    el("div", { class: "av", style: "background:var(--quiet);color:var(--ink)", html: ICON[icon] }),
+    el("div", { style: "flex:1;min-width:0" }, el("div", { class: "nm" }, name), sub ? el("div", { class: "hs" }, sub) : null), extra || null);
+  const group = (title, ...rows) => el("div", { style: "text-align:left;margin-top:6px" },
+    el("h3", { style: "margin:4px 0 2px;font-size:13px;font-weight:600;color:var(--muted)" }, title), ...rows);
+  const badge = (ok) => el("span", { class: "hs", style: `display:inline-flex;gap:5px;align-items:center;color:${ok ? "var(--ok)" : "var(--warn)"};font-weight:600` },
+    ico(ok ? "check" : "info"), t(ok ? "manage.pm.opens" : "manage.pm.signsOnly"));
+  function list(flash) {
+    const phraseRow = has
+      ? row("words", t("manage.phrase"), t("manage.phrase.set", { date: "5 Nov" }))
+      : row("words", t("manage.phrase"), t("manage.phrase.none"));
+    const phraseBtn = el("button", { type: "button", class: "btn secondary", onclick: has ? replace : add }, t(has ? "manage.replace" : "manage.add"));
+    put(mount, backBtn("Back to your spaces", () => {}), el("h2", { class: "h-title" }, t("manage.title")), el("p", { class: "h-sub" }, t("manage.sub")),
+      flash ? el("p", { class: "status ok", role: "status", style: "justify-content:center" }, ico("check"), el("span", {}, t("save.done"))) : null,
+      group(t("manage.devices"),
+        row("laptop", "Safari on Mac", t("manage.thisDevice"), el("span", { class: "kebab", html: ICON.dots, "aria-hidden": "true" })),
+        row("phone", "Eleven on iPhone", "Added 3 Oct", el("span", { class: "kebab", html: ICON.dots, "aria-hidden": "true" }))),
+      group(t("manage.pm"),
+        el("div", { class: "space-row", style: "padding:9px 4px" }, el("div", { class: "av", style: "background:var(--quiet);color:var(--ink)", html: ICON.key }),
+          el("div", { style: "flex:1" }, el("div", { class: "nm" }, "iCloud Keychain"), badge(true))),
+        el("div", { class: "space-row", style: "padding:9px 4px" }, el("div", { class: "av", style: "background:var(--quiet);color:var(--ink)", html: ICON.key }),
+          el("div", { style: "flex:1" }, el("div", { class: "nm" }, "Bitwarden"), badge(false)))),
+      group(t("manage.phrase"), phraseRow, el("div", { class: "actions", style: "margin-top:6px" }, has ? phraseBtn : newPin(phraseBtn))),
+      el("div", { class: "actions", style: "margin-top:8px" }, el("button", { type: "button", class: "btn secondary" }, t("manage.addWay"))));
+  }
+  function add() {
+    put(mount, backBtn("Back to ways to unlock", () => list()), el("h2", { class: "h-title" }, t("manage.add")),
+      el("div", { style: "height:4px" }), phraseCard({ skin: "web", embedded: true, onDone: () => { has = true; syncCtrls(); list(true); } }));
+  }
+  function replace() {
+    put(mount, backBtn("Back to ways to unlock", () => list()), el("h2", { class: "h-title" }, t("manage.replace")),
+      el("div", { class: "note-card" }, el("div", { class: "row" }, ico("info"), el("p", {}, t("manage.replace.body")))),
+      phraseCard({ skin: "web", embedded: true, onDone: () => list(true) }));
+  }
+  const c = document.getElementById("ctrls-g");
+  function syncCtrls() { c.querySelectorAll("[data-has]").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.has === "1") === has))); }
+  pressGroup(c, "data-has", (v) => { has = v === "1"; list(); iosList(); });
+  list();
+
+  const ios = document.getElementById("mount-g-ios");
+  const gi = (tile, color, name, sub, right) => el("div", { class: "gi" }, el("span", { class: "ico-tile", style: "background:" + color, html: ICON[tile] }),
+    el("div", { class: "grow" }, el("div", {}, name), sub ? el("div", { class: "sub" }, sub) : null), right || el("span", { style: "color:var(--ios-sec)", html: ICON.chev }));
+  function iosList() {
+    const openCard = (replacing) => {
+      let sh; const pc = phraseCard({ skin: "ios", host: ios, onCancel: () => sh.close(), onDone: () => { sh.close(); has = true; syncCtrls(); list(); iosList(); } });
+      sh = iosSheet(ios, el("div", { class: "scroll", style: "padding-top:10px" },
+        replacing ? el("div", { class: "note-card", style: "margin-bottom:14px" }, el("div", { class: "row" }, ico("info"), el("p", {}, t("manage.replace.body")))) : null, pc), t("card.title"));
+    };
+    put(ios, 
+      el("div", { class: "navbar" }, el("button", { type: "button" }, "‹ Settings"), el("span", {}), el("span", { style: "width:52px" })),
+      el("div", { class: "scroll", style: "padding:0 16px 30px" },
+        el("h2", { class: "pc-title", style: "font-size:32px;font-weight:700;margin:0 0 4px" }, t("manage.title")),
+        el("p", { class: "h-sub", style: "font-size:14px;margin:0 4px" }, t("manage.sub")),
+        el("p", { class: "glist-h" }, t("manage.devices")),
+        el("div", { class: "glist" }, gi("phone", "#8e8e93", "This iPhone", null), gi("laptop", "#8e8e93", "Safari on Mac", "Added 1 Oct")),
+        el("p", { class: "glist-h" }, t("manage.pm")),
+        el("div", { class: "glist" },
+          gi("key", "#34a853", "iCloud Keychain", t("manage.pm.opens")),
+          gi("key", "#b07a1c", "Bitwarden", t("manage.pm.signsOnly"))),
+        el("p", { class: "glist-h" }, t("manage.phrase")),
+        el("div", { class: "glist" },
+          has ? gi("words", "#5666f0", t("manage.phrase"), t("manage.phrase.set", { date: "5 Nov" }), el("span", {}))
+              : null,
+          el("div", { class: "gi" }, el("button", { type: "button", class: "link", onclick: () => openCard(has) }, t(has ? "manage.replace" : "manage.add")))),
+        has ? null : el("p", { class: "glist-f" }, t("manage.phrase.none")),
+        el("div", { class: "glist", style: "margin-top:22px" }, el("div", { class: "gi" }, el("button", { type: "button", class: "link" }, t("manage.addWay"))))));
+  }
+  iosList();
+})();
+
+// ============================ H ============================
+(function screenH() {
+  const ios = document.getElementById("mount-h-ios");
+  function chat() {
+    const feed = el("div", { class: "chat-feed" });
+    const eleven = (text) => el("div", { class: "bub-row" }, el("img", { src: "icon-192.png", alt: "" }), el("div", { class: "bub" }, text));
+    const me = (text) => el("div", { class: "bub-row me" }, el("div", { class: "bub" }, text));
+    const chips = el("div", { class: "chips" });
+    const say = async (node, ms = 600) => { await sleep(ms); feed.append(node); feed.scrollTop = feed.scrollHeight; };
+    const make = el("button", { type: "button", class: "chip lead" }, t("make"));
+    const later = el("button", { type: "button", class: "chip" }, t("notNow"));
+    make.addEventListener("click", async () => {
+      chips.remove(); feed.append(me(t("make")));
+      let sh; const pc = phraseCard({ skin: "ios", host: ios, onCancel: () => sh.close(), onDone: async () => { sh.close(); await say(eleven(t("nudge.done")), 500); } });
+      sh = iosSheet(ios, el("div", { class: "scroll", style: "padding-top:10px" }, pc), t("card.title"));
+    });
+    later.addEventListener("click", async () => { chips.remove(); feed.append(me(t("notNow"))); await say(eleven(t("nudge.later"))); });
+    chips.append(make, later);
+    feed.append(el("p", { class: "daysep" }, "Today"),
+      eleven("You're all set up. Your spaces are in the sidebar whenever you want them."),
+      eleven(t("nudge.chat1")), eleven(t("nudge.chat2")), chips);
+    put(ios, el("div", { class: "chat-head" }, el("img", { src: "icon-192.png", alt: "" }), el("b", {}, "Eleven")), feed, el("div", { class: "composer" }, "Message Eleven"));
+  }
+  chat();
+  document.querySelector("#ctrls-h [data-reset]").addEventListener("click", chat);
+
+  const w = document.getElementById("mount-h-web");
+  function home() {
+    const make = el("button", { type: "button", class: "btn" }, t("make"));
+    const nudge = el("div", { class: "note-card", role: "region", "aria-label": "Another way to unlock" },
+      el("p", {}, t("nudge.home")), el("div", { class: "actions" }, newPin(make), el("button", { type: "button", class: "quiet", onclick: () => nudge.remove() }, t("notNow"))));
+    make.addEventListener("click", () => put(w, backBtn("Back to your spaces", home), el("div", { style: "height:30px" }), phraseCard({ skin: "web", onDone: home })));
+    put(w, vaultHead(), spacesList(false), nudge);
+  }
+  home();
+})();
+
+// ============================ copy table ============================
+(function copyTable() {
+  const body = document.querySelector("#copy-table tbody");
+  for (const [id, c] of Object.entries(COPY)) {
+    if (c.g) body.append(el("tr", { class: "grp" }, el("td", { colspan: "5" }, c.g)));
+    body.append(el("tr", {}, el("td", { class: "id" }, id), el("td", {}, c.t),
+      el("td", {}, el("span", { class: "status-pill " + c.s }, c.s)), el("td", { class: "km" }, c.s === "adapted" ? (c.km || "") : ""), el("td", { class: "where" }, c.w || "", c.n ? el("div", { class: "cnote" }, c.n) : null)));
+  }
+})();
+
+// ============================ theme switch ============================
+document.querySelectorAll(".theme-switch button").forEach((b) => b.addEventListener("click", () => {
+  document.documentElement.style.colorScheme = b.dataset.scheme;
+  document.querySelectorAll(".theme-switch button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+}));
+</script>
+</body>
+</html>

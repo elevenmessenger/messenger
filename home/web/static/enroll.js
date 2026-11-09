@@ -31,7 +31,8 @@ import {
   deviceWrapCount, MAX_DEVICE_WRAPS, forgetDevice, isTombstoned, withoutTombstone,
 } from "/static/devicekey.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
-import { clearTombstone } from "/static/serverlist.js";
+import { clearTombstone, spaceLabel, spaceName } from "/static/serverlist.js";
+import { joinWhereLine } from "/static/joinreturn.js";
 
 const $ = (id) => document.getElementById(id);
 function setStatus(msg, kind) {
@@ -495,20 +496,21 @@ function offerCreate() {
   actions.append(create, retry, back);
 }
 
-// confirmReplace shows a distinct, host-specific prompt before overwriting an
+// confirmReplace shows a distinct, space-specific prompt before overwriting an
 // existing entry (never the generic "add" copy), and resolves the user's choice.
-// All text is set via textContent — the names come from the attacker-influenced
-// fragment, so they must never be interpolated as HTML.
+// 🤖 It names the space by the EXISTING entry's name — that one comes from the
+// person's own saved list, so it's trustworthy — and never repeats the
+// fragment's (attacker-influenced) name or the space's address. All text is
+// set via textContent, never interpolated as HTML.
 function confirmReplace(existing) {
   return new Promise((resolve) => {
-    const host = new URL(payload.entry.url).host;
     const actions = $("actions");
     actions.textContent = "";
     setStatus("");
 
     const q = document.createElement("p");
-    q.textContent = `You already have "${existing.name || host}" saved for ${host}. ` +
-      `Replace it with "${payload.entry.name || host}"? Your current saved access for this chat will be overwritten.`;
+    q.textContent = `You already have “${spaceLabel(existing)}” saved. Replace your saved access to it? ` +
+      "What you have now will be overwritten.";
 
     const replace = document.createElement("button");
     replace.textContent = "Replace my saved access";
@@ -572,9 +574,11 @@ if (!payload) {
 } else {
   // The payload is valid, so the tile can name the chat even when the ceremony
   // can't run (a placeholder "This chat" under an error would mislead).
-  const host = new URL(payload.entry.url).host;
-  $("entry-name").textContent = payload.entry.name || host;
-  $("entry-host").textContent = host;
+  // 🤖 By name, never the address; the quiet line under it appears only for a
+  // space outside Eleven's own hosting (joinWhereLine — the name rides an
+  // attacker-craftable fragment, and there the address is worth a glance).
+  $("entry-name").textContent = spaceName(payload.entry) || "This space";
+  $("entry-host").textContent = joinWhereLine(payload.entry.url);
   if (entryIcon) {
     const img = $("entry-icon");
     img.src = entryIcon; // validated data:image URI; set via .src, never innerHTML

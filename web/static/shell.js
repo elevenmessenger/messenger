@@ -171,9 +171,9 @@ import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSessio
 import { openLightbox } from "/static/lightbox.js";
 import { begin as perfBegin, afterPaint, sinceLoad } from "/static/perf.js"; // always-on spans + long-frame watcher (docs/performance.md)
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
-import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
+import { parseInviteFragment, buildInviteLink, parseInviteLink } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
-import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
+import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges, setSpaceName } from "/static/backup.js";
 import { homeOrigin } from "/static/homeorigin.js";
 import {
   needsHomeScreen,
@@ -603,6 +603,11 @@ const blobURLs = {}; // blob id -> decrypted object URL (cache)
 // unwrap); every minted invite link carries it in the #fragment.
 let brandingSalt = ""; // PBKDF2 salt for deriving from B (not secret)
 let serverBrandingSealed = false;
+// 🤖 Whether this space's links apex serves short invite links
+// (docs/short-links.md) — /api/group's short_links, read at boot. Only a
+// yes/no: the short form itself comes from location.origin + invite.js's
+// compiled apex list. False until known, which just means a long link.
+let shortLinks = false;
 
 // bootstrapBranding: after keys are up, learn whether this instance is sealed
 // and open the blob. B comes from localStorage (a link stashed it), else from
@@ -615,13 +620,14 @@ async function bootstrapBranding() {
     return;
   }
   if (!g) return;
+  shortLinks = g.short_links === true;
   // The space's chosen name + photo also brand the sidebar's space rows (the
   // space band names each copy after the space — spaceRowTitle — and its tile
   // wears the space photo). Stash them here in the unsealed case; the sealed
   // path below stashes from the opened blob instead. name_set separates a
   // chosen name from the compiled-in default: a default never brands a row.
   if (!g.sealed) {
-    if (g.name_set && g.name) spaceBrandName = g.name;
+    if (g.name_set && g.name) { spaceBrandName = g.name; setSpaceName(g.name); }
     if (g.avatar) spaceAvatarSrc = "/api/server-avatar";
     return;
   }
@@ -674,7 +680,7 @@ async function bootstrapBranding() {
   // name + photo). The seal captured whatever name the space had, chosen or
   // not, so there's no name_set gate to apply here.
   if (sealedBranding) {
-    if (sealedBranding.name) spaceBrandName = sealedBranding.name;
+    if (sealedBranding.name) { spaceBrandName = sealedBranding.name; setSpaceName(sealedBranding.name); }
     spaceAvatarSrc = (await sealedServerAvatarURL()) || "";
   }
 }
@@ -721,6 +727,8 @@ async function resealBranding(patch) {
       setSealedBranding(next);
       if (next.name) {
         document.title = next.name;
+        spaceBrandName = next.name;
+        setSpaceName(next.name);
         paintSpaceName();
       }
     }
@@ -3018,7 +3026,12 @@ function renderApp() {
           const keep = document.createElement("a");
           keep.className = "demo-banner-keep";
           keep.textContent = "Keep this space";
-          keep.href = window.__homeOrigin + "/#claim=" + encodeURIComponent(location.host);
+          // 🤖 &jn= carries the space's CHOSEN name (spaceBrandName — never
+          // the compiled-in default) so home's claim screen can say "Keep
+          // <name>". Display-only there; home never saves it.
+          const jn = spaceBrandName;
+          keep.href = window.__homeOrigin + "/#claim=" + encodeURIComponent(location.host) +
+            (jn ? "&jn=" + encodeURIComponent(jn) : "");
           keep.target = "_blank";
           keep.rel = "noopener";
           banner.append(keep);
@@ -6031,6 +6044,8 @@ async function saveGroupSettings(patch) {
     const r = await fetch("/api/admin/group", { method: "POST", headers: adminAuth(), body: JSON.stringify(body) });
     if (r.ok && patch.name) {
       document.title = patch.name;
+      spaceBrandName = patch.name;
+      setSpaceName(patch.name);
       paintSpaceName();
     }
     return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
@@ -6777,7 +6792,6 @@ setSetupBridge({
   createAdminInvite: async () => {
     try {
       const { randomSecret, deriveInvite } = await import("/static/crypto.js");
-      const { buildInviteFragment } = await import("/static/invite.js");
       const T = randomSecret();
       const { id, claimHash } = await deriveInvite(T);
       const res = await fetch("/api/admin/key-invites", {
@@ -6796,8 +6810,9 @@ setSetupBridge({
       if (!res.ok) return null;
       const data = await res.json();
       if (!data.ok) return null;
-      const frag = buildInviteFragment(T, "", brandingB || "");
-      return { link: `${location.origin}/join/join#${frag}` };
+      // No sealed payload on an admin-granting invite, so its branding key
+      // stays in the fragment even when the link is short.
+      return { link: buildInviteLink({ origin: location.origin, shortLinks, T, b: brandingB || "" }) };
     } catch {
       return null;
     }
@@ -8241,6 +8256,20 @@ function keylessInviteReason() {
   return "This space's shared key hasn't reached your device yet — it arrives automatically when another member who holds it comes online. Until then, invites can't be created.";
 }
 
+// 🤖 A DM invite's sealed payload (opened with the T-derived wrap key, so the
+// server holds only ciphertext): the DM key, the inviter's name (#1436), and
+// the hints a short link no longer carries in its fragment — the invitee's
+// suggested name and, on a sealed space, the branding key
+// (docs/short-links.md). join.js and the native claim read them from here
+// when the fragment is bare.
+function dmInvitePayload(threadKeyB64, fromName, name) {
+  const p = { threadKey: threadKeyB64 };
+  if (fromName) p.from = fromName;
+  if (name) p.name = String(name).slice(0, 64);
+  if (brandingB) p.b = brandingB;
+  return p;
+}
+
 async function inviteSomeone(name, tierID = "") {
   const T = randomSecret();
   const { id, wrapKey, claimHash, bindKey } = await deriveInvite(T);
@@ -8254,9 +8283,10 @@ async function inviteSomeone(name, tierID = "") {
   // reaches them. Published label only — never a nickname — and the server
   // still sees only ciphertext.
   const fromName = String(me.label || session.name || "").trim().slice(0, 64);
-  const wrapped = await encrypt(wrapKey, fromName ? { threadKey: b64, from: fromName } : { threadKey: b64 });
+  const wrapped = await encrypt(wrapKey, dmInvitePayload(b64, fromName, name));
   // The invitee's name is stored encrypted under the instance key (the server never
-  // sees it); the plaintext name rides in the invite link's #fragment for pre-fill.
+  // sees it); for pre-fill it rides the sealed payload above and, on a long link,
+  // the #fragment too.
   const labelBlob = await encrypt(instanceKey, name);
   const r = await (
     await fetch("/api/invites", {
@@ -8303,7 +8333,7 @@ async function resendInvite(threadId) {
   // deserves the same first paint.
   const me = roster.find((e) => e.user_id === myUserId);
   const fromName = String((me && me.label) || session.name || "").trim().slice(0, 64);
-  const wrapped = await encrypt(wrapKey, fromName ? { threadKey: b64, from: fromName } : { threadKey: b64 });
+  const wrapped = await encrypt(wrapKey, dmInvitePayload(b64, fromName, name));
   const r = await (
     await fetch("/api/invites", {
       method: "POST",
@@ -8429,13 +8459,14 @@ function updatePendingBanner(t) {
   banner.appendChild(card);
 }
 
-// /join/<slug>#<secret> — the slug is cosmetic; the secret is the whole key.
+// A DM invite's shareable link: short (https://11ch.at/<label>#e1.<T>) once the
+// apex serves it, else /join/join#<secret>~<name>~<branding key> — the slug is
+// cosmetic, the secret is the whole key. Either way nothing secret or personal
+// is in the path: the name and branding key ride the sealed payload
+// (dmInvitePayload) and, on a long link, the #fragment, which browsers never
+// send to a server (docs/short-links.md, docs/no-plaintext.md).
 function inviteLink(name, T) {
-  // Neutral slug: the invitee's name rides in the #fragment (never sent to the
-  // server), not the path — so opening a join link reveals no name to the server.
-  // On a sealed instance the fragment also carries the branding key, so the
-  // join card can show what the invitee is joining (docs/no-plaintext.md).
-  return `${location.origin}/join/join#${buildInviteFragment(T, name, brandingB || "")}`;
+  return buildInviteLink({ origin: location.origin, shortLinks, T, name, b: brandingB || "", hintsSealed: true });
 }
 
 function selectAllText(el) {
@@ -8916,6 +8947,12 @@ async function claimInvite(T, name) {
 
 function parseLink(text) {
   try {
+    // 🤖 A short link's path is the space's label, not a name to pre-fill.
+    const short = parseInviteLink(text);
+    if (short && short.short) {
+      const { T, name } = parseInviteFragment(short.fragment);
+      return { T, name, slug: "" };
+    }
     const u = new URL(text.trim());
     const frag = u.hash.slice(1);
     if (!frag) return null;

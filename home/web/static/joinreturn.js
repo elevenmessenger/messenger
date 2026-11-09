@@ -59,11 +59,58 @@ export function validIconDataURI(s) {
   return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(s) ? s : "";
 }
 
+// 🤖 The domains Eleven itself hosts spaces under (the fleet's sqid
+// subdomains, e.g. cnz.11ch.at, and the older spaces.elevenmessenger.com).
+// Every page served there is Eleven's own code, so a crafted link can't land
+// someone on a page Eleven doesn't run. It CAN still point at a genuine
+// Eleven space that someone created and dressed in another space's name and
+// photo (jn/ji) — but a sqid line like "cnz.11ch.at" never helped a person spot
+// that either, so the address adds nothing they can act on and stays off
+// screen (Paul, 2026-11-05: a space goes by its name). 11relay.com is deliberately NOT here: a try-*/r-* relay fronts
+// whatever server someone runs locally, so it's as unvouched as any custom
+// domain.
+const ELEVEN_HOSTED = ["11ch.at", "elevenmessenger.com"];
+
+export function elevenHosted(url) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== "https:" || u.port) return false;
+  const h = u.hostname.toLowerCase();
+  return ELEVEN_HOSTED.some((d) => h.endsWith("." + d));
+}
+
+// joinWhereLine is the anti-spoofing half of the join card, made quiet: "" when
+// the destination is an Eleven-hosted space (the name heads the card, and the
+// address would say nothing), else one plain line naming where the person is
+// about to be sent — a custom domain or self-hosted server whose pages Eleven
+// doesn't vouch for, where the address IS the thing worth checking against
+// the (untrusted, link-supplied) name above it. (A custom domain is also a
+// human-chosen name, e.g. chat.example.org, not a sqid — it reads fine.)
+export function joinWhereLine(url) {
+  if (elevenHosted(url)) return "";
+  let host = "";
+  try { host = new URL(url).host; } catch { return ""; }
+  return host ? "This space lives at " + host + "." : "";
+}
+
+// parseClaimLink reads a demo space's "Keep this space" deep link,
+// #claim=<host>[&jn=<name>], into { host, name } (host lowercased; "" when
+// absent or malformed). The name is display-only and untrusted, like the join
+// card's — cleaned here, shown on the claim screen, never saved.
+export function parseClaimLink(hash) {
+  const m = /^#claim=([A-Za-z0-9.-]+)(?:&jn=([^&]*))?$/.exec(hash || "");
+  if (!m) return { host: "", name: "" };
+  let name = "";
+  try { name = cleanSpaceName(decodeURIComponent(m[2] || "")); } catch { name = ""; }
+  return { host: m[1].toLowerCase(), name };
+}
+
 // validJoinReturn: only ever send a signed-in person to an https /join/ page
 // (http allowed for localhost dev). Instance hosts are arbitrary custom
-// domains, so no host allowlist is possible — the signed-out status line
-// displays the destination host instead, and the path/scheme pin means the
-// worst a crafted link can do is land someone on a join page they can close.
+// domains, so no host allowlist is possible — the join card names the
+// destination's host when it isn't Eleven-hosted (joinWhereLine), and the
+// path/scheme pin means the worst a crafted link can do is land someone on a
+// join page they can close.
 export function validJoinReturn(url) {
   let u;
   try { u = new URL(url); } catch { return false; }

@@ -185,6 +185,7 @@ func (s *s3Store) credKey(id string) string  { return s.prefix + "creds/" + id }
 func (s *s3Store) tokenKey(h string) string  { return s.prefix + "tokens/" + h }
 func (s *s3Store) siwaKey(h string) string   { return s.prefix + "siwa/" + h }
 func (s *s3Store) emailKey(h string) string  { return s.prefix + "emails/" + h }
+func (s *s3Store) phraseKey(h string) string { return s.prefix + "phrase/" + h }
 
 // oidcKey namespaces per provider — the pointer-prefix twin of the
 // oidc_anchors (provider, sub_hash) key. provider is always an in-code name
@@ -381,6 +382,9 @@ type s3UserDoc struct {
 	// pointer half lives at oidc/<provider>/<hash>. Apple stays in
 	// SiwaAnchors.
 	OidcAnchors []s3OidcAnchor `json:"oidc_anchors,omitempty"`
+	// 🤖 Phrase is the account's one phrase (phrase.go) — the doc-side half
+	// of the phrase/<lookupId> pointer, and the authoritative public key.
+	Phrase *phraseRecord `json:"phrase,omitempty"`
 	// 🤖 RevokedTokens remembers link tokens a device removal revoked
 	// (devicesessions.go), so the removed device hears "removed" rather than
 	// a plain 401. Their tokens/ pointers stay (revocation = removal from
@@ -712,7 +716,11 @@ func (s *s3Store) deleteCredential(uid, credID string) (deleted, last bool, err 
 // signInMethodsDoc counts every way into the account within one loaded user
 // doc — the doc-CAS twin of SQLite's in-transaction signInMethods.
 func signInMethodsDoc(doc *s3UserDoc) int {
-	return len(doc.Credentials) + len(doc.SiwaAnchors) + len(doc.EmailAnchors) + len(doc.OidcAnchors)
+	n := len(doc.Credentials) + len(doc.SiwaAnchors) + len(doc.EmailAnchors) + len(doc.OidcAnchors)
+	if doc.Phrase != nil { // 🤖 the phrase is a way in too
+		n++
+	}
+	return n
 }
 
 // ---- device link tokens --------------------------------------------------------
@@ -1193,6 +1201,13 @@ func (s *s3Store) mergeAccounts(survivor, absorbed string) (mergeMoved, error) {
 		}
 	}
 
+	// 🤖 The absorbed phrase is retired, not moved (vaultStore.mergeAccounts):
+	// its pointer goes best-effort — left behind it still denies, since it
+	// names the absorbed doc that step 3 deletes.
+	if absDoc.Phrase != nil {
+		_ = s.deletePointer(s.phraseKey(absDoc.Phrase.LookupID))
+	}
+
 	// Step 3: retire the emptied absorbed doc. deletePointer is the generic
 	// delete-with-404-as-success this needs (a delete marker suffices — uids
 	// are long random strings, never reused, so create-only never re-claims
@@ -1421,4 +1436,152 @@ func (s *s3Store) listPushRegs(uid string) ([]pushReg, error) {
 		}
 	}
 	return out, nil
+}
+
+// ---- 🤖 phrase sign-in (phrase.go) -------------------------------------------------
+//
+// Layout: phrase/<lookupId> is a pointer (body = uid) and users/<uid>.phrase
+// the authoritative record. As everywhere here, the pointer never decides:
+// resolution re-loads the doc and checks it still lists that lookup id.
+//
+// There is no cross-object transaction on S3, so setPhrase/removePhrase rely
+// on WRITE ORDER, and the blob CAS goes first among the writes that matter —
+// it is the one step that can lose a race, and losing it must leave nothing
+// changed:
+//
+//	set:    (1) claim the new pointer (inert until the doc lists it)
+//	        (2) blob CAS — lost → drop the pointer we claimed, answer conflict
+//	        (3) doc: phrase = new        (4) old pointer goes, best effort
+//	remove: (1) doc: phrase = nil, the last-method guard inside the same CAS
+//	            — the DOOR shuts first
+//	        (2) blob CAS (the wrap goes) — lost → put the phrase back, answer
+//	            conflict      (3) pointer goes, best effort
+//
+// Remove shuts the door before touching the wrap on purpose: a phrase that
+// still signs in is NOT harmless — its login mints ceremony proofs, which
+// authorise destructive ops (blob delete, device and anchor removal). So a
+// crash or a lost blob race after (1) leaves the phrase unable to sign in
+// and, at worst, a stale wrap in the vault (useless to anyone without the
+// phrase AND another way in); a client that then hears "no phrase" (404)
+// saves the wrap-less vault itself. On set, a crash between (2)
+// and (3) leaves the new wrap in the vault but the new phrase unable to sign
+// in yet — the person simply makes it again. Neither path ever leaves a
+// door open that the person asked to close.
+
+func (s *s3Store) phraseUser(lookupID string) (string, phraseRecord, bool, error) {
+	uid, found, err := s.getPointer(s.phraseKey(lookupID))
+	if err != nil || !found {
+		return "", phraseRecord{}, false, err
+	}
+	doc, _, found, err := s.loadUser(uid)
+	if err != nil {
+		return "", phraseRecord{}, false, err
+	}
+	if !found || doc.Phrase == nil || doc.Phrase.LookupID != lookupID {
+		return "", phraseRecord{}, false, nil
+	}
+	return uid, *doc.Phrase, true, nil
+}
+
+func (s *s3Store) phraseFor(uid string) (phraseRecord, bool, error) {
+	doc, _, found, err := s.loadUser(uid)
+	if err != nil || !found || doc.Phrase == nil {
+		return phraseRecord{}, false, err
+	}
+	return *doc.Phrase, true, nil
+}
+
+func (s *s3Store) setPhrase(uid string, rec phraseRecord, blob []byte, ifMatch string) (string, error) {
+	owner, _, live, err := s.phraseUser(rec.LookupID)
+	if err != nil {
+		return "", err
+	}
+	if live && owner != uid {
+		return "", errPhraseTaken
+	}
+	claimed := false
+	if !live {
+		// A leftover pointer no doc lists any more is swept so the
+		// write-once claim can land (sweepAnchorPointer's rule).
+		if _, found, err := s.getPointer(s.phraseKey(rec.LookupID)); err != nil {
+			return "", err
+		} else if found {
+			if err := s.deletePointer(s.phraseKey(rec.LookupID)); err != nil {
+				return "", err
+			}
+		}
+		if err := s.putPointer(s.phraseKey(rec.LookupID), uid); err != nil {
+			return "", err
+		}
+		claimed = true
+	}
+	version, conflict, err := s.putBlob(uid, blob, ifMatch)
+	if err != nil || conflict {
+		if claimed {
+			_ = s.deletePointer(s.phraseKey(rec.LookupID))
+		}
+		if err != nil {
+			return "", err
+		}
+		return version, errPhraseVaultConflict
+	}
+	var old string
+	err = s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		old = ""
+		if doc.Phrase != nil {
+			old = doc.Phrase.LookupID
+		}
+		r := rec
+		doc.Phrase = &r
+		return true, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if old != "" && old != rec.LookupID {
+		_ = s.deletePointer(s.phraseKey(old)) // best effort; a stale pointer denies
+	}
+	return version, nil
+}
+
+func (s *s3Store) removePhrase(uid string, blob []byte, ifMatch string) (string, error) {
+	var removed phraseRecord
+	err := s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		// Re-evaluated on every CAS attempt: a concurrent removal of the
+		// account's other way in must never let this one leave it with none.
+		if doc.Phrase == nil {
+			return false, errNoPhrase
+		}
+		if signInMethodsDoc(doc) <= 1 {
+			return false, errLastMethod
+		}
+		removed = *doc.Phrase
+		doc.Phrase = nil
+		return true, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	version, conflict, err := s.putBlob(uid, blob, ifMatch)
+	if err == nil && !conflict {
+		_ = s.deletePointer(s.phraseKey(removed.LookupID)) // best effort; a stale pointer denies
+		return version, nil
+	}
+	// The vault moved on under the client (or the write failed): put the
+	// phrase back so a refused removal changes nothing — the contract every
+	// backend keeps, and the client's re-read-and-retry needs. Its pointer
+	// was never deleted. (A crash before this line leaves the door shut and
+	// a stale wrap — the safe side.)
+	_ = s.updateUser(uid, func(doc *s3UserDoc) (bool, error) {
+		if doc.Phrase != nil {
+			return false, nil // replaced meanwhile — theirs stands
+		}
+		r := removed
+		doc.Phrase = &r
+		return true, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return version, errPhraseVaultConflict
 }

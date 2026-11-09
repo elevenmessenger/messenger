@@ -174,6 +174,9 @@ func main() {
 		case "bootstrap":
 			runBootstrap(os.Args[2:])
 			return
+		case "readopt":
+			runReadopt(os.Args[2:])
+			return
 		case "add-instance":
 			runAddInstance(os.Args[2:])
 			return
@@ -4317,6 +4320,13 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	// already fell back to the compiled-in default (seal clears group_name).
 	if s.db.brandingSealed() {
 		out["sealed"] = true
+	}
+	// 🤖 Short invite links (shortlinks.go, docs/short-links.md): a yes/no
+	// only. Clients build the short form from their OWN origin and a compiled
+	// apex list, so all a lying server could do with this is pick between two
+	// links that both lead back to this space.
+	if instanceShortLinks.enabled(r.Host) {
+		out["short_links"] = true
 	}
 	// The administrator identity is member-only, not public branding: this
 	// endpoint is also the unauthenticated onboarding read, so only add the

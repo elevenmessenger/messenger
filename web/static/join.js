@@ -21,8 +21,9 @@ import {
   homeSupportsSigninFirst,
 } from "/static/prejoin.js";
 import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
-import { launchEnrol, shrinkToDataURI } from "/static/backup.js";
+import { launchEnrol, shrinkToDataURI, setSpaceName } from "/static/backup.js";
 import { homeOrigin, rememberHomeOrigin, validHomeOrigin } from "/static/homeorigin.js";
+import { noteHomeReturn } from "/static/phrasenudge.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
@@ -71,10 +72,15 @@ const prejoin = (() => {
       if (!location.hash && r.frag) history.replaceState(null, "", location.pathname + "#" + r.frag);
     } catch {}
     if (r.home) rememberHomeOrigin(r.home);
+    // 🤖 Back from home signed in with the key ready — the welcome's phrase
+    // nudge offers itself (phrasenudge.js); home decides the rest.
+    noteHomeReturn(localStorage, r.signedUp && r.keyReady);
   }
   return r;
 })();
-const { T, name: fragName, b: fragB } = parseInviteFragment(location.hash.slice(1) || prejoin.frag);
+// fragName / fragB are `let`: a short link (docs/short-links.md) leaves them
+// out of the fragment, and start() fills them from the sealed payload instead.
+let { T, name: fragName, b: fragB } = parseInviteFragment(location.hash.slice(1) || prejoin.frag);
 
 // ?src=home marks a link opened from the person's Eleven sign-in page (the
 // create-a-space flow). Two jobs, neither of them access: it stands the
@@ -155,6 +161,23 @@ async function start() {
     return showError("This invite has been used or is no longer valid. Ask for a new one.", { signin: true });
   }
 
+  // The wrapped payload (when present) is opened up front: besides deciding
+  // what continuing means, it carries the hints a short link leaves out of
+  // its fragment — the suggested name and the branding key (shell.js
+  // dmInvitePayload). A long link's fragment still wins; the payload only
+  // fills a gap. Both are only ever as trustworthy as the inviter who sealed
+  // them, exactly like the fragment.
+  let payload = null;
+  if (info.wrapped) {
+    try {
+      payload = await decrypt(wrapKey, info.wrapped);
+    } catch {
+      return showError("Couldn't unlock this link (wrong or corrupt secret).", { signin: true });
+    }
+  }
+  if (payload && !fragName && typeof payload.name === "string") fragName = payload.name.trim().slice(0, 64);
+  if (payload && !fragB && typeof payload.b === "string" && /^[a-z2-7]{8,32}$/.test(payload.b)) fragB = payload.b;
+
   // The space's description rides on the invite lookup (holders of a valid link
   // only — it's never on the public read), so the welcome card can say what
   // this place is before the joiner holds any key.
@@ -170,6 +193,12 @@ async function start() {
     groupInfo = await (await fetch("/api/group")).json();
     serverHasAvatar = !!groupInfo.avatar;
     serverAvatarAlt = groupInfo.avatar_alt || "";
+    // 🤖 Only an admin-chosen name counts (name_set): an unnamed space's
+    // /api/group name is the compiled-in default, which must never become a
+    // saved entry's name or the home join card's "Join <name>".
+    if (!groupInfo.sealed && groupInfo.name_set && typeof groupInfo.name === "string") {
+      brandingName = groupInfo.name;
+    }
   } catch {}
 
   // Sealed branding: this link's fragment carries the branding key, so open
@@ -214,15 +243,6 @@ async function start() {
   // claim itself waits for an explicit choice on the welcome card. Claiming on
   // page-load burned the one-time secret in whatever context rendered the link
   // first (a hidden webview, a second tab) — see docs/onboarding-and-home-server.md.
-  let payload = null;
-  if (info.wrapped) {
-    try {
-      payload = await decrypt(wrapKey, info.wrapped);
-    } catch {
-      return showError("Couldn't unlock this link (wrong or corrupt secret).", { signin: true });
-    }
-  }
-
   if (payload && payload.priv) {
     // Add-device link: it carries this user's keypair (and name) — signing in
     // is the only possible action, but it still waits for the click.
@@ -485,7 +505,7 @@ async function goSignInFirst(kind, onContinue, spaceDesc) {
     return showWelcome(kind, onContinue, spaceDesc, { skipPrejoin: true });
   }
   // A setup link's space has no name yet (the setup conversation names it).
-  const name = kind === "setup" ? "" : (brandingName || document.title || "");
+  const name = kind === "setup" ? "" : brandingName; // chosen names only — see the /api/group read
   let icon = "";
   if (serverHasAvatar) {
     try {
@@ -577,6 +597,7 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     signedUp: prejoin.signedUp, keyReady: prejoin.keyReady, fromHome,
     homeOrigin: homeOrigin(), embed: !!window.__lchatEmbed,
   })) {
+    setSpaceName(brandingName); // the saved entry's name: chosen names only
     return launchEnrol({ token: claim.token, name, userPub: pub, userPriv: priv }, { auto: true });
   }
   await plugIn();

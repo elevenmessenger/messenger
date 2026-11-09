@@ -18,6 +18,7 @@ import { beginLogin, runLogin, fetchBlob, onSessionRemoved } from "/static/backu
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { validRestorePayload, cliReturnURL } from "/static/restore-payload.js";
 import { liveToken, forgetRemovedSession } from "/static/sessionreuse.js";
+import { spaceName } from "/static/serverlist.js";
 import { loadDevice, unlockWithDevice, forgetDevice, isTombstoned } from "/static/devicekey.js";
 
 // 🤖 Removed from "Your devices" (home/devicesessions.go): home answered this
@@ -235,12 +236,11 @@ async function restore() {
   const { obj } = opened || await openBlob(got.bytes, dek);
 
   // Only the entry whose origin matches the requester (ret) is ever returned.
-  const host = new URL(payload.ret).host;
   const entry = (obj.servers || []).find((s) => {
     try { return new URL(s.url).origin === retOrigin; } catch { return false; }
   });
   if (!entry || !entry.credentials) {
-    setStatus(`Your Eleven account doesn't include ${host}. Open the chat from an invite instead.`, "error");
+    setStatus("This space isn't saved to your Eleven account. Open it from an invite instead.", "error");
     $("restore").disabled = false;
     return;
   }
@@ -251,6 +251,9 @@ async function restore() {
   const sealed = await wrapToPublicKey(credsB64, payload.ephPub);
   const back = JSON.stringify({ nonce: payload.nonce, wrapped: sealed });
   const frag = "#lchat_restore=" + encodeURIComponent(bytesToB64url(new TextEncoder().encode(back)));
+  // 🤖 Now the list is open, the tile can use the space's real (saved) name.
+  const named = spaceName(entry);
+  if (named) $("entry-host").textContent = named;
   setStatus("Unlocked. Taking you back to your chat…", "ok");
   $("actions").classList.add("hidden");
   // Seal the tile's key badge (→ green check) and hold a short beat before
@@ -272,10 +275,12 @@ const onError = (err) => {
 
 // ---- boot ---------------------------------------------------------------------
 
-// The tile names what's being signed in: the requesting chat's host, or the
-// native app / terminal for a handoff (those carry no ret URL — reading .ret
-// unguarded here threw before the ceremony could start).
-const entryName = payload && payload.ret ? new URL(payload.ret).host
+// The tile names what's being signed in: the requesting space, or the native
+// app / terminal for a handoff (those carry no ret URL — reading .ret
+// unguarded here threw before the ceremony could start). 🤖 Never the space's
+// address: until the list opens its name is unknown, so "your space" holds the
+// spot and the saved name replaces it on unlock.
+const entryName = payload && payload.ret ? "your space"
   : payload && payload.cli === 1 ? "your terminal" : "the Eleven app";
 
 if (!payload) {

@@ -68,31 +68,31 @@ final class AddFromLinkCopyTests: XCTestCase {
 
     func testSignedOutCopyNeverClaimsSyncing() {
         let lines = [
-            AddFromLinkCopy.body(host: "abc.11ch.at", device: "iPhone", state: .signedOut),
+            AddFromLinkCopy.body(spaceName: "Family", device: "iPhone", state: .signedOut),
             AddFromLinkCopy.pasteBody(device: "Mac", state: .signedOut),
-            AddFromLinkCopy.withoutSigningInBody(host: "abc.11ch.at", device: "Mac"),
+            AddFromLinkCopy.withoutSigningInBody(spaceName: "", device: "Mac"),
         ]
         for line in lines {
             XCTAssertFalse(line.lowercased().contains("sync"), "signed-out copy promised a sync: \(line)")
             XCTAssertTrue(line.contains("only"), "signed-out copy says it's this device only: \(line)")
         }
-        XCTAssertTrue(AddFromLinkCopy.body(host: "h", device: "Mac", state: .signedIn)
+        XCTAssertTrue(AddFromLinkCopy.body(spaceName: "Family", device: "Mac", state: .signedIn)
             .contains("syncs to your Eleven account"))
-        XCTAssertTrue(AddFromLinkCopy.body(host: "h", device: "Mac", state: .sealed)
+        XCTAssertTrue(AddFromLinkCopy.body(spaceName: "Family", device: "Mac", state: .sealed)
             .contains("once you unlock"), "a sealed account syncs only after the unlock")
     }
 
     func testCopyAvoidsMechanismWords() {
         let all = [
-            AddFromLinkCopy.body(host: "h", device: "iPhone", state: .signedIn),
-            AddFromLinkCopy.body(host: "h", device: "iPhone", state: .sealed),
-            AddFromLinkCopy.body(host: "h", device: "iPhone", state: .signedOut),
+            AddFromLinkCopy.body(spaceName: "Family", device: "iPhone", state: .signedIn),
+            AddFromLinkCopy.body(spaceName: "Family", device: "iPhone", state: .sealed),
+            AddFromLinkCopy.body(spaceName: "Family", device: "iPhone", state: .signedOut),
             AddFromLinkCopy.pasteBody(device: "Mac", state: .signedIn),
             AddFromLinkCopy.pasteBody(device: "Mac", state: .sealed),
-            AddFromLinkCopy.signInFirstBody(host: "h"),
+            AddFromLinkCopy.signInFirstBody(spaceName: "Family"),
             AddFromLinkCopy.signInFirstPasteBody,
             AddFromLinkCopy.withoutSigningInTitle,
-            AddFromLinkCopy.withoutSigningInBody(host: "h", device: "iPhone"),
+            AddFromLinkCopy.withoutSigningInBody(spaceName: "Family", device: "iPhone"),
             AddFromLinkCopy.continueWithoutSigningIn,
             AddFromLinkCopy.signInInstead,
             AddFromLinkCopy.alreadyInTitle(space: "Northwind"),

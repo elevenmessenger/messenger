@@ -42,7 +42,7 @@ final class SpaceWindows {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 820),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
-        window.title = source.serverName(chat)
+        window.title = source.pickerLabel(chat)
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false

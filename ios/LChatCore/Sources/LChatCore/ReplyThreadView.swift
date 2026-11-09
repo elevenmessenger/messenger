@@ -243,10 +243,12 @@ public struct ReplyThreadView<Row: View>: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { i, m in
+                    // Keyed on viewID, so a reply's echo doesn't rebuild
+                    // its row (Message.viewID).
+                    ForEach(Array(items.enumerated()), id: \.element.viewID) { i, m in
                         messageRow(m, previous: i > 0 ? items[i - 1] : nil)
                             .frame(width: max(0, width - 24), alignment: .leading)
-                            .id(m.id)
+                            .id(m.viewID)
                     }
                     // Fixed-height follow target, and the "at bottom" probe
                     // that gates it (same sentinel trick as both feeds).
@@ -260,7 +262,7 @@ public struct ReplyThreadView<Row: View>: View {
             .defaultScrollAnchor(.bottom)
             // Follow the newest reply like the feed does, but only when
             // already there (web refreshThread's follow rule).
-            .onChange(of: items.last?.id) { _, id in
+            .onChange(of: items.last?.viewID) { _, id in
                 if id != nil, bottomVisible {
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo("thread-bottom", anchor: .bottom)
@@ -269,8 +271,8 @@ public struct ReplyThreadView<Row: View>: View {
             }
             // The jump target: on the opening mount, and again whenever the
             // container re-aims an open view (the tick).
-            .onAppear { landJump(proxy) }
-            .onChange(of: jumpTick) { _, _ in landJump(proxy) }
+            .onAppear { landJump(proxy, items) }
+            .onChange(of: jumpTick) { _, _ in landJump(proxy, items) }
         }
     }
 
@@ -278,12 +280,13 @@ public struct ReplyThreadView<Row: View>: View {
     // Rows are lazy and the view may still be sliding in, so give layout a
     // beat first; a target not in the list (paged out, deleted) is left
     // alone — the bottom anchor stands.
-    private func landJump(_ proxy: ScrollViewProxy) {
+    private func landJump(_ proxy: ScrollViewProxy, _ items: [ChatFeedModel.Message]) {
         guard let id = jumpTarget else { return }
         if let landed = landedJump, landed.id == id, landed.tick == jumpTick { return }
         landedJump = (id, jumpTick)
+        let row = items.first { $0.id == id }?.viewID ?? id
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(row, anchor: .center) }
         }
     }
 

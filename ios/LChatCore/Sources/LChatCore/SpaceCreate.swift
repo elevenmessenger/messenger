@@ -110,7 +110,9 @@ public enum SpaceClaim {
         }
 
         // The wrapped payload (when present) decides the shape.
-        struct InvitePayload: Decodable { let priv: String?; let pub: String?; let threadKey: String? }
+        // `name` is the hint a short link leaves out of its fragment
+        // (docs/short-links.md); the fragment still wins when it has one.
+        struct InvitePayload: Decodable { let priv: String?; let pub: String?; let threadKey: String?; let name: String? }
         var keypair: (pub: String, priv: String)
         var wrappedSelf = "" // a DM invite's thread key, re-wrapped to us
         var suggested = ""   // add-device links carry the name in the fragment
@@ -123,7 +125,9 @@ public enum SpaceClaim {
                 // Add-device: sign in as the existing identity.
                 keypair = (pub, priv)
                 addDevice = true
-                suggested = suggestedName(fromFragment: joinURL.fragment ?? "") ?? "Me"
+                suggested = suggestedName(fromFragment: joinURL.fragment ?? "")
+                    ?? payload.name.map { String($0.prefix(64)) }.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "Me"
             } else if let tk = payload.threadKey, let raw = Data(base64urlEncoded: tk) {
                 // DM invite: fresh identity, our copy of the DM key rides with
                 // the claim (join.js wrapThreadKey(threadKey, kp.publicKey)).

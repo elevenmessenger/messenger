@@ -118,8 +118,13 @@ path:
    space's name and `ji=` a small data-URI photo. Never the invite secret,
    never the description. Home treats both as untrusted (`joinreturn.js`:
    capped, control/bidi characters stripped, raster `data:` URIs only,
-   rendered via `textContent` / `img.src`), and the host line under the heading
-   — "You'll head straight back to <host>" — stays the guard.
+   rendered via `textContent` / `img.src`). 🤖 The card names the space, never
+   its address (2026-11-05); the redirect guard is a quiet "This space lives
+   at <host>." line shown only when the destination is NOT Eleven-hosted
+   (`joinWhereLine`: anything outside `*.11ch.at` / `*.elevenmessenger.com`).
+   Eleven-hosted pages are all Eleven's own code, so a sqid address there told
+   a person nothing; a custom domain is where a crafted name could front a
+   page Eleven doesn't vouch for.
    Self-hosts (no home), and the device/adopt kinds, keep the classic welcome
    card. So does any home that doesn't advertise this contract: before
    handing over, the join page probes `GET <home>/api/features` (public,
@@ -365,6 +370,11 @@ links a versioned **fragment fingerprint** — `#e1.<T>` instead of `#<T>` — s
 clients recognise invites offline and instantly; we mint the links, so this
 costs nothing. Old-format links keep working via an `/api/group` probe.
 OS-level interception (tap in iMessage) is the universal-links story above.
+
+🤖 **Short links (2026-11-05).** Spaces at `<label>.11ch.at` now share
+invites from the bare apex — `https://11ch.at/<label>#e1.<T>` — and the
+`e1.` fingerprint is what lets the apps recognise and expand that shape
+locally. Format, reasoning, security and rollout: `docs/short-links.md`.
 
 ## 6. Direct invites to a group chat
 

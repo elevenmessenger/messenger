@@ -85,6 +85,18 @@ public final class ChatFeedModel: ObservableObject {
         public var pending: Bool = false
         public var slow: Bool = false
         public var sentAt: Int64? = nil
+        // 🤖 The pending id an upgraded optimistic copy was SHOWN under, kept
+        // after its echo swaps `id` for the server id. nil for everything
+        // that never went through the optimistic path.
+        public var originID: Int64? = nil
+        // 🤖 What a surface keys the ROW on — never `id`. The echo changes
+        // `id`; a row keyed on it is destroyed and rebuilt (Mac: a fade +
+        // a second pin pass; iOS: a structural reload + re-measure) a beat
+        // after you send, which is how your own message landed on the web
+        // before the native app that sent it. chat.js keys its rows on the
+        // client id for life for the same reason (`"c"+cid`). Server-side
+        // work (edit, react, reply, jump) still speaks `id`.
+        public var viewID: Int64 { originID ?? id }
     }
 
     // One decrypted reaction event (type="reaction" payload) as folded into a
@@ -140,7 +152,7 @@ public final class ChatFeedModel: ObservableObject {
         public struct Row: Identifiable {
             public let message: Message
             public let previous: Message?
-            public var id: Int64 { message.id }
+            public var id: Int64 { message.viewID }
         }
         private let list: [Message]
         public init(_ list: [Message]) { self.list = list }
@@ -157,7 +169,9 @@ public final class ChatFeedModel: ObservableObject {
     /// renders `feedMessages` below.
     @Published public private(set) var messages: [Message] = [] {
         didSet {
+            let oldFeed = feedMessages
             feedMessages = Self.mainFeedItems(messages)
+            recordFeedChange(from: oldFeed) // ChatFeedModel+FeedChanges.swift
             // The Threads list is re-derived here rather than in a view body so
             // the menu's row and the open list read one answer. Assigned only
             // when it actually changed: a fold that leaves the list looking
@@ -181,6 +195,14 @@ public final class ChatFeedModel: ObservableObject {
     /// thread reply arriving never scrolls, pins or regroups the transcript.
     /// The rule itself is the pure mainFeedItems(_:), vector-pinned.
     @Published public private(set) var feedMessages: [Message] = []
+    // 🤖 The feed change log's state — see ChatFeedModel+FeedChanges.swift.
+    var pendingFeedChange: FeedChange?
+    public internal(set) var feedRevision = 0
+    var feedChangeLog: [(revision: Int, change: FeedChange)] = []
+    /// Bumped whenever a per-row input that lives OUTSIDE the messages changes
+    /// (names, mutes, reveals, the mention index) — a container caching row
+    /// keys rebuilds them all when it moves.
+    public internal(set) var rowInputsRevision = 0
     /// "Convert to thread": every conversion this chat has folded, as claims
     /// (message id → the thread it moved into, plus the convert event's own id
     /// as the tie-break). This is the STATE — `movedTo` on each message is its
@@ -191,20 +213,20 @@ public final class ChatFeedModel: ObservableObject {
     /// The roster's current decrypted names by uid, seeded and refreshed by
     /// NativeFeedModelCache from each ThreadStore fold — the bubble-header
     /// lookup (see senderName below).
-    @Published public var senderNames: [String: String] = [:]
+    @Published public var senderNames: [String: String] = [:] { didSet { rowInputsRevision &+= 1 } }
     /// Who this member has muted (#578) — seeded and refreshed by
     /// NativeFeedModelCache from the ThreadStore's sealed prefs blob, the same
     /// route senderNames takes. Render-level only: the fold below is
     /// untouched, so unmuting reveals history intact.
-    @Published public var mutedPeople: Set<String> = []
+    @Published public var mutedPeople: Set<String> = [] { didSet { rowInputsRevision &+= 1 } }
     /// The roster's @mention index (Mentions.swift) — seeded and refreshed by
     /// NativeFeedModelCache from each ThreadStore fold, the senderNames route.
     /// Render-level only: bubbles style "@PublishedName" runs against it.
-    @Published public var mentionIndex: MentionIndex?
+    @Published public var mentionIndex: MentionIndex? { didSet { rowInputsRevision &+= 1 } }
     /// Muted stubs revealed this session, by message id. Deliberately not
     /// persisted: reopening the app re-folds — a mute means muted (the web's
     /// revealedMuted set, mirrored).
-    @Published public private(set) var revealedMuted: Set<Int64> = []
+    @Published public private(set) var revealedMuted: Set<Int64> = [] { didSet { rowInputsRevision &+= 1 } }
 
     public func revealMuted(_ id: Int64) { revealedMuted.insert(id) }
 
@@ -363,6 +385,18 @@ public final class ChatFeedModel: ObservableObject {
     // can enqueue more work behind itself; once the chain's tail stops
     // changing, every frame handed in so far has folded.
     public func _testApply(_ frame: ChatSocket.Frame) { apply(frame) }
+
+    // 🤖 The live fold for one already-built message — foldDecrypted minus
+    // the decrypt: the same incremental fold, rollup and change-log entry, run
+    // synchronously so a container's perf scenario can time an arrival the
+    // way the app sees one (`_testInject` replaces the list: always a reset).
+    public func _testFoldLive(_ m: Message) {
+        var list = messages
+        let outcome = Self.foldOptimistic(m, pairCid: nil, pending: false, into: &list)
+        let full = refreshRollup(&list, after: outcome.rollupChange)
+        pendingFeedChange = Self.feedChange(for: outcome, fullRollup: full, in: list)
+        messages = list
+    }
 
     public func _testSettle() async {
         while let tail = offMainChain {
@@ -1601,6 +1635,7 @@ public final class ChatFeedModel: ObservableObject {
                 msg.reactionEvents = list[i].reactionEvents
                 msg.reactions = list[i].reactions
                 if !msg.edited { msg.edited = list[i].edited }
+                msg.originID = list[i].originID // keep the row (see viewID)
                 list[i] = msg
             } else {
                 list.append(msg)
@@ -1705,6 +1740,7 @@ public final class ChatFeedModel: ObservableObject {
                 // it and reply snippets quote it; a stale raw silently reverted
                 // a second edit back to the pre-first-edit text.
                 m.raw = p
+                model.pendingFeedChange = .updated([m.viewID])
                 model.messages[i] = m
                 model.storeMirror(.init(id: id, at: m.at, edited: true,
                                         reactions: m.reactions, payload: p))
@@ -1793,6 +1829,7 @@ public final class ChatFeedModel: ObservableObject {
               let i = messages.lastIndex(where: { $0.id == sid }) else { return }
         var m = messages[i]
         guard Self.foldReaction(payload, into: &m, me: myUserId) else { return }
+        pendingFeedChange = .updated([m.viewID])
         messages[i] = m
         let tally = m.reactions
         let instanceID = instance.id
@@ -1924,7 +1961,8 @@ public final class ChatFeedModel: ObservableObject {
         // so it publishes nothing — every publish re-derives the feed and
         // invalidates every observer.
         if outcome != .ignored {
-            refreshRollup(&list, after: outcome.rollupChange)
+            let full = refreshRollup(&list, after: outcome.rollupChange)
+            pendingFeedChange = Self.feedChange(for: outcome, fullRollup: full, in: list)
             messages = list
         }
         if let payload {
@@ -2082,6 +2120,14 @@ public final class ChatFeedModel: ObservableObject {
     // in. Re-sorting the whole list on every live frame was the length-scaled
     // per-message cost. `lowerBound` is the first index whose id is >= `id`;
     // `upperBound` the first whose id is > `id`.
+    /// 🤖 The row identity (Message.viewID) of the loaded message with
+    /// server id `id` — what a surface scrolls to. `id` itself when it isn't
+    /// loaded or was never optimistic. O(log n): `messages` is id-sorted.
+    public func viewID(for id: Int64) -> Int64 {
+        let i = Self.lowerBound(messages, id: id)
+        return i < messages.count && messages[i].id == id ? messages[i].viewID : id
+    }
+
     nonisolated static func lowerBound(_ list: [Message], id: Int64) -> Int {
         var lo = 0, hi = list.count
         while lo < hi {
@@ -2120,6 +2166,7 @@ public final class ChatFeedModel: ObservableObject {
         if !pending, let c = pairCid,
            let i = list.lastIndex(where: { $0.cid == c && $0.pending }) {
             var up = list.remove(at: i)
+            up.originID = up.viewID   // the row keeps the identity it was shown under
             up.id = msg.id            // adopt the real server id (re-sorts into place)
             up.at = msg.at
             up.pending = false
@@ -2147,6 +2194,9 @@ public final class ChatFeedModel: ObservableObject {
             var m = msg
             if m.reactions.isEmpty { m.reactions = list[i].reactions }
             if !m.edited { m.edited = list[i].edited }
+            // 🤖 A reconnect replay or history re-pull of a message we sent
+            // must not hand its row a new identity either (see viewID).
+            if m.originID == nil { m.originID = list[i].originID }
             list[i] = m
             return .replaced
         }
@@ -2181,7 +2231,8 @@ public final class ChatFeedModel: ObservableObject {
         var list = messages
         let outcome = fold(id: localID, at: ts / 1000, payload: p, edited: false, reactions: [],
                            into: &list, cid: cid, pending: true)
-        refreshRollup(&list, after: outcome.rollupChange)
+        let full = refreshRollup(&list, after: outcome.rollupChange)
+        pendingFeedChange = Self.feedChange(for: outcome, fullRollup: full, in: list)
         messages = list
         // Stay-pending on failure (web parity): we never remove the copy, only
         // surface a delay. After 5s unconfirmed, flip it to the slow state.
@@ -2196,6 +2247,7 @@ public final class ChatFeedModel: ObservableObject {
         slowTimers[cid] = nil
         guard let i = messages.lastIndex(where: { $0.cid == cid && $0.pending }),
               !messages[i].slow else { return }
+        pendingFeedChange = .updated([messages[i].viewID])
         messages[i].slow = true
     }
 
@@ -2688,7 +2740,8 @@ public final class ChatFeedModel: ObservableObject {
     /// fold path (history, live frame, edit, delete, optimistic send) can
     /// publish a list that forgot a conversion. The static halves stay pure so
     /// the vector tests can drive them directly.
-    private func refreshRollup(_ list: inout [Message], after change: RollupChange = .all) {
+    @discardableResult
+    private func refreshRollup(_ list: inout [Message], after change: RollupChange = .all) -> Bool {
         Self.rollup(&list, claims: converts, after: change)
     }
 
@@ -2725,16 +2778,20 @@ public final class ChatFeedModel: ObservableObject {
     //     inline once their root is gone, which mainFeedItems decides).
     //
     // RollupIncrementalTests pins this against the full pass.
+    // Returns whether the full pass ran — i.e. whether rows other than the
+    // changed one may have new derived fields (the feed change log's cue).
+    @discardableResult
     nonisolated static func rollup(_ list: inout [Message], claims: [Int64: ThreadConvert],
-                                   after change: RollupChange) {
+                                   after change: RollupChange) -> Bool {
         switch change {
         case .inserted(let i) where insertIsInert(list, at: i, claims: claims):
-            return
+            return false
         case .removed(let m) where m.reply == nil && m.movedTo == nil:
-            return
+            return false
         default:
             applyConverts(&list, claims)
             refreshReplyCounts(&list)
+            return true
         }
     }
 

@@ -13,6 +13,10 @@ struct ElevenConversationPane: View {
     @State private var model: ElevenConversationModel?
     @State private var showDiscover = false
     @State private var showQuickForm = false
+    /// 🤖 The welcome's phrase nudge: the make-a-phrase sheet, in place, with
+    /// this pane's own sign-in model lending the confirm step its doors.
+    @State private var showPhrase = false
+    @StateObject private var homeSignIn = MacHomeSignIn()
     @AppStorage(ChatTextSize.key) private var chatTextSize = ChatTextSize.defaultSize
     @AppStorage("nativeTheme") private var themeName = "classic"
 
@@ -44,6 +48,12 @@ struct ElevenConversationPane: View {
             }
             .frame(minWidth: 420, minHeight: 420)
         }
+        .sheet(isPresented: $showPhrase) {
+            PhraseMakeSheet(mode: .make, doors: homeSignIn.phraseDoors) { saved in
+                showPhrase = false
+                model?.phraseSheetFinished(saved: saved)
+            }
+        }
         .sheet(isPresented: $showQuickForm) {
             // "Fill in a form instead" — the whole conversation's questions at
             // once; submitting fast-fills the flow's records and it resumes.
@@ -65,6 +75,7 @@ struct ElevenConversationPane: View {
                 }
             }
             m?.openDiscover = { showDiscover = true }
+            m?.makePhrase = { showPhrase = true }
             // The closing plans beat's "See the paid plans": home's plans
             // page, in the default browser — choosing a plan happens there.
             m?.openExternalURL = { url in NSWorkspace.shared.open(url) }

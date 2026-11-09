@@ -14,6 +14,8 @@ struct ElevenChatScreen: View {
     @State private var showDiscover = false
     @State private var showQuickForm = false
     @State private var showSignIn = false
+    /// 🤖 The welcome's phrase nudge: the make-a-phrase sheet, in place.
+    @State private var showPhrase = false
     /// The key/access step's "Sign in" chip presents the ordinary doors —
     /// its own model, so a sign-in taken here behaves exactly like one taken
     /// on the first-run screen (same adopt seam, same last-used marker).
@@ -57,6 +59,12 @@ struct ElevenChatScreen: View {
                 NavigationStack { SignInFirstRun(model: signIn) }
             }
         }
+        .sheet(isPresented: $showPhrase) {
+            PhraseMakeSheet(mode: .make, doors: signIn.phraseDoors) { saved in
+                showPhrase = false
+                model?.phraseSheetFinished(saved: saved)
+            }
+        }
         // The doors don't dismiss themselves (first-run swaps the whole
         // screen instead); close on a landed sign-in, and the conversation's
         // settle picks the session up from there.
@@ -77,6 +85,7 @@ struct ElevenChatScreen: View {
                 }
             }
             m?.openDiscover = { showDiscover = true }
+            m?.makePhrase = { showPhrase = true }
             // The closing plans beat's "See the paid plans": home's plans
             // page, in Safari — choosing a plan happens there, not in-app.
             m?.openExternalURL = { url in UIApplication.shared.open(url) }

@@ -25,6 +25,7 @@ import XCTest
 // between rounds, and wall time would mostly measure those sleeps.
 @MainActor
 final class FeedScaleTests: MacFeedTestCase {
+    override var containerUnderTest: Bool? { false } // the stack's lazy/eager comparison
 
     private struct Host: View {
         @ObservedObject var knobs: Knobs

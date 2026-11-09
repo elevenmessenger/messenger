@@ -19,6 +19,12 @@ extension HomeClient {
         public let token: String
         public let proof: String?
         public let created: Bool?
+
+        public init(token: String, proof: String?, created: Bool?) {
+            self.token = token
+            self.proof = proof
+            self.created = created
+        }
     }
 
     /// POST /api/siwa/verify — Apple's signed identity token in, a session

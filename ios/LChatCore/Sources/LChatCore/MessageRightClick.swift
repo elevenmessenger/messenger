@@ -29,7 +29,11 @@ struct MessageRightClick: NSViewRepresentable {
     // MessageMenuScope (issue #392).
     private func wire(_ view: RightClickCatcher, context: Context) {
         view.makeMenu = { Self.buildMenu(actions: actions, mine: mine, timestamp: timestamp) }
-        context.environment.messageMenuScope?.register(id, view)
+        let scope = context.environment.messageMenuScope
+        scope?.register(id, view)
+        // 🤖 A row can be built before it's in a window (the Mac table measures
+        // with the host that becomes its cell): claim the id when it lands.
+        view.onMovedToWindow = { [weak view] in if let view { scope?.register(id, view) } }
     }
 
     static func buildMenu(actions: MessageActions, mine: Bool, timestamp: String) -> NSMenu {
@@ -80,7 +84,7 @@ struct MessageRightClick: NSViewRepresentable {
         if let copy = actions.onCopy {
             menu.addItem(ClosureMenuItem(title: "Copy", handler: copy))
         }
-        if actions.canEdit, let edit = actions.onEdit {
+        if actions.canEditLive?() ?? actions.canEdit, let edit = actions.onEdit {
             menu.addItem(ClosureMenuItem(title: "Edit…", handler: edit))
         }
         if let mute = actions.onMutePerson {
@@ -100,7 +104,7 @@ struct MessageRightClick: NSViewRepresentable {
         }
         if let toggleTimes = actions.onToggleTimes {
             menu.addItem(.separator())
-            menu.addItem(ClosureMenuItem(title: actions.timesShown ? "Hide Times" : "Show Times",
+            menu.addItem(ClosureMenuItem(title: (actions.timesShownLive?() ?? actions.timesShown) ? "Hide Times" : "Show Times",
                                          handler: toggleTimes))
         }
         return menu
@@ -111,6 +115,11 @@ struct MessageRightClick: NSViewRepresentable {
 // only exists, hit-testing-wise, for right/ctrl-clicks.
 final class RightClickCatcher: NSView {
     var makeMenu: (() -> NSMenu)?
+    var onMovedToWindow: (() -> Void)?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { onMovedToWindow?() }
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard bounds.contains(convert(point, from: superview)) else { return nil }
@@ -156,8 +165,15 @@ public final class MessageMenuScope {
     public init() {}
 
     func register(_ id: Int64, _ view: RightClickCatcher) {
+        // 🤖 A windowless catcher (a row being measured) never displaces the
+        // one a reader can see.
+        if view.window == nil, let live = catchers[id]?.view, live.window != nil { return }
         catchers[id] = Weak(view: view)
     }
+
+    #if DEBUG
+    func _testCatcher(for id: Int64) -> RightClickCatcher? { catchers[id]?.view }
+    #endif
 
     /// Pop the message menu for `id` exactly as a right-click would.
     /// False when that message has no catcher on screen — it scrolled out of

@@ -138,6 +138,18 @@ CREATE TABLE IF NOT EXISTS revoked_link_tokens (
 -- encryption parameters. Keyed by token hash (an account merge carries them
 -- with the link_tokens rows); listed through link_tokens, so a deleted or
 -- revoked token's registration is never used, and is deleted alongside.
+-- 🤖 Phrase sign-in (phrase.go): one row per account that has a phrase. The
+-- lookup id is HKDF of the PBKDF2-600k-stretched phrase and the pubkey an
+-- Ed25519 public key — together a slow guess-checker for whoever steals this
+-- table, never a way to sign in or decrypt (docs/accounts-and-recovery.md §
+-- Phrase sign-in). user_id is UNIQUE: at most one phrase per account.
+CREATE TABLE IF NOT EXISTS phrase_logins (
+  lookup_id  TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL UNIQUE,
+  version    TEXT NOT NULL,
+  pubkey     TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS push_registrations (
   token_hash   TEXT PRIMARY KEY,
   kind         TEXT NOT NULL,
@@ -378,6 +390,10 @@ func (db *sqliteStore) mergeAccounts(survivor, absorbed string) (mergeMoved, err
 	if moved.Devices, err = move("link_tokens"); err != nil {
 		return mergeMoved{}, err
 	}
+	// 🤖 The absorbed phrase is retired, not moved (vaultStore.mergeAccounts).
+	if _, err := tx.Exec("DELETE FROM phrase_logins WHERE user_id = ?", absorbed); err != nil {
+		return mergeMoved{}, err
+	}
 	if _, err := tx.Exec("DELETE FROM users WHERE id = ?", absorbed); err != nil {
 		return mergeMoved{}, err
 	}
@@ -385,7 +401,7 @@ func (db *sqliteStore) mergeAccounts(survivor, absorbed string) (mergeMoved, err
 }
 
 // signInMethods counts every way into the account — passkeys plus SiwA,
-// email, and OIDC-provider anchors — inside the caller's transaction, so the
+// email, and OIDC-provider anchors, and 🤖 the phrase — inside the caller's transaction, so the
 // last-method guard is atomic with the delete it protects.
 func signInMethods(tx *sql.Tx, userID string) (int, error) {
 	var n int
@@ -393,8 +409,9 @@ func signInMethods(tx *sql.Tx, userID string) (int, error) {
 		  (SELECT COUNT(*) FROM credentials    WHERE user_id = ?)
 		+ (SELECT COUNT(*) FROM siwa_anchors   WHERE user_id = ?)
 		+ (SELECT COUNT(*) FROM email_anchors  WHERE user_id = ?)
-		+ (SELECT COUNT(*) FROM oidc_anchors   WHERE user_id = ?)`,
-		userID, userID, userID, userID).Scan(&n)
+		+ (SELECT COUNT(*) FROM oidc_anchors   WHERE user_id = ?)
+		+ (SELECT COUNT(*) FROM phrase_logins  WHERE user_id = ?)`,
+		userID, userID, userID, userID, userID).Scan(&n)
 	return n, err
 }
 
@@ -553,6 +570,16 @@ func (db *sqliteStore) putBlob(userID string, data []byte, ifMatch string) (vers
 		return "", false, err
 	}
 	defer tx.Rollback()
+	version, conflict, err = putBlobTx(tx, userID, data, want)
+	if err != nil || conflict {
+		return version, conflict, err
+	}
+	return version, false, tx.Commit()
+}
+
+// putBlobTx is putBlob's body inside the caller's transaction — shared with
+// 🤖 the phrase writes, whose row change must land atomically with the blob.
+func putBlobTx(tx *sql.Tx, userID string, data []byte, want int64) (version string, conflict bool, err error) {
 	var cur int64
 	if err := tx.QueryRow("SELECT COALESCE(MAX(version), 0) FROM blobs WHERE user_id = ?", userID).Scan(&cur); err != nil {
 		return "", false, err
@@ -572,7 +599,112 @@ func (db *sqliteStore) putBlob(userID string, data []byte, ifMatch string) (vers
 	); err != nil {
 		return "", false, err
 	}
-	return strconv.FormatInt(next, 10), false, tx.Commit()
+	return strconv.FormatInt(next, 10), false, nil
+}
+
+// ---- 🤖 phrase sign-in (phrase.go) -----------------------------------------------
+
+func (db *sqliteStore) phraseUser(lookupID string) (string, phraseRecord, bool, error) {
+	var uid string
+	rec := phraseRecord{LookupID: lookupID}
+	err := db.sql.QueryRow(`SELECT user_id, pubkey, version, created_at FROM phrase_logins WHERE lookup_id = ?`,
+		lookupID).Scan(&uid, &rec.Pubkey, &rec.Version, &rec.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", phraseRecord{}, false, nil
+	}
+	if err != nil {
+		return "", phraseRecord{}, false, err
+	}
+	return uid, rec, true, nil
+}
+
+func (db *sqliteStore) phraseFor(uid string) (phraseRecord, bool, error) {
+	var rec phraseRecord
+	err := db.sql.QueryRow(`SELECT lookup_id, pubkey, version, created_at FROM phrase_logins WHERE user_id = ?`,
+		uid).Scan(&rec.LookupID, &rec.Pubkey, &rec.Version, &rec.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return phraseRecord{}, false, nil
+	}
+	if err != nil {
+		return phraseRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+// setPhrase is one transaction: the lookup-id ownership check, the blob CAS,
+// then the row swap (any earlier phrase retired). Any refusal rolls the lot
+// back, so the row and the wrap can never disagree.
+func (db *sqliteStore) setPhrase(uid string, rec phraseRecord, blob []byte, ifMatch string) (string, error) {
+	want, err := strconv.ParseInt(ifMatch, 10, 64)
+	if err != nil || want < 0 {
+		return "", errBadVersion
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var owner string
+	switch err := tx.QueryRow(`SELECT user_id FROM phrase_logins WHERE lookup_id = ?`, rec.LookupID).Scan(&owner); {
+	case err == nil && owner != uid:
+		return "", errPhraseTaken
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return "", err
+	}
+	version, conflict, err := putBlobTx(tx, uid, blob, want)
+	if err != nil {
+		return "", err
+	}
+	if conflict {
+		return version, errPhraseVaultConflict
+	}
+	if _, err := tx.Exec(`DELETE FROM phrase_logins WHERE user_id = ?`, uid); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`INSERT INTO phrase_logins (lookup_id, user_id, version, pubkey, created_at) VALUES (?, ?, ?, ?, ?)`,
+		rec.LookupID, uid, rec.Version, rec.Pubkey, rec.CreatedAt); err != nil {
+		return "", err
+	}
+	return version, tx.Commit()
+}
+
+// removePhrase: the last-method guard and the blob CAS in the same
+// transaction as the delete they protect.
+func (db *sqliteStore) removePhrase(uid string, blob []byte, ifMatch string) (string, error) {
+	want, err := strconv.ParseInt(ifMatch, 10, 64)
+	if err != nil || want < 0 {
+		return "", errBadVersion
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var has int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM phrase_logins WHERE user_id = ?`, uid).Scan(&has); err != nil {
+		return "", err
+	}
+	if has == 0 {
+		return "", errNoPhrase
+	}
+	n, err := signInMethods(tx, uid)
+	if err != nil {
+		return "", err
+	}
+	if n <= 1 {
+		return "", errLastMethod
+	}
+	version, conflict, err := putBlobTx(tx, uid, blob, want)
+	if err != nil {
+		return "", err
+	}
+	if conflict {
+		return version, errPhraseVaultConflict
+	}
+	if _, err := tx.Exec(`DELETE FROM phrase_logins WHERE user_id = ?`, uid); err != nil {
+		return "", err
+	}
+	return version, tx.Commit()
 }
 
 // listBlobVersions returns the retained versions, newest first.

@@ -58,7 +58,7 @@ final class HomeSignInModel: ObservableObject {
     /// under the web's key name so the rule reads across: the last-used
     /// method leads the doors next time (a future "Sign-in options" surface
     /// reads the same marker).
-    enum SignInMethod: String { case passkey, apple, email, google, microsoft, github }
+    enum SignInMethod: String { case passkey, apple, email, google, microsoft, github, phrase }
     static let lastSignInKey = "home_last_signin"
     static var lastSignIn: SignInMethod? {
         UserDefaults.standard.string(forKey: lastSignInKey).flatMap(SignInMethod.init(rawValue:))
@@ -98,6 +98,7 @@ final class HomeSignInModel: ObservableObject {
         sessionWatch = NotificationCenter.default.publisher(for: HomeSessionStore.didChange)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.reloadSessionFlags() } }
+        refreshSealedOptions()
     }
 
     private func reloadSessionFlags() {
@@ -105,6 +106,80 @@ final class HomeSignInModel: ObservableObject {
         sessionExists = session != nil
         sessionSealed = session.map { $0.dek == nil } ?? false
         removedNotice = HomeRemoval.wasRemoved
+        refreshSealedOptions()
+    }
+
+    /// 🤖 What the sealed landing offers besides approving from a device: a
+    /// phrase wrap (decision 4 — "Use a secure phrase" shows only when the
+    /// account has one; home's anchors listing AND the vault's wrap agree).
+    @Published private(set) var sealedPhrase = false
+
+    /// The in-flight read — every session change starts a new one, and an
+    /// older answer (for an account since signed out of) must never land last.
+    private var sealedOptionsTask: Task<Void, Never>?
+
+    func refreshSealedOptions() {
+        sealedOptionsTask?.cancel()
+        guard sessionSealed, let token = HomeSessionStore.load()?.token else {
+            sealedOptionsTask = nil
+            sealedPhrase = false
+            return
+        }
+        sealedOptionsTask = Task {
+            let options = await HomeSync.sealedOptions(token: token)
+            guard !Task.isCancelled else { return }
+            sealedPhrase = options.phrase
+        }
+    }
+
+    // ---- 🤖 phrase sign-in (LChatCore Phrase / HomePhrase) -------------------
+
+    /// A meaningful arrival earns a beat: the field's "Unlocking your
+    /// spaces…" reads before the landing replaces it (home.js PHRASE_BEAT_MS).
+    private static let phraseBeat: Duration = .milliseconds(900)
+
+    /// The door (A, D): sign in with the phrase, then open the saved spaces
+    /// with its wrap — the same landing every other door gets. Throws the
+    /// PhraseError the entry field turns into its inline line.
+    func signInWithPhrase(_ canonical: String, into app: AppState) async throws {
+        let floor = Task { try? await Task.sleep(for: Self.phraseBeat) }
+        let keys = try await HomeSync.derivePhrase(canonical)
+        let fin = try await HomeClient().phraseLogin(keys)
+        HomeCeremonyProof.note(fin.proof)
+        phase = .syncing
+        // The phrase's own wrap first; a phrase wrap can't be forged without
+        // the phrase, so the DEK is trusted like a passkey's.
+        if let fetch = try? await HomeClient().fetchBlob(token: fin.token),
+           let opened = Phrase.open(fetch.bytes, keys: keys) {
+            HomeDeviceKey.trust(opened.dek)
+            await floor.value
+            adopt(HomeSession(token: fin.token, credentialID: "", dek: opened.dek), method: .phrase)
+            phase = mergeVault(opened.contents, into: app)
+            return
+        }
+        // Signed in, but this phrase holds no wrap here: land it like an
+        // identity door (this device's own wrap, a fresh vault, or sealed).
+        await floor.value
+        phase = await finishAnchor(HomeClient.AnchorFinish(token: fin.token, proof: fin.proof, created: false),
+                                   method: .phrase, into: app)
+    }
+
+    /// The sealed landing's phrase (F): open THIS account's stored vault with
+    /// it — no phrase ceremony; the wrap opening is the check.
+    func unlockWithPhrase(_ canonical: String, into app: AppState) async throws {
+        guard let token = HomeSessionStore.load()?.token else { throw PhraseError.failed(0, "") }
+        let floor = Task { try? await Task.sleep(for: Self.phraseBeat) }
+        let keys = try await HomeSync.derivePhrase(canonical)
+        let opened = try await HomeSync.unlockWithPhrase(keys, token: token)
+        await floor.value
+        adopt(HomeSession(token: token, credentialID: "", dek: opened.dek), method: nil)
+        phase = mergeVault(opened.contents, into: app)
+    }
+
+    /// The confirm step's doors on iPhone: the passkey sheet from the key
+    /// window, Apple's own native sheet.
+    var phraseDoors: PhraseConfirmDoors {
+        PhraseConfirmDoors(passkeyAnchor: { Self.keyWindow() }, apple: .native)
     }
 
     /// The sealed landing's "Approve from a device you already use".
@@ -140,8 +215,17 @@ final class HomeSignInModel: ObservableObject {
         phase = .working
         do {
             let result = try await HomeAuth(anchor: anchor).signIn()
+            HomeCeremonyProof.note(result.proof)
             phase = .syncing // the sheet is down; the blob fetch + restore runs
             phase = try await restore(result, into: app)
+        } catch HomeAuthError.signedInWithoutPRF(let token, let proof) {
+            // 🤖 A key that signs in but can't unlock (no PRF): signed in is
+            // still signed in — land it like an identity door (this device's
+            // own wrap, or the sealed landing: approve, or a phrase).
+            HomeCeremonyProof.note(proof)
+            phase = .syncing
+            phase = await finishAnchor(HomeClient.AnchorFinish(token: token, proof: proof, created: false),
+                                       method: .passkey, into: app)
         } catch let e as ASAuthorizationError {
             // The user backed out of the system sheet — quietly return to the
             // first-run choices rather than showing an error. Everything else
@@ -181,9 +265,9 @@ final class HomeSignInModel: ObservableObject {
     /// Session adoption — the ONE seam every door funnels a finished sign-in
     /// through (passkey ceremony finish, Apple verify, email verify): the
     /// same Keychain write, the published flag every surface watches, and
-    /// the last-used marker the first-run doors re-order by. The ceremony
-    /// proof is only ever used transiently by its caller and never stored,
-    /// matching the web.
+    /// the last-used marker the first-run doors re-order by. 🤖 The ceremony
+    /// proof each door returns goes to HomeCeremonyProof (memory only, five
+    /// minutes) — making a phrase spends one; it is never stored.
     private func adopt(_ session: HomeSession, method: SignInMethod?) {
         HomeSessionStore.save(session)
         sessionExists = true
@@ -199,7 +283,7 @@ final class HomeSignInModel: ObservableObject {
         // nil) is a person unlocking HERE — the only kind that may bring back
         // a device removed in "Your devices" (HomeDeviceRemoval).
         if session.dek != nil, session.fresh != true {
-            let explicit = method == nil || method == .passkey
+            let explicit = method == nil || method == .passkey || method == .phrase
             Task { await HomeSync.ensureDeviceWrap(session: session, explicit: explicit) }
         }
         // Signed in again: the "this device was removed" note has done its job.
@@ -234,6 +318,7 @@ final class HomeSignInModel: ObservableObject {
         phase = .working
         do {
             let result = try await HomeAuth(anchor: anchor).register()
+            HomeCeremonyProof.note(result.proof)
             let contents = HomeVault.Contents(v: 1, servers: Self.vaultServers(from: app.instances))
             let sealed = try HomeVault.sealFresh(contents, credentialID: result.credentialID,
                                                  prf: result.prf)
@@ -287,6 +372,7 @@ final class HomeSignInModel: ObservableObject {
             }
             do {
                 let fin = try await HomeClient().siwaVerify(identityToken: idToken, nonce: nonce)
+                HomeCeremonyProof.note(fin.proof)
                 // The DEK-sync use-gate (#1089, flag-gated): the assertion
                 // that just verified is exactly the "fresh SiwA assertion"
                 // the synced item's release requires. When the iCloud-synced
@@ -443,6 +529,7 @@ final class HomeSignInModel: ObservableObject {
     /// with approve-from-a-device (or a passkey) as the unlock.
     private func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod,
                               into app: AppState) async -> Phase {
+        HomeCeremonyProof.note(fin.proof) // 🤖 kept for adding a way in (a phrase)
         let landing: HomeSync.AnchorLanding
         do {
             landing = try await HomeSync.landAnchor(token: fin.token, created: fin.created == true)
@@ -706,6 +793,10 @@ struct SignInDoors: View {
     // One door at a time: the demoted doors unfold behind this.
     @State private var showAllDoors = false
     @FocusState private var focus: EmailStep?
+    // 🤖 The phrase door's sheet (A/D), and the sealed landing's phrase field
+    // unfolded in place (F).
+    @State private var phraseSheet = false
+    @State private var sealedPhraseOpen = false
 
     var body: some View {
         Group {
@@ -730,6 +821,14 @@ struct SignInDoors: View {
         // client id) — fetched once per screen; until it lands the three
         // fixed doors stand alone, same as an older server.
         .task { await model.refreshDoors() }
+        .onChange(of: model.sessionSealed) { _, sealed in if !sealed { sealedPhraseOpen = false } }
+        // 🤖 "Use a secure phrase" (A/D): the field as a sheet, a SecureField
+        // with the .password content type so AutoFill offers the saved phrase.
+        .sheet(isPresented: $phraseSheet) {
+            PhraseSignInSheet { canonical in
+                try await model.signInWithPhrase(canonical, into: app)
+            }
+        }
     }
 
     // ---- the doors ----------------------------------------------------------
@@ -740,7 +839,10 @@ struct SignInDoors: View {
     /// sign-in the passkey leads regardless: it is the one door that
     /// actually opens the backup.
     private var doorOrder: [HomeSignInModel.SignInMethod] {
-        var order: [HomeSignInModel.SignInMethod] = [.apple, .email, .passkey]
+        // 🤖 The phrase joins the first group, after email — the ways that
+        // don't depend on a big platform (mockup A); it leads only as
+        // last-used, like every door.
+        var order: [HomeSignInModel.SignInMethod] = [.apple, .email, .phrase, .passkey]
         if model.oidcDoors?.githubClientID?.isEmpty == false { order.append(.github) }
         if model.oidcDoors?.microsoft == true { order.append(.microsoft) }
         if model.oidcDoors?.google == true { order.append(.google) }
@@ -763,8 +865,27 @@ struct SignInDoors: View {
     // is open.
     private var landed: some View {
         VStack(spacing: 12) {
-            if model.sessionSealed {
+            if model.sessionSealed && sealedPhraseOpen {
+                // 🤖 F: the phrase field has the card to itself; Cancel folds it.
+                PhraseEntryView(showsHeading: false) { canonical in
+                    try await model.unlockWithPhrase(canonical, into: app)
+                }
+                Button(PhraseCopy.t("sealed.cancel")) { sealedPhraseOpen = false }
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 44)
+            } else if model.sessionSealed {
                 ApproveFromDeviceDoor(model: model, requester: model.approval) {
+                    // 🤖 "Use a secure phrase" is the second door — only when
+                    // the account has one (decision 4).
+                    if model.sealedPhrase {
+                        Button {
+                            sealedPhraseOpen = true
+                        } label: {
+                            Label(PhraseCopy.t("sealed.phrase"), systemImage: "character.textbox")
+                        }
+                        .buttonStyle(DoorButtonStyle(prominent: false))
+                        .disabled(model.phase.busy)
+                    }
                     door(.passkey, leading: false)
                 }
             }
@@ -862,6 +983,15 @@ struct SignInDoors: View {
                     }
                     Text(leading || model.sessionSealed ? passkeyLeadLabel : "Sign in with a passkey")
                 }
+            }
+            .buttonStyle(DoorButtonStyle(prominent: leading))
+            .disabled(model.phase.busy)
+        case .phrase:
+            Button {
+                tapped = .phrase
+                phraseSheet = true
+            } label: {
+                Label(PhraseCopy.t("door.phrase"), systemImage: "character.textbox")
             }
             .buttonStyle(DoorButtonStyle(prominent: leading))
             .disabled(model.phase.busy)
@@ -1118,26 +1248,53 @@ struct ApproveDeviceSheet: View {
     }
 }
 
-// 🤖 Your devices — the account menu's list of every device that can open
-// the saved spaces (LChatCore HomeDevicesView). Removing THIS iPhone is
-// signing out, which RootView owns (with its only-way-in confirmation).
-struct YourDevicesSheet: View {
+// 🤖 Ways to unlock (was "Your devices") — the account menu's inset grouped
+// list of everything that opens the saved spaces: devices, keys in a
+// password manager, the phrase (LChatCore WaysToUnlockView, which also runs
+// Add / Replace / Remove a phrase). Removing THIS iPhone is signing out,
+// which RootView owns (with its only-way-in confirmation).
+struct WaysToUnlockSheet: View {
+    var doors: PhraseConfirmDoors
     var onSignOutHere: () -> Void
     @StateObject private var model = HomeDevicesModel()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
+            WaysToUnlockView(model: model, doors: doors, onSignOutHere: onSignOutHere)
+                .refreshable { await model.load() }
+                .navigationTitle(PhraseCopy.t("manage.title"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
+// 🤖 "Use a secure phrase" (A/D) — the one masked field in a sheet titled
+// "Your phrase". A landed sign-in closes it; the first-run screen behind
+// carries on exactly as for every other door.
+struct PhraseSignInSheet: View {
+    var signIn: (String) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
             ScrollView {
-                HomeDevicesView(model: model, onSignOutHere: onSignOutHere)
-                    .padding()
+                PhraseEntryView { canonical in
+                    try await signIn(canonical)
+                    dismiss()
+                }
+                .padding(20)
             }
-            .refreshable { await model.load() }
-            .navigationTitle("Your devices")
+            .navigationTitle(PhraseCopy.t("signin.label"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(PhraseCopy.t("card.cancel")) { dismiss() }
                 }
             }
         }
