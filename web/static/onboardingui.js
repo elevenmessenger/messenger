@@ -147,6 +147,8 @@ export async function maybeStartWelcome() {
       inviterName,
       adminName: (adminEntry && adminEntry.label) || "",
       openPendingThread,
+      // 🤖 "Tom joined" into the inviter's DM once the joiner has a name.
+      arrived: dm ? () => verbs.announceArrival(dm.id) : null,
       openGroups,
       openDiscover: () => showDiscover(),
       // The finish's "Open the app" chip — the space menu's hand-over.
