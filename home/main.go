@@ -92,6 +92,9 @@ type Server struct {
 	// pow gates space creation behind hashcash when LCHAT_POW_BITS > 0
 	// (pow.go); nil = no gate.
 	pow *powGate
+	// spaceInvites verifies operator-minted space invites (spaceinvite.go);
+	// nil = LCHAT_HOME_SPACE_INVITE_KEY unset, every invite invalid.
+	spaceInvites *spaceInviteSigner
 	// demo is the account-free demo-space surface and its abuse gates
 	// (demo.go); nil = demos not offered here (LCHAT_HOME_DEMO unset).
 	demo *demoGate
@@ -133,6 +136,11 @@ type Server struct {
 }
 
 func main() {
+	// 🤖 `home space-invite …` mints a space invite and exits (spaceinvite.go).
+	if len(os.Args) > 1 && os.Args[1] == "space-invite" {
+		runSpaceInviteCmd(os.Args[2:])
+		return
+	}
 	addr := flag.String("addr", envOr("ADDR", ":1748"), "listen address (env: ADDR)")
 	dbPath := flag.String("db", envOr("LCHAT_HOME_DB", "home.db"), "path to SQLite database file (env: LCHAT_HOME_DB)")
 	origin := flag.String("origin", envOr("LCHAT_HOME_ORIGIN", "http://localhost:1748"),
@@ -261,6 +269,12 @@ func main() {
 		s.regions, s.defaultRegion = regions, defaultCode
 		s.cloud = s.cloudForRegion(defaultCode)
 		log.Printf("space provisioning across %d regions (default %s)", len(regions), defaultCode)
+	}
+	if signer, err := newSpaceInviteSigner(os.Getenv("LCHAT_HOME_SPACE_INVITE_KEY")); err != nil {
+		log.Fatalf("space invites: %v", err)
+	} else if signer != nil {
+		s.spaceInvites = signer
+		log.Printf("space invites accepted")
 	}
 	if bits, _ := strconv.Atoi(envOr("LCHAT_POW_BITS", "0")); bits > 0 {
 		s.pow = newPowGate(bits, s.keys)
@@ -539,6 +553,10 @@ func (s *Server) handler() http.Handler {
 	// server doesn't offer it (public — it reveals only whether the feature is on).
 	mux.HandleFunc("GET /api/features", s.featuresHandler)
 	mux.HandleFunc("POST /api/spaces", s.rateLimited(s.createSpaceHandler))
+	// 🤖 Space invites: the landing page (/s/<code>, the same page — the
+	// client reads the path) and its public validity check.
+	mux.HandleFunc("GET /s/{code}", s.serveSpaceInvitePage)
+	mux.HandleFunc("GET /api/space-invites/{code}", s.rateLimited(s.spaceInviteCheckHandler))
 	// The pay-before-create claim (provision.go), kept only to DRAIN checkouts
 	// paid before creation stopped taking payment — the mint is gone.
 	// Rate-limited: it dials Stripe and can provision.
@@ -643,12 +661,23 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// serveSpaceInvitePage serves the ordinary home page at /s/<code>; home.js
+// reads the code from the path (spaceinvite.go has the design).
+func (s *Server) serveSpaceInvitePage(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r)
+}
+
 func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 	// "GET /" matches everything; only the exact root serves the page.
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
 		return
 	}
+	s.renderPage(w, r)
+}
+
+// renderPage writes the home page with its CSP — shared by / and /s/<code>.
+func (s *Server) renderPage(w http.ResponseWriter, r *http.Request) {
 	// The page's one inline script — the pre-paint boot gate — is allowed by
 	// its content hash (pageHashes, computed from the served bytes at boot).
 	// connect-src admits https: beyond 'self' for exactly one client-side

@@ -174,6 +174,35 @@ function fmtBytes(n) {
 // /api/features). The create-a-space controls only appear when it's both
 // enabled here and you're signed in.
 let spacesEnabled = false;
+
+// 🤖 Space invites (home/spaceinvite.go; mockup flow 1). An operator sends
+// <home>/s/<code>[#Name]: the one door a brand-new person has to creating a
+// space (otherwise you need a space first). The code is lifted off the path
+// into sessionStorage at load — so it survives a same-tab sign-in round trip
+// (Apple, Google…) — and the path goes back to "/". The #Name is display-
+// only and never reaches a server.
+const SPACE_INVITE_KEY = "home_space_invite";
+let spaceInvite = (() => {
+  const m = /^\/s\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\/?$/.exec(location.pathname);
+  if (m) {
+    let name = "";
+    try {
+      // eslint-disable-next-line no-control-regex
+      name = decodeURIComponent(location.hash.slice(1)).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 32);
+    } catch { /* a malformed name just drops */ }
+    const v = { code: m[1], name };
+    try { sessionStorage.setItem(SPACE_INVITE_KEY, JSON.stringify(v)); } catch { /* this tab only */ }
+    history.replaceState(null, "", "/");
+    return v;
+  }
+  try { return JSON.parse(sessionStorage.getItem(SPACE_INVITE_KEY) || "null"); } catch { return null; }
+})();
+let spaceInviteOpened = false; // the create opens once per page load
+function dropSpaceInvite() {
+  spaceInvite = null;
+  try { sessionStorage.removeItem(SPACE_INVITE_KEY); } catch { /* gone with the tab */ }
+  document.querySelector("main.card").classList.remove("space-inviting");
+}
 // provisioned: host → row from GET /api/spaces — which listed spaces THIS
 // account created, plus their entitlement. billingEnabled mirrors the
 // provisioner's flag; both drive the quiet Upgrade affordance + Supporter
@@ -4738,6 +4767,38 @@ function showVault() {
   const claiming = !!claimLinkHost;
   consumeClaimLink();
   if (!claiming) consumeMakePhraseLink(); // 🤖 one deep link per render
+  // 🤖 Signed in with a space invite in hand: the create is the next step,
+  // once (Back from it lands on the list like any create).
+  if (spaceInvite && !spaceInviteOpened && !claiming) {
+    spaceInviteOpened = true;
+    openCreate();
+  }
+}
+
+// 🤖 paintSpaceInvite: the signed-out card for /s/<code> — who it's for (when
+// the link names them), what Eleven is, and the doors below as usual.
+// Checked first: a dead invite says so here, before anyone signs in for it.
+async function paintSpaceInvite() {
+  if (!spaceInvite || joinContext()) return;
+  let check = null;
+  try { check = await (await fetch("/api/space-invites/" + encodeURIComponent(spaceInvite.code))).json(); } catch { /* offline: try at create */ }
+  if (check && !check.ok) {
+    dropSpaceInvite();
+    setStatus(check.reason === "expired"
+      ? "This space invite has expired. Ask whoever sent it for a new one."
+      : check.reason === "unavailable"
+        ? "This home server doesn't create spaces."
+        : "That space invite link isn't valid. Ask whoever sent it for a new one.", "error");
+    return;
+  }
+  document.querySelector("main.card").classList.add("space-inviting");
+  $("join-head").classList.remove("hidden");
+  $("join-title").textContent = spaceInvite.name
+    ? "Hi " + spaceInvite.name + " — you're invited to start a space"
+    : "You're invited to start a space";
+  $("join-sub").textContent = "A private group chat for your people, locked with a key only your members hold. Free, with no ads. Sign in to make yours.";
+  $("join-sub").classList.remove("hidden");
+  $("demo-offer").classList.add("hidden");
 }
 
 // refreshProvisioned learns which spaces this account created and their
@@ -5512,6 +5573,7 @@ async function requestSpace() {
   // conversation instead of a form field on the way in. Home learns the name
   // when the space's key is added to this account (the enrol payload's entry).
   const body = { ...(proof || {}) };
+  if (spaceInvite) body.invite = spaceInvite.code; // the operator's space invite, for a first space
   const res = await fetch("/api/spaces", {
     method: "POST",
     headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
@@ -5519,6 +5581,7 @@ async function requestSpace() {
   });
   const reply = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (reply.error === "invite_invalid") dropSpaceInvite(); // its message says what to do
     // Structured errors carry a member-facing message (at capacity, the free
     // pool paused, an operator quota) — shown as-is. None of them is ever
     // "pay to create": every space is born free.
@@ -5750,7 +5813,16 @@ function ensureFader() {
       $("create-back").classList.add("hidden");
       return requestSpace();
     },
-    onReady: (r) => showNewSpaceResult(r.setupLink),
+    onReady: (r) => {
+      showNewSpaceResult(r.setupLink);
+      // 🤖 A space invite's create goes straight on into setting the space
+      // up, after the "ready" beat — the one-time setup link is never left
+      // sitting on a screen to be lost (review P0-2).
+      if (spaceInvite && r.setupLink) {
+        dropSpaceInvite();
+        setTimeout(() => location.assign(r.setupLink.replace("/join/setup#", "/join/setup?src=home#")), 1200);
+      }
+    },
     // Every failure is a plain inline error with a way back — never a plan
     // screen: creating a space is never gated on paying. (Plans come up at
     // the END of Eleven's setup conversation, inside the new space.)
@@ -6160,6 +6232,8 @@ if (claimLinkHost && !(state.token && state.dek)) {
 // Eleven's own hosting — the display half of the redirect guard), and the "…"
 // menu (renderJoinCard).
 if (joinReturnURL()) renderJoinCard();
+// 🤖 …or from an operator's space invite (/s/<code>): the "start a space" card.
+else if (spaceInvite) paintSpaceInvite();
 
 if (window.PublicKeyCredential) {
   // The passkey controls get pre-fetched ceremony options, so a click reaches

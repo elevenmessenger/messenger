@@ -186,6 +186,7 @@ func (s *s3Store) tokenKey(h string) string  { return s.prefix + "tokens/" + h }
 func (s *s3Store) siwaKey(h string) string   { return s.prefix + "siwa/" + h }
 func (s *s3Store) emailKey(h string) string  { return s.prefix + "emails/" + h }
 func (s *s3Store) phraseKey(h string) string { return s.prefix + "phrase/" + h }
+func (s *s3Store) spaceInviteKey(nonce string) string { return s.prefix + "spaceinvites/" + nonce }
 
 // oidcKey namespaces per provider — the pointer-prefix twin of the
 // oidc_anchors (provider, sub_hash) key. provider is always an in-code name
@@ -517,6 +518,31 @@ func (s *s3Store) createUser(uid string) error {
 		return nil
 	default:
 		return fmt.Errorf("s3 create user: HTTP %d: %s", res.status, truncate(res.body))
+	}
+}
+
+// redeemSpaceInvite: a write-once pointer spaceinvites/<nonce> → uid. The
+// create-only PUT is the single-use guard; losing the race just means reading
+// back who won.
+func (s *s3Store) redeemSpaceInvite(nonce, uid string) (string, error) {
+	res, err := s.c.do("PUT", s.spaceInviteKey(nonce), nil, map[string]string{"If-None-Match": "*"}, []byte(uid))
+	if err != nil {
+		return "", err
+	}
+	switch res.status {
+	case http.StatusOK:
+		return uid, nil
+	case http.StatusConflict, http.StatusPreconditionFailed:
+		owner, found, err := s.getPointer(s.spaceInviteKey(nonce))
+		if err != nil {
+			return "", err
+		}
+		if !found {
+			return "", fmt.Errorf("s3 space invite %s: lost race but no owner", nonce)
+		}
+		return owner, nil
+	default:
+		return "", fmt.Errorf("s3 redeem space invite: HTTP %d: %s", res.status, truncate(res.body))
 	}
 }
 
