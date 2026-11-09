@@ -58,6 +58,8 @@ public final class ElevenConversationModel: ObservableObject {
     /// The finish chip's Admin hop: open (creating if needed) the Admin app
     /// thread — the host owns thread creation and navigation.
     public var openAdmin: (() -> Void)?
+    /// 🤖 Setup's "Invite people" chip: the host presents its invite sheet.
+    public var openInvite: (() -> Void)?
     /// The welcome finish's "Browse open groups" chip — the host presents the
     /// Discover surface (the twin of the web's showDiscover).
     public var openDiscover: (() -> Void)?
@@ -662,6 +664,9 @@ extension ElevenConversationModel: FlowIO {
             return .null
         case "openAdmin":
             openAdmin?()
+            return .null
+        case "openInvite":
+            openInvite?()
             return .null
         case "openDiscover":
             openDiscover?()

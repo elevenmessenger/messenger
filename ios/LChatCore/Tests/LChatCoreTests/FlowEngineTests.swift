@@ -165,6 +165,10 @@ final class FlowEngineTests: XCTestCase {
         let allChips = io.transcript.flatMap { $0.chips ?? [] }.map(\.label)
         XCTAssertFalse(allChips.contains("Take the tour"))
         XCTAssertTrue(allChips.contains("Open admin"))
+        // 🤖 Review P1-9: inviting people is one tap from "That's it".
+        XCTAssertTrue(allChips.contains("Invite people"))
+        await io.tap("Invite people")
+        XCTAssertTrue(io.verbLog.contains { $0.0 == "openInvite" })
     }
 
     // MARK: Eleven's closing plans beat (twin of the JS plans-beat tests)

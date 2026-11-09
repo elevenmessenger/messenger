@@ -553,7 +553,10 @@ export default {
         {
           text: [
             "That's it — {space.name|your space} is ready! 🎉\n\n",
-            "Everything we just set up lives in your Admin panel — invite links, the space's name and photo, who can invite. Type `/admin` anywhere to open it; it's yours alone as this space's admin.",
+            // 🤖 The admin's real next job is bringing people in (review
+            // P1-9): the old line sent them to Admin for "invite links",
+            // which live under New chat → Invite someone instead.
+            "Next, bring your people in — tap Invite people below. Everything else we set up (the space's name and photo, who can invite) lives in your Admin panel: type `/admin` anywhere to open it. It's yours alone as this space's admin.",
             // The one honest parting warning for an admin who chose "Not now":
             // plain consequences, no mechanism talk, and the way out right
             // there. Gated on canEnrol — a self-hosted admin has no sign-in
@@ -574,6 +577,9 @@ export default {
         // These chips stay live (advancing:false) through the plans beat and
         // after the flow ends; the completion poll picks a sign-in up even then.
         { if: { all: ["!vars.backedUp", "bridge.canEnrol"] }, label: "Sign in", advancing: false, effect: { verb: "savePasskey" } },
+        // 🤖 The invite sheet (web: New chat → Invite someone; native: the
+        // same sheet as the compose menu's).
+        { label: "Invite people", advancing: false, effect: { verb: "openInvite" } },
         // Native hops threads too (the conversation model's openAdmin verb).
         { label: "Open admin", advancing: false, effect: { verb: "openAdmin" } },
         // The tour is the web's guided overlay — web-only for now.

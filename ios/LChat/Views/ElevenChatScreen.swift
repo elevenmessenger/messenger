@@ -12,6 +12,7 @@ struct ElevenChatScreen: View {
     @Binding var path: [Route]
     @State private var model: ElevenConversationModel?
     @State private var showDiscover = false
+    @State private var showInvite = false
     @State private var showQuickForm = false
     @State private var showSignIn = false
     /// 🤖 The welcome's phrase nudge: the make-a-phrase sheet, in place.
@@ -59,6 +60,16 @@ struct ElevenChatScreen: View {
                 NavigationStack { SignInFirstRun(model: signIn) }
             }
         }
+        .sheet(isPresented: $showInvite) {
+            NavigationStack {
+                InviteSomeoneView(store: store) { _ in showInvite = false }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showInvite = false }
+                        }
+                    }
+            }
+        }
         .sheet(isPresented: $showPhrase) {
             PhraseMakeSheet(mode: .make, doors: signIn.phraseDoors) { saved in
                 showPhrase = false
@@ -85,6 +96,7 @@ struct ElevenChatScreen: View {
                 }
             }
             m?.openDiscover = { showDiscover = true }
+            m?.openInvite = { showInvite = true }
             m?.makePhrase = { showPhrase = true }
             // The closing plans beat's "See the paid plans": home's plans
             // page, in Safari — choosing a plan happens there, not in-app.
