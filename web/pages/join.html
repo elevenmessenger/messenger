@@ -125,6 +125,16 @@
      the URL fragment. data-store-url is per-instance config (LCHAT_APP_STORE_URL),
      empty when no app link is configured. 🤖 Now the fallback: self-hosts with
      no home server, and the device/adopt kinds. -->
+<!-- 🤖 Opened inside an app's built-in browser (join.js showInApp). -->
+<template id="inapp-tpl">
+  <div class="onboard-icon">🧭</div>
+  <h1 id="inapp-title">Open this in your browser to join</h1>
+  <p id="inapp-sub"></p>
+  <div class="row"><button id="inapp-copy">Copy the link</button></div>
+  <p id="inapp-status" class="welcome-caveat" role="status" aria-live="polite"></p>
+  <div class="row"><button id="inapp-here" class="secondary">Continue here anyway</button></div>
+</template>
+
 <template id="welcome-tpl" data-store-url="__APP_STORE_URL__">
   <img id="welcome-photo" class="onboard-photo hidden" alt="" />
   <div class="onboard-icon" id="welcome-icon">💬</div>

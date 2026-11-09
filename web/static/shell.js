@@ -176,7 +176,6 @@ import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges, setSpaceName } from "/static/backup.js";
 import { homeOrigin } from "/static/homeorigin.js";
 import {
-  needsHomeScreen,
   pushAvailable,
   pushEnabled,
   pushDenied,
@@ -1005,9 +1004,12 @@ function route() {
   // An already-signed-in space needs no handoff, but still consumes home's
   // one-shot marker so signing out later cannot unexpectedly trigger one.
   if (autoRestoreRequested(location.search)) consumeAutoRestoreMarker();
-  if (needsHomeScreen() && localStorage.getItem("lchat_a2hs") !== "done") {
-    return showA2HS(boot);
-  }
+  // 🤖 No "Add to Home Screen" gate here any more (onboarding review P0-5).
+  // It interrupted a fresh joiner between "Plugging in…" and Eleven's hello,
+  // and its instructions dead-ended: a Home Screen web app has its own
+  // storage, so "open it from your Home Screen, then paste your invite link"
+  // met an invite this browser had already used. iPhone joiners are pointed
+  // at the Eleven app instead (the welcome's finish), which does notify.
   boot();
 }
 
@@ -9087,17 +9089,6 @@ function showNoInvite() {
     // can't run): the join form is the only door — show it up front.
     showJoinForm();
   }
-}
-
-function showA2HS(done) {
-  hideLoading();
-  app.innerHTML = "";
-  app.appendChild(tpl("a2hs-tpl"));
-  document.getElementById("a2hs-continue").onclick = () => {
-    localStorage.setItem("lchat_a2hs", "done");
-    app.innerHTML = "";
-    done();
-  };
 }
 
 // ---- helpers ------------------------------------------------------------
