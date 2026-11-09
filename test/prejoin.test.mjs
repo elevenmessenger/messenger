@@ -66,7 +66,7 @@ test("round trip: stash then read back on a genuine return", () => {
   const stored = prejoinStash({ frag: "e1.SECRET~Ann~bkey", nonce: "n0nce", now });
   const r = readPrejoinReturn({ search: "?su=n0nce", storedJSON: stored, now: now + 5000 });
   assert.deepEqual(r, {
-    returned: true, signedUp: true, anon: false, keyReady: false, home: "", frag: "e1.SECRET~Ann~bkey", lost: "",
+    returned: true, signedUp: true, anon: false, app: false, keyReady: false, home: "", frag: "e1.SECRET~Ann~bkey", lost: "",
   });
 });
 
@@ -86,13 +86,16 @@ test("readPrejoinReturn: key, home and anon marks", () => {
   assert.equal(at("?su=n&home=javascript:alert(1)").home, "");
   // Anonymous: returned (claim), but not signed up, no key, no home.
   const anon = at("?su=n&anon=1&key=1&home=" + encodeURIComponent("https://alt.example.org"));
-  assert.deepEqual(anon, { returned: true, signedUp: false, anon: true, keyReady: false, home: "", frag: "f", lost: "" });
+  assert.deepEqual(anon, { returned: true, signedUp: false, anon: true, app: false, keyReady: false, home: "", frag: "f", lost: "" });
+  // 🤖 The app handoff: returned (the invite is recovered), nothing else.
+  const app = at("?su=n&app=1&key=1&home=" + encodeURIComponent("https://alt.example.org"));
+  assert.deepEqual(app, { returned: true, signedUp: false, anon: false, app: true, keyReady: false, home: "", frag: "f", lost: "" });
   // Marks without the nonce count for nothing.
   assert.equal(readPrejoinReturn({ search: "?anon=1&key=1", storedJSON: stored, now }).returned, false);
   assert.equal(readPrejoinReturn({ search: "?su=forged&key=1", storedJSON: stored, now }).keyReady, false);
 });
 
-const NONE = { returned: false, signedUp: false, anon: false, keyReady: false, home: "", frag: "", lost: "" };
+const NONE = { returned: false, signedUp: false, anon: false, app: false, keyReady: false, home: "", frag: "", lost: "" };
 // 🤖 A ?su= return that can't finish still says WHY (lost), so the page can
 // tell the person to open the invite again instead of blaming the link.
 const MISSING = { ...NONE, lost: "missing" };

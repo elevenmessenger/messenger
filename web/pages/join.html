@@ -125,6 +125,18 @@
      the URL fragment. data-store-url is per-instance config (LCHAT_APP_STORE_URL),
      empty when no app link is configured. 🤖 Now the fallback: self-hosts with
      no home server, and the device/adopt kinds. -->
+<!-- 🤖 "Use the Eleven app instead" from the home join card (join.js
+     showAppHandoff): copy the invite, get or open the app. -->
+<template id="handoff-tpl">
+  <div class="onboard-icon">📲</div>
+  <h1 id="handoff-title">Join in the Eleven app</h1>
+  <p id="handoff-sub"></p>
+  <div class="row"><button id="handoff-get">Copy invite and get the app</button></div>
+  <p id="handoff-status" class="welcome-caveat" role="status" aria-live="polite"></p>
+  <div class="row"><button id="handoff-open" class="secondary">I have the app — open it</button></div>
+  <div class="row"><button id="handoff-web" class="secondary">Join here in the browser instead</button></div>
+</template>
+
 <!-- 🤖 Opened inside an app's built-in browser (join.js showInApp). -->
 <template id="inapp-tpl">
   <div class="onboard-icon">🧭</div>

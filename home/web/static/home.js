@@ -334,7 +334,7 @@ function takeJoinHere() {
 // the space's silent save (/enroll's session reuse) only works then. A
 // fresh account's key that has no list written under it yet is parked
 // for that save (sessionreuse.js § PENDING_KEYS_KEY).
-function consumeJoinReturn({ anon = false } = {}) {
+function consumeJoinReturn({ anon = false, app = false } = {}) {
   if (!joinSeenHere) return false;
   if (joinDeclined) return false;
   // 🤖 Another tab swapped the pending invite since this tab started: ask,
@@ -345,6 +345,9 @@ function consumeJoinReturn({ anon = false } = {}) {
   if (taken.lapsed) lapsedJoin = taken.lapsed;
   if (!taken.live) return false;
   const url = taken.live.url;
+  // 🤖 "Use the Eleven app instead": straight back, carrying nothing but the
+  // mark — the space page hands the invite to the app.
+  if (app) { location.replace(withReturnMarks(url, { app: true })); return true; }
   const key = !anon && !!(state.token && state.dek && dekKey);
   try {
     if (key && vault && vault.version === "0" && Object.keys(vault.keys || {}).length) {
@@ -1576,9 +1579,20 @@ function renderJoinCard() {
   $("join-where").textContent = where;
   $("join-where").classList.toggle("hidden", !where);
   $("join-more-wrap").classList.remove("hidden");
+  $("join-in-app").classList.toggle("hidden", !appRunsHere());
   $("join-anon-note").textContent = "Without signing in, your access to " + joinName() +
     " lives only in this browser. If it’s cleared or lost, you’ll need a new invite to get back in.";
   $("demo-offer").classList.add("hidden");
+}
+
+// 🤖 appRunsHere: is this a device the Eleven app runs on (iPhone, iPad,
+// Mac)? A page can't see installed apps, only the device — the same read as
+// the messenger's ui.js appOfferFor (iPadOS Safari reports itself as a Mac;
+// only its touch points give it away).
+function appRunsHere() {
+  const ua = navigator.userAgent || "";
+  if (/iphone|ipod|ipad/i.test(ua)) return true;
+  return /macintosh/i.test(ua); // a Mac, or an iPad asking for the desktop site
 }
 
 // joinName is the space as the join steps' prose names it: the link's name,
@@ -6202,6 +6216,10 @@ $("otherways-passkey").addEventListener("click", () => signIn().catch(onSignInEr
 $("join-more-btn").addEventListener("pointerdown", () => { joinMenuPointerOpen = true; });
 $("join-more-btn").addEventListener("click", () => {
   if (joinMenuOpen()) closeJoinMenu(true); else openJoinMenu();
+});
+$("join-in-app").addEventListener("click", () => {
+  if (consumeJoinReturn({ app: true })) return;
+  setStatus(joinLapsedLine(), "error");
 });
 $("join-anon").addEventListener("click", () => { closeJoinMenu(false); openJoinStep("join-anon-step", "join-anon-title"); });
 $("join-elsewhere").addEventListener("click", () => { closeJoinMenu(false); openJoinStep("join-elsewhere-step", "join-elsewhere-title"); });

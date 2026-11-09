@@ -904,6 +904,9 @@
       <button id="signin" class="passkey-link" type="button"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>Sign in with a passkey</button>
       <div id="phrase-door-main" class="phrase-slot hidden"></div>
       <button id="other-ways" class="passkey-link" type="button">Other ways to sign in</button>
+      <!-- 🤖 Join mode, on a device the Eleven app runs on: take the invite
+           to the app instead (home.js renderJoinCard / consumeJoinReturn app). -->
+      <button id="join-in-app" class="passkey-link hidden" type="button">Use the Eleven app instead</button>
     </div>
 
     <!-- Revealed only after a failed or cancelled passkey ceremony — the one

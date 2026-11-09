@@ -15,7 +15,7 @@ import {
   bytesToB64url,
 } from "/static/crypto.js";
 import { parseInviteFragment } from "/static/invite.js";
-import { appSchemeFrom } from "/static/ui.js";
+import { appSchemeFrom, appOfferFor, APP_DOWNLOADS } from "/static/ui.js";
 import {
   PREJOIN_STASH_KEY, offerPrejoin, claimOnReturn, prejoinStash, readPrejoinReturn, homeSigninURL, autoEnrolOnClaim,
   homeSupportsSigninFirst, prejoinLostMessage,
@@ -119,7 +119,53 @@ function init() {
   // anything touches the invite (inappbrowser.js has the why).
   const iab = window.__lchatEmbed ? "" : inAppBrowser(navigator.userAgent);
   if (iab) return showInApp(iab);
+  if (prejoin.app && !window.__lchatEmbed) return showAppHandoff();
   start();
+}
+
+// 🤖 showAppHandoff: back from the home join card's "Use the Eleven app
+// instead" (prejoin app=1). The invite's secret lives only on this page, so
+// this is where it's handed over: copied (the click is the gesture the
+// clipboard needs) on the way to the download — the app's first screen has a
+// Paste button that picks it up — or straight into an installed app through
+// its scheme. Joining here in the browser stays one tap away.
+function showAppHandoff() {
+  const offer = appOfferFor({
+    ua: navigator.userAgent, platform: navigator.platform || "",
+    touchPoints: navigator.maxTouchPoints || 0,
+  });
+  const download = offer ? APP_DOWNLOADS[offer.kind] : "";
+  card.classList.remove("status");
+  card.classList.add("onboard");
+  card.innerHTML = "";
+  card.appendChild(document.getElementById("handoff-tpl").content.cloneNode(true));
+  card.querySelector("#handoff-sub").textContent = download
+    ? "We'll copy your invite, then take you to the app. When it opens, tap Paste and you're in."
+    : "Copy your invite, then paste it into the Eleven app when it opens.";
+  const status = card.querySelector("#handoff-status");
+  const getBtn = card.querySelector("#handoff-get");
+  if (!download) getBtn.textContent = "Copy invite";
+  getBtn.onclick = async () => {
+    let copied = false;
+    try { await navigator.clipboard.writeText(location.href); copied = true; } catch { /* say so below */ }
+    if (!copied) {
+      status.textContent = "Couldn't copy it here — press and hold the address at the top, copy it, then open the app.";
+      return;
+    }
+    status.textContent = download
+      ? "Invite copied. When the app opens, tap Paste."
+      : "Invite copied — paste it into the Eleven app.";
+    // Same tab, after a beat to read the line: a window.open after the
+    // clipboard await is a popup the browser blocks (the gesture is spent).
+    // On iPhone the TestFlight link hands off to its app anyway.
+    if (download) setTimeout(() => location.assign(download), 900);
+  };
+  card.querySelector("#handoff-open").onclick = () => {
+    location.href = appScheme() + "://add?url=" + encodeURIComponent(location.href);
+  };
+  card.querySelector("#handoff-web").onclick = () => { showLoader(); start(); };
+  showCard();
+  getBtn.focus();
 }
 
 // 🤖 lostReturn: back from the home sign-in, but this browser no longer
@@ -431,7 +477,10 @@ function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
   // 🤖 Back from the home sign-in page — signed in, or having chosen
   // "Continue without signing in" there: the choice is made, so claim now and
   // go straight into the chat, where Eleven's welcome conversation takes over.
-  if (claimOnReturn({ kind, returned: prejoin.returned })) return onceOnly(onContinue)();
+  // An app handoff (app=1) chose neither — "Join here in the browser
+  // instead" starts the ordinary sign-in-first path over.
+  const decided = prejoin.returned && !prejoin.app;
+  if (claimOnReturn({ kind, returned: decided })) return onceOnly(onContinue)();
   // Sign-in first: a fresh joiner goes straight to the home sign-in page — no
   // card here in between (established identities and native contexts never
   // do). Joining without an account lives behind that page's "…" menu.
@@ -443,7 +492,7 @@ function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
     homeOrigin: validHomeOrigin(window.__homeOrigin || ""),
     embed: !!window.__lchatEmbed,
     native: document.documentElement.classList.contains("native"),
-    signedUp: prejoin.returned,
+    signedUp: decided,
     fromHome, // came straight from a signed-in home page — don't ask twice
   })) {
     return goSignInFirst(kind, onContinue, spaceDesc);
