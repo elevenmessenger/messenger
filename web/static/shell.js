@@ -9151,7 +9151,7 @@ function offerPush(threadId, who) {
           appendNotice(threadId, {
             sender: "Eleven",
             at: Date.now(),
-            text: pushEnabled() ? "Notifications are on." : "Notifications stay off — you can turn them on any time from the ⋮ menu.",
+            text: pushEnabled() ? "Notifications are on." : "Notifications stay off. You can turn them on any time from the ⋮ menu.",
             short: pushEnabled() ? "Notifications on" : "Notifications off",
           });
         },

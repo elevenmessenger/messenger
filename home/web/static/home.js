@@ -4794,7 +4794,7 @@ async function paintSpaceInvite() {
   document.querySelector("main.card").classList.add("space-inviting");
   $("join-head").classList.remove("hidden");
   $("join-title").textContent = spaceInvite.name
-    ? "Hi " + spaceInvite.name + " — you're invited to start a space"
+    ? "Hi " + spaceInvite.name + ", you're invited to start a space"
     : "You're invited to start a space";
   $("join-sub").textContent = "A private group chat for your people, locked with a key only your members hold. Free, with no ads. Sign in to make yours.";
   $("join-sub").classList.remove("hidden");

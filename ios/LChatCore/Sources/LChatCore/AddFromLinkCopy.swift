@@ -96,8 +96,8 @@ public enum AddFromLinkCopy {
     public static func alreadyInTitle(space: String) -> String { "You're already in \(space)" }
     public static func alreadyInBody(name: String) -> String {
         name.isEmpty
-            ? "Opening this link takes you there as yourself — it never adds you a second time."
-            : "You're in as \(name). Opening this link takes you there as yourself — it never adds you a second time."
+            ? "Opening this link takes you there as yourself. It never adds you a second time."
+            : "You're in as \(name). Opening this link takes you there as yourself, and never adds you a second time."
     }
     public static func alreadyInOpen(space: String) -> String { "Open \(space)" }
 
