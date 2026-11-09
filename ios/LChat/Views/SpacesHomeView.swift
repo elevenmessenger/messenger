@@ -324,10 +324,16 @@ struct SpacesHomeView: View {
     @ViewBuilder private var saveLine: some View {
         let locked = save.state == .needsUnlock && signIn.sessionSealed
         VStack(alignment: .leading, spacing: 8) {
-            Label(locked ? HomeSaveCopy.needsUnlock : HomeSaveCopy.notSaved,
-                  systemImage: locked ? "lock" : "exclamationmark.icloud")
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
+            // Colour on the icon only; the words stay primary (contrast).
+            Label {
+                Text(locked ? HomeSaveCopy.needsUnlock : HomeSaveCopy.notSaved)
+                    .foregroundStyle(.primary)
+            } icon: {
+                Image(systemName: locked ? "lock.fill" : "exclamationmark.icloud.fill")
+                    .foregroundStyle(locked ? Color.accentColor : .red)
+            }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
             if locked {
                 Button(HomeSaveCopy.unlock) { showUnlock = true }
                     .font(.callout.weight(.semibold))

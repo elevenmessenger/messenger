@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import SwiftUI
 
 // 🤖 Whether this device's spaces actually reached the member's Eleven
 // account. HomeSync.pushSoon used to swallow every failure — offline, a
@@ -72,19 +73,30 @@ public final class HomeSaveStatus: ObservableObject {
 
     @Published public private(set) var state: HomeSaveState
     private var sessionWatch: AnyCancellable?
+    private let defaults: UserDefaults
+    private let session: () -> HomeSession?
+    private let announce: (String) -> Void
 
-    init(defaults: UserDefaults = .standard) {
-        let session = HomeSessionStore.load()
+    /// The seams (defaults, session, announcer) are for tests; the apps use
+    /// `shared`, which reads the real Keychain session and speaks through
+    /// VoiceOver.
+    init(defaults: UserDefaults = .standard,
+         session: @escaping () -> HomeSession? = HomeSessionStore.load,
+         announce: @escaping (String) -> Void = HomeSaveStatus.voiceOver) {
+        self.defaults = defaults
+        self.session = session
+        self.announce = announce
+        let current = session()
         state = HomeSaveState.atLaunch(wasBehind: defaults.bool(forKey: Self.behindKey),
-                                       sessionExists: session != nil,
-                                       sessionLocked: session?.dek == nil)
+                                       sessionExists: current != nil,
+                                       sessionLocked: current?.dek == nil)
         // Signing out (or being removed) ends "behind": there's no account
         // to be behind any more.
         sessionWatch = NotificationCenter.default.publisher(for: HomeSessionStore.didChange)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
-                    if HomeSessionStore.load() == nil { self?.set(.idle) }
+                    if let self, self.session() == nil { self.set(.idle) }
                 }
             }
     }
@@ -96,7 +108,7 @@ public final class HomeSaveStatus: ObservableObject {
         // Keep a standing "needs unlock" through a push that will only
         // land on it again — no flicker to "saving" and back. Once the
         // session holds a key (just unlocked), this push is the real one.
-        if state == .needsUnlock, HomeSessionStore.load()?.dek == nil { return }
+        if state == .needsUnlock, session()?.dek == nil { return }
         set(.saving)
     }
 
@@ -105,8 +117,24 @@ public final class HomeSaveStatus: ObservableObject {
     }
 
     private func set(_ s: HomeSaveState) {
+        let wasBehind = state.isBehind
         if state != s { state = s }
-        if s != .saving { UserDefaults.standard.set(s.isBehind, forKey: Self.behindKey) }
+        // A save in flight counts as behind ON DISK until it lands: if the
+        // app is killed mid-push, the relaunch must come back showing the
+        // line and retrying, not quietly idle. Only a signed-in save does —
+        // with no session there's no account to be behind.
+        let behind = s == .saving ? session() != nil : s.isBehind
+        defaults.set(behind, forKey: Self.behindKey)
+        // The line appearing is news: say it to VoiceOver once, as it
+        // appears (not on every repeat of the same state).
+        if s.isBehind, !wasBehind, session() != nil {
+            announce(s == .needsUnlock ? HomeSaveCopy.needsUnlock : HomeSaveCopy.notSaved)
+        }
+    }
+
+    /// The apps' announcer: VoiceOver (iOS and macOS alike, via SwiftUI).
+    public static func voiceOver(_ message: String) {
+        AccessibilityNotification.Announcement(message).post()
     }
 }
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import LChatCore
 
@@ -8,8 +9,14 @@ import XCTest
 
 private final class MemoryBackend: PendingInviteBackend {
     var items: [String: Data] = [:]
+    var failWrites = false
     func read(account: String) -> Data? { items[account] }
-    func write(_ data: Data, account: String) -> Bool { items[account] = data; return true }
+    func write(_ data: Data, account: String) -> Bool {
+        items[account] = nil // the real backend deletes before it adds
+        if failWrites { return false }
+        items[account] = data
+        return true
+    }
     func delete(account: String) { items[account] = nil }
 }
 
@@ -78,6 +85,17 @@ final class PendingInviteStoreTests: XCTestCase {
         store.save(long)
         store.clear()
         XCTAssertNil(store.load())
+    }
+
+    func testAFailedWriteParksNothing() {
+        // The Keychain backend refuses (no own-group entitlement) rather than
+        // fall back to a group the extensions can read: nothing is kept, and
+        // an older parked link doesn't stand in for the one that failed.
+        store.save(long)
+        backend.failWrites = true
+        XCTAssertFalse(store.save(short))
+        XCTAssertNil(store.load())
+        XCTAssertTrue(backend.items.isEmpty)
     }
 
     func testGarbageRecordIsCleared() {
@@ -179,6 +197,60 @@ final class HomeSaveStateTests: XCTestCase {
             XCTAssertFalse(s.lowercased().contains("backup"))
             XCTAssertFalse(s.lowercased().contains("passkey"))
         }
+    }
+
+    // ---- HomeSaveStatus across a relaunch (fresh instance, same defaults) ----
+
+    private func freshDefaults() -> UserDefaults {
+        let name = "join-loss-tests-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        return d
+    }
+
+    private var unlocked: HomeSession {
+        HomeSession(token: "t", credentialID: "", dek: SymmetricKey(size: .bits256))
+    }
+
+    @MainActor
+    func testAPushKilledMidFlightRelaunchesBehind() {
+        let d = freshDefaults()
+        let s = unlocked
+        let before = HomeSaveStatus(defaults: d, session: { s }, announce: { _ in })
+        before.noteSaving()
+        XCTAssertEqual(before.state, .saving)
+        // …the app dies here, before the push reports.
+        let after = HomeSaveStatus(defaults: d, session: { s }, announce: { _ in })
+        XCTAssertNotEqual(after.state, .idle, "a save cut short must come back as not saved")
+        XCTAssertEqual(after.state, .failed)
+        XCTAssertTrue(after.shouldRetryAtLaunch)
+        let locked = HomeSaveStatus(defaults: d, session: { HomeSession(token: "t") }, announce: { _ in })
+        XCTAssertEqual(locked.state, .needsUnlock)
+    }
+
+    @MainActor
+    func testALandedPushRelaunchesIdle() {
+        let d = freshDefaults()
+        let s = unlocked
+        let before = HomeSaveStatus(defaults: d, session: { s }, announce: { _ in })
+        before.noteSaving()
+        before.note(.landed)
+        XCTAssertEqual(HomeSaveStatus(defaults: d, session: { s }, announce: { _ in }).state, .idle)
+    }
+
+    @MainActor
+    func testTheLineIsAnnouncedOnceAsItAppears() {
+        let d = freshDefaults()
+        let s = unlocked
+        var said: [String] = []
+        let status = HomeSaveStatus(defaults: d, session: { s }, announce: { said.append($0) })
+        status.noteSaving()
+        status.note(.failed)
+        status.note(.failed) // the same line again: no repeat
+        XCTAssertEqual(said, [HomeSaveCopy.notSaved])
+        status.note(.landed)
+        status.note(.locked)
+        XCTAssertEqual(said, [HomeSaveCopy.notSaved, HomeSaveCopy.needsUnlock])
     }
 
     func testLockedSessionPushReportsLocked() async {

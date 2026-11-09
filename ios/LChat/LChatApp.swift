@@ -397,6 +397,10 @@ struct RootView: View {
     // (item-based presentation — no present-before-content race).
     @State private var spacesOffered = false
     @State private var createModel: CreateSpaceModel?
+    // 🤖 Set when the scene reaches .background, cleared on the next .active:
+    // the return can arrive as background → inactive → active, so the old
+    // phase alone doesn't say "came back from the background".
+    @State private var wasInBackground = false
     var body: some View {
         NavigationStack(path: $path) {
             Group {
@@ -570,11 +574,15 @@ struct RootView: View {
         // started with us while we were away (thread creation sends no push) is
         // there when we look. The `.task(id:)` in ThreadListView only fires on first
         // appear / server switch, so foregrounding otherwise never refreshed.
-        .onChange(of: scenePhase) { old, phase in
+        .onChange(of: scenePhase) { _, phase in
             refreshInbox(when: phase == .active)
             // 🤖 Back from the background (not just a Control Center pull):
             // a parked invite whose card was swiped away gets offered again.
-            if old == .background, phase == .active { restoreInvite() }
+            if phase == .background { wasInBackground = true }
+            if phase == .active, wasInBackground {
+                wasInBackground = false
+                restoreInvite()
+            }
             updateInbox()
             // Foregrounding also pulls the vault: a star/archive made on the
             // home page (or another device) lands here without a re-sign-in.

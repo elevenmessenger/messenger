@@ -43,10 +43,19 @@ struct AddFromLinkField: View {
                 HStack(spacing: 8) { field; paste }
             }
             if showProblem, case .invalid(let problem) = verdict {
-                Label(InviteLinkInput.message(problem), systemImage: "exclamationmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
+                // Red marks it with the icon only: system red footnote text
+                // is about 3.5:1, under WCAG AA's 4.5:1, so the words stay
+                // in the primary colour (and the icon means it's never
+                // colour alone).
+                Label {
+                    Text(InviteLinkInput.message(problem))
+                        .foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(.red)
+                }
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
             }
             Button(action: submit) {
                 Text(AddFromLinkCopy.continueButton).frame(maxWidth: .infinity)

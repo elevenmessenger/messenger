@@ -71,13 +71,20 @@ public final class PendingInviteStore {
     /// ever written — the caller's validation is re-checked here so nothing
     /// else can end up in the item. Re-saving the SAME link keeps its
     /// original time (a second delivery of one tap mustn't extend it).
-    public func save(_ link: String) {
+    /// Returns whether the link is parked. A failed write leaves nothing
+    /// behind (the backend refuses rather than store it somewhere less
+    /// protected) — the invite then lives only as long as this run, as
+    /// before; the sheet still shows it.
+    @discardableResult
+    public func save(_ link: String) -> Bool {
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard parseJoinLink(trimmed) != nil else { return }
-        if let existing = record(), existing.link == trimmed, !isStale(existing) { return }
+        guard parseJoinLink(trimmed) != nil else { return false }
+        if let existing = record(), existing.link == trimmed, !isStale(existing) { return true }
         let rec = PendingInviteRecord(link: trimmed, savedAt: now().timeIntervalSince1970)
-        guard let data = try? JSONEncoder().encode(rec) else { return }
-        backend.write(data, account: Self.account)
+        guard let data = try? JSONEncoder().encode(rec) else { return false }
+        if backend.write(data, account: Self.account) { return true }
+        clear() // never leave an older link parked in place of the one that just failed
+        return false
     }
 
     /// The parked link, if one is still fresh. A stale or unreadable record
@@ -129,8 +136,10 @@ public final class PendingInviteStore {
 /// app that received it can read it. Leaving the group unset wouldn't do
 /// that: the default group is the FIRST entry in keychain-access-groups,
 /// which is the shared one. A build signed some other way (ad-hoc dev
-/// builds) can't write to the named group, so the write falls back to the
-/// default group — the same degradation Keychain.swift accepts.
+/// builds) can't write to the named group — and then the write simply
+/// FAILS: there is deliberately no fallback to the default (shared,
+/// extension-readable) group. Losing the invite on a relaunch is the safer
+/// failure than parking its secret where the extensions can read it.
 ///
 /// Service is the store's usual "com.lchat.client", so sign-out's
 /// AppReset.wipeAll (a whole-service delete) takes the pending invite with it.
@@ -157,9 +166,9 @@ public final class KeychainPendingInviteBackend: PendingInviteBackend {
     }
 
     public func read(account: String) -> Data? {
-        // No group on the read: a query without one searches every group
-        // this app can see, so it finds the item wherever the write landed.
-        var q = base(group: nil)
+        // Only ever from our own group — the one place it's written.
+        guard let ownGroup else { return nil }
+        var q = base(group: ownGroup)
         q[kSecAttrAccount as String] = account
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -171,18 +180,17 @@ public final class KeychainPendingInviteBackend: PendingInviteBackend {
     @discardableResult
     public func write(_ data: Data, account: String) -> Bool {
         delete(account: account)
-        for group in [ownGroup, nil] {
-            var add = base(group: group)
-            add[kSecAttrAccount as String] = account
-            add[kSecValueData as String] = data
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            if SecItemAdd(add as CFDictionary, nil) == errSecSuccess { return true }
-            if group == nil { break }
-        }
-        return false
+        guard let ownGroup else { return false }
+        var add = base(group: ownGroup)
+        add[kSecAttrAccount as String] = account
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
     public func delete(account: String) {
+        // No group on the delete: it matches every group this app can see,
+        // so no copy of a secret survives a clear wherever it sits.
         var q = base(group: nil)
         q[kSecAttrAccount as String] = account
         SecItemDelete(q as CFDictionary)
