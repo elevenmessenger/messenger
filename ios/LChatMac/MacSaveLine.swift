@@ -20,9 +20,15 @@ struct MacSaveLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Label(locked ? HomeSaveCopy.needsUnlock : HomeSaveCopy.notSaved,
-                  systemImage: locked ? "lock" : "exclamationmark.icloud")
-                .fixedSize(horizontal: false, vertical: true)
+            // Colour on the icon only; the words stay primary (contrast).
+            Label {
+                Text(locked ? HomeSaveCopy.needsUnlock : HomeSaveCopy.notSaved)
+                    .foregroundStyle(.primary)
+            } icon: {
+                Image(systemName: locked ? "lock.fill" : "exclamationmark.icloud.fill")
+                    .foregroundStyle(locked ? Color.accentColor : .red)
+            }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if locked {
                 if !inSettings {

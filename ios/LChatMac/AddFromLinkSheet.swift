@@ -282,10 +282,16 @@ struct AddFromLinkSheet: View {
 
     @ViewBuilder private var errorLine: some View {
         if let error {
-            Text(error)
-                .font(.footnote)
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
+            // 🤖 Red on the icon only: system red footnote text falls under
+            // WCAG AA's 4.5:1, so the words stay primary (and the icon means
+            // it's never colour alone).
+            Label {
+                Text(error).foregroundStyle(.primary)
+            } icon: {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+            }
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
