@@ -267,10 +267,15 @@ export function emailFromLinkHash(hash) {
 // space's silent save will work) and home=<this origin> (so the space
 // remembers where this person signs in). The su= nonce already on the URL is
 // what makes the space believe any of it.
-export function withReturnMarks(url, { anon = false, key = false, home = "" } = {}) {
+// 🤖 app=1 — "Use the Eleven app instead": no sign-in here; the space page
+// hands the invite to the app (copy it, then get or open the app). Like
+// anon, it carries nothing else.
+export function withReturnMarks(url, { anon = false, key = false, home = "", app = false } = {}) {
   let u;
   try { u = new URL(url); } catch { return url; }
-  if (anon) {
+  if (app) {
+    u.searchParams.set("app", "1");
+  } else if (anon) {
     u.searchParams.set("anon", "1");
   } else {
     if (key) u.searchParams.set("key", "1");

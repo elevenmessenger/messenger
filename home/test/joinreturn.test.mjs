@@ -92,6 +92,14 @@ test("the context rides the stash, re-validated on read", () => {
   assert.equal(c.name.length, 60);
 });
 
+test("withReturnMarks: app=1 alone for the app handoff", () => {
+  const u = new URL(withReturnMarks("https://x.11ch.at/join/j?su=n", { app: true, key: true, home: "https://home.example.org" }));
+  assert.equal(u.searchParams.get("app"), "1");
+  assert.equal(u.searchParams.get("key"), null);
+  assert.equal(u.searchParams.get("home"), null);
+  assert.equal(u.searchParams.get("su"), "n");
+});
+
 test("withReturnMarks: key + home when signed in, anon alone otherwise", () => {
   const HOME = "https://home.example.org";
   assert.equal(withReturnMarks(OK, { key: true, home: HOME }),

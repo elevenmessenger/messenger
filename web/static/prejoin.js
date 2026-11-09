@@ -94,7 +94,9 @@ export function prejoinStash({ frag, nonce, now }) {
 //   key=1         — home holds the key that opens their list, so the
 //                   silent save will work;
 //   home=<origin> — which home they signed in at ("Sign in somewhere
-//                   else"), validated to a bare https origin.
+//                   else"), validated to a bare https origin;
+//   app=1         — "Use the Eleven app instead": no sign-in, hand the
+//                   invite to the native app.
 //
 // 🤖 lost says why a ?su= return found no invite to finish, so the page can
 // say something a person can act on instead of "missing its secret":
@@ -103,7 +105,7 @@ export function prejoinStash({ frag, nonce, now }) {
 //               return, storage was cleared, or another tab already used it).
 // "" whenever there's no ?su= or the return is genuine.
 export function readPrejoinReturn({ search, storedJSON, now }) {
-  const none = { returned: false, signedUp: false, anon: false, keyReady: false, home: "", frag: "", lost: "" };
+  const none = { returned: false, signedUp: false, anon: false, app: false, keyReady: false, home: "", frag: "", lost: "" };
   const q = new URLSearchParams(search || "");
   const su = q.get("su") || "";
   if (!su) return none;
@@ -114,12 +116,16 @@ export function readPrejoinReturn({ search, storedJSON, now }) {
   if (typeof stash.at !== "number" || now < stash.at) return missing;
   if (now - stash.at > MAX_AGE_MS) return { ...none, lost: "expired" };
   const anon = q.get("anon") === "1";
+  // 🤖 app=1: "Use the Eleven app instead" — no sign-in happened here; the
+  // page hands the invite to the app (join.js showAppHandoff).
+  const app = !anon && q.get("app") === "1";
   return {
     returned: true,
-    signedUp: !anon,
+    signedUp: !anon && !app,
     anon,
-    keyReady: !anon && q.get("key") === "1",
-    home: anon ? "" : validHomeOrigin(q.get("home") || ""),
+    app,
+    keyReady: !anon && !app && q.get("key") === "1",
+    home: anon || app ? "" : validHomeOrigin(q.get("home") || ""),
     frag: String(stash.frag || ""),
     lost: "",
   };
