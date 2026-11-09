@@ -92,6 +92,14 @@ run it. `ops ship` stays a human's call (it opens box SSH sessions, each a
 public ledger entry); it isn't needed for a release anyway — edge spaces pick
 up a published build on their own within the hour.
 
+🤖 **Edge only, for now** (Paul, 2026-11-09). Until the fleet has settled on
+Carloku, `edgeOnly` in `release.go` makes every instance and the control
+plane follow edge, whatever channel was picked: beta and stable, and their
+bake windows, are suspended, and `ops publish` is the whole release for
+everyone. Picks are still stored and the admin console still accepts them;
+they take effect when `edgeOnly` is turned off. A pin still wins. This
+reaches self-hosted boxes built from this tree too, not just our fleet.
+
 A channel is just a pointer in the manifest. Promotion re-signs the manifest;
 no rebuild, no new artifacts. A channel may lag (or be unset early on) — that's
 normal. Pointing a channel **back** at an older version is allowed and is how a

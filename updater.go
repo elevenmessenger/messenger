@@ -163,6 +163,7 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 	if !validChannel(p.Channel) {
 		p.Channel = defaultChannel
 	}
+	p.Channel = followedChannel(p.Channel)
 	if !validVersion(p.Pin) {
 		p.Pin = "" // a garbled pin must not freeze anything silently
 	}
@@ -227,7 +228,7 @@ func hibernatingPrefs(host string) (updatePrefs, error) {
 	if v, ok, err := get("update_channel"); err != nil {
 		return p, err
 	} else if ok && validChannel(v) {
-		p.Channel = v
+		p.Channel = followedChannel(v)
 	}
 	if v, ok, err := get("update_pin"); err != nil {
 		return p, err
@@ -625,7 +626,7 @@ func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, poisoned map[st
 		// operator is hand-running. Only release-stamped builds converge.
 		return nil
 	}
-	channel := envOr("LCHAT_CONTROL_CHANNEL", defaultChannel)
+	channel := followedChannel(envOr("LCHAT_CONTROL_CHANNEL", defaultChannel))
 	if channel == "off" {
 		return nil
 	}

@@ -54,6 +54,25 @@ var releaseChannels = []string{"edge", "beta", "stable"}
 // bake windows intact, for anyone who explicitly opts into the slower rungs.
 const defaultChannel = "edge"
 
+// edgeOnly suspends the beta and stable rungs (Paul, 2026-11-09): until the
+// fleet has settled on Carloku, where edge IS production, every instance and
+// the control plane follow edge, whatever channel an admin picked. Picks are
+// still stored, so turning this off hands each space its own channel back.
+// It also skips beta/stable's bake windows, which is the point: one release
+// path, `ops publish`, reaching everyone. A var only so tests can exercise the
+// rungs (edgeonly_test.go turns it off for the package).
+var edgeOnly = true
+
+// followedChannel is the channel a stored pick actually follows: the pick
+// itself, or edge while edgeOnly holds. "off" (the control plane's opt-out)
+// and unknown values pass through for their callers' own handling.
+func followedChannel(c string) string {
+	if edgeOnly && validChannel(c) {
+		return "edge"
+	}
+	return c
+}
+
 func validChannel(c string) bool {
 	for _, v := range releaseChannels {
 		if c == v {
