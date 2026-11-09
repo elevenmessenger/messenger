@@ -148,7 +148,7 @@ func (s *Server) redeemSpaceInviteFor(code, uid string) string {
 	}
 	owner, err := s.store.redeemSpaceInvite(nonce, uid)
 	if err != nil {
-		return "Couldn't check your space invite just now — try again in a moment."
+		return "Couldn't check your space invite just now. Try again in a moment."
 	}
 	if owner != uid {
 		return "This space invite has already been used. Ask whoever sent it for a new one."

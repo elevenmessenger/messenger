@@ -556,7 +556,7 @@ export default {
             // 🤖 The admin's real next job is bringing people in (review
             // P1-9): the old line sent them to Admin for "invite links",
             // which live under New chat → Invite someone instead.
-            "Next, bring your people in — tap Invite people below. Everything else we set up (the space's name and photo, who can invite) lives in your Admin panel: type `/admin` anywhere to open it. It's yours alone as this space's admin.",
+            "Next, bring your people in: tap Invite people below. Everything else we set up (the space's name and photo, who can invite) lives in your Admin panel: type `/admin` anywhere to open it. It's yours alone as this space's admin.",
             // The one honest parting warning for an admin who chose "Not now":
             // plain consequences, no mechanism talk, and the way out right
             // there. Gated on canEnrol — a self-hosted admin has no sign-in

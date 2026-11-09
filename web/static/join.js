@@ -149,12 +149,12 @@ function showAppHandoff() {
     let copied = false;
     try { await navigator.clipboard.writeText(location.href); copied = true; } catch { /* say so below */ }
     if (!copied) {
-      status.textContent = "Couldn't copy it here — press and hold the address at the top, copy it, then open the app.";
+      status.textContent = "Couldn't copy it here. Press and hold the address at the top, copy it, then open the app.";
       return;
     }
     status.textContent = download
       ? "Invite copied. When the app opens, tap Paste."
-      : "Invite copied — paste it into the Eleven app.";
+      : "Invite copied. Paste it into the Eleven app.";
     // Same tab, after a beat to read the line: a window.open after the
     // clipboard await is a popup the browser blocks (the gesture is spent).
     // On iPhone the TestFlight link hands off to its app anyway.
@@ -191,14 +191,14 @@ function showInApp(appName) {
   card.querySelector("#inapp-title").textContent = `Open this in ${browser} to join`;
   card.querySelector("#inapp-sub").textContent =
     `${appName}'s built-in browser can't keep you signed in, so joining here could lose your place. ` +
-    `Tap the ••• menu and choose to open it in ${browser} — or copy the link and paste it there.`;
+    `Tap the ••• menu and choose to open it in ${browser}, or copy the link and paste it there.`;
   const status = card.querySelector("#inapp-status");
   card.querySelector("#inapp-copy").onclick = async () => {
     try {
       await navigator.clipboard.writeText(location.href);
-      status.textContent = `Copied — paste it into ${browser}'s address bar.`;
+      status.textContent = `Copied. Paste it into ${browser}'s address bar.`;
     } catch {
-      status.textContent = "Couldn't copy it here — press and hold the address at the top instead.";
+      status.textContent = "Couldn't copy it here. Press and hold the address at the top instead.";
     }
   };
   card.querySelector("#inapp-here").onclick = () => { showLoader(); start(); };

@@ -817,7 +817,7 @@
         {
           "text": [
             "That's it — {space.name|your space} is ready! 🎉\n\n",
-            "Next, bring your people in — tap Invite people below. Everything else we set up (the space's name and photo, who can invite) lives in your Admin panel: type `/admin` anywhere to open it. It's yours alone as this space's admin.",
+            "Next, bring your people in: tap Invite people below. Everything else we set up (the space's name and photo, who can invite) lives in your Admin panel: type `/admin` anywhere to open it. It's yours alone as this space's admin.",
             {
               "if": {
                 "all": [
