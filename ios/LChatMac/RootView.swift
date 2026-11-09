@@ -1,6 +1,7 @@
 import LChatCore
 import SwiftUI
 import UniformTypeIdentifiers
+import os
 
 extension Notification.Name {
     static let gatherEditProfile = Notification.Name("gatherEditProfile")
@@ -257,6 +258,10 @@ struct RootView: View {
                 // The create takeover owns the window; a drop would stage
                 // invisibly into the pane underneath it.
                 canDrop: { createModel == nil && PaneDropRouter.shared.canDrop(over: selectedPaneKey(app)) },
+                refusalReason: {
+                    createModel != nil ? "create-a-space is up"
+                        : PaneDropRouter.shared.refusalReason(over: selectedPaneKey(app))
+                },
                 perform: { PaneDropRouter.shared.deliver($0, at: $1, over: selectedPaneKey(app)) })
         }
     }
@@ -528,6 +533,8 @@ private struct PaneDropDelegate: DropDelegate {
 // walks registered frames, not the hitTest override).
 private struct WindowDropZone: NSViewRepresentable {
     var canDrop: () -> Bool
+    // Why canDrop said no — read only when the zone logs a refusal.
+    var refusalReason: () -> String
     // The drop's location comes with it, in SwiftUI `.global` space — see
     // DropCatcherView.globalPoint.
     var perform: (NSPasteboard, CGPoint) -> Bool
@@ -536,13 +543,19 @@ private struct WindowDropZone: NSViewRepresentable {
 
     func updateNSView(_ view: DropCatcherView, context: Context) {
         view.canDrop = canDrop
+        view.refusalReason = refusalReason
         view.perform = perform
     }
 }
 
 private final class DropCatcherView: NSView {
     var canDrop: () -> Bool = { false }
+    var refusalReason: () -> String = { "" }
     var perform: (NSPasteboard, CGPoint) -> Bool = { _, _ in false }
+    // The drag session last logged as refused. draggingUpdated re-runs the
+    // entry check on every mouse move, so without this one refused drag
+    // would write hundreds of persisted lines.
+    private var loggedRefusal: Int?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -560,7 +573,17 @@ private final class DropCatcherView: NSView {
         }
         // A drag that STARTED here (an image pulled out of a bubble, a rail
         // reorder) is leaving, not arriving — never a drop-to-attach.
-        guard sender.draggingSource == nil, canDrop() else { return [] }
+        guard sender.draggingSource == nil else { return [] }
+        guard canDrop() else {
+            // An external file drag the window turned away — no + badge, and
+            // no "drop bounced" line, because performDrop never runs. Error
+            // level so it persists for `log show` after the fact.
+            if loggedRefusal != sender.draggingSequenceNumber {
+                loggedRefusal = sender.draggingSequenceNumber
+                Logger.identity.error("drop router: drag refused — \(self.refusalReason(), privacy: .public)")
+            }
+            return []
+        }
         return .copy
     }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
