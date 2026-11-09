@@ -655,8 +655,11 @@ one new account create one space. Design in `home/spaceinvite.go`:
   it's been used. The invite never reaches the provisioner.
 - `#Name` is display-only ("Hi Maya — you're invited to start a space") and
   never reaches a server.
-- Minting needs only the key: `LCHAT_HOME_SPACE_INVITE_KEY=… home
-  space-invite -for Maya -days 14` prints the link. No endpoint mints.
+- Minting needs only the key, and no endpoint mints. Operators use
+  `./deploy/ops spaceinvite configure` once (puts a key in the Bitwarden
+  `home.env` note, then the box, restarts home, confirms; rolls both back
+  if home doesn't come up) and then `./deploy/ops spaceinvite mint Maya`
+  per invite. Both run in the operator's own terminal.
 - Unset key = feature off: the landing page says this home doesn't create
   spaces, and the gate is unchanged.
 
@@ -664,8 +667,7 @@ The landing page signs the person in (the usual doors), opens the create
 straight away, and after "Your space is ready" goes on into the space's
 setup by itself, so the one-time setup link is never left on a screen.
 
-Not built yet: an `ops` verb that mints with the key from the vault, and
-Eleven's operator-only `/invite` → "A new space of their own".
+Not built yet: Eleven's operator-only `/invite` → "A new space of their own".
 
 ## Enabling it on a box
 
