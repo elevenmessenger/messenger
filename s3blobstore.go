@@ -35,7 +35,8 @@ package main
 //	LCHAT_BLOB_S3_BUCKET    the switch — set = S3 store, unset = disk
 //	LCHAT_BLOB_S3_PREFIX    key prefix; default = the DB's basename (the
 //	                        host), so a shared fleet bucket needs no
-//	                        per-instance wiring
+//	                        per-instance wiring. "{host}" expands to that
+//	                        basename, so blobs/{host} works fleet-wide
 //	LCHAT_BLOB_S3_REGION    optional ("auto" for R2)
 //	LCHAT_BLOB_S3_ENDPOINT  optional custom endpoint (R2's
 //	                        https://<account>.r2.cloudflarestorage.com);
@@ -146,7 +147,9 @@ func newS3BlobStore(cfg *s3BlobConfig, spoolDir string, fallback blobStore, defa
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
-	prefix := cfg.Prefix
+	// "{host}" lets ONE fleet-wide setting give every space its own prefix
+	// (LCHAT_BLOB_S3_PREFIX=blobs/{host}); unset keeps the bare host.
+	prefix := strings.ReplaceAll(cfg.Prefix, "{host}", defaultPrefix)
 	if prefix == "" {
 		prefix = defaultPrefix
 	}

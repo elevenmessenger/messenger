@@ -65,7 +65,7 @@ var subcommands = []subcommand{
 
 	// Looking after what's already running.
 	{"instances", "list every instance and service on this box"},
-	{"env", "amend an instance's env in place (`env set <host>|--all KEY=VALUE`)"},
+	{"env", "amend an instance's env in place (`env set <host>|--all KEY=VALUE`), or `env export <host>` it (secrets) for a move"},
 	{"remove", "remove an instance (deliberately leaves /data behind)"},
 	{"reset", "archive a canary's data (canary-flag gated)"},
 	{"canary", "set/clear an instance's throwaway-canary flag"},
