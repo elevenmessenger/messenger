@@ -6,6 +6,7 @@ import {
   parseJoinReturn, validJoinReturn, stashJoinReturn, readJoinReturnStash,
   parseJoinContext, cleanSpaceName, validIconDataURI, readJoinContextStash,
   withReturnMarks, validAltHome, forwardJoinURL, elevenHosted, joinWhereLine, parseClaimLink,
+  JOIN_RETURN_KEY, joinReturnStatus, takeJoinReturn, peekJoinReturn, lapsedJoinLine,
 } from "../web/static/joinreturn.js";
 
 const OK = "https://chat.example.com/join/abc?su=n1";
@@ -155,4 +156,77 @@ test("parseClaimLink: host + a cleaned, display-only name", () => {
   assert.deepEqual(parseClaimLink("#claim=cnz.11ch.at:8443"), { host: "", name: "" }, "no ports");
   assert.deepEqual(parseClaimLink("#claim=cnz.11ch.at&x=1"), { host: "", name: "" });
   assert.deepEqual(parseClaimLink(""), { host: "", name: "" });
+});
+
+// 🤖 The cross-tab join return (Esther's lost invite): the email door's magic
+// link opens a NEW tab, so the pending return lives in localStorage and is
+// taken exactly once by whichever tab finishes signing in.
+function fakeStore(init = {}) {
+  const m = new Map(Object.entries(init));
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => { m.set(k, String(v)); },
+    removeItem: (k) => { m.delete(k); },
+    has: (k) => m.has(k),
+  };
+}
+const HOUR = 60 * 60 * 1000;
+
+test("joinReturnStatus: live within the hour, lapsed for a day after, then nothing", () => {
+  const at = 10_000_000;
+  const s = stashJoinReturn(OK, at, { name: "Book club" });
+  assert.equal(joinReturnStatus(s, at + 1000).live.url, OK);
+  assert.equal(joinReturnStatus(s, at + 1000).lapsed, null);
+  assert.deepEqual(joinReturnStatus(s, at + HOUR + 1), { live: null, lapsed: { name: "Book club" } });
+  assert.deepEqual(joinReturnStatus(s, at + 25 * HOUR + 1), { live: null, lapsed: null }, "a day-old lapse stays quiet");
+  assert.deepEqual(joinReturnStatus(s, at - 1), { live: null, lapsed: null }, "a future stamp is never trusted");
+  assert.deepEqual(joinReturnStatus(stashJoinReturn("https://evil.example.com/x", at), at + 2 * HOUR), { live: null, lapsed: null }, "a bad URL never earns a lapse line");
+  assert.deepEqual(joinReturnStatus("junk", at), { live: null, lapsed: null });
+});
+
+test("takeJoinReturn: consumed once — a second tab reads nothing", () => {
+  const now = 10_000_000;
+  const shared = fakeStore({ [JOIN_RETURN_KEY]: stashJoinReturn(OK, now, { name: "Book club" }) });
+  // Tab B (the magic link's new tab) and tab A (the invite's own tab) share
+  // localStorage but each has its own sessionStorage.
+  const tabB = [shared, fakeStore()];
+  const tabA = [shared, fakeStore()];
+  assert.equal(peekJoinReturn(tabA, now + 1000).url, OK, "both tabs can see it pending");
+  const first = takeJoinReturn(tabB, now + 1000);
+  assert.equal(first.live.url, OK);
+  assert.equal(first.live.name, "Book club");
+  assert.equal(shared.has(JOIN_RETURN_KEY), false, "taking removes it");
+  assert.deepEqual(takeJoinReturn(tabA, now + 2000), { live: null, lapsed: null }, "the other tab can't take it again");
+  assert.equal(peekJoinReturn(tabA, now + 2000), null);
+});
+
+test("takeJoinReturn: a tab parked before the move (sessionStorage) still finishes", () => {
+  const now = 10_000_000;
+  const session = fakeStore({ [JOIN_RETURN_KEY]: stashJoinReturn(OK, now) });
+  const local = fakeStore();
+  assert.equal(peekJoinReturn([local, session], now + 1).url, OK);
+  assert.equal(takeJoinReturn([local, session], now + 1).live.url, OK);
+  assert.equal(session.has(JOIN_RETURN_KEY), false);
+});
+
+test("takeJoinReturn: a lapsed return is cleared and reported, never followed", () => {
+  const now = 10_000_000;
+  const local = fakeStore({ [JOIN_RETURN_KEY]: stashJoinReturn(OK, now, { name: "Book club" }) });
+  assert.deepEqual(takeJoinReturn([local], now + 2 * HOUR), { live: null, lapsed: { name: "Book club" } });
+  assert.equal(local.has(JOIN_RETURN_KEY), false);
+  assert.deepEqual(takeJoinReturn([local], now + 2 * HOUR), { live: null, lapsed: null }, "said once");
+});
+
+test("takeJoinReturn: a store that throws is skipped, not fatal", () => {
+  const now = 10_000_000;
+  const broken = { getItem() { throw new Error("denied"); }, removeItem() { throw new Error("denied"); } };
+  const session = fakeStore({ [JOIN_RETURN_KEY]: stashJoinReturn(OK, now) });
+  assert.equal(takeJoinReturn([broken, session], now + 1).live.url, OK);
+  assert.equal(peekJoinReturn([broken], now), null);
+});
+
+test("lapsedJoinLine: names the space when it can, cleaned", () => {
+  assert.equal(lapsedJoinLine("Book club"), "Joining Book club timed out — open your invite link again to finish.");
+  assert.equal(lapsedJoinLine(""), "Joining that space timed out — open your invite link again to finish.");
+  assert.equal(lapsedJoinLine("a‮b"), "Joining ab timed out — open your invite link again to finish.");
 });

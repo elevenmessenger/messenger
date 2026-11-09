@@ -33,8 +33,12 @@ import {
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { clearTombstone, spaceLabel, spaceName } from "/static/serverlist.js";
 import { joinWhereLine } from "/static/joinreturn.js";
+import { afterReuse, bootShowsCard, NO_WEBAUTHN_LINE } from "/static/enrollgate.js";
 
 const $ = (id) => document.getElementById(id);
+// 🤖 Whether this browser can run a ceremony at all — gates only the ceremony
+// paths; the live-session save works without it (enrollgate.js).
+const hasWebAuthn = !!window.PublicKeyCredential;
 function setStatus(msg, kind) {
   const el = $("status");
   el.textContent = msg || "";
@@ -144,6 +148,7 @@ async function saveSecurely() {
   // a Face ID for an account this tab is already signed into, and closes the
   // second-account trapdoor a dismissed assertion opened (offerCreate).
   if (await trySessionReuse()) return;
+  if (!hasWebAuthn) { afterReuseFailed(); return; } // no ceremony to fall back to here
   setStatus("Looking for your sign-in…", "busy");
   let login;
   try {
@@ -160,6 +165,23 @@ async function saveSecurely() {
     throw e;
   }
   await addWithLogin(login);
+}
+
+// 🤖 afterReuseFailed: the live session couldn't finish the save — pick the
+// honest next step (enrollgate.js afterReuse): the ceremony buttons, the
+// unlock-at-home pointer, or a plain "this browser can't" with only a way
+// back (the space then says the save is still owed, with a Retry).
+function afterReuseFailed() {
+  const next = afterReuse({ webauthn: hasWebAuthn, sealed: sealedHere });
+  if (next === "unlock-at-home") { offerUnlockAtHome(); return; }
+  if (next === "no-webauthn") {
+    $("save").classList.add("hidden");
+    $("create-new").classList.add("hidden");
+    setStatus(NO_WEBAUTHN_LINE, "error");
+    enable();
+    return;
+  }
+  enable();
 }
 
 // 🤖 offerUnlockAtHome: the person IS signed in here and HAS a saved list —
@@ -586,14 +608,17 @@ if (!payload) {
     $("entry-glyph").classList.add("hidden"); // the photo takes the glyph's spot
   }
 }
-if (payload && !window.PublicKeyCredential) {
-  setStatus("This browser can't sign you in — try another browser.", "error");
-  $("actions").classList.add("hidden");
-} else if (payload) {
+// 🤖 No WebAuthn (an in-app browser, typically) no longer stops the page
+// here: the live-session save needs none, so it still runs — on Save, or
+// hands-free for the join (enrollgate.js says why). Only the ceremony
+// buttons stand down, and only once the session can't do it does the page
+// say this browser can't (afterReuseFailed).
+if (payload) {
   // Pre-fetch ceremony options now, while the user reads the card — so either
   // button's click reaches the authenticator inside the gesture (Safari
   // activation, see prefetch): regBegin covers "I'm new", loginBegin the sign-in.
-  prefetch();
+  if (hasWebAuthn) prefetch();
+  else $("create-new").classList.add("hidden"); // registering needs WebAuthn; nothing to offer
   $("save").addEventListener("click", () => saveSecurely().catch((e) => onError(e, "signin")));
   $("create-new").addEventListener("click", () => createAndAdd().catch((e) => onError(e, "create")));
 
@@ -617,8 +642,8 @@ if (payload && !window.PublicKeyCredential) {
     $("enroll-wait-msg").textContent = "Saving your access…";
     $("status").classList.add("hidden"); // the face speaks for the save
     trySessionReuse()
-      .then((done) => { if (!done) { showBody(); enable(); } })
+      .then((done) => { if (!done) { showBody(); afterReuseFailed(); } })
       .catch((e) => { showBody(); onError(e, "signin"); });
   }
 }
-if (!(payload && payload.auto && window.PublicKeyCredential)) showBody();
+if (bootShowsCard({ hasPayload: !!payload, auto: !!(payload && payload.auto) })) showBody();

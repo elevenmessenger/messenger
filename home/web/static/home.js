@@ -53,8 +53,8 @@ import {
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
 import {
-  parseJoinContext, validJoinReturn, stashJoinReturn, readJoinContextStash,
-  withReturnMarks, validAltHome, forwardJoinURL, joinWhereLine, parseClaimLink,
+  parseJoinContext, validJoinReturn, stashJoinReturn, JOIN_RETURN_KEY, takeJoinReturn, peekJoinReturn, joinReturnStatus,
+  lapsedJoinLine, withReturnMarks, validAltHome, forwardJoinURL, joinWhereLine, parseClaimLink,
 } from "/static/joinreturn.js";
 import {
   PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
@@ -230,28 +230,50 @@ let makePhraseLink = (() => {
   try { return sessionStorage.getItem("home_make_phrase") === "1"; } catch { return false; }
 })();
 // A join page sends its visitor here to sign in FIRST (#joinret=<url> — the
-// signup-first join flow). The return URL parks in sessionStorage so it
-// survives the anchor doors' round trips (Apple/Google leave this page and
-// come back via their trampolines, dropping the hash), and the first vault
-// render after sign-in sends the person straight back to finish joining
-// instead of showing the space list. Guarded both ends: joinreturn.js pins
-// the destination to an https /join/ path.
+// signup-first join flow). The return URL parks in storage so it survives
+// the anchor doors' round trips (Apple/Google leave this page and come back
+// via their trampolines, dropping the hash), and the first vault render
+// after sign-in sends the person straight back to finish joining instead of
+// showing the space list. Guarded both ends: joinreturn.js pins the
+// destination to an https /join/ path.
 // 🤖 The space's name + photo ride beside it (display-only — the "Join
 // <name>" heading; renderJoinCard), parked with the URL for the same reason.
+// 🤖 localStorage, so the email door's magic link — which opens a NEW tab —
+// still finds it (joinreturn.js § JOIN_RETURN_KEY); taken once, by
+// whichever tab completes sign-in (consumeJoinReturn).
+function joinStores() {
+  const out = [];
+  try { out.push(localStorage); } catch { /* storage denied */ }
+  try { out.push(sessionStorage); } catch { /* storage denied */ } // a tab parked before the move
+  return out;
+}
 {
   const jc = parseJoinContext(location.hash);
   if (jc && validJoinReturn(jc.url)) {
-    try { sessionStorage.setItem("home_join_return", stashJoinReturn(jc.url, Date.now(), jc)); } catch { /* no storage — plain sign-in */ }
+    try { localStorage.setItem(JOIN_RETURN_KEY, stashJoinReturn(jc.url, Date.now(), jc)); } catch { /* no storage — plain sign-in */ }
+    try { sessionStorage.removeItem(JOIN_RETURN_KEY); } catch {} // a newer invite supersedes a tab's older one
     history.replaceState(null, "", location.pathname + location.search);
   }
 }
 function joinContext() {
-  try { return readJoinContextStash(sessionStorage.getItem("home_join_return") || "", Date.now()); } catch { return null; }
+  if (!joinSeenHere) return null; // see joinSeenHere
+  return peekJoinReturn(joinStores(), Date.now());
 }
 function joinReturnURL() {
   const c = joinContext();
   return c ? c.url : "";
 }
+// 🤖 lapsedJoin: a pending join found past its hour ({ name }), set when the
+// return is taken and painted once on the list (showVault) — the person
+// gets "open your invite link again", not a silent plain list.
+let lapsedJoin = null;
+// 🤖 joinSeenHere: only a tab that was opened DURING the join (the invite's
+// own tab, or the magic link's new one) may take it. A home tab left open
+// since yesterday re-renders its list now and then (showVaultIfVisible) and
+// must not be yanked off to a join page it never saw.
+const joinSeenHere = joinStores().some((st) => {
+  try { return !!st.getItem(JOIN_RETURN_KEY); } catch { return false; }
+});
 // consumeJoinReturn: the redirect back. True = navigating; callers stop rendering.
 // 🤖 The trip back carries marks the space trusts only behind its own nonce
 // (joinreturn.js withReturnMarks): anon=1 for "Continue without signing in";
@@ -261,8 +283,11 @@ function joinReturnURL() {
 // fresh account's key that has no list written under it yet is parked
 // for that save (sessionreuse.js § PENDING_KEYS_KEY).
 function consumeJoinReturn({ anon = false } = {}) {
-  const url = joinReturnURL();
-  if (!url) return false;
+  if (!joinSeenHere) return false;
+  const taken = takeJoinReturn(joinStores(), Date.now());
+  if (taken.lapsed) lapsedJoin = taken.lapsed;
+  if (!taken.live) return false;
+  const url = taken.live.url;
   const key = !anon && !!(state.token && state.dek && dekKey);
   try {
     if (key && vault && vault.version === "0" && Object.keys(vault.keys || {}).length) {
@@ -271,7 +296,6 @@ function consumeJoinReturn({ anon = false } = {}) {
       sessionStorage.removeItem(PENDING_KEYS_KEY);
     }
   } catch { /* no storage — the save falls back to its own card */ }
-  try { sessionStorage.removeItem("home_join_return"); } catch {}
   // 🤖 sole: this browser's wrap is the vault's only way in, and no phrase.
   const sole = key && !!(vault && device && deviceEntryOf(vault.keys, device) &&
     unlockCount(vault.keys) === 1 && !hasPhraseEntry(vault.keys));
@@ -1423,6 +1447,12 @@ function showVaultIfVisible() {
 // redirected).
 function showSealedVault({ forApproval = false } = {}) {
   if (joinReturnURL() && !forApproval) { ensureVaultKeyForJoin("unlock"); return; }
+  // 🤖 A join that lapsed before sign-in finished says so here too.
+  if (joinSeenHere && !joinReturnURL()) {
+    const t = takeJoinReturn(joinStores(), Date.now());
+    if (t.lapsed) lapsedJoin = t.lapsed;
+  }
+  if (lapsedJoin) setStatus(joinLapsedLine(), "error");
   hideJoinSteps();
   $("signed-out").classList.add("hidden");
   $("reassure").classList.add("hidden");
@@ -1655,13 +1685,32 @@ function ensureVaultKeyForJoin(mode) {
 // 🤖 The return is parked for an hour (joinreturn.js). If it lapses mid-step,
 // every "head back" would be a silent no-op — so instead of a dead button,
 // land them signed in on their spaces with a line saying how to finish.
-const JOIN_LAPSED = "That invite’s sign-in step timed out — open the invite link again to finish joining.";
+// 🤖 Named when the lapsed stash still says which space (lapsedJoinLine).
+function joinLapsedLine() {
+  const line = lapsedJoinLine(lapsedJoin ? lapsedJoin.name : "");
+  lapsedJoin = null; // said once
+  return line;
+}
 function joinLapsed() {
+  const line = joinLapsedLine(); // before showVault, which would say it too
   hideJoinSteps();
   document.querySelector("main.card").classList.remove("joining");
   $("join-head").classList.add("hidden");
   if (vault) showVault(); else showSealedVault();
-  setStatus(JOIN_LAPSED, "error");
+  setStatus(line, "error");
+}
+
+// 🤖 joinTakenElsewhere: another home tab (typically the email's magic link)
+// finished signing in and took the pending join back to the space. This
+// tab's join card would otherwise sit there inviting a second sign-in that
+// can no longer finish anything — say where the person went instead.
+function joinTakenElsewhere() {
+  if (!document.querySelector("main.card").classList.contains("joining")) return;
+  if (state.token) return; // signed in here: this tab's own render decides
+  hideJoinSteps();
+  document.querySelector("main.card").classList.remove("joining");
+  $("join-head").classList.add("hidden");
+  setStatus("You carried on joining in another tab — you can close this one.", "ok");
 }
 
 function joinKeyStatus(msg, kind) {
@@ -4361,6 +4410,9 @@ function canCreateSpace() {
 
 function showVault() {
   if (consumeJoinReturn()) return; // pre-join sign-in: back to the join page, not the list
+  // 🤖 …or, when that return ran past its hour, one line saying how to
+  // finish — never a silent plain list (lapsedJoin).
+  if (lapsedJoin) setStatus(joinLapsedLine(), "error");
   $("signed-out").classList.add("hidden");
   $("reassure").classList.add("hidden");
   resetEmailDoor(); // arriving from the email door hides it
@@ -5951,7 +6003,13 @@ $("join-anon-go").addEventListener("click", () => {
   // The hour-long return lapsed while they read: say so, don't go dead.
   $("join-anon-go").disabled = false;
   $("join-anon-back").disabled = false;
-  setStatus(JOIN_LAPSED, "error");
+  setStatus(joinLapsedLine(), "error");
+});
+// 🤖 The pending join is shared across this origin's tabs (localStorage);
+// when another tab takes it, this one stands its join card down.
+window.addEventListener("storage", (e) => {
+  if (e.key !== JOIN_RETURN_KEY || e.newValue !== null || !joinSeenHere) return;
+  if (joinReturnStatus(e.oldValue || "", Date.now()).live) joinTakenElsewhere(); // a lapsed one just expired
 });
 $("join-elsewhere-back").addEventListener("click", () => closeJoinStep("join-elsewhere-step"));
 $("join-elsewhere-form").addEventListener("submit", goSignInElsewhere);

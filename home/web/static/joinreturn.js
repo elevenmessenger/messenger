@@ -120,9 +120,18 @@ export function validJoinReturn(url) {
   return u.pathname.startsWith("/join/");
 }
 
-// The sessionStorage shape. Parked (not held in a variable) because the anchor
-// doors (Apple/Google/…) leave this page and re-enter it — a fragment or a
-// variable wouldn't survive the trip; tab-scoped sessionStorage does.
+// The stash shape. Parked (not held in a variable) because the anchor doors
+// (Apple/Google/…) leave this page and re-enter it — a fragment or a
+// variable wouldn't survive the trip.
+// 🤖 It lives in localStorage (JOIN_RETURN_KEY), not tab-scoped
+// sessionStorage: the email door's magic link opens a NEW tab, and a
+// tab-scoped return stayed behind in the old one — the person signed in to
+// an empty list and the invite was never claimed (Esther, 2026-11). Shared
+// across this origin's tabs, whichever tab finishes signing in sends them
+// back. It holds only the space's return URL (carrying the space's own
+// nonce) and the display context — never the invite secret, which never
+// leaves the space's origin.
+export const JOIN_RETURN_KEY = "home_join_return";
 export function stashJoinReturn(url, now, ctx = {}) {
   return JSON.stringify({
     v: 1, url: String(url), at: now,
@@ -144,6 +153,75 @@ export function readJoinContextStash(json, now) {
   if (now < s.at || now - s.at > MAX_AGE_MS) return null;
   if (!validJoinReturn(s.url)) return null;
   return { url: s.url, name: cleanSpaceName(s.name || ""), icon: validIconDataURI(s.icon || "") };
+}
+
+// 🤖 A lapsed return is still worth one honest line ("open your invite link
+// again") — but only for a day; a week-old abandoned join resurfacing on an
+// ordinary visit would be noise.
+const LAPSE_NOTICE_MS = 24 * 60 * 60 * 1000;
+
+// joinReturnStatus reads a stash into { live, lapsed }: live = the context
+// while it's within its hour (readJoinContextStash); lapsed = { name } when
+// a once-valid return ran past its hour within the last day, so the list can
+// say so instead of silently showing it. At most one is non-null.
+export function joinReturnStatus(json, now) {
+  const none = { live: null, lapsed: null };
+  const live = readJoinContextStash(json, now);
+  if (live) return { live, lapsed: null };
+  let s = null;
+  try { s = JSON.parse(json || "null"); } catch { return none; }
+  if (!s || typeof s.url !== "string" || typeof s.at !== "number") return none;
+  if (!validJoinReturn(s.url)) return none;
+  const age = now - s.at;
+  if (age <= MAX_AGE_MS || age > MAX_AGE_MS + LAPSE_NOTICE_MS) return none;
+  return { live: null, lapsed: { name: cleanSpaceName(s.name || "") } };
+}
+
+// takeJoinReturn CONSUMES the pending return from every store it might sit
+// in (localStorage, plus the tab-scoped sessionStorage a tab opened before
+// the move still holds): read, then remove from all of them, in one
+// synchronous run — so the tab that takes it is the only one that acts on
+// it; any other tab reads nothing afterwards and shows the plain list, never
+// a loop. (Two tabs finishing sign-in in the very same instant could both
+// read it before either removes it — localStorage has no compare-and-delete
+// — and both head back to the same join page. The space's nonce stash is
+// single-use, so the second lands in the chat, never a second claim.)
+// stores: objects with getItem/removeItem; one that throws is skipped.
+export function takeJoinReturn(stores, now) {
+  const out = { live: null, lapsed: null };
+  for (const st of stores) {
+    let raw = "";
+    try { raw = st.getItem(JOIN_RETURN_KEY) || ""; } catch { continue; }
+    if (!raw || out.live) continue;
+    const r = joinReturnStatus(raw, now);
+    if (r.live) { out.live = r.live; out.lapsed = null; }
+    else if (r.lapsed && !out.lapsed) out.lapsed = r.lapsed;
+  }
+  for (const st of stores) {
+    try { st.removeItem(JOIN_RETURN_KEY); } catch { /* skipped */ }
+  }
+  return out;
+}
+
+// peekJoinReturn: the live context without consuming it (the join card and
+// the "is a join pending?" checks).
+export function peekJoinReturn(stores, now) {
+  for (const st of stores) {
+    let raw = "";
+    try { raw = st.getItem(JOIN_RETURN_KEY) || ""; } catch { continue; }
+    const c = raw ? readJoinContextStash(raw, now) : null;
+    if (c) return c;
+  }
+  return null;
+}
+
+// lapsedJoinLine: the inline line for a join whose hour ran out. The name is
+// untrusted display text — cleaned here, rendered via textContent.
+export function lapsedJoinLine(name) {
+  const n = cleanSpaceName(name || "");
+  return n
+    ? "Joining " + n + " timed out — open your invite link again to finish."
+    : "Joining that space timed out — open your invite link again to finish.";
 }
 
 // withReturnMarks stamps the trip back: anon=1 ("Continue without signing
