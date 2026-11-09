@@ -6,9 +6,9 @@ import SwiftUI
 // app (the join page's "Open in the app" scheme, or a universal link on an
 // instance subdomain) pre-fills this sheet — it never auto-joins; a tap here
 // is the confirming act for any URL that came from elsewhere.
-// Deliberately NO editable field: iOS has no paste-a-link (Paul's call —
-// joining lives on the web), so only an externally-arrived, already-validated
-// link can reach this card. SpaceClaim handles all three link shapes
+// Deliberately NO editable field: the link reaching this card is already
+// validated — arrived from outside, or pasted into the "Add from a link"
+// field (AddFromLinkField), which checks it first. SpaceClaim handles all three link shapes
 // (member/setup invites, DM invites, add-device links) with no webview; the
 // secret in the #fragment never reaches any server.
 //
@@ -32,6 +32,10 @@ struct AddFromLinkConfirm: View {
     /// The thread id, when present, is a chat the invite opened as you (a
     /// "message me" link adopted by an existing member) — open straight to it.
     let onAdded: (SavedInstance, String?) -> Void
+    /// 🤖 The member said Cancel — RootView forgets the parked invite. Any
+    /// other way this card goes away (backgrounded, killed, swiped down)
+    /// keeps it, so it can be offered again.
+    let onCancel: () -> Void
 
     private enum Step { case confirm, signIn, withoutSigningIn }
     @State private var step: Step
@@ -46,10 +50,12 @@ struct AddFromLinkConfirm: View {
     // instead of naming an address. Unknown (sealed / unreachable) → neutral.
     @StateObject private var preview = InviteSpacePreview()
 
-    init(link: String, signIn: HomeSignInModel, onAdded: @escaping (SavedInstance, String?) -> Void) {
+    init(link: String, signIn: HomeSignInModel, onAdded: @escaping (SavedInstance, String?) -> Void,
+         onCancel: @escaping () -> Void = {}) {
         self.link = link
         self.signIn = signIn
         self.onAdded = onAdded
+        self.onCancel = onCancel
         // The doors (Apple / email / OIDC / passkey) are gated to iOS 18 with
         // the first-run screen; below that the anonymous join is the only
         // path, and the confirm card's signed-out copy says so honestly.
@@ -155,7 +161,7 @@ struct AddFromLinkConfirm: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(busy)
-            Button("Cancel") { dismiss() }
+            Button("Cancel", action: cancel)
                 .disabled(busy)
         }
     }
@@ -187,7 +193,7 @@ struct AddFromLinkConfirm: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(busy)
-            Button("Cancel") { dismiss() }
+            Button("Cancel", action: cancel)
                 .disabled(busy)
         }
     }
@@ -225,7 +231,7 @@ struct AddFromLinkConfirm: View {
                 SignInDoors(model: signIn, inset: 0) // the card already pads
                     .padding(.top, 6)
             }
-            Button("Cancel") { dismiss() }
+            Button("Cancel", action: cancel)
                 .disabled(signIn.phase.busy)
                 .padding(.top, 4)
         }
@@ -296,6 +302,11 @@ struct AddFromLinkConfirm: View {
     }
 
     // ---- acts ---------------------------------------------------------------
+
+    private func cancel() {
+        onCancel()
+        dismiss()
+    }
 
     /// A sign-in from this sheet landed: carry on into the join. Waits out a
     /// busy phase (an anchor sign-in's account peek, a restore) so the check

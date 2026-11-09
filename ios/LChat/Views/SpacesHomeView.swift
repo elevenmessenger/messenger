@@ -36,6 +36,13 @@ struct SpacesHomeView: View {
     @State private var showUnlock = false
     @State private var showApprove = false
     @State private var showDevices = false
+    // 🤖 + ▸ Add from a link: the paste sheet, and the link it picked —
+    // handed to the confirm card only once this sheet has gone (two sheets
+    // can't stack from one screen).
+    @State private var showAddFromLink = false
+    @State private var pickedLink: String?
+    // 🤖 Whether this device's spaces reached the Eleven account.
+    @ObservedObject private var save = HomeSaveStatus.shared
     // The More group's disclosure, remembered across launches (Mimestream's
     // collapsible Favorites).
     @AppStorage("homeMoreExpanded") private var moreExpanded = true
@@ -69,6 +76,11 @@ struct SpacesHomeView: View {
                     }
                     .padding(.vertical, 4)
                 }
+            }
+            // 🤖 A save to the account that didn't land — a standing line
+            // (never a toast) until a later save does.
+            if signIn.sessionExists, save.state.isBehind {
+                Section { saveLine }
             }
             // A device asking to open your spaces — inline, above everything,
             // only while a request is open (never a floating toast).
@@ -108,14 +120,31 @@ struct SpacesHomeView: View {
         .navigationTitle("Spaces")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { accountMenu }
-            // Create a new space — a quiet, secondary act: a plain toolbar
-            // glyph, not a floating prominent button.
-            if createOffered {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: onCreate) { Image(systemName: "plus") }
-                        .accessibilityLabel("Create a new space")
+            // Create a new space / add one from a link — a quiet, secondary
+            // act: a plain toolbar glyph, not a floating prominent button.
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if createOffered {
+                        Button(action: onCreate) {
+                            Label("Create a new space", systemImage: "sparkles")
+                        }
+                    }
+                    Button { showAddFromLink = true } label: {
+                        Label(AddFromLinkCopy.addFromLinkTitle, systemImage: "link.badge.plus")
+                    }
+                } label: {
+                    Image(systemName: "plus")
                 }
+                .accessibilityLabel("Add a space")
             }
+        }
+        .sheet(isPresented: $showAddFromLink, onDismiss: {
+            if let link = pickedLink {
+                pickedLink = nil
+                app.offerInvite(link)
+            }
+        }) {
+            AddFromLinkPasteSheet { pickedLink = $0 }
         }
         // The full space list (management lives there).
         .sheet(isPresented: $showAllSpaces) {
@@ -290,11 +319,44 @@ struct SpacesHomeView: View {
         return false
     }
 
+    // 🤖 The save line: what didn't reach the account, and the one act that
+    // fixes it — Retry, or Unlock when the saved list is locked here.
+    @ViewBuilder private var saveLine: some View {
+        let locked = save.state == .needsUnlock && signIn.sessionSealed
+        VStack(alignment: .leading, spacing: 8) {
+            // Colour on the icon only; the words stay primary (contrast).
+            Label {
+                Text(locked ? HomeSaveCopy.needsUnlock : HomeSaveCopy.notSaved)
+                    .foregroundStyle(.primary)
+            } icon: {
+                Image(systemName: locked ? "lock.fill" : "exclamationmark.icloud.fill")
+                    .foregroundStyle(locked ? Color.accentColor : .red)
+            }
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+            if locked {
+                Button(HomeSaveCopy.unlock) { showUnlock = true }
+                    .font(.callout.weight(.semibold))
+                    .disabled(signIn.phase.busy)
+            } else {
+                Button(HomeSaveCopy.retry) { HomeSync.pushSoon(instances: app.instances) }
+                    .font(.callout.weight(.semibold))
+                    .accessibilityLabel(HomeSaveCopy.retryLabel)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
     // The sign-in acts' inline status — every terminal phase says something.
     private var statusLine: String? {
         switch signIn.phase {
         case .failed(let msg): return msg
-        case .emptyBackup: return "Signed in — no spaces saved yet."
+        // 🤖 This screen only shows with spaces on the device, so "no spaces
+        // saved yet" (the account's answer at sign-in) read as wrong the
+        // moment a joined space sat right above it. Say what's happening —
+        // the push carrying them up — or nothing; a push that fails gets the
+        // standing save line instead.
+        case .emptyBackup: return save.state == .saving ? HomeSaveCopy.saving : nil
         case .backedUp(let n): return "Saved \(n) space\(n == 1 ? "" : "s") to Eleven."
         case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
         case .sealed: return "Signed in — unlock your spaces from a device you already use."

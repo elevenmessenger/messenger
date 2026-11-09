@@ -27,6 +27,9 @@ struct AddFromLinkSheet: View {
     @State private var busy = false
     @State private var error: String?
     @State private var hint: String?
+    // 🤖 The invite that arrived from outside (and was parked in the
+    // Keychain) — forgotten on a join or an explicit Cancel, kept otherwise.
+    @State private var arrivedLink: String?
 
     private enum Step { case confirm, signIn, withoutSigningIn }
     @State private var step: Step = .confirm
@@ -44,6 +47,7 @@ struct AddFromLinkSheet: View {
     private func consumePendingLink() {
         if let pending = app.pendingAddLink {
             link = pending
+            arrivedLink = pending
             app.pendingAddLink = nil
         }
         if let h = app.addFromLinkHint {
@@ -146,7 +150,7 @@ struct AddFromLinkSheet: View {
             linkField
             errorLine
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
                 Spacer()
@@ -164,7 +168,9 @@ struct AddFromLinkSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(busy || !linkValid)
+                // 🤖 Enabled for anything typed, so a link that doesn't
+                // work gets its reason inline instead of a dead button.
+                .disabled(busy || trimmed.isEmpty)
             }
         }
     }
@@ -220,7 +226,7 @@ struct AddFromLinkSheet: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
             HStack {
-                Button("Cancel") { dismiss() }
+                Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
                     .disabled(signIn.phase.busy)
                 Spacer()
@@ -280,15 +286,22 @@ struct AddFromLinkSheet: View {
             .textFieldStyle(.roundedBorder)
             .disabled(busy)
             .onSubmit { if step == .confirm { add() } }
-            .accessibilityLabel("Invite link")
+            .onChange(of: link) { _, _ in error = nil } // the reason waits for the next try
+            .accessibilityLabel(AddFromLinkCopy.fieldLabel)
     }
 
     @ViewBuilder private var errorLine: some View {
         if let error {
-            Text(error)
-                .font(.footnote)
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
+            // 🤖 Red on the icon only: system red footnote text falls under
+            // WCAG AA's 4.5:1, so the words stay primary (and the icon means
+            // it's never colour alone).
+            Label {
+                Text(error).foregroundStyle(.primary)
+            } icon: {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+            }
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -311,6 +324,13 @@ struct AddFromLinkSheet: View {
         add()
     }
 
+    /// Cancel is the member saying no: forget the parked invite. (Closing
+    /// any other way — quitting — keeps it for the next launch.)
+    private func cancel() {
+        if let arrivedLink { PendingInviteStore.shared.clear(ifLink: arrivedLink) }
+        dismiss()
+    }
+
     /// Opens a space you're already in through the link: a chat link joins
     /// that chat as you, a co-admin link promotes you, anything else just
     /// opens the space (SpaceClaim.adopt). Never a second membership — a
@@ -331,6 +351,9 @@ struct AddFromLinkSheet: View {
                     // seam a notification tap uses).
                     app.nativeOpenThread = tid
                 }
+                // 🤖 Adopted as you: the invite is used up, like a join.
+                PendingInviteStore.shared.clear(ifLink: link)
+                if let arrivedLink { PendingInviteStore.shared.clear(ifLink: arrivedLink) }
                 dismiss()
             } catch {
                 self.error = (error as? LocalizedError)?.errorDescription ?? "Couldn't open that space."
@@ -341,10 +364,20 @@ struct AddFromLinkSheet: View {
 
     private func add() {
         if let existing { openExisting(existing); return } // never claim twice
-        let trimmed = self.trimmed
-        guard !busy, parseJoinLink(trimmed) != nil else {
-            if !trimmed.isEmpty { error = "That doesn't look like an Eleven invite link." }
+        guard !busy else { return }
+        // 🤖 The shared check (InviteLinkInput) — it unwraps a pasted
+        // elevenmessenger://add link and says WHY a link won't work.
+        let trimmed: String
+        switch InviteLinkInput.check(self.trimmed) {
+        case .empty:
             return
+        case .invalid(let problem):
+            let message = InviteLinkInput.message(problem)
+            error = message
+            AccessibilityNotification.Announcement(message).post()
+            return
+        case .valid(let link):
+            trimmed = link
         }
         busy = true
         error = nil
@@ -356,6 +389,8 @@ struct AddFromLinkSheet: View {
                     ?? app.instances.first?.screenName ?? ""
                 let inst = try await SpaceClaim.claim(setupLink: trimmed, screenName: screenName)
                 app.addInstance(inst) // Keychain + rail + select + vault push (a no-op signed out)
+                PendingInviteStore.shared.clear(ifLink: trimmed)
+                if let arrivedLink { PendingInviteStore.shared.clear(ifLink: arrivedLink) }
                 dismiss()
             } catch {
                 self.error = (error as? LocalizedError)?.errorDescription

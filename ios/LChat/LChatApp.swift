@@ -73,10 +73,39 @@ final class AppState: ObservableObject {
         #endif
     }
 
+    // ---- 🤖 the pending invite (join-loss fix) -------------------------------
+    // An invite on its way through the confirm card is written down
+    // (PendingInviteStore — Keychain, this device only, an hour) the moment
+    // it arrives, so iOS killing the app while the member fetches a sign-in
+    // code from Mail doesn't lose it. Cleared when it's used or cancelled;
+    // anything else that takes the card away (backgrounding, a kill, a
+    // swipe-down) leaves it to be offered again.
+
+    /// Show the confirm card for an invite — arrived from outside or pasted.
+    func offerInvite(_ link: String) {
+        PendingInviteStore.shared.save(link)
+        pendingAddLink = PendingAddLink(link: link)
+    }
+
+    /// The invite is done with: joined, or the member said Cancel.
+    func finishInvite(_ link: String) {
+        PendingInviteStore.shared.clear(ifLink: link)
+    }
+
+    /// Bring back a parked invite's card (launch / return to the app). One
+    /// for a space this device already holds comes back too: the card
+    /// adopts it as the existing you (opens the space, a chat, a co-admin
+    /// promotion), never a second membership.
+    func restorePendingInvite() {
+        guard pendingAddLink == nil, let link = PendingInviteStore.shared.load() else { return }
+        pendingAddLink = PendingAddLink(link: link)
+    }
+
     /// Sign-out's second half: AppReset has already wiped the stores — drop
     /// the in-memory mirror so the UI folds back to first-run without
     /// relaunching (nothing here re-persists).
     func eraseAll() {
+        pendingAddLink = nil
         instances = []
         serverAvatars = [:]
         sealedAvatarAttempted = []
@@ -365,6 +394,10 @@ struct RootView: View {
     // (item-based presentation — no present-before-content race).
     @State private var spacesOffered = false
     @State private var createModel: CreateSpaceModel?
+    // 🤖 Set when the scene reaches .background, cleared on the next .active:
+    // the return can arrive as background → inactive → active, so the old
+    // phase alone doesn't say "came back from the background".
+    @State private var wasInBackground = false
     var body: some View {
         NavigationStack(path: $path) {
             Group {
@@ -476,6 +509,10 @@ struct RootView: View {
             // under "Your devices" and the account always has a way in.
             Task { await HomeSync.ensureDeviceWrap() }
             updateInbox()
+            // 🤖 An invite that was mid-confirm when the app last went away
+            // (iOS may have killed it while the member was in Mail for a
+            // sign-in code): offer its card again.
+            restoreInvite()
         }
         // 🤖 The approve-from-device inbox polls only while there's something
         // it could approve with (an unlocked session) and the app is up.
@@ -536,6 +573,13 @@ struct RootView: View {
         // appear / server switch, so foregrounding otherwise never refreshed.
         .onChange(of: scenePhase) { _, phase in
             refreshInbox(when: phase == .active)
+            // 🤖 Back from the background (not just a Control Center pull):
+            // a parked invite whose card was swiped away gets offered again.
+            if phase == .background { wasInBackground = true }
+            if phase == .active, wasInBackground {
+                wasInBackground = false
+                restoreInvite()
+            }
             updateInbox()
             // Foregrounding also pulls the vault: a star/archive made on the
             // home page (or another device) lands here without a re-sign-in.
@@ -585,13 +629,18 @@ struct RootView: View {
         // outside. Non-invite URLs (e.g. message permalinks) fall through.
         .onOpenURL { url in
             guard let link = pendingInviteLink(fromOpenedURL: url) else { return }
-            app.pendingAddLink = PendingAddLink(link: link)
+            app.offerInvite(link)
         }
         // Signed out, the card leads with the sign-in doors — RootView's own
         // model, so a sign-in landing there is the same sign-in every other
         // surface sees (first-run folds, home's account menu updates).
+        // 🤖 Only a join or an explicit Cancel forgets the invite; the card
+        // going away any other way leaves it parked for the next return.
         .sheet(item: $app.pendingAddLink) { pending in
-            AddFromLinkConfirm(link: pending.link, signIn: signIn) { inst, threadID in
+            AddFromLinkConfirm(link: pending.link, signIn: signIn, onAdded: { inst, threadID in
+                // Joined OR adopted as an existing you: either way the
+                // invite is used up — forget the parked copy.
+                app.finishInvite(pending.link)
                 app.pendingAddLink = nil
                 select(inst)
                 // A chat link adopted as you (flow 4): land in that chat
@@ -600,7 +649,9 @@ struct RootView: View {
                     push.pendingThreadOrigin = inst.origin
                     push.pendingThreadID = threadID
                 }
-            }
+            }, onCancel: {
+                app.finishInvite(pending.link)
+            })
         }
         // A sign-in that RESTORED spaces onto a fresh device: when exactly
         // one of them has Eleven's welcome still unfinished, open straight
@@ -691,11 +742,21 @@ struct RootView: View {
         Task { await HomePush.registerIfReady(apnsHex: PushManager.storedToken, sandbox: PushManager.sandbox) }
     }
 
+    /// 🤖 The pending-invite restore, kept off the create-a-space takeover —
+    /// the card would land underneath it.
+    private func restoreInvite() {
+        guard createModel == nil else { return }
+        app.restorePendingInvite()
+    }
+
     // The silent vault pull (no-op when signed out or rate-limited).
     private func pullHome() {
         // 🤖 A fresh account whose first vault write didn't land (offline at
         // the time): try again now — push writes it only with spaces to save.
         if HomeSessionStore.load()?.fresh == true { HomeSync.pushSoon(instances: app.instances) }
+        // 🤖 …and a save that didn't land last time (the spaces home's "Not
+        // saved to your Eleven account yet" line) retries on each return.
+        else if HomeSaveStatus.shared.state == .failed { HomeSync.pushSoon(instances: app.instances) }
         Task {
             if let contents = await HomeSync.pull() { app.merge(vault: contents) }
         }
