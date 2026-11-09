@@ -12,7 +12,7 @@
 
 // NO_WEBAUTHN_LINE: what /enroll says when nothing left can work here.
 export const NO_WEBAUTHN_LINE =
-  "This browser can’t sign you in to Eleven, so this space isn’t saved yet — go back to your chat and try again from Safari or Chrome.";
+  "This browser can’t sign you in to Eleven, so this space isn’t saved yet. Go back to your chat and try again from Safari or Chrome.";
 
 // afterReuse: the next step once the live-session fast path couldn't
 // complete the save. webauthn = this browser has PublicKeyCredential;

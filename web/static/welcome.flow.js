@@ -84,7 +84,7 @@ export default {
             // 🤖 A signed-in join whose save didn't land (bridge.saveOwed):
             // they JUST signed in, so the ordinary pitch would read as if
             // they hadn't — say what actually happened, and offer the retry.
-            { if: "bridge.saveOwed", text: "One thing first: you signed in to Eleven, but this space isn't saved to your Eleven account yet — so for now your key to it lives only in this browser. 🔑\n\nTap Retry and I'll save it, and you'll be brought straight back." },
+            { if: "bridge.saveOwed", text: "One thing first: you signed in to Eleven, but this space isn't saved to your Eleven account yet. For now, your key to it lives only in this browser. 🔑\n\nTap Retry and I'll save it, and you'll be brought straight back." },
             { if: "!bridge.saveOwed", text: "Before anything else, let's make sure you can't lose your way in. 🔑\n\n" },
             { if: { all: ["!bridge.saveOwed", "native"] }, text: "Your access to this space lives in a key that exists only on this device — there's no username or password, and nobody can reset it for you. If you lose the device, your access goes with it.\n\n" },
             { if: { all: ["!bridge.saveOwed", "!native"] }, text: "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n" },

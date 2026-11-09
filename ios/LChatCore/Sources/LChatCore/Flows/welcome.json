@@ -106,7 +106,7 @@
           "text": [
             {
               "if": "bridge.saveOwed",
-              "text": "One thing first: you signed in to Eleven, but this space isn't saved to your Eleven account yet — so for now your key to it lives only in this browser. 🔑\n\nTap Retry and I'll save it, and you'll be brought straight back."
+              "text": "One thing first: you signed in to Eleven, but this space isn't saved to your Eleven account yet. For now, your key to it lives only in this browser. 🔑\n\nTap Retry and I'll save it, and you'll be brought straight back."
             },
             {
               "if": "!bridge.saveOwed",

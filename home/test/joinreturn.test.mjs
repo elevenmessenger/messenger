@@ -227,9 +227,9 @@ test("takeJoinReturn: a store that throws is skipped, not fatal", () => {
 });
 
 test("lapsedJoinLine: names the space when it can, cleaned", () => {
-  assert.equal(lapsedJoinLine("Book club"), "Joining Book club timed out — open your invite link again to finish.");
-  assert.equal(lapsedJoinLine(""), "Joining that space timed out — open your invite link again to finish.");
-  assert.equal(lapsedJoinLine("a‮b"), "Joining ab timed out — open your invite link again to finish.");
+  assert.equal(lapsedJoinLine("Book club"), "Joining Book club timed out. Open your invite link again to finish.");
+  assert.equal(lapsedJoinLine(""), "Joining that space timed out. Open your invite link again to finish.");
+  assert.equal(lapsedJoinLine("a‮b"), "Joining ab timed out. Open your invite link again to finish.");
 });
 
 // 🤖 Another tab's invite can overwrite the shared stash: a tab that set out

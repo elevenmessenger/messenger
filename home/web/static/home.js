@@ -1777,7 +1777,7 @@ function joinTakenElsewhere() {
   hideJoinSteps();
   document.querySelector("main.card").classList.remove("joining");
   $("join-head").classList.add("hidden");
-  setStatus("You carried on joining in another tab — you can close this one.", "ok");
+  setStatus("You carried on joining in another tab. You can close this one.", "ok");
 }
 
 // 🤖 showJoinSwitch: the shared stash now names a different invite than the

@@ -120,8 +120,8 @@ test("readPrejoinReturn: no marker, forged nonce, stale stash, clock skew", () =
 });
 
 test("prejoinLostMessage: friendly, actionable, never 'missing its secret'", () => {
-  assert.equal(prejoinLostMessage("expired"), "This sign-in took too long — open your invite link again to join.");
-  assert.match(prejoinLostMessage("missing"), /open your invite link again to join/);
+  assert.equal(prejoinLostMessage("expired"), "This sign-in took too long. Open your invite link again to join.");
+  assert.match(prejoinLostMessage("missing"), /Open your invite link again to join/);
   for (const why of ["expired", "missing"]) assert.doesNotMatch(prejoinLostMessage(why), /secret/);
 });
 

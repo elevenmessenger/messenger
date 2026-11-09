@@ -201,8 +201,8 @@ up signed in with the space she was invited to nowhere. Four leaks plugged:
   down ("You carried on joining in another tab"). Still never the invite
   secret — just the space's return URL with its nonce.
 - **Lapses are said, not swallowed.** Home names a join whose hour ran out
-  ("Joining <name> timed out — open your invite link again to finish.", for a
-  day after); the space's join page says "This sign-in took too long — open
+  ("Joining <name> timed out. Open your invite link again to finish.", for a
+  day after); the space's join page says "This sign-in took too long. Open
   your invite link again to join." instead of "This link is missing its
   secret." (`prejoin.js readPrejoinReturn` → `lost`). A second tab returning
   to an already-finished join just lands in the chat.

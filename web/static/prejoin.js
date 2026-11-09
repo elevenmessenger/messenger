@@ -129,8 +129,8 @@ export function readPrejoinReturn({ search, storedJSON, now }) {
 // finish (readPrejoinReturn's lost). Both point at the one fix that works —
 // the invite link itself, whose secret is still good unless someone used it.
 export function prejoinLostMessage(lost) {
-  if (lost === "expired") return "This sign-in took too long — open your invite link again to join.";
-  return "This browser doesn’t have your invite any more — open your invite link again to join.";
+  if (lost === "expired") return "This sign-in took too long. Open your invite link again to join.";
+  return "This browser doesn’t have your invite any more. Open your invite link again to join.";
 }
 
 // 🤖 The display-only invite context handed to the home card ("Join <name>"),

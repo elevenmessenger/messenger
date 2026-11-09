@@ -220,8 +220,8 @@ export function peekJoinReturn(stores, now) {
 export function lapsedJoinLine(name) {
   const n = cleanSpaceName(name || "");
   return n
-    ? "Joining " + n + " timed out — open your invite link again to finish."
-    : "Joining that space timed out — open your invite link again to finish.";
+    ? "Joining " + n + " timed out. Open your invite link again to finish."
+    : "Joining that space timed out. Open your invite link again to finish.";
 }
 
 // 🤖 joinSwitched: the tab painted "Join <A>", but the return it's about to

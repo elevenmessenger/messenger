@@ -227,7 +227,7 @@ function renderOwedBanner(el, session) {
   title.textContent = "Your space isn’t saved to your Eleven account yet";
   const body = document.createElement("div");
   body.className = "backup-banner-body";
-  body.textContent = "You signed in, but saving this space didn’t finish — so for now your access lives only in this browser.";
+  body.textContent = "You signed in, but saving this space didn’t finish. For now, your access lives only in this browser.";
   const cta = document.createElement("button");
   cta.className = "backup-banner-cta";
   cta.textContent = "Retry";
