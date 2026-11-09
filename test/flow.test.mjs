@@ -302,6 +302,10 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
   assert.equal(h.verbLog.some((v) => v[0] === "deferBackupReminders"), false);
   const fin = h.transcript.find((t) => /Team Awesome is ready! 🎉/.test(t.text));
   assert.equal(/One more reminder/.test(fin.text), false);
+  // 🤖 The admin's next job: the invite sheet is one tap from "That's it".
+  assert.ok(/bring your people in/.test(fin.text), "the finish points at inviting, not at Admin");
+  await h.tap("Invite people");
+  assert.ok(h.verbLog.find((v) => v[0] === "openInvite"));
   await h.tap("Open admin");
   assert.ok(h.verbLog.find((v) => v[0] === "openAdmin"));
   assert.ok(h.ended, "flow signalled completion");
@@ -511,6 +515,7 @@ await test("setup: native creator — greeting shows, name pre-set, passkey neve
   const chipLabels = h.transcript.flatMap((t) => t.chips || []); // harness stores labels
   assert.equal(chipLabels.includes("Take the tour"), false, "the tour stays web-only");
   assert.ok(chipLabels.includes("Open admin"), "native hops to Admin");
+  assert.ok(chipLabels.includes("Invite people"), "native opens its invite sheet");
 });
 
 await test("setup: keys answered-but-not-enrolled resumes to FINISH — never re-pitched (#1377)", async () => {

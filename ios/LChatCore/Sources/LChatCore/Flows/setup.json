@@ -817,7 +817,7 @@
         {
           "text": [
             "That's it — {space.name|your space} is ready! 🎉\n\n",
-            "Everything we just set up lives in your Admin panel — invite links, the space's name and photo, who can invite. Type `/admin` anywhere to open it; it's yours alone as this space's admin.",
+            "Next, bring your people in — tap Invite people below. Everything else we set up (the space's name and photo, who can invite) lives in your Admin panel: type `/admin` anywhere to open it. It's yours alone as this space's admin.",
             {
               "if": {
                 "all": [
@@ -843,6 +843,13 @@
           "advancing": false,
           "effect": {
             "verb": "savePasskey"
+          }
+        },
+        {
+          "label": "Invite people",
+          "advancing": false,
+          "effect": {
+            "verb": "openInvite"
           }
         },
         {

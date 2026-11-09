@@ -12,6 +12,7 @@ struct ElevenConversationPane: View {
     @EnvironmentObject private var app: MacAppState
     @State private var model: ElevenConversationModel?
     @State private var showDiscover = false
+    @State private var showInvite = false
     @State private var showQuickForm = false
     /// 🤖 The welcome's phrase nudge: the make-a-phrase sheet, in place, with
     /// this pane's own sign-in model lending the confirm step its doors.
@@ -29,6 +30,7 @@ struct ElevenConversationPane: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .sheet(isPresented: $showInvite) { InviteSomeoneSheet(store: store) }
         .sheet(isPresented: $showDiscover) {
             // The community directory (shared view; web: showDiscover) — the
             // welcome finish's "Browse open groups" chip lands here. Mirrors
@@ -75,6 +77,7 @@ struct ElevenConversationPane: View {
                 }
             }
             m?.openDiscover = { showDiscover = true }
+            m?.openInvite = { showInvite = true }
             m?.makePhrase = { showPhrase = true }
             // The closing plans beat's "See the paid plans": home's plans
             // page, in the default browser — choosing a plan happens there.

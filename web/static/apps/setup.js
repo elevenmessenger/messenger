@@ -183,6 +183,10 @@ function verb(name, args, env) {
       return bridge.deferBackupReminders && bridge.deferBackupReminders();
     case "openAdmin":
       return openAppThread("admin");
+    case "openInvite":
+      // Lazily: newchat.js is browser-only (absolute /static imports), and
+      // this module also loads under Node for the flow tests.
+      return import("../newchat.js").then((m) => m.showNewChat("invite"));
     case "openPlans": {
       // "See the paid plans": home's plans page for THIS space. A new tab, so
       // the conversation stays put and this chip's step record lands; a
