@@ -178,8 +178,7 @@ func envExport(dataDir, host string) ([]string, error) {
 		if json.Unmarshal(b, &k) != nil || k.Public == "" || k.Private == "" {
 			return nil, fmt.Errorf("%s.vapid is malformed — fix it before moving the space", host)
 		}
-		compact, _ := json.Marshal(k)
-		env["LCHAT_VAPID_KEYS"] = string(compact)
+		env["LCHAT_VAPID_KEYS"] = k.Public + ":" + k.Private
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("read %s.vapid: %v", host, err)
 	}
@@ -190,8 +189,10 @@ func envExport(dataDir, host string) ([]string, error) {
 	sort.Strings(keys)
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		if strings.ContainsAny(env[k], "\n\r") {
-			return nil, fmt.Errorf("%s holds a newline — can't be carried as one KEY=VALUE line", k)
+		// The same characters Carloku refuses in a config value: caught here,
+		// before a move changes anything, rather than halfway through it.
+		if strings.ContainsAny(env[k], "\n\r\x00\\'\"") {
+			return nil, fmt.Errorf("%s holds a newline, NUL, backslash or quote — can't be carried as a platform config value", k)
 		}
 		out = append(out, k+"="+env[k])
 	}

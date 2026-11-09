@@ -181,11 +181,13 @@ func (db *DB) ensureVAPID() (pub, priv string, err error) {
 	// LCHAT_VAPID_KEYS). Minting instead would silently break every
 	// browser's push subscription.
 	if seeded := strings.TrimSpace(os.Getenv("LCHAT_VAPID_KEYS")); seeded != "" && (!okPub || !okPriv) {
-		var k struct{ Public, Private string }
-		if err := json.Unmarshal([]byte(seeded), &k); err != nil || k.Public == "" || k.Private == "" {
-			return "", "", fmt.Errorf("LCHAT_VAPID_KEYS is set but malformed; fix it rather than mint a new pair (breaks existing push subscriptions)")
+		// "<public>:<private>" — base64url keys never contain ':', and a
+		// platform env value can't carry JSON's quotes (Carloku refuses them).
+		p, q, ok := strings.Cut(seeded, ":")
+		if !ok || p == "" || q == "" || strings.Contains(q, ":") {
+			return "", "", fmt.Errorf("LCHAT_VAPID_KEYS is set but malformed (want <public>:<private>); fix it rather than mint a new pair (breaks existing push subscriptions)")
 		}
-		pub, priv, okPub, okPriv = k.Public, k.Private, true, true
+		pub, priv, okPub, okPriv = p, q, true, true
 	}
 	if !okPub || !okPriv {
 		priv, pub, err = webpush.GenerateVAPIDKeys()

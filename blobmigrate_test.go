@@ -98,7 +98,7 @@ func TestBlobMigrateSkipsUploadWhenPresent(t *testing.T) {
 // With no keyfile and no legacy rows, LCHAT_VAPID_KEYS seeds the pair (the
 // moved-space case) instead of minting one — and lands it in the keyfile.
 func TestVAPIDSeededFromEnv(t *testing.T) {
-	seed := `{"Public":"pub-from-the-old-box","Private":"priv-from-the-old-box"}`
+	seed := "pub-from-the-old-box:priv-from-the-old-box"
 	t.Setenv("LCHAT_VAPID_KEYS", seed)
 	db, err := openDB(filepath.Join(t.TempDir(), "moved.example.com.db"))
 	if err != nil {
@@ -119,7 +119,7 @@ func TestVAPIDSeededFromEnv(t *testing.T) {
 }
 
 func TestVAPIDSeedMalformedRefuses(t *testing.T) {
-	t.Setenv("LCHAT_VAPID_KEYS", `{"Public":""}`)
+	t.Setenv("LCHAT_VAPID_KEYS", "only-one-half")
 	db, err := openDB(filepath.Join(t.TempDir(), "moved.example.com.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -142,9 +142,13 @@ func TestEnvExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"LCHAT_ADMIN_TOKEN=tok", "LCHAT_ENTITLEMENT=paid", `LCHAT_VAPID_KEYS={"Public":"P","Private":"S"}`}
+	want := []string{"LCHAT_ADMIN_TOKEN=tok", "LCHAT_ENTITLEMENT=paid", "LCHAT_VAPID_KEYS=P:S"}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	os.WriteFile(filepath.Join(dir, "quoted.example.com.env"), []byte("LCHAT_GROUP_NAME=Paul's space\n"), 0o600)
+	if _, err := envExport(dir, "quoted.example.com"); err == nil {
+		t.Error("a value Carloku would refuse exported anyway")
 	}
 	if _, err := envExport(dir, "missing.example.com"); err == nil {
 		t.Error("a host with no env file exported nothing silently")
