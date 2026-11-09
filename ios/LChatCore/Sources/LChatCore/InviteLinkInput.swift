@@ -67,9 +67,9 @@ public enum InviteLinkInput {
     public static func message(_ problem: InviteLinkProblem) -> String {
         switch problem {
         case .notAnInvite:
-            return "That doesn't look like an invite link — copy the whole link, including the part after #."
+            return "That doesn't look like an invite link. Copy the whole link, including the part after #."
         case .missingSecret:
-            return "That link is missing its last part — copy the whole link, including the part after #."
+            return "That link is missing its last part. Copy the whole link, including the part after #."
         case .oldStyle:
             return "That's an older kind of invite this app can't open. Ask for a new invite link."
         }

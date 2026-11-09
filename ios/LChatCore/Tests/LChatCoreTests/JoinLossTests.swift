@@ -138,6 +138,16 @@ final class InviteLinkInputTests: XCTestCase {
         }
         XCTAssertTrue(InviteLinkInput.message(.notAnInvite).contains("including the part after #"))
     }
+
+    func testNewCopyHasNoEmDashes() {
+        // Paul's call: the join-loss strings are plain sentences, no dashes.
+        let strings = [InviteLinkProblem.notAnInvite, .missingSecret, .oldStyle].map(InviteLinkInput.message)
+            + [AddFromLinkCopy.signedInEmpty, AddFromLinkCopy.signedInLocked,
+               HomeSaveCopy.notSaved, HomeSaveCopy.needsUnlock, HomeSaveCopy.saving, HomeSaveCopy.retryLabel]
+        for s in strings { XCTAssertFalse(s.contains("—"), s) }
+        XCTAssertEqual(AddFromLinkCopy.signedInEmpty, "Signed in. No spaces saved yet. Got an invite link? Add it here.")
+        XCTAssertEqual(AddFromLinkCopy.signedInLocked, "Signed in. Unlock your spaces, or add one from an invite link.")
+    }
 }
 
 final class HomeSaveStateTests: XCTestCase {
