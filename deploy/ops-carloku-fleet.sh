@@ -19,6 +19,14 @@
 #   ./deploy/ops carloku fleet move     <host> --box <ssh alias> --to <ip> [--apply]
 #                                                      one space: off our router, onto the fleet box, by DNS
 #   ./deploy/ops carloku fleet rollback <host> --box <ssh alias> [--apply]
+#
+# ROLLBACK IS ONE-WAY TODAY. Carloku never re-creates a hostname that has
+# held an instance (the console's never-reuse history — no unmark verb, by
+# design: it stops another tenant inheriting a host's parked data). So once
+# rollback deletes a space's Carloku instance, that space can't move to
+# Carloku again under the same name. Fine as an emergency exit; not a thing
+# to try casually on a real space. (Found on the 2026-11-10 drill: the
+# re-move of test-drill was refused. Same-app reclaim is a platform ask.)
 #                                                      undo a move: DNS back, lchat readopt, record deleted
 #
 # ORDER (found by `plan`, 2026-10-26): every space's A record points at
