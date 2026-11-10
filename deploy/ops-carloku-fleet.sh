@@ -19,6 +19,7 @@
 #   ./deploy/ops carloku fleet move     <host> --box <ssh alias> --to <ip> [--apply]
 #                                                      one space: off our router, onto the fleet box, by DNS
 #   ./deploy/ops carloku fleet rollback <host> --box <ssh alias> [--apply]
+#   ./deploy/ops carloku fleet point    <host> --to <ip> [--apply]   one A record (Eleven DNSimple zones) at a box
 #   ./deploy/ops carloku fleet move-domain <custom host> --as <label> --box <ssh alias> --to <ip> [--apply]
 #                                                      a space on its own domain: becomes <label>.11ch.at with the
 #                                                      custom name attached, so members keep the address (and keys)
@@ -202,6 +203,20 @@ CARLOS_DNS_PROVIDER=dnsimple
 CARLOS_WILDCARD_DOMAINS=$DNSIMPLE_ZONES
 EOF
   fi
+}
+
+# upsert_a <host> <ipv4>: one specific A record (TTL 60) in an Eleven DNSimple
+# zone. A specific record beats the zone's wildcard, so it moves exactly
+# this name, and deleting it hands the name back to the wildcard.
+upsert_a() {
+  local z l existing body
+  z="$(zone_of "$1")"; [ -n "$z" ] || die "$1 isn't in a zone on the Eleven DNSimple account ($DNSIMPLE_ZONES)"
+  l="${1%."$z"}"
+  dnsimple_token
+  existing="$(dns GET "/zones/$z/records?name=$l&type=A" | jq -r '.data[0].id // empty')"
+  body="$(jq -nc --arg n "$l" --arg c "$2" '{name:$n,type:"A",content:$c,ttl:60}')"
+  if [ -n "$existing" ]; then dns PATCH "/zones/$z/records/$existing" "$body" >/dev/null
+  else dns POST "/zones/$z/records" "$body" >/dev/null; fi
 }
 
 case "$verb" in
@@ -500,6 +515,12 @@ move)
   fi
   ;;
 
+point)
+  [ -n "$ARG" ] && [ -n "$TO" ] || die "usage: fleet point <host> --to <ipv4> [--apply]"
+  say "point $ARG at $TO (TTL 60)"
+  if [ -n "$APPLY" ]; then upsert_a "$ARG" "$TO"; say "done"; else echo "  would upsert: $ARG A $TO"; fi
+  ;;
+
 move-domain)
   # A space whose members reach it at its own name (team.elevenmessenger.com,
   # chat.paulca.com…). On Carloku an instance's host is always <label>.<app
@@ -598,16 +619,15 @@ move-domain)
   fi
 
   # 6. DNS: the custom name to the fleet box.
-  say "6/7 point $host at $TO"
+  # The instance's own name too: the bots sidecar reaches its space there
+  # (botsidecar.go), and under the *.$DOMAIN wildcard it would otherwise
+  # resolve to the old box.
+  say "6/7 point $host (and $newhost) at $TO"
+  if [ -n "$APPLY" ]; then upsert_a "$newhost" "$TO"; else echo "  would upsert: $newhost A $TO ttl 60"; fi
   if [ -z "$zone" ]; then
     say "  $host isn't on the Eleven DNSimple account — point its A record at $TO by hand now, then step 7 checks it"
   elif [ -n "$APPLY" ]; then
-    dnsimple_token
-    label="${host%."$zone"}"
-    existing="$(dns GET "/zones/$zone/records?name=$label&type=A" | jq -r '.data[0].id // empty')"
-    body="$(jq -nc --arg n "$label" --arg c "$TO" '{name:$n,type:"A",content:$c,ttl:60}')"
-    if [ -n "$existing" ]; then dns PATCH "/zones/$zone/records/$existing" "$body" >/dev/null
-    else dns POST "/zones/$zone/records" "$body" >/dev/null; fi
+    upsert_a "$host" "$TO"
   else
     echo "  would upsert: $host A $TO ttl 60"
   fi
