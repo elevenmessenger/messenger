@@ -19,6 +19,10 @@
 #   ./deploy/ops carloku fleet move     <host> --box <ssh alias> --to <ip> [--apply]
 #                                                      one space: off our router, onto the fleet box, by DNS
 #   ./deploy/ops carloku fleet rollback <host> --box <ssh alias> [--apply]
+#   ./deploy/ops carloku fleet point    <host> --to <ip> [--apply]   one A record (Eleven DNSimple zones) at a box
+#   ./deploy/ops carloku fleet move-domain <custom host> --as <label> --box <ssh alias> --to <ip> [--apply]
+#                                                      a space on its own domain: becomes <label>.11ch.at with the
+#                                                      custom name attached, so members keep the address (and keys)
 #                                                      undo a move: DNS back, lchat readopt, record deleted
 #
 # ORDER (found by `plan`, 2026-10-26): every space's A record points at
@@ -106,12 +110,13 @@ say() { echo "ops carloku fleet: $*"; }
 usage() { sed -n '8,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 verb="${1:-}"; [ $# -gt 0 ] && shift
-APPLY="" BOX="" TO="" ARG="" WITH_DNS="" OPEN_WEB=""
+APPLY="" BOX="" TO="" ARG="" AS="" WITH_DNS="" OPEN_WEB=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1; shift ;;
     --box) BOX="${2:-}"; shift 2 ;;
     --to) TO="${2:-}"; shift 2 ;;
+    --as) AS="${2:-}"; shift 2 ;;
     --dns) WITH_DNS=1; shift ;;
     --open-web) OPEN_WEB=1; shift ;;
     -h|--help) usage ;;
@@ -198,6 +203,20 @@ CARLOS_DNS_PROVIDER=dnsimple
 CARLOS_WILDCARD_DOMAINS=$DNSIMPLE_ZONES
 EOF
   fi
+}
+
+# upsert_a <host> <ipv4>: one specific A record (TTL 60) in an Eleven DNSimple
+# zone. A specific record beats the zone's wildcard, so it moves exactly
+# this name, and deleting it hands the name back to the wildcard.
+upsert_a() {
+  local z l existing body
+  z="$(zone_of "$1")"; [ -n "$z" ] || die "$1 isn't in a zone on the Eleven DNSimple account ($DNSIMPLE_ZONES)"
+  l="${1%."$z"}"
+  dnsimple_token
+  existing="$(dns GET "/zones/$z/records?name=$l&type=A" | jq -r '.data[0].id // empty')"
+  body="$(jq -nc --arg n "$l" --arg c "$2" '{name:$n,type:"A",content:$c,ttl:60}')"
+  if [ -n "$existing" ]; then dns PATCH "/zones/$z/records/$existing" "$body" >/dev/null
+  else dns POST "/zones/$z/records" "$body" >/dev/null; fi
 }
 
 case "$verb" in
@@ -493,6 +512,136 @@ move)
       printf '.'; sleep 15
     done; echo
     say "$host is on the fleet. Undo: ./deploy/ops carloku fleet rollback $host --box $BOX --apply"
+  fi
+  ;;
+
+point)
+  [ -n "$ARG" ] && [ -n "$TO" ] || die "usage: fleet point <host> --to <ipv4> [--apply]"
+  say "point $ARG at $TO (TTL 60)"
+  if [ -n "$APPLY" ]; then upsert_a "$ARG" "$TO"; say "done"; else echo "  would upsert: $ARG A $TO"; fi
+  ;;
+
+move-domain)
+  # A space whose members reach it at its own name (team.elevenmessenger.com,
+  # chat.paulca.com…). On Carloku an instance's host is always <label>.<app
+  # domain>; the custom name is attached on top (carlos domains attach), so
+  # the browser origin — and every member's per-origin keys — never change.
+  # The instance host does, and the platform parks a space's database under
+  # its instance host, so the replica is COPIED to the new prefix (the old
+  # copy stays: until DNS flips, undo = `lchat readopt` on the old box).
+  # Uploads keep their old prefix via an explicit LCHAT_BLOB_S3_PREFIX.
+  # Bots are not moved: provision fresh ones after (ops carloku bots).
+  host="$ARG"
+  [ -n "$host" ] && [ -n "$AS" ] && [ -n "$BOX" ] && [ -n "$TO" ] || die "usage: fleet move-domain <custom host> --as <label> --box <ssh alias> --to <fleet box IPv4> [--apply]"
+  case "$AS" in *[!a-z0-9-]*|-*|"") die "--as must be a lowercase label (letters, digits, hyphens)" ;; esac
+  [ "${#AS}" -le 32 ] || die "--as is longer than 32 characters (Carloku environment names)"
+  newhost="$AS.$DOMAIN"
+  [ "$host" != "$newhost" ] || die "$host is already under $DOMAIN — use fleet move"
+  zone="$(zone_of "$host")"
+  say "move $host: $BOX → fleet box $TO as instance $newhost (custom name attached)"
+
+  row="$(ssh "$BOX" "/opt/lchat/lchat instances" 2>/dev/null | awk -v h="$host" '$1==h')"
+  [ -n "$row" ] || die "$BOX doesn't route $host (lchat instances) — wrong box, or already moved"
+  if [ "$(printf '%s\n' "$row" | awk '{print $6}')" != canary ] && [ -z "${CARLOKU_MOVE_REAL:-}" ]; then
+    die "$host is a real space — CARLOKU_MOVE_REAL=1 once you mean it"
+  fi
+  umask 077; mkdir -p "$HOME/secrets"
+  printf '%s\n' "$row" > "$HOME/secrets/carloku-move-$host.route"
+  say "0/7 route recorded to ~/secrets/carloku-move-$host.route"
+  if [ -n "$(aws_ s3 ls "s3://$BUCKET/$PREFIX/$newhost/" 2>/dev/null)" ]; then
+    die "s3://$BUCKET/$PREFIX/$newhost/ already holds data — pick another --as label"
+  fi
+
+  # 1. Uploads already in S3 (same gate as move).
+  left="$(ssh "$BOX" "find /data/$host-blobs -maxdepth 1 -type f ! -name '.*' ! -name '*.part' 2>/dev/null | wc -l" | tr -d ' ')"
+  [ "${left:-0}" = 0 ] || die "$left upload(s) still on $BOX's disk for $host — wake it so its migration sweep runs (fleet blobs-on), then retry"
+  say "1/7 uploads: none left on $BOX's disk"
+
+  # 2. Settings + push keys, sealed into the space's bundle; uploads pinned
+  #    to the prefix they already live under.
+  exported="$(ssh "$BOX" "sudo -n /opt/lchat/lchat env export $host")" || die "lchat env export failed on $BOX — nothing moved"
+  pairs=("LCHAT_BLOB_S3_PREFIX=blobs/$host")
+  while IFS= read -r line; do
+    case "$line" in ""|LCHAT_BLOB_S3_*) continue ;; esac
+    pairs+=("$line")
+  done <<<"$exported"
+  unset exported
+  printf '  keys: '; for p in "${pairs[@]}"; do printf '%s ' "${p%%=*}"; done; echo
+  if [ -n "$APPLY" ]; then
+    carlos secrets set --account "$ACCOUNT" --app "$APP" --environment "$AS" "${pairs[@]}" >/dev/null
+    say "2/7 settings sealed into environment '$AS'"
+  else
+    echo "  would seal those into environment '$AS'"
+  fi
+  unset pairs
+
+  # 3. The old box lets go: final checkpoint, lease released.
+  say "3/7 stop routing it on $BOX, wait for the S3 lease to clear"
+  run ssh "$BOX" "sudo -n /opt/lchat/lchat remove --stop $host"
+  if [ -n "$APPLY" ]; then
+    deadline=$(( $(date +%s) + 1200 ))
+    while lease_held "$host"; do
+      [ "$(date +%s)" -lt "$deadline" ] || die "lease still held after 20m — nothing copied; undo: ssh $BOX sudo -n /opt/lchat/lchat readopt $host …"
+      printf '.'; sleep 30
+    done; echo
+  fi
+
+  # 4. The parked database, copied under the instance host the platform will
+  #    restore from. Never the lease file.
+  say "4/7 copy s3://$BUCKET/$PREFIX/$host/ → $PREFIX/$newhost/"
+  if [ -n "$APPLY" ]; then
+    aws_ s3 sync "s3://$BUCKET/$PREFIX/$host/" "s3://$BUCKET/$PREFIX/$newhost/" --exclude lock.json --only-show-errors \
+      || die "replica copy failed — DNS untouched; undo: readopt $host on $BOX"
+  fi
+
+  # 5. The instance, bound to its bundle, and the custom name on top.
+  say "5/7 create $newhost, attach $host"
+  run carlos instances create --account "$ACCOUNT" --app "$APP" --host "$newhost" --channel edge --environment "$AS"
+  if [ -n "$APPLY" ]; then
+    out="$(carlos domains attach --account "$ACCOUNT" --app "$APP" --route "$newhost" "$host" 2>&1)" || { printf '%s\n' "$out" >&2; die "domains attach failed — DNS untouched; undo: readopt $host on $BOX"; }
+    printf '%s\n' "$out" | sed 's/^/  /'
+    # The console prints "Add:  TXT <name> -> <value>" when it wants proof.
+    proof="$(printf '%s\n' "$out" | sed -n 's/^Add:  TXT \([^ ]*\) -> \(.*\)$/\1 \2/p' | head -1)"
+    if [ -n "$proof" ]; then
+      pname="${proof%% *}"; txt="${proof#* }"; pname="${pname%.}"
+      if [ -n "$zone" ] && [ -n "$txt" ]; then
+        dnsimple_token
+        clabel="${pname%."$zone"}"
+        dns POST "/zones/$zone/records" "$(jq -nc --arg n "$clabel" --arg c "$txt" '{name:$n,type:"TXT",content:$c,ttl:60}')" >/dev/null
+        sleep 30
+        carlos domains verify --account "$ACCOUNT" --app "$APP" "$host" || die "domain proof not accepted yet — rerun: carlos domains verify --app $APP $host"
+      else
+        die "add the TXT record above in $host's own DNS, run: carlos domains verify --app $APP $host — then point $host at $TO"
+      fi
+    fi
+  else
+    echo "  would run: carlos domains attach --app $APP --route $newhost $host (proving it by TXT if asked)"
+  fi
+
+  # 6. DNS: the custom name to the fleet box.
+  # The instance's own name too: the bots sidecar reaches its space there
+  # (botsidecar.go), and under the *.$DOMAIN wildcard it would otherwise
+  # resolve to the old box.
+  say "6/7 point $host (and $newhost) at $TO"
+  if [ -n "$APPLY" ]; then upsert_a "$newhost" "$TO"; else echo "  would upsert: $newhost A $TO ttl 60"; fi
+  if [ -z "$zone" ]; then
+    say "  $host isn't on the Eleven DNSimple account — point its A record at $TO by hand now, then step 7 checks it"
+  elif [ -n "$APPLY" ]; then
+    upsert_a "$host" "$TO"
+  else
+    echo "  would upsert: $host A $TO ttl 60"
+  fi
+
+  # 7. Served by the platform at the custom name (its certificate is minted
+  #    on the first request after the name points here — allow a few minutes).
+  say "7/7 verify https://$host is served by CARLOS"
+  if [ -n "$APPLY" ]; then
+    deadline=$(( $(date +%s) + 900 ))
+    until curl -fsS --max-time 15 --resolve "$host:443:$TO" -D - -o /dev/null "https://$host/api/version" 2>/dev/null | grep -qi '^x-carlos-version'; do
+      [ "$(date +%s)" -lt "$deadline" ] || die "$TO isn't serving $host after 15m — check carlos domains list --app $APP"
+      printf '.'; sleep 20
+    done; echo
+    say "$host is on the fleet as $newhost. Bots: provision fresh ones (ops carloku bots), then remove the old bot accounts."
   fi
   ;;
 
