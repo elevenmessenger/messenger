@@ -205,40 +205,45 @@ EOF
   fi
 }
 
-# upsert_a <host> <ipv4>: one specific A record (TTL 60) in an Eleven DNSimple
-# zone. A specific record beats the zone's wildcard, so it moves exactly
-# this name, and deleting it hands the name back to the wildcard.
-upsert_a() {
-  local z l existing body
-  z="$(zone_of "$1")"; [ -n "$z" ] || die "$1 isn't in a zone on the Eleven DNSimple account ($DNSIMPLE_ZONES)"
-  l="${1%."$z"}"
-  dnsimple_token
-  existing="$(dns GET "/zones/$z/records?name=$l&type=A" | jq -r '.data[0].id // empty')"
-  body="$(jq -nc --arg n "$l" --arg c "$2" '{name:$n,type:"A",content:$c,ttl:60}')"
-  if [ -n "$existing" ]; then dns PATCH "/zones/$z/records/$existing" "$body" >/dev/null
-  else dns POST "/zones/$z/records" "$body" >/dev/null; fi
+# Zones outside the Eleven DNSimple account (the operator's personal domains)
+# go through the local `dnsimple` CLI, using a saved auth context (default
+# "production" — see `dnsimple auth list`). Nothing about those zones is
+# named here: the CLI's own zone list decides.
+PERSONAL_DNS_CONTEXT="${CARLOKU_PERSONAL_DNS_CONTEXT:-production}"
+pdns() { dnsimple --context "$PERSONAL_DNS_CONTEXT" "$@"; }
+personal_zone_of() {  # <host> → the longest zone in the personal account that contains it
+  pdns zones list --all --format '{{range .}}{{.Name}}{{"\n"}}{{end}}' 2>/dev/null \
+    | awk -v h="$1" '{ if (h == $0 || substr(h, length(h)-length($0)) == "." $0) print length($0), $0 }' \
+    | sort -rn | awk 'NR==1 {print $2}'
 }
 
-# adopt_disk_apps <host> <exported env>: a space's sideloaded mini-apps
-# (LCHAT_APPS_DIR, a dev tool — *.js files on the old box's disk) would be
-# left behind by a move. Install each into the space's own database (the
-# admin console's PUT; the DB copy is authoritative, so members see no
-# change) while the space is still served on the old box, so it travels.
-adopt_disk_apps() {
-  local host="$1" env="$2" dir tok f name
-  dir="$(printf '%s\n' "$env" | sed -n 's/^LCHAT_APPS_DIR=//p')"
-  [ -n "$dir" ] || return 0
-  tok="$(printf '%s\n' "$env" | sed -n 's/^LCHAT_ADMIN_TOKEN=//p')"
-  for f in $(ssh "$BOX" "ls '$dir'/*.js 2>/dev/null"); do
-    name="$(basename "$f" .js)"
-    if [ -z "$APPLY" ]; then echo "  would install sideloaded app '$name' into $host's database"; continue; fi
-    ssh "$BOX" "cat '$f'" | jq -Rs '{source: .}' \
-      | curl -fsS -m 30 -o /dev/null -X PUT -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
-          --data-binary @- "https://$host/api/admin/apps/$name" \
-      || die "couldn't install sideloaded app '$name' into $host — nothing moved"
-    say "  sideloaded app '$name' installed into $host's database"
-  done
+# dns_record <type> <host> <content>: create-or-update one record (TTL 60).
+# A specific record beats the zone's wildcard, so it moves exactly this name.
+# Eleven zones via the API (Bitwarden token); anything else via the CLI.
+dns_record() {
+  local t="$1" h="$2" c="$3" z l existing body
+  z="$(zone_of "$h")"
+  if [ -n "$z" ]; then
+    l="${h%."$z"}"; [ "$h" = "$z" ] && l=""
+    dnsimple_token
+    existing="$(dns GET "/zones/$z/records?name=$l&type=$t" | jq -r '.data[0].id // empty')"
+    body="$(jq -nc --arg t "$t" --arg n "$l" --arg c "$c" '{type:$t,name:$n,content:$c,ttl:60}')"
+    if [ -n "$existing" ] && [ "$t" = A ]; then dns PATCH "/zones/$z/records/$existing" "$body" >/dev/null
+    else dns POST "/zones/$z/records" "$body" >/dev/null; fi
+    return
+  fi
+  command -v dnsimple >/dev/null || die "$h isn't on the Eleven DNSimple account and there's no dnsimple CLI to reach its zone — set its $t record by hand"
+  z="$(personal_zone_of "$h")"
+  [ -n "$z" ] || die "no zone for $h in DNSimple context '$PERSONAL_DNS_CONTEXT' (dnsimple auth list) — set its $t record by hand"
+  l="${h%."$z"}"; [ "$h" = "$z" ] && l=""
+  existing="$(pdns records list "$z" --all --format '{{range .}}{{.ID}} {{.Type}} {{.Name}}{{"\n"}}{{end}}' | awk -v t="$t" -v n="$l" '$2==t && $3==n {print $1; exit}')"
+  if [ -n "$existing" ] && [ "$t" = A ]; then
+    pdns records update "$z" "$existing" --content "$c" --ttl 60 >/dev/null
+  else
+    pdns records create "$z" --type "$t" --name "$l" --content "$c" --ttl 60 >/dev/null
+  fi
 }
+upsert_a() { dns_record A "$1" "$2"; }
 
 case "$verb" in
 
@@ -627,10 +632,8 @@ move-domain)
     proof="$(printf '%s\n' "$out" | sed -n 's/^Add:  TXT \([^ ]*\) -> \(.*\)$/\1 \2/p' | head -1)"
     if [ -n "$proof" ]; then
       pname="${proof%% *}"; txt="${proof#* }"; pname="${pname%.}"
-      if [ -n "$zone" ] && [ -n "$txt" ]; then
-        dnsimple_token
-        clabel="${pname%."$zone"}"
-        dns POST "/zones/$zone/records" "$(jq -nc --arg n "$clabel" --arg c "$txt" '{name:$n,type:"TXT",content:$c,ttl:60}')" >/dev/null
+      if [ -n "$txt" ]; then
+        dns_record TXT "$pname" "$txt"
         sleep 30
         carlos domains verify --account "$ACCOUNT" --app "$APP" "$host" || die "domain proof not accepted yet — rerun: carlos domains verify --app $APP $host"
       else
@@ -647,12 +650,10 @@ move-domain)
   # resolve to the old box.
   say "6/7 point $host (and $newhost) at $TO"
   if [ -n "$APPLY" ]; then upsert_a "$newhost" "$TO"; else echo "  would upsert: $newhost A $TO ttl 60"; fi
-  if [ -z "$zone" ]; then
-    say "  $host isn't on the Eleven DNSimple account — point its A record at $TO by hand now, then step 7 checks it"
-  elif [ -n "$APPLY" ]; then
+  if [ -n "$APPLY" ]; then
     upsert_a "$host" "$TO"
   else
-    echo "  would upsert: $host A $TO ttl 60"
+    echo "  would upsert: $host A $TO ttl 60$([ -z "$zone" ] && echo " (personal DNSimple context '$PERSONAL_DNS_CONTEXT')")"
   fi
 
   # 7. Served by the platform at the custom name (its certificate is minted
