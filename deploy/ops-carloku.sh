@@ -145,6 +145,16 @@ bots)
   # 2. Its config: the space domain (plain), the model key and this space's
   #    one-time invites (sealed). Shared by every bot sidecar of the app, and
   #    by nothing else.
+  # A space that already has its sidecar keeps its bots: minting fresh
+  # invites here would only add unclaimed bot members to the space (the
+  # running sidecar has already spent its own). Refresh the shared settings
+  # — a new model key reaches the sidecar by config sync — and stop.
+  if carlos sidecars ls -account "$ACCOUNT" -app "$BOTS_APP" 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$label"; then
+    carlos env set "${B[@]}" "LCHAT_SPACE_DOMAIN=$domain"
+    [ -n "${ANTHROPIC_API_KEY:-}" ] && carlos secrets set "${B[@]}" "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY"
+    echo "ops carloku: $SPACE already has its bots ($label on $BOTS_APP) — settings refreshed, no new invites"
+    exit 0
+  fi
   TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
   (cd "$root" && go build -o "$TMP/lchat" .)
   inv_claude="$("$TMP/lchat" bot invite -base "https://$SPACE" Claude)"
