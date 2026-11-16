@@ -16,9 +16,8 @@ public enum AppFlows {
 // the each-surface-embeds-its-own-copy convention in CLAUDE.md. Eleven has no
 // gender and no face — the mark is the product's, worn where an avatar goes.
 public enum ElevenBrand {
-    public static let icon: PlatformImage? = {
-        guard let url = Bundle.module.url(forResource: "icon-192", withExtension: "png", subdirectory: "Icons"),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return PlatformImage(data: data)
-    }()
+    public static let iconData: Data? =
+        Bundle.module.url(forResource: "icon-192", withExtension: "png", subdirectory: "Icons")
+            .flatMap { try? Data(contentsOf: $0) }
+    public static let icon: PlatformImage? = iconData.flatMap(PlatformImage.init(data:))
 }
