@@ -71,8 +71,8 @@ type Server struct {
 	// Microsoft doors, keyed by route name. Each row gates like SiwA (client
 	// ids + pepper, both or neither); empty/nil → every /api/oidc/* and
 	// /oidc/return answers 404. Apple stays on the dedicated fields above.
-	oidc map[string]*oidcProvider
-	github      *githubDoor // the code-exchange door (github.go); nil = dark
+	oidc   map[string]*oidcProvider
+	github *githubDoor // the code-exchange door (github.go); nil = dark
 	// The email anchor (email.go): the SES mailer, the blind-index pepper,
 	// and the in-memory sign-in codes. mail nil or pepper empty → off (404).
 	mail        *sesMailer
@@ -142,6 +142,10 @@ func main() {
 		return
 	}
 	addr := flag.String("addr", envOr("ADDR", ":1748"), "listen address (env: ADDR)")
+	// Carloku launches an app as <binary> --socket <path> --db <path>; an
+	// -addr path is already a unix socket here, so -socket is that, named
+	// the platform's way.
+	socket := flag.String("socket", "", "unix socket to serve on (Carloku's launch flag); overrides -addr")
 	dbPath := flag.String("db", envOr("LCHAT_HOME_DB", "home.db"), "path to SQLite database file (env: LCHAT_HOME_DB)")
 	origin := flag.String("origin", envOr("LCHAT_HOME_ORIGIN", "http://localhost:1748"),
 		"public origin, e.g. https://home.elevenmessenger.com (env: LCHAT_HOME_ORIGIN) — WebAuthn RP identity")
@@ -152,6 +156,9 @@ func main() {
 	genVAPID := flag.Bool("gen-vapid", false,
 		"print a fresh Web Push VAPID key pair as env lines (for LCHAT_HOME_VAPID_*) and exit")
 	flag.Parse()
+	if *socket != "" {
+		*addr = *socket
+	}
 
 	// 🤖 The operator's one-shot helper for approval pushes on the web: mint
 	// the VAPID pair home signs Web Push with. Printed to stdout ONLY, for the
@@ -421,12 +428,12 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 		// mistyping never notices; a script gets ten a minute.
 		phraseLimiter: newRateLimiter(10, 1.0/6),
 		rpID:          u.Hostname(),
-		page:        page,
-		pageHashes:  inlineScriptHashes(page),
-		origin:      strings.TrimRight(origin, "/"),
-		enrol:       newEnrolMarks(),
-		approvals:   newApprovals(),
-		push:        newApprovalPush("", "", "", "", ""), // off until main reads the env
+		page:          page,
+		pageHashes:    inlineScriptHashes(page),
+		origin:        strings.TrimRight(origin, "/"),
+		enrol:         newEnrolMarks(),
+		approvals:     newApprovals(),
+		push:          newApprovalPush("", "", "", "", ""), // off until main reads the env
 	}, nil
 }
 
@@ -465,6 +472,11 @@ func (s *Server) handler() http.Handler {
 	}
 
 	mux := http.NewServeMux()
+	// The platform's liveness probe: untokened, no database, always 200.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write([]byte("ok"))
+	})
 	mux.HandleFunc("GET /", s.servePage)
 	// The enrolment popup: an instance opens this to add itself to the backup.
 	// The server-entry payload rides in the URL fragment (never reaches here);

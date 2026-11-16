@@ -39,5 +39,7 @@ ios/LChatCore/.build/
 # Per-user Xcode state for the SwiftPM package (scheme mgmt, breakpoints, etc.)
 ios/LChatCore/.swiftpm/
 home/home
+push/push
+broker/broker
 lchat-linux-amd64
 home-linux-amd64

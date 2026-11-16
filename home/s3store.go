@@ -148,9 +148,9 @@ func newS3Store(bucket, region, prefix, endpoint string) (*s3Store, error) {
 	if bucket == "" || region == "" {
 		return nil, errors.New("s3 store: bucket and region are required")
 	}
-	access, secret := os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY")
+	access, secret, session := awsKeys()
 	if access == "" || secret == "" {
-		return nil, errors.New("s3 store: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set")
+		return nil, errors.New("s3 store: set LCHAT_HOME_AWS_ACCESS_KEY_ID and LCHAT_HOME_AWS_SECRET_ACCESS_KEY (or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)")
 	}
 	base := "https://" + bucket + ".s3." + region + ".amazonaws.com"
 	pathPrefix := ""
@@ -172,20 +172,20 @@ func newS3Store(bucket, region, prefix, endpoint string) (*s3Store, error) {
 			region:     region,
 			accessKey:  access,
 			secretKey:  secret,
-			sessionKey: os.Getenv("AWS_SESSION_TOKEN"),
+			sessionKey: session,
 			hc:         &http.Client{Timeout: 30 * time.Second},
 		},
 		prefix: prefix,
 	}, nil
 }
 
-func (s *s3Store) blobKey(uid string) string { return s.prefix + "blobs/" + uid }
-func (s *s3Store) userKey(uid string) string { return s.prefix + "users/" + uid }
-func (s *s3Store) credKey(id string) string  { return s.prefix + "creds/" + id }
-func (s *s3Store) tokenKey(h string) string  { return s.prefix + "tokens/" + h }
-func (s *s3Store) siwaKey(h string) string   { return s.prefix + "siwa/" + h }
-func (s *s3Store) emailKey(h string) string  { return s.prefix + "emails/" + h }
-func (s *s3Store) phraseKey(h string) string { return s.prefix + "phrase/" + h }
+func (s *s3Store) blobKey(uid string) string          { return s.prefix + "blobs/" + uid }
+func (s *s3Store) userKey(uid string) string          { return s.prefix + "users/" + uid }
+func (s *s3Store) credKey(id string) string           { return s.prefix + "creds/" + id }
+func (s *s3Store) tokenKey(h string) string           { return s.prefix + "tokens/" + h }
+func (s *s3Store) siwaKey(h string) string            { return s.prefix + "siwa/" + h }
+func (s *s3Store) emailKey(h string) string           { return s.prefix + "emails/" + h }
+func (s *s3Store) phraseKey(h string) string          { return s.prefix + "phrase/" + h }
 func (s *s3Store) spaceInviteKey(nonce string) string { return s.prefix + "spaceinvites/" + nonce }
 
 // oidcKey namespaces per provider — the pointer-prefix twin of the
@@ -1610,4 +1610,16 @@ func (s *s3Store) removePhrase(uid string, blob []byte, ifMatch string) (string,
 		return "", err
 	}
 	return version, errPhraseVaultConflict
+}
+
+// awsKeys is home's AWS credential pair for its hand-signed SES and S3 calls.
+// The LCHAT_HOME_AWS_* names win: Carloku strips AWS_* from an app's
+// environment (credentials are the platform's, not the app's), so on the
+// platform home carries its key under its own names, sealed in its config.
+// The standard names remain the fallback for the router box and self-hosters.
+func awsKeys() (access, secret, session string) {
+	if a, s := os.Getenv("LCHAT_HOME_AWS_ACCESS_KEY_ID"), os.Getenv("LCHAT_HOME_AWS_SECRET_ACCESS_KEY"); a != "" && s != "" {
+		return a, s, os.Getenv("LCHAT_HOME_AWS_SESSION_TOKEN")
+	}
+	return os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"), os.Getenv("AWS_SESSION_TOKEN")
 }

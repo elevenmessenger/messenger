@@ -64,3 +64,20 @@ func TestS3VaultStore(t *testing.T) {
 		return &s3Store{c: root.c, prefix: fmt.Sprintf("%ss%d/", runPrefix, n)}
 	})
 }
+
+// The LCHAT_HOME_AWS_* pair wins over AWS_* (Carloku strips AWS_* from an
+// app's env); AWS_* stays the fallback.
+func TestAWSKeysPreferHomeNames(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "std-a")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "std-s")
+	t.Setenv("LCHAT_HOME_AWS_ACCESS_KEY_ID", "")
+	t.Setenv("LCHAT_HOME_AWS_SECRET_ACCESS_KEY", "")
+	if a, s, _ := awsKeys(); a != "std-a" || s != "std-s" {
+		t.Fatalf("fallback: got %q/%q", a, s)
+	}
+	t.Setenv("LCHAT_HOME_AWS_ACCESS_KEY_ID", "home-a")
+	t.Setenv("LCHAT_HOME_AWS_SECRET_ACCESS_KEY", "home-s")
+	if a, s, _ := awsKeys(); a != "home-a" || s != "home-s" {
+		t.Fatalf("home names: got %q/%q", a, s)
+	}
+}

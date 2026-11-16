@@ -217,3 +217,13 @@ func TestLinksRateLimiterBlocksAFlood(t *testing.T) {
 	}
 	t.Fatalf("expected a 429 within 40 rapid requests from one IP, last status was %d", lastStatus)
 }
+
+// /healthz answers 200 itself (Carloku's liveness probe) instead of being taken
+// for a space label by the short-link route and redirected.
+func TestLinksHealthz(t *testing.T) {
+	rec := httptest.NewRecorder()
+	newLinksServer().handler().ServeHTTP(rec, httptest.NewRequest("GET", "https://11ch.at/healthz", nil))
+	if rec.Code != 200 || rec.Header().Get("Location") != "" {
+		t.Fatalf("GET /healthz = %d (Location %q), want 200 with no redirect", rec.Code, rec.Header().Get("Location"))
+	}
+}
