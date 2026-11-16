@@ -245,6 +245,27 @@ dns_record() {
 }
 upsert_a() { dns_record A "$1" "$2"; }
 
+# adopt_disk_apps <host> <exported env>: a space's sideloaded mini-apps
+# (LCHAT_APPS_DIR, a dev tool — *.js files on the old box's disk) would be
+# left behind by a move. Install each into the space's own database (the
+# admin console's PUT; the DB copy is authoritative, so members see no
+# change) while the space is still served on the old box, so it travels.
+adopt_disk_apps() {
+  local host="$1" env="$2" dir tok f name
+  dir="$(printf '%s\n' "$env" | sed -n 's/^LCHAT_APPS_DIR=//p')"
+  [ -n "$dir" ] || return 0
+  tok="$(printf '%s\n' "$env" | sed -n 's/^LCHAT_ADMIN_TOKEN=//p')"
+  for f in $(ssh "$BOX" "ls '$dir'/*.js 2>/dev/null"); do
+    name="$(basename "$f" .js)"
+    if [ -z "$APPLY" ]; then echo "  would install sideloaded app '$name' into $host's database"; continue; fi
+    ssh "$BOX" "cat '$f'" | jq -Rs '{source: .}' \
+      | curl -fsS -m 30 -o /dev/null -X PUT -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
+          --data-binary @- "https://$host/api/admin/apps/$name" \
+      || die "couldn't install sideloaded app '$name' into $host — nothing moved"
+    say "  sideloaded app '$name' installed into $host's database"
+  done
+}
+
 case "$verb" in
 
 plan)
