@@ -129,6 +129,13 @@ public struct RosterEntry: Codable, Equatable {
 
     public var isAgent: Bool { is_agent ?? false }
     public var isAI: Bool { kind == "ai" }
+
+    /// The live Eleven agent with no photo of its own wears the brand mark, the
+    /// same face as the scripted welcome and setup chats. Mirrors avatarFor in
+    /// web/static/avatars.js: one Eleven, not a stranger with an initial.
+    public var wearsElevenMark: Bool {
+        isAgent && (avatar ?? "").isEmpty && label.lowercased() == "eleven"
+    }
 }
 
 // GET /api/messages row. The blob is opaque to the server; it may contain an
@@ -434,12 +441,23 @@ public struct AvatarSource: Equatable, Codable {
     /// The token-gated ciphertext fetch URL — /api/blob/<id>?token=… . Blob ids
     /// are base64url (URL-safe), so the path component needs no extra escaping.
     public var url: URL? {
+        if isElevenMark { return nil }
         var comps = URLComponents(
             url: baseURL.appending(path: "api/blob").appending(path: blobID),
             resolvingAgainstBaseURL: false)
         comps?.queryItems = [URLQueryItem(name: "token", value: token)]
         return comps?.url
     }
+
+    /// A built-in image instead of an encrypted blob: the brand mark that
+    /// RosterEntry.wearsElevenMark asks for. Riding in an AvatarSource means every
+    /// avatar view shows it with no changes, because BlobImageLoader resolves it
+    /// locally. A blob id is base64url, so it can never contain the ":" here.
+    public static let elevenMarkID = "builtin:eleven-mark"
+    public static func elevenMark(baseURL: URL) -> AvatarSource {
+        AvatarSource(blobID: elevenMarkID, keyB64: "", baseURL: baseURL, token: "")
+    }
+    public var isElevenMark: Bool { blobID == Self.elevenMarkID }
 }
 
 // One row in the native thread sidebar — fully decrypted, ready to render.
