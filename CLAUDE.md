@@ -393,9 +393,9 @@ open with the note itself) carry the 🤖 on their first line.
   on `Message.viewID`. A row reports its own height, so nothing has to know what
   can grow. Rows live outside `NativeFeedView`'s SwiftUI tree, so anything a row
   reads from the environment is handed over in `tableTranscript`, and anything a
-  row draws that can change belongs in its key. The SwiftUI stack stays for one
-  release as the way back (`defaults write com.elevenmessenger.messenger.mac
-  feedEngine stack`), then goes.
+  row draws that can change belongs in its key. It is the only container: the
+  old SwiftUI stack (and its pin loops and render window) is deleted, so there
+  is no way back to it short of a revert.
 - 🤖 **Mac feed performance is checked by hand, every time** (there is no CI): a
   PR touching `NativeFeedView`, `ChatFeedModel`, `RootView` or a theme runs
   `./tools/dev test macfeed` (its perf gates included) and pastes the

@@ -203,20 +203,13 @@ struct LChatMacApp: App {
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesView(updater: appDelegate.updaterController.updater)
             }
-#if DEBUG || PREVIEW
-            // Dev and preview builds only (PREVIEW = ios/preview-mac.sh).
-            CommandMenu("Debug") {
-                // 🤖 Which container lays out the transcript (docs/
-                // feed-engine-spec.md § Migration) — the switch a preview
-                // build exists to flip.
-                FeedEngineMenu()
 #if DEBUG
-                Divider()
+            // Dev builds only.
+            CommandMenu("Debug") {
                 // The client-wide event log — every WebSocket frame from
                 // every mounted space (ThreadDebug.swift). The per-thread
                 // view lives in the thread context menu.
                 Button("All Received Events") { ThreadDebugWindows.showAll() }
-#endif
             }
 #endif
         }

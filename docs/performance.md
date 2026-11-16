@@ -17,16 +17,16 @@ one sitting.
 (The web app's tools are in [§ The web app](#the-web-app) below.)
 
 **Which container:** the Mac transcript is an AppKit table (`FeedTableView`,
-`docs/feed-engine-spec.md`). The SwiftUI stack stays for one release as the way
-back, so most of this page still describes it: the gates below and the `window`
-/ `all` layouts of `perf mac` measure the stack, and the `table` layout measures
-what ships. The table's own gates are `TableFeedTests`, `FeedTableTests` and
-`TableParityTests` — counted, like these: an arrival builds one row key and one
-SwiftUI host; a change to one row rebuilds that row; Text Size and resizing
-re-measure nothing; every kind of message is the same height in both containers.
-The behaviour tests (`ArrivalPinTests`, `RevealedFeedTests`, …) read the offset
-black-box and run on whatever ships; `TEST_RUNNER_FEED_ENGINE=stack ./tools/dev
-test macfeed` runs them against the stack.
+`docs/feed-engine-spec.md`), and the only one: the SwiftUI stack it replaced
+was deleted in step 5 of the spec, with its render window, pin loops and
+geometry probes. The gates and `perf mac` below measure the table. Its own
+contract is gated in `TableFeedTests`, `FeedTableTests` and `TableParityTests`
+— counted, like these: an arrival builds one row key and one SwiftUI host; a
+change to one row rebuilds that row; Text Size and resizing re-measure
+nothing; every row is exactly as tall as what its content draws. The
+behaviour tests (`ArrivalPinTests`, `RevealedFeedTests`, …) read the offset
+black-box. The measurements further down this page dated before November 2026
+are the stack's, kept as the record of why things are the way they are.
 
 The convention (CLAUDE.md § Conventions): a PR touching `NativeFeedView`,
 `ChatFeedModel`, `RootView` or a theme runs `./tools/dev test macfeed` and
@@ -39,46 +39,26 @@ mount the REAL `NativeFeedView` the way the app does — behind the container's
 `.equatable()`, re-initialised by container publishes, under RootView's own
 window-level modifiers — and assert **counts** read from DEBUG counters
 (`NativeFeedView._testRowBodies` / `_testFeedPasses` / `_testGatherFilters`,
-`WindowPreferenceCounters`). No clock is read, so a red gate means the work
-changed shape, never that the machine was busy.
+`FeedTableCoordinator._testRowsMeasured`, `WindowPreferenceCounters`). No
+clock is read, so a red gate means the work changed shape, never that the
+machine was busy.
 
-What they guarantee, for the shipping layout (60-row render window, classic
-theme):
+What they guarantee, on the table (classic theme):
 
-- a **thread switch** or **first open** builds about one window of rows
-  (≤ 120 — each row is built twice per mount, see below), and *the same
-  number* at 1,000 loaded rows as at 200;
-- an **arrival** builds the new row (≤ 2), not the feed;
+- a **thread switch** builds about one screenful of rows (≤ 60) and
+  re-measures none, at 1,000 loaded rows as at 200;
+- an **arrival** builds and measures the new row (≤ 2), not the feed;
 - a **keystroke**, a **presence/sidebar publish** and an **unrelated
-  MacAppState publish** build no rows and don't even re-run the feed's row
-  list;
-- a **Text Size change** rebuilds no row bodies (the size reaches rows through
-  the environment);
-- **scrolling back** to the window's top widens it by one window, not to the
-  top of history;
-- the **layout work** of a switch, an arrival and a Text Size change (row
-  geometry probes: one per laid-out row per layout pass) is the same at 1,000
-  loaded rows as at 200 — the scaling gate;
+  MacAppState publish** build no rows and don't even re-run the feed's body;
 - RootView's **window-level modifiers** combine no preference key across the
-  feed's rows;
-- under **gather**, the row hover is **one** AppKit tracking view per feed
-  (whatever the rows), a hover move re-runs at most two rows' hover chrome
-  (no feed row, no feed pass), and a scroll under a still pointer moves the
-  hover to the row now under it.
+  feed.
 
-Every gate has been seen to fail; its comment says how, with the numbers. In
-short: turning the render window off sends the switch/first-open gates to
-2,000 rows; forcing `FeedRow.==` false sends arrival to 64 and Text Size to
-60; forcing `NativeFeedView.==` false makes presence and app publishes re-run
-the feed; reading `draft` in the row list makes keystrokes re-run it; widening
-to the top builds 940 rows; the render window off also sends the scaling
-gate's layout work ×5 (switch 1,224 → 6,024 probes); and the pre-#1572
-rail-tooltip read at the window root combines `RailTooltipKey` 128× per
-arrival (0 today); a per-row hover tracking view put back makes 61 views over
-a gather feed (1 today), and every row's chrome observing one shared hovered
-id re-runs 60 chrome bodies per hover move (≤ 2 today). Keystrokes and presence/app publishes run no layout probes
-at all, window or not, so they are gated on not re-running the row list, and
-their CPU scaling is report-only.
+Every gate but one has been seen to fail; its comment says how. The stack's own gates
+(its render window, `FeedRow`'s Equatable skip, the scaling gate read off its
+per-row geometry probes, gather's one hover tracking view over the stack) went
+with it; the table's gather hover is gated in `TableFeedTests`. One gate,
+`testWindowLevelModifiersDoNotWalkTheFeed`, was seen red on the stack and not
+yet re-seen on the table — its comment says why it stays.
 
 Run just the gates while iterating: `./tools/dev test macfeed FeedPerfGateTests`.
 
@@ -115,11 +95,11 @@ git switch my-branch          && ./tools/dev perf mac   # the branch: prints Δ 
 
 It runs `FeedPerfScenarios` in its own xcodebuild (a few minutes; Debug — the
 test host needs a testable build): every trigger × theme (classic, gather) ×
-layout (`window` = the shipping render window, `all` = every loaded row, a
-stand-in for the feed before #1573) × 200 and 1,000 loaded rows, plus
-RootView's window-level modifiers on/off over an all-rows feed. Narrow it with
-test names (`./tools/dev perf mac testGatherWindow`); compare against a
-specific earlier run with `--against <sha>`.
+200 and 1,000 loaded rows, on the table, plus RootView's window-level
+modifiers on/off. Narrow it with test names (`./tools/dev perf mac
+testGatherTable`); compare against a specific earlier run with
+`--against <sha>`. The `layout` column reads `table` — earlier runs also
+measured the stack (`window`, `all`), which is why the column exists.
 
 Each run is appended (git sha, dirty flag, machine model, results) to
 `<git common dir>/lchat-perf/mac-history.jsonl` — inside `.git`, so it is
@@ -131,21 +111,23 @@ only compares on one machine.
 Reading the table:
 
 ```
-scenario     theme    layout   rows  chrome    cpu ms   Δcpu  rows built     Δ  probes  passes  filters
-switch       classic  window   1000  yes        320.7   +44%         120     0     360       5        0
+scenario     theme    layout   rows  chrome    cpu ms   Δcpu  rows built     Δ  measured  passes  filters
+switch       classic  table    1000  yes        107.1   +18%           8     0         0       4        0
 ```
 
 - **cpu ms** — the median main-thread CPU time (`CLOCK_THREAD_CPUTIME_ID`)
-  over the trigger's repeats. CPU, not wall time: the settle loops wait on
+  over the trigger's repeats. CPU, not wall time: the harness waits on
   `asyncAfter` beats, and wall time would mostly measure sleeps.
 - **Δcpu** — against the same reading in the latest earlier run on this
   machine that has it, a run with no uncommitted changes preferred (so a
   work-in-progress run never displaces the base you meant to compare with);
   the header names the run(s). Swings of ±20% are noise (a build or the real
   app running beside it); believe a Δ that repeats.
-- **rows built / probes / passes / filters** — the counts the gates use: row
-  bodies built (worst repeat), layout probes (median), feed row-list passes,
-  gather whole-history filters. These are exact; a Δ here is real.
+- **rows built / measured / passes / filters** — the counts the gates use:
+  message rows built for a table cell (worst repeat), rows the table measured
+  (median), feed body passes, gather whole-history filters. These are exact;
+  a Δ here is real. (Runs before November 2026 have a `probes` count instead
+  of `measured` — the stack's per-row geometry probes.)
 - The **1,000 ÷ 200** block underneath is the machine-independent reading:
   ≈1 means the trigger doesn't care how much history is loaded, ≈5 means it
   scales with it.
@@ -343,10 +325,9 @@ seam), and the iOS app's UIKit feed views.
   again, before anything draws. A full layout pass there instead cost most
   of an arrival's main-thread time for the same result.
 
-- **Every mount builds each laid-out row twice**: the first pass lays rows out
-  at the default `stageWidth` (368), then the measured width changes every
-  `FeedRowKey`. Seeding `stageWidth` from the last measured width would halve
-  switch/open row builds; the gate's `rowsPerSwitch = 2` should then drop to 1.
+- Fixed by the table: **every mount built each laid-out row twice** on the
+  stack (first at the default `stageWidth`, then at the measured one). The
+  table gets no rows until the stage width is known (`stageKnown`).
 - **Gather is still ~1.3–1.6× classic** on the row-building triggers, with
   the hover out of the picture (above) — its own row rendering. Not yet
   profiled.
@@ -359,9 +340,8 @@ seam), and the iOS app's UIKit feed views.
   parks at full width off the leading edge (`RevealedFeedTests`).
 - **Debug only.** `perf mac` measures the Debug build the test host needs;
   Release is typically several times faster, so read the numbers relatively.
-- `FeedScaleTests` (the earlier scale measurements, `TEST_RUNNER_FEEDSCALE=1`)
-  still exists for its eager-vs-lazy-stack comparison; `perf mac` is the tool
-  to reach for first.
+- `FeedScaleTests` (the stack's eager-vs-lazy scale measurements) was deleted
+  with the stack; `perf mac` is the tool.
 
 ## The web app
 

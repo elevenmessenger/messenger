@@ -5,10 +5,16 @@ import XCTest
 @testable import Eleven
 @testable import LChatCore
 
-// 🤖 The table and the stack draw the same chat the same size. Every kind of
-// message in one fixture, mounted in each container: a row the table measures
-// differently from what ships is a clipped or gappy row (Paul's cut-off link
-// card, 2026-11-05 — a fixture of plain text could never have caught it).
+// 🤖 Every row is exactly as tall as what it draws. Every kind of message in
+// one fixture: a cell shorter than its row's own SwiftUI content is a clipped
+// row (Paul's cut-off link card, 2026-11-05 — a fixture of plain text could
+// never have caught it), and a taller one is a gap. Until the SwiftUI stack
+// was deleted this compared the table's heights with the stack's; now each
+// row's live content is the reference — what its hosted view wants at the
+// cell's width, read off the row as it's on screen. Seen red (2026-11-09):
+// with a cached card left out of the measure (peekUnfurl nil) and rows'
+// height reports ignored, the link row came back "clipped — cell 45.0,
+// content 278.0".
 @MainActor
 final class TableParityTests: MacFeedTestCase {
 
@@ -66,20 +72,7 @@ final class TableParityTests: MacFeedTestCase {
         return (model, thread)
     }
 
-    private func stackHeights(width: CGFloat = 520) -> [Int64: CGFloat] {
-        NativeFeedView._testForceTable = false
-        defer { NativeFeedView._testForceTable = nil }
-        let (model, thread) = seededModel()
-        _ = mount(model, thread, width: width)
-        pump(0.5)
-        let rows = NativeFeedView._testStackRows?() ?? [:]
-        retireWindow()
-        return rows.mapValues(\.height)
-    }
-
     private func tableHeights(width: CGFloat = 520) -> (heights: [Int64: CGFloat], model: ChatFeedModel, sv: NSScrollView) {
-        NativeFeedView._testForceTable = true
-        defer { NativeFeedView._testForceTable = nil }
         FeedTableCoordinator._testForgetHeights()
         let (model, thread) = seededModel()
         let sv = mount(model, thread, width: width)
@@ -90,22 +83,58 @@ final class TableParityTests: MacFeedTestCase {
         return (heights, model, sv)
     }
 
-    private func compareBothLists(width: CGFloat = 520, _ label: String,
-                                  file: StaticString = #filePath, line: UInt = #line) {
-        let stack = stackHeights(width: width)
-        XCTAssertGreaterThan(stack.count, 10, "\(label): the stack reported its rows", file: file, line: line)
-        let (table, model, _) = tableHeights(width: width)
-        var mismatches: [String] = []
-        for m in model.feedMessages {
-            guard let s = stack[m.id], let t = table[m.id] else {
-                mismatches.append("\(m.id) missing (stack \(stack[m.id] ?? -1), table \(table[m.id] ?? -1))")
+    // The rows on screen whose cell height isn't what their hosted SwiftUI
+    // content wants at the cell's width (its ideal height — the rows are
+    // fixedSize vertically, so that is what they draw). Asked of the LIVE
+    // host, so whatever arrived after the first measure (a card, a photo's
+    // size) is in it.
+    private func misfits(_ t: NSTableView, rows: Range<Int>, label: (Int) -> String) -> [String] {
+        var out: [String] = []
+        for row in rows where t.rows(in: t.visibleRect).contains(row) {
+            guard let cell = t.view(atColumn: 0, row: row, makeIfNecessary: false),
+                  let host = cell.subviews.first?.nextResponder as? NSHostingController<AnyView> else {
+                out.append("\(label(row)): no hosted row")
                 continue
             }
-            if abs(s - t) > 1.5 {
-                mismatches.append("\(m.id) '\(m.text.prefix(24))': stack \(s), table \(t)")
+            let width = cell.bounds.width
+            let wants = host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            let has = t.rect(ofRow: row).height
+            if has < wants - 0.5 {
+                out.append("\(label(row)): clipped — cell \(has), content \(wants)")
+            } else if has > ceil(wants) + 1.5 {
+                out.append("\(label(row)): gap — cell \(has), content \(wants)")
             }
         }
-        XCTAssertEqual(mismatches, [], label, file: file, line: line)
+        return out
+    }
+
+    // Walks the whole chat top to bottom, checking every row while it's on
+    // screen.
+    private func everyRowFits(width: CGFloat = 520, _ label: String,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        let (_, model, sv) = tableHeights(width: width)
+        guard let t = sv.documentView as? NSTableView else { return XCTFail("no table", file: file, line: line) }
+        let messages = model.feedMessages
+        XCTAssertGreaterThan(messages.count, 10, file: file, line: line)
+        let name: (Int) -> String = { i in
+            i < messages.count ? "\(messages[i].id) '\(messages[i].text.prefix(24))'" : "row \(i)"
+        }
+        var checked = Set<Int>(), problems = Set<String>()
+        scrollUp(sv, by: offset(sv) + 1_000)
+        pump(0.3)
+        while true {
+            let visible = t.rows(in: t.visibleRect)
+            checked.formUnion(visible.lowerBound..<visible.upperBound)
+            problems.formUnion(misfits(t, rows: 0..<messages.count, label: name))
+            let before = offset(sv)
+            guard before < endOffset(sv) - 1 else { break }
+            scrollUp(sv, by: -sv.contentView.bounds.height * 0.6)
+            pump(0.25)
+            if offset(sv) <= before + 0.5 { break }
+        }
+        XCTAssertTrue(checked.isSuperset(of: 0..<messages.count),
+                      "\(label): only \(checked.count) of \(messages.count) rows came on screen", file: file, line: line)
+        XCTAssertEqual(problems.sorted(), [], label, file: file, line: line)
         retireWindow()
     }
 
@@ -119,11 +148,11 @@ final class TableParityTests: MacFeedTestCase {
         body()
     }
 
-    func testEveryKindOfMessageIsTheSameSizeInBothLists() { compareBothLists("classic") }
-    func testTheSameInANarrowWindow() { compareBothLists(width: 340, "narrow") }
-    func testTheSameUnderGather() { withTheme("gather") { compareBothLists("gather") } }
-    func testTheSameUnderGatherInANarrowWindow() {
-        withTheme("gather") { compareBothLists(width: 340, "gather narrow") }
+    func testEveryKindOfMessageFitsItsRow() { everyRowFits("classic") }
+    func testEveryRowFitsInANarrowWindow() { everyRowFits(width: 340, "narrow") }
+    func testEveryRowFitsUnderGather() { withTheme("gather") { everyRowFits("gather") } }
+    func testEveryRowFitsUnderGatherInANarrowWindow() {
+        withTheme("gather") { everyRowFits(width: 340, "gather narrow") }
     }
 
     // What the off-screen measure says IS what the row draws: nothing had to
@@ -139,8 +168,6 @@ final class TableParityTests: MacFeedTestCase {
     // a link): the row grows to hold ALL of it, and a following reader stays
     // at the bottom. This is the screenshot: text and card cut off.
     func testACardArrivingLaterGrowsItsRowToFit() {
-        NativeFeedView._testForceTable = true
-        defer { NativeFeedView._testForceTable = nil }
         FeedTableCoordinator._testForgetHeights()
         let (model, thread) = makeModel(history())
         model._testUnfurlFetch = { url in
@@ -156,13 +183,12 @@ final class TableParityTests: MacFeedTestCase {
         let row = model.feedMessages.count - 1
         // The card's image slot alone is 150pt, plus its text and the bubble.
         XCTAssertGreaterThan(t.rect(ofRow: row).height, 220, "the row holds the whole card")
+        XCTAssertEqual(misfits(t, rows: row..<(row + 1), label: { _ in "the link row" }), [])
         XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
     }
 
     // The arrival gate for building once: one new message, one SwiftUI host.
     func testAnArrivalBuildsItsBubbleOnce() {
-        NativeFeedView._testForceTable = true
-        defer { NativeFeedView._testForceTable = nil }
         FeedTableCoordinator._testForgetHeights()
         let (model, thread) = makeModel(history())
         _ = mount(model, thread)
@@ -174,8 +200,6 @@ final class TableParityTests: MacFeedTestCase {
 
     // Text Size reaches the rows on screen, and they re-fit it.
     func testTextSizeResizesTheRows() {
-        NativeFeedView._testForceTable = true
-        defer { NativeFeedView._testForceTable = nil }
         FeedTableCoordinator._testForgetHeights()
         let (model, thread) = makeModel(history())
         let sv = mount(model, thread)
@@ -192,11 +216,9 @@ final class TableParityTests: MacFeedTestCase {
     }
 
     // A resize within one of the stage's 16pt steps re-measures nothing, and a
-    // step costs the rows on screen — the stack only lays out its window, and a
-    // divider drag must not cost the table a re-measure per point.
+    // step costs the rows on screen — a divider drag must not cost the table a
+    // re-measure per point.
     func testResizingDoesNotReMeasureTheHistory() {
-        NativeFeedView._testForceTable = true
-        defer { NativeFeedView._testForceTable = nil }
         FeedTableCoordinator._testForgetHeights()
         let (model, thread) = makeModel(history())
         let sv = mount(model, thread, width: 800)
@@ -213,10 +235,8 @@ final class TableParityTests: MacFeedTestCase {
         XCTAssertEqual(offset(sv), endOffset(sv), accuracy: 2)
     }
 
-    // Messages scroll beneath the header and composer, as on the stack.
+    // Messages scroll beneath the header and composer.
     func testTheTableRunsBeneathTheComposer() {
-        NativeFeedView._testForceTable = true
-        defer { NativeFeedView._testForceTable = nil }
         let (model, thread) = makeModel(history())
         let sv = mount(model, thread)
         guard let root = window?.contentView else { return XCTFail("no window") }
@@ -229,11 +249,9 @@ final class TableParityTests: MacFeedTestCase {
 
     // The trailing gutter of a chat full of long bubbles from someone else,
     // read off the drawn pixels: nothing is painted in the column where a time
-    // will appear, in either list. (Before, a long bubble filled it and a
-    // reveal had to narrow it, re-wrapping every row on every frame.)
-    private func gutterIsEmpty(table: Bool) -> Bool {
-        NativeFeedView._testForceTable = table
-        defer { NativeFeedView._testForceTable = nil }
+    // will appear. (Before, a long bubble filled it and a reveal had to narrow
+    // it, re-wrapping every row on every frame.)
+    private func gutterIsEmpty() -> Bool {
         FeedTableCoordinator._testForgetHeights()
         let rows = (0..<30).map { i in message(2_000 + Int64(i), wall(lines: 6)) }
         let (model, thread) = makeModel(rows)
@@ -255,31 +273,14 @@ final class TableParityTests: MacFeedTestCase {
         return colours.count == 1
     }
 
-    func testLongBubblesLeaveTheGutterFreeInBothLists() {
-        XCTAssertTrue(gutterIsEmpty(table: true), "a bubble runs into the table's times gutter")
-        XCTAssertTrue(gutterIsEmpty(table: false), "a bubble runs into the stack's times gutter")
-    }
-
-    // Showing times on the STACK builds and lays out nothing either.
-    func testShowingTimesReLaysNothingOnTheStack() {
-        NativeFeedView._testForceTable = false
-        defer { NativeFeedView._testForceTable = nil; FeedTimes.shared.shown = false }
-        let (model, thread) = makeModel(history())
-        let sv = mount(model, thread)
-        let docH = sv.documentView?.frame.height ?? 0
-        let before = offset(sv)
-        NativeFeedView._testRowBodies = 0
-        FeedTimes.shared.shown = true
-        pump(0.3)
-        XCTAssertEqual(NativeFeedView._testRowBodies, 0, "showing times rebuilt rows")
-        XCTAssertEqual(sv.documentView?.frame.height ?? 0, docH, accuracy: 0.5, "showing times re-wrapped rows")
-        XCTAssertEqual(offset(sv), before, accuracy: 0.5)
+    func testLongBubblesLeaveTheGutterFree() {
+        XCTAssertTrue(gutterIsEmpty(), "a bubble runs into the times gutter")
     }
 
     // ---- VoiceOver ---------------------------------------------------------------
 
     // SwiftUI only builds its accessibility tree for a real assistive client,
-    // and the harness can't see it under either list (NSHostingView reports one
+    // and the harness can't see it (NSHostingView reports one
     // empty group), so reaching messages is a by-hand check. What's testable:
     // A space kept mounted behind the visible one (RootView's keep-alive) hides
     // its AppKit table: opacity alone leaves an AppKit view in the accessibility
@@ -340,7 +341,6 @@ final class TableParityTests: MacFeedTestCase {
     // Scrolling away and back reuses the rows' hosts: nothing rebuilt, and what
     // they held (a loaded image, a text selection) is still in them.
     func testScrollingAwayAndBackRebuildsNothing() {
-        NativeFeedView._testForceTable = true
         let rows = (0..<200).map { i in message(3_000 + Int64(i), "Message \(i)") }
         let (model, thread) = makeModel(rows)
         let sv = mount(model, thread)

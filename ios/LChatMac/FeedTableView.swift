@@ -2,13 +2,13 @@ import AppKit
 import LChatCore
 import SwiftUI
 
-// 🤖 The Mac transcript's next container (docs/feed-engine-spec.md § Containers):
+// 🤖 The Mac transcript's container (docs/feed-engine-spec.md § Containers):
 // an NSScrollView + view-based NSTableView whose cells host SwiftUI rows.
 //
-// Why AppKit: the SwiftUI stack the feed uses today only knows where its rows
-// are after it has laid them out, so landing at the bottom is scroll → check
-// → retry (NativeFeedView's pinUntilSettled / settleBottomGently), and every
-// arrival lays out the whole render window. A table asks for exactly the rows
+// Why AppKit: the SwiftUI stack the feed used before only knew where its rows
+// were after it had laid them out, so landing at the bottom was scroll → check
+// → retry (its pin loops, since deleted), and every arrival laid out the
+// whole render window. A table asks for exactly the rows
 // on screen, knows every row's height up front (measured once, cached), and
 // lets an insert and the scroll that follows it happen in one pass.
 //
@@ -21,8 +21,6 @@ import SwiftUI
 //     one transaction. While not, nothing the data does moves the reader:
 //     appends, prepends and re-measures all keep the top visible row where
 //     it was.
-//
-// Not wired into NativeFeedView yet — that is the next step, behind a flag.
 
 struct FeedTableItem: Equatable {
     let id: Int64          // Message.viewID
@@ -170,7 +168,7 @@ final class FeedTableController: ObservableObject {
     fileprivate(set) var readingAnchor: FeedTableAnchor?
 
     /// True once the reader is far enough up that "jump to latest" earns its
-    /// place (the stack's threshold). Published only when it flips.
+    /// place (400pt from the end). Published only when it flips.
     @Published fileprivate(set) var isFarFromEnd = false
 
     func scrollToEnd(animated: Bool = false) { coordinator?.scrollToEnd(animated: animated) }
@@ -271,7 +269,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     private static let settleCap: TimeInterval = 0.4
     private var loadedAt: TimeInterval?
     private var settleWork: DispatchWorkItem?
-    // The stack's breathing room above the first row and below the newest.
+    // Breathing room above the first row and below the newest.
     private static let edge: CGFloat = 6
     // An initial anchor still waiting for its row (a chat whose history loads
     // after the mount). Dropped once landed, or once the reader scrolls.
@@ -447,7 +445,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             let anchor = isFollowing && !atTop ? nil : captureAnchor()
             items = new
             if inserted.isEmpty {
-                // One message deleted fades, as on the stack; a trim doesn't.
+                // One message deleted fades; a trim doesn't.
                 let fade = removed.count == 1 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 table.removeRows(at: IndexSet(removed), withAnimation: fade ? .effectFade : [])
             } else {
@@ -990,35 +988,6 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         }
     }
 }
-
-// 🤖 Which transcript container the app uses (the `feedEngine` default). The
-// table ships; the stack stays one release as the way back if something's
-// wrong: `defaults write com.elevenmessenger.messenger.mac feedEngine stack`.
-enum FeedEngine {
-    static let stack = "stack"
-    static let table = "table"
-    static var current: String {
-        let v = UserDefaults.standard.string(forKey: "feedEngine") ?? table
-        return v.isEmpty ? stack : v // "" is an older preview's stack choice
-    }
-}
-
-#if DEBUG || PREVIEW
-// The Debug menu's container switch. NativeFeedView reads the choice once
-// per mount, so it takes effect on the next chat you open.
-struct FeedEngineMenu: View {
-    @AppStorage("feedEngine") private var engine = FeedEngine.table
-    var body: some View {
-        Picker("Message list", selection: Binding(
-            get: { engine.isEmpty ? FeedEngine.stack : engine },
-            set: { engine = $0 })) {
-            Text("AppKit table").tag(FeedEngine.table)
-            Text("SwiftUI stack (old)").tag(FeedEngine.stack)
-        }
-        Text("Applies to the next chat you open")
-    }
-}
-#endif
 
 // 🤖 A table that isn't a control: it never takes first responder, so a click
 // on a gap between messages can't pull the caret out of the composer, while

@@ -8,8 +8,8 @@
 #
 # What makes it a preview:
 #   - Release configuration (judge real speed — Debug SwiftUI is far slower)
-#     compiled with PREVIEW, which turns on the Debug menu and the switches
-#     in it (e.g. Debug ▸ Message list).
+#     compiled with PREVIEW, the flag for preview-only switches. None today:
+#     the one it carried (Debug ▸ Message list) went with the SwiftUI stack.
 #   - Named "Eleven Preview" with the green dev icon, Sparkle's automatic
 #     checks off — it never updates itself into the stable app.
 #   - Published as a PRERELEASE on the private messenger repo (tag
@@ -102,8 +102,7 @@ rm "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP" # re-zip with the ticket stapled
 
 cat > "$TMP/notes.md" <<NOTES
-Preview build of \`$BRANCH\` @ \`$SHA\` — not a release. Release configuration
-with the Debug menu (Debug ▸ Message list switches the transcript container).
+Preview build of \`$BRANCH\` @ \`$SHA\` — not a release. Release configuration.
 
 Install or update over the previous preview, in one go (quits Eleven and any
 running preview first: same app identity, same spaces):

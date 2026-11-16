@@ -6,7 +6,10 @@ import XCTest
 @testable import LChatCore
 
 // 🤖 Arrivals on a revealed feed: each shape lands flush, and the offset never
-// heads up-feed on the way (the top-of-history jolt). Harness: MacFeedHarness.
+// heads up-feed on the way (the top-of-history jolt). The bugs below were the
+// SwiftUI stack's (since deleted — a lazy stack's height estimates and its pin
+// loops); the tests read only the offset, so they hold the table to the same
+// bar. Harness: MacFeedHarness.
 @MainActor
 final class ArrivalPinTests: MacFeedTestCase {
 

@@ -297,7 +297,7 @@ final class FeedTableTests: MacFeedTestCase {
         XCTAssertNotNil(c.readingAnchor, "a jump is a reading position, for the switch away")
     }
 
-    // The jump button waits for real distance, as on the stack.
+    // The jump button waits for real distance (400pt from the end).
     func testFarFromEndOnlyPastItsThreshold() {
         let (c, sv) = mountTable(Data(rows(1...200)))
         XCTAssertFalse(c.isFarFromEnd)
