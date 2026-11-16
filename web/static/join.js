@@ -125,13 +125,15 @@ function init() {
   // 🤖 An open join link (/ask#l=<L>) asks to join rather than claiming —
   // its own flow below, before the single-use invite's "missing secret" check.
   const open = parseJoinLinkFragment(location.hash.slice(1));
-  if (open) return startKnock(open.L, open.b);
-  if (!T && prejoin.lost) return lostReturn();
-  if (!T) return showError("This link is missing its secret.", { signin: true });
+  if (!open && !T && prejoin.lost) return lostReturn();
+  if (!open && !T) return showError("This link is missing its secret.", { signin: true });
   // 🤖 Opened inside Instagram/Facebook/TikTok's own browser: say so before
-  // anything touches the invite (inappbrowser.js has the why).
+  // anything touches the invite (inappbrowser.js has the why). A join link
+  // posted in a bio is the likeliest way in, so it gets the same warning.
+  const go = open ? () => startKnock(open.L, open.b) : start;
   const iab = window.__lchatEmbed ? "" : inAppBrowser(navigator.userAgent);
-  if (iab) return showInApp(iab);
+  if (iab) return showInApp(iab, go);
+  if (open) return go();
   if (prejoin.app && !window.__lchatEmbed) return showAppHandoff();
   start();
 }
@@ -195,7 +197,7 @@ async function lostReturn() {
 // showInApp asks someone in an app's built-in browser to open the link in
 // their real one. "Continue here anyway" stays — a person who can't switch
 // (or doesn't want to) can still join; we only make the risk plain.
-function showInApp(appName) {
+function showInApp(appName, onHere = start) {
   const browser = realBrowser(navigator.userAgent);
   card.classList.remove("status");
   card.classList.add("onboard");
@@ -214,7 +216,7 @@ function showInApp(appName) {
       status.textContent = "Couldn't copy it here. Press and hold the address at the top instead.";
     }
   };
-  card.querySelector("#inapp-here").onclick = () => { showLoader(); start(); };
+  card.querySelector("#inapp-here").onclick = () => { showLoader(); onHere(); };
   showCard();
   card.querySelector("#inapp-copy").focus();
 }
@@ -613,7 +615,7 @@ async function waitForApproval(stash) {
       r = await fetch(`/api/join-request?token=${encodeURIComponent(stash.token)}`);
       out = await r.json().catch(() => ({}));
     } catch {
-      status.textContent = "Can't reach the server — still trying…";
+      status.textContent = "Can't reach the server. Still trying…";
       timer = setTimeout(check, knockPollDelay(Date.now() - started));
       return;
     }

@@ -1623,7 +1623,9 @@ function renderJoinCard() {
   $("join-where").textContent = where;
   $("join-where").classList.toggle("hidden", !where);
   $("join-more-wrap").classList.remove("hidden");
-  $("join-in-app").classList.toggle("hidden", !appRunsHere());
+  // 🤖 A join-link request (askNote) can't be handed to the apps yet: they
+  // don't knock (docs/open-join-links.md § Slices), so it stays in the browser.
+  $("join-in-app").classList.toggle("hidden", !appRunsHere() || !!c.askNote);
   $("join-anon-note").textContent = "Without signing in, your access to " + joinName() +
     " lives only in this browser. If it’s cleared or lost, you’ll need a new invite to get back in.";
   $("demo-offer").classList.add("hidden");

@@ -511,8 +511,8 @@ export const app = defineApp({
       const acts = document.createElement("div");
       acts.className = "admin-report-actions";
       acts.append(
-        jlButton("Let them in", "", () => jlRun(box, () => bridge.decideJoinRequest(q.id, "approve"), "Couldn't approve — try again."), `Let ${who} in`),
-        jlButton("Decline", "secondary", () => jlRun(box, () => bridge.decideJoinRequest(q.id, "decline"), "Couldn't decline — try again."), `Decline ${who}`),
+        jlButton("Let them in", "", () => jlRun(box, () => bridge.decideJoinRequest(q.id, "approve"), "Couldn't approve. Try again."), `Let ${who} in`),
+        jlButton("Decline", "secondary", () => jlRun(box, () => bridge.decideJoinRequest(q.id, "decline"), "Couldn't decline. Try again."), `Decline ${who}`),
       );
       box.appendChild(acts);
       return box;
@@ -568,15 +568,15 @@ export const app = defineApp({
       acts.className = "admin-report-actions";
       acts.append(
         jlButton(l.paused ? "Resume" : "Pause", "secondary", () =>
-          jlRun(box, () => bridge.updateJoinLink(l.id, { paused: !l.paused }), "Couldn't save — try again."),
+          jlRun(box, () => bridge.updateJoinLink(l.id, { paused: !l.paused }), "Couldn't save. Try again."),
           `${l.paused ? "Resume" : "Pause"} the ${l.label} link`),
         jlButton("New address", "secondary", () => {
           if (!confirm(`Replace the “${l.label}” link with a new address? The old one stops working.`)) return;
-          jlRun(box, () => bridge.joinLinkAction(l.id, "rotate"), "Couldn't replace it — try again.");
+          jlRun(box, () => bridge.joinLinkAction(l.id, "rotate"), "Couldn't replace it. Try again.");
         }, `Give the ${l.label} link a new address`),
         jlButton("Delete", "danger", () => {
           if (!confirm(`Delete the “${l.label}” link? It stops working at once.`)) return;
-          jlRun(box, () => bridge.joinLinkAction(l.id, "revoke"), "Couldn't delete it — try again.");
+          jlRun(box, () => bridge.joinLinkAction(l.id, "revoke"), "Couldn't delete it. Try again.");
         }, `Delete the ${l.label} link`),
       );
       box.appendChild(acts);
@@ -622,7 +622,7 @@ export const app = defineApp({
         expires_at: days ? Math.floor(Date.now() / 1000) + days * 86400 : 0,
       });
       newBtn.disabled = false;
-      if (!ok) return flash(jlStatus, "Couldn't create the link — try again.");
+      if (!ok) return flash(jlStatus, "Couldn't create the link. Try again.");
       newLabel.value = "";
       paintJoinLinks();
     });
