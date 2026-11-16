@@ -178,6 +178,13 @@ func (l *linksServer) handler() http.Handler {
 	// Safari — mirrors serveAASA (main.go) for /join/*, scoped to /l/*.
 	mux.HandleFunc("GET /.well-known/apple-app-site-association", serveLinkAASA)
 	mux.HandleFunc("GET /l/{host}", l.serveLinkRedirect)
+	// The platform's liveness probe (Carloku's contract): registered ahead of
+	// the single-segment short-link route, which would otherwise take
+	// "healthz" for a space label and redirect it.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write([]byte("ok\n"))
+	})
 	// 🤖 Short invite links (shortlinks.go, docs/short-links.md): the apex's
 	// single-segment paths are space labels. The capability document is how
 	// an instance learns this apex serves them before it lets clients mint.
@@ -324,6 +331,9 @@ func runLinksRun(args []string) {
 	fs := flag.NewFlagSet("links", flag.ExitOnError)
 	addr := fs.String("addr", envOr("ADDR", ":1748"), "listen address (env: ADDR)")
 	socket := fs.String("socket", envOr("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr (env: LCHAT_SOCKET) — how the router fronts this service")
+	// Carloku launches every app with -db; the redirector keeps no state, so
+	// it accepts the flag and ignores it rather than exiting on an unknown one.
+	_ = fs.String("db", "", "accepted and ignored — the redirector keeps no database (Carloku passes one to every app)")
 	_ = fs.Parse(args)
 
 	ln, addrDesc, err := listen(*addr, *socket)

@@ -166,6 +166,7 @@ func main() {
 	// add-instance/instances/admin-link commands manage it; anything else (bare
 	// `lchat` plus all existing flags) runs a single instance, so existing
 	// invocations are unchanged. See docs/instance-router.md.
+	os.Args = withServiceMode(os.Args, os.Getenv("LCHAT_SERVICE"))
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "router":

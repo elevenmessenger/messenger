@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"time"
 )
 
@@ -33,9 +32,9 @@ type sesMailer struct {
 }
 
 func newSESMailer(region, from string) (*sesMailer, error) {
-	access, secret := os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY")
+	access, secret, _ := awsKeys()
 	if access == "" || secret == "" {
-		return nil, errors.New("email anchor: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set")
+		return nil, errors.New("email anchor: set LCHAT_HOME_AWS_ACCESS_KEY_ID and LCHAT_HOME_AWS_SECRET_ACCESS_KEY (or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)")
 	}
 	return &sesMailer{region: region, from: from, accessKey: access, secretKey: secret}, nil
 }

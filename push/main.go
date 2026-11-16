@@ -51,8 +51,15 @@ type Server struct {
 
 func main() {
 	addr := flag.String("addr", envOr("ADDR", ":1749"), "listen address (env: ADDR)")
+	// Carloku launches an app as <binary> --socket <path> --db <path>; an
+	// -addr path is already a unix socket here, so -socket is that, named
+	// the platform's way.
+	socket := flag.String("socket", "", "unix socket to serve on (Carloku's launch flag); overrides -addr")
 	dbPath := flag.String("db", envOr("LCHAT_PUSH_DB", "push.db"), "SQLite path (env: LCHAT_PUSH_DB)")
 	flag.Parse()
+	if *socket != "" {
+		*addr = *socket
+	}
 
 	// Fail loud: a misconfigured relay is a fleet-wide iOS-push outage, so a
 	// missing/bad key or admin token must stop the boot, not silently disable.

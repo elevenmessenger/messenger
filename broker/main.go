@@ -68,8 +68,15 @@ type Server struct {
 
 func main() {
 	addr := flag.String("addr", envOr("ADDR", ":1750"), "listen address (env: ADDR)")
+	// Carloku launches an app as <binary> --socket <path> --db <path>; an
+	// -addr path is already a unix socket here, so -socket is that, named
+	// the platform's way.
+	socket := flag.String("socket", "", "unix socket to serve on (Carloku's launch flag); overrides -addr")
 	dbPath := flag.String("db", envOr("LCHAT_BROKER_DB", "broker.db"), "SQLite path (env: LCHAT_BROKER_DB)")
 	flag.Parse()
+	if *socket != "" {
+		*addr = *socket
+	}
 
 	// Fail loud: a misconfigured broker breaks connecting services fleet-wide.
 	// DNSimple stays required (the legacy contract of the deployed unit); other
