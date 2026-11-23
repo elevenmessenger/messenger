@@ -152,7 +152,7 @@ import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admi
 import "/static/apps/webhooks.js"; // incoming-webhooks management (admin-only; /webhooks — docs/webhooks.md)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { openMemoryPanel } from "/static/apps/memory.js"; // /memory — the AI-memory scratchpad (docs/eleven-memory.md)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, scrollToMessage, repaintMentionsOf, activeThreadPane, threadListCount, openThreadList, MAX_CONVERT_IDS } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom, feedLanding, scrollToMessage, repaintMentionsOf, activeThreadPane, threadListCount, openThreadList, MAX_CONVERT_IDS } from "/static/apps/chat.js";
 import { avatarFor, threadAvatarFor, paintAvatar, avatarEl } from "/static/avatars.js";
 import { rosterLabel, publishedLabel, rosterMatches, rosterPresence, setPresenceLine, agentTag, pickerName, pickerSection } from "/static/rosterui.js";
 import { INVITER_HINT_KEY, readInviterHint, inviterHintTarget } from "/static/invitehint.js";
@@ -3733,6 +3733,7 @@ function stashAppPane(id) {
   if (!root) return;
   const feed = root.querySelector(".chatapp-feed");
   entry.scrollTop = feed ? feed.scrollTop : pane.scrollTop;
+  entry.atBottom = !!feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 2;
   entry.root = root;
   root.remove();
 }
@@ -7514,8 +7515,15 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     pane.replaceChildren(cached.root);
     cached.root = null;
     const feed = pane.querySelector(".chatapp-feed");
-    if (feed && cached.scrollTop != null) feed.scrollTop = cached.scrollTop;
+    // Back where the reader left it — and a reader who left it at the newest
+    // message returns to the newest message, even if the pane changed size
+    // while this chat was parked (the saved offset is then no longer the end).
+    if (feed && cached.atBottom) feed.scrollTop = feed.scrollHeight;
+    else if (feed && cached.scrollTop != null) feed.scrollTop = cached.scrollTop;
+    // Messages that arrived while it was parked paint in place, not glided to.
+    const landed = feedLanding(id);
     renderMiniApp(id, appName, pane);
+    landed();
     if (chatAppFor(id)) {
       catchUpActiveMessages();
       // Added-apps state may have changed while parked (live folds keep it
@@ -7718,6 +7726,9 @@ async function catchUpActiveMessages() {
   // dedupe makes the rest no-ops), re-render. Without this, messages missed while
   // the socket was down would only appear after leaving and re-entering the thread.
   if (activeAppFor(id)) {
+    // What this folds was MISSED, not arriving: it paints where it belongs
+    // rather than gliding the feed down to it (chat.js feedLanding).
+    const landed = feedLanding(id);
     try {
       const r = await (
         await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
@@ -7736,6 +7747,8 @@ async function catchUpActiveMessages() {
       // next reconnect/refocus. Anything else is a real bug: stay loud.
       if (e instanceof TypeError) console.warn("catch up (lab): network not ready — retries on reconnect", e);
       else console.error("catch up (lab)", e);
+    } finally {
+      landed();
     }
     return;
   }
