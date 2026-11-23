@@ -399,6 +399,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         build = newBuild
         guard new != items else { return }
         guard width > 0 else { items = new; return } // loads at first width
+        mayHaveMoved("rows")
         rowIndex = nil
         defer {
             // The row under a still pointer may have changed under it (a
@@ -540,6 +541,10 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     // ---- scrolling ----------------------------------------------------------
 
     fileprivate func scrollToEnd(animated: Bool = false) {
+        // From scrollback, this is a jump someone asked for (their own send,
+        // the ↓ button), not a correction.
+        let jump = !isFollowing
+        defer { if jump { readerMoved() } }
         isFollowing = true
         controller?.readingAnchor = nil
         if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -611,6 +616,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         } else {
             setOffset(target)
             updateReading()
+            readerMoved()
         }
     }
 
@@ -619,6 +625,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     // the newest row.
     private func animate(to target: CGFloat, duration: TimeInterval, then: @escaping @MainActor () -> Void) {
         programmatic += 1
+        deliberate += 1
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = duration
             scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: target))
@@ -629,6 +636,8 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
                 self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
                 self.lastOriginY = self.scrollView.contentView.bounds.origin.y
                 then()
+                self.deliberate -= 1
+                self.readerMoved()
             }
         })
     }
@@ -653,6 +662,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         scrollView.scrollerInsets = NSEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
         guard width > 0 else { return }
         noteMovement()
+        mayHaveMoved("insets")
         // The composer grew over the newest message: a following reader's
         // newest row stays clear of it.
         if isFollowing { scrollToEnd() }
@@ -699,12 +709,85 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             guard let self else { return }
             self.scrollView.hasVerticalScroller = true
             self.controller?.isSettled = true
+            self.revealedAt = ProcessInfo.processInfo.systemUptime
+            self.shown = self.whatIsShown()
             // Opened already near the top (a short window of rows): the edge
             // that loads older history will never be crossed, so check once.
             self.checkNearTop()
         }
         settleWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + (late ? 0 : Self.settleQuiet), execute: work)
+    }
+
+    // ---- the hop recorder ---------------------------------------------------
+
+    // 🤖 Once a chat is revealed, nothing the APP does may be seen to move it:
+    // a following reader's newest row rests where it rests, a reader in
+    // scrollback keeps their top row where it is. This watches that promise
+    // in the running app, where the fixtures can't reach (real photos, real
+    // cards, a real network answering late), and names what broke it:
+    // `feed.hop` in the perf ledger, with the causes that ran since the last
+    // frame and how far the reader's content moved. The feed tests assert the
+    // same list is empty (_testHops). Nothing here moves anything.
+    private struct Shown: Equatable { var following: Bool; var anchor: Int64?; var y: CGFloat }
+    private var shown: Shown?
+    private var hopCauses: [String] = []
+    private var hopCheckQueued = false
+    private var revealedAt: TimeInterval?
+    // A scroll the reader asked for (their own, a jump, the ↓ button) and a
+    // re-wrap at a new width move content on purpose.
+    private var deliberate = 0
+    #if DEBUG
+    static var _testHops: [String] = []
+    #endif
+
+    // Where the reader's content sits: following, how far the newest row is
+    // from its resting place above the composer; reading, where the top
+    // visible row starts in the viewport.
+    private func whatIsShown() -> Shown? {
+        guard width > 0, !items.isEmpty else { return nil }
+        let clip = scrollView.contentView.bounds
+        if isFollowing {
+            return Shown(following: true, anchor: nil,
+                         y: table.frame.height - clip.maxY + scrollView.contentInsets.bottom)
+        }
+        guard let a = captureAnchor() else { return nil }
+        return Shown(following: false, anchor: a.id, y: -a.delta)
+    }
+
+    // Something of ours may have moved the transcript: compare once this
+    // turn's work is done, so a move and its correction in one pass (an
+    // insert and the scroll to it) count as what they are — nothing.
+    private func mayHaveMoved(_ cause: String) {
+        guard controller?.isSettled == true else { return }
+        if hopCauses.last != cause, hopCauses.count < 6 { hopCauses.append(cause) }
+        guard !hopCheckQueued else { return }
+        hopCheckQueued = true
+        DispatchQueue.main.async { [weak self] in self?.checkForHop() }
+    }
+
+    private func checkForHop() {
+        hopCheckQueued = false
+        let causes = hopCauses
+        hopCauses = []
+        let now = whatIsShown()
+        defer { shown = now }
+        guard deliberate == 0, !liveScrolling, let was = shown, let now,
+              was.following == now.following, was.anchor == now.anchor,
+              abs(was.y - now.y) > 0.5 else { return }
+        let since = revealedAt.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+        let detail = "\(causes.joined(separator: "+")) \(now.following ? "following" : "reading") "
+            + "dy=\(Int((now.y - was.y).rounded())) t=\(String(format: "%.2f", since))s"
+        Perf.event("feed.hop", detail: detail)
+        #if DEBUG
+        Self._testHops.append(detail)
+        #endif
+    }
+
+    // The reader (or a jump they asked for) moved it: that's the new normal.
+    private func readerMoved() {
+        guard controller?.isSettled == true else { return }
+        shown = whatIsShown()
     }
 
     // ---- hover ------------------------------------------------------------
@@ -764,10 +847,14 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         // would be skipped — the newest row left behind the composer.
         let originMoved = lastOriginY.map { abs($0 - clip.origin.y) > 0.25 } ?? true
         lastOriginY = clip.origin.y
-        guard programmatic == 0, originMoved else { return }
+        guard programmatic == 0, originMoved else {
+            if originMoved { mayHaveMoved("scroll") }
+            return
+        }
         isFollowing = maxOffset - clip.minY < 8
         initialPending = false // the reader has taken over
         updateReading()
+        readerMoved()
     }
 
     // Open on the saved reading position if its row is here: that row's top
@@ -809,10 +896,17 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         }
         noteMovement()
         guard abs(w - width) > 0.5 else {
+            mayHaveMoved("frame")
             if isFollowing { scrollToEnd() } // a shorter viewport
             return
         }
         width = w
+        // A new width re-wraps the rows: where they sit afterwards is new.
+        deliberate += 1
+        DispatchQueue.main.async { [weak self] in
+            self?.deliberate -= 1
+            self?.readerMoved()
+        }
         // A container that lays rows out to its own width re-keys them when
         // that steps; there's nothing to re-measure at every point of a resize.
         guard layoutWidth == nil else {
@@ -856,6 +950,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         pendingHeightRows = []
         let rows = IndexSet(items.indices.filter { ids.contains(items[$0].id) })
         guard !rows.isEmpty else { return }
+        mayHaveMoved("heights")
         programmatic += 1
         defer { programmatic -= 1 }
         let anchor = isFollowing ? nil : captureAnchor()

@@ -601,4 +601,73 @@ final class TableSwitchTests: MacFeedTestCase {
         }
         XCTAssertEqual(FeedScrollView._testFlashes, 0)
     }
+
+    // 🤖 The same switch over chats that end in one of everything — a cached
+    // link card, photos, a clip, a file — judged on EVERY frame after the
+    // cover drops, not just the first against the last: "a small scroll up,
+    // then down" (Paul, 2026-11-23) ends where it began, and passed the gate
+    // above. Nothing about a revealed chat may move, even for a frame.
+    func testSwitchingRichChatsNeverMovesAFrame() {
+        let s = Switcher()
+        var feeds: [(ChatFeedModel, ChatThread)] = []
+        for (id, base) in [("A", Int64(10_000)), ("B", Int64(50_000))] {
+            let rows = history().map { message(base + $0.id, $0.text, mine: $0.mine) } + kitchenSink(base: base + 2_000)
+            let (model, _) = makeModel(rows)
+            model._testUnfurlFetch = { url in
+                LinkPreview(url: url, title: "A story worth reading",
+                            description: "Three paragraphs of standfirst that wrap under the title.",
+                            imageURL: URL(string: "https://example.invalid/story.jpg"))
+            }
+            let done = expectation(description: "card cached")
+            let url = link
+            Task { @MainActor in _ = await model.unfurl(url); done.fulfill() }
+            wait(for: [done], timeout: 5)
+            feeds.append((model, ChatThread(id: id, kind: "dm", title: id, preview: "", lastAt: 0, unread: false,
+                                            pinned: false, hidden: false, members: [], threadKeyB64: "")))
+        }
+        let app = MacAppState()
+        let host = NSHostingView(rootView: SwitchHost(s: s, feeds: feeds).environmentObject(app))
+        let w = NSWindow(contentRect: NSRect(x: -12000, y: -12000, width: 600, height: 700),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+        w.contentView = host
+        w.orderFront(nil)
+        window = w
+        pump(1.5)
+
+        FeedTableCoordinator._testHops = []
+        for round in 0..<6 {
+            s.outgoing = s.current
+            s.current ^= 1
+            s.gen += 1
+            let gen = s.gen
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if s.gen == gen { s.outgoing = nil } }
+            var seen: [(docH: CGFloat, offset: CGFloat, end: CGFloat)] = []
+            let until = Date().addingTimeInterval(1.5)
+            while Date() < until {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+                guard s.outgoing == nil else { continue }
+                var tall: [NSScrollView] = []
+                func walk(_ v: NSView) {
+                    if let sv = v as? NSScrollView, sv.frame.height > 300 { tall.append(sv) }
+                    v.subviews.forEach(walk)
+                }
+                walk(host)
+                guard tall.count == 1, let sv = tall.first, let doc = sv.documentView,
+                      doc.frame.height > sv.contentView.bounds.height else { continue }
+                seen.append((doc.frame.height, sv.contentView.bounds.origin.y, endOffset(sv)))
+            }
+            guard let first = seen.first else { XCTFail("round \(round): the incoming feed never showed alone"); continue }
+            let offsets = seen.map(\.offset), heights = seen.map(\.docH)
+            let trace = seen.reduce(into: [String]()) { out, f in
+                let s = "\(Int(f.offset))/\(Int(f.docH))"
+                if out.last != s { out.append(s) }
+            }.prefix(10).joined(separator: " ")
+            XCTAssertEqual(offsets.min()!, offsets.max()!, accuracy: 0.5,
+                           "round \(round): the transcript moved after reveal — offset/height \(trace)")
+            XCTAssertEqual(heights.min()!, heights.max()!, accuracy: 0.5,
+                           "round \(round): rows changed height after reveal — offset/height \(trace)")
+            XCTAssertEqual(first.offset, first.end, accuracy: 2, "round \(round): revealed off the newest message")
+        }
+        XCTAssertEqual(FeedTableCoordinator._testHops, [], "the table's own hop recorder saw the transcript move")
+    }
 }

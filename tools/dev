@@ -596,6 +596,10 @@ const commands = {
     console.log("Running Mac feed tests (host identity .feedtest, isolated keychain)...");
     for (const { only, skip } of runs) {
       const result = macFeedXcodebuild(only, {}, skip);
+      // What the table's hop recorder saw, per test (MacFeedHarness tearDown):
+      // informational — the tests that promise stillness assert on it.
+      const hops = (result.stdout || "").split("\n").filter((l) => l.startsWith("HOPS "));
+      if (hops.length) console.log(hops.join("\n"));
       if (result.status !== 0) {
         console.error("Mac feed tests failed!");
         if (result.error) console.error(String(result.error));

@@ -44,7 +44,19 @@ class MacFeedTestCase: XCTestCase {
     let knobs = Knobs()
     var window: NSWindow?
 
+    override func setUp() {
+        super.setUp()
+        FeedTableCoordinator._testHops = []
+    }
+
+    // 🤖 What the table's own hop recorder saw during the test, in the log:
+    // not every scenario promises stillness (Text Size re-wraps on purpose),
+    // so the ones that do assert on it themselves.
     override func tearDown() {
+        if !FeedTableCoordinator._testHops.isEmpty {
+            // `./tools/dev test macfeed` prints these lines after the run.
+            print("HOPS \(name): \(FeedTableCoordinator._testHops.joined(separator: " | "))")
+        }
         retireWindow()
         super.tearDown()
     }
@@ -88,6 +100,46 @@ class MacFeedTestCase: XCTestCase {
             }
             return message(420 + Int64(i), text, mine: i % 3 == 0)
         }
+    }
+
+    let link = URL(string: "https://example.invalid/story")!
+
+    // One of everything a row can draw (TableParityTests checks each fits).
+    func kitchenSink(base: Int64 = 1_000) -> [ChatFeedModel.Message] {
+        var rows: [ChatFeedModel.Message] = []
+        func add(_ text: String, mine: Bool = false, _ edit: (inout ChatFeedModel.Message) -> Void = { _ in }) {
+            var m = message(base + Int64(rows.count), text, mine: mine)
+            edit(&m)
+            rows.append(m)
+        }
+        add("A plain message")
+        add("Your own message", mine: true)
+        add(wall(lines: 6))
+        add(wall(lines: 6), mine: true)
+        add("A reply") { $0.reply = ReplyRef(id: base, name: "Bo", snippet: "A plain message") }
+        add("With reactions") {
+            $0.reactions = [Reaction(emoji: "👍", count: 2, mine: true), Reaction(emoji: "🎉", count: 1, mine: false)]
+        }
+        add("```\nlet code = true\nlet more = code\n```")
+        add("- one\n- two\n\n> and a quote\n\n**bold** and `code` and *italic*")
+        add("See \(link.absoluteString) for the story")
+        add("A photo") {
+            $0.attachments = [Attachment(id: "img", name: "a.jpg", type: "image/jpeg", w: 1200, h: 800)]
+        }
+        add("") { $0.attachments = [Attachment(id: "img2", name: "b.jpg", type: "image/jpeg", w: 800, h: 1200)] }
+        add("A clip") {
+            $0.attachments = [Attachment(id: "vid", name: "c.mp4", type: "video/mp4", w: 1280, h: 720, dur: 12)]
+        }
+        add("A file") { $0.attachments = [Attachment(id: "doc", name: "d.pdf", type: "application/pdf", size: 12_345)] }
+        add("waves") { $0.action = true }
+        add("Has a thread") { $0.replyCount = 2 }
+        add("Edited") { $0.edited = true }
+        // A day later: a separator above it.
+        var later = message(base + Int64(rows.count), "The next day")
+        later.at += 90_000
+        rows.append(later)
+        add("After the separator") { $0.at = later.at + 60 }
+        return rows
     }
 
     func makeModel(_ messages: [ChatFeedModel.Message]) -> (ChatFeedModel, ChatThread) {
