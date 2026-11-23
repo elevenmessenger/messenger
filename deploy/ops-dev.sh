@@ -76,8 +76,16 @@ AWS_PROFILE="${LCHAT_DEV_AWS_PROFILE:-eleven-dev}"
 # that production needs. Its A record is aws_route53_record.dev_apex.
 DEV_LINKS_HOST="${LCHAT_DEV_LINKS_HOST:-dev.11ch.at}"
 
-ssh_ie() { if [ -f "$KEY_IE" ]; then ssh -i "$KEY_IE" -o ConnectTimeout=10 "$@"; else ssh -o ConnectTimeout=10 "$@"; fi; }
-scp_ie() { if [ -f "$KEY_IE" ]; then scp -i "$KEY_IE" "$@"; else scp "$@"; fi; }
+# 🤖 With the shared box key on disk, use ONLY it: no agent. A catch-all
+# `Host *` IdentityAgent (a password manager's agent) otherwise gets asked
+# first, and when it waits on an approval prompt the deploy hangs silently
+# before printing a line (2026-11-09). Both boxes take this key — Helsinki
+# as root — so a bare-IP target needn't match an ~/.ssh/config alias.
+# Without the key file, plain ssh/scp and your own config, as before.
+ssh_ie() { if [ -f "$KEY_IE" ]; then ssh -i "$KEY_IE" -o IdentityAgent=none -o IdentitiesOnly=yes -o ConnectTimeout=10 "$@"; else ssh -o ConnectTimeout=10 "$@"; fi; }
+scp_ie() { if [ -f "$KEY_IE" ]; then scp -i "$KEY_IE" -o IdentityAgent=none -o IdentitiesOnly=yes "$@"; else scp "$@"; fi; }
+ssh_fi() { ssh_ie "$@"; }
+scp_fi() { scp_ie "$@"; }
 
 usage() {
   echo "usage: ops dev plan [tofu args] | ops dev apply [tofu args] |" >&2
@@ -295,7 +303,7 @@ ensure_creds() {
 swap_box() {
   which_box="$1"; ver="$2"
   if [ "$which_box" = ie ]; then box="$BOX_IE"; units="lchat-router lchat-cloud lchat-control"; run() { ssh_ie "$box" "$@"; }
-  else box="$BOX_FI"; units="lchat-router"; run() { ssh -o ConnectTimeout=10 "$box" "$@"; }
+  else box="$BOX_FI"; units="lchat-router"; run() { ssh_fi "$box" "$@"; }
   fi
   run "sudo cp /opt/lchat/lchat /opt/lchat/lchat.bak-pre-$ver \
        && sudo mv /opt/lchat/incoming/lchat-new /opt/lchat/lchat \
@@ -326,7 +334,7 @@ swap_box() {
 swap_home() {
   which_box="$1"; ver="$2"
   if [ "$which_box" = ie ]; then box="$BOX_IE"; run() { ssh_ie "$box" "$@"; }
-  else box="$BOX_FI"; run() { ssh -o ConnectTimeout=10 "$box" "$@"; }
+  else box="$BOX_FI"; run() { ssh_fi "$box" "$@"; }
   fi
   case "$(run 'systemctl is-enabled lchat-home.service 2>/dev/null || true')" in
     enabled|enabled-runtime|static) ;;
@@ -399,7 +407,7 @@ deploy)
   # restored the previous home binary. Cheap SSH, loud failure, named fix.
   for t in $targets; do
     if [ "$t" = ie ]; then probe_box="$BOX_IE"; timer="$(ssh_ie "$probe_box" 'systemctl is-enabled lchat-update.timer 2>/dev/null || true')"
-    else probe_box="$BOX_FI"; timer="$(ssh -o ConnectTimeout=10 "$probe_box" 'systemctl is-enabled lchat-update.timer 2>/dev/null || true')"
+    else probe_box="$BOX_FI"; timer="$(ssh_fi "$probe_box" 'systemctl is-enabled lchat-update.timer 2>/dev/null || true')"
     fi
     if [ "$timer" = enabled ]; then
       echo "ops dev: ABORT — $t's auto-update timer is ENABLED." >&2
@@ -447,9 +455,9 @@ deploy)
       scp_ie -q "$tmp/lchat-$t" "$box:/opt/lchat/incoming/lchat-new"
       [ "$with_home" = yes ] && scp_ie -q "$tmp/home-$t" "$box:/opt/lchat/incoming/home-new"
     else
-      ssh -o ConnectTimeout=10 "$box" 'sudo mkdir -p /opt/lchat/incoming && sudo chown "$(id -un)" /opt/lchat/incoming'
-      scp -q "$tmp/lchat-$t" "$box:/opt/lchat/incoming/lchat-new"
-      [ "$with_home" = yes ] && scp -q "$tmp/home-$t" "$box:/opt/lchat/incoming/home-new"
+      ssh_fi "$box" 'sudo mkdir -p /opt/lchat/incoming && sudo chown "$(id -un)" /opt/lchat/incoming'
+      scp_fi -q "$tmp/lchat-$t" "$box:/opt/lchat/incoming/lchat-new"
+      [ "$with_home" = yes ] && scp_fi -q "$tmp/home-$t" "$box:/opt/lchat/incoming/home-new"
     fi
   done
 
@@ -494,7 +502,7 @@ provision)
 
   for t in $targets; do
     if [ "$t" = ie ]; then box="$BOX_IE"; run() { ssh_ie "$box" "$@"; }
-    else box="$BOX_FI"; run() { ssh -o ConnectTimeout=10 "$box" "$@"; }
+    else box="$BOX_FI"; run() { ssh_fi "$box" "$@"; }
     fi
     # Dublin holds the EIP that dev.11ch.at points at, so it is the dev apex
     # and bootstraps AS it (one step: starts the redirector and registers the
@@ -656,7 +664,7 @@ EOF
     # EIP survives replacement (it IS the committed BOX_IE address), and the
     # bucket is shared with Helsinki, which survived and knows it.
     ip="${BOX_IE#*@}"
-    bucket="$(ssh -o ConnectTimeout=10 "$BOX_FI" \
+    bucket="$(ssh_fi "$BOX_FI" \
       "sudo grep '^LCHAT_HIBERNATE_BUCKET=' /data/router.env | cut -d= -f2-" 2>/dev/null || true)"
     [ -n "$bucket" ] || { echo "ops dev: couldn't read the mesh bucket from Helsinki's router.env — is $BOX_FI up?" >&2; exit 1; }
   else
@@ -702,7 +710,7 @@ EOF
   # (the pair must match) and never printed; the cloud admin token is freshly
   # minted, because a rebuild is a new cloud.
   echo "ops dev: writing /data/router.env + /data/cloud.env"
-  mesh_token="$(ssh -o ConnectTimeout=10 "$BOX_FI" \
+  mesh_token="$(ssh_fi "$BOX_FI" \
     "sudo grep '^LCHAT_MESH_TOKEN=' /data/router.env | cut -d= -f2-" 2>/dev/null || true)"
   [ -n "$mesh_token" ] || echo "ops dev: WARNING: couldn't read Helsinki's mesh token —" \
     "router.env is written without LCHAT_MESH_TOKEN; the mesh stays unpaired until it is set on both boxes" >&2
@@ -733,7 +741,7 @@ EOF
   # sourced explicitly (the old runbook's hardest-won gotcha).
   if [ -n "$mesh_token" ]; then
     echo "ops dev: seeding routes from Helsinki"
-    ssh -o ConnectTimeout=10 "$BOX_FI" \
+    ssh_fi "$BOX_FI" \
       "sudo sh -c 'set -a; . /data/router.env; set +a; /opt/lchat/lchat mesh-seed https://one.ie.dev.11ch.at'" \
       || echo "ops dev: WARNING: mesh-seed failed — rerun it on Helsinki when the router is up" >&2
   fi
@@ -765,7 +773,7 @@ curl -s --unix-socket /run/lchat/cloud.sock -X POST http://cloud/api/admin/token
   -H "Authorization: Bearer $admin_token" -d '{"label":"home.dev"}'
 EOS
 )"
-  fi_caller="$(ssh -o ConnectTimeout=10 "$BOX_FI" 'sudo sh' <<'EOS' | tok_of
+  fi_caller="$(ssh_fi "$BOX_FI" 'sudo sh' <<'EOS' | tok_of
 ADM="$(grep '^LCHAT_ADMIN_TOKEN=' /data/cloud.env | cut -d= -f2-)"
 curl -s --unix-socket /run/lchat/cloud.sock -X POST http://cloud/api/admin/tokens \
   -H "Authorization: Bearer $ADM" -d '{"label":"home.dev"}'
