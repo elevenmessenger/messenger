@@ -22,28 +22,24 @@
 //   node tools/perf/web-switch.mjs [--bin ./lchat] [--themes classic,gather]
 //        [--threads 6] [--messages 300] [--members 12] [--rounds 3] [--headed]
 //        [--latency ms]   (add round-trip latency per request, like a real network)
+//        [--browser webkit] [--settle ms] [--strict-hop]   (the hop table — see below)
+//
+// The hop table: every painted frame after each switch, judged on whether the
+// chat moved (docs/performance.md § The web app). --strict-hop exits 1 if any did.
 // Playwright: resolved from $LCHAT_PLAYWRIGHT, else `import("playwright")`.
 //
 // Wall time on one machine only compares with itself (like `perf mac`); the
 // request counts compare anywhere.
 
-import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
-import os from "node:os";
+import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { webcrypto } from "node:crypto";
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
-import { encrypt, encryptBytes, generateKey, wrapThreadKey } from "../../web/static/crypto.js";
-import {
-  provisionMember,
-  createThread,
-  postMessage,
-  postJSON,
-  mintDeviceLink,
-} from "../marketing-shots/demo-lib.mjs";
+import { encrypt } from "../../web/static/crypto.js";
+import { postMessage, mintDeviceLink } from "../marketing-shots/demo-lib.mjs";
+import { ADMIN, startServer, seedSpace } from "./bench-space.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
@@ -52,7 +48,7 @@ const opt = (name, def) => {
   return i >= 0 && i + 1 < args.length ? args[i + 1] : def;
 };
 if (args.includes("-h") || args.includes("--help")) {
-  console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 28).join("\n"));
+  console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 32).join("\n"));
   process.exit(0);
 }
 const BIN = path.resolve(opt("bin", path.join(ROOT, "lchat")));
@@ -66,92 +62,6 @@ const LATENCY = +opt("latency", 0); // extra ms per request (CDP), to stand in f
 const BROWSER = opt("browser", "chromium"); // or webkit — Safari's engine scrolls differently
 const HOP_SETTLE = +opt("settle", 250); // ms watched after each switch
 const STRICT_HOP = args.includes("--strict-hop"); // exit 1 if any switch moved
-const ADMIN = "perf-bench-admin";
-
-const freePort = () =>
-  new Promise((res, rej) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const { port } = s.address();
-      s.close(() => res(port));
-    });
-    s.on("error", rej);
-  });
-
-async function startServer() {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "lchat-perf-"));
-  const port = await freePort();
-  const proc = spawn(BIN, [], {
-    env: {
-      ...process.env,
-      LCHAT_DB: path.join(dir, "perf.db"),
-      LCHAT_ADMIN_TOKEN: ADMIN,
-      LCHAT_GROUP_NAME: "Perf bench",
-      LCHAT_SKIP_SETUP: "1",
-      ADDR: `127.0.0.1:${port}`,
-    },
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  let log = "";
-  proc.stderr.on("data", (d) => (log += d));
-  const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try {
-      if ((await fetch(`${base}/api/version`)).ok) return { base, proc, dir };
-    } catch {}
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  proc.kill();
-  throw new Error(`server did not start:\n${log.slice(-2000)}`);
-}
-
-// Members with photos (one shared instance key, granted to all), N group chats
-// of everyone, messages in runs of 1–3 by one author so the feed has a real
-// mix of sender headers and continuations.
-async function seed(base) {
-  const names = ["Cass", "Aoife", "Marcus", "Devi", "Niamh", "Tomás", "Priya", "Oisín", "Lena", "Kofi", "Mei", "Sam", "Ruth", "Ivo", "Zara", "Finn"];
-  const members = [];
-  for (let i = 0; i < N_MEMBERS; i++) {
-    const name = names[i % names.length] + (i >= names.length ? ` ${i}` : "");
-    // All admins: admins skip the per-user message brake, which a seed of
-    // hundreds of messages a second would otherwise trip.
-    members.push(await provisionMember(base, ADMIN, name, { grantsAdmin: true }));
-  }
-  const cass = members[0];
-  const ik = await generateKey();
-  const grants = [];
-  for (const m of members) grants.push({ user_id: m.userId, wrapped: await wrapThreadKey(ik.b64, m.publicKey) });
-  await postJSON(`${base}/api/instance-key`, { token: cass.token, grants });
-  const photo = readFileSync(path.join(ROOT, "web/static/icon-192.png"));
-  for (const m of members) {
-    const enc = await encryptBytes(ik.key, new Uint8Array(photo));
-    const up = await fetch(`${base}/api/upload?token=${encodeURIComponent(m.token)}`, { method: "POST", body: enc });
-    const { id } = await up.json();
-    await postJSON(`${base}/api/avatar`, { token: m.token, blob_id: id, alt_blob: "" });
-  }
-  const threads = [];
-  const start = Date.now() - N_THREADS * N_MESSAGES * 60_000;
-  let t = start;
-  for (let ti = 0; ti < N_THREADS; ti++) {
-    const name = `Chat ${ti + 1}`;
-    const th = await createThread(base, name, cass, members);
-    let author = 1;
-    let firstId = 0;
-    for (let i = 0; i < N_MESSAGES; i++) {
-      if (i % (1 + (i % 3)) === 0) author = 1 + ((author + 3) % (members.length - 1));
-      const last = i === N_MESSAGES - 1;
-      // A link every so often, and one near the end: its preview card lands
-      // AFTER the chat paints and grows the row (the bench answers /api/unfurl
-      // itself, late) — the growth a first open has to absorb without moving.
-      const link = i % 25 === 7 || i === N_MESSAGES - 3 ? ` https://example.test/${ti}/${i}` : "";
-      const text = last ? `end of ${name}` : `message ${i} in ${name} — a line of ordinary chat text to wrap${link}`;
-      const row = await postMessage(base, th, members[author], text, (t += 60_000));
-      if (!firstId) firstId = row.id;
-    }
-    threads.push({ name, marker: `end of ${name}`, th, firstId });
-  }
-  return { cass, threads };
-}
 
 // Give a chat the shape most real group chats have: it used an app once (a
 // poll, a to-do), long ago, so its encrypted app snapshot's horizon sits at
@@ -247,10 +157,10 @@ const pct = (xs, p) => {
 };
 
 async function main() {
-  const { base, proc, dir } = await startServer();
+  const { base, proc, dir } = await startServer(BIN);
   try {
     console.error(`perf web: seeding ${N_MEMBERS} members, ${N_THREADS}×${N_MESSAGES} messages on ${base}…`);
-    const { cass, threads } = await seed(base);
+    const { cass, threads } = await seedSpace(base, { members: N_MEMBERS, threads: N_THREADS, messages: N_MESSAGES });
     const PW = process.env.LCHAT_PLAYWRIGHT;
     const { chromium, webkit } = await import(PW || "playwright").catch(() => {
       throw new Error("Playwright not found — `npm i --no-save playwright`, or point $LCHAT_PLAYWRIGHT at its index.mjs");

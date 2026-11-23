@@ -104,7 +104,13 @@ struct MessageComposerBar<Panel: View>: View {
     @State private var composerCaret = 0
     // The field's measured height (1–9 lines), pushed by the field on every
     // content/width/font change — SwiftUI never re-asks a representable.
-    @State private var composerHeight: CGFloat = 22
+    // The field's measured height, once it has reported one. Until then the
+    // band is exactly as tall as an empty field will measure — never a guess
+    // the measurement then corrects (MacComposerField.oneLineHeight).
+    @State private var measuredComposerHeight: CGFloat?
+    private var composerHeight: CGFloat {
+        measuredComposerHeight ?? MacComposerField.oneLineHeight(fontSize: chatFontSize)
+    }
     // The active typeahead: the token under the caret + its ranked candidates.
     @State private var taToken: ComposerToken?
     @State private var taItems: [TypeaheadItem] = []
@@ -379,7 +385,7 @@ struct MessageComposerBar<Panel: View>: View {
                 MacComposerField(
                     text: $draft,
                     focused: $composerFocused,
-                    height: $composerHeight,
+                    height: Binding(get: { composerHeight }, set: { measuredComposerHeight = $0 }),
                     caret: $composerCaret,
                     placeholder: placeholder,
                     fontSize: chatFontSize, // the feed's reading size, like the web composer

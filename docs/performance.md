@@ -32,6 +32,44 @@ The convention (CLAUDE.md § Conventions): a PR touching `NativeFeedView`,
 `ChatFeedModel`, `RootView` or a theme runs `./tools/dev test macfeed` and
 pastes the `./tools/dev perf mac` table for base and branch into the PR body.
 
+## Nothing moves when a chat opens
+
+🤖 A chat is revealed where it will stay: no scroll a beat later, on any
+surface (Paul, 2026-11-23). Each surface has a watcher that judges **every
+frame**, because a hop that ends where it began passes a first-against-last
+check.
+
+- **Mac: the hop recorder** (`FeedTableView.swift`, always on). Once a chat is
+  revealed, the table records any move of the reader's content in the window
+  that the reader didn't ask for, with what caused it: `feed.hop` in the perf
+  ledger and the unified log
+  (`log show --last 10m --predicate 'category == "feed.hop"'`), for example
+  `insets(top 0 bottom -3) following dy=-3 t=0.02s`. Causes and distances
+  only, never content. The feed tests read the same list: every test fails if
+  anything moved in the half second after a reveal, and `./tools/dev test
+  macfeed` prints the rest as `HOPS` lines.
+- **Mac, the real app: `./tools/dev test macswitch`.** The feed tests mount
+  `NativeFeedView` over a model that never fetches. This one mounts the real
+  `NativeChatView` (sidebar, header, switch cover, `ThreadStore`, socket)
+  against a throwaway seeded server, steps through the chats the way ⌘] does,
+  and fails on any recorded hop (`tools/perf/mac-switch.mjs`,
+  `RealSwitchTests`).
+- **iPhone: `testOpeningNeverMovesOnceShown`** (`./tools/dev test iosfeed`),
+  with a link card landing late.
+- **Web: the hop table** in `./tools/dev perf web` (below).
+
+Sample at a frame boundary or the watcher lies. Between two sources of one
+run-loop pass a row can be re-measured but not yet re-landed, a state no
+frame is drawn from: the iPhone test reads in a run-loop observer after Core
+Animation's commit, the web bench in a task posted from
+`requestAnimationFrame`.
+
+What it found first: the Mac composer started 22pt tall and measured 18pt a
+turn later, resizing its band and the transcript pinned above it by 3pt just
+after every switch; the iPhone drew one frame with a late card's row below
+its place; the web feed stranded itself above a late card and glided to
+messages it had missed.
+
 ## The gates (`./tools/dev test macfeed`)
 
 `ios/LChatMacFeedTests/FeedPerfGateTests.swift`, in the default suite. They
@@ -402,6 +440,32 @@ same entries a real device records).
 Playwright must be importable (`npm i --no-save playwright`, or
 `LCHAT_PLAYWRIGHT=<path to its index.mjs>`). Timings compare only on one
 machine. The download counts compare anywhere.
+
+**The hop table.** A switch should paint the chat where it will stay. The
+bench watches every painted frame after each switch and prints, per theme,
+how many switches moved: frames where the newest message sat off the bottom,
+and how far it travelled on screen. It covers a first visit, a return, the
+next session, messages that arrived while the chat was parked, and messages
+missed while the app was closed. The seeded chats carry links (the bench
+answers `/api/unfurl` itself, 150ms late, so cards land after the paint) and
+photo attachments, because plain text never moves and hid all of this. Want:
+zero everywhere, in both engines.
+
+```sh
+./tools/dev perf web --browser webkit    # Safari's engine scrolls differently
+./tools/dev perf web --strict-hop        # exit 1 if any switch moved
+./tools/dev perf web --settle 1200       # watch 1.2s after each switch (default 250ms)
+```
+
+It reads the layout from a task posted inside `requestAnimationFrame`, which
+runs just after that frame paints. Reading inside the rAF itself reports
+states a later step of the same frame corrects, which nobody sees.
+
+What keeps it at zero (`apps/chat.js`): the feed **follows** (anything added
+or loaded inside the transcript re-pins a reader who is at the bottom, before
+the paint), and a chat that is **landing** (just opened, or folding messages
+it missed: `feedLanding`) jumps to the newest message instead of gliding to
+it. The glide is only for a message arriving while you watch.
 
 ### What it found first (2026-10-26)
 

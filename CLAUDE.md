@@ -761,6 +761,10 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  Includes the perf GATES (docs/performance.md).
 ./tools/dev test iosfeed [T…]      # iPhone feed tests (ios/LChatFeedTests): the real
                                    #  StockChatFeed in a simulator over a fake model.
+./tools/dev test macswitch         # The REAL Mac chat pane (NativeChatView) against a
+                                   #  throwaway seeded server: fails if switching chats
+                                   #  moves a revealed transcript (docs/performance.md
+                                   #  § Nothing moves when a chat opens).
 ./tools/dev perf mac [T…] [--against <sha>]
                                    # Mac feed perf matrix (docs/performance.md): main-
                                    #  thread CPU ms + rows built per trigger × theme ×

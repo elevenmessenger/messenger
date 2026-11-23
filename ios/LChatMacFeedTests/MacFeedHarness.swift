@@ -57,6 +57,15 @@ class MacFeedTestCase: XCTestCase {
             // `./tools/dev test macfeed` prints these lines after the run.
             print("HOPS \(name): \(FeedTableCoordinator._testHops.joined(separator: " | "))")
         }
+        // The one promise EVERY scenario makes: a chat is revealed where it
+        // will stay. Whatever a test goes on to do, nothing may move in the
+        // beat after the reveal (the composer settling its height did, by
+        // 3pt, on every switch — Paul's "little hop", 2026-11-23).
+        let atReveal = FeedTableCoordinator._testHops.filter { hop in
+            guard let t = hop.components(separatedBy: " t=").last?.dropLast(), let s = Double(t) else { return false }
+            return s < 0.5
+        }
+        XCTAssertEqual(atReveal, [], "the transcript moved just after it was revealed")
         retireWindow()
         super.tearDown()
     }

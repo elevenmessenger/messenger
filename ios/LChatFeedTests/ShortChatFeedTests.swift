@@ -317,6 +317,84 @@ final class ShortChatFeedTests: XCTestCase {
                        "image slot must reserve its space before the image loads")
     }
 
+    // 🤖 Opening a chat shows it where it will stay: at the newest message
+    // from the first frame it has rows, and still there on every frame after
+    // — including when a link's preview card lands a beat later and grows a
+    // row near the end ("there should be no perceptible scrolling when going
+    // into a chat", Paul 2026-11-23). Judged on every tick, not first-vs-last:
+    // a hop that returns to where it started is still a hop.
+    func testOpeningNeverMovesOnceShown() {
+        FeedHeightCache.store.removeAll()
+        var texts = (0..<60).map { i in
+            i % 4 == 0 ? "A longer message number \(i) that wraps across a couple of lines in the bubble, as chat does."
+                       : "Message \(i)"
+        }
+        texts[57] = "Have a look at https://link.example/late when you can"
+        let model = makeModel(texts: texts)
+        let cards = [URL(string: "https://link.example/late")!:
+            LinkPreview(url: URL(string: "https://link.example/late")!, title: "A linked page",
+                        description: "What the link is about, in a sentence or two of standfirst.",
+                        imageURL: nil)]
+        var landed: [URL: LinkPreview] = [:]
+        var hooks = stubHooks()
+        hooks.unfurl = { url in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            await MainActor.run { landed[url] = cards[url] }
+            return cards[url]
+        }
+        hooks.peekUnfurl = { url in landed[url].map { .some($0) } ?? nil }
+        let feed = StockChatFeed(model: model, interaction: FeedInteraction(),
+                                 controller: FeedScrollController(), hooks: hooks,
+                                 topOverlay: 103, bottomOverlay: 90,
+                                 composerFocused: false, unreadCutoff: nil,
+                                 onFirstLayout: { _ in })
+        let vc = UIHostingController(rootView:
+            AnyView(feed.ignoresSafeArea(.container, edges: .vertical)))
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first!
+        window = UIWindow(windowScene: scene)
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+
+        func find(_ v: UIView) -> UICollectionView? {
+            if let cv = v as? StockChatFeed.StockFeedCollectionView { return cv }
+            for sub in v.subviews { if let hit = find(sub) { return hit } }
+            return nil
+        }
+        var gaps: [CGFloat] = []
+        var heights: [CGFloat] = []
+        // Read at the END of each run loop pass, after Core Animation has
+        // committed (its observer runs at order 2,000,000; this one last):
+        // the state a frame was actually drawn from. Reading between two
+        // sources of one pass instead catches a row re-measured but not yet
+        // re-landed — a state nobody sees — and calls it a hop.
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue,
+                                                          true, CFIndex.max) { [weak self] _, _ in
+            guard let window = self?.window, let cv = find(window),
+                  cv.contentSize.height > cv.bounds.height, cv.alpha > 0.01, !cv.isHidden else { return }
+            // From the CELLS, which only move in a layout pass.
+            let lastItem = cv.numberOfItems(inSection: 0) - 1
+            guard let cell = cv.cellForItem(at: IndexPath(item: lastItem, section: 0)) else {
+                gaps.append(.infinity) // the newest row isn't even on screen
+                return
+            }
+            gaps.append(cv.bounds.maxY - cv.adjustedContentInset.bottom - cell.frame.maxY)
+            heights.append(cv.contentSize.height)
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        pump(2.0)
+        XCTAssertFalse(gaps.isEmpty, "the feed never showed rows")
+        XCTAssertGreaterThan((heights.max() ?? 0) - (heights.min() ?? 0), 40,
+                             "the late card never grew its row — the test lost its subject")
+        let trace = gaps.reduce(into: [Int]()) { out, g in
+            let v = g.isFinite ? Int(g.rounded()) : 9999
+            if out.last != v { out.append(v) }
+        }
+        XCTAssertLessThanOrEqual(gaps.map { abs($0 - gaps[0]) }.max() ?? 0, 1,
+                                 "the newest message left the bottom after the chat was shown — gap by frame: \(trace)")
+    }
+
     // Mid-feed dated separators in a GROUP (sender labels + day gaps — the
     // App-test-group screenshot, 2026-07-21): every rendered cell must be
     // exactly its content's ideal height, or separators paint over the

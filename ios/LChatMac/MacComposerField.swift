@@ -55,6 +55,16 @@ struct MacComposerField: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    /// 🤖 What an empty composer measures at this text size — the height its
+    /// owner should START from. The real measurement only reaches the owner a
+    /// run-loop turn after the field exists (remeasure), so a start that
+    /// disagrees with it resizes the composer band a beat after every chat
+    /// opens, and the transcript pinned above it moves with it: the "little
+    /// hop" on every switch (Paul, 2026-11-23 — 22pt assumed, 18pt measured).
+    static func oneLineHeight(fontSize: CGFloat) -> CGFloat {
+        ceil(NSLayoutManager().defaultLineHeight(for: .systemFont(ofSize: fontSize)))
+    }
+
     func makeNSView(context: Context) -> NSScrollView {
         let tv = ComposerTextView()
         tv.baseFontSize = fontSize

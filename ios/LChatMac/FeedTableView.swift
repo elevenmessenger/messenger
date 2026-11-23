@@ -1,5 +1,6 @@
 import AppKit
 import LChatCore
+import os
 import SwiftUI
 
 // 🤖 The Mac transcript's container (docs/feed-engine-spec.md § Containers):
@@ -662,7 +663,7 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         scrollView.scrollerInsets = NSEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
         guard width > 0 else { return }
         noteMovement()
-        mayHaveMoved("insets")
+        mayHaveMoved("insets(top \(Int(new.top - old.top)) bottom \(Int(new.bottom - old.bottom)))")
         // The composer grew over the newest message: a following reader's
         // newest row stays clear of it.
         if isFollowing { scrollToEnd() }
@@ -737,22 +738,25 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     // A scroll the reader asked for (their own, a jump, the ↓ button) and a
     // re-wrap at a new width move content on purpose.
     private var deliberate = 0
+    private static let hopLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.elevenmessenger.messenger",
+                                       category: "feed.hop")
     #if DEBUG
     static var _testHops: [String] = []
     #endif
 
-    // Where the reader's content sits: following, how far the newest row is
-    // from its resting place above the composer; reading, where the top
-    // visible row starts in the viewport.
+    // Where the reader's content sits IN THE WINDOW: following, the bottom of
+    // the newest row; reading, the top of the first visible row. The window,
+    // not the scroll view: a pinned transcript whose composer band changes
+    // height keeps its offset "right" while every row on screen moves.
     private func whatIsShown() -> Shown? {
-        guard width > 0, !items.isEmpty else { return nil }
-        let clip = scrollView.contentView.bounds
+        guard width > 0, !items.isEmpty, table.window != nil else { return nil }
         if isFollowing {
-            return Shown(following: true, anchor: nil,
-                         y: table.frame.height - clip.maxY + scrollView.contentInsets.bottom)
+            let r = table.rect(ofRow: items.count - 1)
+            return Shown(following: true, anchor: nil, y: table.convert(NSPoint(x: 0, y: r.maxY), to: nil).y)
         }
-        guard let a = captureAnchor() else { return nil }
-        return Shown(following: false, anchor: a.id, y: -a.delta)
+        guard let a = captureAnchor(), let row = rowIndexOf(a.id) else { return nil }
+        let r = table.rect(ofRow: row)
+        return Shown(following: false, anchor: a.id, y: table.convert(NSPoint(x: 0, y: r.minY), to: nil).y)
     }
 
     // Something of ours may have moved the transcript: compare once this
@@ -778,7 +782,15 @@ final class FeedTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         let since = revealedAt.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
         let detail = "\(causes.joined(separator: "+")) \(now.following ? "following" : "reading") "
             + "dy=\(Int((now.y - was.y).rounded())) t=\(String(format: "%.2f", since))s"
-        Perf.event("feed.hop", detail: detail)
+        // The ledger keeps the ones around a reveal: later, the composer
+        // growing under the reader's own typing moves the rows on purpose.
+        if since < 3 {
+            Perf.event("feed.hop", detail: detail)
+            // …and the unified log, readable without the app's cooperation:
+            //   log show --last 10m --predicate 'category == "feed.hop"'
+            // Causes and distances only, never content.
+            Self.hopLog.notice("\(detail, privacy: .public)")
+        }
         #if DEBUG
         Self._testHops.append(detail)
         #endif

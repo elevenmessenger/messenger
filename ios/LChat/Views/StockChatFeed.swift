@@ -503,8 +503,20 @@ struct StockChatFeed: UIViewControllerRepresentable {
             snap.reconfigureItems([item])
             dataSource.apply(snap, animatingDifferences: false)
             cv.collectionViewLayout.invalidateLayout()
-            // At the tail the latch re-lands the bottom next pass, so a card
-            // that grew the newest row stays visible (the old unfurl re-pin).
+            // 🤖 At the tail, land the bottom NOW, in the same turn as the
+            // growth. Leaving it to the latch in the next layout pass let a
+            // frame out in between: the newest message drawn a card's height
+            // below its place, then snapped back — a visible hop a beat after
+            // a chat opens (testOpeningNeverMovesOnceShown caught it one run
+            // in two). We're in an unfurl's continuation here, never inside a
+            // layout pass, so forcing one is safe.
+            if stickToBottom {
+                UIView.performWithoutAnimation {
+                    cv.layoutIfNeeded()
+                    stickPinIfNeeded()
+                    cv.layoutIfNeeded()
+                }
+            }
         }
 
         func subscribe() {
