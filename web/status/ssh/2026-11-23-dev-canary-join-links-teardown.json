@@ -1,0 +1,9 @@
+{
+  "date": "2026-11-23",
+  "operator": "Paul Campbell",
+  "window": "22:04–22:06 UTC",
+  "why": "Dev mesh: tore down the join-links test canary after its work merged",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1599"
+  ]
+}
