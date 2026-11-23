@@ -42,6 +42,15 @@ export function offerPrejoin({ kind, homeOrigin, embed, native, signedUp, fromHo
 // way back to the space and no way to join without an account. Anything but
 // a clear yes → the classic welcome card.
 export const JOIN_RETURN_VERSION = 2;
+// 🤖 Contract v3: home also runs the shared "How should <space> see you?"
+// step when asked (&jp=1 / &jq=1) and returns its answer in the fragment
+// (readReturnProfile). A v2 home still gets the joiner here — Eleven asks
+// their name in the chat instead.
+export const JOIN_PROFILE_VERSION = 3;
+export function homeSupportsJoinProfile(features) {
+  return !!features && typeof features === "object" &&
+    typeof features.join_return === "number" && features.join_return >= JOIN_PROFILE_VERSION;
+}
 export function homeSupportsSigninFirst(features) {
   return !!features && typeof features === "object" &&
     typeof features.join_return === "number" && features.join_return >= JOIN_RETURN_VERSION;
@@ -145,8 +154,10 @@ export function prejoinLostMessage(lost) {
 // nothing. Never the invite secret, never the space description.
 const NAME_MAX = 80;
 const ICON_MAX = 24000;
-export function joinContextParams({ name, icon } = {}) {
+export function joinContextParams({ name, icon, askName, askNote } = {}) {
   let out = "";
+  if (askName) out += "&jp=1";
+  if (askName && askNote) out += "&jq=1";
   const n = typeof name === "string" ? name.trim().slice(0, NAME_MAX) : "";
   if (n) out += "&jn=" + encodeURIComponent(n);
   if (typeof icon === "string" && icon.length <= ICON_MAX && /^data:image\/(png|jpeg|webp);base64,/.test(icon)) {
@@ -162,4 +173,31 @@ export function joinContextParams({ name, icon } = {}) {
 export function homeSigninURL(homeOrigin, origin, pathname, nonce, ctx) {
   const ret = origin + pathname + "?su=" + encodeURIComponent(nonce);
   return homeOrigin.replace(/\/$/, "") + "/#joinret=" + encodeURIComponent(ret) + joinContextParams(ctx);
+}
+
+// 🤖 readReturnProfile: the name step's answer, from the return URL's
+// "#jp=<base64url JSON {n, t}>" (home's encodeJoinProfile — the pair is
+// pinned by test/joinprofile.test.mjs). Trust it only behind a matched
+// nonce (readPrejoinReturn); it's the joiner's own words, capped and cleaned
+// again here. Returns { name, note }, or null when there's none.
+const PERSON_NAME_MAX = 32;
+const NOTE_MAX = 280;
+export function readReturnProfile(hash) {
+  const m = /^#jp=([A-Za-z0-9_-]+)$/.exec(hash || "");
+  if (!m) return null;
+  let obj;
+  try {
+    const b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+    obj = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))));
+  } catch {
+    return null;
+  }
+  // eslint-disable-next-line no-control-regex
+  const strip = (v, keepNewline) => (typeof v === "string" ? v : "").replace(keepNewline
+    ? /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g
+    : /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+  const name = strip(obj && obj.n, false).replace(/\s+/g, " ").trim().slice(0, PERSON_NAME_MAX);
+  if (!name) return null;
+  return { name, note: strip(obj.t, true).trim().slice(0, NOTE_MAX) };
 }

@@ -6,7 +6,12 @@
     "any": [
       "done.access",
       "done.name",
-      "bridge.myName"
+      {
+        "all": [
+          "bridge.myName",
+          "!namedAtJoin"
+        ]
+      }
     ]
   },
   "resumeUnless": {

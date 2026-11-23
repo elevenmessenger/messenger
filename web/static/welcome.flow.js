@@ -8,7 +8,9 @@ export default {
   schema: 1,
   flow: "welcome",
   entry: "hello",
-  resumedIf: { any: ["done.access", "done.name", "bridge.myName"] },
+  // A name given on home's shared join step (namedAtJoin) answers the name
+  // step without making this a resumed run — they've never been greeted.
+  resumedIf: { any: ["done.access", "done.name", { all: ["bridge.myName", "!namedAtJoin"] }] },
   // The passkey RETURN leg gets its own richer ack in the access step's entry,
   // so it skips the generic re-greeting.
   resumeUnless: { all: ["bridge.enrolled", "!done.access"] },

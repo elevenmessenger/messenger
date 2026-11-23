@@ -49,11 +49,11 @@ const ICON = "data:image/jpeg;base64,/9j/AAAA+b==";
 test("parseJoinContext: the return URL plus display-only name and photo", () => {
   const hash = "#joinret=" + encodeURIComponent(OK) + "&jn=" + encodeURIComponent("Book club & co") +
     "&ji=" + encodeURIComponent(ICON);
-  assert.deepEqual(parseJoinContext(hash), { url: OK, name: "Book club & co", icon: ICON });
+  assert.deepEqual(parseJoinContext(hash), { url: OK, name: "Book club & co", icon: ICON, askName: false, askNote: false });
   // parseJoinReturn still reads just the URL from the richer fragment.
   assert.equal(parseJoinReturn(hash), OK);
   // An old space page sends the URL alone.
-  assert.deepEqual(parseJoinContext("#joinret=" + encodeURIComponent(OK)), { url: OK, name: "", icon: "" });
+  assert.deepEqual(parseJoinContext("#joinret=" + encodeURIComponent(OK)), { url: OK, name: "", icon: "", askName: false, askNote: false });
   assert.equal(parseJoinContext("#claim=x"), null);
   // A hostile icon is dropped; the rest survives.
   const bad = "#joinret=" + encodeURIComponent(OK) + "&ji=" + encodeURIComponent("https://evil.example.com/x.png");
@@ -82,7 +82,7 @@ test("validIconDataURI: small raster data URIs only", () => {
 test("the context rides the stash, re-validated on read", () => {
   const now = 5_000_000;
   const s = stashJoinReturn(OK, now, { name: "Book club", icon: ICON });
-  assert.deepEqual(readJoinContextStash(s, now), { url: OK, name: "Book club", icon: ICON });
+  assert.deepEqual(readJoinContextStash(s, now), { url: OK, name: "Book club", icon: ICON, askName: false, askNote: false });
   assert.equal(readJoinReturnStash(s, now), OK);
   assert.equal(readJoinContextStash(s, now + 61 * 60 * 1000), null);
   // A tampered stash can't smuggle an SVG or an overlong name through.
@@ -131,7 +131,11 @@ test("forwardJoinURL: the same return, handed to another home", () => {
     "https://alt.example.org/#joinret=" + encodeURIComponent(OK) + "&jn=Book%20club");
   // Round-trips through the other home's own parser.
   const back = parseJoinContext(new URL(forwardJoinURL("https://alt.example.org/", { ...ctx, icon: ICON })).hash);
-  assert.deepEqual(back, { url: OK, name: "Book club", icon: ICON });
+  assert.deepEqual(back, { url: OK, name: "Book club", icon: ICON, askName: false, askNote: false });
+  // 🤖 …and so does the name step's ask (contract v3).
+  const asked = parseJoinContext(new URL(forwardJoinURL("https://alt.example.org", { ...ctx, askName: true, askNote: true })).hash);
+  assert.equal(asked.askName, true);
+  assert.equal(asked.askNote, true);
 });
 
 // 🤖 A space goes by its name on screen; the address appears only as the quiet

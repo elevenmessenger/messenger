@@ -181,6 +181,22 @@ path:
    straight to the chat.
 6. The error card's "Already a member? Sign in" is unchanged (it now follows
    a remembered alternative home too).
+7. 🤖 **One name step, before the claim (contract v3, `join_return: 3`).**
+   Onboarding flow 2's "How should <space> see you?" screen lives on home and
+   is shared by every door — signed in, or continuing without an account. A
+   fresh join link asks for it with `&jp=1` (a join-link request adds `&jq=1`
+   for a note to the admins, docs/open-join-links.md); a setup link doesn't,
+   because the setup conversation names its admin. `consumeJoinReturn` is the
+   one place every way back passes through, so the step opens there, once.
+   The answer rides back in the return URL's **fragment** (`#jp=<base64url
+   JSON>`, `encodeJoinProfile` ↔ `readReturnProfile`, pinned together by
+   `test/joinprofile.test.mjs`) — never the query, so neither server logs it.
+   The space claims with that name in the session, publishes it locked under
+   the instance key (`publishMyLabel`, which already waits for a late key), and
+   Eleven's welcome skips its name question without treating the run as a
+   return (`namedAtJoin`, welcome.flow.js `resumedIf`). A v2 home still gets
+   the joiner here; Eleven just asks the name in chat as before. Not yet on the
+   step: flow 2's optional photo.
 
 🤖 **Where a join could quietly get lost (fixed 2026-11-09).** A tester ended
 up signed in with the space she was invited to nowhere. Four leaks plugged:

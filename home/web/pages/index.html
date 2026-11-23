@@ -1010,6 +1010,30 @@
     <p class="status" id="join-elsewhere-status" aria-live="polite"></p>
   </div>
 
+  <!-- 🤖 The join path's name step (home.js openJoinNameStep) — onboarding
+       flow 2's one shared "How should <space> see you?" screen: every door
+       (signed in, or continuing without an account) ends here, once, before
+       anything is claimed. Asked for by the space (&jp=1; &jq=1 adds the note
+       for a join-link request). The answer goes back to the space in the
+       return URL's #fragment; this server never stores it. -->
+  <div id="join-name-step" class="hidden screen">
+    <h2 class="create-title" id="join-name-title" tabindex="-1"></h2>
+    <p class="create-sub" id="join-name-sub"></p>
+    <form id="join-name-form" class="join-name-form" novalidate>
+      <label for="join-name-input">Your name</label>
+      <input id="join-name-input" type="text" maxlength="32" autocomplete="name"
+             autocapitalize="words" spellcheck="false" required
+             aria-describedby="join-name-status">
+      <div id="join-note-wrap" class="hidden">
+        <label for="join-note-input">A note for the admins (optional)</label>
+        <textarea id="join-note-input" maxlength="280" rows="3"
+                  placeholder="e.g. I run with the Tuesday group"></textarea>
+      </div>
+      <button id="join-name-go" type="submit"></button>
+    </form>
+    <p class="status" id="join-name-status" aria-live="polite"></p>
+  </div>
+
   <!-- 🤖 The join path's key step (home.js ensureVaultKeyForJoin): an Apple/
        Google/Microsoft/GitHub/email sign-in proves who you are but can't open
        your encrypted list — only your device's key can. Fresh account: make

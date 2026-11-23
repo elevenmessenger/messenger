@@ -894,6 +894,28 @@ await test("welcome: invited fresh join — passkey probe, suggested name, photo
   assert.ok(h.ended);
 });
 
+// 🤖 Named on home's shared join step (onboarding flow 2): the session carries
+// the name, so the name step is answered — but this is still their FIRST
+// run, so they're greeted, never "Welcome back".
+await test("welcome: named at join — greeted fresh, name step skipped", async () => {
+  const h = harness({ myName: "Sam", envExtra: welcomeEnv({ namedAtJoin: true }) });
+  h.env.accessBackedUp = () => h.enrolled;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  assert.match(h.transcript[0].text, /^Welcome! 👋 I'm Eleven/);
+  assert.equal(h.transcript.some((t) => /Welcome back/.test(t.text)), false);
+  assert.equal(h.transcript.some((t) => t.extra.key === "q-name"), false);
+});
+
+// Without that flag a name still means a resumed run (a returning member).
+await test("welcome: a name without namedAtJoin still reads as resumed", async () => {
+  const h = harness({ myName: "Sam", envExtra: welcomeEnv({}) });
+  h.env.accessBackedUp = () => h.enrolled;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  assert.ok(h.transcript.some((t) => /Welcome back/.test(t.text)));
+});
+
 await test("welcome: skip everything — nudge acks, photo skip disarms, nag on finish", async () => {
   const h = harness({ envExtra: welcomeEnv({ space: { name: "", nameSet: false } }) });
   h.env.accessBackedUp = () => false;

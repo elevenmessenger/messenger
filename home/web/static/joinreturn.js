@@ -12,6 +12,11 @@
 //     home=<this origin> — the space trusts them only behind its own nonce;
 //   - "Sign in somewhere else": validAltHome + forwardJoinURL hand the same
 //     return to another home server the person names.
+// 🤖 Contract v3 (join_return: 3) adds the one shared "How should <space>
+// see you?" step (onboarding flow 2; docs/open-join-links.md): the space asks
+// for it with &jp=1 (and &jq=1 for a note to its admins, on a join-link
+// request), and the answer rides back in the return URL's #fragment
+// (withReturnMarks profile) — never the query, so no server logs it.
 
 // A sign-in should take minutes; an hour-old return intent is abandoned, and
 // honouring it would teleport a later sign-in in this tab somewhere unexpected.
@@ -38,7 +43,37 @@ export function parseJoinContext(hash) {
   const rest = (hash || "").replace(/^#joinret=[^&]+/, "").replace(/^&/, "");
   let q;
   try { q = new URLSearchParams(rest); } catch { q = new URLSearchParams(); }
-  return { url, name: cleanSpaceName(q.get("jn") || ""), icon: validIconDataURI(q.get("ji") || "") };
+  return {
+    url, name: cleanSpaceName(q.get("jn") || ""), icon: validIconDataURI(q.get("ji") || ""),
+    askName: q.get("jp") === "1", askNote: q.get("jq") === "1",
+  };
+}
+
+// cleanPersonName / cleanNote: what the joiner typed on the name step. The
+// space caps again on arrival and treats both as plain text.
+export const PERSON_NAME_MAX = 32;
+export const NOTE_MAX = 280;
+export function cleanPersonName(s) {
+  if (typeof s !== "string") return "";
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/\s+/g, " ").trim().slice(0, PERSON_NAME_MAX);
+}
+export function cleanNote(s) {
+  if (typeof s !== "string") return "";
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+    .trim().slice(0, NOTE_MAX);
+}
+
+// encodeJoinProfile: {name, note} → the base64url JSON the return fragment
+// carries ("#jp=<this>"). The space's decodeJoinProfile (web/static/prejoin.js)
+// is the other half; test/joinprofile.test.mjs pins the two together.
+export function encodeJoinProfile({ name = "", note = "" } = {}) {
+  const json = JSON.stringify({ n: cleanPersonName(name), t: cleanNote(note) });
+  let bin = "";
+  for (const b of new TextEncoder().encode(json)) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 // cleanSpaceName: the space's name is admin-set branding, but it reaches this
@@ -117,7 +152,8 @@ export function validJoinReturn(url) {
   const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
   if (u.protocol !== "https:" && !(u.protocol === "http:" && local)) return false;
   if (u.username || u.password) return false;
-  return u.pathname.startsWith("/join/");
+  // /ask is the open join link's page (docs/open-join-links.md).
+  return u.pathname.startsWith("/join/") || u.pathname === "/ask";
 }
 
 // The stash shape. Parked (not held in a variable) because the anchor doors
@@ -136,6 +172,7 @@ export function stashJoinReturn(url, now, ctx = {}) {
   return JSON.stringify({
     v: 1, url: String(url), at: now,
     name: cleanSpaceName(ctx.name || ""), icon: validIconDataURI(ctx.icon || ""),
+    askName: !!ctx.askName, askNote: !!ctx.askNote,
   });
 }
 
@@ -152,7 +189,10 @@ export function readJoinContextStash(json, now) {
   if (!s || typeof s.url !== "string" || typeof s.at !== "number") return null;
   if (now < s.at || now - s.at > MAX_AGE_MS) return null;
   if (!validJoinReturn(s.url)) return null;
-  return { url: s.url, name: cleanSpaceName(s.name || ""), icon: validIconDataURI(s.icon || "") };
+  return {
+    url: s.url, name: cleanSpaceName(s.name || ""), icon: validIconDataURI(s.icon || ""),
+    askName: s.askName === true, askNote: s.askNote === true,
+  };
 }
 
 // 🤖 A lapsed return is still worth one honest line ("open your invite link
@@ -270,7 +310,9 @@ export function emailFromLinkHash(hash) {
 // 🤖 app=1 — "Use the Eleven app instead": no sign-in here; the space page
 // hands the invite to the app (copy it, then get or open the app). Like
 // anon, it carries nothing else.
-export function withReturnMarks(url, { anon = false, key = false, home = "", app = false } = {}) {
+// 🤖 profile ({name, note}, from the name step) rides the FRAGMENT: it's the
+// joiner's own words, and a query string would land in the space's logs.
+export function withReturnMarks(url, { anon = false, key = false, home = "", app = false, profile = null } = {}) {
   let u;
   try { u = new URL(url); } catch { return url; }
   if (app) {
@@ -281,6 +323,7 @@ export function withReturnMarks(url, { anon = false, key = false, home = "", app
     if (key) u.searchParams.set("key", "1");
     if (home) u.searchParams.set("home", home);
   }
+  if (profile && cleanPersonName(profile.name)) u.hash = "jp=" + encodeJoinProfile(profile);
   return u.toString();
 }
 
@@ -308,5 +351,8 @@ export function forwardJoinURL(altOrigin, ctx) {
   let out = altOrigin.replace(/\/$/, "") + "/#joinret=" + encodeURIComponent(ctx.url);
   if (ctx.name) out += "&jn=" + encodeURIComponent(ctx.name);
   if (ctx.icon) out += "&ji=" + encodeURIComponent(ctx.icon);
+  // The name step travels too: the other home asks it, and answers the space.
+  if (ctx.askName) out += "&jp=1";
+  if (ctx.askName && ctx.askNote) out += "&jq=1";
   return out;
 }
