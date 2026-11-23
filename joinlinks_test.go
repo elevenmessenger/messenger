@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -131,6 +132,9 @@ func TestJoinLinkKnockAndApprove(t *testing.T) {
 		t.Fatalf("approve: %d %v", code, ap)
 	}
 	uid := ap["user_id"].(string)
+	if ap["public_key"] != "pub-sam" {
+		t.Fatalf("approve should hand back the key to wrap to: %v", ap)
+	}
 
 	// The token the joiner already holds now works.
 	if !srv.tokenOK(tok) {
@@ -361,5 +365,21 @@ func TestJoinLinkPendingKeyUnique(t *testing.T) {
 	}
 	if _, _, err := srv.db.createJoinRequest("l", "pub-twin", nil); err == nil {
 		t.Fatal("a second pending request for the same key should fail")
+	}
+}
+
+// The open-link page is the join page under its own path, kept off /join/*
+// so the native apps' universal links don't swallow a link they can't knock on.
+func TestAskPageServesJoinPage(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp, err := http.Get(ts.URL + "/ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body := new(strings.Builder)
+	_, _ = io.Copy(body, resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(body.String(), "/static/join.js") || !strings.Contains(body.String(), `id="knock-tpl"`) {
+		t.Fatalf("GET /ask: %d", resp.StatusCode)
 	}
 }

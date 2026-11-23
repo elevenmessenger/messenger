@@ -474,6 +474,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /", s.servePage("index.html"))
 	mux.HandleFunc("GET /admin", s.servePage("admin.html"))
 	mux.HandleFunc("GET /join/{token}", s.servePage("join.html"))
+	// Open join links (docs/open-join-links.md) share the join page but not
+	// its path: the native apps claim /join/* as universal links, and they
+	// can't knock yet, so an open link has to stay in the browser.
+	mux.HandleFunc("GET /ask", s.servePage("join.html"))
 	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
 	// Custom (sideloaded) mini-apps. Deliberately one segment below /static/ so a
 	// custom app's relative `import "../apps.js"` resolves to /static/apps.js —
