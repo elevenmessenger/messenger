@@ -8,6 +8,7 @@
 #   ARCH=arm64 ./deploy/build-linux.sh     # linux/arm64 (self-hosters on ARM)
 #   OS=darwin ARCH=arm64 ./deploy/build-linux.sh  # macOS (the `lchat try` download)
 #   OUT=/tmp/lchat ./deploy/build-linux.sh
+#   PKG=./push OUT=/tmp/push ./deploy/build-linux.sh   # a sibling service (push, home, broker)
 set -eu
 
 VER="${1:-$(git rev-parse --short HEAD)}"
@@ -20,6 +21,6 @@ ARCH="${ARCH:-amd64}"
 OUT="${OUT:-lchat-$OS-$ARCH}"
 
 GOOS="$OS" GOARCH="$ARCH" CGO_ENABLED=0 \
-  go build -ldflags "-X main.buildVersion=${VER}" -o "$OUT" .
+  go build -ldflags "-X main.buildVersion=${VER}" -o "$OUT" "${PKG:-.}"
 
 echo "built ${VER} (${OS}/${ARCH}) -> ${OUT}"

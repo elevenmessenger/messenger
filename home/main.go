@@ -475,7 +475,7 @@ func (s *Server) handler() http.Handler {
 	// The platform's liveness probe: untokened, no database, always 200.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		w.Write([]byte("ok"))
+		w.Write([]byte("ok " + buildVersion))
 	})
 	mux.HandleFunc("GET /", s.servePage)
 	// The enrolment popup: an instance opens this to add itself to the backup.

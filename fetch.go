@@ -194,7 +194,7 @@ func (g *fetchServer) handler() http.Handler {
 	mux.HandleFunc("GET /img", g.serveImage)
 	mux.HandleFunc("GET /api/gif", g.powGated(g.serveGifSearch))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "ok")
+		fmt.Fprintln(w, "ok", buildVersion)
 	})
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"service": "fetch", "build": buildVersion})

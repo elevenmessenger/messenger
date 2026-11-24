@@ -134,7 +134,7 @@ func serve(addr string, h http.Handler) error {
 // httptest.
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok " + buildVersion)) })
 	mux.HandleFunc("GET /", s.root)
 
 	// The one data endpoint: an instance forwards a push. Bearer instance token.
