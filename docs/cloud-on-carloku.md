@@ -53,11 +53,12 @@ call. Cloud writes only when a value differs from what it last wrote
 (new `pushed_*` columns, the way `quota_bytes` records the pushed cap), on
 the webhook and on the sweep as a backstop.
 
-Which spaces are on Carloku, and their bundle label, is recorded in
-`cloud.db` (`carloku_env`), set by the move verbs and backfilled once for
-the 17 moved spaces. A space without it still goes through controld, so
-the router fleet keeps working until it's retired. The replication push is
-skipped for Carloku spaces: Carloku replicates them itself.
+Which spaces are on Carloku is read from Carloku itself: a space whose
+label has a settings bundle on app `eleven` (the default bundle's GET lists
+them). The move verbs create that bundle, so there is no list to keep or
+backfill. A space without one still goes through controld, so the router
+fleet keeps working until it's retired. The replication push is skipped for
+Carloku spaces: Carloku replicates them itself.
 
 **The move sealed these as secrets.** Each moved bundle carries
 `LCHAT_ENTITLEMENT` and `LCHAT_BLOB_QUOTA_BYTES` as sealed secrets, not
@@ -96,12 +97,11 @@ reaped: the same rule as a stats error today.
 
 1. Space: the daily stats report, and read `LCHAT_PAID_SEATS` (exposed to
    the admin side for join links). Server only, ships with the next publish.
-2. Cloud: record reported stats; `carloku_env` column + backfill; meter and
-   reaper prefer reported stats for Carloku spaces; skip controld calls for
-   them (quota, stats, replication).
-3. Cloud: the Carloku client and the plan push (webhook + sweep), after the
-   secret-vs-plain question is settled on `test-drill2`'s bundle. Credential
-   minted by Paul.
+2. Cloud: record reported stats; the meter and the reaper prefer a fresh
+   report over controld (#1675, with slice 1).
+3. Cloud: the Carloku client and the plan push (webhook + sweep), finding
+   moved spaces by their bundle and skipping their replication push (#1676).
+   Switched on by a credential Paul mints.
 4. Join links: "anyone with the link" reads `LCHAT_PAID_SEATS`
    (`docs/open-join-links.md`).
 
