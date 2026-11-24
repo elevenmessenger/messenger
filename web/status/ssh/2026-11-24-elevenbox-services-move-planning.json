@@ -1,0 +1,7 @@
+{
+  "date": "2026-11-24",
+  "operator": "Paul Campbell",
+  "window": "09:20–10:25 UTC (approx)",
+  "why": "three read-only planning reads for moving the shared services (home, push, connect, fetch, links, cloud) to Carloku: what each service keeps on the box, which names the box resolves locally, and which spaces and services it still runs",
+  "refs": []
+}
