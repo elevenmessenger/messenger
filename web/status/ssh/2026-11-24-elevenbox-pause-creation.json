@@ -1,0 +1,10 @@
+{
+  "date": "2026-11-24",
+  "operator": "Paul Campbell",
+  "window": "13:00–14:30 UTC (approx)",
+  "why": "paused self-serve space creation on the box (ops creation pause) until new spaces are created on Carloku; a dry run of moving the last real space still on the box (m8d) to Carloku; read-only checks of the box's local name pins and service states while preparing the shared services' move",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1677",
+    "https://github.com/elevenmessenger/messenger/pull/1682"
+  ]
+}

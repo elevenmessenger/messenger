@@ -1,0 +1,7 @@
+{
+  "date": "2026-11-24",
+  "operator": "Paul Campbell",
+  "window": "2026-11-22 – 2026-11-24 UTC (several sessions)",
+  "why": "kepler (the Carloku fleet box): read-only readiness checks before the shared services move onto it, installed the nftables package, took a backup of the box's data directory, and read logs during a test of seeding a new instance from an existing database",
+  "refs": []
+}
