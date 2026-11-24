@@ -63,12 +63,11 @@ skipped for Carloku spaces: Carloku replicates them itself.
 `LCHAT_ENTITLEMENT` and `LCHAT_BLOB_QUOTA_BYTES` as sealed secrets, not
 plain variables (the move verb seals the whole per-space env). They aren't
 secret, and cloud can't seal without the fleet's key, so cloud writes them
-as plain variables. Open question, to settle on a test bundle before code:
-does Carloku refuse a plain variable whose name already exists as a secret,
-or layer one over the other? If it refuses, the first push unsets the
-secret and sets the plain value in two writes, with the space briefly
-reading the default (`free`) in between; doing it in that order keeps the
-gap to one restart.
+as plain variables. Checked on a throwaway bundle (2026-11-24): a bundle
+holds one value per name, so a plain `set` of a name that exists as a
+sealed secret replaces it in the same write (the secret disappears from
+`secrets list`, the plain value appears in `env list`). No unset step, no
+window where the space reads a default.
 
 ### Usage in: the space reports to cloud
 
