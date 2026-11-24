@@ -240,6 +240,9 @@ func main() {
 		case "hosts":
 			runHostsCmd(os.Args[2:])
 			return
+		case "service":
+			runServiceCmd(os.Args[2:])
+			return
 		case "hibernate":
 			runHibernate(os.Args[2:])
 			return
