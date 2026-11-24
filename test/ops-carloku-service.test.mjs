@@ -1,0 +1,228 @@
+// 🤖 ops carloku service (deploy/ops-carloku-service.sh) against stub carlos /
+// ssh / curl / bw / dig / sqlite3. Nothing real is touched. What this pins:
+//   - env: a secret value never reaches any command line or the verb's
+//     output (sealed one key at a time, value on stdin); box-only keys are
+//     dropped, AWS_* renamed for home, a PEM sealed as base64; a value
+//     Carloku refuses stops the verb naming the KEY only; home's origin is
+//     checked before anything is written;
+//   - cutover: a dry run writes nothing; --apply runs in the safe order
+//     (freeze stops the old unit BEFORE the snapshot; the instance exists and
+//     answers before DNS moves; the old unit stands down and the name is
+//     unpinned only after the new home serves it); the DNSimple token rides
+//     stdin, never argv; the seed file doesn't outlive the cutover;
+//   - refusals: cloud, unknown services, a reused instance host.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const ADMIN = 'RELAYADMINTOKENsecret0123456789';
+const PEM = '-----BEGIN PRIVATE KEY-----\\nMIGTAgEAMBMGByqGSM49AgEGCCqGSM49\\n-----END PRIVATE KEY-----';
+const DNSTOK = 'DNSIMPLETOKENsecret987';
+const PUSH_NOTE = [
+  'ADDR=:8080', 'LCHAT_PUSH_DB=/data/push.db', `LCHAT_ADMIN_TOKEN=${ADMIN}`,
+  `LCHAT_APNS_KEY="${PEM}"`, 'LCHAT_APNS_KEY_ID=9X6NKTF78A', 'LCHAT_APNS_TEAM_ID=J5NDF5PCD8',
+  'LCHAT_APNS_TOPIC=com.elevenmessenger.messenger', '# a comment',
+].join('\n');
+const HOME_NOTE = [
+  'LCHAT_HOME_ORIGIN=https://home.elevenmessenger.com', 'AWS_ACCESS_KEY_ID=AKIAHOMEKEY', 'AWS_SECRET_ACCESS_KEY=homeSECRETaws',
+  'LCHAT_HOME_SESSION_KEY=sessSECRET', 'LCHAT_HOME_INFRASTRUCTURE_DIR=/opt/guide', 'LCHAT_CLOUD_URL=https://cloud.elevenmessenger.com',
+].join('\n');
+
+const PRELUDE = `#!/usr/bin/env node
+const fs=require('fs'),path=require('path');const D=process.env.STUB_DIR;
+const argv=process.argv.slice(2);const all=argv.join(' ');
+const stdin=()=>{try{return fs.readFileSync(0,'utf8')}catch{return ''}};
+const log=(cmd,extra)=>fs.appendFileSync(path.join(D,'calls.log'),JSON.stringify({cmd,argv,...extra})+'\\n');
+const has=(f)=>fs.existsSync(path.join(D,f));const touch=(f)=>fs.writeFileSync(path.join(D,f),'');
+`;
+const STUBS = {
+  carlos: `
+if(argv[0]==='secrets'&&argv[1]==='set'&&argv.includes('-')){log('carlos',{stdin:stdin()});process.exit(0)}
+log('carlos');
+if(all.startsWith('apps list')){console.log('APP STATE REGION');if(!process.env.STUB_NOAPP)console.log((process.env.STUB_APP||'eleven-push')+' live fleet eleven')}
+else if(all.startsWith('instances list')){console.log('HOST CHANNEL');if(has('created')||process.env.STUB_INSTANCE)console.log('eleven-'+process.env.STUB_SVC+'.bdr.oncarlos.com edge')}
+else if(all.startsWith('instances create')){touch('created')}
+else if(all.startsWith('env list')||all.startsWith('secrets list')){console.log('KEY');console.log('LCHAT_X')}
+else if(all.startsWith('domains attach')){console.log('attached')}
+`,
+  ssh: `const cmd=argv.slice(argv.indexOf(argv.find(a=>!a.startsWith('-')&&a!=='15'&&!a.startsWith('ConnectTimeout')))+1).join(' ');
+log('ssh',{remote:cmd});
+if(cmd.includes('service snapshot')){process.stdout.write('SQLITEBYTES')}
+else if(cmd.includes('is-active')){console.log('active')}
+else if(cmd.includes('hosts list')){console.log('push.elevenmessenger.com')}
+`,
+  curl: `
+if(argv.includes('-K')){const cfg=stdin();log('curl',{dns:true,auth:cfg.includes('${DNSTOK}')});
+  const m=argv[argv.indexOf('-X')+1];
+  if(m==='GET'){console.log(JSON.stringify({data:[{id:7,name:argv.find(a=>a.includes('/records')).includes('name=push')?'push':'zz',content:'89.167.122.227'}]}))}
+  else console.log('{}');process.exit(0)}
+log('curl');
+if(all.includes('/healthz')){console.log('ok abc1234');process.exit(0)}
+process.exit(7);
+`,
+  bw: `log('bw');
+if(argv[0]==='status')console.log(JSON.stringify({status:'unlocked'}));
+else if(argv[0]==='sync'){}
+else if(argv[0]==='list'){const q=argv[argv.indexOf('--search')+1];console.log(JSON.stringify([{id:'n1',name:q}]))}
+else if(argv[0]==='get'&&argv[2]==='n1')console.log(JSON.stringify({notes:fs.readFileSync(path.join(D,'note'),'utf8')}));
+else process.exit(4);
+`,
+  dig: `console.log('89.167.122.227')`,
+  sqlite3: `log('sqlite3');const q=argv[1]||'';
+if(q.startsWith('PRAGMA'))console.log('ok');else if(q.startsWith('SELECT name'))console.log('tokens');else console.log('3');`,
+  sleep: `log('sleep')`,
+};
+
+function rig(svc, note, extraEnv = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ops-svc-'));
+  const home = join(dir, 'home'); mkdirSync(home);
+  for (const [n, body] of Object.entries(STUBS)) writeFileSync(join(dir, n), PRELUDE + body, { mode: 0o755 });
+  if (note !== undefined) writeFileSync(join(dir, 'note'), note);
+  const run = (args, extra = {}) => spawnSync('bash', [resolve('deploy/ops-carloku-service.sh'), ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: dir + ':' + process.env.PATH, STUB_DIR: dir, STUB_SVC: svc, HOME: home,
+      CARLOKU_SERVICE_TEST: '1', BW_SESSION: 'sess', CARLOKU_SERVICE_DRAIN_SECONDS: '0', CLAUDECODE: '', ...extraEnv, ...extra },
+  });
+  const calls = () => (existsSync(join(dir, 'calls.log')) ? readFileSync(join(dir, 'calls.log'), 'utf8') : '')
+    .split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { dir, home, run, calls, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('env seals secrets by stdin only, drops box keys, base64s the PEM', () => {
+  const r = rig('push', PUSH_NOTE);
+  try {
+    const res = r.run(['env', 'push', '--apply']);
+    assert.equal(res.status, 0, res.stderr);
+    const calls = r.calls();
+    const argvs = calls.map((c) => c.argv.join(' ')).join('\n');
+    for (const secret of [ADMIN, 'MIGTAgEAMBMG', 'BEGIN PRIVATE']) {
+      assert.ok(!argvs.includes(secret), 'secret on argv: ' + secret);
+      assert.ok(!res.stdout.includes(secret) && !res.stderr.includes(secret), 'secret printed: ' + secret);
+    }
+    const sealed = calls.filter((c) => c.cmd === 'carlos' && c.argv[0] === 'secrets');
+    assert.deepEqual(sealed.map((c) => c.argv[c.argv.length - 2]).sort(), ['LCHAT_ADMIN_TOKEN', 'LCHAT_APNS_KEY']);
+    assert.ok(sealed.every((c) => c.argv.includes('--environment') && c.argv.includes('push') && c.argv.at(-1) === '-'));
+    assert.equal(sealed.find((c) => c.argv.includes('LCHAT_ADMIN_TOKEN')).stdin, ADMIN);
+    const pem = Buffer.from(sealed.find((c) => c.argv.includes('LCHAT_APNS_KEY')).stdin, 'base64').toString();
+    assert.match(pem, /^-----BEGIN PRIVATE KEY-----\nMIGT/);
+    const plain = calls.find((c) => c.cmd === 'carlos' && c.argv[0] === 'env' && c.argv[1] === 'set');
+    assert.ok(plain.argv.includes('LCHAT_APNS_KEY_ID=9X6NKTF78A') && plain.argv.includes('LCHAT_APNS_TOPIC=com.elevenmessenger.messenger'));
+    assert.ok(!argvs.includes('ADDR=') && !argvs.includes('LCHAT_PUSH_DB'), 'box-only keys must be dropped');
+  } finally { r.done(); }
+});
+
+test('env refuses a value Carloku would reject, naming only the key', () => {
+  const r = rig('push', PUSH_NOTE + '\nLCHAT_WEIRD={"a":"supersecretjson"}');
+  try {
+    const res = r.run(['env', 'push', '--apply']);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /LCHAT_WEIRD/);
+    assert.ok(!res.stderr.includes('supersecretjson') && !res.stdout.includes('supersecretjson'));
+    assert.ok(!r.calls().some((c) => c.cmd === 'carlos' && /set/.test(c.argv[1] || '')), 'nothing written');
+  } finally { r.done(); }
+});
+
+test('home: AWS keys renamed, box dir dropped, origin pinned', () => {
+  let r = rig('home', HOME_NOTE, { STUB_APP: 'eleven-home' });
+  try {
+    const res = r.run(['env', 'home', '--apply']);
+    assert.equal(res.status, 0, res.stderr);
+    const sealed = r.calls().filter((c) => c.cmd === 'carlos' && c.argv[0] === 'secrets').map((c) => c.argv.at(-2));
+    assert.deepEqual(sealed.sort(), ['LCHAT_HOME_AWS_ACCESS_KEY_ID', 'LCHAT_HOME_AWS_SECRET_ACCESS_KEY', 'LCHAT_HOME_SESSION_KEY']);
+    const all = r.calls().map((c) => c.argv.join(' ')).join('\n');
+    assert.ok(!all.includes('INFRASTRUCTURE_DIR') && !/ AWS_ACCESS_KEY_ID/.test(all));
+  } finally { r.done(); }
+  r = rig('home', HOME_NOTE.replace('https://home.elevenmessenger.com', 'https://home2.example'), { STUB_APP: 'eleven-home' });
+  try {
+    const res = r.run(['env', 'home', '--apply']);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /RP ID/);
+    assert.ok(!r.calls().some((c) => c.cmd === 'carlos' && /^(env|secrets)$/.test(c.argv[0]) && c.argv[1] === 'set'));
+  } finally { r.done(); }
+});
+
+test('cutover dry run writes nothing', () => {
+  const r = rig('push', PUSH_NOTE);
+  try {
+    const res = r.run(['cutover', 'push', '--to', '77.68.125.53']);
+    assert.equal(res.status, 0, res.stderr);
+    const writes = r.calls().filter((c) =>
+      (c.cmd === 'carlos' && /create|attach|set/.test(c.argv.join(' '))) ||
+      (c.cmd === 'ssh' && /stop|disable|snapshot|unpin/.test(c.remote)) || (c.cmd === 'curl' && c.dns));
+    assert.deepEqual(writes, []);
+    assert.match(res.stdout, /would create eleven-push\.bdr\.oncarlos\.com/);
+  } finally { r.done(); }
+});
+
+function order(calls) {
+  const idx = (pred) => calls.findIndex(pred);
+  return {
+    stop: idx((c) => c.cmd === 'ssh' && / stop lchat-/.test(c.remote)),
+    snap: idx((c) => c.cmd === 'ssh' && /service snapshot/.test(c.remote)),
+    create: idx((c) => c.cmd === 'carlos' && c.argv[0] === 'instances' && c.argv[1] === 'create'),
+    attach: idx((c) => c.cmd === 'carlos' && c.argv[0] === 'domains'),
+    point: idx((c) => c.cmd === 'curl' && c.dns && c.argv.includes('PATCH')),
+    disable: idx((c) => c.cmd === 'ssh' && /disable --now/.test(c.remote)),
+    unpin: idx((c) => c.cmd === 'ssh' && /hosts unpin push\.elevenmessenger\.com|hosts unpin home\./.test(c.remote)),
+  };
+}
+
+test('cutover --apply (overlap): seed, create, serve, then DNS, then stand down', () => {
+  const r = rig('push', PUSH_NOTE, { DNSIMPLE_TOKEN: DNSTOK });
+  try {
+    const res = r.run(['cutover', 'push', '--to', '77.68.125.53', '--apply']);
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    const calls = r.calls();
+    const o = order(calls);
+    assert.equal(o.stop, -1, 'overlap style never stops before the flip');
+    assert.ok(o.snap >= 0 && o.snap < o.create && o.create < o.attach && o.attach < o.point && o.point < o.disable && o.disable < o.unpin, JSON.stringify(o));
+    const create = calls[o.create].argv.join(' ');
+    assert.match(create, /--host eleven-push\.bdr\.oncarlos\.com --environment push --channel edge --seed-file .*carloku-seed-push\.db/);
+    assert.ok(calls.filter((c) => c.cmd === 'curl' && c.dns).every((c) => c.auth), 'token rides the -K config');
+    assert.ok(!calls.some((c) => c.argv.join(' ').includes(DNSTOK)), 'DNSimple token on argv');
+    assert.ok(!existsSync(join(r.home, 'secrets/carloku-seed-push.db')), 'seed file removed');
+    const facts = readFileSync(join(r.home, 'secrets/carloku-service-push.facts'), 'utf8');
+    assert.match(facts, /old_a push\.elevenmessenger\.com 89\.167\.122\.227/);
+    assert.match(facts, /instance=eleven-push\.bdr\.oncarlos\.com/);
+    // The rollback reads those facts: DNS back to where it was, old unit up.
+    const rb = r.run(['rollback', 'push']);
+    assert.equal(rb.status, 0, rb.stderr);
+    assert.match(rb.stdout, /point push\.elevenmessenger\.com A 89\.167\.122\.227/);
+    assert.match(rb.stdout, /would run: on_box .*enable\\ --now\\ lchat-push/);
+    assert.equal(r.run(['retire', 'push']).status, 0);
+    const plan = r.run(['plan', 'push']);
+    assert.equal(plan.status, 0, plan.stderr);
+    assert.match(plan.stdout, /LCHAT_ADMIN_TOKEN\(secret\)/);
+    assert.ok(!plan.stdout.includes(ADMIN));
+  } finally { r.done(); }
+});
+
+test('cutover --apply (freeze, home): the old unit stops before the snapshot', () => {
+  const r = rig('home', HOME_NOTE, { DNSIMPLE_TOKEN: DNSTOK, STUB_APP: 'eleven-home' });
+  try {
+    const res = r.run(['cutover', 'home', '--to', '77.68.125.53', '--apply', '--host-suffix', '-2']);
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    const calls = r.calls();
+    const o = order(calls);
+    assert.ok(o.stop >= 0 && o.stop < o.snap && o.snap < o.create, JSON.stringify(o));
+    assert.match(calls[o.create].argv.join(' '), /--host eleven-home-2\.bdr\.oncarlos\.com/);
+  } finally { r.done(); }
+});
+
+test('refusals: cloud, unknown service, a reused instance host, agent shells', () => {
+  const r = rig('push', PUSH_NOTE, { DNSIMPLE_TOKEN: DNSTOK });
+  try {
+    assert.match(r.run(['plan', 'cloud']).stderr, /provisioning redesign/);
+    assert.notEqual(r.run(['plan', 'tunnel']).status, 0);
+    let res = r.run(['cutover', 'push', '--to', '77.68.125.53', '--apply'], { STUB_INSTANCE: '1' });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /never reused/);
+    res = r.run(['env', 'push', '--apply'], { CARLOKU_SERVICE_TEST: '', CLAUDECODE: '1' });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /own-terminal/);
+    assert.notEqual(r.run(['cutover', 'push', '--to', '1.2.3.4', '--host-suffix', 'x']).status, 0);
+  } finally { r.done(); }
+});
