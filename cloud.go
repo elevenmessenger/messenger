@@ -212,7 +212,7 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/admin/tokens/{id}", s.admin(s.revokeTokenHandler))
 	// The free-pool gauge (pool.go) — read-only, operator-facing.
 	mux.HandleFunc("GET /api/pool", s.admin(s.poolHandler))
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok", buildVersion) })
 	return mux
 }
 

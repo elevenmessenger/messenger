@@ -186,6 +186,10 @@ func TestHealthz(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("healthz: want 200, got %d", resp.StatusCode)
 	}
+	// "ok <build>" is the shape Carloku's --build-probe reads.
+	if b, _ := io.ReadAll(resp.Body); string(b) != "ok "+buildVersion {
+		t.Errorf("healthz body = %q, want %q", b, "ok "+buildVersion)
+	}
 }
 
 // A changelog announcement: plaintext title/body instead of a ciphertext blob

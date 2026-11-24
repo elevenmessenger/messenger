@@ -194,7 +194,7 @@ func serve(addr string, h http.Handler) error {
 
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok " + buildVersion)) })
 	mux.HandleFunc("GET /", s.root)
 
 	// Public config: the non-secret OAuth params an instance needs to start a

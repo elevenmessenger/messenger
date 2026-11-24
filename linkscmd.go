@@ -183,7 +183,7 @@ func (l *linksServer) handler() http.Handler {
 	// "healthz" for a space label and redirect it.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		w.Write([]byte("ok\n"))
+		w.Write([]byte("ok " + buildVersion + "\n"))
 	})
 	// 🤖 Short invite links (shortlinks.go, docs/short-links.md): the apex's
 	// single-segment paths are space labels. The capability document is how
