@@ -67,6 +67,7 @@ var subcommands = []subcommand{
 	{"instances", "list every instance and service on this box"},
 	{"env", "amend an instance's env in place (`env set <host>|--all KEY=VALUE`), or `env export <host>` it (secrets) for a move"},
 	{"hosts", "list or drop this box's /etc/hosts loopback pins (`hosts unpin <host>`, as root)"},
+	{"service", "stream a sibling service's database to stdout for a move (`service snapshot <name>`, as root)"},
 	{"remove", "remove an instance (deliberately leaves /data behind)"},
 	{"reset", "archive a canary's data (canary-flag gated)"},
 	{"canary", "set/clear an instance's throwaway-canary flag"},
