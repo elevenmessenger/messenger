@@ -87,7 +87,10 @@ func spaceID(slug string) (id int64, ok bool) {
 
 // cloudServer is the provisioner's HTTP surface.
 type cloudServer struct {
-	db           *cloudDB
+	db *cloudDB
+	// carloku writes moved spaces' plans into their Carloku settings bundles
+	// (cloud_carloku.go); nil = off (no LCHAT_CARLOKU_TOKEN), controld only.
+	carloku      *carlokuClient
 	adminHash    string // sha256 of LCHAT_ADMIN_TOKEN; gates token mint/list/revoke
 	controlToken string
 	control      *http.Client // dials the control daemon's unix socket
@@ -788,6 +791,7 @@ func runCloud(args []string) {
 		storageCaps:        storageCaps,
 		seatCaps:           seatCaps,
 		replicationClasses: replicationClasses,
+		carloku:            newCarlokuFromEnv(),
 		createBudget:       *createBudget,
 		demoTTL:            time.Duration(*demoTTLHours) * time.Hour,
 		demoMaxLive:        *demoMaxLive,
