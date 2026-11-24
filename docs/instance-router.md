@@ -265,7 +265,8 @@ hair-pinning out to the public IP. This also sidesteps a migration trap: after
 you move onto this box and flip DNS, an external resolver may still cache the
 *old* box's IP for these hosts, so an on-box client that resolves them externally
 can silently talk to the old box — or fail once it's gone. (On cloud images that
-regenerate `/etc/hosts` on boot, disable that so the pins persist.)
+regenerate `/etc/hosts` on boot, disable that so the pins persist. When a name moves off the box, `sudo lchat hosts unpin <host>` drops its pin so
+on-box callers follow public DNS again.)
 
 Its secrets (an API key, the persisted agent sessions) live in its own env +
 disk, the same way the messenger's admin token lives in the instance DB.
