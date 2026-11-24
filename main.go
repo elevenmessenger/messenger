@@ -237,6 +237,9 @@ func main() {
 		case "env":
 			runEnvCmd(os.Args[2:])
 			return
+		case "hosts":
+			runHostsCmd(os.Args[2:])
+			return
 		case "hibernate":
 			runHibernate(os.Args[2:])
 			return
