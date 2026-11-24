@@ -198,6 +198,19 @@ private — is `docs/secrets-vault.md`.
   value. *Blast radius*: whatever account the key belongs to — sandbox ≈
   none; if flipped live, same as the live key above. *Rotate*: roll in the
   matching Stripe mode's dashboard, swap the cloud env, restart.
+- 🤖 **Carloku plan-push credential** (`LCHAT_CARLOKU_TOKEN`) — cloud's
+  Carloku service credential "cloud-plan-push", role `operate`, bound to app
+  `eleven`: cloud writes each moved space's plan (entitlement, storage cap,
+  paid seats) into that space's settings bundle (cloud_carloku.go,
+  `docs/cloud-on-carloku.md`). Unset → the push is off and moved spaces keep
+  whatever plan they last had. *Blast radius*: read and write the `eleven`
+  app's settings bundles (so any space's env, including its admin-token hash
+  and storage cap) and restart its instances; no message content, no keys,
+  no other app. *Lives*: a line in the Bitwarden `cloud.env` note.
+  *Provision / rotate*: `./deploy/ops cloud carloku configure [--rotate]` in
+  your own terminal; it mints with your carlos login, writes the note,
+  installs, restarts, and confirms. *Revoke*: `carlos services revoke
+  --account eleven cloud-plan-push`.
 - Kept alongside but **not secrets**: `LCHAT_STRIPE_PRICES` (the price book —
   price ids are public by the time Checkout renders) and
   `LCHAT_STRIPE_PORTAL_CONFIG` (a portal configuration id).

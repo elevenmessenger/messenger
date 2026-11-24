@@ -100,6 +100,7 @@ func (s *cloudServer) meterOnce() (metered int) {
 			log.Printf("cloud: meter: usage-report prune: %v", err)
 		}
 	}
+	bundles := s.carlokuBundles() // moved spaces, by label (cloud_carloku.go)
 	for _, sp := range spaces {
 		st, err := s.spaceStats(sp.ID, sp.Host)
 		if err != nil {
@@ -111,7 +112,11 @@ func (s *cloudServer) meterOnce() (metered int) {
 			continue
 		}
 		metered++
-		if want := s.capFor(sp.Entitlement, sp.Tier, st.People); want > 0 && want != sp.QuotaBytes {
+		onCarloku := bundles[carlokuLabel(sp.Host)]
+		if onCarloku {
+			// Plan into the space's Carloku bundle; controld can't reach it.
+			s.pushPlanCarloku(sp.ID, sp.Host, carlokuLabel(sp.Host), sp.Entitlement, sp.Tier, st.People, sp.Seats)
+		} else if want := s.capFor(sp.Entitlement, sp.Tier, st.People); want > 0 && want != sp.QuotaBytes {
 			s.pushQuota(sp.ID, sp.Host, sp.Entitlement, sp.Tier, st.People)
 		}
 		// The per-seat renewal true-up rides the same sweep: in the runway
@@ -124,7 +129,10 @@ func (s *cloudServer) meterOnce() (metered int) {
 		}
 		// Replication class reconcile (cloudreplication.go): no ledger record
 		// to compare, so push each pass — controld no-ops on a matching class.
-		s.pushReplication(sp.Host, sp.Entitlement, sp.Tier)
+		// Carloku replicates its spaces itself.
+		if !onCarloku {
+			s.pushReplication(sp.Host, sp.Entitlement, sp.Tier)
+		}
 	}
 	if metered > 0 {
 		log.Printf("cloud: meter: refreshed %d space(s)", metered)
@@ -325,19 +333,29 @@ func setInstanceMeter(envPath, url, token string) error {
 // pushQuotaByID looks a space's billing state up and applies its cap —
 // the webhook-side entry point (events carry ids, not rows).
 func (s *cloudServer) pushQuotaByID(id int64) {
-	if len(s.storageCaps) == 0 && len(s.seatCaps) == 0 {
-		return
-	}
 	m, err := s.db.spaceBillingByID(id)
 	if err != nil || m.Host == "" {
 		return // pending create or gone — the sweep reconciles survivors
+	}
+	// A moved space gets its whole plan (entitlement, cap, seats) at once,
+	// even with no storage caps configured: the entitlement alone matters.
+	if label := carlokuLabel(m.Host); s.carlokuBundles()[label] {
+		people := m.Members
+		if st, err := s.spaceStats(id, m.Host); err == nil {
+			people = st.People
+		}
+		s.pushPlanCarloku(id, m.Host, label, m.Entitlement, m.Tier, people, m.Seats)
+		return
+	}
+	if len(s.storageCaps) == 0 && len(s.seatCaps) == 0 {
+		return
 	}
 	// Per-seat caps want the live head count; the last metered member count
 	// (agents included — slightly generous, never tight) covers a stats
 	// outage, and the sweep reconciles either way.
 	people := m.Members
 	if _, perSeat := s.seatCaps[m.Tier]; perSeat && m.Entitlement == entPaid {
-		if st, err := s.controlStats(m.Host); err == nil {
+		if st, err := s.spaceStats(id, m.Host); err == nil {
 			people = st.People
 		}
 	}

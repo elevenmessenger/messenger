@@ -111,5 +111,8 @@ func (s *cloudServer) pushReplicationByID(id int64) {
 	if err != nil || m.Host == "" {
 		return // pending create or gone — the sweep reconciles survivors
 	}
+	if s.carlokuBundles()[carlokuLabel(m.Host)] {
+		return // on Carloku: it replicates its spaces itself
+	}
 	s.pushReplication(m.Host, m.Entitlement, m.Tier)
 }
