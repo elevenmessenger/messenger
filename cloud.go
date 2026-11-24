@@ -805,6 +805,10 @@ func runCloud(args []string) {
 			costs:        poolCosts,
 		},
 	}
+	if s.carloku != nil {
+		// ops cloud carloku verify reads this line (deploy/ops-cloud.sh).
+		log.Printf("cloud: carloku plan push on (account %s, app %s)", s.carloku.account, s.carloku.app)
+	}
 	if s.usageURL != "" {
 		log.Printf("cloud: usage pipe on — meter tokens push %s", s.usageURL)
 	}

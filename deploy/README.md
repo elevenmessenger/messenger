@@ -39,6 +39,9 @@ Bare `./deploy/ops` lists the verbs:
 ./deploy/ops homepush configure [--dev] [--rotate] [--rotate-vapid]
                                  # OWN TERMINAL: relay token + VAPID pair -> home's env
 ./deploy/ops homepush verify [--dev]  # both transports live after the restart
+./deploy/ops cloud carloku status # read-only: does cloud push plans to Carloku spaces?
+./deploy/ops cloud carloku configure [--rotate]
+                                 # OWN TERMINAL: Carloku credential -> cloud's env
 ./deploy/ops spaceinvite status  # read-only: does home accept space invites?
 ./deploy/ops spaceinvite configure [--rotate]
                                  # OWN TERMINAL: space-invite key -> home's env

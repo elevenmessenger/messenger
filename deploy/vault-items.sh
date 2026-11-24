@@ -53,3 +53,6 @@ BW_ITEM_DEV_AGENT_PREFIX="aws-dev-agent-"
 #              admin token that mints per-caller relay tokens.
 BW_ITEM_HOME_ENV="home.env"
 BW_ITEM_PUSH_ENV="push.env"
+#   cloud.env — the cloud provisioner's env; `ops cloud carloku configure`
+#              adds its LCHAT_CARLOKU_TOKEN line (docs/cloud-on-carloku.md).
+BW_ITEM_CLOUD_ENV="cloud.env"

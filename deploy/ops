@@ -44,6 +44,9 @@ ops — the operator command surface
   ./deploy/ops homepush <status|configure|verify> [--dev] [--rotate] [--rotate-vapid]
                                         home's approval pushes: relay token + VAPID
                                         pair into home's env (configure: own terminal)
+  ./deploy/ops cloud carloku <status|configure> [--rotate]
+                                        cloud writes moved spaces' plans into their Carloku
+                                        bundles (configure: own terminal)
   ./deploy/ops spaceinvite <status|configure|mint> [Name] [--days N] [--rotate]
                                         space invites: links that let a brand-new person
                                         create a space (configure/mint: own terminal)
@@ -91,6 +94,7 @@ case "$verb" in
   dev)     exec "$here/ops-dev.sh"     "$@" ;;
   payments) exec "$here/ops-payments.sh" "$@" ;;
   homepush) exec "$here/ops-homepush.sh" "$@" ;;
+  cloud)   exec "$here/ops-cloud.sh"   "$@" ;;
   spaceinvite) exec "$here/ops-spaceinvite.sh" "$@" ;;
   drain)   exec "$here/ops-drain.sh"   "$@" ;;
   router)  exec "$here/ops-router.sh"  "$@" ;;
