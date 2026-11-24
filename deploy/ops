@@ -55,6 +55,8 @@ ops — the operator command surface
                                         graceful router restart (+ update pass), then check every space answers
   ./deploy/ops retire  <host> [--box b] [--apply]
                                         take a space out of service, data kept (dry run until --apply)
+  ./deploy/ops creation <status|pause|resume> [--box b] [--apply]
+                                        pause/resume self-serve space creation on a router box
   ./deploy/ops ledger  "why..."         draft the public SSH-access why-entry
   ./deploy/ops mesh    seed [--prune] <peer> [box]
                                         replicate routes (+env) to a mesh peer
@@ -99,6 +101,7 @@ case "$verb" in
   drain)   exec "$here/ops-drain.sh"   "$@" ;;
   router)  exec "$here/ops-router.sh"  "$@" ;;
   retire)  exec "$here/ops-retire.sh"  "$@" ;;
+  creation) exec "$here/ops-creation.sh" "$@" ;;
   ledger)  exec "$here/ops-ledger.sh"  "$@" ;;
   mesh)    exec "$here/ops-mesh.sh"    "$@" ;;
   pages)   exec "$here/ops-pages.sh"   "$@" ;;
