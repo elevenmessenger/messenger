@@ -198,6 +198,7 @@ func (s *cloudServer) handler() http.Handler {
 	// Usage ingest (#857): meter-token-gated, not caller-gated — an instance
 	// can only ever report as itself.
 	mux.HandleFunc("POST /api/usage", s.usageHandler)
+	mux.HandleFunc("POST /api/space-stats", s.spaceStatsHandler)
 	// AI opt-in (#858): same meter-token gate — an instance whose admin
 	// switched AI on asks for its sidecar; idempotent all the way down.
 	mux.HandleFunc("POST /api/ai-optin", s.aiOptInHandler)

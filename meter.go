@@ -101,7 +101,7 @@ func (s *cloudServer) meterOnce() (metered int) {
 		}
 	}
 	for _, sp := range spaces {
-		st, err := s.controlStats(sp.Host)
+		st, err := s.spaceStats(sp.ID, sp.Host)
 		if err != nil {
 			log.Printf("cloud: meter: skip %s (stats unavailable): %v", sp.Host, err)
 			continue
