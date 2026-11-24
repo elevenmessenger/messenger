@@ -340,7 +340,11 @@ func (s *cloudServer) pushQuotaByID(id int64) {
 	// A moved space gets its whole plan (entitlement, cap, seats) at once,
 	// even with no storage caps configured: the entitlement alone matters.
 	if label := carlokuLabel(m.Host); s.carlokuBundles()[label] {
-		s.pushPlanCarloku(id, m.Host, label, m.Entitlement, m.Tier, m.Members, m.Seats)
+		people := m.Members
+		if st, err := s.spaceStats(id, m.Host); err == nil {
+			people = st.People
+		}
+		s.pushPlanCarloku(id, m.Host, label, m.Entitlement, m.Tier, people, m.Seats)
 		return
 	}
 	if len(s.storageCaps) == 0 && len(s.seatCaps) == 0 {
@@ -351,7 +355,7 @@ func (s *cloudServer) pushQuotaByID(id int64) {
 	// outage, and the sweep reconciles either way.
 	people := m.Members
 	if _, perSeat := s.seatCaps[m.Tier]; perSeat && m.Entitlement == entPaid {
-		if st, err := s.controlStats(m.Host); err == nil {
+		if st, err := s.spaceStats(id, m.Host); err == nil {
 			people = st.People
 		}
 	}
