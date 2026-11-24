@@ -4310,13 +4310,31 @@ function buildSkeleton(el, ctx) {
   // precedes the frame that lays it out), so the frame that shows the growth
   // already shows it at the bottom — nothing is seen to move. A running glide
   // chases growth itself; a reader who scrolled up (feedAtBottom false) is
-  // left alone. (Not a ResizeObserver: rows are display:contents wrappers,
-  // which have no box to observe.)
+  // left alone.
   const follow = () => {
     if (!feedAtBottom || !feed.isConnected || feedGlides.has(feed)) return;
     if (feed.scrollHeight - feed.scrollTop - feed.clientHeight > 0.5) feed.scrollTop = feed.scrollHeight;
   };
-  new MutationObserver(follow).observe(feed, { childList: true, subtree: true });
+  // …and growth with no mutation and no load at all (a web font swapping
+  // in, a theme's stylesheet arriving late after a reload) shows only as a
+  // box changing size. The row wrappers have no box (display:contents), so
+  // watch what's inside them: each wrapper's own children, and any boxed
+  // direct child of the feed. Runs after layout, before paint, like the rest.
+  const rowBoxes = new ResizeObserver(follow);
+  const watchBox = (n) => {
+    if (n.nodeType !== 1) return;
+    const up = n.parentElement;
+    if (up === feed) {
+      if (n.classList.contains("chatapp-item")) for (const c of n.children) rowBoxes.observe(c);
+      else rowBoxes.observe(n);
+    } else if (up && up.parentElement === feed && up.classList.contains("chatapp-item")) {
+      rowBoxes.observe(n);
+    }
+  };
+  new MutationObserver((muts) => {
+    for (const m of muts) for (const n of m.addedNodes) watchBox(n);
+    follow();
+  }).observe(feed, { childList: true, subtree: true });
   feed.addEventListener("load", follow, true); // capture: load doesn't bubble
   feed.addEventListener("error", follow, true); // a failed image collapses its box
 
