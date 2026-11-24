@@ -26,6 +26,9 @@
 //   ./tools/dev test macfeed [T…]  Run the in-process Mac feed tests (real
 //                                  NativeFeedView, isolated host identity); T narrows
 //                                  it: a class (FeedPerfGateTests) or Class/testName
+//   ./tools/dev test macswitch     The REAL Mac chat pane against a seeded local server:
+//                                  fails if switching chats moves a revealed transcript
+//                                  (tools/perf/mac-switch.mjs, docs/performance.md)
 //   ./tools/dev test go [args]     Run Go tests only (args forwarded to go test,
 //                                  e.g. -run TestFoo ./internal/bot)
 //   ./tools/dev test iosfeed [T…]  iPhone feed tests in a simulator (ios/LChatFeedTests)
@@ -596,6 +599,10 @@ const commands = {
     console.log("Running Mac feed tests (host identity .feedtest, isolated keychain)...");
     for (const { only, skip } of runs) {
       const result = macFeedXcodebuild(only, {}, skip);
+      // What the table's hop recorder saw, per test (MacFeedHarness tearDown):
+      // informational — the tests that promise stillness assert on it.
+      const hops = (result.stdout || "").split("\n").filter((l) => l.startsWith("HOPS "));
+      if (hops.length) console.log(hops.join("\n"));
       if (result.status !== 0) {
         console.error("Mac feed tests failed!");
         if (result.error) console.error(String(result.error));
@@ -647,6 +654,14 @@ const commands = {
 
   // The web chat-switch bench (tools/perf/web-switch.mjs): always rebuilds
   // ./lchat first so it measures this worktree's web/static, which is embedded.
+  // The real Mac app's chat switch against a seeded local server: the feed
+  // table's hop recorder names anything that moves a revealed chat
+  // (tools/perf/mac-switch.mjs, RealSwitchTests).
+  "test macswitch": () => {
+    run("go", ["build", "-o", "lchat", "."], { env: goEnv() });
+    run("node", [path.join(REPO_ROOT, "tools", "perf", "mac-switch.mjs"), ...cmdArgs]);
+  },
+
   "perf web": () => {
     run("go", ["build", "-o", "lchat", "."], { env: { ...process.env, GOTOOLCHAIN: "auto" } });
     run("node", [path.join(REPO_ROOT, "tools", "perf", "web-switch.mjs"), ...cmdArgs]);
@@ -991,6 +1006,7 @@ if (!cmd || wantsHelp) {
   console.log("  ./tools/dev seed-ios           Seed iOS app with dev credentials");
   console.log("  ./tools/dev link               Print dev server sign-in link");
   console.log("  ./tools/dev test               Run all tests");
+  console.log("  ./tools/dev test macswitch     The real Mac chat pane vs a seeded server: no hop on switch");
   console.log("  ./tools/dev test macfeed [T…]  Run the in-process Mac feed tests (T: a class");
   console.log("                                 or Class/testName to narrow the run)");
   console.log("  ./tools/dev test web           Run web tests only");

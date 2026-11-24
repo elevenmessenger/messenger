@@ -22,28 +22,24 @@
 //   node tools/perf/web-switch.mjs [--bin ./lchat] [--themes classic,gather]
 //        [--threads 6] [--messages 300] [--members 12] [--rounds 3] [--headed]
 //        [--latency ms]   (add round-trip latency per request, like a real network)
+//        [--browser webkit] [--settle ms] [--strict-hop]   (the hop table — see below)
+//
+// The hop table: every painted frame after each switch, judged on whether the
+// chat moved (docs/performance.md § The web app). --strict-hop exits 1 if any did.
 // Playwright: resolved from $LCHAT_PLAYWRIGHT, else `import("playwright")`.
 //
 // Wall time on one machine only compares with itself (like `perf mac`); the
 // request counts compare anywhere.
 
-import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
-import os from "node:os";
+import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { webcrypto } from "node:crypto";
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
-import { encrypt, encryptBytes, generateKey, wrapThreadKey } from "../../web/static/crypto.js";
-import {
-  provisionMember,
-  createThread,
-  postMessage,
-  postJSON,
-  mintDeviceLink,
-} from "../marketing-shots/demo-lib.mjs";
+import { encrypt } from "../../web/static/crypto.js";
+import { postMessage, mintDeviceLink } from "../marketing-shots/demo-lib.mjs";
+import { ADMIN, startServer, seedSpace } from "./bench-space.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
@@ -52,7 +48,7 @@ const opt = (name, def) => {
   return i >= 0 && i + 1 < args.length ? args[i + 1] : def;
 };
 if (args.includes("-h") || args.includes("--help")) {
-  console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 28).join("\n"));
+  console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 32).join("\n"));
   process.exit(0);
 }
 const BIN = path.resolve(opt("bin", path.join(ROOT, "lchat")));
@@ -63,88 +59,9 @@ const N_MEMBERS = +opt("members", 12);
 const ROUNDS = +opt("rounds", 3);
 const HEADED = args.includes("--headed");
 const LATENCY = +opt("latency", 0); // extra ms per request (CDP), to stand in for a real network
-const ADMIN = "perf-bench-admin";
-
-const freePort = () =>
-  new Promise((res, rej) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const { port } = s.address();
-      s.close(() => res(port));
-    });
-    s.on("error", rej);
-  });
-
-async function startServer() {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "lchat-perf-"));
-  const port = await freePort();
-  const proc = spawn(BIN, [], {
-    env: {
-      ...process.env,
-      LCHAT_DB: path.join(dir, "perf.db"),
-      LCHAT_ADMIN_TOKEN: ADMIN,
-      LCHAT_GROUP_NAME: "Perf bench",
-      LCHAT_SKIP_SETUP: "1",
-      ADDR: `127.0.0.1:${port}`,
-    },
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  let log = "";
-  proc.stderr.on("data", (d) => (log += d));
-  const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try {
-      if ((await fetch(`${base}/api/version`)).ok) return { base, proc, dir };
-    } catch {}
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  proc.kill();
-  throw new Error(`server did not start:\n${log.slice(-2000)}`);
-}
-
-// Members with photos (one shared instance key, granted to all), N group chats
-// of everyone, messages in runs of 1–3 by one author so the feed has a real
-// mix of sender headers and continuations.
-async function seed(base) {
-  const names = ["Cass", "Aoife", "Marcus", "Devi", "Niamh", "Tomás", "Priya", "Oisín", "Lena", "Kofi", "Mei", "Sam", "Ruth", "Ivo", "Zara", "Finn"];
-  const members = [];
-  for (let i = 0; i < N_MEMBERS; i++) {
-    const name = names[i % names.length] + (i >= names.length ? ` ${i}` : "");
-    // All admins: admins skip the per-user message brake, which a seed of
-    // hundreds of messages a second would otherwise trip.
-    members.push(await provisionMember(base, ADMIN, name, { grantsAdmin: true }));
-  }
-  const cass = members[0];
-  const ik = await generateKey();
-  const grants = [];
-  for (const m of members) grants.push({ user_id: m.userId, wrapped: await wrapThreadKey(ik.b64, m.publicKey) });
-  await postJSON(`${base}/api/instance-key`, { token: cass.token, grants });
-  const photo = readFileSync(path.join(ROOT, "web/static/icon-192.png"));
-  for (const m of members) {
-    const enc = await encryptBytes(ik.key, new Uint8Array(photo));
-    const up = await fetch(`${base}/api/upload?token=${encodeURIComponent(m.token)}`, { method: "POST", body: enc });
-    const { id } = await up.json();
-    await postJSON(`${base}/api/avatar`, { token: m.token, blob_id: id, alt_blob: "" });
-  }
-  const threads = [];
-  const start = Date.now() - N_THREADS * N_MESSAGES * 60_000;
-  let t = start;
-  for (let ti = 0; ti < N_THREADS; ti++) {
-    const name = `Chat ${ti + 1}`;
-    const th = await createThread(base, name, cass, members);
-    let author = 1;
-    let firstId = 0;
-    for (let i = 0; i < N_MESSAGES; i++) {
-      if (i % (1 + (i % 3)) === 0) author = 1 + ((author + 3) % (members.length - 1));
-      const last = i === N_MESSAGES - 1;
-      const text = last ? `end of ${name}` : `message ${i} in ${name} — a line of ordinary chat text to wrap`;
-      const row = await postMessage(base, th, members[author], text, (t += 60_000));
-      if (!firstId) firstId = row.id;
-    }
-    threads.push({ name, marker: `end of ${name}`, th, firstId });
-  }
-  return { cass, threads };
-}
+const BROWSER = opt("browser", "chromium"); // or webkit — Safari's engine scrolls differently
+const HOP_SETTLE = +opt("settle", 250); // ms watched after each switch
+const STRICT_HOP = args.includes("--strict-hop"); // exit 1 if any switch moved
 
 // Give a chat the shape most real group chats have: it used an app once (a
 // poll, a to-do), long ago, so its encrypted app snapshot's horizon sits at
@@ -183,21 +100,72 @@ function switchTo(page, { name, marker }) {
   }, { name, marker });
 }
 
+// The hop watcher: what did the feed LOOK like on every painted frame? A
+// MessageChannel task posted from requestAnimationFrame runs right after that
+// frame paints, so reading there sees the painted layout — a sample taken
+// inside the rAF itself would catch states a ResizeObserver corrects before
+// paint, and report hops nobody saw.
+const installHopWatch = (page) =>
+  page.evaluate(() => {
+    window.__hop = [];
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => {
+      const root = document.querySelector("#app-pane > .chatapp-root");
+      const feed = root && root.querySelector(".chatapp-feed");
+      if (!feed || !feed.childElementCount) return;
+      window.__hop.push({
+        t: performance.now(),
+        thread: root.dataset.thread,
+        top: feed.scrollTop,
+        // Where the newest row sits in the viewport. The offset alone can't
+        // say: content growing ABOVE moves the offset without moving a pixel.
+        pos: feed.lastElementChild.getBoundingClientRect().bottom - feed.getBoundingClientRect().bottom,
+        gap: feed.scrollHeight - feed.scrollTop - feed.clientHeight,
+        hidden: getComputedStyle(feed).visibility === "hidden" || +getComputedStyle(feed).opacity === 0,
+      });
+    };
+    const tick = () => {
+      ch.port2.postMessage(0);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+
+// Painted frames since the last call, reduced to what a member would have
+// seen of the chat now open: how far from the bottom it ever sat, and how far
+// its newest row travelled on screen between frames.
+const readHop = (page) =>
+  page.evaluate(() => {
+    const all = window.__hop.splice(0);
+    if (!all.length) return { frames: 0, maxGap: 0, travel: 0 };
+    const cur = all[all.length - 1].thread;
+    const xs = all.filter((f) => f.thread === cur && !f.hidden);
+    let travel = 0;
+    for (let i = 1; i < xs.length; i++) travel += Math.abs(xs[i].pos - xs[i - 1].pos);
+    return {
+      frames: xs.length,
+      maxGap: Math.max(0, ...xs.map((f) => f.gap)),
+      offFrames: xs.filter((f) => f.gap > 1).length,
+      travel,
+      trace: xs.filter((f, i) => i === 0 || f.top !== xs[i - 1].top || f.gap !== xs[i - 1].gap).map((f) => `${Math.round(f.top)}/${Math.round(f.gap)}`).slice(0, 12).join(" "),
+    };
+  });
+
 const pct = (xs, p) => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length ? s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] : NaN;
 };
 
 async function main() {
-  const { base, proc, dir } = await startServer();
+  const { base, proc, dir } = await startServer(BIN);
   try {
     console.error(`perf web: seeding ${N_MEMBERS} members, ${N_THREADS}×${N_MESSAGES} messages on ${base}…`);
-    const { cass, threads } = await seed(base);
+    const { cass, threads } = await seedSpace(base, { members: N_MEMBERS, threads: N_THREADS, messages: N_MESSAGES });
     const PW = process.env.LCHAT_PLAYWRIGHT;
-    const { chromium } = await import(PW || "playwright").catch(() => {
+    const { chromium, webkit } = await import(PW || "playwright").catch(() => {
       throw new Error("Playwright not found — `npm i --no-save playwright`, or point $LCHAT_PLAYWRIGHT at its index.mjs");
     });
-    const browser = await chromium.launch({ headless: !HEADED });
+    const browser = await { chromium, webkit }[BROWSER].launch({ headless: !HEADED });
     const results = [];
     for (const theme of THEMES) {
       for (const t of threads) await staleSnapshot(base, cass.token, t);
@@ -214,6 +182,12 @@ async function main() {
       // Context-level so service-worker fetches count too. Boot fetches are
       // counted separately with their distinct ids: every member photo is one
       // blob, so boot requests > distinct ids means duplicated downloads.
+      // Link previews: answered here, 150ms late, with a card that has an
+      // image — so every link row grows twice after its chat is on screen.
+      await ctx.route("**/api/unfurl*", async (route) => {
+        await new Promise((r) => setTimeout(r, 150));
+        await route.fulfill({ json: { ok: true, title: "A linked page", description: "What the link is about, in a sentence.", image: `${base}/icon-512.png` } });
+      });
       let blobReqs = 0;
       const bootIds = new Set();
       let bootReqs = 0;
@@ -253,15 +227,19 @@ async function main() {
         } catch {}
       });
 
+      await installHopWatch(page);
+      const hops = { first: [], warm: [] };
       const switches = { cold: [], warm: [] };
       const blobBefore = blobReqs;
       let warmBlobs = 0;
       for (let round = 0; round < ROUNDS; round++) {
         const roundBlobs = blobReqs;
         for (const th of threads) {
+          await readHop(page); // drop the frames of the chat we're leaving
           const ms = await switchTo(page, th);
           (round === 0 ? switches.cold : switches.warm).push(ms);
-          await page.waitForTimeout(250);
+          await page.waitForTimeout(HOP_SETTLE);
+          hops[round === 0 ? "first" : "warm"].push({ chat: th.name, ...(await readHop(page)) });
         }
         if (round > 0) warmBlobs += blobReqs - roundBlobs;
       }
@@ -278,9 +256,45 @@ async function main() {
       await page.waitForSelector(".chatapp-feed", { timeout: 30000 });
       await page.waitForTimeout(1500);
       const again = [];
+      await installHopWatch(page);
+      hops.next = [];
       for (const th of threads) {
+        await readHop(page);
         again.push(await switchTo(page, th));
-        await page.waitForTimeout(250);
+        await page.waitForTimeout(HOP_SETTLE);
+        hops.next.push({ chat: th.name, ...(await readHop(page)) });
+      }
+      // Messages that land while a chat is parked: coming back to it must show
+      // them already in place, not glide down to them.
+      const late = async (tag) => {
+        for (const t of threads) {
+          for (let i = 0; i < 3; i++) await postMessage(base, t.th, cass, `${tag} ${i} in ${t.name}`, Date.now());
+          t.marker = `${tag} 2 in ${t.name}`;
+        }
+      };
+      await late("arrived");
+      await page.waitForTimeout(500);
+      hops.arrived = [];
+      for (const th of [...threads].reverse()) {
+        await readHop(page);
+        await switchTo(page, th);
+        await page.waitForTimeout(HOP_SETTLE);
+        hops.arrived.push({ chat: th.name, ...(await readHop(page)) });
+      }
+      // …and while the app was closed: the local store paints the old rows
+      // first, then the network brings the new ones.
+      await page.goto("about:blank");
+      await late("missed");
+      await page.goto(base, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector(".chatapp-feed", { timeout: 30000 });
+      await page.waitForTimeout(1500);
+      await installHopWatch(page);
+      hops.missed = [];
+      for (const th of threads) {
+        await readHop(page);
+        await switchTo(page, th);
+        await page.waitForTimeout(HOP_SETTLE);
+        hops.missed.push({ chat: th.name, ...(await readHop(page)) });
       }
       const spansAgain = await page.evaluate(() => (window.lchatPerf ? window.lchatPerf.recent() : []));
       results.push({
@@ -294,6 +308,7 @@ async function main() {
         blobFirst: blobReqs - blobBefore - warmBlobs,
         blobWarm: warmBlobs,
         spans,
+        hops,
         again,
         spansAgain,
       });
@@ -315,6 +330,22 @@ async function main() {
           `${String(r1(pct(r.again, 50))).padStart(6)}/${r1(pct(r.again, 95))}ms`,
       );
     }
+    // The hop table: a switch should paint the chat where it will stay. Any
+    // frame off the bottom, or any offset travel, is motion a member sees.
+    console.log("\nhop — painted frames after each switch (want: 0 off-bottom frames, 0px travel):");
+    let hopped = 0;
+    for (const r of results) {
+      for (const kind of ["first", "warm", "next", "arrived", "missed"]) {
+        const hs = r.hops[kind];
+        const bad = hs.filter((h) => h.offFrames || h.travel > 1);
+        hopped += bad.length;
+        console.log(
+          `  ${r.theme.padEnd(8)} ${kind.padEnd(8)} ${bad.length}/${hs.length} switches moved · worst gap ${r1(Math.max(0, ...hs.map((h) => h.maxGap)))}px · worst travel ${r1(Math.max(0, ...hs.map((h) => h.travel)))}px`,
+        );
+        for (const h of bad.slice(0, 4)) console.log(`      ${h.chat}: ${h.offFrames} frames off bottom, travel ${r1(h.travel)}px — top/gap ${h.trace}`);
+      }
+    }
+    if (STRICT_HOP && hopped) process.exitCode = 1;
     console.log("\nthread.open spans (app-recorded), by path — median ms per phase:");
     const byPath = (label, spans) => {
       const by = {};

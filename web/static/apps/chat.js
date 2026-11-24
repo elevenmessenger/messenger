@@ -206,7 +206,10 @@ export function feedGlideToBottom(feed, jump) {
       feedGlides.delete(feed);
       return;
     }
-    feed.scrollTop += d * 0.16;
+    // At least a whole pixel a frame: engines snap scroll offsets to device
+    // pixels, so near the end a 16% step rounds to nothing — the glide would
+    // spin forever a few px short of the newest message, holding "at bottom".
+    feed.scrollTop += Math.sign(d) * Math.max(1, Math.abs(d) * 0.16);
     lastSet = feed.scrollTop;
     requestAnimationFrame(step);
   };
@@ -221,6 +224,24 @@ export function feedGlideToBottom(feed, jump) {
 // subsequent render.
 export function feedCancelGlide(feed) {
   feedGlides.delete(feed);
+}
+
+// 🤖 Landing: a chat that has just come on screen, or is folding messages it
+// missed, is not "following a live conversation" — nothing should be seen to
+// move. While a thread is landing, a pin to the newest message is a jump,
+// never a glide. The shell brackets the open and the catch-up with this; the
+// glide stays for what it was made for, a message arriving while you watch.
+const landing = new Map(); // threadId → open brackets
+export function feedLanding(threadId) {
+  landing.set(threadId, (landing.get(threadId) || 0) + 1);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const n = landing.get(threadId) - 1;
+    if (n > 0) landing.set(threadId, n);
+    else landing.delete(threadId);
+  };
 }
 
 function addLocalNotice(ctx, spec) {
@@ -1379,7 +1400,8 @@ export const app = defineApp({
       // straight to the newest; a plain live append glides (the original ease),
       // respecting reduced-motion. A send jumps rather than gliding the whole
       // history so it lands instantly on your message, not after a long scroll.
-      feedGlideToBottom(feed, firstBuild || forcePin);
+      // …and so does a chat that is still landing (feedLanding).
+      feedGlideToBottom(feed, firstBuild || forcePin || landing.has(ctx.threadId));
     }
     if (root._updateJumpBtn) root._updateJumpBtn();
 
@@ -4277,6 +4299,44 @@ function buildSkeleton(el, ctx) {
     };
     pin();
   }).observe(feed);
+
+  // 🤖 Rows grow after they're on screen — a link's preview card lands, its
+  // image loads, a photo decrypts — and none of that is a state change, so
+  // render() never hears of it. Left alone, a feed sitting at the newest
+  // message is pushed off it seconds after a chat opens. So the feed FOLLOWS:
+  // while the reader is at the bottom, anything added to or loaded inside the
+  // transcript re-pins it. Both hooks run before the browser paints the
+  // taller row (a mutation callback is a microtask; an image's load event
+  // precedes the frame that lays it out), so the frame that shows the growth
+  // already shows it at the bottom — nothing is seen to move. A running glide
+  // chases growth itself; a reader who scrolled up (feedAtBottom false) is
+  // left alone.
+  const follow = () => {
+    if (!feedAtBottom || !feed.isConnected || feedGlides.has(feed)) return;
+    if (feed.scrollHeight - feed.scrollTop - feed.clientHeight > 0.5) feed.scrollTop = feed.scrollHeight;
+  };
+  // …and growth with no mutation and no load at all (a web font swapping
+  // in, a theme's stylesheet arriving late after a reload) shows only as a
+  // box changing size. The row wrappers have no box (display:contents), so
+  // watch what's inside them: each wrapper's own children, and any boxed
+  // direct child of the feed. Runs after layout, before paint, like the rest.
+  const rowBoxes = new ResizeObserver(follow);
+  const watchBox = (n) => {
+    if (n.nodeType !== 1) return;
+    const up = n.parentElement;
+    if (up === feed) {
+      if (n.classList.contains("chatapp-item")) for (const c of n.children) rowBoxes.observe(c);
+      else rowBoxes.observe(n);
+    } else if (up && up.parentElement === feed && up.classList.contains("chatapp-item")) {
+      rowBoxes.observe(n);
+    }
+  };
+  new MutationObserver((muts) => {
+    for (const m of muts) for (const n of m.addedNodes) watchBox(n);
+    follow();
+  }).observe(feed, { childList: true, subtree: true });
+  feed.addEventListener("load", follow, true); // capture: load doesn't bubble
+  feed.addEventListener("error", follow, true); // a failed image collapses its box
 
   if (inEmbed) root.classList.add("embed"); // the native shell draws the composer
   // The owning app declared its chat a read-only stream — no composer to draw.
