@@ -180,6 +180,19 @@ async function handlePush(event) {
       data: {},
     });
     return;
+  } else if (data.joinreq) {
+    // 🤖 Someone asked to join through an open join link (joinlinks.go
+    // pushJoinNotice): server-composed and content-free (the joiner's name and
+    // note are sealed to the admins), the report banner's class and handling.
+    await self.registration.showNotification(String(data.title || "Someone asked to join"), {
+      body: String(data.body || "Open the Admin app to let them in."),
+      icon: "/static/icon-192.png",
+      badge: "/static/icon-192.png",
+      tag: "lchat-joinreq",
+      renotify: true,
+      data: {},
+    });
+    return;
   } else if (data.release) {
     // A new server release sighted on this space's update channel
     // (releasealert.go) — the heads-up that makes the supply-chain safety
