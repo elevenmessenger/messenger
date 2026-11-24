@@ -63,6 +63,14 @@ func instanceStatus(host string) (members, people int, setupComplete, hasContent
 	}
 	defer conn.Close()
 	conn.SetMaxOpenConns(1)
+	return spaceStatusFrom(conn)
+}
+
+// spaceStatusFrom reads the four facts the meter and the reaper decide from,
+// out of one space's database. Shared by controld (reading another space's
+// file, read-only) and the space itself (its own report to cloud,
+// spacestats.go), so both sides count the same way.
+func spaceStatusFrom(conn *sql.DB) (members, people int, setupComplete, hasContent bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&members); err != nil {
@@ -239,7 +247,7 @@ func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
 		return 0, 0
 	}
 	for _, c := range cands {
-		st, err := s.controlStats(c.Host)
+		st, err := s.spaceStats(c.ID, c.Host)
 		if err != nil {
 			log.Printf("cloud: reaper: skip %s (stats unavailable): %v", c.Host, err)
 			continue
@@ -312,7 +320,7 @@ func (s *cloudServer) reclaimOwnSpace(callerID, requester string) bool {
 			log.Printf("cloud: self-reclaim: cleared stale pending allocation (id %d, requester of caller %.8s…)", c.ID, callerID)
 			return true
 		}
-		st, err := s.controlStats(c.Host)
+		st, err := s.spaceStats(c.ID, c.Host)
 		if err != nil {
 			log.Printf("cloud: self-reclaim: skip %s (stats unavailable): %v", c.Host, err)
 			continue

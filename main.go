@@ -116,6 +116,14 @@ type Server struct {
 	// env by the provisioner; empty = unmetered (self-hosted / BYO key).
 	meterURL   string // LCHAT_METER_URL
 	meterToken string // LCHAT_METER_TOKEN
+	// 🤖 paidSeats is the head count a per-seat plan pays for
+	// (LCHAT_PAID_SEATS, written by cloud; 0 = no seat limit, a flat or free
+	// plan). Instant joins from a join link stop at it
+	// (docs/open-join-links.md, docs/cloud-on-carloku.md).
+	paidSeats int
+	// dbPath is this space's database file, for its own usage report
+	// (spacestats.go).
+	dbPath string
 	// Directory of sideloaded mini-app modules served at /static/apps-custom/
 	// (LCHAT_APPS_DIR); empty disables the feature. See customapps.go.
 	appsDir string
@@ -352,6 +360,8 @@ func main() {
 		blobQuota:   envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
 		meterURL:    strings.TrimSpace(os.Getenv("LCHAT_METER_URL")),
 		meterToken:  strings.TrimSpace(os.Getenv("LCHAT_METER_TOKEN")),
+		paidSeats:   envInt("LCHAT_PAID_SEATS", 0),
+		dbPath:      *dbPath,
 		hooksBase:   strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_HOOKS_BASE")), "/"),
 		appsDir:     strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
 	s.brakes = newModBrakes()
@@ -391,6 +401,9 @@ func main() {
 	// Push release notes new in THIS binary to the admins (announce.go). Tests
 	// call announceChangelog directly.
 	go s.announceChangelog()
+	// Report this space's usage to cloud (spacestats.go). No-op without a
+	// meter credential (self-hosted, local dev).
+	go s.runSpaceStatsReporter()
 
 	ln, where, err := listen(*addr, *socket)
 	if err != nil {

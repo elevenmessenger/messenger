@@ -379,13 +379,47 @@ ALTER TABLE spaces ADD COLUMN metered_at INTEGER NOT NULL DEFAULT 0;`); err != n
 	// members), so clients can tell an unusable shell from a live space with
 	// server truth instead of client-held credentials. Defaults match a fresh
 	// create exactly: never set up, one pre-seeded admin.
-	if has, err := db.spacesHasColumn("setup_complete"); err != nil || has {
+	if has, err := db.spacesHasColumn("setup_complete"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`
+ALTER TABLE spaces ADD COLUMN setup_complete INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN members INTEGER NOT NULL DEFAULT 1;`); err != nil {
+			return err
+		}
+	}
+	// 🤖 The space's own report (spacestats.go, docs/cloud-on-carloku.md): the
+	// same facts controld's stats read, sent by the space itself, because a
+	// space on Carloku isn't on any box controld can see. reported_at = 0
+	// means it has never reported.
+	if has, err := db.spacesHasColumn("reported_at"); err != nil || has {
 		return err
 	}
 	_, err := db.sql.Exec(`
-ALTER TABLE spaces ADD COLUMN setup_complete INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE spaces ADD COLUMN members INTEGER NOT NULL DEFAULT 1;`)
+ALTER TABLE spaces ADD COLUMN reported_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN reported_members INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN reported_people INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN reported_setup INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN reported_content INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN reported_storage INTEGER NOT NULL DEFAULT 0;`)
 	return err
+}
+
+// recordSpaceReport stores a space's own stats report.
+func (db *cloudDB) recordSpaceReport(id int64, st instanceStats, at int64) error {
+	_, err := db.sql.Exec(`UPDATE spaces SET reported_at = ?, reported_members = ?, reported_people = ?,
+		reported_setup = ?, reported_content = ?, reported_storage = ? WHERE id = ?`,
+		at, st.Members, st.People, st.SetupComplete, st.HasContent, st.StorageBytes, id)
+	return err
+}
+
+// spaceReport returns a space's last own report and when it was sent
+// (at = 0: never).
+func (db *cloudDB) spaceReport(id int64) (st instanceStats, at int64, err error) {
+	err = db.sql.QueryRow(`SELECT reported_at, reported_members, reported_people, reported_setup,
+		reported_content, reported_storage FROM spaces WHERE id = ?`, id).
+		Scan(&at, &st.Members, &st.People, &st.SetupComplete, &st.HasContent, &st.StorageBytes)
+	return st, at, err
 }
 
 // mintCallerToken creates a caller token, stores only its hash, and returns the
