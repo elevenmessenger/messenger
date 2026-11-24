@@ -78,7 +78,8 @@
 # Privilege: runs as the lchat user, not root — least privilege that works:
 #   - /data/registry.db and /data/cloud.env are lchat-owned on the hardened
 #     box (all units run as lchat since PR #186; /data is owned by it).
-#   - `systemctl is-active` and `ss -xlH` are unprivileged read-only queries.
+#   - `systemctl is-active` and `ss -xlH` are unprivileged read-only queries;
+#     the sibling services are probed at their public `/healthz` (curl).
 #   - the journal read (replication lag) needs the systemd-journal group,
 #     granted via SupplementaryGroups in the unit below.
 # Only `install` (writing units, enabling the timer) needs root.
@@ -131,6 +132,13 @@ CONTROL_ENV=${STATUS_CONTROL_ENV:-/data/control.env}
 # _PREFIX here just means the mesh isn't configured on this box — hosts stays
 # a single-box array, byte-identical to before multi-box existed.
 ROUTER_ENV=${STATUS_ROUTER_ENV:-/data/router.env}
+# The sibling services' public origins. Probed over HTTPS (svc_up below), not
+# by unit state: the services are moving to Carloku one at a time, and once
+# one has moved its unit here is stopped on purpose — "moved", not "down".
+STATUS_HOME_URL=${STATUS_HOME_URL:-https://home.elevenmessenger.com}
+STATUS_PUSH_URL=${STATUS_PUSH_URL:-https://push.elevenmessenger.com}
+STATUS_CLOUD_URL=${STATUS_CLOUD_URL:-https://cloud.elevenmessenger.com}
+STATUS_CONNECT_URL=${STATUS_CONNECT_URL:-https://connect.elevenmessenger.com}
 # Staleness cutoff for a peer's self-published stats object — three missed
 # beats, mirroring mesh.go's own meshStaleAfter convention, at the STATS
 # cadence (meshstats.go's meshStatsInterval, 60s) rather than the membership
@@ -232,6 +240,18 @@ now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 svc_active() {
   if [ -n "$DRY_RUN" ]; then grep -qxF "$1" "$FIXDIR/active-units.txt"; return; fi
   systemctl is-active --quiet "$1"
+}
+
+# svc_up <unit> <origin> — does the service answer GET /healthz with "ok…"
+# wherever its public name points? On a box that still pins the name to
+# loopback (/etc/hosts) that is the local router; once `lchat hosts unpin`
+# drops a moved name, it is the service's new home. Either way it is the
+# member-facing truth, which a unit state stopped being once services began
+# to move. The dry-run twin reads the same fixture list as svc_active.
+svc_up() {
+  if [ -n "$DRY_RUN" ]; then grep -qxF "$1" "$FIXDIR/active-units.txt"; return; fi
+  case "$(curl -fsS --max-time 10 "$2/healthz" 2>/dev/null)" in ok*) return 0 ;; esac
+  return 1
 }
 
 # music_sockets — the kernel's list of LISTENING unix sockets. This is the
@@ -492,10 +512,10 @@ build_fleet() {
                        FROM routes WHERE kind='instance' GROUP BY v ORDER BY c DESC, v)")
 
   local home_up=false push_up=false cloud_up=false connect_up=false rep_ok=false
-  svc_active lchat-home    && home_up=true
-  svc_active lchat-push    && push_up=true
-  svc_active lchat-cloud   && cloud_up=true
-  svc_active lchat-connect && connect_up=true
+  svc_up lchat-home    "$STATUS_HOME_URL"    && home_up=true
+  svc_up lchat-push    "$STATUS_PUSH_URL"    && push_up=true
+  svc_up lchat-cloud   "$STATUS_CLOUD_URL"   && cloud_up=true
+  svc_up lchat-connect "$STATUS_CONNECT_URL" && connect_up=true
   svc_active lchat-litestream && rep_ok=true
   local lag
   lag=$(replication_lag_json)
