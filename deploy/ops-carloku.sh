@@ -8,6 +8,7 @@
 #   ./deploy/ops carloku status [app]
 #   ./deploy/ops carloku bots   [app] --space <host> [--bots-app <a>] [--place fleet/<f>]   (LCHAT_ADMIN_TOKEN=<the space's>)
 #   ./deploy/ops carloku fleet  <verb> …   (our own boxes as a Carloku fleet — ops-carloku-fleet.sh)
+#   ./deploy/ops carloku service <verb> <svc> …   (a sibling service onto its own app — ops-carloku-service.sh)
 #
 # app defaults to `proving`, the throwaway proving-ground space.
 #
@@ -32,10 +33,11 @@ ACCOUNT="${CARLOKU_ACCOUNT:-eleven}"
 SCRATCH_APPS="${CARLOKU_SCRATCH_APPS:-proving proving-bots}"
 
 die() { echo "ops carloku: $*" >&2; exit 1; }
-usage() { sed -n '7,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 [ "$cmd" = fleet ] && exec "$here/ops-carloku-fleet.sh" "$@"
+[ "$cmd" = service ] && exec "$here/ops-carloku-service.sh" "$@"
 APP="proving" LABEL="" SPACE="" BOTS_APP="" PLACE=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -56,6 +58,26 @@ CARLOS_BIN="${CARLOS:-carlos}"
 carlos() { command "$CARLOS_BIN" "$@"; }
 command -v "$CARLOS_BIN" >/dev/null || die "the carlos CLI is required: brew install carlosframework/tap/carlos (or CARLOS=/path/to/carlos)"
 C=(--account "$ACCOUNT" --app "$APP")
+
+# Which Go package an app ships, and how a deploy proves its process runs the
+# new build. Spaces (and the lchat-mode services, which run the root binary
+# with LCHAT_SERVICE set in their bundle) report it at /api/version; the
+# sibling services answer GET /healthz with "ok <build>" — the same path their
+# apps are created with as --build-probe (ops carloku service app).
+PKG=. PROBE=version
+case "$APP" in
+  eleven-push)    PKG=./push;   PROBE=healthz ;;
+  eleven-home)    PKG=./home;   PROBE=healthz ;;
+  eleven-connect) PKG=./broker; PROBE=healthz ;;
+  eleven-links|eleven-fetch|eleven-cloud) PROBE=healthz ;;
+esac
+running_build() {  # running_build <host> — the build the process itself reports
+  if [ "$PROBE" = healthz ]; then
+    curl -fsS --max-time 10 "https://$1/healthz" 2>/dev/null | sed -n 's/^ok \([^ ]*\).*/\1/p' | head -1
+  else
+    curl -fsS --max-time 10 "https://$1/api/version" 2>/dev/null | sed -n 's/.*"build":"\([^"]*\)".*/\1/p'
+  fi
+}
 
 # hosts: the app's instance routes, one per line.
 hosts() { carlos routes "${C[@]}" 2>/dev/null | awk 'NR>1 && $2=="instance" {print $1}'; }
@@ -87,7 +109,7 @@ deploy)
   else
     TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
     for arch in arm64 amd64; do
-      (cd "$root" && OUT="$TMP/linux-$arch" ARCH="$arch" ./deploy/build-linux.sh "$VER" >/dev/null)
+      (cd "$root" && OUT="$TMP/linux-$arch" ARCH="$arch" PKG="$PKG" ./deploy/build-linux.sh "$VER" >/dev/null)
     done
     carlos ship "${C[@]}" --version "$VER" --label "$LABEL" "$TMP/linux-arm64" "$TMP/linux-amd64"
   fi
@@ -101,7 +123,7 @@ deploy)
   for h in $(hosts); do
     printf 'ops carloku: %s ' "$h"
     deadline=$(( $(date +%s) + 600 ))
-    until [ "$(curl -fsS --max-time 10 "https://$h/api/version" 2>/dev/null | sed -n 's/.*"build":"\([^"]*\)".*/\1/p')" = "$VER" ]; do
+    until [ "$(running_build "$h")" = "$VER" ]; do
       [ "$(date +%s)" -lt "$deadline" ] || { echo "— NOT serving $VER after 10m (carlos logs ${C[*]} --host $h)"; fail=1; continue 2; }
       printf '.'; sleep 10
     done

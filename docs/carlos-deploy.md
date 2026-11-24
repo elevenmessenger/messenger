@@ -22,7 +22,12 @@ in short:
    agent`, and spaces move back host by host with a per-host DNS flip. Old
    and new share the hibernate bucket and prefix, so nothing is copied.
 3. **The shared services** (home, push, cloud, connect, fetch, links) follow
-   as CARLOS apps on their existing hostnames.
+   as CARLOS apps on their existing hostnames. 🤖 One app per service
+   (`eleven-<svc>`, placed on fleet `eleven`), each instance seeded from its
+   elevenbox database and the public name attached on top, through
+   `./deploy/ops carloku service plan|app|env|cutover|rollback|retire <svc>`
+   (the script header is the procedure; `env` and `cutover` run in the
+   operator's own terminal). Cloud waits for its provisioning redesign.
 4. Eleven's own release machinery (router, updater, bake windows, signed
    feed) is deleted.
 
