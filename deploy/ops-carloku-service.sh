@@ -315,7 +315,7 @@ env)
     src="$key"; case "$key" in LCHAT_HOME_AWS_*) src="${key#LCHAT_HOME_}" ;; esac
     plain+=("$key=$(value_of "$text" "$src")")
   done <<<"$planned"
-  [ "${#plain[@]}" = 0 ] || carlos env set "${C[@]}" --environment "$ENVNAME" "${plain[@]}" >/dev/null
+  [ "${#plain[@]}" = 0 ] || carlos env set "${C[@]}" --no-prompt --environment "$ENVNAME" "${plain[@]}" >/dev/null
   # Sealed values: one key per call, the value on stdin only.
   while read -r kind key; do
     case "$kind" in secret|b64secret) ;; *) continue ;; esac
@@ -388,7 +388,7 @@ cutover)
 
   # 3. The instance, from the seed, bound to its bundle.
   say "3 create $IHOST"
-  carlos instances create "${C[@]}" --host "$IHOST" --environment "$ENVNAME" --channel edge ${seed[@]+"${seed[@]}"}
+  carlos instances create "${C[@]}" --no-prompt --host "$IHOST" --environment "$ENVNAME" --channel edge ${seed[@]+"${seed[@]}"}
   echo "created=$(date -u +%FT%TZ)" >> "$FACTS"
 
   # 4. Wake it at its platform name and see the process answer.
