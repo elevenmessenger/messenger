@@ -278,6 +278,11 @@ app)
   else
     die "$APP exists but isn't placed on $PLACE ($r) — placement never changes; pick another app name"
   fi
+  # A new app can't hold instances until they're enabled for it (the console
+  # pins them under the account's own <sqid>.<apps-domain>). Re-running is
+  # harmless: enable rewrites the same manifest.
+  say "enable instances for $APP (channel edge)"
+  run carlos instances enable "${C[@]}" --channel edge
   say "ship landed main to $APP (ops carloku deploy)"
   run "$here/ops-carloku.sh" deploy "$APP"
   ;;
