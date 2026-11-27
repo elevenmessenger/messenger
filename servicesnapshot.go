@@ -43,10 +43,18 @@ var serviceSnapshotDir = "/data"
 var serviceSnapshotNames = map[string]bool{"push": true, "connect": true, "home": true, "cloud": true, "fetch": true}
 
 func runServiceCmd(args []string) {
-	if len(args) < 2 || args[0] != "snapshot" {
-		die("usage: lchat service snapshot <%s> > file.db\n\n"+
-			"  snapshot  stream a consistent copy of the service's database to stdout\n"+
-			"            (as root; pipe it to a 0600 file, never a terminal)", strings.Join(serviceNamesSorted(), "|"))
+	usage := "usage: lchat service snapshot <%[1]s> > file.db\n" +
+		"       lchat service env-export [--names] <%[2]s> | <consumer>\n\n" +
+		"  snapshot    stream a consistent copy of the service's database to stdout\n" +
+		"              (as root; pipe it to a 0600 file, never a terminal)\n" +
+		"  env-export  print /data/<svc>.env verbatim (SECRETS: pipe it, never a terminal);\n" +
+		"              --names prints only the key names, safe on a terminal"
+	if len(args) < 2 || (args[0] != "snapshot" && args[0] != "env-export") {
+		die(usage, strings.Join(serviceNamesSorted(), "|"), strings.Join(serviceEnvNames(), "|"))
+	}
+	if args[0] == "env-export" {
+		runServiceEnvExport(args[1:])
+		return
 	}
 	name := args[1]
 	if !serviceSnapshotNames[name] {
@@ -60,6 +68,66 @@ func runServiceCmd(args []string) {
 		die("service snapshot %s: %v", name, err)
 	}
 	fmt.Fprintf(os.Stderr, "service snapshot %s: %d bytes\n", name, n)
+}
+
+// runServiceEnvExport prints a sibling service's /data/<svc>.env. Those files
+// are 0600 lchat, so operators can't read them; this root verb (under the
+// existing sudo grant) is how the box's exact file reaches a secrets store
+// without the values crossing a screen. Verbatim, comments included, so the
+// copy is byte-identical to what the service runs on. --names is the safe
+// peek: key names only.
+func runServiceEnvExport(args []string) {
+	namesOnly := false
+	var rest []string
+	for _, a := range args {
+		if a == "--names" {
+			namesOnly = true
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	if len(rest) != 1 {
+		die("usage: lchat service env-export [--names] <%s>", strings.Join(serviceEnvNames(), "|"))
+	}
+	if !namesOnly {
+		if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+			die("service env-export: SECRETS: stdout is a terminal. Pipe it somewhere (or use --names to list key names only)")
+		}
+	}
+	if err := serviceEnvExport(serviceSnapshotDir, rest[0], namesOnly, os.Stdout); err != nil {
+		die("service env-export: %v", err)
+	}
+}
+
+// serviceEnvExport is runServiceEnvExport's testable core.
+func serviceEnvExport(dataDir, name string, namesOnly bool, w io.Writer) error {
+	if !serviceSnapshotNames[name] && name != "links" {
+		return fmt.Errorf("%q is not one of %s", name, strings.Join(serviceEnvNames(), ", "))
+	}
+	b, err := os.ReadFile(filepath.Join(dataDir, name+".env"))
+	if err != nil {
+		return err
+	}
+	if !namesOnly {
+		_, err = w.Write(b)
+		return err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if k, _, ok := strings.Cut(line, "="); ok {
+			fmt.Fprintln(w, strings.TrimSpace(k))
+		}
+	}
+	return nil
+}
+
+// serviceEnvNames is the snapshot set plus links: it has no database but does
+// have an env file the operator needs to carry.
+func serviceEnvNames() []string {
+	return append(serviceNamesSorted(), "links")
 }
 
 func serviceNamesSorted() []string {

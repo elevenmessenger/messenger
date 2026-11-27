@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -85,5 +86,42 @@ func TestServiceSnapshotNamesClosed(t *testing.T) {
 		if !serviceSnapshotNames[n] {
 			t.Errorf("%q should be snapshottable", n)
 		}
+	}
+}
+
+func TestServiceEnvExport(t *testing.T) {
+	dir := t.TempDir()
+	body := "# push relay\nLCHAT_ADMIN_TOKEN=s3cret\n\nLCHAT_APNS_KEY_ID = abc\n"
+	if err := os.WriteFile(filepath.Join(dir, "push.env"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := serviceEnvExport(dir, "push", false, &out); err != nil || out.String() != body {
+		t.Fatalf("verbatim export: %q, %v", out.String(), err)
+	}
+	out.Reset()
+	if err := serviceEnvExport(dir, "push", true, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "LCHAT_ADMIN_TOKEN\nLCHAT_APNS_KEY_ID\n" || strings.Contains(got, "s3cret") {
+		t.Fatalf("--names output: %q", got)
+	}
+}
+
+func TestServiceEnvExportRefusals(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"registry", "tunnel", "links", "../etc/passwd", "test.luan.chat", ""} {
+		if err := serviceEnvExport(dir, n, false, &bytes.Buffer{}); err == nil {
+			t.Errorf("%q must be refused", n)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "links.env"), []byte("A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := serviceEnvExport(dir, "links", false, &bytes.Buffer{}); err != nil {
+		t.Errorf("links has an env file and must be allowed: %v", err)
+	}
+	if err := serviceEnvExport(dir, "home", false, &bytes.Buffer{}); err == nil {
+		t.Error("a missing env file must be an error")
 	}
 }
