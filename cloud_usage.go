@@ -69,6 +69,16 @@ func (s *cloudServer) aiOptInHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown space"})
 		return
 	}
+	if s.carlokuBundles()[carlokuLabel(m.Host)] {
+		// Bots on opt-in for a Carloku space aren't built yet (the space
+		// will mint its own Eleven invite and cloud will run a sidecar on
+		// eleven-bots). Say so rather than pretend: the space logs the
+		// answer and asks again on its next flip to on.
+		log.Printf("cloud: ai-optin %s: not yet on Carloku — no sidecar provisioned", m.Host)
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "not_yet",
+			"detail": "AI for spaces on Carloku isn't available yet"})
+		return
+	}
 	detail, err := s.controlAttachBot(m.Host)
 	if err != nil {
 		log.Printf("cloud: ai-optin %s: %v", m.Host, err)

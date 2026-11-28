@@ -242,6 +242,7 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/pool", s.admin(s.poolHandler))
 	// The operator drill (cloud_drill.go): one real create past the pause.
 	mux.HandleFunc("POST /api/admin/drill/create", s.admin(s.drillCreateHandler))
+	mux.HandleFunc("POST /api/admin/drill/reap", s.admin(s.drillReapHandler))
 	// Scheduled sweeps (cloud_jobs.go): `carlos schedule` on Carloku.
 	mux.HandleFunc("POST /jobs/{name}", s.jobsHandler)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok", buildVersion) })
@@ -538,17 +539,10 @@ func (s *cloudServer) deleteSpaceHandler(w http.ResponseWriter, r *http.Request)
 		}
 		log.Printf("cloud: canceled subscription %s for %s (id %d) ahead of destroy", subID, host, id)
 	}
-	status, body, err := s.controlDelete(host, false)
-	if err != nil {
-		log.Printf("cloud: control delete for %s: %v", host, err)
-		writeControlErr(w, http.StatusBadGateway, "delete_failed", "the box's control daemon is unreachable")
-		return
-	}
-	// unknown_host means the instance is already gone (e.g. removed by an
-	// operator) — still clear the ledger row so the account's quota frees.
-	if status != http.StatusOK && body["error"] != "unknown_host" {
-		msg, _ := body["message"].(string)
-		log.Printf("cloud: control delete %s: HTTP %d %s", host, status, msg)
+	// Carloku or controld (cloud_carloku_delete.go). Already gone (e.g.
+	// removed by an operator) still clears the ledger row so the quota frees.
+	if _, err := s.deleteSpace(host, nil); err != nil {
+		log.Printf("cloud: delete %s: %v", host, err)
 		writeControlErr(w, http.StatusBadGateway, "delete_failed", "space deletion failed")
 		return
 	}
