@@ -246,9 +246,20 @@ func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
 		log.Printf("cloud: reaper: ledger query: %v", err)
 		return 0, 0
 	}
+	var onCarloku map[string]bool
+	if s.carlokuProv != nil && len(cands) > 0 {
+		onCarloku = s.carlokuBundles() // one listing per sweep
+	}
 	for _, c := range cands {
 		st, err := s.spaceStats(c.ID, c.Host)
 		if err != nil {
+			if onCarloku[carlokuLabel(c.Host)] {
+				// A sleeping Carloku space's report goes stale: wake it so it
+				// reports, and decide on a later sweep.
+				log.Printf("cloud: reaper: skip %s (no fresh report) — waking it to report", c.Host)
+				go s.wakeSpace(c.Host)
+				continue
+			}
 			log.Printf("cloud: reaper: skip %s (stats unavailable): %v", c.Host, err)
 			continue
 		}
@@ -265,14 +276,9 @@ func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
 			log.Printf("cloud: reaper: per-sweep cap (%d) reached — deferring the rest to the next sweep", s.reapMax)
 			break
 		}
-		status, body, err := s.controlDelete(c.Host, false)
-		if err != nil {
+		// Already gone (an operator removed it) still clears the row.
+		if _, err := s.deleteSpace(c.Host, onCarloku); err != nil {
 			log.Printf("cloud: reaper: delete %s failed: %v", c.Host, err)
-			continue
-		}
-		// unknown_host = already gone (an operator removed it); still clear the row.
-		if status != http.StatusOK && body["error"] != "unknown_host" {
-			log.Printf("cloud: reaper: delete %s: HTTP %d", c.Host, status)
 			continue
 		}
 		if err := s.db.deleteSpaceByID(c.ID); err != nil {
@@ -328,13 +334,8 @@ func (s *cloudServer) reclaimOwnSpace(callerID, requester string) bool {
 		if st.SetupComplete || st.Members > 1 || st.HasContent {
 			continue // in real use — the quota refusal stands
 		}
-		status, body, err := s.controlDelete(c.Host, false)
-		if err != nil {
+		if _, err := s.deleteSpace(c.Host, nil); err != nil {
 			log.Printf("cloud: self-reclaim: delete %s failed: %v", c.Host, err)
-			continue
-		}
-		if status != http.StatusOK && body["error"] != "unknown_host" {
-			log.Printf("cloud: self-reclaim: delete %s: HTTP %d", c.Host, status)
 			continue
 		}
 		if err := s.db.deleteSpaceByID(c.ID); err != nil {
