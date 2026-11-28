@@ -2,7 +2,8 @@
 
 Status: plan out and usage in **built** (#1675, #1676; the plan push stays
 off until its credential is minted). Create and delete on Carloku
-**designed, being built** (2026-11-28, § Create and delete). Phase 3 of the
+**built** (2026-11-28, § Create and delete), off until `configure
+--provision` runs. Phase 3 of the
 Carloku migration (`docs/carlos-deploy.md`); unblocks the seat cap for
 "anyone with the link" (`docs/open-join-links.md`).
 
@@ -230,10 +231,11 @@ per-instance DNS or fleet ingress from the platform.
 
 1. `ops cloud carloku configure` (the plan push) and `configure --provision`
    (the provision credential, the relay admin token, creation left paused).
-2. `ops carloku fleet app-env --apply` (fetch and push relay URLs).
+2. `ops carloku fleet app-env --urls --apply` (fetch and push relay URLs).
 3. `ops carloku fleet point-wildcard --to <kepler> --apply`.
 4. `ops cloud carloku drill`: one real create and one reap of it, timed.
-5. `ops cloud carloku push-backfill --apply`.
+5. `ops cloud carloku push-backfill` (lists bundles lacking a token), then
+   `ops cloud carloku push-backfill <labels…> --apply`.
 6. `ops creation resume --apply`.
 
 Rollback at any point: remove `LCHAT_CARLOKU_PROVISION_TOKEN` from
