@@ -56,7 +56,7 @@ func newConsoleFake(t *testing.T) (*consoleFake, *httptest.Server) {
 			vars = append(vars, carlokuVar{Key: v.Key, Kind: v.Kind, Value: v.Value})
 		}
 		out := map[string]any{"version": f.ver(env), "vars": vars,
-			"secrets_pubkey": base64.StdEncoding.EncodeToString(f.priv.PublicKey().Bytes()),
+			"secrets_pubkey":  base64.StdEncoding.EncodeToString(f.priv.PublicKey().Bytes()),
 			"secrets_account": f.account}
 		if env == "" {
 			names := []string{}

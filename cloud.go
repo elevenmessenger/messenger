@@ -12,6 +12,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -146,6 +147,15 @@ type cloudServer struct {
 	// sidecar usage reports can flow (#857). Empty = the usage pipe is off.
 	usageURL string
 	pool     poolConfig // free-pool gauge (pool.go); maxShare 0 = off
+	// maxSpaces (LCHAT_CLOUD_MAX_SPACES) caps the ledger: every space row,
+	// pending ones included (cloud_jobs.go provision). The cap that used to
+	// be controld's LCHAT_MAX_INSTANCES; 0 = no cap here.
+	maxSpaces int
+	// jobsTokenHash is sha256 of CARLOS_ADMIN_TOKEN, which a Carloku box
+	// presents when `carlos schedule` fires POST /jobs/{name}; zero = the
+	// job doors refuse everyone (no platform here).
+	jobsTokenHash [32]byte
+	jobs          cloudJobs
 	// The AI budget (cloud_budget.go, phase 3): per-model EUR rates, the
 	// per-space monthly allowance, and the fleet-wide monthly pool. All three
 	// unset = measure-only (every flush answers "ok").
@@ -212,6 +222,8 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/admin/tokens/{id}", s.admin(s.revokeTokenHandler))
 	// The free-pool gauge (pool.go) — read-only, operator-facing.
 	mux.HandleFunc("GET /api/pool", s.admin(s.poolHandler))
+	// Scheduled sweeps (cloud_jobs.go): `carlos schedule` on Carloku.
+	mux.HandleFunc("POST /jobs/{name}", s.jobsHandler)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok", buildVersion) })
 	return mux
 }
@@ -367,7 +379,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	}
 	host := slug + "." + s.baseDomain
 
-	status, body, err := s.controlCreate(host, entFree, req.Name)
+	status, body, err := s.provision(host, entFree, req.Name)
 	if err != nil {
 		s.db.deleteSpaceByID(id)
 		log.Printf("cloud: control call for %s: %v", host, err)
@@ -427,7 +439,7 @@ func (s *cloudServer) controlCreate(host, entitlement, name string) (int, map[st
 	}
 	req.Header.Set("Authorization", "Bearer "+s.controlToken)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.control.Do(req)
+	resp, err := s.controlDo(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -520,7 +532,7 @@ func (s *cloudServer) controlDelete(host string, discard bool) (int, map[string]
 		return 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.controlToken)
-	resp, err := s.control.Do(req)
+	resp, err := s.controlDo(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -711,9 +723,15 @@ func runCloud(args []string) {
 	if admin == "" {
 		die("cloud: LCHAT_ADMIN_TOKEN is required (gates caller-token minting)")
 	}
+	// controld is optional (docs/cloud-on-carloku.md): without its token this
+	// cloud can't create or delete on a router box, and every controld call
+	// answers errNoControl, which callers treat as "skip / try later".
 	controlToken, err := readControlToken()
+	var control *http.Client
 	if err != nil {
-		die("cloud: %v", err)
+		log.Printf("cloud: no control daemon (%v) — router-box creates, deletes and pushes are off", err)
+	} else {
+		control = controlClient(*controlSocket)
 	}
 	db, err := openCloudDB(*dbPath)
 	if err != nil {
@@ -733,10 +751,24 @@ func runCloud(args []string) {
 	if err != nil {
 		die("cloud: LCHAT_CLOUD_REPLICATION_CLASSES: %v", err)
 	}
+	// The JSON-valued settings also come as NAME_B64 (cloud_jobs.go envJSON):
+	// a Carloku bundle can't carry their quotes.
+	stripePrices, err := envJSON("LCHAT_STRIPE_PRICES")
+	if err != nil {
+		die("cloud: %v", err)
+	}
+	portalConfigs, err := envJSON("LCHAT_STRIPE_PORTAL_CONFIGS")
+	if err != nil {
+		die("cloud: %v", err)
+	}
+	aiRatesRaw, err := envJSON("LCHAT_CLOUD_AI_RATES")
+	if err != nil {
+		die("cloud: %v", err)
+	}
 	billing, err := newStripeBilling(
 		os.Getenv("LCHAT_STRIPE_SECRET_KEY"),
 		os.Getenv("LCHAT_STRIPE_WEBHOOK_SECRET"),
-		os.Getenv("LCHAT_STRIPE_PRICES"),
+		stripePrices,
 		envOr("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"),
 	)
 	if err != nil {
@@ -746,7 +778,7 @@ func runCloud(args []string) {
 		billing.portalConfig = os.Getenv("LCHAT_STRIPE_PORTAL_CONFIG")
 		// Per-band portal configurations (docs/pricing-bands.md § Stripe
 		// implementation) — optional JSON {band: configuration id}.
-		if raw := os.Getenv("LCHAT_STRIPE_PORTAL_CONFIGS"); raw != "" {
+		if raw := portalConfigs; raw != "" {
 			if err := json.Unmarshal([]byte(raw), &billing.portalConfigs); err != nil {
 				die("cloud: LCHAT_STRIPE_PORTAL_CONFIGS: %v (want JSON {band: id})", err)
 			}
@@ -777,7 +809,8 @@ func runCloud(args []string) {
 		db:                 db,
 		adminHash:          hashToken(admin),
 		controlToken:       controlToken,
-		control:            controlClient(*controlSocket),
+		control:            control,
+		maxSpaces:          envInt("LCHAT_CLOUD_MAX_SPACES", 0),
 		baseDomain:         *baseDomain,
 		region:             strings.TrimSpace(*region),
 		ids:                ids,
@@ -809,6 +842,13 @@ func runCloud(args []string) {
 		// ops cloud carloku verify reads this line (deploy/ops-cloud.sh).
 		log.Printf("cloud: carloku plan push on (account %s, app %s)", s.carloku.account, s.carloku.app)
 	}
+	if tok := os.Getenv("CARLOS_ADMIN_TOKEN"); tok != "" {
+		s.jobsTokenHash = sha256.Sum256([]byte(tok))
+		log.Printf("cloud: scheduled jobs on (POST /jobs/reap|meter|demo, platform token)")
+	}
+	if s.maxSpaces > 0 {
+		log.Printf("cloud: space cap on (%d)", s.maxSpaces)
+	}
 	if s.usageURL != "" {
 		log.Printf("cloud: usage pipe on — meter tokens push %s", s.usageURL)
 	}
@@ -818,7 +858,7 @@ func runCloud(args []string) {
 	if s.ids != nil {
 		log.Printf("cloud: global id ledger on — space hostnames draw from the shared counter (region-neutral namespace)")
 	}
-	aiRatesCfg, err := parseAIRates(strings.TrimSpace(os.Getenv("LCHAT_CLOUD_AI_RATES")))
+	aiRatesCfg, err := parseAIRates(strings.TrimSpace(aiRatesRaw))
 	if err != nil {
 		die("cloud: %v", err)
 	}

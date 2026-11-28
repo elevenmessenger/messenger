@@ -74,7 +74,7 @@ func (s *cloudServer) controlSetReplication(host, class string) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+s.controlToken)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.control.Do(req)
+	resp, err := s.controlDo(req)
 	if err != nil {
 		return err
 	}
