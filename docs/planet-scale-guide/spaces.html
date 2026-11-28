@@ -132,6 +132,18 @@ systemctl enable --now lchat-cloud</code></pre></figure></li>
 systemctl restart lchat-home</code></pre></figure></li>
 </ol>
 
+<h3 id="carloku-create">Creating on Carloku instead of the control daemon <span class="status partial">partially built</span></h3>
+<p>Spaces now live on Carloku (<code>docs/carlos-deploy.md</code>), so the provisioner can create them there directly instead of asking the control daemon to make one on the router box that would later have to be moved. It is built and off until its credential is installed: with <code>LCHAT_CARLOKU_PROVISION_TOKEN</code> in <code>/data/cloud.env</code>, every create and every delete of a space that has a Carloku settings bundle goes to Carloku. The design is <code>docs/cloud-on-carloku.md</code>; in short:</p>
+<ul>
+  <li><strong>Two narrow credentials</strong> on account <code>eleven</code>, both bound to app <code>eleven</code>: <code>cloud-provision</code> (role <code>instance</code>: create, read, delete instances) and <code>cloud-plan-push</code> (role <code>operate</code>: write settings bundles).</li>
+  <li><strong>A create</strong> writes the space&rsquo;s own bundle (plan, name and meter URL in the clear; admin token, web-push keys, meter token and a per-space push relay token sealed to the fleet&rsquo;s key), creates the instance on the <code>edge</code> channel bound to it, waits up to 90 seconds for <code>https://&lt;host&gt;/api/version</code> to answer from Carloku, and mints the setup link through that public address. Any failure undoes all of it; the id is never reused.</li>
+  <li><strong>A delete</strong> retires the instance record (the box keeps its parked copy, which is the archive and keeps the name taken), empties its bundle and revokes its push token. The reaper uses the same path and wakes a sleeping space whose report has gone stale rather than deciding without data.</li>
+  <li><strong>The pause</strong> on this path is cloud&rsquo;s own <code>LCHAT_CLOUD_CREATION_PAUSED=1</code>: stopping the control daemon pauses nothing here. <code>ops creation pause|resume</code> sees which path cloud is on and switches the right thing.</li>
+  <li><strong>Demos stay off</strong> on this path: a Carloku instance always replicates and a deleted one keeps its data, so a demo&rsquo;s &ldquo;no backups, discarded on expiry&rdquo; promise can&rsquo;t hold.</li>
+  <li><strong>DNS:</strong> <code>*.11ch.at</code> points at the one serving fleet box (<code>ops carloku fleet point-wildcard</code>, which first gives every name the router box still serves its own record). A second fleet box needs per-instance DNS from the platform.</li>
+</ul>
+<p>Switching it on, in the operator&rsquo;s own terminal: <code>ops cloud carloku configure --provision</code> (creation stays paused), <code>ops carloku fleet app-env --urls --apply</code>, <code>ops carloku fleet point-wildcard --to &lt;fleet box&gt; --apply</code>, <code>ops cloud carloku drill</code> (one real create and its reap, timed), <code>ops cloud carloku push-backfill &lt;labels&gt; --apply</code>, then <code>ops creation resume --apply</code>. Rollback: <code>ops cloud carloku configure --provision --off</code>.</p>
+
 <h2 id="reaper">The reaper: reclaiming spaces nobody ever claimed</h2>
 <p>Self-serve creation produces abandonment: someone creates a space, never finishes setting it up, and its slot counts against capacity forever. The reaper is the cloud provisioner&rsquo;s answer, and it is engineered to be terrified of false positives:</p>
 <ul>

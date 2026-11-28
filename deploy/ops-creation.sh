@@ -33,6 +33,12 @@
 # Members who try to create a space get cloud's "space creation failed"
 # answer and can try later.
 #
+# On the Carloku create path (cloud logs "carloku create on";
+# docs/cloud-on-carloku.md) controld isn't involved, so stopping it pauses
+# nothing. There the switch is cloud's own LCHAT_CLOUD_CREATION_PAUSED=1 env
+# line, and pause/resume hand over to `ops cloud carloku creation`, which
+# needs Bitwarden (cloud.env holds secrets) and so your own terminal.
+#
 # Opening the box SSH session owes a why-entry in the public access ledger
 # (ops ledger).
 set -euo pipefail
@@ -63,8 +69,19 @@ state() {
   echo "${a:-unknown} ${e:-unknown}"
 }
 
+# cloud_logged <text>: this boot of lchat-cloud logged it.
+cloud_logged() {
+  ssh "$BOX" "id=\$(systemctl show -p InvocationID --value lchat-cloud); [ -n \"\$id\" ] && journalctl --no-pager -o cat _SYSTEMD_INVOCATION_ID=\"\$id\" 2>/dev/null | grep -cF '$1'" 2>/dev/null \
+    | awk '{ exit !($1 > 0) }'
+}
+
 report() {
   local s a e
+  if cloud_logged "carloku create on"; then
+    if cloud_logged "creation PAUSED"; then say "$BOX: space creation is PAUSED (Carloku path, cloud's LCHAT_CLOUD_CREATION_PAUSED)"
+    else say "$BOX: space creation is OPEN (Carloku path)"; fi
+    return
+  fi
   s="$(state)"; a="${s% *}"; e="${s#* }"
   if [ "$a" = active ]; then
     say "$BOX: space creation is OPEN ($UNIT $a, $e)"
@@ -78,6 +95,10 @@ status)
   report
   ;;
 pause|resume)
+  if cloud_logged "carloku create on"; then
+    say "$BOX: cloud creates on Carloku — the switch is cloud's env, not controld"
+    exec "$(dirname "$0")/ops-cloud.sh" carloku creation "$verb" ${APPLY:+--apply}
+  fi
   if [ "$verb" = pause ]; then svc=(disable --now "$UNIT"); want=inactive
   else svc=(enable --now "$UNIT"); want=active; fi
   report

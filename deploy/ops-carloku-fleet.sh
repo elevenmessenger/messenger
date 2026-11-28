@@ -15,11 +15,15 @@
 #   ./deploy/ops carloku fleet place    [--apply]      create the app ON the fleet — after the first box joined
 #   ./deploy/ops carloku fleet blobs-on --box <ssh alias> [--apply]
 #                                                      every space on a router box: uploads to S3 (blobs/{host})
-#   ./deploy/ops carloku fleet app-env  [--apply]      the Carloku app's upload store (one time; sealed key)
+#   ./deploy/ops carloku fleet app-env  [--urls] [--apply]
+#                                                      the app's default bundle: upload store (sealed key) and
+#                                                      the fetch + push relay URLs every space shares (--urls: those alone)
 #   ./deploy/ops carloku fleet move     <host> --box <ssh alias> --to <ip> [--apply]
 #                                                      one space: off our router, onto the fleet box, by DNS
 #   ./deploy/ops carloku fleet rollback <host> --box <ssh alias> [--apply]
 #   ./deploy/ops carloku fleet point    <host> --to <ip> [--apply]   one A record (Eleven DNSimple zones) at a box
+#   ./deploy/ops carloku fleet point-wildcard --to <ip> [--box <alias>] [--apply]
+#                                                      *.11ch.at at a fleet box, each name the box still serves pinned first
 #   ./deploy/ops carloku fleet move-domain <custom host> --as <label> --box <ssh alias> --to <ip> [--apply]
 #                                                      a space on its own domain: becomes <label>.11ch.at with the
 #                                                      custom name attached, so members keep the address (and keys)
@@ -101,16 +105,20 @@ AWS_CREDS_FILE="$HOME/secrets/carloku-fleet-$FLEET-aws.credentials"
 # (infra/prod/hibernate.tf).
 BLOB_PREFIX="blobs/{host}"
 BLOB_KEY_FILE="$HOME/secrets/eleven-app-blobs-aws.credentials"
+# What every space reads from the default bundle, so cloud never writes them
+# per space (docs/cloud-on-carloku.md § Create).
+FETCH_URL="${CARLOKU_FETCH_URL:-https://fetch.11ch.at}"
+PUSH_RELAY_URL="${CARLOKU_PUSH_RELAY_URL:-https://push.elevenmessenger.com}"
 
 CARLOS_BIN="${CARLOS:-carlos}"
 carlos() { command "$CARLOS_BIN" "$@"; }
 
 die() { echo "ops carloku fleet: $*" >&2; exit 1; }
 say() { echo "ops carloku fleet: $*"; }
-usage() { sed -n '8,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '8,30p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 verb="${1:-}"; [ $# -gt 0 ] && shift
-APPLY="" BOX="" TO="" ARG="" AS="" WITH_DNS="" OPEN_WEB=""
+APPLY="" BOX="" TO="" ARG="" AS="" WITH_DNS="" OPEN_WEB="" URLS_ONLY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1; shift ;;
@@ -119,6 +127,7 @@ while [ $# -gt 0 ]; do
     --as) AS="${2:-}"; shift 2 ;;
     --dns) WITH_DNS=1; shift ;;
     --open-web) OPEN_WEB=1; shift ;;
+    --urls) URLS_ONLY=1; shift ;;
     -h|--help) usage ;;
     -*) die "unknown flag $1" ;;
     *) ARG="$1"; shift ;;
@@ -437,8 +446,13 @@ blobs-on)
 
 app-env)
   # The Carloku app's default bundle: where every space's uploads go, and the
-  # key to reach them (sealed to the fleet's secrets key). Values come from
-  # a 0600 file and go straight onto carlos's argv — never printed here.
+  # key to reach them (sealed to the fleet's secrets key), plus the two public
+  # service URLs every space shares. Every named bundle layers on top of it.
+  # Key values come from a 0600 file and go straight onto carlos's argv —
+  # never printed here.
+  say "app $APP: shared URLs — fetch $FETCH_URL, push relay $PUSH_RELAY_URL"
+  run carlos env set --account "$ACCOUNT" --app "$APP" "LCHAT_FETCH_URL=$FETCH_URL" "LCHAT_PUSH_RELAY_URL=$PUSH_RELAY_URL"
+  [ -z "$URLS_ONLY" ] || exit 0
   say "app $APP: uploads to s3://$BUCKET/$BLOB_PREFIX (key from $BLOB_KEY_FILE)"
   [ -s "$BLOB_KEY_FILE" ] || die "missing $BLOB_KEY_FILE — mint a key for IAM user eleven-app-blobs into it ([default] format, 0600)"
   run carlos env set --account "$ACCOUNT" --app "$APP" LCHAT_BLOB_S3_BUCKET="$BUCKET" "LCHAT_BLOB_S3_PREFIX=$BLOB_PREFIX" LCHAT_BLOB_S3_REGION="$REGION"
@@ -567,6 +581,41 @@ point)
   [ -n "$ARG" ] && [ -n "$TO" ] || die "usage: fleet point <host> --to <ipv4> [--apply]"
   say "point $ARG at $TO (TTL 60)"
   if [ -n "$APPLY" ]; then upsert_a "$ARG" "$TO"; say "done"; else echo "  would upsert: $ARG A $TO"; fi
+  ;;
+
+point-wildcard)
+  # *.$DOMAIN at one fleet box (Paul, 2026-11-28), so cloud needs no DNS
+  # credential for new spaces. First every $DOMAIN name the old box still
+  # serves (lchat instances: spaces not moved yet, tunnel.$DOMAIN, canaries)
+  # gets its own A record at the box it is on today, so the flip moves
+  # nothing that is still served there. Undo: point-wildcard --to <old box IP>.
+  # Holds while the fleet has ONE serving box (a second needs per-instance
+  # DNS from the platform).
+  [ -n "$TO" ] || die "usage: fleet point-wildcard --to <fleet box IPv4> [--box <old box ssh alias>] [--apply]"
+  BOX="${BOX:-elevenbox}"
+  dnsimple_token
+  wild="$(dns GET "/zones/$DOMAIN/records?name=%2A&type=A" | jq -r '.data[0] | "\(.id) \(.content)"')"
+  wid="${wild%% *}"; from="${wild#* }"
+  [ -n "$wid" ] && [ "$wid" != null ] || die "no *.$DOMAIN A record found"
+  [ "$from" != "$TO" ] || { say "*.$DOMAIN already points at $TO"; exit 0; }
+  say "*.$DOMAIN: $from → $TO; first, pin what $BOX still serves under $DOMAIN to $from"
+  hosts="$(ssh "$BOX" "/opt/lchat/lchat instances" 2>/dev/null | awk -v d=".$DOMAIN" 'NR>1 && length($1) > length(d) && substr($1, length($1)-length(d)+1) == d {print $1}')"
+  hosts="$(printf '%s\ntunnel.%s\n' "$hosts" "$DOMAIN" | grep . | sort -u)"
+  for h in $hosts; do
+    l="${h%."$DOMAIN"}"
+    case "$l" in *.*|'*') continue ;; esac   # one label only; never the wildcard itself
+    have="$(dns GET "/zones/$DOMAIN/records?name=$l&type=A" | jq -r '.data[0].content // empty')"
+    if [ -n "$have" ]; then echo "  $h already has its own A record ($have)"; continue; fi
+    if [ -n "$APPLY" ]; then upsert_a "$h" "$from"; echo "  pinned $h → $from"
+    else echo "  would pin $h A $from (ttl 60)"; fi
+  done
+  if [ -n "$APPLY" ]; then
+    dns PATCH "/zones/$DOMAIN/records/$wid" "$(jq -nc --arg c "$TO" '{content:$c,ttl:60}')" >/dev/null
+    say "*.$DOMAIN → $TO. New spaces resolve to the fleet box; undo: fleet point-wildcard --to $from --apply"
+  else
+    echo "  would point *.$DOMAIN A $TO (record $wid, ttl 60)"
+  fi
+  echo "note: this opened an operator SSH session to $BOX — ledger why-entry: ops ledger \"…\""
   ;;
 
 move-domain)
