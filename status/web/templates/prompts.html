@@ -1,0 +1,71 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 The prompt ledger: "is the record whole and untouched?" first, then any session to read. -->
+  <section class="lead" aria-labelledby="state">
+    {{template "intactChip" .Intact}}
+    <h1 id="state">{{count .Sessions "AI session" "AI sessions"}} on the record.{{if and .Intact.Checked (not .Intact.Bad) (not .Intact.Missing)}} None changed after publishing.{{end}}</h1>
+    <!-- 👨 Paul's wording, do not rewrite -->
+    <p class="quote">Every AI session transcript behind Eleven, published whole, secrets
+    redacted. If an AI vendor can see it, you should be able to see it too.</p>
+    <p class="checked">{{if .Intact.Checked}}Checked {{ago .Intact.At $.Now}}{{if .Intact.Bad}}: {{count .Intact.Bad "file no longer matches" "files no longer match"}} the fingerprint recorded when it was published{{end}}{{if .Intact.Missing}}{{if .Intact.Bad}}, and{{else}}:{{end}} {{count .Intact.Missing "file is" "files are"}} missing{{end}}. {{else}}Not checked yet. {{end}}Every published transcript is checked each day against the fingerprint recorded when it was published, so a later edit anywhere would show here.</p>
+  </section>
+
+  <section class="section tight" aria-labelledby="h-nums">
+    <h2 id="h-nums" class="visually-hidden">The record in numbers</h2>
+    <dl class="figures">
+      <div><dt>Sessions</dt><dd>{{num .Sessions}}</dd></div>
+      <div><dt>Prompts</dt><dd>{{num .Prompts}}</dd></div>
+      <div><dt>Redactions</dt><dd>{{num .Redacted}}<small>Each marked where it was</small></dd></div>
+      <div><dt>Withheld</dt><dd>{{num .Withheld}}<small>Each still listed</small></dd></div>
+    </dl>
+  </section>
+
+  <section class="section" aria-labelledby="h-list">
+    <div class="section-head"><h2 id="h-list">Sessions, newest first</h2><a href="/prompts/sessions.json">Download the list of every session</a></div>
+    <form class="filters" method="get" action="/prompts" role="search" aria-label="Filter sessions">
+      <div class="field grow"><label for="q">Search every prompt</label><input id="q" name="q" type="search" value="{{.Q}}" placeholder="For example, link previews"></div>
+      <div class="field"><span class="legend" id="l-who">Who</span>
+        <div class="seg" role="group" aria-labelledby="l-who">
+          {{range .Who}}<button type="submit" name="who" value="{{.Value}}" aria-pressed="{{.On}}">{{.Label}}</button>{{end}}
+        </div>
+      </div>
+      <div class="field"><label for="days">Period</label>
+        <select id="days" name="days" data-autosubmit>{{range .Periods}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      </div>
+      <label class="toggle"><input type="checkbox" name="redacted" value="1" data-autosubmit{{if .OnlyRedacted}} checked{{end}}>Only sessions with redactions</label>
+      {{range .Who}}{{if .On}}{{if .Value}}<input type="hidden" name="who" value="{{.Value}}">{{end}}{{end}}{{end}}
+      <button type="submit" class="apply">Show</button>
+    </form>
+    <p class="result-count" aria-live="polite">Showing {{count .Shown "session" "sessions"}}{{if eq .Shown 500}}, the newest 500{{end}}</p>
+
+    {{if .Rows}}
+    <div class="panel table-panel">
+      <table class="sessions">
+        <thead><tr><th scope="col">Date</th><th scope="col">Session</th><th scope="col">Who</th><th scope="col" class="num">Prompts</th><th scope="col" class="num">Output tokens</th><th scope="col" class="num">Redactions</th></tr></thead>
+        <tbody>
+          {{range .Rows}}
+          <tr{{if .Withheld}} class="withheld"{{end}}>
+            <td class="when"><time datetime="{{iso .Started}}">{{shortDay .Started}}</time></td>
+            <td class="title">{{if .Withheld}}<span class="chip info"><span class="g" aria-hidden="true">◑</span>Withheld</span><small>{{withheldWords .Withheld}}</small>{{else}}<a href="/prompts/s/{{.ID}}">{{.Title}}</a>{{if .Link}}<small>About <a href="{{.Link}}">{{linkLabel .Link}}</a>{{if .LinkTitle}}: {{.LinkTitle}}{{end}}</small>{{end}}{{end}}</td>
+            <td>{{.Contributor}}</td>
+            <td class="num" data-unit="{{plural .Prompts "prompt" "prompts"}}">{{num .Prompts}}</td>
+            <td class="num{{if not .OutTokens}} zero{{end}}" data-unit="output tokens">{{if .OutTokens}}{{num (deref .OutTokens)}}{{else}}Not counted{{end}}</td>
+            <td class="num{{if not .Redactions}} zero{{end}}" data-unit="{{plural .Redactions "redaction" "redactions"}}">{{num .Redactions}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<p class="muted">No sessions match.</p>{{end}}
+  </section>
+
+  <section class="section" aria-labelledby="h-rules">
+    <h2 id="h-rules">What is published, removed and held back</h2>
+    <dl class="legend-list">
+      <div><dt>Published</dt><dd>Every prompt, every reply and every command the AI ran, exactly as they happened.</dd></div>
+      <div><dt>Removed</dt><dd>Passwords, keys and tokens, and email addresses. Each one is replaced by a marked note saying what kind of thing was there. If a check finds a secret, nothing is published until it is removed.</dd></div>
+      <div><dt>Held back</dt><dd>A session whose text could cause harm, such as one about a security fix. It still appears in the list, with the reason it is held back.</dd></div>
+    </dl>
+    <p class="small muted rules-note">Output tokens were not counted per session before the record moved to Eleven's code host. Sessions from then on carry their count.{{if not .AmadanOn}} Reading the record from the code host is not switched on yet.{{else if not .AmadanLast.IsZero}} Last read from the code host {{ago .AmadanLast $.Now}}.{{end}}</p>
+  </section>
+{{end}}{{end}}
+{{define "foot"}}<p>The record lives with the code, on Eleven's code host. This page reads it every hour.</p>{{end}}

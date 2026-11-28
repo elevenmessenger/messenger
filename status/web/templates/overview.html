@@ -1,0 +1,101 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 The status overview: "is Eleven working right now?" before anything else. -->
+  <section class="lead" aria-labelledby="state">
+    {{template "chip" .Lead.Chip}}
+    <h1 id="state">{{.Lead.Headline}}</h1>
+    {{if .Lead.Then}}<p class="then">{{.Lead.Then}}{{if .Lead.Strong}} <strong>{{.Lead.Strong}}</strong>{{end}}</p>{{end}}
+    {{if .Lead.HasChecks}}<p class="checked">Checked {{ago .Lead.Checked $.Now}}, at {{hm .Lead.Checked}} GMT on {{longDate .Lead.Checked}}. Checks run every 5 minutes from outside the servers they test.</p>{{end}}
+  </section>
+
+  <section class="section" aria-labelledby="h-90">
+    <div class="section-head">
+      <h2 id="h-90">The last 90 days</h2>
+      <p class="muted">{{if eq .PassRate "No checks"}}No checks recorded yet{{else}}{{.PassRate}} of all checks passed{{end}}</p>
+    </div>
+    <div class="panel calm-panel">
+      {{template "calm" (calmArgs .Calm true (print "Daily results for all services over 90 days. " .Calm.Summary))}}
+      {{template "calmKey" .Calm}}
+      <p class="small muted calm-sum">{{.Calm.Summary}}</p>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="h-services">
+    <div class="section-head">
+      <h2 id="h-services">Services</h2>
+      <p class="muted">Uptime is the share of checks passed in 90 days</p>
+    </div>
+    <ul class="services panel">
+      {{range .Services}}
+      <li{{if .Problem}} class="problem{{if eq .State "down"}} is-bad{{end}}"{{end}}>
+        <div class="name"><a href="/service/{{.Slug}}">{{.Name}}</a><p>{{.Blurb}}</p></div>
+        {{template "chip" .Chip}}
+        <div class="spark">{{template "calm" (calmArgs .Calm false "")}}</div>
+        <div class="pct"><b>{{.Uptime}}</b>uptime</div>
+      </li>
+      {{end}}
+    </ul>
+  </section>
+
+  <section class="section" aria-labelledby="h-problems">
+    <div class="section-head">
+      <h2 id="h-problems">Recent problems</h2>
+      <a href="/problems">Every problem on record</a>
+    </div>
+    {{if .Problems}}
+    <ol class="events">
+      {{range .Problems}}
+      <li>
+        <time datetime="{{iso .Started}}">{{dayHM .Started}}</time>
+        <div><h3><a class="plain" href="/service/{{.Slug}}">{{.Title}}</a> {{template "chip" .Chip}}</h3>
+        <p>{{.Body}}{{if .NoteText}} {{.NoteText}}{{end}}</p></div>
+      </li>
+      {{end}}
+    </ol>
+    {{else}}
+    <p class="muted">No problems in the last 30 days.</p>
+    {{end}}
+  </section>
+
+  <section class="section" aria-labelledby="h-spaces">
+    <div class="section-head">
+      <h2 id="h-spaces">Spaces right now</h2>
+      <p class="muted">Counts only. No space is ever named here.</p>
+    </div>
+    <dl class="figures">
+      <div><dt>Spaces</dt><dd class="unknown">Not reported yet</dd></div>
+      <div><dt>Awake now</dt><dd class="unknown">Not reported yet</dd></div>
+      <div><dt>On the newest version</dt><dd class="unknown">Not reported yet</dd></div>
+      <div><dt>Room for new spaces</dt><dd><span class="chip none"><span class="g" aria-hidden="true">○</span>Not reported yet</span></dd></div>
+    </dl>
+    <p class="small muted figures-note">The hosting platform does not yet offer a read-only view of these counts, so this site shows nothing rather than a guess.</p>
+  </section>
+
+  <section class="section" aria-labelledby="h-record">
+    <div class="section-head">
+      <h2 id="h-record">The public record</h2>
+      <p class="muted">Who changed what, how it was built, what it cost the planet</p>
+    </div>
+    <div class="record">
+      <a class="card" href="/access">
+        <h3>Access ledger</h3>
+        <span class="stat">{{count .Record.Changes "change" "changes"}}</span>
+        <p>Hands-on changes to the live service in the last 30 days.</p>
+        <span>{{if .Record.Missing}}<span class="chip warn"><span class="g" aria-hidden="true">!</span>{{count .Record.Missing "has" "have"}} no reason</span>{{else}}<span class="chip ok"><span class="g" aria-hidden="true">✓</span>Every change has a reason</span>{{end}}</span>
+      </a>
+      <a class="card" href="/prompts">
+        <h3>Prompt ledger</h3>
+        <span class="stat">{{count .Record.Sessions "session" "sessions"}}</span>
+        <p>Every AI session behind the code, published whole with secrets removed.</p>
+        <span>{{template "intactChip" .Record.Intact}}</span>
+      </a>
+      <a class="card" href="/carbon">
+        <h3>Carbon tally</h3>
+        <span class="stat">{{kg .Record.CarbonKg}} CO₂e</span>
+        <p>The estimated cost of the AI used to build Eleven so far.</p>
+        <span><span class="chip info"><span class="g" aria-hidden="true">≈</span>Estimate, updated hourly</span></span>
+      </a>
+    </div>
+  </section>
+{{end}}{{end}}
+{{define "foot"}}<p>This site runs apart from the services it reports on, so it stays up when they are down.</p>
+  <p>It never names a space, a member or a message.</p>{{end}}

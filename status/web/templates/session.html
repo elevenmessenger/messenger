@@ -1,0 +1,33 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 Reading one session: prompts shown open, replies and commands folded. -->
+  <section class="lead" aria-labelledby="state">
+    <p class="crumb"><a href="/prompts">Prompt ledger</a> <span aria-hidden="true">/</span> One session</p>
+    <h1 id="state" class="after-crumb session-title">{{.Title}}</h1>
+    <p class="then">{{.Row.Contributor}}, {{longDate .Row.Started}}, {{hm .Row.Started}} to {{if ne (longDate .Row.Started) (longDate .Row.Ended)}}{{longDate .Row.Ended}}, {{end}}{{hm .Row.Ended}} GMT. {{count .Row.Prompts "prompt" "prompts"}}{{if .Row.Redactions}}, {{count .Row.Redactions "redaction" "redactions"}}{{end}}.{{if .Row.Models}} Model: {{.Row.Models}}.{{end}}</p>
+    {{if .Row.Link}}<p class="checked">About <a href="{{.Row.Link}}">{{linkLabel .Row.Link}}</a>{{if .Row.LinkTitle}}: {{.Row.LinkTitle}}{{end}}</p>{{end}}
+  </section>
+
+  <section class="section" aria-labelledby="h-read">
+    {{if .Row.Withheld}}
+    <h2 id="h-read">This session is withheld</h2>
+    <p class="measure muted">{{.WithheldText}}</p>
+    {{else}}
+    <div class="section-head"><h2 id="h-read">The session</h2><p class="muted">Prompts are shown open. Replies and commands are folded.</p></div>
+    {{if .Turns}}
+    <article class="panel viewer">
+      <ol class="turns">
+        {{range .Turns}}
+        {{if eq .Kind "prompt"}}<li class="turn prompt"><div class="by">Prompt {{num .N}}</div><div class="text">{{.Text}}</div></li>
+        {{else if eq .Kind "reply"}}<li class="turn"><details><summary>Reply, {{count .Words "word" "words"}}</summary><div class="text">{{.Text}}</div></details></li>
+        {{else}}<li class="turn"><details><summary>Ran {{count (len .Tools) "command" "commands"}}</summary><ul class="tools">{{range .Tools}}<li><code>{{.}}</code></li>{{end}}</ul></details></li>
+        {{end}}
+        {{end}}
+      </ol>
+      {{if .Cut}}<p class="small muted cut-note">This view shows the first {{num (len .Turns)}} turns.</p>{{end}}
+    </article>
+    {{else}}<p class="muted">Nothing to show for this session.</p>{{end}}
+    {{if .Row.Transcript}}<p class="download"><a href="/{{.Row.Transcript}}">Download the whole session as it was published</a> (JSON lines)</p>{{end}}
+    {{end}}
+  </section>
+{{end}}{{end}}
+{{define "foot"}}<p>The record lives with the code, on Eleven's code host. This page reads it every hour.</p>{{end}}

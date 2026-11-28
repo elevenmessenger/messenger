@@ -254,7 +254,7 @@
       if (box.source === "probe") {
         const note = document.createElement("p");
         note.className = "probe-note";
-        note.textContent = "Seen from another box in the mesh — this box’s own report appears once it runs the collector.";
+        note.textContent = "Port 22 is checked from outside by the status site, which connects and never logs in." + (box.posture_as_of ? " The other settings are this box’s own last report, from " + new Date(box.posture_as_of).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) + "." : "");
         li.appendChild(note);
       } else if (box.source === "self-reported") {
         const note = document.createElement("p");

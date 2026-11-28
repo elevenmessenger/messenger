@@ -1,0 +1,17 @@
+{{define "content"}}
+  <!-- 🤖 Every problem the checks have recorded, newest first. -->
+  <section class="lead" aria-labelledby="state">
+    <p class="crumb"><a href="/">Status</a> <span aria-hidden="true">/</span> Every problem</p>
+    <h1 id="state" class="after-crumb">{{if .Content}}{{count (len .Content) "problem" "problems"}} on record.{{else}}No problems on record.{{end}}</h1>
+    <p class="then">A problem is two or more checks in a row that did not pass. Checks are kept for 100 days.</p>
+  </section>
+  {{if .Content}}
+  <section class="section" aria-labelledby="h-list">
+    <h2 id="h-list" class="visually-hidden">Problems, newest first</h2>
+    <ol class="events">
+      {{range .Content}}<li><time datetime="{{iso .Started}}">{{dayHM .Started}}</time><div><h3><a class="plain" href="/service/{{.Slug}}">{{.Title}}</a> {{template "chip" .Chip}}</h3><p>{{.Body}}{{if .NoteText}} {{.NoteText}}{{end}}</p></div></li>
+      {{end}}
+    </ol>
+  </section>
+  {{end}}
+{{end}}

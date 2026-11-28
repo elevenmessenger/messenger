@@ -1,0 +1,97 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 One service: "is this one working, and has it been?" first, then "what can it see?" -->
+  <section class="lead" aria-labelledby="state">
+    <p class="crumb"><a href="/">Status</a> <span aria-hidden="true">/</span> {{.Svc.Name}}</p>
+    {{if eq .State "ok"}}
+    <h1 id="state" class="after-crumb">{{.Svc.Name}} {{.Svc.Verb true}} working.</h1>
+    <p class="then">{{.Svc.Blurb}}.</p>
+    {{else if eq .State "slow"}}
+    <h1 id="state" class="after-crumb">{{.Svc.Name}} {{.Svc.Verb true}} slow right now.</h1>
+    <p class="then">{{if .Open}}Since {{hm .Open.Started}} GMT, checks have taken up to {{ms .Open.PeakMs}} to answer.{{else}}The last check took {{ms .Last.Ms}} to answer.{{end}}{{if and .Open .Open.NoteText}} <strong>{{.Open.NoteText}}</strong>{{end}}</p>
+    {{else if eq .State "down"}}
+    <h1 id="state" class="after-crumb">{{.Svc.Name}} {{.Svc.Verb true}} down right now.</h1>
+    <p class="then">{{if .Open}}Since {{hm .Open.Started}} GMT, checks{{else}}The last check{{end}} could not get a proper answer from the service.{{if and .Open .Open.NoteText}} <strong>{{.Open.NoteText}}</strong>{{end}}</p>
+    {{else}}
+    <h1 id="state" class="after-crumb">{{.Svc.Name}} has not been checked yet.</h1>
+    <p class="then">{{.Svc.Blurb}}. The first check runs within 5 minutes of this site starting.</p>
+    {{end}}
+    <p class="chip-row">{{template "chip" .Chip}}</p>
+    {{if not .Last.TS.IsZero}}<p class="checked">Last checked {{ago .Last.TS $.Now}}, at {{hm .Last.TS}} GMT. The next check is due at {{hm .Next}} GMT.</p>{{end}}
+  </section>
+
+  <section class="section" aria-labelledby="h-numbers">
+    <h2 id="h-numbers" class="visually-hidden">In numbers</h2>
+    <dl class="figures">
+      <div><dt>Uptime, 90 days</dt><dd>{{.Up90}}</dd></div>
+      <div><dt>Uptime, 30 days</dt><dd>{{.Up30}}</dd></div>
+      <div><dt>Typical response</dt><dd>{{.Median}}<small>{{if .ShowUsual}}Usually {{.Usual}}{{else}}Median of the last hour{{end}}</small></dd></div>
+      <div><dt>Running version</dt><dd>{{if .Build}}<code class="build">{{.Build}}</code>{{if not .BuildSince.IsZero}}<small>Seen since {{longDate .BuildSince}}</small>{{end}}{{else}}<span class="unknown">Not reported</span>{{end}}</dd></div>
+    </dl>
+  </section>
+
+  <section class="section" aria-labelledby="h-90">
+    <div class="section-head"><h2 id="h-90">Every day for 90 days</h2><p class="muted">Days with problems stand taller</p></div>
+    <div class="panel calm-panel">
+      {{template "calm" (calmArgs .Calm true (print .Svc.Name ", daily results over 90 days. " .Calm.Summary))}}
+      {{template "calmKey" .Calm}}
+      <p class="small muted calm-sum">{{.Calm.Summary}}</p>
+    </div>
+  </section>
+
+  {{if .Open}}
+  <section class="section" aria-labelledby="h-updates">
+    <h2 id="h-updates">Updates on this problem</h2>
+    <p class="muted small timeline-note">What the checks found, newest first{{if .Open.Note}}, with notes written by the people working on it{{end}}.</p>
+    <ol class="timeline">
+      {{range $i, $t := reverse .Open.Timeline}}
+      <li{{if eq $i 0}} class="now"{{end}}><time datetime="{{isoUnix $t.TS}}">{{hmUnix $t.TS}} GMT</time><p>{{if $t.Hand}}<span class="who-wrote">Note: </span>{{else}}<span class="who-wrote">Checks: </span>{{end}}{{$t.Text}}</p></li>
+      {{end}}
+    </ol>
+  </section>
+  {{end}}
+
+  <section class="section" aria-labelledby="h-sees">
+    <div class="section-head"><h2 id="h-sees">What this service can see</h2><p class="muted">Messages are end-to-end encrypted. This is exactly what this service handles.</p></div>
+    <div class="panel sees">
+      <div>
+        <h3><span class="chip warn quiet"><span class="g" aria-hidden="true">◐</span>Sees</span></h3>
+        <ul>{{range .Svc.Sees}}<li>{{.}}</li>{{end}}</ul>
+      </div>
+      <div>
+        <h3><span class="chip ok quiet"><span class="g" aria-hidden="true">✓</span>Never sees</span></h3>
+        <ul>{{range .Svc.Never}}<li>{{.}}</li>{{end}}</ul>
+      </div>
+    </div>
+    <p class="small muted system">System name: <code>{{.Svc.System}}</code></p>
+  </section>
+
+  <section class="section" aria-labelledby="h-checks">
+    <div class="section-head"><h2 id="h-checks">Latest checks</h2><p class="muted">A check passes if the service answers within 2 seconds</p></div>
+    {{if .Checks}}
+    <div class="panel table-panel">
+      <table class="checks">
+        <thead><tr><th scope="col">Time (GMT)</th><th scope="col">Result</th><th scope="col" class="num">Response</th></tr></thead>
+        <tbody>
+          {{range .Checks}}<tr{{if .Over}} class="over"{{end}}><td><time datetime="{{iso .TS}}">{{hm .TS}}</time></td><td>{{template "chip" .Chip}}</td><td class="num">{{.Ms}}</td></tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<p class="muted">No checks yet.</p>{{end}}
+  </section>
+
+  {{if .Past}}
+  <section class="section" aria-labelledby="h-past">
+    <h2 id="h-past">Earlier problems</h2>
+    <ol class="events">
+      {{range .Past}}<li><time datetime="{{iso .Started}}">{{dayHM .Started}}</time><div><h3>{{.Title}} {{template "chip" .Chip}}</h3><p>{{.Body}}{{if .NoteText}} {{.NoteText}}{{end}}</p></div></li>
+      {{end}}
+    </ol>
+  </section>
+  {{end}}
+
+  <section class="section" aria-labelledby="h-how">
+    <h2 id="h-how">How it is checked</h2>
+    <p class="measure muted">Every 5 minutes, this site asks the service for its health from a separate machine, the same way your app reaches it. It records whether the service answered, how long it took and which version replied. Nothing else is stored.</p>
+  </section>
+{{end}}{{end}}

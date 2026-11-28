@@ -1,0 +1,90 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 The access ledger: "has anyone touched the live service, and did they say why?" first. -->
+  <section class="lead" aria-labelledby="state">
+    {{if .Missing30}}<span class="chip warn big"><span class="g" aria-hidden="true">!</span>{{count .Missing30 "change has" "changes have"}} no reason</span>
+    {{else}}<span class="chip ok big"><span class="g" aria-hidden="true">✓</span>Every change has a reason</span>{{end}}
+    <h1 id="state">{{if .Total30}}{{count .Total30 "change" "changes"}} to the live service in 30 days.{{if .Missing30}} {{count .Missing30 "has" "have"}} no reason recorded.{{else}} {{if eq .Total30 1}}It has{{else}}All have{{end}} a reason recorded.{{end}}{{else}}No changes to the live service in 30 days.{{end}}</h1>
+    <p class="then">Every time a person changes the live service, it is listed here with who did it and why. A change with no reason stays flagged until one is added.</p>
+    <p class="checked">{{if not .Updated.IsZero}}Updated {{ago .Updated $.Now}}. {{end}}Changes appear here 20 minutes after they end.</p>
+  </section>
+
+  <section class="section tight" aria-labelledby="h-month">
+    <h2 id="h-month" class="visually-hidden">The last 30 days in numbers</h2>
+    <dl class="figures">
+      <div><dt>Changes</dt><dd>{{num .Total30}}</dd></div>
+      <div><dt>People</dt><dd>{{num (len .People)}}{{if .People}}<small>{{joinAnd .People}}</small>{{end}}</dd></div>
+      <div><dt>Shell sessions</dt><dd>{{num .Shell30}}{{if .Shell30}}<small>{{count .Public30 "from the public internet" "from the public internet"}}</small>{{end}}</dd></div>
+      <div><dt>Withheld for now</dt><dd>{{num .Withheld30}}{{if .Until}}<small>Reason due by {{.Until}}</small>{{end}}</dd></div>
+    </dl>
+  </section>
+
+  <section class="section" aria-labelledby="h-list">
+    <div class="section-head"><h2 id="h-list">Every change, newest first</h2></div>
+
+    <form class="filters" method="get" action="/access" role="search" aria-label="Filter changes">
+      <div class="field grow"><label for="q">Search</label><input id="q" name="q" type="search" value="{{.Q}}" placeholder="A word in the change or its reason"></div>
+      <div class="field"><span class="legend" id="l-who">Who</span>
+        <div class="seg" role="group" aria-labelledby="l-who">
+          {{range .Who}}<button type="submit" name="who" value="{{.Value}}" aria-pressed="{{.On}}">{{.Label}}</button>{{end}}
+        </div>
+      </div>
+      <div class="field"><label for="kind">Kind</label>
+        <select id="kind" name="kind" data-autosubmit>{{range .Kinds}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      </div>
+      <div class="field"><label for="days">Period</label>
+        <select id="days" name="days" data-autosubmit>{{range .Periods}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      </div>
+      <label class="toggle"><input type="checkbox" name="missing" value="1" data-autosubmit{{if .OnlyMissing}} checked{{end}}>Only changes with no reason</label>
+      {{range .Who}}{{if .On}}{{if .Value}}<input type="hidden" name="who" value="{{.Value}}" data-keep>{{end}}{{end}}{{end}}
+      <button type="submit" class="apply">Show</button>
+    </form>
+    <p class="result-count" aria-live="polite">Showing {{count .Shown "change" "changes"}}</p>
+
+    <div id="ledger">
+      {{range .Days}}
+      <div class="day"><h3>{{.Heading}}</h3>
+        <ol class="rows panel">
+          {{range .Rows}}
+          <li{{if .Missing}} class="missing"{{end}}>
+            <time class="t" datetime="{{iso .TS}}">{{hm .TS}}</time><span class="who">{{.Actor}}</span>
+            <div class="what"><b>{{.Action}}{{if .Span}}, {{.Span}}{{end}}</b>{{if .Where}}<div class="where">{{.Where}}</div>{{end}}{{if .KeyList}}<div class="keys">{{plural (len .KeyList) "Key" "Keys"}}: {{range $i, $k := .KeyList}}{{if $i}}, {{end}}<code>{{$k}}</code>{{end}}. Values are never published.</div>{{end}}{{if or .ViaChip .ViaText}}<div class="via">{{if .ViaChip}}{{template "chip" .ViaChip}}{{else}}<span class="via-txt">{{.ViaText}}</span>{{end}}</div>{{end}}</div>
+            <div class="why"><span class="lbl">Why</span>{{if .Withheld}}<span class="chip info"><span class="g" aria-hidden="true">◑</span>Withheld for {{.Withheld}}</span><p class="small muted">{{if .Until}}The full reason will be published by {{.Until}}.{{else}}The access stays on the record; only the reason is held back.{{end}}</p>{{else if .Missing}}<span class="chip warn"><span class="g" aria-hidden="true">!</span>No reason recorded</span><p>Flagged since {{longDate .FlaggedSince}}. The reason is added as a reviewed note.</p>{{else}}{{.Why}}{{range .RefLinks}} <a href="{{.URL}}">{{.Text}}</a>{{end}}{{end}}</div>
+          </li>
+          {{end}}
+        </ol>
+      </div>
+      {{else}}
+      <p class="muted">No changes match.</p>
+      {{end}}
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="h-trust">
+    <h2 id="h-trust">What this record can and can't prove</h2>
+    <div class="stack">
+      <details class="explain">
+        <summary>Where these rows come from</summary>
+        <p>Shell sessions on the old router server were recorded by that server itself: who connected, when, for how long, and whether it was through the admin tunnel or the public internet. Never what was typed. The reason is a note the person wrote, reviewed in the open before it was published.</p>
+        <p>Shell sessions on today's fleet server, and changes made through the hosting platform's console or command line, are recorded by hand by the person who made them. The platform keeps its own activity log of every console and command-line action, with the note typed alongside it; this list will read that log directly once the platform can export it.</p>
+      </details>
+      <details class="explain">
+        <summary>What is never published</summary>
+        <p>Email addresses, the names of spaces, secret values and anything typed in a session. A secret change shows only its name. People appear by the name on our public operator list.</p>
+      </details>
+      <details class="explain">
+        <summary>Limits</summary>
+        <p>This is transparency, not tamper-proof evidence. Someone with full control of a server could stop it reporting, and a change recorded by hand depends on the person recording it. What it gives you is a standing public record that real work has to keep up with: a change with no reason is flagged, and a change held back for security still appears.</p>
+      </details>
+    </div>
+  </section>
+
+  {{if .ArchiveCount}}
+  <section class="section" aria-labelledby="h-archive">
+    <h2 id="h-archive" class="visually-hidden">Earlier records</h2>
+    <div class="panel archive">
+      <p><strong>Before the move to Carloku.</strong> {{count .ArchiveCount "shell session" "shell sessions"}} on the old router server, from {{monthName .ArchiveFrom}} to {{monthName .ArchiveTo}} {{.ArchiveTo.Year}}, kept as they were published. They are in the list above too.</p>
+      <a href="/ssh.html">See the earlier record</a>
+    </div>
+  </section>
+  {{end}}
+{{end}}{{end}}

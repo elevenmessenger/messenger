@@ -9,6 +9,7 @@
 #   ./deploy/ops carloku bots   [app] --space <host> [--bots-app <a>] [--place fleet/<f>]   (LCHAT_ADMIN_TOKEN=<the space's>)
 #   ./deploy/ops carloku fleet  <verb> …   (our own boxes as a Carloku fleet — ops-carloku-fleet.sh)
 #   ./deploy/ops carloku service <verb> <svc> …   (a sibling service onto its own app — ops-carloku-service.sh)
+#   ./deploy/ops carloku status-site <verb> …      (the status site's own app — ops-carloku-status.sh)
 #
 # app defaults to `proving`, the throwaway proving-ground space.
 #
@@ -33,11 +34,12 @@ ACCOUNT="${CARLOKU_ACCOUNT:-eleven}"
 SCRATCH_APPS="${CARLOKU_SCRATCH_APPS:-proving proving-bots}"
 
 die() { echo "ops carloku: $*" >&2; exit 1; }
-usage() { sed -n '7,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 [ "$cmd" = fleet ] && exec "$here/ops-carloku-fleet.sh" "$@"
 [ "$cmd" = service ] && exec "$here/ops-carloku-service.sh" "$@"
+[ "$cmd" = status-site ] && exec "$here/ops-carloku-status.sh" "$@"
 APP="proving" LABEL="" SPACE="" BOTS_APP="" PLACE=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -69,6 +71,7 @@ case "$APP" in
   eleven-push)    PKG=./push;   PROBE=healthz ;;
   eleven-home)    PKG=./home;   PROBE=healthz ;;
   eleven-connect) PKG=./broker; PROBE=healthz ;;
+  eleven-status)  PKG=./status; PROBE=healthz ;;
   eleven-links|eleven-fetch|eleven-cloud) PROBE=healthz ;;
 esac
 running_build() {  # running_build <host> — the build the process itself reports

@@ -37,6 +37,32 @@ File name: `YYYY-MM-DD-<slug>.json` (like a changelog entry's name), e.g.
   join will miss.
 - `refs` — PR/issue URLs or numbers the session's work landed in; may be empty.
 
+🤖 **For the access ledger on the eleven-status app** (`docs/status.md § The
+status app`), an entry is also how a change no collector sees gets on the
+record: a shell session on kepler or a dev box, or a Carloku console/CLI
+change, until the platform exports its Activity log. An entry that matches no
+collected session becomes a row of its own. These optional fields shape it:
+
+```json
+{
+  "kind": "settings",
+  "what": "Set 2 secrets on New spaces",
+  "where": "eleven-cloud",
+  "via": "cli",
+  "keys": ["LCHAT_STRIPE_PRICES", "LCHAT_STRIPE_PORTAL_CONFIG"],
+  "until": "2026-12-06"
+}
+```
+
+- `kind` — `shell` (the default), `release`, `settings` or `run`.
+- `what` — the change in plain words; without it a row reads "Shell session,
+  recorded by hand", or "Shell session on <where>".
+- `where` — a service name, `a space` (space names are never published), or
+  for a shell session the box in plain words ("a fleet server").
+- `via` — `admin-tunnel`, `public`, `console` or `cli`.
+- `keys` — setting or secret **names** only. Never a value.
+- `until` — for a `"(withheld: security)"` entry, the date its reason is due.
+
 ## The redaction bar (mirrors the prompt registry's)
 
 These entries are public forever. PR review is the redaction gate — reviewers

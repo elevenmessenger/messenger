@@ -108,6 +108,16 @@ resource "dnsimple_zone_record" "status" {
   type      = "CNAME"
   value     = aws_cloudfront_distribution.status.domain_name
   ttl       = 300
+
+  # 🤖 The status site is moving to the eleven-status Carloku app
+  # (docs/status.md § The status app). `./deploy/ops carloku status-site
+  # cutover` repoints this CNAME at the platform and `rollback` points it
+  # back here, so tofu creates the record but never fights the verb over
+  # where it points. The distribution and bucket stay: they are the archive
+  # the app copies from.
+  lifecycle {
+    ignore_changes = [value, ttl]
+  }
 }
 
 output "status_domain_url" {
