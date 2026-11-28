@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -62,7 +63,34 @@ func (c *carlokuClient) configURL(environment string) string {
 	return u
 }
 
+// carlokuError is a refusal from the console: its status and message, so
+// callers can tell "already exists" or "no capacity" from a failure.
+type carlokuError struct {
+	Method string
+	Status int
+	Msg    string
+	Code   string
+}
+
+func (e *carlokuError) Error() string {
+	return fmt.Sprintf("carloku %s: HTTP %d %s", e.Method, e.Status, e.Msg)
+}
+
+func carlokuStatus(err error) int {
+	var ce *carlokuError
+	if errors.As(err, &ce) {
+		return ce.Status
+	}
+	return 0
+}
+
 func (c *carlokuClient) do(method, u string, body any, out any) error {
+	return c.doMsg(method, u, "", body, out)
+}
+
+// doMsg is do with an activity message, which the console records beside the
+// change (a delete takes it as a header; a body carries its own).
+func (c *carlokuClient) doMsg(method, u, message string, body any, out any) error {
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -75,6 +103,9 @@ func (c *carlokuClient) do(method, u string, body any, out any) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	if message != "" {
+		req.Header.Set("X-Carlos-Message", message)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -84,12 +115,14 @@ func (c *carlokuClient) do(method, u string, body any, out any) error {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
+	// Any 2xx: a create answers 201, a delete on a claims console 202.
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var e struct {
 			Error string `json:"error"`
+			Code  string `json:"code"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		return fmt.Errorf("carloku %s: HTTP %d %s", method, resp.StatusCode, e.Error)
+		return &carlokuError{Method: method, Status: resp.StatusCode, Msg: e.Error, Code: e.Code}
 	}
 	if out != nil {
 		return json.Unmarshal(raw, out)
@@ -107,6 +140,10 @@ type carlokuConfig struct {
 	Version      string       `json:"version"`
 	Environments []string     `json:"environments"`
 	Vars         []carlokuVar `json:"vars"`
+	// The key secrets for this app are sealed to, and the account sqid they
+	// are bound to (present = seal v2). Public material: it only encrypts.
+	SecretsPubkey  string `json:"secrets_pubkey"`
+	SecretsAccount string `json:"secrets_account"`
 }
 
 // bundles lists the app's named settings bundles (the default bundle's GET
@@ -133,19 +170,135 @@ func (c *carlokuClient) bundle(environment string) (carlokuConfig, error) {
 // ifVersion (Carloku answers 412 otherwise, and nothing is written). A plain
 // set replaces a sealed secret of the same name in the same write.
 func (c *carlokuClient) setPlain(environment, ifVersion string, vars map[string]string) error {
-	set := make(map[string]map[string]string, len(vars))
-	for k, v := range vars {
+	return c.setVars(environment, ifVersion, "cloud: plan update", vars, nil)
+}
+
+// ---- create and delete (docs/cloud-on-carloku.md § Create and delete) -----
+
+// errCarlokuBundleExists: a create found the bundle name already taken (a
+// sqid equal to a custom label). The caller burns the id and tries another.
+var errCarlokuBundleExists = errors.New("carloku: a settings bundle with that name already exists")
+
+// errCarlokuNoCapacity: the platform has no room (503) or the account's plan
+// cap is reached (409 code "cap"). Answered to home as at_capacity.
+var errCarlokuNoCapacity = errors.New("carloku: no capacity for another instance")
+
+// sealer reads the app's sealing key from the default bundle's GET. One per
+// create: the key can be replaced on the console, and a stale one would seal
+// values no box opens (the console refuses those anyway, by sealed_to).
+func (c *carlokuClient) sealer() (*carlokuSealer, error) {
+	var cfg carlokuConfig
+	if err := c.do("GET", c.configURL(""), nil, &cfg); err != nil {
+		return nil, err
+	}
+	if cfg.SecretsPubkey == "" {
+		return nil, errors.New("carloku: the console serves no secrets key for this app (is its fleet keyless?)")
+	}
+	return newCarlokuSealer(cfg.SecretsPubkey, cfg.SecretsAccount, c.app)
+}
+
+// setVars writes plain values and sealed secrets into one bundle in one CAS
+// write: ifVersion "none" creates it (and fails closed if it exists), a
+// version updates it only if unchanged, "" writes unconditionally. Secrets
+// arrive in plaintext and are sealed here; nothing plaintext is sent.
+func (c *carlokuClient) setVars(environment, ifVersion, message string, plain, secrets map[string]string) error {
+	set := make(map[string]map[string]string, len(plain)+len(secrets))
+	for k, v := range plain {
 		set[k] = map[string]string{"kind": "env", "value": v}
 	}
-	body := map[string]any{
-		"environment": environment,
-		"set":         set,
-		"message":     "cloud: plan update",
+	if len(secrets) > 0 {
+		sl, err := c.sealer()
+		if err != nil {
+			return err
+		}
+		fp := sl.fingerprint()
+		for k, v := range secrets {
+			env, err := sl.seal(v)
+			if err != nil {
+				return fmt.Errorf("seal %s: %w", k, err)
+			}
+			set[k] = map[string]string{"kind": "secret", "envelope": env, "sealed_to": fp}
+		}
 	}
+	body := map[string]any{"environment": environment, "set": set, "message": message}
 	if ifVersion != "" {
 		body["if_version"] = ifVersion
 	}
-	return c.do("PUT", c.configURL(""), body, nil)
+	err := c.do("PUT", c.configURL(""), body, nil)
+	if ifVersion == "none" && carlokuStatus(err) == http.StatusPreconditionFailed {
+		return errCarlokuBundleExists
+	}
+	return err
+}
+
+// createBundle makes a new space's bundle; errCarlokuBundleExists if taken.
+func (c *carlokuClient) createBundle(environment string, plain, secrets map[string]string) error {
+	return c.setVars(environment, "none", "cloud: new space", plain, secrets)
+}
+
+// clearBundle unsets every key in one bundle. Carloku has no door to delete
+// a bundle, so an emptied one is what's left. An absent or empty bundle is
+// already clear.
+func (c *carlokuClient) clearBundle(environment string) error {
+	if environment == "" {
+		return errors.New("carloku: refusing to clear the default bundle")
+	}
+	cfg, err := c.bundle(environment)
+	if err != nil {
+		return err
+	}
+	if len(cfg.Vars) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(cfg.Vars))
+	for _, v := range cfg.Vars {
+		keys = append(keys, v.Key)
+	}
+	return c.do("PUT", c.configURL(""), map[string]any{
+		"environment": environment, "unset": keys,
+		"if_version": cfg.Version, "message": "cloud: space deleted",
+	}, nil)
+}
+
+func (c *carlokuClient) instancesURL(host string) string {
+	u := c.base + "/api/cli/apps/" + url.PathEscape(c.account) + "/" + url.PathEscape(c.app) + "/instances"
+	if host != "" {
+		u += "/" + url.PathEscape(host)
+	}
+	return u
+}
+
+// createInstance writes the instance record bound to its bundle, the same
+// call `carlos instances create --environment` makes.
+func (c *carlokuClient) createInstance(host, environment, channel string) error {
+	err := c.do("POST", c.instancesURL(""), map[string]any{
+		"host": host, "channel": channel, "environment": environment,
+		"message": "cloud: new space",
+	}, nil)
+	var ce *carlokuError
+	if errors.As(err, &ce) && (ce.Status == http.StatusServiceUnavailable || (ce.Status == http.StatusConflict && ce.Code == "cap")) {
+		return errCarlokuNoCapacity
+	}
+	return err
+}
+
+// instanceExists reads one instance record.
+func (c *carlokuClient) instanceExists(host string) (bool, error) {
+	err := c.do("GET", c.instancesURL(host), nil, nil)
+	if carlokuStatus(err) == http.StatusNotFound {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// deleteInstance retires the record; the box stops serving it and keeps its
+// parked copy. Already gone is success (the door is idempotent anyway).
+func (c *carlokuClient) deleteInstance(host string) error {
+	err := c.doMsg("DELETE", c.instancesURL(host), "cloud: space deleted", nil, nil)
+	if carlokuStatus(err) == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 // carlokuLabel is the bundle a space would have: its host's first label.
