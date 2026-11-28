@@ -115,7 +115,15 @@ func (s *cloudServer) pushMeterToken(id int64, host string) {
 		log.Printf("cloud: meter token %s: %v", host, err)
 		return
 	}
-	if err := s.controlSetMeter(host, s.usageURL, token); err != nil {
+	if label := carlokuLabel(host); s.carlokuBundles()[label] {
+		// On Carloku: sealed into the space's bundle, which restarts it.
+		if err := s.carloku.setVars(label, "", "cloud: meter token",
+			map[string]string{"LCHAT_METER_URL": s.usageURL},
+			map[string]string{"LCHAT_METER_TOKEN": token}); err != nil {
+			log.Printf("cloud: meter token push %s: %v (sweep will retry)", host, err)
+			return
+		}
+	} else if err := s.controlSetMeter(host, s.usageURL, token); err != nil {
 		log.Printf("cloud: meter token push %s: %v (sweep will retry)", host, err)
 		return
 	}

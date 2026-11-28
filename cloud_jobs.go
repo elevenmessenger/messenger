@@ -57,7 +57,16 @@ func envJSON(name string) (string, error) {
 // LCHAT_CLOUD_MAX_SPACES counts every ledger row, the caller's just-allocated
 // pending row included, so the cap is reached when the count exceeds it.
 // Answers in controlCreate's shape, so callers map a 503 to at_capacity.
-func (s *cloudServer) provision(host, entitlement, name string) (int, map[string]any, error) {
+func (s *cloudServer) provision(id int64, host, entitlement, name string) (int, map[string]any, error) {
+	if s.creationPaused {
+		log.Printf("cloud: creation paused — refusing %s", host)
+		return http.StatusServiceUnavailable, map[string]any{"error": "at_capacity"}, nil
+	}
+	return s.provisionUnpaused(id, host, entitlement, name)
+}
+
+// provisionUnpaused is provision past the pause switch: the admin drill.
+func (s *cloudServer) provisionUnpaused(id int64, host, entitlement, name string) (int, map[string]any, error) {
 	if s.maxSpaces > 0 {
 		n, err := s.db.countSpaces()
 		if err != nil {
@@ -67,6 +76,9 @@ func (s *cloudServer) provision(host, entitlement, name string) (int, map[string
 			log.Printf("cloud: at the space cap (%d rows, LCHAT_CLOUD_MAX_SPACES=%d) — refusing %s", n, s.maxSpaces, host)
 			return http.StatusServiceUnavailable, map[string]any{"error": "at_capacity"}, nil
 		}
+	}
+	if s.carlokuProv != nil {
+		return s.provisionCarloku(id, host, entitlement, name)
 	}
 	return s.controlCreate(host, entitlement, name)
 }

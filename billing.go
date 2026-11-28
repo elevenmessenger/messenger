@@ -463,7 +463,7 @@ func (s *cloudServer) claimCreateHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	host := slug + "." + s.baseDomain
-	status, body, err := s.provision(host, entPaid, row.PendingName)
+	status, body, err := s.provision(id, host, entPaid, row.PendingName)
 	if err != nil || status != http.StatusCreated {
 		log.Printf("cloud: claim-create control for %s (id %d): status %d, %v", host, id, status, err)
 		writeControlErr(w, http.StatusBadGateway, "claim_failed", claimRetryMsg)
@@ -475,9 +475,15 @@ func (s *cloudServer) claimCreateHandler(w http.ResponseWriter, r *http.Request)
 	log.Printf("cloud: claim-create provisioned %s (id %d, caller %.8s…)", host, id, callerID)
 	// One person so far (the creator) — the meter sweep grows a per-seat quota
 	// as members join.
-	s.pushQuota(id, host, entPaid, sess.Metadata["tier"], 1)
-	if s.usageURL != "" {
-		s.pushMeterToken(id, host)
+	if s.carlokuProv != nil {
+		// Born on Carloku with its meter token; the plan (tier, cap) goes
+		// into its bundle from the ledger.
+		s.pushQuotaByID(id)
+	} else {
+		s.pushQuota(id, host, entPaid, sess.Metadata["tier"], 1)
+		if s.usageURL != "" {
+			s.pushMeterToken(id, host)
+		}
 	}
 	if link, _ := body["setup_link"].(string); link != "" {
 		s.storeClaimLink(req.SessionID, link)

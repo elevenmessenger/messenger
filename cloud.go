@@ -156,6 +156,24 @@ type cloudServer struct {
 	// job doors refuse everyone (no platform here).
 	jobsTokenHash [32]byte
 	jobs          cloudJobs
+	// carlokuProv is the instance-role credential (cloud_carloku_create.go):
+	// set = every create (and, with it, every delete of a space that has a
+	// bundle) goes to Carloku instead of controld. Needs carloku too.
+	carlokuProv    *carlokuClient
+	carlokuChannel string // the release channel new spaces follow ("edge")
+	// creationPaused (LCHAT_CLOUD_CREATION_PAUSED=1) refuses every create
+	// with the "try again later" answer. Stopping controld paused creation
+	// before; on the Carloku path controld isn't involved, so this is the
+	// switch (ops creation pause|resume). The admin drill bypasses it.
+	creationPaused bool
+	// push mints and revokes per-space push relay tokens; nil = not configured.
+	push *pushRelay
+	// Test seams for reaching a new space: its base URL, the client, and the
+	// readiness budget. Production: https://<host>, 15s requests, 90s, 2s.
+	spaceBaseFor func(host string) string
+	spaceHTTP    *http.Client
+	readyTimeout time.Duration
+	readyPoll    time.Duration
 	// The AI budget (cloud_budget.go, phase 3): per-model EUR rates, the
 	// per-space monthly allowance, and the fleet-wide monthly pool. All three
 	// unset = measure-only (every flush answers "ok").
@@ -222,6 +240,8 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/admin/tokens/{id}", s.admin(s.revokeTokenHandler))
 	// The free-pool gauge (pool.go) — read-only, operator-facing.
 	mux.HandleFunc("GET /api/pool", s.admin(s.poolHandler))
+	// The operator drill (cloud_drill.go): one real create past the pause.
+	mux.HandleFunc("POST /api/admin/drill/create", s.admin(s.drillCreateHandler))
 	// Scheduled sweeps (cloud_jobs.go): `carlos schedule` on Carloku.
 	mux.HandleFunc("POST /jobs/{name}", s.jobsHandler)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok", buildVersion) })
@@ -364,57 +384,77 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	// The hostname's id: the shared global ledger when configured, else this
 	// space's cloud.db PK (id) — today's behaviour unchanged. On failure the
 	// pending row is rolled back like any other, so no quota slot leaks.
-	hostID, err := s.spaceHostID(r.Context(), id)
-	if err != nil {
-		s.db.deleteSpaceByID(id)
-		log.Printf("cloud: id ledger allocate for id %d: %v", id, err)
-		writeControlErr(w, http.StatusServiceUnavailable, "create_failed", "address allocation is unavailable")
-		return
-	}
-	slug, err := spaceSlug(hostID)
-	if err != nil {
-		s.db.deleteSpaceByID(id)
-		writeControlErr(w, http.StatusInternalServerError, "create_failed", "address generation failed")
-		return
-	}
-	host := slug + "." + s.baseDomain
+	//
+	// On Carloku a sqid can collide with a custom bundle name (team, james…);
+	// the create then fails closed with host_exists, and one retry on a
+	// fresh id (the old one stays spent) gets past it.
+	for attempt := 0; ; attempt++ {
+		hostID, err := s.spaceHostID(r.Context(), id)
+		if err != nil {
+			s.db.deleteSpaceByID(id)
+			log.Printf("cloud: id ledger allocate for id %d: %v", id, err)
+			writeControlErr(w, http.StatusServiceUnavailable, "create_failed", "address allocation is unavailable")
+			return
+		}
+		slug, err := spaceSlug(hostID)
+		if err != nil {
+			s.db.deleteSpaceByID(id)
+			writeControlErr(w, http.StatusInternalServerError, "create_failed", "address generation failed")
+			return
+		}
+		host := slug + "." + s.baseDomain
 
-	status, body, err := s.provision(host, entFree, req.Name)
-	if err != nil {
-		s.db.deleteSpaceByID(id)
-		log.Printf("cloud: control call for %s: %v", host, err)
-		writeControlErr(w, http.StatusBadGateway, "create_failed", "the box's control daemon is unreachable")
+		status, body, err := s.provision(id, host, entFree, req.Name)
+		if err != nil {
+			s.db.deleteSpaceByID(id)
+			log.Printf("cloud: control call for %s: %v", host, err)
+			writeControlErr(w, http.StatusBadGateway, "create_failed", "the box's control daemon is unreachable")
+			return
+		}
+		if status == http.StatusConflict && body["error"] == "host_exists" && attempt == 0 && s.carlokuProv != nil {
+			s.db.deleteSpaceByID(id)
+			var over bool
+			if id, over, err = s.db.allocateSpace(callerID, req.Requester, s.quota); err != nil || over {
+				writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
+				return
+			}
+			continue
+		}
+		switch {
+		case status == http.StatusCreated:
+			if err := s.db.finalizeSpace(id, host); err != nil {
+				// The instance is up but recording its host failed — log loudly; the
+				// requester keeps the space, and the pending row still holds the slot.
+				log.Printf("cloud: ledger finalize for %s (id %d) failed: %v", host, id, err)
+			}
+			log.Printf("cloud: created %s (id %d, caller %.8s…)", host, id, callerID)
+			// On Carloku the plan and the meter token went into the space's
+			// bundle at create (cloud_carloku_create.go); these are controld's.
+			if s.carlokuProv == nil {
+				s.pushQuota(id, host, entFree, "", 0) // insurance cap for a fresh free space (no-op unless caps configured)
+				if s.usageURL != "" {
+					// Meter token from first boot (#858): the usage pipe AND the AI
+					// opt-in channel — a fresh space's onboarding opt-in must not
+					// wait for the sweep to mint its credential.
+					s.pushMeterToken(id, host)
+				}
+			}
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"host":       host,
+				"url":        body["url"],
+				"setup_link": body["setup_link"],
+			})
+		case status == http.StatusServiceUnavailable:
+			// The box is full: relay the stable code with the member-facing message.
+			s.db.deleteSpaceByID(id)
+			writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
+		default:
+			s.db.deleteSpaceByID(id)
+			msg, _ := body["message"].(string)
+			log.Printf("cloud: control create %s: HTTP %d %s", host, status, msg)
+			writeControlErr(w, http.StatusBadGateway, "create_failed", "space creation failed")
+		}
 		return
-	}
-	switch {
-	case status == http.StatusCreated:
-		if err := s.db.finalizeSpace(id, host); err != nil {
-			// The instance is up but recording its host failed — log loudly; the
-			// requester keeps the space, and the pending row still holds the slot.
-			log.Printf("cloud: ledger finalize for %s (id %d) failed: %v", host, id, err)
-		}
-		log.Printf("cloud: created %s (id %d, caller %.8s…)", host, id, callerID)
-		s.pushQuota(id, host, entFree, "", 0) // insurance cap for a fresh free space (no-op unless caps configured)
-		if s.usageURL != "" {
-			// Meter token from first boot (#858): the usage pipe AND the AI
-			// opt-in channel — a fresh space's onboarding opt-in must not
-			// wait for the sweep to mint its credential.
-			s.pushMeterToken(id, host)
-		}
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"host":       host,
-			"url":        body["url"],
-			"setup_link": body["setup_link"],
-		})
-	case status == http.StatusServiceUnavailable:
-		// The box is full: relay the stable code with the member-facing message.
-		s.db.deleteSpaceByID(id)
-		writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
-	default:
-		s.db.deleteSpaceByID(id)
-		msg, _ := body["message"].(string)
-		log.Printf("cloud: control create %s: HTTP %d %s", host, status, msg)
-		writeControlErr(w, http.StatusBadGateway, "create_failed", "space creation failed")
 	}
 }
 
@@ -841,6 +881,21 @@ func runCloud(args []string) {
 	if s.carloku != nil {
 		// ops cloud carloku verify reads this line (deploy/ops-cloud.sh).
 		log.Printf("cloud: carloku plan push on (account %s, app %s)", s.carloku.account, s.carloku.app)
+	}
+	if s.carlokuProv, err = newCarlokuProvisionFromEnv(s.carloku); err != nil {
+		die("cloud: %v", err)
+	}
+	s.carlokuChannel = envOr("LCHAT_CARLOKU_CHANNEL", "edge")
+	s.push = newPushRelayFromEnv()
+	s.creationPaused = os.Getenv("LCHAT_CLOUD_CREATION_PAUSED") == "1"
+	if s.carlokuProv != nil {
+		// ops cloud carloku status reads this line (deploy/ops-cloud.sh).
+		log.Printf("cloud: carloku create on (app %s, channel %s; push tokens %t; demos off on this path)",
+			s.carlokuProv.app, s.carlokuChannel, s.push != nil)
+	}
+	if s.creationPaused {
+		// ops creation status reads this line (deploy/ops-creation.sh).
+		log.Printf("cloud: creation PAUSED (LCHAT_CLOUD_CREATION_PAUSED=1) — every create answers try-again-later")
 	}
 	if tok := os.Getenv("CARLOS_ADMIN_TOKEN"); tok != "" {
 		s.jobsTokenHash = sha256.Sum256([]byte(tok))
