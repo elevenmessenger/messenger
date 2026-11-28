@@ -670,7 +670,7 @@ func (s *Server) accessPage(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Who = []filterOpt{{Value: "", Label: "Everyone", On: who == ""}}
 	for _, a := range actors {
-		v.Who = append(v.Who, filterOpt{Value: a, Label: firstName(a), On: who == a})
+		v.Who = append(v.Who, filterOpt{Value: a, Label: personLabel(a), On: who == a})
 	}
 	v.Kinds = opts(kind, "", "Every kind", "release", "Releases", "settings", "Settings and secrets", "shell", "Shell sessions", "run", "Restarts and commands")
 	v.Periods = opts(days, "7", "Last 7 days", "30", "Last 30 days", "90", "Last 90 days", "all", "Since July 2026")
@@ -1038,4 +1038,13 @@ func linkLabel(u string) string {
 		return "issue " + path.Base(u)
 	}
 	return "a link"
+}
+
+// personLabel is a filter button's word for a person: the first name of a
+// handle ("Paul"), or the whole label when it isn't a name ("Unknown key").
+func personLabel(h string) string {
+	if h == "unknown key" || h == "A contributor" {
+		return capFirst(h)
+	}
+	return firstName(h)
 }
