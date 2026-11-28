@@ -600,3 +600,15 @@ func TestNoEmDashInTemplates(t *testing.T) {
 }
 
 func fsGlob(p string) ([]string, error) { return fs.Glob(webFS, p) }
+
+func TestUntitledSessionsStillHaveWords(t *testing.T) {
+	if title, _ := sessionTitle(registrySession{}); title == "" {
+		t.Fatal("a session with no prompt and no summary has an empty title")
+	}
+	if title, _ := sessionTitle(registrySession{Prompts: 2}); title != "Untitled session" {
+		t.Fatalf("got %q", title)
+	}
+	if personLabel("unknown key") != "Unknown key" || personLabel("Paul Campbell") != "Paul" {
+		t.Fatal("person labels")
+	}
+}

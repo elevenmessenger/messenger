@@ -372,6 +372,14 @@ func sessionTitle(rs registrySession) (title, link string) {
 	if sum == "" {
 		sum = shorten(rs.FirstPrompt, 90)
 	}
+	if sum == "" {
+		// A session with no typed prompt (a resumed or empty one) still
+		// needs words for its link.
+		sum = "A session with no typed prompt"
+		if rs.Prompts > 0 {
+			sum = "Untitled session"
+		}
+	}
 	return sum, link
 }
 

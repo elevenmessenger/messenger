@@ -430,7 +430,7 @@ footer.site-foot p + p { margin-top: 6px; }
   @media (max-width: 760px) { .two { grid-template-columns: 1fr; } }
 
 /* ---------- Additions for the built site ---------- */
-.skip { position: absolute; left: 12px; top: -48px; z-index: 10; background: var(--surface); color: var(--ink); padding: 10px 14px; border-radius: var(--r-sm); border: 2px solid var(--brand); }
+.skip { position: absolute; left: 12px; top: -200px; z-index: 10; background: var(--surface); color: var(--ink); padding: 10px 14px; border-radius: var(--r-sm); border: 2px solid var(--brand); }
 .skip:focus { top: 12px; }
 .calm-panel { padding: 20px 22px 16px; }
 .calm-sum { margin-top: 10px; }
