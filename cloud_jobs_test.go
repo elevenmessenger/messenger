@@ -54,12 +54,12 @@ func TestProvisionSpaceCap(t *testing.T) {
 	insertSpaceRow(t, db, "a.11ch.at", 1000)
 	insertSpaceRow(t, db, "b.11ch.at", 1000) // stands in for the caller's pending row
 	s := &cloudServer{db: db, maxSpaces: 1}
-	status, _, err := s.provision("b.11ch.at", entFree, "")
+	status, _, err := s.provision(2, "b.11ch.at", entFree, "")
 	if err != nil || status != http.StatusServiceUnavailable {
 		t.Fatalf("over the cap: %d %v", status, err)
 	}
 	s.maxSpaces = 2
-	if _, _, err := s.provision("b.11ch.at", entFree, ""); err != errNoControl {
+	if _, _, err := s.provision(2, "b.11ch.at", entFree, ""); err != errNoControl {
 		t.Fatalf("under the cap should reach the create path: %v", err)
 	}
 }

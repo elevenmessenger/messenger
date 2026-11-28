@@ -39,6 +39,15 @@ func (s *cloudServer) createDemoSpace(ctx context.Context, w http.ResponseWriter
 		writeControlErr(w, http.StatusNotImplemented, "demo_unavailable", "demo spaces aren't offered here")
 		return
 	}
+	if s.carlokuProv != nil {
+		// Paul, 2026-11-28: demos stay off on Carloku until platform #1465.
+		// Every Carloku instance replicates and a deleted one keeps its data,
+		// so "no backups, discarded on expiry" (docs/demo-spaces.md) can't
+		// hold. The same answer as a cloud with demos off.
+		log.Printf("cloud: demo refused: demos are off on the Carloku create path until platform #1465 (unreplicated instances) lands")
+		writeControlErr(w, http.StatusNotImplemented, "demo_unavailable", "demo spaces aren't offered here")
+		return
+	}
 	n, err := s.db.countDemos()
 	if err != nil {
 		writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
