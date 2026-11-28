@@ -119,7 +119,7 @@ func (s *cloudServer) demoReapLoop() {
 	}
 	log.Printf("cloud: demo reaper on%s — demos die %s after creation, swept hourly, discarded (no trash archive)", mode, s.demoTTL)
 	for {
-		s.demoReapOnce(time.Now())
+		s.demoJob()
 		time.Sleep(time.Hour)
 	}
 }

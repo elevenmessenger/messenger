@@ -75,7 +75,7 @@ func (s *cloudServer) meterLoop(interval time.Duration) {
 	}
 	log.Printf("cloud: storage meter on — sweeping every %s", interval)
 	for {
-		s.meterOnce()
+		s.meterJob()
 		time.Sleep(interval)
 	}
 }
@@ -235,7 +235,7 @@ func (s *cloudServer) controlSetQuota(host string, quota int64, entitlement stri
 	}
 	req.Header.Set("Authorization", "Bearer "+s.controlToken)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.control.Do(req)
+	resp, err := s.controlDo(req)
 	if err != nil {
 		return err
 	}

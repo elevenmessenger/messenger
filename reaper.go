@@ -191,7 +191,7 @@ func (s *cloudServer) controlStats(host string) (instanceStats, error) {
 		return st, err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.controlToken)
-	resp, err := s.control.Do(req)
+	resp, err := s.controlDo(req)
 	if err != nil {
 		return st, err
 	}
@@ -216,7 +216,7 @@ func (s *cloudServer) reapLoop(interval time.Duration) {
 	}
 	log.Printf("cloud: reaper on%s — reclaims never-claimed spaces older than %s, sweeping every %s", mode, s.reapAfter, interval)
 	for {
-		s.reapOnce(time.Now())
+		s.reapJob() // shares the /jobs/reap lock: never two sweeps at once
 		time.Sleep(interval)
 	}
 }

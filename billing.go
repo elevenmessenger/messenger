@@ -463,7 +463,7 @@ func (s *cloudServer) claimCreateHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	host := slug + "." + s.baseDomain
-	status, body, err := s.controlCreate(host, entPaid, row.PendingName)
+	status, body, err := s.provision(host, entPaid, row.PendingName)
 	if err != nil || status != http.StatusCreated {
 		log.Printf("cloud: claim-create control for %s (id %d): status %d, %v", host, id, status, err)
 		writeControlErr(w, http.StatusBadGateway, "claim_failed", claimRetryMsg)

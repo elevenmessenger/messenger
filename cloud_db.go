@@ -627,6 +627,14 @@ func (db *cloudDB) demosPastTTL(cutoff int64) ([]reapCandidate, error) {
 	return out, rows.Err()
 }
 
+// countSpaces is every ledger row, pending creates included: what
+// LCHAT_CLOUD_MAX_SPACES caps (cloud_jobs.go provision).
+func (db *cloudDB) countSpaces() (int, error) {
+	var n int
+	err := db.sql.QueryRow("SELECT COUNT(*) FROM spaces").Scan(&n)
+	return n, err
+}
+
 // createsSince counts allocations at/after cutoff — the global budget's meter.
 func (db *cloudDB) createsSince(cutoff int64) (int, error) {
 	var n int
