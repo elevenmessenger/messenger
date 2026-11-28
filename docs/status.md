@@ -102,6 +102,66 @@ the status bucket (no third-party request — the privacy line holds), and the
 publish script uploads them *before* the pages so a page is never served
 ahead of its styles or its nav.
 
+## 🤖 The status app (eleven-status)
+
+The site is moving off the S3 bucket and elevenbox's publish timers onto one
+small Go binary, `./status`, run as the Carloku app `eleven-status`. It's the
+same shape as push and home: `--socket`, `--db`, and `GET /healthz` answering
+`ok <build>`. The design is the mockups Paul signed off on 2026-11-28; the
+architecture is the 2026-11-28 tunnel, status and ledgers plan, §2 and §3.
+
+- **Where it runs.** Carloku's **shared** fleet, never fleet `eleven`, so the
+  status page doesn't go dark with kepler. That keeps the old rule that a
+  status page is not served by what it reports on.
+- **Background work is `carlos schedule`**, never a timer in the process.
+  `poll` (every 5 minutes) checks every service from outside. `slow` (hourly)
+  runs the `:22` hardening probe, reads Amadan's ledger, copies the archive
+  until it is complete, and checks the record's integrity once a day. Each
+  tick is a POST with the instance's `CARLOS_ADMIN_TOKEN` as the bearer, so a
+  visitor's POST gets a 401.
+- **Everything is in its SQLite file.** That covers probes (kept 100 days),
+  the problems worked out from them, and the **archive**: every object the
+  old bucket published, gzip-compressed, each with the sha256 of its bytes,
+  served at its old path so old links keep working. The importer reads the
+  bucket's own public address from `status/archive-keys.txt`. The bucket
+  refuses anonymous listing, so `ops carloku status-site archive-keys`
+  rewrites that file. The derived ledgers are rebuilt from the archive and
+  the committed files at every boot and tick.
+- **Pages.** Status (`/`), one service (`/service/<slug>`), every problem
+  (`/problems`), Access (`/access`), Prompts (`/prompts`, a session at
+  `/prompts/s/<id>`) and Carbon (`/carbon`) are rendered on the server with
+  `html/template`. The "More" pages are the committed legacy pages in this
+  directory, served as they are (embedded through `web/status/embed.go`).
+  `hardening.json` now comes from the app's own outside probe.
+- **Problems** are worked out from the checks alone: a problem is two checks
+  in a row that did not pass. It ends at the first of two passing checks. An
+  optional hand-written note in `web/status/incidents/*.json` joins it
+  (`incidents/README.md`). Paul's call was that the page always shows what
+  the checks found, with the note added, never in place of it.
+- **The access ledger** is one list (Paul's call): elevenbox's collected
+  shell sessions joined to their why-entries the way the old page joined
+  them, plus every why-entry no collector saw. Kepler's shell sessions and
+  Carloku console/CLI changes are hand-recorded in `ssh/*.json` until the
+  platform exports Activity (carlos/platform discussions 1470 to 1472).
+- **The prompt ledger** is the frozen registry corpus, checked daily against
+  its `manifest.sha256.json`, plus Amadan sessions read with an agent
+  `reader` token. Amadan text that trips a credential detector is held back,
+  failing closed.
+- **Carbon** (Paul's call) keeps the frozen built entries exactly as
+  published. Then comes one estimated span from the last accrual to Amadan's
+  first counted session, at the frozen record's average daily rate. Then Amadan's
+  factor table (v1, 2026-08-30) prices every counted token. The run half is
+  the old model, driven by plain config (`LCHAT_STATUS_RUN_VCPUS`,
+  `LCHAT_STATUS_RUN_GRID`, `LCHAT_STATUS_RUN_SPACES`). Unset, the page says
+  it is not estimated.
+- **Not yet published, on purpose.** Fleet counts stay unreported until a
+  read-only platform role exists: every role that can list instances can also
+  write. Books also needs its fetchers ported from `status-publish.sh`; until
+  then the archived `books.json` is served as of its date.
+
+Operating it is `./deploy/ops carloku status-site`, with `plan`, `app`,
+`instance`, `secrets`, `import`, `cutover` and `rollback`.
+
 ## The privacy rules (non-negotiable)
 
 Everything published is public, forever (the bucket is versioned). The

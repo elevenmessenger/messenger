@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- 🤖 eleven-status: the frame every page shares. Same-origin only: no web
+     fonts, no third-party requests, so a visitor never leaks to another host. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}}</title>
+<link rel="icon" type="image/png" href="/static/icon-192.png">
+<link rel="stylesheet" href="/static/site.css">
+<script src="/static/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="site"><div class="wrap">
+  <a class="brand" href="/"><img src="/static/icon-192.png" alt="" width="32" height="32"><span>Eleven status</span></a>
+  <nav aria-label="Status pages">
+    <a href="/"{{if eq .Nav "status"}} aria-current="page"{{end}}>Status</a>
+    <a href="/access"{{if eq .Nav "access"}} aria-current="page"{{end}}>Access</a>
+    <a href="/prompts"{{if eq .Nav "prompts"}} aria-current="page"{{end}}>Prompts</a>
+    <a href="/carbon"{{if eq .Nav "carbon"}} aria-current="page"{{end}}>Carbon</a>
+    <details>
+      <summary>More</summary>
+      <div class="more-panel">
+        <div><h3>Operations</h3><ul><li><a href="/hardening.html">Hardening</a></li><li><a href="/security.html">Security</a></li></ul></div>
+        <div><h3>Money</h3><ul><li><a href="/books.html">Income and spending</a></li><li><a href="/economics.html">Economics</a></li><li><a href="/funding.html">Investing</a></li></ul></div>
+        <div><h3>Ledgers</h3><ul><li><a href="/contributors.html">Contributors</a></li><li><a href="/music.html">Music</a></li></ul></div>
+        <div><h3>Plans</h3><ul><li><a href="/roadmap.html">Roadmap</a></li><li><a href="/milestones.html">Milestones</a></li></ul></div>
+      </div>
+    </details>
+  </nav>
+</div></header>
+
+<main class="wrap" id="main">
+{{template "content" .}}
+</main>
+
+<footer class="site-foot"><div class="wrap">
+{{template "foot" .}}
+</div></footer>
+</body>
+</html>
+{{define "foot"}}<p>This site runs apart from the services it reports on, so it stays up when they are down.</p>{{end}}
+{{define "calm"}}<div class="calm{{if .Tall}} tall{{end}} trim"{{if .Label}} role="img" aria-label="{{.Label}}"{{else}} aria-hidden="true"{{end}}>{{range .Calm.Cells}}<span{{if .Class}} class="{{.Class}}"{{end}} title="{{.Title}}"></span>{{end}}</div>{{end}}
+{{define "calmKey"}}<div class="calm-axis trim"><span class="long">{{shortDay .From}}</span><span class="short">30 days ago</span><span>Today</span></div>
+      <div class="calm-key" aria-hidden="true">
+        <span><i class="k-ok"></i>Working</span><span><i class="k-slow"></i>Slower than usual</span><span><i class="k-down"></i>Down</span><span><i class="k-none"></i>No checks recorded</span>
+      </div>{{end}}
+{{define "chip"}}<span class="chip {{.Class}}"><span class="g" aria-hidden="true">{{.Glyph}}</span>{{.Word}}</span>{{end}}
+{{define "intactChip"}}{{if not .Checked}}<span class="chip none"><span class="g" aria-hidden="true">○</span>Not checked yet</span>{{else if or .Bad .Missing}}<span class="chip bad"><span class="g" aria-hidden="true">✕</span>Record does not match</span>{{else}}<span class="chip ok"><span class="g" aria-hidden="true">✓</span>Record intact</span>{{end}}{{end}}

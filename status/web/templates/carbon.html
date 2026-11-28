@@ -1,0 +1,93 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 The carbon tally: "what has the AI that built Eleven cost the planet, and how sure are we?" first. -->
+  <section class="lead" aria-labelledby="state">
+    <span class="chip info big"><span class="g" aria-hidden="true">≈</span>Estimate, updated hourly</span>
+    <h1 id="state">Building Eleven with AI has emitted about <span class="u-m">{{kg .Total.Central}}</span><span class="u-i">{{lb .Total.Central}}</span> of CO₂e so far.</h1>
+    <p class="then">The honest range is <strong><span class="u-m">{{kgRange .Total.Low .Total.High false}}</span><span class="u-i">{{kgRange .Total.Low .Total.High true}}</span></strong>, because no AI provider publishes per-token figures. Token counts are exact where they were counted, and marked where they were estimated.{{if .Run.Set}} Running the service adds about <strong><span class="u-m">{{kg .Run.DailyKg.Central}}</span><span class="u-i">{{lb .Run.DailyKg.Central}}</span> a day</strong>.{{end}}</p>
+    <ul class="anchors" aria-label="About the same as">
+      <li>Driving a petrol car <span class="u-m">{{num .DriveKm}} km</span><span class="u-i">{{num (miles .DriveKm)}} miles</span></li>
+      <li>{{count (round .EUDays) "day" "days"}} of the average footprint of a person in the EU</li>
+    </ul>
+    <div class="lead-row">
+      <p class="checked">{{if not .LastCounted.IsZero}}Last counted {{ago .LastCounted $.Now}}{{if .Sessions}}, from {{count .Sessions "session" "sessions"}}{{end}}.{{end}}</p>
+      <div class="seg" role="group" aria-label="Units" id="units">
+        <button type="button" aria-pressed="true" data-u="m">Metric</button>
+        <button type="button" aria-pressed="false" data-u="i">Imperial</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="h-build">
+    <h2 id="h-build" class="visually-hidden">Totals</h2>
+    <dl class="figures">
+      <div><dt>To build, so far</dt><dd><span class="u-m">{{kg .Total.Central}}</span><span class="u-i">{{lb .Total.Central}}</span><small>Central estimate</small></dd></div>
+      <div><dt>Output tokens</dt><dd>{{tokens .Tokens}}<small>{{num .CountedTok}} counted exactly</small></dd></div>
+      <div><dt>To run, each day</dt><dd>{{if .Run.Set}}<span class="u-m">{{kg .Run.DailyKg.Central}}</span><span class="u-i">{{lb .Run.DailyKg.Central}}</span><small>Every server, every service</small>{{else}}<span class="unknown">Not estimated yet</span>{{end}}</dd></div>
+      <div><dt>To run, per space</dt><dd>{{if .Run.PerSpace}}<span class="u-m">{{kg .Run.PerSpace.Central}}</span><span class="u-i">{{lb .Run.PerSpace.Central}}</span><small>Each day</small>{{else}}<span class="unknown">Not estimated yet</span>{{end}}</dd></div>
+    </dl>
+  </section>
+
+  {{if .Chart.Bars}}
+  <section class="section" aria-labelledby="h-chart">
+    <div class="section-head"><h2 id="h-chart">AI used each month</h2><p class="muted">Output tokens, the figure the estimate is built on</p></div>
+    <figure class="panel chart">
+      <div class="legend" aria-hidden="true"><span><i class="lm"></i>Counted</span><span><i class="le"></i>Estimated, records were gone</span></div>
+      <svg viewBox="0 0 720 258" role="img" aria-labelledby="chart-title">
+        <title id="chart-title">{{.Chart.Desc}}</title>
+        <defs><pattern id="hatch" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect class="hatch-bg" width="6" height="6"/><line class="hatch-line" x1="0" y1="0" x2="0" y2="6"/></pattern></defs>
+        {{range $i, $t := .Chart.Ticks}}<line class="grid{{if eq $i 0}} axis{{end}}" x1="56" x2="704" y1="{{f1 $t.Y}}" y2="{{f1 $t.Y}}"/><text class="tick" x="48" y="{{f1 (add $t.Y 4)}}" text-anchor="end">{{$t.Label}}</text>
+        {{end}}
+        {{range .Chart.Bars}}<g class="col"><title>{{.Title}}</title>{{if .HasCounted}}<rect class="m" x="{{f1 .X}}" y="{{f1 .CountedY}}" width="{{f1 .W}}" height="{{f1 .CountedH}}" rx="3"/>{{end}}{{if .HasEst}}<rect class="e" x="{{f1 .X}}" y="{{f1 .EstY}}" width="{{f1 .W}}" height="{{f1 .EstH}}" rx="3"/>{{end}}<text class="lbl" x="{{f1 .LabelX}}" y="{{f1 .LabelY}}" text-anchor="middle">{{.Label}}</text><text class="tick" x="{{f1 .LabelX}}" y="240" text-anchor="middle">{{.Month}}</text></g>
+        {{end}}
+      </svg>
+      <figcaption>Hover a month for its figure, or open the table.</figcaption>
+      <details class="chart-table"><summary>Show as a table</summary>
+        <table class="plain">
+          <thead><tr><th scope="col">Month</th><th scope="col" class="num">Counted</th><th scope="col" class="num">Estimated</th><th scope="col" class="num">CO₂e, central</th></tr></thead>
+          <tbody>
+            {{range .Months}}<tr><td>{{.Start.Format "January 2006"}}</td><td class="num">{{tokens .Counted}}</td><td class="num">{{tokens .Estimated}}</td><td class="num">{{kg .KgCentral}}</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </details>
+    </figure>
+  </section>
+  {{end}}
+
+  <section class="section" aria-labelledby="h-sources">
+    <div class="section-head"><h2 id="h-sources">Where the numbers come from</h2></div>
+    <ol class="sources panel">
+      {{range .Spans}}
+      <li>
+        {{if eq .Label "Counted on each computer"}}<span class="span">{{shortDay .From}} to {{shortDay .To}}<small>{{.Label}}</small></span><p>Read from the AI session records kept on contributors' computers. The first week was estimated, because those records were already gone.</p>
+        {{else if eq .Label "Estimated"}}<span class="span">{{shortDay .From}} to {{if $.Content.AmadanActive}}{{shortDay .To}}{{else}}now{{end}}<small>{{.Label}}</small></span><p>The records for these weeks were deleted before they were counted. This uses the average daily rate of everything counted before it, and is marked as estimated everywhere.{{if not $.Content.AmadanActive}} It runs until the code host counts its first session.{{end}}</p>
+        {{else}}<span class="span">{{if .Started}}From {{shortDay .From}}{{else}}Not started yet{{end}}<small>{{.Label}}</small></span><p>The code host counts the tokens of every session as it ends, in the same public record as the prompts.{{if not .Started}} It has not counted a session yet.{{end}}</p>
+        {{end}}
+        <span class="num">{{tokShort .Tokens}}<small>tokens</small></span>
+      </li>
+      {{end}}
+    </ol>
+  </section>
+
+  <section class="section" aria-labelledby="h-models">
+    <div class="two">
+      <div>
+        <h2 id="h-models" class="sub-h">By AI model</h2>
+        {{if .Models}}
+        <ul class="split-bars panel">
+          {{range .Models}}<li><span>{{.Model}}</span><span class="track" aria-hidden="true"><span class="bar" style="width:{{f1 (mul .Share 100)}}%"></span></span><span class="v">{{pctWhole .Share}}</span></li>{{end}}
+        </ul>
+        <p class="small muted">Share of output tokens counted by the code host.</p>
+        {{else}}
+        <p class="muted">Shown once the code host has counted sessions. The earlier records did not keep the model per token.</p>
+        {{end}}
+      </div>
+      <div>
+        <h2 class="sub-h">How it is worked out</h2>
+        <p class="muted measure">Up to {{shortDay .FirstSpan.To}}, and for the estimated weeks after it, each output token is multiplied by a range of {{f2 (index .Factors 0)}} to {{f2 (index .Factors 2)}} milligrams of CO₂e, with {{f2 (index .Factors 1)}} as the central figure. Cache reads are not counted in that part, because no public figure exists for them.</p>
+        <p class="muted measure">From the code host's first count on, every kind of token is counted, cache reads included, using its published factor table: watt-hours per million tokens for each kind, times the carbon intensity of the grid. Running costs come from the size of each server and the grid where it runs.</p>
+      </div>
+    </div>
+  </section>
+{{end}}{{end}}
+{{define "foot"}}<p>Factor table {{tableVersion}} for counted use. Figures are rounded. The ledger behind them is public.</p>{{end}}
