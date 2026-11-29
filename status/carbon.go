@@ -2,11 +2,15 @@ package main
 
 // 🤖 The carbon tally, as three spans and one running estimate.
 //
-//  1. Built, counted on each computer (27 Jun to 3 Oct 2026). The frozen
-//     entries of the committed carbon.json, accrued by the retired
-//     tools/carbon-tally.mjs from local transcripts: output tokens times a
-//     band of 0.1 / 0.55 / 3 mg CO2e per output token. Kept exactly as
-//     published; nothing here recomputes them.
+//  1. Built, counted on each computer (27 Jun to 29 Nov 2026, 21:20 UTC,
+//     Amadan's ledger-init). The frozen entries of the committed
+//     carbon.json, accrued by tools/carbon-tally.mjs from local
+//     transcripts: output tokens times a band of 0.1 / 0.55 / 3 mg CO2e per
+//     output token. Entries marked "extrapolated" (the first week, and
+//     September to October on the main dev machine, whose transcripts were
+//     pruned) count as estimated in the months. Kept exactly as published;
+//     nothing here recomputes them. Amadan usage at or before the last
+//     entry's end is dropped, so the two never overlap.
 //  2. The gap, estimated. From the last accrual to the first session
 //     Amadan counted (or to now, while it has counted none), the
 //     transcripts were pruned before anyone counted them. The estimate is
@@ -64,6 +68,7 @@ const (
 	poundsPerKg   = 2.20462
 	milesPerKm    = 0.621371
 	gapRateWindow = 56 * 24 * time.Hour
+	handoverSlack = time.Hour
 )
 
 type band struct{ Low, Central, High float64 }
@@ -201,6 +206,12 @@ func (s *Server) carbon() carbonView {
 				continue
 			}
 			t := time.Unix(ts, 0).UTC()
+			// The hand-over: a session that spans Amadan's ledger-init can
+			// be synced whole, but anything up to the last built entry was
+			// already counted on the computer, so it is not counted twice.
+			if !t.After(builtTo) {
+				continue
+			}
 			if firstUsage.IsZero() {
 				firstUsage = t
 			}
@@ -229,6 +240,12 @@ func (s *Server) carbon() carbonView {
 		gapEnd := now
 		if !firstUsage.IsZero() {
 			gapEnd = firstUsage
+			// A built entry ends at its last message, and Amadan's first
+			// counted message follows within a working session: a pause
+			// that short is idle time, not a lost record.
+			if gapEnd.Sub(builtTo) < handoverSlack {
+				gapEnd = builtTo
+			}
 		}
 		if gapEnd.After(builtTo) {
 			// The whole record's average rate, not the last few weeks':
