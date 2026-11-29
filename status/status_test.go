@@ -314,8 +314,9 @@ func TestImportRebuildAndServe(t *testing.T) {
 			t.Errorf("access page lacks %q", want)
 		}
 	}
-	if !strings.Contains(body, "1 change has no reason") {
-		t.Error("missing-reason chip wrong")
+	// A missing reason is noted quietly on its row, never as a headline chip.
+	if strings.Contains(body, "has no reason") || strings.Contains(body, "chip warn big") {
+		t.Error("missing reasons must not be headlined")
 	}
 	if _, body := get(t, s, "/access?missing=1"); !strings.Contains(body, "Showing 1 change") {
 		t.Error("missing filter")
