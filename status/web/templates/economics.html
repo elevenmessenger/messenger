@@ -1,0 +1,101 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 Economics: the cost model behind the prices, so "the price is the
+       cost plus resilience" is a claim anyone can check. -->
+  <section class="lead" aria-labelledby="state">
+    <h1 id="state">No plan can lose money: every storage allowance sits far below the point where a space stops paying for itself.</h1>
+    <p class="then">This is the cost model behind the prices, in the open beside the <a href="/books">books</a>. The formulas are the promise. The numbers are worked out again whenever a price or a rate changes.</p>
+    {{if not .AsOf.IsZero}}<p class="checked">Figures dated {{longDate .AsOf}}.</p>{{end}}
+  </section>
+
+  <section class="section" aria-labelledby="h-principles">
+    <h2 id="h-principles">Principles</h2>
+    <ul class="checklist panel">
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Hosting yourself owes us nothing.</b> What you pay for is our hosting, never the software. A self-hosted space that leans on shared services we run, such as the push relay or the signed release feed, is warmly invited to contribute, never required to.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>We can only price what ciphertext shows:</b> stored bytes, member counts and space counts. Never content, never analytics.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Paying is not anonymous.</b> Checkout runs on Stripe, which collects your name, email and card, and as the merchant we can see those in Stripe. Our own stores hold only two opaque Stripe references, a plan and a renewal date per paid space, so a break-in on our side exposes no billing identity.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>The free plan is first class.</b> Limits only ever tighten for new spaces. Existing spaces keep what they have.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>AI is never bundled, and it is off by default.</b> Model use is the one cost that could dwarf a subscription, so it is always opted into and metered on its own, never hidden in a flat price.</p></li>
+    </ul>
+  </section>
+
+  {{if .Has}}
+  <section class="section" aria-labelledby="h-prices">
+    <div class="section-head"><h2 id="h-prices">The price book</h2></div>
+    <div class="panel table-panel">
+      <table class="plain">
+        <caption class="visually-hidden">Plans and prices</caption>
+        <thead><tr><th scope="col">Plan</th><th scope="col">Price</th><th scope="col">Billing</th></tr></thead>
+        <tbody>{{range .Prices}}<tr><th scope="row">{{index .Cells 0}}</th><td>{{index .Cells 1}}</td><td>{{index .Cells 2}}</td></tr>{{end}}</tbody>
+      </table>
+    </div>
+    <p class="measure muted small rules-note">Paying buys a larger storage allowance, a space that is never reclaimed as unused, and the margin that keeps free spaces free. Creating a space never needs a plan.</p>
+  </section>
+
+  <section class="section" aria-labelledby="h-storage">
+    <div class="section-head"><h2 id="h-storage">Storage allowances</h2></div>
+    <div class="panel table-panel">
+      <table class="plain">
+        <caption class="visually-hidden">Included storage per plan</caption>
+        <thead><tr><th scope="col">Plan</th><th scope="col" class="num">Included storage</th></tr></thead>
+        <tbody>{{range .Storage}}<tr><th scope="row">{{index .Cells 0}}</th><td class="num">{{index .Cells 1}}</td></tr>{{end}}</tbody>
+      </table>
+    </div>
+    <p class="measure muted small rules-note">{{if gt .Quota 0}}Creating spaces is also limited per account to {{count .Quota "free space" "free spaces"}}. Paid spaces do not count.{{else}}Creating a space is free, with no limit per account. Creation is guarded instead by a small proof of work, a daily budget across the whole service, and a pause when the free pool runs short.{{end}}</p>
+    <p class="measure muted small">An allowance is the storage a space could fill forever while its plan still keeps at least 80% of what it charges. Two honest exceptions: Free has no income, so its allowance is about containing cost, and Family is held at 5 GB rather than shrunk to the 3 GB a strict split would give it. Uploads past an allowance are refused, nothing is ever deleted, and messages always keep working.</p>
+  </section>
+
+  <section class="section" aria-labelledby="h-rates">
+    <div class="section-head"><h2 id="h-rates">What things cost us</h2></div>
+    <div class="panel table-panel">
+      <table class="plain">
+        <caption class="visually-hidden">Cost inputs to the model</caption>
+        <thead><tr><th scope="col">Input</th><th scope="col">Rate</th><th scope="col">Source</th></tr></thead>
+        <tbody>{{range .Rates}}<tr><th scope="row">{{index .Cells 0}}</th><td>{{index .Cells 1}}</td><td class="muted">{{index .Cells 2}}</td></tr>{{end}}</tbody>
+      </table>
+    </div>
+    <p class="measure muted small rules-note">An idle space sleeps as stored bytes, not a running process, so while it sleeps it costs only its storage. One exception: a space with a bot never sleeps, which is one more reason AI use is metered on its own.</p>
+  </section>
+
+  <section class="section" aria-labelledby="h-model">
+    <h2 id="h-model">The model</h2>
+    <pre class="model panel" tabindex="0">For a plan with yearly income G over n charges a year:
+
+net        = G - (0.25 x n) - (0.015 x G)        Stripe fees out
+cost       = GB stored x storage rate x 12       media, the only real dial
+           + slot rate x 12 x share of time awake
+           + about 0.10                          wakes, requests, push
+profit     = net - cost
+break even = net / (storage rate x 12)           where a space stops paying for itself</pre>
+    <p class="measure muted small rules-note">Message text never matters: a decade of busy family chat is a few cents a year of storage. The only way a space can cost more than its price is stored media.</p>
+  </section>
+
+  <section class="section" aria-labelledby="h-est">
+    <div class="section-head"><h2 id="h-est">Estimates per plan</h2><p class="muted">Usage is a typical case, not a cap. Income is exact; costs are estimates.</p></div>
+    <div class="panel table-panel">
+      <table class="plain estimates">
+        <caption class="visually-hidden">Yearly income, cost and break even per plan</caption>
+        <thead><tr><th scope="col">Plan</th><th scope="col">Typical use</th><th scope="col" class="num">Income a year</th><th scope="col" class="num">After fees</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Profit</th><th scope="col" class="num">Margin</th><th scope="col" class="num">Break even storage</th></tr></thead>
+        <tbody>{{range .Estimates}}<tr><th scope="row">{{index .Cells 0}}</th><td class="muted">{{index .Cells 1}}</td>{{range slice .Cells 2}}<td class="num">{{.}}</td>{{end}}</tr>{{end}}</tbody>
+      </table>
+    </div>
+    <ul class="checklist plain-list panel spaced">
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Break even storage is the number that matters.</b> Every plan's allowance sits far below it, so no plan can lose money, while still feeling unlimited in practice.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Stripe's fixed fee hurts small monthly charges,</b> which is why plans default to yearly.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>The fixed costs are small.</b> A modest number of paid spaces covers the whole service. Beyond that, margin goes to resilience.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Business is per person, settled at renewal.</b> A seat is a person; helpers and bots are free. The price follows the team's size at each yearly renewal, and nothing is charged or credited mid year.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Business margin is not about servers.</b> At that margin the price buys priority support and features to come, not bytes. If that feels wrong beside the books, this page exists to start that conversation.</p></li>
+    </ul>
+  </section>
+  {{end}}
+
+  <section class="section" aria-labelledby="h-invert">
+    <h2 id="h-invert">What could turn these numbers over</h2>
+    <ul class="checklist edges panel">
+      <li><span class="mark" aria-hidden="true">◆</span><p><b>AI use,</b> left out above by design. It is metered on its own, or brought with your own key.</p></li>
+      <li><span class="mark" aria-hidden="true">◆</span><p><b>Media past break even,</b> which the storage allowances bound.</p></li>
+      <li><span class="mark" aria-hidden="true">◆</span><p><b>A space that never sleeps,</b> such as one with a bot. Today that is a known subsidy, priced into the margins above.</p></li>
+      <li><span class="mark" aria-hidden="true">◆</span><p><b>Rate changes</b> from Stripe, storage or servers. The figures are worked out again when they move.</p></li>
+    </ul>
+  </section>
+{{end}}{{end}}
+{{define "foot"}}<p>Prices are in euro. The figures are published as data at <a href="/economics.json">economics.json</a>, and the reasoning lives in the product's repository.</p>{{end}}

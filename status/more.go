@@ -29,6 +29,9 @@ var legacyRedirects = map[string]string{
 	"/ssh.html":       "/access",
 	"/hardening.html": "/hardening",
 	"/security.html":  "/security",
+	"/books.html":     "/books",
+	"/economics.html": "/economics",
+	"/funding.html":   "/funding",
 }
 
 // dataFile reads a published data file: the committed copy in web/status
@@ -156,7 +159,7 @@ func (s *Server) hardeningPage(w http.ResponseWriter, r *http.Request) {
 			Then: "Administrators reach a server only through the admin tunnel, so port 22 does not answer anyone else."}
 	}
 	v.Lead.Checked, v.Lead.HasChecks = v.Checked, !v.Checked.IsZero()
-	s.render(w, http.StatusOK, "hardening", "Hardening, Eleven status", "", v)
+	s.render(w, http.StatusOK, "hardening", "Hardening, Eleven status", "hardening", v)
 }
 
 // ---- security -------------------------------------------------------------------
@@ -200,7 +203,7 @@ func (s *Server) securityPage(w http.ResponseWriter, r *http.Request) {
 			v.Then = "Until it is fixed, a finding is published as a count only. Naming an open hole would hand attackers a map."
 		}
 	}
-	s.render(w, http.StatusOK, "security", "Security, Eleven status", "", v)
+	s.render(w, http.StatusOK, "security", "Security, Eleven status", "security", v)
 }
 
 // ---- shared ---------------------------------------------------------------------
@@ -217,7 +220,6 @@ func redirectLegacy(mux *http.ServeMux) {
 // notYetRebuilt are the old pages still served as they were while their
 // replacements land. It shrinks to nothing.
 var notYetRebuilt = map[string]bool{
-	"books.html": true, "economics.html": true, "funding.html": true,
 	"contributors.html": true, "music.html": true, "roadmap.html": true, "milestones.html": true,
 	"status.css": true, "status-nav.js": true,
 }
