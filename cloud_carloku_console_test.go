@@ -42,7 +42,7 @@ func newConsoleFake(t *testing.T) (*consoleFake, *httptest.Server) {
 	f := &consoleFake{priv: priv, account: "bdr", bundles: map[string]map[string]carlokuVar{},
 		envelopes: map[string]map[string]string{}, versions: map[string]int{},
 		instances: map[string]string{}, opTok: "op-tok", instTok: "inst-tok"}
-	const base = "/api/cli/apps/eleven/eleven"
+	const base = "/api/cli/apps/bdr/eleven"
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+base+"/config", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -187,7 +187,7 @@ func (f *consoleFake) opened(t *testing.T, env, key string) string {
 
 func (f *consoleFake) clients(ts *httptest.Server) (op, inst *carlokuClient) {
 	mk := func(tok string) *carlokuClient {
-		return &carlokuClient{base: ts.URL, account: "eleven", app: "eleven", token: tok, http: ts.Client()}
+		return &carlokuClient{base: ts.URL, account: "bdr", app: "eleven", token: tok, http: ts.Client()}
 	}
 	return mk(f.opTok), mk(f.instTok)
 }

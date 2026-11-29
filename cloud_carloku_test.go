@@ -24,7 +24,7 @@ func newFakeCarloku(t *testing.T, bundles map[string]map[string]carlokuVar) (*fa
 	t.Helper()
 	f := &fakeCarloku{bundles: bundles, version: map[string]int{}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/cli/apps/eleven/eleven/config", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/cli/apps/bdr/eleven/config", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.auth = r.Header.Get("Authorization")
@@ -43,7 +43,7 @@ func newFakeCarloku(t *testing.T, bundles map[string]map[string]carlokuVar) (*fa
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"version": f.ver(env), "vars": vars})
 	})
-	mux.HandleFunc("PUT /api/cli/apps/eleven/eleven/config", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT /api/cli/apps/bdr/eleven/config", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		var body struct {
@@ -67,7 +67,7 @@ func newFakeCarloku(t *testing.T, bundles map[string]map[string]carlokuVar) (*fa
 	})
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
-	return f, &carlokuClient{base: ts.URL, account: "eleven", app: "eleven", token: "op-tok", http: ts.Client()}
+	return f, &carlokuClient{base: ts.URL, account: "bdr", app: "eleven", token: "op-tok", http: ts.Client()}
 }
 
 func (f *fakeCarloku) ver(env string) string { return "v" + string(rune('0'+f.version[env])) }

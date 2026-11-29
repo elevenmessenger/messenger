@@ -48,7 +48,12 @@ func newCarlokuFromEnv() *carlokuClient {
 	}
 	return &carlokuClient{
 		base:    strings.TrimRight(envOr("LCHAT_CARLOKU_CONSOLE", "https://console.carloku.com"), "/"),
-		account: envOr("LCHAT_CARLOKU_ACCOUNT", "eleven"),
+		// The account's SQID, not its name: the console resolves a service
+		// credential's account segment by sqid only (apicli.go,
+		// PrincipalService: seg != acct.Sqid answers the same 404 as "no such
+		// app"), so "eleven" 404'd every bundle read and write. Eleven's
+		// account is bdr.
+		account: envOr("LCHAT_CARLOKU_ACCOUNT", "bdr"),
 		app:     envOr("LCHAT_CARLOKU_APP", "eleven"),
 		token:   tok,
 		http:    &http.Client{Timeout: 20 * time.Second},
