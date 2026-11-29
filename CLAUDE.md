@@ -462,23 +462,17 @@ open with the note itself) carry the 🤖 on their first line.
   hand-measured and drift every release, so re-measure and update them (and the
   "as of" date) every so often — a quick `git ls-files '*.go' …| wc -l` for
   lines, and `du -h` on the built binaries / `.app` bundles for sizes.
-- 🤖 **Keep the carbon tally accruing — act on the session nudge.**
-  `web/status/carbon.json` is the public running estimate of the AI tokens
-  spent building this app, per contributor machine (served at
-  status.elevenmessenger.com/carbon.html; methodology
-  `docs/comparison-carbon.md`). A `SessionStart` hook runs
-  `node tools/carbon-tally.mjs check` and tells the session when this
-  machine's entries are stale (>3 days) — its raw material, local Claude Code
-  transcripts, prunes after about a week, so a missed week is lost to the
-  ledger. (The same hook runs `node tools/prompt-registry.mjs check` for the
-  prompt registry — silent on machines that don't publish one; when it nags,
-  accrue per `docs/status.md § The prompt registry`.) When nudged (or before starting long work): run
-  `node tools/carbon-tally.mjs --write` (per-source cutoffs — re-runs and
-  other machines never double-count), commit the tally as a **tiny standalone
-  PR merged promptly** (two open branches accruing the same window is the one
-  race the cutoffs can't see; the contract test catches it on main), and copy
-  it to the router box's status-pages dir (`docs/status.md § Keeping the
-  carbon tally accruing`).
+- 🤖 **The prompt and carbon ledgers record themselves (Amadan).** Since
+  2026-11-29 this repo is opted into Amadan's prompt ledger
+  (`amadan ledger init -level prompts -remote amadan`, carbon register on).
+  Hooks in `.claude/settings.json` record each prompt and sync the session
+  transcript to the `refs/amadan/ledger/*` refs, which a plain `git push` to
+  the `amadan` remote carries. A squash-merge lands a commit no local hook
+  sees, so record it with `amadan ledger landed <sha>`. The public view is the
+  status app (`status/`, status.elevenmessenger.com), which reads the ledger,
+  the carbon tally and the access log itself. The old `tools/carbon-tally.mjs`
+  and `tools/prompt-registry.mjs` session nudges are retired; their history
+  was imported into the status app.
 
 ## 🤖 Cross-platform event contract (web ↔ native)
 

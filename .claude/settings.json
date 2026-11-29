@@ -1,23 +1,25 @@
 {
   "enabledPlugins": {
-    "stripe@claude-plugins-official": true,
-    "aikido@claude-plugins-official": true
+    "aikido@claude-plugins-official": true,
+    "stripe@claude-plugins-official": true
   },
   "hooks": {
-    "SessionStart": [
+    "Stop": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "node tools/carbon-tally.mjs check 2>/dev/null || true",
-            "timeout": 15,
-            "statusMessage": "Checking carbon tally freshness"
-          },
+            "command": "command -v amadan >/dev/null 2>&1 && amadan ledger sync-transcript || true"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
           {
             "type": "command",
-            "command": "node tools/prompt-registry.mjs check 2>/dev/null || true",
-            "timeout": 15,
-            "statusMessage": "Checking prompt registry freshness"
+            "command": "command -v amadan >/dev/null 2>&1 && amadan ledger add-prompt || true"
           }
         ]
       }
