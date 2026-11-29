@@ -43,7 +43,13 @@ func mustPages() *pages {
 		"withheldWords": withheldWords,
 		"linkLabel":     linkLabel,
 		"capFirst":      capFirst,
-		"monthName":     func(t time.Time) string { return t.UTC().Format("January") },
+		"slice": func(xs []string, from int) []string {
+			if from > len(xs) {
+				return nil
+			}
+			return xs[from:]
+		},
+		"monthName": func(t time.Time) string { return t.UTC().Format("January") },
 		"deref": func(p *int64) int64 {
 			if p == nil {
 				return 0
@@ -160,6 +166,9 @@ func (s *Server) handler() http.Handler {
 	mux.Handle("GET /static/", http.StripPrefix("/static/", cacheFor(http.FileServerFS(static), "public, max-age=3600")))
 	mux.HandleFunc("GET /hardening", s.hardeningPage)
 	mux.HandleFunc("GET /security", s.securityPage)
+	mux.HandleFunc("GET /books", s.booksPage)
+	mux.HandleFunc("GET /economics", s.economicsPage)
+	mux.HandleFunc("GET /funding", s.fundingPage)
 	redirectLegacy(mux)
 	mux.HandleFunc("GET /", s.fallback)
 	return mux

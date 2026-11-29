@@ -589,11 +589,12 @@ func TestSecurityPage(t *testing.T) {
 
 func TestLegacyPagesAndRedirects(t *testing.T) {
 	s := newTestStatus(t)
-	code, body := get(t, s, "/economics.html")
+	code, body := get(t, s, "/contributors.html")
 	if code != 200 || !strings.Contains(body, "<html") {
 		t.Fatalf("legacy page: %d", code)
 	}
-	for old, now := range map[string]string{"/hardening.html": "/hardening", "/security.html": "/security", "/ssh.html": "/access", "/prompts.html": "/prompts"} {
+	for old, now := range map[string]string{"/hardening.html": "/hardening", "/security.html": "/security", "/ssh.html": "/access", "/prompts.html": "/prompts",
+		"/books.html": "/books", "/economics.html": "/economics", "/funding.html": "/funding"} {
 		rec := httptest.NewRecorder()
 		s.handler().ServeHTTP(rec, httptest.NewRequest("GET", old, nil))
 		if rec.Code != 301 || rec.Header().Get("Location") != now {
@@ -608,7 +609,7 @@ func TestLegacyPagesAndRedirects(t *testing.T) {
 		t.Errorf("archived old page answered %d", code)
 	}
 	_, layout := get(t, s, "/")
-	if strings.Contains(layout, `href="/hardening.html"`) || strings.Contains(layout, `href="/security.html"`) {
+	if strings.Contains(layout, `href="/hardening.html"`) || strings.Contains(layout, `href="/security.html"`) || strings.Contains(layout, `href="/books.html"`) {
 		t.Error("the menu still links to an old page")
 	}
 	if code, _ := get(t, s, "/economics.json"); code != 200 {
@@ -706,5 +707,74 @@ func TestCarbonHandover(t *testing.T) {
 	}
 	if last := cv.Spans[len(cv.Spans)-1]; !last.Started || last.Tokens != 1000 {
 		t.Fatalf("amadan span %+v, want only the usage after the tally", last)
+	}
+}
+
+// ---- money pages ------------------------------------------------------------------
+
+func TestMoney(t *testing.T) {
+	for cents, want := range map[int64]string{533: "€5.33", 251140: "€2,511.40", 5: "€0.05", 0: "€0.00"} {
+		if got := money(cents, "eur"); got != want {
+			t.Errorf("money(%d) = %q, want %q", cents, got, want)
+		}
+	}
+	if got := money(280700, "usd"); got != "$2,807.00" {
+		t.Errorf("usd: %q", got)
+	}
+	if got := moneyWhole(30000000, "eur"); got != "€300,000" {
+		t.Errorf("whole: %q", got)
+	}
+	if gbText(1900) != "1.9 TB" || gbText(31) != "31 GB" {
+		t.Error("gbText")
+	}
+	if tierName("friends-year") != "Community & Friends, yearly" || tierName("mystery") != "mystery" {
+		t.Error("tierName")
+	}
+}
+
+func TestBooksPage(t *testing.T) {
+	s := newTestStatus(t)
+	if _, body := get(t, s, "/books"); !strings.Contains(body, "The books have not been published yet.") {
+		t.Fatal("no books feed must say so calmly")
+	}
+	feed := `{"generated_at":"2026-11-28T12:00:00Z","available":true,"currency":"eur","month":"2026-11",
+		"subscriptions":{"active":5,"by_tier":[{"tier":"family","count":4},{"tier":"friends-year","count":1}]},
+		"mrr_cents":533,"collected_month_cents":0,"connect":{"gmv_month_cents":900,"commission_month_cents":90},
+		"expenses":{"providers":[{"provider":"aws","month_to_date_cents":2807,"currency":"usd"},{"provider":"apple","yearly_cents":9900,"currency":"eur"},{"provider":"nothing","currency":"eur"}]}}`
+	if err := s.db.putArchive("books.json", []byte(feed), t0); err != nil {
+		t.Fatal(err)
+	}
+	_, body := get(t, s, "/books")
+	for _, want := range []string{"Eleven has 5 active subscriptions, bringing in €5.33 a month.", "Family", "Community &amp; Friends, yearly",
+		"Collected in November", "€9.00", "€0.90", "AWS", "$28.07", "Apple Developer", "Yearly", "$28.07 and €99.00"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("books page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "nothing") {
+		t.Error("a provider with no amount was shown")
+	}
+}
+
+func TestEconomicsAndFunding(t *testing.T) {
+	s := newTestStatus(t)
+	_, body := get(t, s, "/economics")
+	for _, want := range []string{"The price book", "Family", "€5.50 a year", "per member a year", "per person a year", "About 1.9 TB"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("economics page lacks %q", want)
+		}
+	}
+	_, body = get(t, s, "/funding")
+	for _, want := range []string{"Designed, not adopted", "Nothing on this page is an offer.", "60%", "25%", "15%", "24 months", "12 months",
+		"1.5× to 3×", "No series has opened.", `src="/static/funding.js"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("funding page lacks %q", want)
+		}
+	}
+	if code, js := get(t, s, "/waterfall.js"); code != 200 || !strings.Contains(js, "export function applyQuarter") {
+		t.Fatal("the algorithm the simulator imports is not served")
+	}
+	if code, _ := get(t, s, "/static/funding.js"); code != 200 {
+		t.Fatal("simulator script missing")
 	}
 }

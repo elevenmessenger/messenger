@@ -1,0 +1,71 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 The books: "what comes in, and what goes out?" first. Income is
+       totals only, never a payer. Spending is one line per provider, in its
+       own currency. -->
+  <section class="lead" aria-labelledby="state">
+    {{if not .Has}}
+    <span class="chip none big"><span class="g" aria-hidden="true">○</span>Not reported yet</span>
+    <h1 id="state">The books have not been published yet.</h1>
+    <p class="then">Income and spending appear here once the first figures are in.</p>
+    {{else if .Available}}
+    <h1 id="state">Eleven has {{count .Active "active subscription" "active subscriptions"}}, bringing in {{.MRR}} a month.</h1>
+    <p class="then">Income is shown as totals only, never per payer. Spending is itemised, one line per provider, in the currency it is billed in.</p>
+    {{else}}
+    <span class="chip none big"><span class="g" aria-hidden="true">○</span>Not reported right now</span>
+    <h1 id="state">Income is not reported right now.</h1>
+    <p class="then">Spending is itemised below, one line per provider, in the currency it is billed in.</p>
+    {{end}}
+    {{if not .AsOf.IsZero}}<p class="checked">As of {{hm .AsOf}} GMT on {{longDate .AsOf}}.{{if .Old}} Newer figures have not been published since.{{end}}</p>{{end}}
+  </section>
+
+  {{if and .Has .Available}}
+  <section class="section" aria-labelledby="h-income">
+    <div class="section-head"><h2 id="h-income">Income</h2><p class="muted">Totals only. Who paid stays with the payment processor.</p></div>
+    <dl class="figures">
+      <div><dt>Active subscriptions</dt><dd>{{num .Active}}</dd></div>
+      <div><dt>Recurring each month</dt><dd>{{.MRR}}</dd></div>
+      <div><dt>Collected in {{if .Month}}{{.Month}}{{else}}this month{{end}}</dt><dd>{{.Collected}}</dd></div>
+    </dl>
+    {{if .Tiers}}
+    <h3 class="sub-h tight-h">By plan</h3>
+    <ul class="split-bars panel">
+      {{range .Tiers}}<li><span>{{.Name}}</span><span class="track" aria-hidden="true"><span class="bar" style="width:{{f1 (mul .Share 100)}}%"></span></span><span class="v">{{num .Count}}</span></li>{{end}}
+    </ul>
+    {{else}}<p class="muted">No active subscriptions yet.</p>{{end}}
+  </section>
+
+  {{if .Connect}}
+  <section class="section" aria-labelledby="h-connect">
+    <div class="section-head"><h2 id="h-connect">Spaces selling to their members</h2></div>
+    <p class="measure muted">A space can sell its own subscriptions, paid straight to the space's owner. That money is theirs, not ours. We publish the total because we can see it, and what we can see should be public. Eleven's own earning from these sales is the commission.</p>
+    <dl class="figures spaced">
+      <div><dt>Sold by spaces in {{if .Month}}{{.Month}}{{else}}this month{{end}}</dt><dd>{{.GMV}}</dd></div>
+      <div><dt>Eleven's commission</dt><dd>{{.Commission}}</dd></div>
+    </dl>
+  </section>
+  {{end}}
+  {{end}}
+
+  {{if .Expenses}}
+  <section class="section" aria-labelledby="h-spend">
+    <div class="section-head"><h2 id="h-spend">Spending</h2><p class="muted">Each provider as it bills, never converted</p></div>
+    <div class="panel table-panel">
+      <table class="plain ledger">
+        <caption class="visually-hidden">Spending by provider</caption>
+        <thead><tr><th scope="col">Provider</th><th scope="col">Billed</th><th scope="col" class="num">Amount</th></tr></thead>
+        <tbody>
+          {{range .Expenses}}<tr><th scope="row">{{.Provider}}</th><td>{{.Period}}</td><td class="num">{{.Amount}}</td></tr>
+          {{end}}
+        </tbody>
+        <tfoot><tr><th scope="row">Total</th><td class="muted">Across mixed billing periods</td><td class="num">{{joinAnd .Totals}}</td></tr></tfoot>
+      </table>
+    </div>
+  </section>
+  {{end}}
+
+  <section class="section" aria-labelledby="h-next">
+    <h2 id="h-next" class="sub-h">How prices are set</h2>
+    <p class="measure muted">The cost model behind every plan is public too, on <a href="/economics">Economics</a>.</p>
+  </section>
+{{end}}{{end}}
+{{define "foot"}}<p>Income comes from the payment processor's totals and spending from each provider's billing. Plan names are the public price book. The same figures are published as data at <a href="/books.json">books.json</a>.</p>{{end}}

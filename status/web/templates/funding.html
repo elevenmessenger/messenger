@@ -1,0 +1,92 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 Investing: where the funding model stands first (designed, not
+       adopted), then the model, its parameters, a simulator that runs the
+       published algorithm itself, and the ledger. Nothing here is an offer. -->
+  <section class="lead" aria-labelledby="state">
+    {{if .Adopted}}<span class="chip ok big"><span class="g" aria-hidden="true">✓</span>Adopted</span>
+    <h1 id="state">Money funds Eleven without owning it, by a published algorithm.</h1>
+    <p class="then">Every series below names the algorithm version it was sold under, and every quarter's payments must be that version's outputs for the published inputs.</p>
+    {{else}}<span class="chip info big"><span class="g" aria-hidden="true">○</span>Designed, not adopted</span>
+    <h1 id="state">No money has been raised. The funding model is published so it can be argued with.</h1>
+    <p class="then">Eleven takes no venture capital. If the model is adopted, investment buys a position in a published algorithm: capped returns, no shares, no votes, no board seats. It goes live only after independent legal and tax review, and only by a deliberately opened series. <strong>Nothing on this page is an offer.</strong></p>
+    {{end}}
+    {{if not .AsOf.IsZero}}<p class="checked">Ledger dated {{longDate .AsOf}}.</p>{{end}}
+  </section>
+
+  <section class="section" aria-labelledby="h-model">
+    <h2 id="h-model">The model in one minute</h2>
+    <ul class="checklist panel">
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Notes, not shares.</b> Investors buy notes in named series: their money back plus a fixed multiple, and that cap is the whole return. No interest, no maturity date, no equity, no exit.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Money has no control.</b> Notes carry no votes, board seats or vetoes. The only rights investors can enforce are promises of transparency: this ledger publishes, the independent panel stays funded, and payments follow the algorithm. Breaking those makes unreturned money repayable. Investors can force the money back out; they can never take the wheel.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Money waits before it flows.</b> Nothing is paid until a series has seasoned and the treasury holds a reserve of future running costs.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>An open algorithm decides the rest.</b> Each quarter, what is left over flows out by a fixed split: to noteholders in proportion until each cap fills and the note ends, to the team, and to the commons (price cuts, the free plan, aligned grants).</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Checking comes first.</b> An independent panel, paid as a running cost ahead of every distribution, audits the encryption, the published economics, this ledger against the bank, and whether each quarter's payments were the algorithm's outputs.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>The algorithm is versioned.</b> A note keeps the version it was sold under forever. Changes apply to future series only.</p></li>
+    </ul>
+  </section>
+
+  {{if .Params.OK}}
+  <section class="section" aria-labelledby="h-params">
+    <div class="section-head"><h2 id="h-params">The algorithm's parameters</h2><p class="muted">Read from <a href="/waterfall.js">waterfall.js</a>, the code this page runs</p></div>
+    <dl class="figures">
+      <div><dt>Noteholders</dt><dd>{{.Params.Investors}}%<small>Of what is left over, in proportion to the cap still owed</small></dd></div>
+      <div><dt>Team</dt><dd>{{.Params.Team}}%<small>The profit share pool</small></dd></div>
+      <div><dt>Commons</dt><dd>{{.Params.Commons}}%<small>Price cuts, the free plan, grants, and every rounding cent</small></dd></div>
+    </dl>
+    <dl class="figures spaced">
+      <div><dt>Seasoning</dt><dd>{{count .Params.Seasoning "month" "months"}}<small>Before a series can receive anything</small></dd></div>
+      <div><dt>Reserve</dt><dd>{{count .Params.Reserve "month" "months"}}<small>Of future costs held first</small></dd></div>
+      <div><dt>Cap multiple</dt><dd>{{f2 .Params.CapLow}}× to {{f2 .Params.CapHigh}}×<small>Fixed per series. The whole return.</small></dd></div>
+    </dl>
+  </section>
+  {{end}}
+
+  <section class="section" aria-labelledby="h-sim">
+    <div class="section-head"><h2 id="h-sim">Run the waterfall</h2><p class="muted">An illustration, not a forecast, and not an offer</p></div>
+    <p class="js-off muted measure">The simulator runs the published algorithm in your browser, so it needs JavaScript. The parameters above and the ledger below do not.</p>
+    <div id="sim" class="sim" hidden>
+      <form class="controls panel" id="sim-form" aria-label="Scenario">
+        <div class="ctl"><label for="c-raise">Series raise</label><output id="o-raise" for="c-raise"></output><input type="range" id="c-raise" min="50000" max="1000000" step="25000" value="300000"></div>
+        <div class="ctl"><label for="c-cap">Cap multiple</label><output id="o-cap" for="c-cap"></output><input type="range" id="c-cap" min="1.5" max="3" step="0.1" value="2"></div>
+        <div class="ctl"><label for="c-rev">Revenue each quarter, at the start</label><output id="o-rev" for="c-rev"></output><input type="range" id="c-rev" min="0" max="150000" step="2500" value="40000"></div>
+        <div class="ctl"><label for="c-growth">Revenue growth each quarter</label><output id="o-growth" for="c-growth"></output><input type="range" id="c-growth" min="0" max="15" step="0.5" value="4"></div>
+        <div class="ctl"><label for="c-costs">Running costs each quarter</label><output id="o-costs" for="c-costs"></output><input type="range" id="c-costs" min="5000" max="150000" step="1000" value="28000"></div>
+      </form>
+      <dl class="figures spaced" aria-live="polite">
+        <div><dt>First payment</dt><dd id="t-first"></dd><dd class="sub" id="t-first-sub"></dd></div>
+        <div><dt>Noteholders repaid in full</dt><dd id="t-repaid"></dd><dd class="sub" id="t-repaid-sub"></dd></div>
+        <div><dt>To the commons by then</dt><dd id="t-commons"></dd><dd class="sub" id="t-commons-sub"></dd></div>
+      </dl>
+      <figure class="panel chart sim-chart">
+        <div class="legend" aria-hidden="true"><span><i class="p1"></i>Noteholders, so far</span><span><i class="p2"></i>Team, so far</span><span><i class="p3"></i>Commons, so far</span><span><i class="pcap"></i>Cap still owed</span></div>
+        <div class="chart-wrap"><svg id="chart" viewBox="0 0 720 260" role="img" tabindex="0"></svg><div id="tip" class="tip" hidden></div></div>
+        <figcaption>Money paid to each pool over the scenario, against the cap still owed. Hover, or focus the chart and use the arrow keys, to read any quarter.<span id="chart-window-note"></span></figcaption>
+        <details class="chart-table"><summary>Show as a table, by year</summary>
+          <table class="plain" id="sim-table">
+            <thead><tr><th scope="col">Year end</th><th scope="col" class="num">Revenue a quarter</th><th scope="col" class="num">Noteholders, so far</th><th scope="col" class="num">Team, so far</th><th scope="col" class="num">Commons, so far</th><th scope="col" class="num">Cap still owed</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </details>
+      </figure>
+      <p class="muted small rules-note" id="sim-note"></p>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="h-ledger">
+    <div class="section-head"><h2 id="h-ledger">The ledger</h2><p class="muted">Amounts are public. Who holds a note never is.</p></div>
+    <h3 class="sub-h small-h">Series</h3>
+    {{if .Series}}<div class="panel table-panel"><table class="plain"><caption class="visually-hidden">Note series</caption><thead><tr><th scope="col">Series</th><th scope="col">Opened</th><th scope="col">Closed</th><th scope="col" class="num">Raised</th><th scope="col" class="num">Cap</th><th scope="col">Seasoning</th><th scope="col">Algorithm</th></tr></thead>
+      <tbody>{{range .Series}}<tr><th scope="row">{{index .Cells 0}}</th><td>{{index .Cells 1}}</td><td>{{index .Cells 2}}</td><td class="num">{{index .Cells 3}}</td><td class="num">{{index .Cells 4}}</td><td>{{index .Cells 5}}</td><td>{{index .Cells 6}}</td></tr>{{end}}</tbody></table></div>
+    {{else}}<p class="muted measure">No series has opened. When one does, it appears here before any money moves: its size, cap multiple, seasoning and algorithm version.</p>{{end}}
+    <h3 class="sub-h small-h">Notes</h3>
+    {{if .Notes}}<div class="panel table-panel"><table class="plain"><caption class="visually-hidden">Outstanding notes</caption><thead><tr><th scope="col">Note</th><th scope="col">Series</th><th scope="col" class="num">Principal</th><th scope="col" class="num">Cap still owed</th></tr></thead>
+      <tbody>{{range .Notes}}<tr><th scope="row">{{index .Cells 0}}</th><td>{{index .Cells 1}}</td><td class="num">{{index .Cells 2}}</td><td class="num">{{index .Cells 3}}</td></tr>{{end}}</tbody></table></div>
+    {{else}}<p class="muted measure">No notes exist. Each will show a pseudonymous id, its principal and the cap still owed. A note at zero has been repaid and no longer exists.</p>{{end}}
+    <h3 class="sub-h small-h">Quarterly payments</h3>
+    {{if .Quarters}}<div class="panel table-panel"><table class="plain"><caption class="visually-hidden">Quarterly waterfall</caption><thead><tr><th scope="col">Quarter</th><th scope="col" class="num">Revenue</th><th scope="col" class="num">Costs</th><th scope="col" class="num">Reserve</th><th scope="col" class="num">Noteholders</th><th scope="col" class="num">Team</th><th scope="col" class="num">Commons</th></tr></thead>
+      <tbody>{{range .Quarters}}<tr><th scope="row">{{index .Cells 0}}</th>{{range slice .Cells 1}}<td class="num">{{.}}</td>{{end}}</tr>{{end}}</tbody></table></div>
+    {{else}}<p class="muted measure">Nothing has been worked out because nothing has been raised. Every quarter will publish its inputs and every output, so running the algorithm again reproduces each payment.</p>{{end}}
+  </section>
+{{end}}{{end}}
+{{define "scripts"}}<script type="module" src="/static/funding.js"></script>{{end}}
+{{define "foot"}}<p>Check this page yourself. The algorithm is <a href="/waterfall.js">waterfall.js</a>, the very file the simulator runs, and the ledger is <a href="/funding.json">funding.json</a>. Amounts are whole cents and every step is deterministic, so an audit is running it again.</p>{{end}}
