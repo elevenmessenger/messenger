@@ -80,7 +80,7 @@
         <h3>Access ledger</h3>
         <span class="stat">{{count .Record.Changes "change" "changes"}}</span>
         <p>Hands-on changes to the live service in the last 30 days.</p>
-        <span>{{if .Record.Missing}}<span class="chip warn"><span class="g" aria-hidden="true">!</span>{{count .Record.Missing "has" "have"}} no reason</span>{{else}}<span class="chip ok"><span class="g" aria-hidden="true">✓</span>Every change has a reason</span>{{end}}</span>
+        <span>{{if not .Record.Missing}}<span class="chip ok"><span class="g" aria-hidden="true">✓</span>Every change has a reason</span>{{end}}</span>
       </a>
       <a class="card" href="/prompts">
         <h3>Prompt ledger</h3>

@@ -1,10 +1,8 @@
 {{define "content"}}{{with .Content}}
   <!-- 🤖 The access ledger: "has anyone touched the live service, and did they say why?" first. -->
   <section class="lead" aria-labelledby="state">
-    {{if .Missing30}}<span class="chip warn big"><span class="g" aria-hidden="true">!</span>{{count .Missing30 "change has" "changes have"}} no reason</span>
-    {{else}}<span class="chip ok big"><span class="g" aria-hidden="true">✓</span>Every change has a reason</span>{{end}}
-    <h1 id="state">{{if .Total30}}{{count .Total30 "change" "changes"}} to the live service in 30 days.{{if .Missing30}} {{count .Missing30 "has" "have"}} no reason recorded.{{else}} {{if eq .Total30 1}}It has{{else}}All have{{end}} a reason recorded.{{end}}{{else}}No changes to the live service in 30 days.{{end}}</h1>
-    <p class="then">Every time a person changes the live service, it is listed here with who did it and why. A change with no reason stays flagged until one is added.</p>
+    <h1 id="state">{{if .Total30}}{{count .Total30 "change" "changes"}} to the live service in 30 days.{{else}}No changes to the live service in 30 days.{{end}}</h1>
+    <p class="then">Every time a person changes the live service, it is listed here with who did it and why.</p>
     <p class="checked">{{if not .Updated.IsZero}}Updated {{ago .Updated $.Now}}. {{end}}Changes appear here 20 minutes after they end.</p>
   </section>
 
@@ -48,7 +46,7 @@
           <li{{if .Missing}} class="missing"{{end}}>
             <time class="t" datetime="{{iso .TS}}">{{hm .TS}}</time><span class="who">{{.Actor}}</span>
             <div class="what"><b>{{.Action}}{{if .Span}}, {{.Span}}{{end}}</b>{{if .Where}}<div class="where">{{.Where}}</div>{{end}}{{if .KeyList}}<div class="keys">{{plural (len .KeyList) "Key" "Keys"}}: {{range $i, $k := .KeyList}}{{if $i}}, {{end}}<code>{{$k}}</code>{{end}}. Values are never published.</div>{{end}}{{if or .ViaChip .ViaText}}<div class="via">{{if .ViaChip}}{{template "chip" .ViaChip}}{{else}}<span class="via-txt">{{.ViaText}}</span>{{end}}</div>{{end}}</div>
-            <div class="why"><span class="lbl">Why</span>{{if .Withheld}}<span class="chip info"><span class="g" aria-hidden="true">◑</span>Withheld for {{.Withheld}}</span><p class="small muted">{{if .Until}}The full reason will be published by {{.Until}}.{{else}}The access stays on the record; only the reason is held back.{{end}}</p>{{else if .Missing}}<span class="chip warn"><span class="g" aria-hidden="true">!</span>No reason recorded</span><p>Flagged since {{longDate .FlaggedSince}}. The reason is added as a reviewed note.</p>{{else}}{{.Why}}{{range $i, $r := .RefLinks}}{{if $i}},{{end}} <a href="{{$r.URL}}">{{$r.Text}}</a>{{end}}{{end}}</div>
+            <div class="why"><span class="lbl">Why</span>{{if .Withheld}}<span class="chip info"><span class="g" aria-hidden="true">◑</span>Withheld for {{.Withheld}}</span><p class="small muted">{{if .Until}}The full reason will be published by {{.Until}}.{{else}}The access stays on the record; only the reason is held back.{{end}}</p>{{else if .Missing}}<p class="small muted">No reason recorded yet.</p>{{else}}{{.Why}}{{range $i, $r := .RefLinks}}{{if $i}},{{end}} <a href="{{$r.URL}}">{{$r.Text}}</a>{{end}}{{end}}</div>
           </li>
           {{end}}
         </ol>
@@ -73,7 +71,7 @@
       </details>
       <details class="explain">
         <summary>Limits</summary>
-        <p>This is transparency, not tamper-proof evidence. Someone with full control of a server could stop it reporting, and a change recorded by hand depends on the person recording it. What it gives you is a standing public record that real work has to keep up with: a change with no reason is flagged, and a change held back for security still appears.</p>
+        <p>This is transparency, not tamper-proof evidence. Someone with full control of a server could stop it reporting, and a change recorded by hand depends on the person recording it. What it gives you is a standing public record that real work has to keep up with: a change with no reason says so, and a change held back for security still appears.</p>
       </details>
     </div>
   </section>
