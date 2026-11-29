@@ -7,6 +7,13 @@
   "use strict";
   document.documentElement.classList.add("js");
 
+  // The old prompts page addressed a session as prompts.html#s=<id>. The
+  // redirect keeps the fragment, so send it on to the session's own page.
+  if (location.pathname === "/prompts") {
+    var m = /^#s=([A-Za-z0-9._-]{1,80})$/.exec(location.hash);
+    if (m) location.replace("/prompts/s/" + encodeURIComponent(m[1]));
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     document.querySelectorAll("form.filters [data-autosubmit]").forEach(function (el) {
       el.addEventListener("change", function () { el.form.requestSubmit(); });

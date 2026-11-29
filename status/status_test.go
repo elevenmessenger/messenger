@@ -256,7 +256,7 @@ func TestImportRebuildAndServe(t *testing.T) {
 			{"id":"paul+fp+2026-11-21T09:00:00Z","operator":"Paul Campbell","start":"2026-11-21T09:00:00Z","end":"2026-11-21T09:05:00Z","connections":1,"source":"public"}]}`,
 		"ssh-entries.json": `[{"date":"2026-11-20","operator":"Paul Campbell","window":"09:50–10:40 UTC","why":"Moved the tunnel names across.","refs":["https://github.com/elevenmessenger/messenger/pull/1706"]},
 			{"date":"2026-11-25","operator":"James Adam","window":"18:00–18:22 UTC","why":"(withheld: security)"}]`,
-		"ledgers/old.html": "<html>old ledger</html>",
+		"ledgers/old.json": `{"old":"ledger"}`,
 	}
 	files["prompts/paul-campbell/manifest.sha256.json"] = fmt.Sprintf(`{"files":{"s1.jsonl":%q}}`, sha(transcript))
 	bucket := fakeBucket(t, files)
@@ -324,14 +324,14 @@ func TestImportRebuildAndServe(t *testing.T) {
 
 	// The archive serves old paths, gzip as stored.
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("GET", "/ledgers/old.html", nil)
+	req := httptest.NewRequest("GET", "/ledgers/old.json", nil)
 	req.Header.Set("Accept-Encoding", "gzip")
 	s.handler().ServeHTTP(rec, req)
 	if rec.Header().Get("Content-Encoding") != "gzip" {
 		t.Fatalf("archive not gzip: %v", rec.Header())
 	}
 	zr, _ := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
-	if b, _ := io.ReadAll(zr); string(b) != "<html>old ledger</html>" {
+	if b, _ := io.ReadAll(zr); string(b) != `{"old":"ledger"}` {
 		t.Fatalf("archived page: %q", b)
 	}
 	if _, body := get(t, s, "/prompts/paul-campbell/s1.jsonl"); body != transcript {
@@ -538,6 +538,51 @@ func TestHardeningProbe(t *testing.T) {
 	if strings.Contains(string(s.hardeningJSON()), "127.0.0.1") || strings.Contains(string(s.hardeningJSON()), "OpenSSH") {
 		t.Fatal("an address or a version string was published")
 	}
+	_, body := get(t, s, "/hardening")
+	for _, want := range []string{"SSH answers from the public internet on 1 server.", "SSH open to the internet", "SSH closed to the internet", "open-box"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("hardening page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "127.0.0.1") || strings.Contains(body, "OpenSSH") {
+		t.Fatal("the hardening page shows an address or a version string")
+	}
+
+	// Closed everywhere, with the server's own last report beside it.
+	s.cfg.boxes = "shut-box=" + closedAddr + ",also-shut=" + closedAddr
+	s.runHardening(context.Background())
+	if err := s.db.putArchive("posture/shut-box.json", []byte(`{"root_login":"no","password_auth":"no","auto_updates":"active","wireguard":"up","firewall_active":true,"generated":"2026-11-28T19:07:39Z"}`), t0); err != nil {
+		t.Fatal(err)
+	}
+	_, body = get(t, s, "/hardening")
+	for _, want := range []string{"Locked down", "SSH is closed to the public internet on both servers.", "Password login", "28 November 2026"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("hardening page lacks %q", want)
+		}
+	}
+	if !strings.Contains(string(s.hardeningJSON()), `"firewall_active": true`) {
+		t.Error("hardening.json dropped the firewall report")
+	}
+}
+
+func TestHardeningNotReportedYet(t *testing.T) {
+	_, body := get(t, newTestStatus(t), "/hardening")
+	if !strings.Contains(body, "No servers are being checked yet.") {
+		t.Fatal("an empty box list must say so calmly")
+	}
+}
+
+func TestSecurityPage(t *testing.T) {
+	s := newTestStatus(t)
+	_, body := get(t, s, "/security")
+	for _, want := range []string{"No known vulnerabilities", "The last scan found no known vulnerabilities", "12 July 2026", "b11771c", "A newer scan has not been published since.", "The promise"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("security page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "chip warn big") {
+		t.Error("an old scan must not be headlined")
+	}
 }
 
 // ---- legacy pages, headers, formatting ------------------------------------------
@@ -547,6 +592,24 @@ func TestLegacyPagesAndRedirects(t *testing.T) {
 	code, body := get(t, s, "/economics.html")
 	if code != 200 || !strings.Contains(body, "<html") {
 		t.Fatalf("legacy page: %d", code)
+	}
+	for old, now := range map[string]string{"/hardening.html": "/hardening", "/security.html": "/security", "/ssh.html": "/access", "/prompts.html": "/prompts"} {
+		rec := httptest.NewRecorder()
+		s.handler().ServeHTTP(rec, httptest.NewRequest("GET", old, nil))
+		if rec.Code != 301 || rec.Header().Get("Location") != now {
+			t.Errorf("%s: %d %v, want 301 to %s", old, rec.Code, rec.Header().Get("Location"), now)
+		}
+	}
+	// An old-style page with no new home is not found, never drawn.
+	if err := s.db.putArchive("ledgers/old.html", []byte("<html>old</html>"), t0); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get(t, s, "/ledgers/old.html"); code != 404 || strings.Contains(body, "<html>old") {
+		t.Errorf("archived old page answered %d", code)
+	}
+	_, layout := get(t, s, "/")
+	if strings.Contains(layout, `href="/hardening.html"`) || strings.Contains(layout, `href="/security.html"`) {
+		t.Error("the menu still links to an old page")
 	}
 	if code, _ := get(t, s, "/economics.json"); code != 200 {
 		t.Fatalf("committed JSON: %d", code)
