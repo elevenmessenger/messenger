@@ -88,5 +88,5 @@
     {{else}}<p class="muted measure">Nothing has been worked out because nothing has been raised. Every quarter will publish its inputs and every output, so running the algorithm again reproduces each payment.</p>{{end}}
   </section>
 {{end}}{{end}}
-{{define "scripts"}}<script type="module" src="/static/funding.js"></script>{{end}}
+{{define "scripts"}}<script type="module" src="/static/funding.js?v={{build}}"></script>{{end}}
 {{define "foot"}}<p>Check this page yourself. The algorithm is <a href="/waterfall.js">waterfall.js</a>, the very file the simulator runs, and the ledger is <a href="/funding.json">funding.json</a>. Amounts are whole cents and every step is deterministic, so an audit is running it again.</p>{{end}}

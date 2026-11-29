@@ -127,12 +127,26 @@ architecture is the 2026-11-28 tunnel, status and ledgers plan, §2 and §3.
   refuses anonymous listing, so `ops carloku status-site archive-keys`
   rewrites that file. The derived ledgers are rebuilt from the archive and
   the committed files at every boot and tick.
-- **Pages.** Status (`/`), one service (`/service/<slug>`), every problem
+- **Pages.** Every page is rendered on the server with `html/template`,
+  under one strict policy (no inline script, no other host). The main tabs
+  are Status (`/`), one service (`/service/<slug>`), every problem
   (`/problems`), Access (`/access`), Prompts (`/prompts`, a session at
-  `/prompts/s/<id>`) and Carbon (`/carbon`) are rendered on the server with
-  `html/template`. The "More" pages are the committed legacy pages in this
-  directory, served as they are (embedded through `web/status/embed.go`).
-  `hardening.json` now comes from the app's own outside probe.
+  `/prompts/s/<id>`) and Carbon (`/carbon`). The "More" menu's pages were
+  rebuilt in the same style on 2026-11-29 (Paul: "all the status screens
+  under this new style, and not link to the old screens"): `/hardening`
+  (the app's own `:22` probe plus each box's archived self-report),
+  `/security` (committed `security.json`), `/books` (the archived
+  `books.json`), `/economics` and `/funding` (committed JSON; the
+  Investing simulator imports the served `waterfall.js` itself),
+  `/contributors` and `/music` (committed JSON), and `/roadmap` and
+  `/milestones` (written in `status/plans.go`). Every old page address
+  (`hardening.html`, `ssh.html`, `books.html` and the rest) answers with a
+  301 to its new page, an old `prompts.html#s=<id>` link forwards to the
+  session, and any other `.html` is not found: the old look is never drawn.
+  The data files stay served as data (`books.json`, the transcripts as JSON
+  lines), and `hardening.json` now comes from the app's own outside probe.
+  The old `*.html` pages and `status.css` in this directory are kept only
+  for the bucket publisher until the cutover, and are not embedded.
 - **Problems** are worked out from the checks alone: a problem is two checks
   in a row that did not pass. It ends at the first of two passing checks. An
   optional hand-written note in `web/status/incidents/*.json` joins it

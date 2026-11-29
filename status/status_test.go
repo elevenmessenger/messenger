@@ -589,12 +589,12 @@ func TestSecurityPage(t *testing.T) {
 
 func TestLegacyPagesAndRedirects(t *testing.T) {
 	s := newTestStatus(t)
-	code, body := get(t, s, "/contributors.html")
-	if code != 200 || !strings.Contains(body, "<html") {
-		t.Fatalf("legacy page: %d", code)
+	if code, _ := get(t, s, "/status.css"); code != 404 {
+		t.Errorf("the old stylesheet answered %d", code)
 	}
 	for old, now := range map[string]string{"/hardening.html": "/hardening", "/security.html": "/security", "/ssh.html": "/access", "/prompts.html": "/prompts",
-		"/books.html": "/books", "/economics.html": "/economics", "/funding.html": "/funding"} {
+		"/books.html": "/books", "/economics.html": "/economics", "/funding.html": "/funding",
+		"/contributors.html": "/contributors", "/music.html": "/music", "/roadmap.html": "/roadmap", "/milestones.html": "/milestones"} {
 		rec := httptest.NewRecorder()
 		s.handler().ServeHTTP(rec, httptest.NewRequest("GET", old, nil))
 		if rec.Code != 301 || rec.Header().Get("Location") != now {
@@ -609,8 +609,22 @@ func TestLegacyPagesAndRedirects(t *testing.T) {
 		t.Errorf("archived old page answered %d", code)
 	}
 	_, layout := get(t, s, "/")
-	if strings.Contains(layout, `href="/hardening.html"`) || strings.Contains(layout, `href="/security.html"`) || strings.Contains(layout, `href="/books.html"`) {
+	if strings.Contains(layout, `.html"`) {
 		t.Error("the menu still links to an old page")
+	}
+	// Every native page draws, under the one strict policy.
+	for _, p := range []string{"/", "/access", "/prompts", "/carbon", "/problems", "/hardening", "/security", "/books", "/economics", "/funding", "/contributors", "/music", "/roadmap", "/milestones"} {
+		rec := httptest.NewRecorder()
+		s.handler().ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
+		if rec.Code != 200 {
+			t.Errorf("%s answered %d", p, rec.Code)
+		}
+		if csp := rec.Header().Get("Content-Security-Policy"); strings.Contains(csp, "unsafe-inline'; connect") || !strings.Contains(csp, "script-src 'self';") {
+			t.Errorf("%s: %q", p, csp)
+		}
+		if b := rec.Body.String(); strings.Contains(b, `.html"`) || strings.Contains(b, "<script>") {
+			t.Errorf("%s links an old page or carries an inline script", p)
+		}
 	}
 	if code, _ := get(t, s, "/economics.json"); code != 200 {
 		t.Fatalf("committed JSON: %d", code)
@@ -766,7 +780,7 @@ func TestEconomicsAndFunding(t *testing.T) {
 	}
 	_, body = get(t, s, "/funding")
 	for _, want := range []string{"Designed, not adopted", "Nothing on this page is an offer.", "60%", "25%", "15%", "24 months", "12 months",
-		"1.5× to 3×", "No series has opened.", `src="/static/funding.js"`} {
+		"1.5× to 3×", "No series has opened.", `src="/static/funding.js?v=dev"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("funding page lacks %q", want)
 		}
@@ -776,5 +790,50 @@ func TestEconomicsAndFunding(t *testing.T) {
 	}
 	if code, _ := get(t, s, "/static/funding.js"); code != 200 {
 		t.Fatal("simulator script missing")
+	}
+}
+
+func TestLedgerAndPlanPages(t *testing.T) {
+	s := newTestStatus(t)
+	_, body := get(t, s, "/contributors")
+	for _, want := range []string{"contributors build Eleven", "people and", "AI models", "Paul Campbell", "534 commits", `src="data:image/`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("contributors page lacks %q", want)
+		}
+	}
+	_, body = get(t, s, "/music")
+	for _, want := range []string{"30 tracks were played while Eleven was built, by 18 artists.", "July 2026", "https://song.link/i/1440788554", "Stevie Wonder", "21 July 2026"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("music page lacks %q", want)
+		}
+	}
+	_, body = get(t, s, "/roadmap")
+	for _, want := range []string{"4 pieces of V1 are being built now, and 2 are already live.", "After V1", "20 July 2026"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("roadmap page lacks %q", want)
+		}
+	}
+	_, body = get(t, s, "/milestones")
+	for _, want := range []string{"14 moments from building Eleven, starting on 27 June 2026.", `href="/prompts/s/d44f1f0e-f363-48f3-a231-7faeba75a1aa"`, "The session is withheld for security."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("milestones page lacks %q", want)
+		}
+	}
+	if dataImage("data:image/svg+xml;base64,AAAA") != "" || dataImage(`data:image/png;base64,AA"onload`) != "" {
+		t.Error("dataImage let an unsafe image through")
+	}
+}
+
+// No Go-written page copy may carry an em dash either.
+func TestNoEmDashInWrittenCopy(t *testing.T) {
+	for _, m := range milestones {
+		if strings.Contains(m.Title+m.Body, "—") {
+			t.Errorf("milestone %q has an em dash", m.Title)
+		}
+	}
+	for _, tr := range append(append([]track{}, roadmapTracks...), roadmapAfter...) {
+		if strings.Contains(tr.Title+tr.Detail+tr.Body+tr.Word, "—") {
+			t.Errorf("roadmap %q has an em dash", tr.Title)
+		}
 	}
 }

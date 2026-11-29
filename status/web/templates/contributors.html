@@ -1,0 +1,33 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 Contributors: who builds Eleven, people and AI models on one measure. -->
+  <section class="lead" aria-labelledby="state">
+    {{if .Has}}
+    <h1 id="state">{{count (len .Rows) "contributor builds" "contributors build"}} Eleven: {{count .People "person" "people"}} and {{count .AIs "AI model" "AI models"}}, counted the same way.</h1>
+    <p class="then">The count is commits to the main branch. People are counted as commit authors, AI models by the co-author line on each commit they helped write. Eleven is largely written by AI, so the models are listed exactly as the people are.</p>
+    {{if not .AsOf.IsZero}}<p class="checked">Counts as of {{longDate .AsOf}}.</p>{{end}}
+    {{else}}
+    <span class="chip none big"><span class="g" aria-hidden="true">○</span>Not reported yet</span>
+    <h1 id="state">The contributor index has not been published yet.</h1>
+    {{end}}
+  </section>
+
+  {{if .Rows}}
+  <section class="section" aria-labelledby="h-list">
+    <div class="section-head"><h2 id="h-list">By commits</h2><p class="muted">{{count .Total "commit" "commits"}} in all</p></div>
+    <ul class="people panel">
+      {{range .Rows}}
+      <li>
+        {{if .Avatar}}<img class="face" src="{{.Avatar}}" alt="" width="40" height="40">{{else}}<span class="face ai" aria-hidden="true">AI</span>{{end}}
+        <div class="who">
+          <p class="nm">{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}} <span class="muted small">{{if eq .Kind "ai"}}AI model{{else}}@{{.ID}}{{end}}</span></p>
+          {{if .Bio}}<p class="small muted">{{.Bio}}</p>{{end}}
+        </div>
+        <span class="track" aria-hidden="true"><span class="bar" style="width:{{f1 (mul .Share 100)}}%"></span></span>
+        <span class="v">{{count .Commits "commit" "commits"}}</span>
+      </li>
+      {{end}}
+    </ul>
+  </section>
+  {{end}}
+{{end}}{{end}}
+{{define "foot"}}<p>Contributors own their row: edit your bio, or hide yourself, in web/status/contributors.json by pull request. The index is published as data at <a href="/contributors.json">contributors.json</a>.</p>{{end}}

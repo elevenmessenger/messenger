@@ -22,16 +22,20 @@ import (
 // legacyRedirects maps every old page the old site published to the page
 // that replaced it. Any other .html path is answered as not found.
 var legacyRedirects = map[string]string{
-	"/index.html":     "/",
-	"/status.html":    "/",
-	"/prompts.html":   "/prompts",
-	"/carbon.html":    "/carbon",
-	"/ssh.html":       "/access",
-	"/hardening.html": "/hardening",
-	"/security.html":  "/security",
-	"/books.html":     "/books",
-	"/economics.html": "/economics",
-	"/funding.html":   "/funding",
+	"/index.html":        "/",
+	"/status.html":       "/",
+	"/prompts.html":      "/prompts",
+	"/carbon.html":       "/carbon",
+	"/ssh.html":          "/access",
+	"/hardening.html":    "/hardening",
+	"/security.html":     "/security",
+	"/books.html":        "/books",
+	"/economics.html":    "/economics",
+	"/funding.html":      "/funding",
+	"/contributors.html": "/contributors",
+	"/music.html":        "/music",
+	"/roadmap.html":      "/roadmap",
+	"/milestones.html":   "/milestones",
 }
 
 // dataFile reads a published data file: the committed copy in web/status
@@ -217,18 +221,8 @@ func redirectLegacy(mux *http.ServeMux) {
 	}
 }
 
-// notYetRebuilt are the old pages still served as they were while their
-// replacements land. It shrinks to nothing.
-var notYetRebuilt = map[string]bool{
-	"contributors.html": true, "music.html": true, "roadmap.html": true, "milestones.html": true,
-	"status.css": true, "status-nav.js": true,
-}
-
 // isLegacyPage is an old-style page this site no longer draws: anything
 // .html, and the old site's own stylesheet and navigation script.
 func isLegacyPage(p string) bool {
-	if notYetRebuilt[p] {
-		return false
-	}
 	return strings.HasSuffix(p, ".html") || p == "status.css" || p == "status-nav.js"
 }

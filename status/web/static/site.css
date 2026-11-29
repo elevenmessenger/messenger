@@ -523,3 +523,29 @@ svg .line.cap { stroke: var(--ink-2); stroke-width: 2; stroke-dasharray: 6 5; }
 :root { --p1: #4d5ce6; --p2: #0e7a82; --p3: #b0357a; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --p1: #8f9bff; --p2: #43c3cb; --p3: #f07ab8; } }
 :root[data-theme="dark"] { --p1: #8f9bff; --p2: #43c3cb; --p3: #f07ab8; }
+.people, .tracks { list-style: none; padding: 0; }
+.people li { display: grid; grid-template-columns: 40px minmax(0, 1.4fr) minmax(80px, 1fr) 110px; gap: 6px 16px; align-items: center; padding: 14px 22px; }
+.people li + li, .tracks li + li { border-top: 1px solid var(--line); }
+.face { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; }
+.face.ai { display: grid; place-items: center; background: var(--brand-wash); color: var(--brand); font: 700 13px/1 var(--text); }
+.nm { font-weight: 650; }
+.nm a { color: var(--ink); }
+.people .track { height: 12px; }
+.people .bar { display: block; height: 12px; background: var(--brand); border-radius: 0 4px 4px 0; }
+.people .v { text-align: right; font-size: 14px; color: var(--ink-2); }
+@media (max-width: 640px) {
+  .people li { grid-template-columns: 40px 1fr; padding: 12px 16px; }
+  .people .track { grid-column: 2; }
+  .people .v { grid-column: 2; text-align: left; }
+}
+.tracks li { display: grid; grid-template-columns: 48px 1fr auto; gap: 4px 16px; align-items: center; padding: 12px 22px; }
+.art { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; }
+.art.none { display: grid; place-items: center; background: var(--sunk); color: var(--ink-2); }
+@media (max-width: 640px) { .tracks li { grid-template-columns: 48px 1fr; padding: 12px 16px; } .tracks time { grid-column: 2; } }
+.roadmap { list-style: none; padding: 0; display: grid; gap: 12px; }
+.roadmap > li { padding: 18px 22px; display: grid; gap: 6px; }
+.roadmap .detail { font-weight: 600; }
+.roadmap .box-head .chip { margin-left: auto; }
+@media (max-width: 640px) { .roadmap > li { padding: 14px 16px; } .roadmap .box-head .chip { margin-left: 0; } }
+table.plain tbody th, table.plain tfoot th { font-size: 15px; color: var(--ink); padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); }
+table.plain tfoot th, table.plain tfoot td { border-bottom: 0; }
