@@ -1,0 +1,55 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 Hardening: "can anyone reach a server's SSH from the internet?" first. -->
+  <section class="lead" aria-labelledby="state">
+    {{template "chip" .Lead.Chip}}
+    <h1 id="state">{{.Lead.Headline}}</h1>
+    <p class="then">{{.Lead.Then}}</p>
+    {{if .Lead.HasChecks}}<p class="checked">Checked {{ago .Lead.Checked $.Now}}, at {{hm .Lead.Checked}} GMT on {{longDate .Lead.Checked}}. This site connects to port 22 of each server from outside every hour, and never logs in.</p>{{end}}
+  </section>
+
+  {{if .Boxes}}
+  <section class="section" aria-labelledby="h-boxes">
+    <div class="section-head">
+      <h2 id="h-boxes">Servers</h2>
+      <p class="muted">Named by label, never by address</p>
+    </div>
+    <ul class="boxes panel">
+      {{range .Boxes}}
+      <li>
+        <div class="box-head">
+          <h3>{{.Label}}</h3>{{if .Region}}<span class="muted small">{{.Region}}</span>{{end}}
+          {{template "chip" .Chip}}
+        </div>
+        <p class="small muted">{{capFirst .Detail}}.</p>
+        {{if .Settings}}
+        <dl class="settings">
+          {{range .Settings}}<div><dt>{{.Name}}</dt><dd>{{template "chip" .Chip}}</dd></div>{{end}}
+        </dl>
+        <p class="small muted">These settings are the server's own report, from {{longDate .PostureAsOf}}.</p>
+        {{end}}
+      </li>
+      {{end}}
+    </ul>
+  </section>
+  {{end}}
+
+  <section class="section" aria-labelledby="h-how">
+    <h2 id="h-how">How each server is judged</h2>
+    <div class="stack">
+      <details class="explain">
+        <summary>What the outside check proves</summary>
+        <p>Once an hour this site opens a connection to port 22 of each server and reads the first line that comes back. It never logs in and never sends anything. Only a server that answers as SSH is called open. A refused or silent connection is closed. Anything else that answers is shown as worth a look, never as a pass.</p>
+        <p>The check is made from one place on the internet, so it shows what that place can reach. A firewall that let this site in but kept everyone else out would still be reported as open, which is the safe way round.</p>
+      </details>
+      <details class="explain">
+        <summary>Where the other settings come from</summary>
+        <p>Root login, password login, automatic updates, the admin tunnel and the firewall are read by each server from its own configuration, and published as it last reported them. The date of that report is shown beside them.</p>
+      </details>
+      <details class="explain">
+        <summary>Limits</summary>
+        <p>This is a mirror held up to the fleet, not a security control. A server reports its own settings, so a server under someone else's control could report anything. What it does give you is a standing public record that has to keep up with how the servers are really run.</p>
+      </details>
+    </div>
+  </section>
+{{end}}{{end}}
+{{define "foot"}}<p>The same check is published as data at <a href="/hardening.json">hardening.json</a>. It never includes an address or a software version.</p>{{end}}

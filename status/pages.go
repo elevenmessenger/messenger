@@ -42,6 +42,7 @@ func mustPages() *pages {
 		"tokShort":      tokShort,
 		"withheldWords": withheldWords,
 		"linkLabel":     linkLabel,
+		"capFirst":      capFirst,
 		"monthName":     func(t time.Time) string { return t.UTC().Format("January") },
 		"deref": func(p *int64) int64 {
 			if p == nil {
@@ -125,8 +126,9 @@ func (s *Server) render(w http.ResponseWriter, code int, name, title, nav string
 	w.Write(buf.Bytes())
 }
 
-// setPageHeaders: the site never calls another host. The legacy pages
-// carry inline scripts, so they get 'unsafe-inline'; the new pages do not.
+// setPageHeaders: the site never calls another host. The old pages not yet
+// rebuilt carry inline scripts, so they get 'unsafe-inline'; the new pages
+// do not.
 func setPageHeaders(w http.ResponseWriter, legacy bool) {
 	script := "'self'"
 	if legacy {
@@ -156,10 +158,9 @@ func (s *Server) handler() http.Handler {
 	})
 	static, _ := fs.Sub(webFS, "web/static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", cacheFor(http.FileServerFS(static), "public, max-age=3600")))
-	for old, now := range map[string]string{"/index.html": "/", "/prompts.html": "/prompts", "/carbon.html": "/carbon", "/status.html": "/"} {
-		to := now
-		mux.HandleFunc("GET "+old, func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, to, http.StatusMovedPermanently) })
-	}
+	mux.HandleFunc("GET /hardening", s.hardeningPage)
+	mux.HandleFunc("GET /security", s.securityPage)
+	redirectLegacy(mux)
 	mux.HandleFunc("GET /", s.fallback)
 	return mux
 }
@@ -171,25 +172,25 @@ func cacheFor(h http.Handler, cc string) http.Handler {
 	})
 }
 
-// fallback serves, in order: a committed web/status file (the legacy pages
-// behind "More", and their committed JSON), then the archive (every file
-// the old site published), then the not-found page.
+// fallback serves, in order: a committed web/status data file (the JSON
+// behind the pages, waterfall.js, the icon), then the archive (every file
+// the old site published: transcripts, feeds), then the not-found page. An
+// old-style page is never drawn: the ones with a new home are redirected
+// above, and any other .html path is not found.
 func (s *Server) fallback(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-	if p == "" || strings.HasPrefix(p, ".") || strings.HasSuffix(p, ".go") || strings.HasSuffix(p, ".md") {
+	if p == "" || strings.HasPrefix(p, ".") || strings.HasSuffix(p, ".go") || strings.HasSuffix(p, ".md") || isLegacyPage(p) {
 		s.notFound(w)
 		return
 	}
 	if b, err := fs.ReadFile(s.web, p); err == nil {
-		setPageHeaders(w, true)
+		setPageHeaders(w, notYetRebuilt[p])
 		w.Header().Set("Content-Type", contentType(p))
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Write(b)
 		return
 	}
-	if strings.HasSuffix(p, ".html") {
-		setPageHeaders(w, true)
-	}
+	setPageHeaders(w, false)
 	if s.serveArchive(w, r, p) {
 		return
 	}

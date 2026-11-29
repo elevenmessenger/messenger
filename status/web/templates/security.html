@@ -1,0 +1,64 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 Security: the last scan's answer first, then what is true by design.
+       The disclosure line holds: an unpatched finding is a count, never a
+       name, a package or a place in the code. -->
+  <section class="lead" aria-labelledby="state">
+    {{template "chip" .Chip}}
+    <h1 id="state">{{.Headline}}</h1>
+    <p class="then">{{.Then}}</p>
+    {{if .Has}}<p class="checked">Scanned on {{longDate .Scanned}}, against build {{.Sha}}.{{if .Old}} A newer scan has not been published since.{{end}}</p>{{end}}
+  </section>
+
+  {{if .Has}}
+  <section class="section tight" aria-labelledby="h-scan">
+    <h2 id="h-scan" class="visually-hidden">The last scan in numbers</h2>
+    <dl class="figures">
+      <div><dt>Known vulnerabilities</dt><dd>{{num .Open}}<small>In the server as it ships</small></dd></div>
+      <div><dt>Go modules in the build</dt><dd>{{num .Modules}}<small>A count, not a list</small></dd></div>
+      <div><dt>Scanned build</dt><dd><code class="build">{{.Sha}}</code><small>The build the release feed names</small></dd></div>
+    </dl>
+  </section>
+  {{end}}
+
+  <section class="section" aria-labelledby="h-promise">
+    <div class="section-head"><h2 id="h-promise">The promise</h2><p class="muted">Architecture, not policy. Every change is reviewed against it.</p></div>
+    <ul class="checklist panel">
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Our servers hold sealed boxes and the plumbing to deliver them,</b> never a key that opens anything. Messages, names and files are locked on your device before they leave it.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Keys live only on your devices.</b> Every conversation is sealed with its own key, handed only to its members. The server stores wrapped copies it cannot open.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Every space is an island,</b> with its own database and its own keys. There is no shared pool of member data and nothing that ties spaces together.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Invite links keep their secret in the part of the address a browser never sends</b> to any server.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Credentials are never keys.</b> Admin tokens manage who is in a space. Push credentials let sealed bytes be delivered. Neither opens a single message.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Bot code never runs inside the server.</b> Bots live on machines their operator controls, as ordinary members, so taking over our server yields no bot keys.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>No personal data in our stores:</b> no email addresses and no per-person analytics. For paid spaces, who paid lives with the payment processor. We hold an opaque reference and whether the plan is active.</p></li>
+    </ul>
+  </section>
+
+  <section class="section" aria-labelledby="h-upkeep">
+    <div class="section-head"><h2 id="h-upkeep">Upkeep</h2><a href="/hardening">See the live server check</a></div>
+    <ul class="checklist panel">
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Dependencies are scanned against the exact build that ships.</b> The server is one Go program, and the web app it serves is plain JavaScript with no packages. A finding is published here as a count until it is fixed.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Firewalls refuse by default.</b> Only web traffic and the admin tunnel get in.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>SSH is reachable only through the admin tunnel,</b> with keys, never passwords, and never as root.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Operating system security updates apply automatically.</b></p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Every space is served over HTTPS,</b> with certificates issued and renewed automatically.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Member content is stored as ciphertext.</b> A stolen disk, or a stolen backup, is a pile of locked boxes.</p></li>
+    </ul>
+  </section>
+
+  <section class="section" aria-labelledby="h-edges">
+    <div class="section-head"><h2 id="h-edges">Known edges, on purpose</h2><p class="muted">Design choices we made with open eyes, named plainly</p></div>
+    <ul class="checklist edges panel">
+      <li><span class="mark" aria-hidden="true">◆</span><p><b>Link previews.</b> When someone posts a link, a server fetches it to build the preview card, so it briefly sees the address. Never the message text.</p></li>
+      <li><span class="mark" aria-hidden="true">◆</span><p><b>GIF search.</b> Search terms go to the GIF provider, which sees them. The chosen GIF is sealed to the conversation like any attachment.</p></li>
+      <li><span class="mark" aria-hidden="true">◆</span><p><b>Branding is not encrypted.</b> A space's name, photo and description must show before a new member holds any key. Everything members write still is.</p></li>
+      <li><span class="mark" aria-hidden="true">◆</span><p><b>Bots are members.</b> A bot runs on a machine its operator controls, and that machine can read exactly the conversations the bot is in, nothing else. You can remove it like any member.</p></li>
+      <li><span class="mark" aria-hidden="true">◆</span><p><b>A store we cannot read cannot be scanned.</b> No server side filter can look for abuse. Instead, spaces are invite only, admins can remove people, and members use their own judgement.</p></li>
+    </ul>
+  </section>
+
+  <section class="section" aria-labelledby="h-report">
+    <h2 id="h-report">Found a vulnerability?</h2>
+    <p class="measure muted">Tell us privately at <a href="mailto:team@elevenmessenger.com">team@elevenmessenger.com</a>. Details stay private until a fix ships.</p>
+  </section>
+{{end}}{{end}}
+{{define "foot"}}<p>Everything above the scan lives in the product's repository and changes only by reviewed commit. The scan itself is published as data at <a href="/security.json">security.json</a>.</p>{{end}}
