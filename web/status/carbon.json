@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-10-03T15:59:01.638Z",
+  "updated_at": "2026-11-29T21:19:55.902Z",
   "methodology": "https://github.com/elevenmessenger/messenger/blob/main/docs/comparison-carbon.md",
   "built": {
     "unit": "kg CO2e",
@@ -373,13 +373,55 @@
         "kg_central": 0,
         "kg_high": 0.2,
         "note": "local Claude Code transcripts, one dev machine"
+      },
+      {
+        "period_start": "2026-08-31T23:26:45.453Z",
+        "period_end": "2026-10-03T15:59:01.638Z",
+        "source": "radia-doodling",
+        "basis": "extrapolated",
+        "sessions": null,
+        "output_tokens": 1411002,
+        "fresh_input_tokens": null,
+        "cache_read_tokens": null,
+        "kg_low": 0.1,
+        "kg_central": 0.8,
+        "kg_high": 4.2,
+        "note": "transcripts of sessions idle for 30 days were pruned before anyone counted them; commit-weighted share (26 of this machine's commits to main, 1 Sep to 3 Oct) of the next measured window's per-commit rate (99 commits, 5,372,662 output tokens)"
+      },
+      {
+        "period_start": "2026-10-03T15:59:01.638Z",
+        "period_end": "2026-10-30T21:23:37.106Z",
+        "source": "radia-doodling",
+        "basis": "extrapolated",
+        "sessions": null,
+        "output_tokens": 976848,
+        "fresh_input_tokens": null,
+        "cache_read_tokens": null,
+        "kg_low": 0.1,
+        "kg_central": 0.5,
+        "kg_high": 2.9,
+        "note": "transcripts of sessions idle for 30 days were pruned before anyone counted them; commit-weighted share (18 of this machine's commits to main, 3 Oct to 30 Oct) of the next measured window's per-commit rate (99 commits, 5,372,662 output tokens)"
+      },
+      {
+        "period_start": "2026-11-04T15:57:52.712Z",
+        "period_end": "2026-11-29T21:19:55.902Z",
+        "source": "radia-doodling",
+        "basis": "measured",
+        "sessions": 10,
+        "output_tokens": 5372662,
+        "fresh_input_tokens": 107307859,
+        "cache_read_tokens": 2948388231,
+        "kg_low": 0.5,
+        "kg_central": 3,
+        "kg_high": 16.1,
+        "note": "local Claude Code transcripts, one dev machine; stops at Amadan's ledger-init (2026-11-29T21:20Z), whose carbon register counts from there"
       }
     ],
     "totals": {
-      "output_tokens": 108129738,
-      "kg_low": 10.6,
-      "kg_central": 59.4,
-      "kg_high": 324.3
+      "output_tokens": 115890250,
+      "kg_low": 11.3,
+      "kg_central": 63.7,
+      "kg_high": 347.5
     }
   }
 }
