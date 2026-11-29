@@ -59,7 +59,7 @@
     <ol class="sources panel">
       {{range .Spans}}
       <li>
-        {{if eq .Label "Counted on each computer"}}<span class="span">{{shortDay .From}} to {{shortDay .To}}<small>{{.Label}}</small></span><p>Read from the AI session records kept on contributors' computers. The first week was estimated, because those records were already gone.</p>
+        {{if eq .Label "Counted on each computer"}}<span class="span">{{shortDay .From}} to {{shortDay .To}}<small>{{.Label}}</small></span><p>Read from the AI session records kept on contributors' computers. The first week, and September to October, were estimated from the commits made in them, because those records were already gone.</p>
         {{else if eq .Label "Estimated"}}<span class="span">{{shortDay .From}} to {{if $.Content.AmadanActive}}{{shortDay .To}}{{else}}now{{end}}<small>{{.Label}}</small></span><p>The records for these weeks were deleted before they were counted. This uses the average daily rate of everything counted before it, and is marked as estimated everywhere.{{if not $.Content.AmadanActive}} It runs until the code host counts its first session.{{end}}</p>
         {{else}}<span class="span">{{if .Started}}From {{shortDay .From}}{{else}}Not started yet{{end}}<small>{{.Label}}</small></span><p>The code host counts the tokens of every session as it ends, in the same public record as the prompts.{{if not .Started}} It has not counted a session yet.{{end}}</p>
         {{end}}

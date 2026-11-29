@@ -448,6 +448,11 @@ func TestCarbonGapAndPage(t *testing.T) {
 	if err := s.rebuildCarbon(); err != nil { // the committed carbon.json
 		t.Fatal(err)
 	}
+	// Two weeks after the committed tally ends, with nothing from Amadan.
+	var end int64
+	s.db.sql.QueryRow(`SELECT MAX(period_end) FROM carbon_built`).Scan(&end)
+	later := time.Unix(end, 0).Add(14 * 24 * time.Hour)
+	s.now = func() time.Time { return later }
 	cv := s.carbon()
 	if len(cv.Spans) != 3 || cv.Spans[1].Label != "Estimated" || cv.Spans[1].Tokens <= 0 || cv.Spans[2].Started {
 		t.Fatalf("spans %+v", cv.Spans)
@@ -611,5 +616,32 @@ func TestUntitledSessionsStillHaveWords(t *testing.T) {
 	}
 	if personLabel("unknown key") != "Unknown key" || personLabel("Paul Campbell") != "Paul" {
 		t.Fatal("person labels")
+	}
+}
+
+// The hand-over: Amadan usage the built entries already cover is dropped,
+// and usage right after them closes the gap, so nothing is estimated.
+func TestCarbonHandover(t *testing.T) {
+	s := newTestStatus(t)
+	if err := s.rebuildCarbon(); err != nil {
+		t.Fatal(err)
+	}
+	var end int64
+	s.db.sql.QueryRow(`SELECT MAX(period_end) FROM carbon_built`).Scan(&end)
+	s.now = func() time.Time { return time.Unix(end, 0).Add(48 * time.Hour) }
+	for i, ts := range []int64{end - 3600, end + 60} {
+		if _, err := s.db.sql.Exec(`INSERT INTO usage(entry,ts,branch,session,model,tok_out) VALUES(?,?,?,?,?,?)`,
+			fmt.Sprint("u", i), ts, "main", "s", "claude-opus-5", 1000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cv := s.carbon()
+	for _, sp := range cv.Spans {
+		if sp.Label == "Estimated" {
+			t.Fatalf("a gap was estimated: %+v", cv.Spans)
+		}
+	}
+	if last := cv.Spans[len(cv.Spans)-1]; !last.Started || last.Tokens != 1000 {
+		t.Fatalf("amadan span %+v, want only the usage after the tally", last)
 	}
 }
