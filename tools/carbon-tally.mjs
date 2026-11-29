@@ -5,7 +5,9 @@
 // The tally is the running estimate of the CO₂e cost of the LLM tokens spent
 // building this app (methodology + error bars: docs/comparison-carbon.md).
 // Claude Code writes per-session JSONL transcripts with exact token usage
-// under ~/.claude/projects/<sanitized-checkout-path>/; those transcripts are
+// under ~/.claude/projects/<sanitized-checkout-path>/ (and, for Paseo-launched
+// sessions, ~/.paseo/zerosub/homes/*/projects/; more via
+// LCHAT_CARBON_TRANSCRIPT_ROOTS); those transcripts are
 // PRUNED after roughly a week, so this must run at least weekly on EVERY
 // contributor machine or its tokens are lost to the ledger (an unmeasured gap
 // has to be extrapolated by hand). A SessionStart hook in .claude/settings.json
@@ -25,7 +27,7 @@
 // Residual race: two unmerged branches accruing the same window — the contract
 // test's per-source overlap check catches it at merge; keep tally commits in
 // tiny, promptly-merged PRs.
-import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, existsSync, realpathSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { join } from "node:path";
 import os from "node:os";
@@ -103,43 +105,78 @@ if (mode === "check") {
   process.exit(0);
 }
 
-const projectsDir = join(os.homedir(), ".claude", "projects");
-const dirs = readdirSync(projectsDir).filter((d) => d.startsWith(sanitized)).map((d) => join(projectsDir, d));
-if (!dirs.length) {
-  console.error("no transcript dirs under " + projectsDir + " match " + sanitized);
+// Every place Claude Code may have written transcripts: the default
+// ~/.claude/projects, each Paseo-launched home (~/.paseo/zerosub/homes/*/
+// projects, often a symlink back to the default), and any extra roots in
+// LCHAT_CARBON_TRANSCRIPT_ROOTS (colon-separated). Roots, dirs and files are
+// deduped by real path, and messages by the same message-id/request-id key as
+// ever, so a session reachable from several roots still counts once.
+const real = (p) => { try { return realpathSync(p); } catch { return null; } };
+const roots = [join(os.homedir(), ".claude", "projects")];
+const paseoHomes = join(os.homedir(), ".paseo", "zerosub", "homes");
+if (existsSync(paseoHomes)) for (const h of readdirSync(paseoHomes)) roots.push(join(paseoHomes, h, "projects"));
+for (const r of (process.env.LCHAT_CARBON_TRANSCRIPT_ROOTS || "").split(":")) if (r) roots.push(r);
+const dirs = new Set();
+for (const root of new Set(roots.map(real).filter(Boolean))) {
+  for (const d of readdirSync(root).filter((n) => n.startsWith(sanitized))) {
+    const p = real(join(root, d));
+    if (p) dirs.add(p);
+  }
+}
+if (!dirs.size) {
+  console.error("no transcript dirs under " + roots.join(", ") + " match " + sanitized);
   process.exit(1);
 }
+// Transcripts are the *.jsonl at a dir's top level plus subagent transcripts.
+// Claude Code used to write subagents as top-level agent-*.jsonl (counted
+// here from the start); it now nests them under <session>/subagents/, so
+// reading that too keeps the same coverage, not a wider one.
+function transcripts(dir) {
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isFile() && e.name.endsWith(".jsonl")) out.push(p);
+    else if (e.isDirectory() && existsSync(join(p, "subagents"))) {
+      for (const f of readdirSync(join(p, "subagents"))) if (f.endsWith(".jsonl")) out.push(join(p, "subagents", f));
+    }
+  }
+  return out;
+}
+const files = new Set();
+for (const dir of dirs) for (const f of transcripts(dir)) files.add(real(f) || f);
+
+// Optional upper bound: usage after LCHAT_CARBON_UNTIL (ISO time) is left to
+// whatever counts it next, e.g. Amadan's carbon register from its ledger-init.
+const until = process.env.LCHAT_CARBON_UNTIL ? Date.parse(process.env.LCHAT_CARBON_UNTIL) : Infinity;
+if (Number.isNaN(until)) { console.error("LCHAT_CARBON_UNTIL is not a date"); process.exit(1); }
 
 const seen = new Set();
 const byModel = new Map();
 let out = 0, fresh = 0, cacheRead = 0, noTs = 0;
 let tsMin = Infinity, tsMax = -Infinity;
-const contributing = new Set();
-for (const dir of dirs) {
-  for (const f of readdirSync(dir).filter((n) => n.endsWith(".jsonl"))) {
-    const path = join(dir, f);
-    for (const line of readFileSync(path, "utf8").split("\n")) {
-      if (!line) continue;
-      let j;
-      try { j = JSON.parse(line); } catch { continue; }
-      const m = j.message;
-      const u = m && m.usage;
-      if (!u) continue;
-      const ts = Date.parse(j.timestamp || "");
-      if (Number.isNaN(ts)) { noTs++; continue; } // dateless usage can't be windowed — skipped, reported below
-      if (ts <= cutoff) continue;
-      const key = (m.id || "") + "/" + (j.requestId || "");
-      if (key !== "/" && seen.has(key)) continue;
-      seen.add(key);
-      contributing.add(path);
-      tsMin = Math.min(tsMin, ts);
-      tsMax = Math.max(tsMax, ts);
-      out += u.output_tokens || 0;
-      fresh += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0);
-      cacheRead += u.cache_read_input_tokens || 0;
-      const model = m.model || "unknown";
-      byModel.set(model, (byModel.get(model) || 0) + (u.output_tokens || 0));
-    }
+const contributing = new Set(); // session ids (a subagent shares its parent's)
+for (const path of files) {
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    if (!line) continue;
+    let j;
+    try { j = JSON.parse(line); } catch { continue; }
+    const m = j.message;
+    const u = m && m.usage;
+    if (!u) continue;
+    const ts = Date.parse(j.timestamp || "");
+    if (Number.isNaN(ts)) { noTs++; continue; } // dateless usage can't be windowed — skipped, reported below
+    if (ts <= cutoff || ts > until) continue;
+    const key = (m.id || "") + "/" + (j.requestId || "");
+    if (key !== "/" && seen.has(key)) continue;
+    seen.add(key);
+    contributing.add(j.sessionId || path);
+    tsMin = Math.min(tsMin, ts);
+    tsMax = Math.max(tsMax, ts);
+    out += u.output_tokens || 0;
+    fresh += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+    cacheRead += u.cache_read_input_tokens || 0;
+    const model = m.model || "unknown";
+    byModel.set(model, (byModel.get(model) || 0) + (u.output_tokens || 0));
   }
 }
 
