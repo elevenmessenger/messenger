@@ -1,0 +1,22 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 Milestones: the story of building Eleven, each moment linked to the session it happened in. -->
+  <section class="lead" aria-labelledby="state">
+    <h1 id="state">{{count (len .Items) "moment" "moments"}} from building Eleven, starting on {{longDate .First}}.</h1>
+    <p class="then">The story, where the <a href="/prompts">prompt ledger</a> is the log. Each milestone links to the working session it happened in, transcript and all. Two landed in sessions the ledger withholds whole, for security; they stay on this list with their dates, because the moment is public even where the session is not.</p>
+    <p class="checked">Curated by hand. Looking ahead? See the <a href="/roadmap">roadmap</a>.</p>
+  </section>
+
+  <section class="section" aria-labelledby="h-list">
+    <h2 id="h-list" class="visually-hidden">Milestones, newest first</h2>
+    <ol class="events">
+      {{range .Items}}
+      <li>
+        <time datetime="{{iso .Date}}">{{longDate .Date}}</time>
+        <div><h3>{{.Title}}</h3>
+        <p>{{.Body}}</p>
+        <p>{{if .Session}}<a href="/prompts/s/{{.Session}}">Read the session<span class="visually-hidden"> behind {{.Title}}</span></a>{{else}}<span class="small">The session is withheld for {{.Withheld}}.</span>{{end}}</p></div>
+      </li>
+      {{end}}
+    </ol>
+  </section>
+{{end}}{{end}}

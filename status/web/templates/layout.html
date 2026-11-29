@@ -8,8 +8,8 @@
 <meta name="color-scheme" content="light dark">
 <title>{{.Title}}</title>
 <link rel="icon" type="image/png" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/site.css">
-<script src="/static/site.js" defer></script>
+<link rel="stylesheet" href="/static/site.css?v={{build}}">
+<script src="/static/site.js?v={{build}}" defer></script>
 {{block "scripts" .}}{{end}}
 </head>
 <body>
@@ -26,8 +26,8 @@
       <div class="more-panel">
         <div><h3>Operations</h3><ul><li><a href="/hardening"{{if eq .Nav "hardening"}} aria-current="page"{{end}}>Hardening</a></li><li><a href="/security"{{if eq .Nav "security"}} aria-current="page"{{end}}>Security</a></li></ul></div>
         <div><h3>Money</h3><ul><li><a href="/books"{{if eq .Nav "books"}} aria-current="page"{{end}}>Income and spending</a></li><li><a href="/economics"{{if eq .Nav "economics"}} aria-current="page"{{end}}>Economics</a></li><li><a href="/funding"{{if eq .Nav "funding"}} aria-current="page"{{end}}>Investing</a></li></ul></div>
-        <div><h3>Ledgers</h3><ul><li><a href="/contributors.html">Contributors</a></li><li><a href="/music.html">Music</a></li></ul></div>
-        <div><h3>Plans</h3><ul><li><a href="/roadmap.html">Roadmap</a></li><li><a href="/milestones.html">Milestones</a></li></ul></div>
+        <div><h3>Ledgers</h3><ul><li><a href="/contributors"{{if eq .Nav "contributors"}} aria-current="page"{{end}}>Contributors</a></li><li><a href="/music"{{if eq .Nav "music"}} aria-current="page"{{end}}>Music</a></li></ul></div>
+        <div><h3>Plans</h3><ul><li><a href="/roadmap"{{if eq .Nav "roadmap"}} aria-current="page"{{end}}>Roadmap</a></li><li><a href="/milestones"{{if eq .Nav "milestones"}} aria-current="page"{{end}}>Milestones</a></li></ul></div>
       </div>
     </details>
   </nav>

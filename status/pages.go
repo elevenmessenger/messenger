@@ -43,6 +43,7 @@ func mustPages() *pages {
 		"withheldWords": withheldWords,
 		"linkLabel":     linkLabel,
 		"capFirst":      capFirst,
+		"build":         func() string { return buildVersion },
 		"slice": func(xs []string, from int) []string {
 			if from > len(xs) {
 				return nil
@@ -125,22 +126,17 @@ func (s *Server) render(w http.ResponseWriter, code int, name, title, nav string
 		http.Error(w, "this page could not be drawn", http.StatusInternalServerError)
 		return
 	}
-	setPageHeaders(w, false)
+	setPageHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(code)
 	w.Write(buf.Bytes())
 }
 
-// setPageHeaders: the site never calls another host. The old pages not yet
-// rebuilt carry inline scripts, so they get 'unsafe-inline'; the new pages
-// do not.
-func setPageHeaders(w http.ResponseWriter, legacy bool) {
-	script := "'self'"
-	if legacy {
-		script = "'self' 'unsafe-inline'"
-	}
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src "+script+"; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+// setPageHeaders: the site never calls another host, and no page carries an
+// inline script.
+func setPageHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 }
@@ -169,6 +165,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /books", s.booksPage)
 	mux.HandleFunc("GET /economics", s.economicsPage)
 	mux.HandleFunc("GET /funding", s.fundingPage)
+	mux.HandleFunc("GET /contributors", s.contributorsPage)
+	mux.HandleFunc("GET /music", s.musicPage)
+	mux.HandleFunc("GET /roadmap", s.roadmapPage)
+	mux.HandleFunc("GET /milestones", s.milestonesPage)
 	redirectLegacy(mux)
 	mux.HandleFunc("GET /", s.fallback)
 	return mux
@@ -193,13 +193,13 @@ func (s *Server) fallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b, err := fs.ReadFile(s.web, p); err == nil {
-		setPageHeaders(w, notYetRebuilt[p])
+		setPageHeaders(w)
 		w.Header().Set("Content-Type", contentType(p))
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Write(b)
 		return
 	}
-	setPageHeaders(w, false)
+	setPageHeaders(w)
 	if s.serveArchive(w, r, p) {
 		return
 	}

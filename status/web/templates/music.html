@@ -1,0 +1,45 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 The music ledger: what was playing while Eleven was built. -->
+  <section class="lead" aria-labelledby="state">
+    {{if .Has}}
+    <h1 id="state">{{count .Tracks "track was" "tracks were"}} played while Eleven was built, by {{count .Artists "artist" "artists"}}.</h1>
+    <p class="then">The soundtrack to the prompt ledger, attributed the same way. A session samples what Apple Music is playing every 20 seconds, and a track that held for under a minute counts as a skip and is never published.</p>
+    {{if not .Last.IsZero}}<p class="checked">Last played on {{longDate .Last}}.</p>{{end}}
+    {{else}}
+    <span class="chip none big"><span class="g" aria-hidden="true">○</span>Not reported yet</span>
+    <h1 id="state">Nothing is in the music ledger yet.</h1>
+    {{end}}
+  </section>
+
+  {{if .Has}}
+  <section class="section tight" aria-labelledby="h-n">
+    <h2 id="h-n" class="visually-hidden">The ledger in numbers</h2>
+    <dl class="figures">
+      <div><dt>Tracks</dt><dd>{{num .Tracks}}</dd></div>
+      <div><dt>Artists</dt><dd>{{num .Artists}}</dd></div>
+      <div><dt>Albums</dt><dd>{{num .Albums}}</dd></div>
+      <div><dt>Listeners</dt><dd>{{num .Listeners}}</dd></div>
+    </dl>
+  </section>
+  {{end}}
+
+  {{range .Months}}
+  <section class="section" aria-labelledby="{{.ID}}">
+    <div class="section-head"><h2 id="{{.ID}}">{{.Name}}</h2><p class="muted">Newest first</p></div>
+    <ol class="tracks panel" reversed>
+      {{range .Tracks}}
+      <li>
+        {{if .Art}}<img class="art" src="{{.Art}}" alt="" width="48" height="48">{{else}}<span class="art none" aria-hidden="true">♪</span>{{end}}
+        <div>
+          <p class="nm">{{if .SongURL}}<a href="{{.SongURL}}">{{.Track}}</a>{{else}}{{.Track}}{{end}}</p>
+          <p class="small muted">{{.Artist}}, {{if .AlbumURL}}<a href="{{.AlbumURL}}">{{.Album}}</a>{{else}}{{.Album}}{{end}}</p>
+          <p class="small muted">{{.Listener}}{{if .Source}}, {{.Source}}{{end}}{{range .Signals}}, {{.}}{{end}}</p>
+        </div>
+        <time datetime="{{iso .TS}}" class="small muted">{{dayHM .TS}}</time>
+      </li>
+      {{end}}
+    </ol>
+  </section>
+  {{end}}
+{{end}}{{end}}
+{{define "foot"}}<p>Titles link to the song's page on song.link, albums to album.link. Covers are stored with the ledger, so this page makes no request to another site. The ledger is published as data at <a href="/music.json">music.json</a>.</p>{{end}}

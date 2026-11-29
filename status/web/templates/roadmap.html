@@ -1,0 +1,39 @@
+{{define "content"}}{{with .Content}}
+  <!-- 🤖 The roadmap: how far along the road to V1 each piece is, in plain language. -->
+  <section class="lead" aria-labelledby="state">
+    <h1 id="state">{{count .Building "piece of V1 is" "pieces of V1 are"}} being built now, and {{count .Live "is" "are"}} already live.</h1>
+    <p class="then">V1 is the release where Eleven feels finished, not just working. This is the plan for getting there, in terms of what you will feel. <a href="/milestones">Milestones</a> is the story of what has already shipped.</p>
+    <p class="checked">Reviewed {{longDate .Reviewed}}. A direction and a set of intentions, not a dated promise.</p>
+  </section>
+
+  <section class="section" aria-labelledby="h-bar">
+    <div class="section-head"><h2 id="h-bar">What V1 has to clear</h2><p class="muted">Not a feature list but a bar</p></div>
+    <ul class="checklist panel">
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Getting started feels effortless.</b> The first five minutes are the product: no dead ends, no jargon, no wondering what to do next.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Paying is calm and fair.</b> Upgrading stays out of your way until the moment you need it, and never feels like a toll booth.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>It is solid on every device.</b> The Mac and iPhone apps feel as finished as the web, with nothing that reads as a beta.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>Your account and history are safe for good.</b> Losing a device or a passkey can never mean losing your conversations.</p></li>
+      <li><span class="mark" aria-hidden="true">✓</span><p><b>The promise holds everywhere.</b> If our servers were compromised, an attacker would still get nothing, and every surface meets the accessibility bar we have set.</p></li>
+    </ul>
+  </section>
+
+  <section class="section" aria-labelledby="h-tracks">
+    <div class="section-head"><h2 id="h-tracks">The road to V1</h2></div>
+    <ol class="roadmap">
+      {{range .Tracks}}{{template "track" .}}{{end}}
+    </ol>
+  </section>
+
+  <section class="section" aria-labelledby="h-after">
+    <div class="section-head"><h2 id="h-after">After V1</h2><p class="muted">Real plans, held until the core is finished</p></div>
+    <ol class="roadmap">
+      {{range .After}}{{template "track" .}}{{end}}
+    </ol>
+  </section>
+{{end}}{{end}}
+{{define "track"}}<li class="panel">
+        <div class="box-head"><h3>{{.Title}}</h3>{{if eq .State "live"}}<span class="chip ok quiet"><span class="g" aria-hidden="true">✓</span>{{.Word}}</span>{{else if eq .State "building"}}<span class="chip info quiet"><span class="g" aria-hidden="true">◐</span>{{.Word}}</span>{{else}}<span class="chip none quiet"><span class="g" aria-hidden="true">○</span>{{.Word}}</span>{{end}}</div>
+        {{if .Detail}}<p class="detail">{{.Detail}}</p>{{end}}
+        <p class="muted small">{{.Body}}</p>
+      </li>{{end}}
+{{define "foot"}}<p>This roadmap is written with AI, like most of Eleven, and kept up to date as work moves. The <a href="/prompts">prompt ledger</a> is the complete working record behind it.</p>{{end}}
