@@ -218,6 +218,21 @@ Carloku a hibernating instance stops them, so cloud also serves `POST
 against `CARLOS_ADMIN_TOKEN`. The loops stay for the router box and
 self-hosters.
 
+🤖 **Cloud itself on Carloku** (built, not yet moved): `ops carloku service
+plan|app|env|cutover|rollback|retire cloud` moves it to the app
+`eleven-cloud` (fleet `eleven`, `LCHAT_SERVICE=cloud`,
+`cloud.elevenmessenger.com`). Freeze-style: `lchat-cloud` stops on
+elevenbox, `lchat service snapshot cloud` seeds the one instance (ids carry
+on), the instance is born with `LCHAT_CLOUD_CREATION_PAUSED=1`, and the
+cutover declares `carlos schedule` entries `reap` and `meter` (every 6h) and
+`demo` (every hour) before DNS moves. The bundle comes from the `cloud.env`
+note, JSON values as `NAME_B64`, minus the control settings and
+`LCHAT_CLOUD_ID_LEDGER`. Cloud must be the app's only instance (a schedule
+fires on every instance). Afterwards: `ops cloud carloku drill`, then
+`ops creation resume --apply`, which flips the bundle line. Rollback
+disarms the Carloku copy (schedules, pause, its Carloku credentials) before
+restarting elevenbox's unit.
+
 ### DNS
 
 `*.11ch.at` points at kepler, the one serving fleet box (Paul, 2026-11-28),
@@ -277,6 +292,6 @@ Create and delete (§ Create and delete):
 9. Ops: `configure --provision`, `app-env`, `point-wildcard`, `drill`,
    `push-backfill`.
 
-Later: moving cloud itself onto Carloku (its database seeds with #1139's
-`--seed-file`, while the fleet has one box), bots on AI opt-in, and
-retiring controld.
+Then: moving cloud itself onto Carloku (§ Timers and jobs; its database
+seeds with #1139's `--seed-file`, while the fleet has one box). Later: bots
+on AI opt-in, and retiring controld.

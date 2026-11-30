@@ -688,6 +688,16 @@ curl -sX POST https://cloud.<domain>/api/admin/tokens \
 # hand it to home: LCHAT_CLOUD_URL + LCHAT_CLOUD_TOKEN in /data/home.env, restart lchat-home
 ```
 
+🤖 **Where Eleven's own cloud runs.** The above is the router-box shape, still
+the self-host story. Eleven's production cloud creates and deletes spaces on
+Carloku (`docs/cloud-on-carloku.md`) and is moving off elevenbox to its own
+Carloku app, `eleven-cloud`, through `./deploy/ops carloku service … cloud`
+(freeze-style: the unit stops, `cloud.db` seeds the one instance, sweeps
+become `carlos schedule` entries, and the creation pause becomes a line in
+the app's bundle that `ops creation` flips). Built, not yet moved; the
+elevenbox unit stays, disabled, as the rollback. Details:
+`docs/planet-scale-guide/spaces.html#cloud-on-carloku`.
+
 ## Phase 2 (designed for, not built)
 
 - **App UI** — "+ → Sign in (home.elevenmessenger.com) → new space", and the

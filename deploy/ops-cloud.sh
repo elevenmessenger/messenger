@@ -48,6 +48,13 @@
 #   - configure refuses to run inside an agent shell (CLAUDECODE) or without a
 #     terminal: the unlock and the secret belong in the operator's terminal.
 #
+# 🤖 Once cloud itself runs on Carloku (`ops carloku service cutover cloud`),
+# the box verbs here would edit a copy that no longer serves: `creation`
+# hands over to `ops creation` (which flips the app's bundle), `configure`
+# refuses (the bundle is written from the note by `ops carloku service env
+# cloud`), and `status` says where cloud is. `drill` and `push-backfill`
+# only talk to the public name and Carloku, so they work either way.
+#
 # Box SSH sessions incur a why-entry in the public access ledger:
 # `ops ledger "…"` drafts it.
 set -eu
@@ -120,6 +127,13 @@ RELAY_URL="${LCHAT_PUSH_RELAY_PUBLIC_URL:-https://push.elevenmessenger.com}"
 SPACE_DOMAIN="${LCHAT_CLOUD_SPACE_DOMAIN:-11ch.at}"
 
 on_box() { ssh -o ConnectTimeout=10 -o BatchMode=yes "$CLOUD_BOX" "$@"; }
+
+# on_carloku: the public name is served by Carloku (the edge's header), i.e.
+# cloud has moved off $CLOUD_BOX.
+on_carloku() { curl -fsS --max-time 15 -D - -o /dev/null "$CLOUD_URL/healthz" 2>/dev/null | grep -qi '^x-carlos-version'; }
+moved_die() {
+  die "cloud runs on Carloku now (eleven-cloud), not $CLOUD_BOX — $1"
+}
 
 # The running cloud's own word: its CURRENT process's journal (scoped to the
 # unit's invocation id), so a line from a run before a restart never counts.
@@ -234,6 +248,7 @@ api() {
 }
 
 configure_provision() {
+  on_carloku && moved_die "its credentials live in the app's bundle: add the line to the '$BW_ITEM_CLOUD_ENV' note, then ops carloku service env cloud --apply"
   own_terminal_or_die
   need jq; need ssh; need curl; need "$CARLOS" "the carlos CLI, logged in to console.carloku.com"
   bw_ready_or_die
@@ -281,6 +296,10 @@ configure_provision() {
 
 creation_switch() {
   case "$sub" in pause|resume) ;; *) usage ;; esac
+  if on_carloku; then
+    say "ops cloud: cloud runs on Carloku — the switch is its bundle: ops creation $sub"
+    if [ "$apply" = yes ]; then exec "$here/ops-creation.sh" "$sub" --apply; else exec "$here/ops-creation.sh" "$sub"; fi
+  fi
   if [ "$apply" = no ]; then
     if [ "$sub" = pause ]; then echo "  would add $PAUSE_KEY=1 to cloud's env (vault note first), restart lchat-cloud, confirm 'creation PAUSED'"
     else echo "  would remove $PAUSE_KEY from cloud's env (vault note first), restart lchat-cloud, confirm it no longer logs 'creation PAUSED'"; fi
@@ -378,6 +397,11 @@ push_backfill() {
 case "$cmd" in
 status)
   need jq
+  if on_carloku; then
+    echo "cloud: $CLOUD_URL is served by Carloku (app eleven-cloud) — $CLOUD_BOX's copy is the rollback"
+    echo "  its settings: carlos env list / secrets list --account $ACCOUNT --app eleven-cloud --environment cloud; pause: ops creation status"
+    exit 0
+  fi
   if cloud_says_on; then echo "cloud ($CLOUD_BOX): carloku plan push ON (this boot's log)"
   else echo "cloud ($CLOUD_BOX): carloku plan push OFF — ./deploy/ops cloud carloku configure (own terminal)"; fi
   if cloud_says "carloku create on"; then echo "cloud ($CLOUD_BOX): carloku create ON — spaces are created and deleted on Carloku"
@@ -393,6 +417,7 @@ push-backfill) push_backfill ;;
 configure)
   [ "$provision" = yes ] && { configure_provision; exit 0; }
   [ "$off" = no ] || die "--off goes with --provision"
+  on_carloku && moved_die "its credentials live in the app's bundle: add the line to the '$BW_ITEM_CLOUD_ENV' note, then ops carloku service env cloud --apply"
   own_terminal_or_die
   need jq; need ssh; need "$CARLOS" "the carlos CLI, logged in to console.carloku.com"
   bw_ready_or_die

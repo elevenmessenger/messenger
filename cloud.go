@@ -948,9 +948,18 @@ func runCloud(args []string) {
 	if billing != nil {
 		log.Printf("cloud: billing on (%d tiers)", len(billing.tiers))
 	}
-	go s.reapLoop(time.Duration(*reapIntervalHours) * time.Hour)
-	go s.demoReapLoop()
-	go s.meterLoop(time.Duration(*meterIntervalHours) * time.Hour)
+	// 🤖 On Carloku the platform's schedules POST /jobs/reap|meter|demo
+	// (ops carloku service cutover cloud sets them), so the in-process loops
+	// stay off there: running both would sweep twice, and a loop restarted
+	// with every config change or wake would run its first pass each time.
+	// The router box and self-hosters have no schedules and keep the loops.
+	if s.jobsTokenHash == ([32]byte{}) {
+		go s.reapLoop(time.Duration(*reapIntervalHours) * time.Hour)
+		go s.demoReapLoop()
+		go s.meterLoop(time.Duration(*meterIntervalHours) * time.Hour)
+	} else {
+		log.Printf("cloud: in-process reap/meter/demo loops off — the platform's schedules run them")
+	}
 	ln, where, err := listen(*addr, *socketPath)
 	if err != nil {
 		die("cloud: listen: %v", err)

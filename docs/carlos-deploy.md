@@ -27,7 +27,10 @@ in short:
    elevenbox database and the public name attached on top, through
    `./deploy/ops carloku service plan|app|env|cutover|rollback|retire <svc>`
    (the script header is the procedure; `env` and `cutover` run in the
-   operator's own terminal). Cloud waits for its provisioning redesign.
+   operator's own terminal). 🤖 Cloud's provisioning redesign is done (it
+   creates on Carloku), so it moves the same way, last, freeze-style, with
+   its sweeps as `carlos schedule` entries
+   (`docs/planet-scale-guide/spaces.html#cloud-on-carloku`).
 4. Eleven's own release machinery (router, updater, bake windows, signed
    feed) is deleted.
 

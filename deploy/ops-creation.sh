@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 🤖 ops creation — pause or resume self-serve space creation on a router box.
+# 🤖 ops creation — pause or resume self-serve space creation, wherever cloud
+# runs: on a router box, or as its own Carloku app (eleven-cloud).
 #
 #   ./deploy/ops creation status [--box <ssh alias>]
 #   ./deploy/ops creation pause  [--box <ssh alias>] [--apply]
@@ -39,15 +40,28 @@
 # line, and pause/resume hand over to `ops cloud carloku creation`, which
 # needs Bitwarden (cloud.env holds secrets) and so your own terminal.
 #
+# Once cloud itself runs on Carloku (`ops carloku service cutover cloud`),
+# the switch is the same LCHAT_CLOUD_CREATION_PAUSED line, but in the app's
+# environment bundle (`cloud` on eleven-cloud), not a box's env file. That
+# line is configuration, not a secret, so it is a plain `carlos env
+# set|unset` — no Bitwarden, no SSH — and the platform restarts cloud on the
+# change. Which home cloud has is read, not assumed: the public name answers
+# with the edge's x-carlos-version header only when Carloku serves it, so a
+# rollback to the box flips this verb back with it.
+#
 # Opening the box SSH session owes a why-entry in the public access ledger
 # (ops ledger).
 set -euo pipefail
 
 UNIT="lchat-control"
+CLOUD_URL="${LCHAT_CLOUD_PUBLIC_URL:-https://cloud.elevenmessenger.com}"
+CARLOS_BIN="${CARLOS:-carlos}"
+CARLOKU_ACCOUNT="${CARLOKU_ACCOUNT:-eleven}"
+CLOUD_APP="eleven-cloud" CLOUD_ENV="cloud" PAUSE_KEY="LCHAT_CLOUD_CREATION_PAUSED"
 
 die() { echo "ops creation: $*" >&2; exit 1; }
 say() { echo "ops creation: $*"; }
-usage() { sed -n '4,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '5,7p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 verb="${1:-}"; [ $# -gt 0 ] && shift
 BOX="elevenbox" APPLY=""
@@ -90,11 +104,41 @@ report() {
   fi
 }
 
+# ---- cloud on Carloku ---------------------------------------------------------
+on_carloku() { curl -fsS --max-time 15 -D - -o /dev/null "$CLOUD_URL/healthz" 2>/dev/null | grep -qi '^x-carlos-version'; }
+CB=(--account "$CARLOKU_ACCOUNT" --app "$CLOUD_APP")
+bundle_paused() {
+  "$CARLOS_BIN" env list "${CB[@]}" --environment "$CLOUD_ENV" 2>/dev/null | awk -v k="$PAUSE_KEY" '$1 == k {print $2}' | grep -qx 1
+}
+carloku_report() {
+  if bundle_paused; then say "$CLOUD_URL is on Carloku ($CLOUD_APP): space creation is PAUSED (bundle '$CLOUD_ENV' $PAUSE_KEY=1)"
+  else say "$CLOUD_URL is on Carloku ($CLOUD_APP): space creation is OPEN (no $PAUSE_KEY in bundle '$CLOUD_ENV')"; fi
+}
+carloku_switch() {
+  local cmd
+  if [ "$verb" = pause ]; then cmd=(env set "${CB[@]}" --no-prompt --environment "$CLOUD_ENV" "$PAUSE_KEY=1")
+  else cmd=(env unset "${CB[@]}" --no-prompt --environment "$CLOUD_ENV" "$PAUSE_KEY"); fi
+  carloku_report
+  if [ -z "$APPLY" ]; then
+    echo "  would run: carlos ${cmd[*]}   (the platform restarts cloud on the change)"
+    echo "  (dry run — add --apply)"
+    exit 0
+  fi
+  if [ "$verb" = pause ] && bundle_paused; then say "already paused"; exit 0; fi
+  if [ "$verb" = resume ] && ! bundle_paused; then say "already open"; exit 0; fi
+  "$CARLOS_BIN" "${cmd[@]}" >/dev/null
+  if [ "$verb" = pause ]; then bundle_paused || die "the bundle doesn't read back paused"
+  else ! bundle_paused || die "the bundle still reads paused"; fi
+  carloku_report
+}
+
 case "$verb" in
 status)
+  if on_carloku; then carloku_report; exit 0; fi
   report
   ;;
 pause|resume)
+  if on_carloku; then carloku_switch; exit 0; fi
   if cloud_logged "carloku create on"; then
     say "$BOX: cloud creates on Carloku — the switch is cloud's env, not controld"
     exec "$(dirname "$0")/ops-cloud.sh" carloku creation "$verb" ${APPLY:+--apply}
