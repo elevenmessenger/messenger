@@ -1,9 +1,10 @@
 // 🤖 `lchat service snapshot <name>` — a consistent copy of one sibling
 // service's database, streamed to stdout, for seeding its Carloku app.
 //
-// Why: moving push, connect, home, cloud or fetch to Carloku keeps their
-// state (relay tokens, broker tokens, accounts and passkeys, the Stripe
-// ledger, fetch's /img signing key) only if the new instance starts from a
+// Why: moving push, connect, home, cloud, fetch or the tunnel gateway to
+// Carloku keeps their state (relay tokens, broker tokens, accounts and
+// passkeys, the Stripe ledger, fetch's /img signing key, relay hostname
+// claims) only if the new instance starts from a
 // copy of the old database (`carlos instances create --seed-file`). The
 // databases live in /data, which operators can't read: this is the narrow
 // root verb that hands one out, under the existing sudoers grant for
@@ -38,9 +39,15 @@ import (
 // tests can aim it at a temp dir.
 var serviceSnapshotDir = "/data"
 
-// serviceSnapshotNames is the closed set of services this verb will copy.
-// links has no database; tunnel and the router registry stay on the box.
-var serviceSnapshotNames = map[string]bool{"push": true, "connect": true, "home": true, "cloud": true, "fetch": true}
+// serviceSnapshotDBs is the closed set of services this verb will copy, each
+// with its database's file name in serviceSnapshotDir. links has no
+// database and the router registry stays on the box. 🤖 The tunnel gateway's
+// only state is its relay claims (keypair → r-<slug> hostname), which it has
+// always kept in tunnel-claims.db rather than tunnel.db.
+var serviceSnapshotDBs = map[string]string{
+	"push": "push.db", "connect": "connect.db", "home": "home.db", "cloud": "cloud.db", "fetch": "fetch.db",
+	"tunnel": "tunnel-claims.db",
+}
 
 func runServiceCmd(args []string) {
 	usage := "usage: lchat service snapshot <%[1]s> > file.db\n" +
@@ -57,13 +64,14 @@ func runServiceCmd(args []string) {
 		return
 	}
 	name := args[1]
-	if !serviceSnapshotNames[name] {
+	file, ok := serviceSnapshotDBs[name]
+	if !ok {
 		die("service snapshot: %q is not one of %s", name, strings.Join(serviceNamesSorted(), ", "))
 	}
 	if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
 		die("service snapshot: stdout is a terminal — redirect it to a file")
 	}
-	n, err := snapshotServiceDB(filepath.Join(serviceSnapshotDir, name+".db"), os.Stdout)
+	n, err := snapshotServiceDB(filepath.Join(serviceSnapshotDir, file), os.Stdout)
 	if err != nil {
 		die("service snapshot %s: %v", name, err)
 	}
@@ -101,7 +109,7 @@ func runServiceEnvExport(args []string) {
 
 // serviceEnvExport is runServiceEnvExport's testable core.
 func serviceEnvExport(dataDir, name string, namesOnly bool, w io.Writer) error {
-	if !serviceSnapshotNames[name] && name != "links" {
+	if _, ok := serviceSnapshotDBs[name]; !ok && name != "links" {
 		return fmt.Errorf("%q is not one of %s", name, strings.Join(serviceEnvNames(), ", "))
 	}
 	b, err := os.ReadFile(filepath.Join(dataDir, name+".env"))
@@ -131,8 +139,8 @@ func serviceEnvNames() []string {
 }
 
 func serviceNamesSorted() []string {
-	out := make([]string, 0, len(serviceSnapshotNames))
-	for n := range serviceSnapshotNames {
+	out := make([]string, 0, len(serviceSnapshotDBs))
+	for n := range serviceSnapshotDBs {
 		out = append(out, n)
 	}
 	sort.Strings(out)

@@ -77,15 +77,19 @@ func TestSnapshotServiceDBMissing(t *testing.T) {
 }
 
 func TestServiceSnapshotNamesClosed(t *testing.T) {
-	for _, n := range []string{"registry", "tunnel", "links", "../etc/passwd", "test.luan.chat"} {
-		if serviceSnapshotNames[n] {
+	for _, n := range []string{"registry", "links", "../etc/passwd", "test.luan.chat", "tunnel-claims"} {
+		if _, ok := serviceSnapshotDBs[n]; ok {
 			t.Errorf("%q must not be snapshottable", n)
 		}
 	}
 	for _, n := range []string{"push", "connect", "home", "cloud", "fetch"} {
-		if !serviceSnapshotNames[n] {
-			t.Errorf("%q should be snapshottable", n)
+		if serviceSnapshotDBs[n] != n+".db" {
+			t.Errorf("%q should snapshot %s.db, got %q", n, n, serviceSnapshotDBs[n])
 		}
+	}
+	// The gateway's database has always been tunnel-claims.db on the box.
+	if serviceSnapshotDBs["tunnel"] != "tunnel-claims.db" {
+		t.Errorf("tunnel should snapshot tunnel-claims.db, got %q", serviceSnapshotDBs["tunnel"])
 	}
 }
 
@@ -110,7 +114,7 @@ func TestServiceEnvExport(t *testing.T) {
 
 func TestServiceEnvExportRefusals(t *testing.T) {
 	dir := t.TempDir()
-	for _, n := range []string{"registry", "tunnel", "links", "../etc/passwd", "test.luan.chat", ""} {
+	for _, n := range []string{"registry", "links", "../etc/passwd", "test.luan.chat", ""} {
 		if err := serviceEnvExport(dir, n, false, &bytes.Buffer{}); err == nil {
 			t.Errorf("%q must be refused", n)
 		}

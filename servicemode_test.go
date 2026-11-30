@@ -17,6 +17,7 @@ func TestWithServiceMode(t *testing.T) {
 		{"fetch", carlos, "fetch", []string{"lchat", "fetch", "run", "--socket", "/run/x.sock", "--db", "/data/x.db"}},
 		{"links", carlos, "links", []string{"lchat", "links", "run", "--socket", "/run/x.sock", "--db", "/data/x.db"}},
 		{"cloud", carlos, " cloud ", []string{"lchat", "cloud", "--socket", "/run/x.sock", "--db", "/data/x.db"}},
+		{"tunnel", carlos, "tunnel", []string{"lchat", "tunnel", "serve", "--socket", "/run/x.sock", "--db", "/data/x.db"}},
 		{"bare binary", []string{"lchat"}, "links", []string{"lchat", "links", "run"}},
 		{"explicit subcommand wins", []string{"lchat", "router", "--registry", "r.db"}, "fetch", []string{"lchat", "router", "--registry", "r.db"}},
 	} {

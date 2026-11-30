@@ -21,18 +21,19 @@ func withServiceMode(args []string, service string) []string {
 	}
 	prefix, ok := serviceModes[service]
 	if !ok {
-		fmt.Fprintf(os.Stderr, "lchat: LCHAT_SERVICE=%q is not a service this binary runs (want one of: cloud, fetch, links)\n", service)
+		fmt.Fprintf(os.Stderr, "lchat: LCHAT_SERVICE=%q is not a service this binary runs (want one of: cloud, fetch, links, tunnel)\n", service)
 		os.Exit(2)
 	}
 	out := append([]string{args[0]}, prefix...)
 	return append(out, args[1:]...)
 }
 
-// serviceModes maps LCHAT_SERVICE to the subcommand argv it stands for. The
-// tunnel gateway is deliberately absent until it is reworked for the
-// platform (it writes router-registry rows today).
+// serviceModes maps LCHAT_SERVICE to the subcommand argv it stands for.
+// 🤖 The tunnel gateway also needs LCHAT_TUNNEL_ROUTES=catchall on Carloku,
+// so it publishes no router-registry rows (trycmd.go).
 var serviceModes = map[string][]string{
-	"cloud": {"cloud"},
-	"fetch": {"fetch", "run"},
-	"links": {"links", "run"},
+	"cloud":  {"cloud"},
+	"fetch":  {"fetch", "run"},
+	"links":  {"links", "run"},
+	"tunnel": {"tunnel", "serve"},
 }
