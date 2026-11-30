@@ -33,9 +33,10 @@
 # SECRETS (own terminal): the Bitwarden secure note "status.env" is the full
 # copy of the app's sealed config, the vault contract's shape:
 #   AMADAN_TOKEN          an Amadan agent token, role reader on the
-#                         elevenmessenger account (agent "eleven-status"); Amadan
+#                         eleven account (agent "eleven-status"); Amadan
 #                         grants per account, not per repo, and the app reads
-#                         only elevenmessenger/messenger
+#                         only eleven/messenger (the account is "eleven";
+#                         amadan.net/elevenmessenger/messenger is an alias)
 #   LCHAT_STATUS_HANDLES  author address=Public Name, comma-separated: how
 #                         a ledger author shows (addresses are never shown)
 # `secrets --apply` mints the token if the note lacks one, writes the note
@@ -65,7 +66,7 @@ BUCKET="${STATUS_BUCKET:-eleven-status-427880590669}"
 AWS_PROFILE_STATUS="${STATUS_AWS_PROFILE:-eleven-dev}"
 NOTE="status.env"
 AMADAN_AGENT=eleven-status
-AMADAN_REPO=elevenmessenger/messenger
+AMADAN_REPO=eleven/messenger
 AMADAN_NS="${AMADAN_REPO%%/*}"   # `amadan agent grant` takes the account, not the repo
 FACTS="$HOME/secrets/carloku-status-cutover.facts"
 # Plain config: the fleet boxes the :22 probe checks (label=address). Labels

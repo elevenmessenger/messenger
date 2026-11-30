@@ -75,7 +75,7 @@ func loadConfig() config {
 	c := config{
 		archiveURL:  envOr("LCHAT_STATUS_ARCHIVE_URL", "https://eleven-status-427880590669.s3.eu-west-1.amazonaws.com"),
 		amadanURL:   envOr("LCHAT_STATUS_AMADAN_URL", "https://amadan.net"),
-		amadanRepo:  envOr("LCHAT_STATUS_AMADAN_REPO", "elevenmessenger/messenger"),
+		amadanRepo:  envOr("LCHAT_STATUS_AMADAN_REPO", "eleven/messenger"),
 		amadanToken: os.Getenv("AMADAN_TOKEN"),
 		boxes:       os.Getenv("LCHAT_STATUS_BOXES"),
 		handles:     map[string]string{},
