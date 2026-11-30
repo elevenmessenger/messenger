@@ -10,6 +10,10 @@
 //     answers before DNS moves; the old unit stands down and the name is
 //     unpinned only after the new home serves it); the DNSimple token rides
 //     stdin, never argv; the seed file doesn't outlive the cutover;
+//   - tunnel: the relay domain is attached --wildcard --catchall, the
+//     delegation CNAME the console asks for is created (and rollback deletes
+//     it), protection goes record-only before any name points at the app,
+//     and *.<domain> moves with the domain;
 //   - refusals: cloud, unknown services, a reused instance host.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,16 +50,20 @@ if(all.startsWith('apps list')){console.log('APP STATE REGION');if(!process.env.
 else if(all.startsWith('instances list')){console.log('HOST CHANNEL');if(has('created')||process.env.STUB_INSTANCE)console.log('eleven-'+process.env.STUB_SVC+'.bdr.oncarlos.com edge')}
 else if(all.startsWith('instances create')){touch('created')}
 else if(all.startsWith('env list')||all.startsWith('secrets list')){console.log('KEY');console.log('LCHAT_X')}
-else if(all.startsWith('domains attach')){console.log('attached')}
+else if(all.startsWith('domains attach')){
+  if(argv.includes('--wildcard')&&!has('cname')){console.error('domains attach: 422: create CNAME _acme-challenge.11relay.com -> _acme-challenge.11relay.com.acme.example, then retry');process.exit(1)}
+  console.log('attached')}
 `,
   ssh: `const cmd=argv.slice(argv.indexOf(argv.find(a=>!a.startsWith('-')&&a!=='15'&&!a.startsWith('ConnectTimeout')))+1).join(' ');
 log('ssh',{remote:cmd});
 if(cmd.includes('service snapshot')){process.stdout.write('SQLITEBYTES')}
+else if(/lchat service 2>&1/.test(cmd)){console.log('usage: lchat service snapshot <cloud|connect|fetch|home|push|tunnel> > file.db')}
 else if(cmd.includes('is-active')){console.log('active')}
 else if(cmd.includes('hosts list')){console.log('push.elevenmessenger.com')}
 `,
   curl: `
 if(argv.includes('-K')){const cfg=stdin();log('curl',{dns:true,auth:cfg.includes('${DNSTOK}')});
+  if(all.includes('"type":"CNAME"'))touch('cname');
   const m=argv[argv.indexOf('-X')+1];
   if(m==='GET'){console.log(JSON.stringify({data:[{id:7,name:argv.find(a=>a.includes('/records')).includes('name=push')?'push':'zz',content:'89.167.122.227'}]}))}
   else console.log('{}');process.exit(0)}
@@ -216,7 +224,7 @@ test('refusals: cloud, unknown service, a reused instance host, agent shells', (
   const r = rig('push', PUSH_NOTE, { DNSIMPLE_TOKEN: DNSTOK });
   try {
     assert.match(r.run(['plan', 'cloud']).stderr, /provisioning redesign/);
-    assert.notEqual(r.run(['plan', 'tunnel']).status, 0);
+    assert.notEqual(r.run(['plan', 'nope']).status, 0);
     let res = r.run(['cutover', 'push', '--to', '77.68.125.53', '--apply'], { STUB_INSTANCE: '1' });
     assert.notEqual(res.status, 0);
     assert.match(res.stderr, /never reused/);
@@ -224,5 +232,45 @@ test('refusals: cloud, unknown service, a reused instance host, agent shells', (
     assert.notEqual(res.status, 0);
     assert.match(res.stderr, /own-terminal/);
     assert.notEqual(r.run(['cutover', 'push', '--to', '1.2.3.4', '--host-suffix', 'x']).status, 0);
+  } finally { r.done(); }
+});
+
+test('cutover --apply (tunnel): catch-all + delegation CNAME, record-only before DNS, wildcard moves', () => {
+  const r = rig('tunnel', undefined, { DNSIMPLE_TOKEN: DNSTOK, STUB_APP: 'eleven-tunnel' });
+  try {
+    const env = r.run(['env', 'tunnel', '--apply']);
+    assert.equal(env.status, 0, env.stderr);
+    const set = r.calls().find((c) => c.cmd === 'carlos' && c.argv[0] === 'env' && c.argv[1] === 'set');
+    for (const kv of ['LCHAT_SERVICE=tunnel', 'LCHAT_TUNNEL_ROUTES=catchall', 'LCHAT_TUNNEL_DOMAIN=11relay.com', 'LCHAT_TUNNEL_RELAY_DOMAIN=11relay.com', 'LCHAT_TUNNEL_MAX_RELAYS=20']) {
+      assert.ok(set.argv.includes(kv), kv);
+    }
+    assert.ok(!r.calls().some((c) => c.cmd === 'bw'), 'the tunnel has no note to read');
+
+    const res = r.run(['cutover', 'tunnel', '--to', '77.68.125.53', '--apply']);
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    const calls = r.calls();
+    const at = (pred) => calls.findIndex(pred);
+    const snap = at((c) => c.cmd === 'ssh' && /service snapshot tunnel/.test(c.remote));
+    const create = at((c) => c.cmd === 'carlos' && c.argv[0] === 'instances' && c.argv[1] === 'create');
+    const protect = at((c) => c.cmd === 'carlos' && c.argv[0] === 'protection');
+    const cname = at((c) => c.cmd === 'curl' && c.dns && c.argv.join(' ').includes('"type":"CNAME"'));
+    const firstPoint = at((c) => c.cmd === 'curl' && c.dns && /"type":"A"/.test(c.argv.join(' ')));
+    const wildPoint = at((c) => c.cmd === 'curl' && c.dns && c.argv.join(' ').includes('"name":"*"'));
+    const disable = at((c) => c.cmd === 'ssh' && /disable --now lchat-tunnel/.test(c.remote));
+    assert.ok(snap >= 0 && snap < create && create < protect && protect < cname && cname < firstPoint && firstPoint < disable, JSON.stringify({ snap, create, protect, cname, firstPoint, disable }));
+    assert.ok(wildPoint > cname && wildPoint < disable, 'the zone wildcard moves too');
+    assert.deepEqual(calls[protect].argv.slice(-2), ['--record-only', 'on']);
+    const attaches = calls.filter((c) => c.cmd === 'carlos' && c.argv[0] === 'domains');
+    assert.ok(attaches.filter((c) => c.argv.includes('11relay.com')).every((c) => c.argv.includes('--wildcard') && c.argv.includes('--catchall')));
+    assert.ok(attaches.filter((c) => c.argv.includes('tunnel.11ch.at')).every((c) => !c.argv.includes('--wildcard')));
+    assert.ok(calls.some((c) => c.cmd === 'curl' && !c.dns && c.argv.join(' ').includes('carloku-probe.11relay.com:443:77.68.125.53')), 'a catch-all label is verified on the new box');
+    const facts = readFileSync(join(r.home, 'secrets/carloku-service-tunnel.facts'), 'utf8');
+    assert.match(facts, /^old_a \*\.11relay\.com /m);
+    assert.match(facts, /^cname _acme-challenge\.11relay\.com$/m);
+
+    const rb = r.run(['rollback', 'tunnel']);
+    assert.equal(rb.status, 0, rb.stderr);
+    assert.match(rb.stdout, /delete the CNAME _acme-challenge\.11relay\.com/);
+    assert.match(rb.stdout, /\*\.11relay\.com/);
   } finally { r.done(); }
 });
