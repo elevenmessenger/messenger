@@ -7,9 +7,11 @@ package main
 // real https://try-<slug>.<domain> address under the fleet's wildcard cert.
 // No inbound ports, no DNS, no certificates, no root.
 //
-// `lchat tunnel serve` is the other half: the gateway service that runs on
-// the router box behind the ordinary router, publishing each live tunnel as a
-// registry route. See internal/tunnel and docs/tunnel-try.md.
+// `lchat tunnel serve` is the other half: the gateway service. On a router
+// box it runs behind the ordinary router, publishing each live tunnel as a
+// registry route (--routes registry); as a Carloku app a wildcard catch-all
+// claim routes every name to it and it publishes nothing (--routes
+// catchall). See internal/tunnel and docs/tunnel-try.md.
 
 import (
 	"context"
@@ -187,28 +189,29 @@ func runTunnelCmd(args []string) {
 		return
 	}
 	if len(args) < 1 || args[0] != "serve" {
-		die("usage: lchat tunnel serve [--socket P] [--registry P] [--host H] [--domain D]\n       lchat tunnel kill <host> [--registry P] [--forget]")
+		die("usage: lchat tunnel serve [--socket P] [--routes registry|catchall] [--registry P] [--host H] [--domain D]\n       lchat tunnel kill <host> [--registry P] [--forget]")
 	}
 	fs := flag.NewFlagSet("tunnel serve", flag.ExitOnError)
-	socket := fs.String("socket", envOr("LCHAT_TUNNEL_SOCKET", "/run/lchat/tunnel.sock"), "unix socket to serve on (the router fronts it)")
-	registry := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry to publish tunnel routes in")
+	socket := fs.String("socket", envOr("LCHAT_TUNNEL_SOCKET", "/run/lchat/tunnel.sock"), "unix socket to serve on (the router, or Carloku's edge, fronts it)")
+	routes := fs.String("routes", envOr("LCHAT_TUNNEL_ROUTES", "registry"), "how a tunnel's hostname becomes reachable: registry (publish a router-registry row per tunnel; the router box) or catchall (a wildcard catch-all already sends every name here; Carloku) (env: LCHAT_TUNNEL_ROUTES)")
+	registry := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry to publish tunnel routes in (--routes registry)")
 	host := fs.String("host", envOr("LCHAT_TUNNEL_HOST", "tunnel.11ch.at"), "the gateway's own control hostname")
 	domain := fs.String("domain", envOr("LCHAT_TUNNEL_DOMAIN", "11ch.at"), "domain trial hosts are minted under (needs the wildcard cert)")
-	maxTunnels := fs.Int("max", 50, "maximum concurrent trial tunnels")
+	maxTunnels := fs.Int("max", envInt("LCHAT_TUNNEL_MAX", 50), "maximum concurrent trial tunnels (env: LCHAT_TUNNEL_MAX)")
 	relayDomain := fs.String("relay-domain", envOr("LCHAT_TUNNEL_RELAY_DOMAIN", ""), "offer stable relay hostnames under this domain (empty = relays off; docs/relay-mode.md)")
 	claimsPath := fs.String("claims", envOr("LCHAT_TUNNEL_CLAIMS", "/data/tunnel-claims.db"), "relay claim store (with --relay-domain)")
-	maxRelays := fs.Int("max-relays", 200, "maximum claimed relay hostnames")
-	claimIdleDays := fs.Int("claim-idle-days", 45, "free a relay hostname whose owner hasn't connected for this many days")
+	// 🤖 Carloku starts every app as `<binary> --socket P --db P` and passes
+	// nothing else, so the instance's own (replicated, seedable) database
+	// path arrives as --db. For this service that database IS the claim
+	// store; --db wins over --claims when given.
+	dbPath := fs.String("db", "", "the gateway's database — the relay claim store; overrides --claims (Carloku passes it to every app)")
+	// Carloku can't pass flags either, so the caps also read env (the router
+	// box's beta cap is still a --max-relays drop-in; both work).
+	maxRelays := fs.Int("max-relays", envInt("LCHAT_TUNNEL_MAX_RELAYS", 200), "maximum claimed relay hostnames (env: LCHAT_TUNNEL_MAX_RELAYS)")
+	claimIdleDays := fs.Int("claim-idle-days", envInt("LCHAT_TUNNEL_CLAIM_IDLE_DAYS", 45), "free a relay hostname whose owner hasn't connected for this many days (env: LCHAT_TUNNEL_CLAIM_IDLE_DAYS)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
-
-	reg, err := openRegistry(*registry)
-	if err != nil {
-		die("tunnel serve: open registry: %v", err)
-	}
-	// Any try- routes pointing at our socket are leftovers from a previous
-	// gateway process — their tunnels died with it.
-	if err := reg.deleteTunnelRoutes(*socket); err != nil {
-		die("tunnel serve: clean stale routes: %v", err)
+	if *dbPath != "" {
+		*claimsPath = *dbPath
 	}
 
 	gw := &tunnel.Gateway{
@@ -216,24 +219,18 @@ func runTunnelCmd(args []string) {
 		Domain:      *domain,
 		MaxTunnels:  *maxTunnels,
 		MaxRelays:   *maxRelays,
-		OnRegister: func(h string) error {
-			if existing, err := reg.get(h); err != nil {
-				return err
-			} else if existing != nil && existing.Socket != *socket {
-				// Never steal a hostname something else answers for. Our own
-				// rows are fine to re-assert: a relay reattaching within its
-				// grace window re-registers a route that never went away.
-				return fmt.Errorf("host %s already routed elsewhere", h)
-			}
-			// The router's registry watcher (router.go) notices the write and
-			// reloads within a couple of seconds — no signal needed from here.
-			return reg.upsert(Route{Host: h, Kind: "service", Socket: *socket, Status: "ready"})
-		},
-		OnClose: func(h string) {
-			if err := reg.delete(h); err != nil {
-				fmt.Fprintf(os.Stderr, "tunnel serve: remove route %s: %v\n", h, err)
-			}
-		},
+		Build:       buildVersion,
+	}
+	switch *routes {
+	case "catchall":
+		// Nothing to publish or retract: the platform's catch-all claim
+		// already routes every name to this one instance, and the gateway
+		// itself answers a name it has no tunnel for.
+		gw.CatchAll = true
+	case "registry":
+		attachRegistryRoutes(gw, *registry, *socket)
+	default:
+		die("tunnel serve: --routes %q: want registry or catchall", *routes)
 	}
 
 	if *relayDomain != "" {
@@ -253,10 +250,43 @@ func runTunnelCmd(args []string) {
 		die("tunnel serve: %v", err)
 	}
 	_ = os.Chmod(*socket, 0o660)
-	fmt.Printf("tunnel gateway: %s (control %s, minting try-*.%s)\n", *socket, *host, *domain)
+	fmt.Printf("tunnel gateway: %s (control %s, minting try-*.%s, routes %s)\n", *socket, *host, *domain, *routes)
 	srv := &http.Server{Handler: gw, ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		die("tunnel serve: %v", err)
+	}
+}
+
+// attachRegistryRoutes is the router-box mode: each live tunnel's hostname
+// is published as a registry service row pointing back at this gateway's
+// socket, and retracted when the tunnel goes.
+func attachRegistryRoutes(gw *tunnel.Gateway, registry, socket string) {
+	reg, err := openRegistry(registry)
+	if err != nil {
+		die("tunnel serve: open registry: %v", err)
+	}
+	// Any try- routes pointing at our socket are leftovers from a previous
+	// gateway process — their tunnels died with it.
+	if err := reg.deleteTunnelRoutes(socket); err != nil {
+		die("tunnel serve: clean stale routes: %v", err)
+	}
+	gw.OnRegister = func(h string) error {
+		if existing, err := reg.get(h); err != nil {
+			return err
+		} else if existing != nil && existing.Socket != socket {
+			// Never steal a hostname something else answers for. Our own
+			// rows are fine to re-assert: a relay reattaching within its
+			// grace window re-registers a route that never went away.
+			return fmt.Errorf("host %s already routed elsewhere", h)
+		}
+		// The router's registry watcher (router.go) notices the write and
+		// reloads within a couple of seconds — no signal needed from here.
+		return reg.upsert(Route{Host: h, Kind: "service", Socket: socket, Status: "ready"})
+	}
+	gw.OnClose = func(h string) {
+		if err := reg.delete(h); err != nil {
+			fmt.Fprintf(os.Stderr, "tunnel serve: remove route %s: %v\n", h, err)
+		}
 	}
 }
 

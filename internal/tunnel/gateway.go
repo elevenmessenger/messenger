@@ -30,9 +30,22 @@ type Gateway struct {
 
 	// OnRegister makes the public hostname routable (a registry row pointing
 	// back at this gateway's listener); OnClose removes it. Both must be safe
-	// to call from multiple goroutines.
+	// to call from multiple goroutines. Both stay nil under CatchAll.
 	OnRegister func(host string) error
 	OnClose    func(host string)
+
+	// 🤖 CatchAll says every name under the trial and relay domains already
+	// reaches this gateway without being published — on Carloku a wildcard
+	// catch-all domain claim routes all of *.11relay.com to the one instance
+	// — so nothing is registered per tunnel, and a name with no live tunnel
+	// gets the same 404 the router box's router gives a host it doesn't
+	// know, instead of the "stopped" 502 that only a stale route reached.
+	CatchAll bool
+
+	// Build is reported by GET /healthz ("ok <build>"), the shape every
+	// sibling service answers with so `carlos deploy` and the status page
+	// can see which build is actually serving.
+	Build string
 
 	// Relay mode: stable keypair-claimed hostnames (docs/relay-mode.md).
 	// Off unless RelayDomain and ClaimsDB are both set — the gateway then
@@ -108,17 +121,29 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case strings.HasPrefix(r.URL.Path, "/api/tunnel/conn/"):
 			g.handleConn(w, r)
 		case r.URL.Path == "/healthz":
-			fmt.Fprintln(w, "ok")
+			g.healthz(w)
 		default:
 			// A human wandered in; point them somewhere useful.
 			http.Redirect(w, r, "https://elevenmessenger.com/self-host/", http.StatusFound)
 		}
 		return
 	}
+	// 🤖 The platform's health and build probes don't arrive on the control
+	// host (they use the instance's own name, or none at all), so the gateway
+	// answers /healthz on any name that can't be a tunnel. A tunnel's own
+	// /healthz is its instance's business and is proxied like any path.
+	if r.URL.Path == "/healthz" && !g.isTunnelName(host) {
+		g.healthz(w)
+		return
+	}
 	g.mu.Lock()
 	t := g.tunnels[host]
 	g.mu.Unlock()
 	if t == nil {
+		if g.CatchAll {
+			http.Error(w, "unknown host", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "this trial space isn't running — its lchat try command has stopped", http.StatusBadGateway)
 		return
 	}
@@ -130,6 +155,24 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.proxy.ServeHTTP(w, r)
+}
+
+func (g *Gateway) healthz(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	if g.Build == "" {
+		fmt.Fprintln(w, "ok")
+		return
+	}
+	fmt.Fprintln(w, "ok", g.Build)
+}
+
+// isTunnelName reports whether host has the shape of a name this gateway
+// mints: try-<slug>.<Domain>, or r-<slug>.<RelayDomain> with relays on.
+func (g *Gateway) isTunnelName(host string) bool {
+	if g.Domain != "" && strings.HasPrefix(host, "try-") && strings.HasSuffix(host, "."+g.Domain) {
+		return true
+	}
+	return g.RelayDomain != "" && strings.HasPrefix(host, "r-") && strings.HasSuffix(host, "."+g.RelayDomain)
 }
 
 // handleRegister accepts a client's control connection, assigns it a slug,
@@ -483,11 +526,19 @@ func (g *Gateway) newHost() (string, error) {
 	return "", fmt.Errorf("couldn't find a free address")
 }
 
-// clientIP prefers the router's X-Forwarded-For (it fronts us over a unix
-// socket, so RemoteAddr is meaningless).
+// clientIP prefers the front proxy's X-Forwarded-For (the router box's
+// router, or Carloku's edge, fronts us over a unix socket, so RemoteAddr is
+// meaningless). 🤖 It takes the RIGHTMOST entry: that is the one the proxy
+// nearest us wrote, so a client can't pick its own per-IP bucket by sending
+// an X-Forwarded-For of its own. Both fronts send a single-entry chain today
+// (Go's SetXForwarded in a Rewrite), where leftmost and rightmost agree; the
+// rightmost is what stays right if a hop ever appends instead.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
+	if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
+		parts := strings.Split(vals[len(vals)-1], ",")
+		if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
+			return ip
+		}
 	}
 	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return h
