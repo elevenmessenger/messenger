@@ -84,7 +84,7 @@
   <dt><code>lchat controld</code></dt>
   <dd>The root-only control daemon — run by <code>lchat-control.service</code>. Flags/env for socket, token file, and capacity policy are under <a href="#env-control">environment variables</a>. <a href="spaces.html#controld">Part 05</a>.</dd>
   <dt><code>lchat cloud --socket &lt;path&gt; --db &lt;path&gt;</code></dt>
-  <dd>The self-serve provisioner — run by <code>lchat-cloud.service</code>. <a href="spaces.html#cloud">Part 05</a>.</dd>
+  <dd>The self-serve provisioner — run by <code>lchat-cloud.service</code>; on Carloku, by the <code>eleven-cloud</code> app with <code>LCHAT_SERVICE=cloud</code>. <a href="spaces.html#cloud">Part 05</a>.</dd>
   <dt id="cmd-links"><code>lchat links run --socket &lt;path&gt;</code></dt>
   <dd>The short-link redirector behind <code>11ch.at</code> (message permalinks, issue #905; short invite links, <code>docs/short-links.md</code>) — run by <code>lchat-links.service</code>. Exactly <strong>one box in a fleet is the short-link apex</strong>, and only that box runs the redirector; everywhere else the unit is written and left disabled. You declare the apex with <code>lchat bootstrap --links-apex &lt;host&gt;</code>, which starts the redirector and registers <code>&lt;host&gt;</code> as a <code>service</code> route pointing at <code>/run/lchat/links.sock</code>.
   <p>That route — not the flag — is then the source of truth: later plain <code>bootstrap</code> runs read the registry and converge to it, so re-running bootstrap on the apex box keeps short links up, and running it on any other box keeps the redirector off. (A flag-keyed design would silently switch the apex off the first time someone re-bootstrapped it without remembering the flag.)</p>
@@ -173,10 +173,10 @@
   <tr><td><code>LCHAT_CARLOKU_PROVISION_TOKEN</code></td><td>unset (creates go to controld)</td><td>Carloku credential <code>cloud-provision</code> (role <code>instance</code>, app <code>eleven</code>): set, every space is created and deleted on Carloku. Needs <code>LCHAT_CARLOKU_TOKEN</code> too. <code>ops cloud carloku configure --provision</code>. <span class="status partial">partially built</span></td></tr>
   <tr><td><code>LCHAT_CARLOKU_CHANNEL</code></td><td><code>edge</code></td><td>The release channel new Carloku spaces follow.</td></tr>
   <tr><td><code>LCHAT_PUSH_RELAY_ADMIN_TOKEN</code> / <code>LCHAT_PUSH_RELAY_URL</code></td><td>unset / <code>https://push.elevenmessenger.com</code></td><td>The push relay&rsquo;s admin token: cloud mints a relay token per new space (labelled with its host) and revokes it on delete.</td></tr>
-  <tr><td><code>LCHAT_CLOUD_CREATION_PAUSED</code></td><td>unset (open)</td><td><code>1</code> refuses every create with &ldquo;try again later&rdquo; (the admin drill aside). The pause on the Carloku path, where stopping controld pauses nothing. <code>ops creation pause|resume</code>.</td></tr>
+  <tr><td><code>LCHAT_CLOUD_CREATION_PAUSED</code></td><td>unset (open)</td><td><code>1</code> refuses every create with &ldquo;try again later&rdquo; (the admin drill aside). The pause on the Carloku path, where stopping controld pauses nothing. <code>ops creation pause|resume</code>; once cloud runs on Carloku it is a plain line in the <code>eleven-cloud</code> app&rsquo;s <code>cloud</code> bundle.</td></tr>
   <tr><td><code>LCHAT_CLOUD_MAX_SPACES</code></td><td>0 (no cap)</td><td>Ledger rows (pending included) cloud allows; the cap that was controld&rsquo;s <code>LCHAT_MAX_INSTANCES</code>.</td></tr>
   <tr><td><code>LCHAT_STRIPE_PRICES_B64</code>, <code>LCHAT_STRIPE_PORTAL_CONFIGS_B64</code>, <code>LCHAT_CLOUD_AI_RATES_B64</code></td><td>unset</td><td>Base64 forms of the JSON-valued settings, for an env (a Carloku bundle) that can&rsquo;t carry quotes. Setting both forms is refused.</td></tr>
-  <tr><td><code>CARLOS_ADMIN_TOKEN</code></td><td>set by Carloku</td><td>Gates <code>POST /jobs/reap|meter|demo</code>, the sweeps <code>carlos schedule</code> fires when cloud runs on Carloku.</td></tr>
+  <tr><td><code>CARLOS_ADMIN_TOKEN</code></td><td>set by Carloku</td><td>Gates <code>POST /jobs/reap|meter|demo</code>, the sweeps <code>carlos schedule</code> fires when cloud runs on Carloku (declared by <code>ops carloku service cutover cloud</code>: reap and meter every 6h, demos hourly).</td></tr>
 </table>
 </div>
 
