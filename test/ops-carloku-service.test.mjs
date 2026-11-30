@@ -14,7 +14,12 @@
 //     delegation CNAME the console asks for is created (and rollback deletes
 //     it), protection goes record-only before any name points at the app,
 //     and *.<domain> moves with the domain;
-//   - refusals: cloud, unknown services, a reused instance host.
+//   - cloud: JSON values travel as NAME_B64 (exact bytes), the controld and
+//     id-ledger keys stay behind, the instance is born paused, the cutover
+//     freezes, seeds and sets the three /jobs schedules before DNS moves, a
+//     second instance is refused (cloud is a singleton), and a rollback
+//     disarms the Carloku copy before the old unit starts;
+//   - refusals: unknown services, a reused instance host.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
@@ -35,6 +40,17 @@ const HOME_NOTE = [
   'LCHAT_HOME_SESSION_KEY=sessSECRET', 'LCHAT_HOME_INFRASTRUCTURE_DIR=/opt/guide', 'LCHAT_CLOUD_URL=https://cloud.elevenmessenger.com',
 ].join('\n');
 
+const PRICES = '{"family":{"price":"price_1Fam","label":"Family €5/year"}}';
+const CLOUD_NOTE = [
+  `LCHAT_ADMIN_TOKEN=${ADMIN}`, 'LCHAT_CLOUD_BASE_DOMAIN=11ch.at', 'LCHAT_CLOUD_DB=/data/cloud.db',
+  'LCHAT_CONTROL_SOCKET=/run/lchat/control.sock', 'LCHAT_CLOUD_ID_LEDGER=1', 'LCHAT_HIBERNATE_BUCKET=eleven-bucket',
+  'LCHAT_CLOUD_CREATION_PAUSED=1', 'LCHAT_CLOUD_REAP_AFTER_DAYS=14', 'LCHAT_POOL_COSTS=fixed_day=1.17,slot_day=0.027',
+  `LCHAT_STRIPE_PRICES=${PRICES}`, 'LCHAT_STRIPE_PORTAL_CONFIGS={"community":"bpc_1"}',
+  'LCHAT_STRIPE_SECRET_KEY=sk_live_STRIPEsecret', 'LCHAT_CARLOKU_TOKEN=cpp_PLANPUSHsecret',
+  'LCHAT_CARLOKU_PROVISION_TOKEN=cpv_PROVISIONsecret', 'AWS_ACCESS_KEY_ID=AKIACLOUD',
+].join('\n');
+const CLOUD_SEALED = 'LCHAT_ADMIN_TOKEN LCHAT_CARLOKU_TOKEN LCHAT_CARLOKU_PROVISION_TOKEN';
+
 const PRELUDE = `#!/usr/bin/env node
 const fs=require('fs'),path=require('path');const D=process.env.STUB_DIR;
 const argv=process.argv.slice(2);const all=argv.join(' ');
@@ -47,9 +63,9 @@ const STUBS = {
 if(argv[0]==='secrets'&&argv[1]==='set'&&argv.includes('-')){log('carlos',{stdin:stdin()});process.exit(0)}
 log('carlos');
 if(all.startsWith('apps list')){console.log('APP STATE REGION');if(!process.env.STUB_NOAPP)console.log((process.env.STUB_APP||'eleven-push')+' live fleet eleven')}
-else if(all.startsWith('instances list')){console.log('HOST CHANNEL');if(has('created')||process.env.STUB_INSTANCE)console.log('eleven-'+process.env.STUB_SVC+'.bdr.oncarlos.com edge')}
+else if(all.startsWith('instances list')){console.log('HOST CHANNEL');if(has('created')||process.env.STUB_INSTANCE)console.log('eleven-'+process.env.STUB_SVC+'.bdr.oncarlos.com edge');if(process.env.STUB_OTHER_INSTANCE)console.log('eleven-'+process.env.STUB_SVC+'-old.bdr.oncarlos.com edge')}
 else if(all.startsWith('instances create')){touch('created')}
-else if(all.startsWith('env list')||all.startsWith('secrets list')){console.log('KEY');console.log('LCHAT_X')}
+else if(all.startsWith('env list')||all.startsWith('secrets list')){console.log('KEY');console.log('LCHAT_X');if(all.startsWith('secrets list'))for(const k of (process.env.STUB_SEALED||'').split(' ').filter(Boolean))console.log(k)}
 else if(all.startsWith('domains attach')){
   if(argv.includes('--wildcard')&&!has('cname')){console.error('domains attach: 422: create CNAME _acme-challenge.11relay.com -> _acme-challenge.11relay.com.acme.example, then retry');process.exit(1)}
   console.log('attached')}
@@ -68,7 +84,7 @@ if(argv.includes('-K')){const cfg=stdin();log('curl',{dns:true,auth:cfg.includes
   if(m==='GET'){console.log(JSON.stringify({data:[{id:7,name:argv.find(a=>a.includes('/records')).includes('name=push')?'push':'zz',content:'89.167.122.227'}]}))}
   else console.log('{}');process.exit(0)}
 log('curl');
-if(all.includes('/healthz')){console.log('ok abc1234');process.exit(0)}
+if(all.includes('/healthz')){if(argv.includes('-D'))console.log('x-carlos-version: abc1234');console.log('ok abc1234');process.exit(0)}
 process.exit(7);
 `,
   bw: `log('bw');
@@ -220,10 +236,9 @@ test('cutover --apply (freeze, home): the old unit stops before the snapshot', (
   } finally { r.done(); }
 });
 
-test('refusals: cloud, unknown service, a reused instance host, agent shells', () => {
+test('refusals: unknown service, a reused instance host, agent shells', () => {
   const r = rig('push', PUSH_NOTE, { DNSIMPLE_TOKEN: DNSTOK });
   try {
-    assert.match(r.run(['plan', 'cloud']).stderr, /provisioning redesign/);
     assert.notEqual(r.run(['plan', 'nope']).status, 0);
     let res = r.run(['cutover', 'push', '--to', '77.68.125.53', '--apply'], { STUB_INSTANCE: '1' });
     assert.notEqual(res.status, 0);
@@ -272,5 +287,101 @@ test('cutover --apply (tunnel): catch-all + delegation CNAME, record-only before
     assert.equal(rb.status, 0, rb.stderr);
     assert.match(rb.stdout, /delete the CNAME _acme-challenge\.11relay\.com/);
     assert.match(rb.stdout, /\*\.11relay\.com/);
+  } finally { r.done(); }
+});
+
+test('cloud env: JSON as NAME_B64, controld + ledger keys left behind, born paused', () => {
+  const r = rig('cloud', CLOUD_NOTE, { STUB_APP: 'eleven-cloud' });
+  try {
+    const res = r.run(['env', 'cloud', '--apply']);
+    assert.equal(res.status, 0, res.stderr);
+    const calls = r.calls();
+    const argvs = calls.map((c) => c.argv.join(' ')).join('\n');
+    for (const secret of [ADMIN, 'STRIPEsecret', 'PLANPUSHsecret', 'PROVISIONsecret']) {
+      assert.ok(!argvs.includes(secret), 'secret on argv: ' + secret);
+      assert.ok(!res.stdout.includes(secret) && !res.stderr.includes(secret), 'secret printed: ' + secret);
+    }
+    const plain = calls.find((c) => c.cmd === 'carlos' && c.argv[0] === 'env' && c.argv[1] === 'set').argv;
+    assert.ok(plain.includes('LCHAT_STRIPE_PRICES_B64=' + Buffer.from(PRICES).toString('base64')), 'exact bytes, base64');
+    assert.ok(plain.includes('LCHAT_STRIPE_PORTAL_CONFIGS_B64=' + Buffer.from('{"community":"bpc_1"}').toString('base64')));
+    for (const kv of ['LCHAT_SERVICE=cloud', 'LCHAT_CLOUD_BASE_DOMAIN=11ch.at', 'LCHAT_CLOUD_REAP_AFTER_DAYS=14',
+      'LCHAT_POOL_COSTS=fixed_day=1.17,slot_day=0.027', 'LCHAT_CLOUD_CREATION_PAUSED=1']) assert.ok(plain.includes(kv), kv);
+    assert.ok(!plain.some((a) => a.startsWith('LCHAT_STRIPE_PRICES=')), 'the raw JSON never reaches the bundle');
+    const sealed = calls.filter((c) => c.cmd === 'carlos' && c.argv[0] === 'secrets').map((c) => c.argv.at(-2));
+    assert.deepEqual(sealed.sort(), ['LCHAT_ADMIN_TOKEN', 'LCHAT_CARLOKU_PROVISION_TOKEN', 'LCHAT_CARLOKU_TOKEN', 'LCHAT_STRIPE_SECRET_KEY']);
+    for (const gone of ['LCHAT_CONTROL_SOCKET', 'LCHAT_CLOUD_ID_LEDGER', 'LCHAT_HIBERNATE_BUCKET', 'LCHAT_CLOUD_DB', 'AWS_ACCESS_KEY_ID']) {
+      assert.ok(!argvs.includes(gone), gone + ' must stay behind');
+    }
+    assert.match(res.stdout, /drop\s+LCHAT_CLOUD_ID_LEDGER/);
+  } finally { r.done(); }
+});
+
+test('cloud env: refuses bad JSON and a note without the provision credential, naming keys only', () => {
+  let r = rig('cloud', CLOUD_NOTE.replace(PRICES, '{"family":{"price":"price_SECRETISH"'), { STUB_APP: 'eleven-cloud' });
+  try {
+    const res = r.run(['env', 'cloud', '--apply']);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /LCHAT_STRIPE_PRICES's value isn't valid JSON/);
+    assert.ok(!res.stderr.includes('price_SECRETISH'));
+    assert.ok(!r.calls().some((c) => c.cmd === 'carlos' && c.argv[1] === 'set'), 'nothing written');
+  } finally { r.done(); }
+  r = rig('cloud', CLOUD_NOTE.split('\n').filter((l) => !l.startsWith('LCHAT_CARLOKU_PROVISION_TOKEN')).join('\n'), { STUB_APP: 'eleven-cloud' });
+  try {
+    const res = r.run(['env', 'cloud', '--apply']);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /no LCHAT_CARLOKU_PROVISION_TOKEN line .*configure/);
+  } finally { r.done(); }
+});
+
+test('cutover --apply (cloud): freeze, seed, born paused, schedules before DNS; rollback disarms first', () => {
+  const r = rig('cloud', CLOUD_NOTE, { DNSIMPLE_TOKEN: DNSTOK, STUB_APP: 'eleven-cloud', STUB_SEALED: CLOUD_SEALED });
+  try {
+    const res = r.run(['cutover', 'cloud', '--to', '77.68.125.53', '--apply']);
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    const calls = r.calls();
+    const at = (pred) => calls.findIndex(pred);
+    const stop = at((c) => c.cmd === 'ssh' && / stop lchat-cloud/.test(c.remote));
+    const snap = at((c) => c.cmd === 'ssh' && /service snapshot cloud/.test(c.remote));
+    const pause = at((c) => c.cmd === 'carlos' && c.argv[0] === 'env' && c.argv.includes('LCHAT_CLOUD_CREATION_PAUSED=1'));
+    const create = at((c) => c.cmd === 'carlos' && c.argv[0] === 'instances' && c.argv[1] === 'create');
+    const sched = calls.map((c, i) => [c, i]).filter(([c]) => c.cmd === 'carlos' && c.argv[0] === 'schedule');
+    const point = at((c) => c.cmd === 'curl' && c.dns && /"type":"A"/.test(c.argv.join(' ')));
+    const disable = at((c) => c.cmd === 'ssh' && /disable --now lchat-cloud/.test(c.remote));
+    assert.ok(stop >= 0 && stop < snap && snap < pause && pause < create && create < sched[0][1] && sched.at(-1)[1] < point && point < disable,
+      JSON.stringify({ stop, snap, pause, create, sched: sched.map(([, i]) => i), point, disable }));
+    const protect = at((c) => c.cmd === 'carlos' && c.argv[0] === 'protection');
+    assert.ok(protect > create && protect < point, 'record-only before the name points here');
+    assert.deepEqual(sched.map(([c]) => [c.argv[c.argv.indexOf('--name') + 1], c.argv[c.argv.indexOf('--every') + 1], c.argv[c.argv.indexOf('--path') + 1]]),
+      [['reap', '6h', '/jobs/reap'], ['meter', '6h', '/jobs/meter'], ['demo', '1h', '/jobs/demo']]);
+    assert.ok(sched.every(([c]) => c.argv[1] === 'set' && c.argv.includes('eleven-cloud')));
+    assert.match(calls[create].argv.join(' '), /--host eleven-cloud\.bdr\.oncarlos\.com --environment cloud --channel edge --seed-file .*carloku-seed-cloud\.db/);
+    assert.ok(calls.some((c) => c.cmd === 'curl' && !c.dns && c.argv.includes('-D') && c.argv.join(' ').includes('https://cloud.elevenmessenger.com/healthz')), 'the public path is checked');
+    assert.match(res.stdout, /creation is PAUSED/);
+    assert.match(res.stdout, /ops cloud carloku drill/);
+    assert.match(readFileSync(join(r.home, 'secrets/carloku-service-cloud.facts'), 'utf8'), /^schedule demo$/m);
+
+    const rb = r.run(['rollback', 'cloud']);
+    assert.equal(rb.status, 0, rb.stderr);
+    const out = rb.stdout;
+    const disarm = out.indexOf('carlos secrets unset');
+    assert.ok(out.indexOf('would run: carlos schedule rm') >= 0 && disarm > 0 && disarm < out.indexOf('enable\\ --now\\ lchat-cloud'), out);
+    assert.match(out, /LCHAT_CARLOKU_TOKEN LCHAT_CARLOKU_PROVISION_TOKEN/);
+    assert.match(out, /spaces created or reaped/);
+  } finally { r.done(); }
+});
+
+test('cutover (cloud): a second instance and a bundle without the credentials are refused', () => {
+  let r = rig('cloud', CLOUD_NOTE, { DNSIMPLE_TOKEN: DNSTOK, STUB_APP: 'eleven-cloud', STUB_SEALED: CLOUD_SEALED, STUB_OTHER_INSTANCE: '1' });
+  try {
+    const res = r.run(['cutover', 'cloud', '--to', '77.68.125.53', '--apply', '--host-suffix', '-2']);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /must be the only one/);
+    assert.ok(!r.calls().some((c) => c.cmd === 'ssh' && /stop|snapshot/.test(c.remote)), 'nothing touched');
+  } finally { r.done(); }
+  r = rig('cloud', CLOUD_NOTE, { DNSIMPLE_TOKEN: DNSTOK, STUB_APP: 'eleven-cloud', STUB_SEALED: 'LCHAT_ADMIN_TOKEN' });
+  try {
+    const res = r.run(['cutover', 'cloud', '--to', '77.68.125.53']);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /no sealed LCHAT_CARLOKU_TOKEN/);
   } finally { r.done(); }
 });
