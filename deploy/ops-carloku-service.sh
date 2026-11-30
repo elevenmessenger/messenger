@@ -9,8 +9,8 @@
 #   ./deploy/ops carloku service rollback <svc> [--apply]             OWN TERMINAL
 #   ./deploy/ops carloku service retire   <svc>                       read-only: is the old copy fully off?
 #
-#   svc ∈ links | fetch | push | connect | home   (cloud waits for its
-#   provisioning redesign; tunnel needs a platform-shaped rework first)
+#   svc ∈ links | fetch | push | connect | home | tunnel   (cloud waits for
+#   its provisioning redesign)
 #
 # Paul's calls (2026-11-24): one Carloku app per service; accept the 3–12
 # minute certificate wait inside each window; a throwaway seed of home's
@@ -28,13 +28,14 @@
 # never changes. A domain claim is not under the never-reuse rule: a
 # re-attach in the same app just repoints its route.
 #
-# DATA. links has none. fetch, push, connect and home start from a copy of
-# their elevenbox database (`lchat service snapshot`, VACUUM INTO, streamed
+# DATA. links has none. fetch, push, connect, home and tunnel start from a
+# copy of their elevenbox database (`lchat service snapshot`, VACUUM INTO, streamed
 # over SSH into a 0600 file) via `carlos instances create --seed-file`, which
 # needs fleet `eleven` to have exactly one active box (kepler).
-#   overlap (links, fetch, push, connect): snapshot while running, serve from
-#     both while DNS drains, then stop the old unit. Their writes between the
-#     snapshot and the flip are disposable (last_used_at, cache rows).
+#   overlap (links, fetch, push, connect, tunnel): snapshot while running,
+#     serve from both while DNS drains, then stop the old unit. Their writes
+#     between the snapshot and the flip are disposable (last_used_at, cache
+#     rows; for the tunnel, a relay hostname first claimed in that window).
 #   freeze (home): stop the old unit FIRST, then snapshot — accounts, passkeys
 #     and backups written in the window must not be split across copies.
 #
@@ -49,9 +50,30 @@
 # Carloku refuses (quotes, backslashes, newlines — e.g. JSON) stops the verb
 # naming the KEY, never the value.
 #
+# TUNNEL. The `lchat try` / relay gateway (lchat tunnel serve, internal/tunnel)
+# answers every try-*/r-* name itself, so its relay domain is attached with
+# --wildcard --catchall: one claim and one certificate cover every name, all
+# of them reaching the one instance, and the gateway runs with
+# LCHAT_TUNNEL_ROUTES=catchall (it publishes nothing per tunnel). The
+# wildcard certificate is issued by DNS-01 through a delegation CNAME
+# (_acme-challenge.<domain> → the platform's zone) that the cutover creates
+# when the attach asks for it — and which ends the router box's own DNS-01
+# renewals for that domain, so rollback deletes it again. The app's edge
+# protection is set to record-only before any name points at it: a bot
+# challenge page answering a tunnelled WebSocket would break `lchat try`
+# outright, and the gateway's own per-IP limits are the trial policy. Its
+# state is the relay claims (/data/tunnel-claims.db): relays reconnect within
+# ~32s of the old unit stopping and keep their hostnames; live trials end at
+# that point by design (`lchat try` prints a fresh address on its next run).
+# Its env is configuration only (no secret, no Bitwarden note) and lives in
+# this table.
+#
 # Every write is a dry run until --apply. Opening box SSH sessions owes a
 # why-entry in the public access ledger (ops ledger).
 set -euo pipefail
+# No pathname expansion: name lists are word-split on purpose and one of
+# them is "*.<domain>".
+set -f
 
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=deploy/bw-lib.sh
@@ -65,7 +87,7 @@ PLACE="${CARLOKU_SERVICE_PLACE:-fleet/eleven}"
 INSTANCE_DOMAIN="${CARLOKU_SERVICE_DOMAIN:-bdr.oncarlos.com}"
 BOX="${CARLOKU_SERVICE_BOX:-elevenbox}"
 DNSIMPLE_ACCOUNT="${DNSIMPLE_ACCOUNT:-176940}"
-DNSIMPLE_ZONES="${CARLOKU_DNSIMPLE_ZONES:-11ch.at elevenmessenger.com}"
+DNSIMPLE_ZONES="${CARLOKU_DNSIMPLE_ZONES:-11ch.at elevenmessenger.com 11relay.com}"
 # Seconds to let resolvers drain off the old address before an overlap-style
 # cutover stops the old unit (TTLs are 60s; allow stragglers).
 DRAIN_SECONDS="${CARLOKU_SERVICE_DRAIN_SECONDS:-300}"
@@ -98,14 +120,25 @@ done
 #   NAMES   public names attached on top of the instance
 #   UNIT    the elevenbox unit         NOTE   the Bitwarden secure note
 #   SEED    yes = seeded from the box's DB    STYLE  overlap | freeze
+#   DBFILE  that DB's name in the box's /data (default <svc>.db)
+#   WILD    names attached --wildcard --catchall (their *.<name> moves too)
+#   CONF    plain bundle values that aren't in a note (configuration only)
+#   RECORD_ONLY  yes = the app's edge protection only records, never challenges
+DBFILE="$SVC.db" WILD="" CONF="" RECORD_ONLY=""
 case "$SVC" in
   links)   APP=eleven-links;   PKG=.;        MODE=links; NAMES="11ch.at";                     UNIT=lchat-links;   NOTE="";               SEED="";    STYLE=overlap ;;
   fetch)   APP=eleven-fetch;   PKG=.;        MODE=fetch; NAMES="fetch.11ch.at";               UNIT=lchat-fetch;   NOTE="$BW_ITEM_FETCH_ENV"; SEED=yes;   STYLE=overlap ;;
   push)    APP=eleven-push;    PKG=./push;   MODE="";    NAMES="push.elevenmessenger.com";    UNIT=lchat-push;    NOTE="$BW_ITEM_PUSH_ENV"; SEED=yes; STYLE=overlap ;;
   connect) APP=eleven-connect; PKG=./broker; MODE="";    NAMES="connect.elevenmessenger.com"; UNIT=lchat-connect; NOTE="$BW_ITEM_CONNECT_ENV"; SEED=yes;   STYLE=overlap ;;
   home)    APP=eleven-home;    PKG=./home;   MODE="";    NAMES="home.elevenmessenger.com";    UNIT=lchat-home;    NOTE="$BW_ITEM_HOME_ENV"; SEED=yes; STYLE=freeze ;;
+  # The relay domain goes first, so a tunnel minted on the new gateway is
+  # reachable before clients are sent there; elevenbox's --max-relays 20
+  # beta cap (a unit drop-in there) rides along as env.
+  tunnel)  APP=eleven-tunnel;  PKG=.;        MODE=tunnel; NAMES="11relay.com tunnel.11ch.at"; UNIT=lchat-tunnel; NOTE="";             SEED=yes;   STYLE=overlap
+           DBFILE=tunnel-claims.db; WILD="11relay.com"; RECORD_ONLY=yes
+           CONF="LCHAT_TUNNEL_ROUTES=catchall LCHAT_TUNNEL_HOST=tunnel.11ch.at LCHAT_TUNNEL_DOMAIN=11relay.com LCHAT_TUNNEL_RELAY_DOMAIN=11relay.com LCHAT_TUNNEL_MAX_RELAYS=20" ;;
   cloud)   die "cloud moves after its provisioning redesign (it calls controld on $BOX for every create) — not this verb yet" ;;
-  *)       die "unknown service '$SVC' (links | fetch | push | connect | home)" ;;
+  *)       die "unknown service '$SVC' (links | fetch | push | connect | home | tunnel)" ;;
 esac
 : "$PKG"  # read by ops carloku deploy's own table; kept here so the row is whole
 case "$SUFFIX" in ""|-[a-z0-9]*) ;; *) die "--host-suffix looks like -2 (a hyphen, then letters/digits)" ;; esac
@@ -114,6 +147,10 @@ ENVNAME="$SVC"
 SEED_FILE="$SECRETS_DIR/carloku-seed-$SVC.db"
 FACTS="$SECRETS_DIR/carloku-service-$SVC.facts"
 C=(--account "$ACCOUNT" --app "$APP")
+is_wild() { case " $WILD " in *" $1 "*) return 0 ;; esac; return 1; }
+# Every DNS name the cutover moves: the attached names, plus *.<name> for a
+# catch-all (the platform routes every label under it; DNS has to send them).
+DNSNAMES="$NAMES"; for w in $WILD; do DNSNAMES="$DNSNAMES *.$w"; done
 
 # run: the one door every write goes through — printed always, executed only
 # under --apply.
@@ -178,13 +215,14 @@ record_content() {
   dns GET "/zones/$z/records?name=$l&type=$1&per_page=100" | jq -r --arg n "$l" '[.data[] | select(.name == $n)][0].content // empty'
 }
 # upsert <type> <host> <content>: one record, TTL 60. A specific record beats
-# the zone's wildcard, so this moves exactly this name.
+# the zone's wildcard, so this moves exactly this name; "*.<zone>" is the
+# zone's wildcard record itself.
 upsert() {
   local z l id body; z="$(zone_of "$2")"; l="${2%."$z"}"; [ "$2" = "$z" ] && l=""
   [ -n "$z" ] || die "$2 isn't in a zone on the Eleven DNSimple account ($DNSIMPLE_ZONES)"
   id="$(record_id "$1" "$2")"
   body="$(jq -nc --arg t "$1" --arg n "$l" --arg c "$3" '{type:$t,name:$n,content:$c,ttl:60}')"
-  if [ -n "$id" ] && [ "$1" = A ]; then dns PATCH "/zones/$z/records/$id" "$body" >/dev/null
+  if [ -n "$id" ] && { [ "$1" = A ] || [ "$1" = CNAME ]; }; then dns PATCH "/zones/$z/records/$id" "$body" >/dev/null
   else dns POST "/zones/$z/records" "$body" >/dev/null; fi
 }
 delete_record() {
@@ -248,7 +286,9 @@ healthz_ok() {  # healthz_ok <url> [--resolve name:443:ip] — "ok <build>" from
 case "$verb" in
 plan)
   say "$SVC → app $APP (package $PKG${MODE:+, LCHAT_SERVICE=$MODE}), instance $IHOST, names: $NAMES"
-  say "style: $STYLE$([ "$STYLE" = freeze ] && echo " — $UNIT stops for the window (~3–12 min incl. the certificate)")$([ -n "$SEED" ] && echo "; seeded from $BOX's /data/$SVC.db")"
+  say "style: $STYLE$([ "$STYLE" = freeze ] && echo " — $UNIT stops for the window (~3–12 min incl. the certificate)")$([ -n "$SEED" ] && echo "; seeded from $BOX's /data/$DBFILE")"
+  for w in $WILD; do say "$w: attached --wildcard --catchall (every *.$w reaches the instance; DNS-01 via _acme-challenge.$w CNAME → $(dig +short CNAME "_acme-challenge.$w" @1.1.1.1 2>/dev/null || true))"; done
+  [ -z "$CONF" ] || say "plain config: $CONF"
   r="$(app_region)"
   if [ -z "$r" ]; then say "app: not created yet (ops carloku service app $SVC)"
   elif [[ "$r" == *"fleet ${PLACE#fleet/}"* ]]; then say "app: $r"
@@ -257,8 +297,14 @@ plan)
     printf '  bundle %s plain:  ' "$ENVNAME"; carlos env list "${C[@]}" --environment "$ENVNAME" 2>/dev/null | awk 'NR>1 {printf "%s ", $1}'; echo
     printf '  bundle %s sealed: ' "$ENVNAME"; carlos secrets list "${C[@]}" --environment "$ENVNAME" 2>/dev/null | awk 'NR>1 {printf "%s ", $1}'; echo
     instance_exists && say "instance $IHOST exists" || say "instance $IHOST: not yet (cutover creates it)"
+    [ -z "$RECORD_ONLY" ] || say "protection: $(carlos protection "${C[@]}" 2>/dev/null | tr '\n' ' ' || true)(cutover sets record-only on)"
   fi
-  for n in $NAMES; do say "DNS $n → $(dig +short A "$n" @1.1.1.1 2>/dev/null | paste -sd, - || true)"; done
+  for n in $DNSNAMES; do q="$n"; [ "${n#\*.}" = "$n" ] || q="carloku-probe.${n#\*.}"; say "DNS $n → $(dig +short A "$q" @1.1.1.1 2>/dev/null | paste -sd, - || true)"; done
+  if [ -n "$CONF" ]; then
+    # What the box runs with, names only: anything here the bundle won't
+    # carry was set on the box after this table was written.
+    say "$BOX /data/$SVC.env keys: $(on_box "sudo -n /opt/lchat/lchat service env-export --names $SVC" 2>/dev/null | paste -sd' ' - || true)"
+  fi
   say "$BOX: $UNIT $(on_box "sudo -n /usr/local/sbin/lchat-svc is-active $UNIT" 2>/dev/null || true); pins: $(on_box "sudo -n /opt/lchat/lchat hosts list" 2>/dev/null | grep -xF -f <(printf '%s\n' $NAMES) | paste -sd' ' - || true)"
   if [ -n "$NOTE" ] && [ -n "${BW_SESSION:-}" ]; then
     printf '  note %s → ' "$NOTE"; bundle_plan "$SVC" "$(note_text "$NOTE")" | awk '{printf "%s(%s) ", $2, $1}'; echo
@@ -291,10 +337,12 @@ env)
   [ -z "$APPLY" ] || own_terminal_or_die
   [ -n "$(app_region)" ] || die "$APP doesn't exist yet — ops carloku service app $SVC --apply first"
   plain=() ; [ -z "$MODE" ] || plain+=("LCHAT_SERVICE=$MODE")
+  for kv in $CONF; do plain+=("$kv"); done
   if [ -n "$NOTE" ]; then
     if [ -z "$APPLY" ] && [ -z "${BW_SESSION:-}" ]; then
       say "dry run without Bitwarden: would read note '$NOTE' and write bundle '$ENVNAME' (unlock and re-run to see key names)"
       [ -z "$MODE" ] || echo "  would set plain: LCHAT_SERVICE=$MODE"
+      for kv in $CONF; do echo "  would set plain: $kv"; done
       exit 0
     fi
     bw_ready
@@ -312,7 +360,7 @@ env)
   while read -r kind key; do
     [ -n "$key" ] || continue
     printf '  %-9s %s\n' "$kind" "$key"
-  done <<<"$(printf '%s\n' "$planned"; [ -z "$MODE" ] || echo "plain LCHAT_SERVICE")"
+  done <<<"$(printf '%s\n' "$planned"; [ -z "$MODE" ] || echo "plain LCHAT_SERVICE"; for kv in $CONF; do echo "plain $kv"; done)"
   if [ -z "$APPLY" ]; then echo "  (dry run — add --apply, in your own terminal)"; exit 0; fi
   # Plain values ride argv: they are configuration, shown by `carlos env list`.
   while read -r kind key; do
@@ -349,15 +397,28 @@ cutover)
     [ "${n:-0}" -gt 0 ] || die "bundle '$ENVNAME' on $APP is empty — ops carloku service env $SVC --apply first"
   fi
   on_box true || die "can't reach $BOX over SSH — nothing changed"
+  if [ -n "$SEED" ]; then
+    # The box's control binary self-updates from the release feed; one that
+    # predates this service's snapshot name would fail mid-cutover.
+    on_box "sudo -n /opt/lchat/lchat service 2>&1 || true" | grep -qE "[<|]$SVC[|>]" \
+      || die "$BOX's /opt/lchat/lchat can't snapshot $SVC yet (older build) — wait for its self-update from the feed"
+  fi
   for n in $NAMES; do [ -n "$(zone_of "$n")" ] || die "$n isn't on the Eleven DNSimple account"; done
   say "0 preflight passed"
 
   if [ -z "$APPLY" ]; then
     [ "$STYLE" = freeze ] && echo "  would stop $UNIT on $BOX first (freeze window starts)"
-    [ -z "$SEED" ] || echo "  would snapshot $BOX:/data/$SVC.db → $SEED_FILE (0600; integrity + row counts checked)"
+    [ -z "$SEED" ] || echo "  would snapshot $BOX:/data/$DBFILE → $SEED_FILE (0600; integrity + row counts checked)"
     echo "  would create $IHOST (environment $ENVNAME, channel edge${SEED:+, --seed-file})"
+    [ -z "$RECORD_ONLY" ] || echo "  would set $APP's edge protection to record-only (no challenge can land on a tunnelled WebSocket)"
     echo "  would wait for https://$IHOST/healthz → ok <build>"
-    for n in $NAMES; do echo "  would attach $n → $IHOST (TXT proof if asked), point $n A $TO, verify on $TO"; done
+    for n in $NAMES; do
+      if is_wild "$n"; then
+        echo "  would attach $n --wildcard --catchall → $IHOST (TXT proof / _acme-challenge CNAME if asked), point $n and *.$n A $TO, verify both on $TO"
+      else
+        echo "  would attach $n → $IHOST (TXT proof if asked), point $n A $TO, verify on $TO"
+      fi
+    done
     [ "$STYLE" = overlap ] && echo "  would wait ${DRAIN_SECONDS}s for DNS to drain"
     echo "  would disable --now $UNIT and unpin $NAMES on $BOX (old DB stays in /data)"
     echo "  (dry run — add --apply, in your own terminal)"
@@ -369,7 +430,7 @@ cutover)
   {
     echo "service=$SVC"; echo "app=$APP"; echo "instance=$IHOST"; echo "unit=$UNIT"; echo "box=$BOX"; echo "style=$STYLE"
     echo "started=$(date -u +%FT%TZ)"
-    for n in $NAMES; do echo "old_a $n $(record_content A "$n")"; done
+    for n in $DNSNAMES; do echo "old_a $n $(record_content A "$n")"; done
   } > "$FACTS"
   say "facts for rollback → $FACTS"
 
@@ -382,7 +443,7 @@ cutover)
   # 2. The seed.
   seed=()
   if [ -n "$SEED" ]; then
-    say "2 snapshot $BOX:/data/$SVC.db → $SEED_FILE"
+    say "2 snapshot $BOX:/data/$DBFILE → $SEED_FILE"
     rm -f "$SEED_FILE"
     on_box "sudo -n /opt/lchat/lchat service snapshot $SVC" > "$SEED_FILE" || die "snapshot failed — nothing created$([ "$STYLE" = freeze ] && echo "; restart: ssh $BOX sudo -n /usr/local/sbin/lchat-svc start $UNIT")"
     [ "$(sqlite3 "$SEED_FILE" 'PRAGMA integrity_check' 2>/dev/null)" = ok ] || die "the snapshot failed its integrity check — nothing created"
@@ -396,6 +457,13 @@ cutover)
   carlos instances create "${C[@]}" --no-prompt --host "$IHOST" --environment "$ENVNAME" --channel edge ${seed[@]+"${seed[@]}"}
   echo "created=$(date -u +%FT%TZ)" >> "$FACTS"
 
+  # 3b. Before any public name points here: the edge records, never
+  # challenges (a challenge page can't answer a tunnelled WebSocket).
+  if [ -n "$RECORD_ONLY" ]; then
+    say "3b protection record-only on $APP"
+    carlos protection "${C[@]}" --record-only on
+  fi
+
   # 4. Wake it at its platform name and see the process answer.
   say "4 wait for https://$IHOST/healthz"
   deadline=$(( $(date +%s) + 900 ))
@@ -406,8 +474,26 @@ cutover)
 
   # 5–7. Each public name: attach (proving it by TXT if asked), point, verify.
   for n in $NAMES; do
-    say "5 attach $n → $IHOST"
-    out="$(carlos domains attach "${C[@]}" --route "$IHOST" "$n" 2>&1)" || { printf '%s\n' "$out" >&2; die "domains attach failed — DNS untouched; undo: ops carloku service rollback $SVC --apply"; }
+    wild=(); is_wild "$n" && wild=(--wildcard --catchall)
+    say "5 attach $n ${wild[*]+${wild[*]} }→ $IHOST"
+    tries=0
+    until out="$(carlos domains attach "${C[@]}" --route "$IHOST" ${wild[@]+"${wild[@]}"} "$n" 2>&1)"; do
+      # A wildcard claim's certificate is issued by DNS-01 through a
+      # delegation CNAME the console names in its refusal ("create CNAME
+      # <name> -> <target>, then retry"); it lets each try only once a
+      # minute.
+      cname="$(printf '%s\n' "$out" | sed -n 's/.*create CNAME \([^ ]*\) -> \([^ ,]*\), then retry.*/\1 \2/p' | head -1)"
+      tries=$((tries + 1))
+      if [ -z "$cname" ] || [ "$tries" -gt 5 ]; then
+        printf '%s\n' "$out" >&2; die "domains attach failed — DNS untouched; undo: ops carloku service rollback $SVC --apply"
+      fi
+      if ! grep -qxF "cname ${cname%% *}" "$FACTS"; then
+        say "  create CNAME ${cname%% *} → ${cname#* } (the wildcard certificate's DNS-01 delegation)"
+        upsert CNAME "${cname%% *}" "${cname#* }" || die "couldn't create the CNAME ${cname%% *} (another record at that name? e.g. a TXT left by the router box's own DNS-01) — nothing else changed"
+        echo "cname ${cname%% *}" >> "$FACTS"
+      fi
+      sleep 75
+    done
     printf '%s\n' "$out" | sed 's/^/  /'
     proof="$(printf '%s\n' "$out" | sed -n 's/^Add:  TXT \([^ ]*\) -> \(.*\)$/\1 \2/p' | head -1)"
     if [ -n "$proof" ]; then
@@ -416,15 +502,26 @@ cutover)
       sleep 30
       carlos domains verify "${C[@]}" "$n" || die "domain proof not accepted yet — rerun: carlos domains verify --app $APP $n, then this cutover's remaining steps"
     fi
+    probes="$n"
     say "6 point $n A $TO (TTL 60)"
     upsert A "$n" "$TO"
+    if is_wild "$n"; then
+      # The catch-all covers every label; DNS has to send them all too. A
+      # label the gateway can't mint answers /healthz itself, so it proves
+      # both the catch-all route and the wildcard certificate.
+      say "6 point *.$n A $TO (TTL 60)"
+      upsert A "*.$n" "$TO"
+      probes="$n carloku-probe.$n"
+    fi
     echo "pointed $n $(date -u +%FT%TZ)" >> "$FACTS"
-    say "7 verify https://$n on $TO (the certificate is minted on first request — allow minutes)"
-    deadline=$(( $(date +%s) + 900 ))
-    until healthz_ok "https://$n" "$n:443:$TO"; do
-      [ "$(date +%s)" -lt "$deadline" ] || die "$TO isn't serving $n after 15m — rollback: ops carloku service rollback $SVC --apply"
-      printf '.'; sleep 20
-    done; echo
+    for p in $probes; do
+      say "7 verify https://$p on $TO (the certificate is minted on first request — allow minutes)"
+      deadline=$(( $(date +%s) + 900 ))
+      until healthz_ok "https://$p" "$p:443:$TO"; do
+        [ "$(date +%s)" -lt "$deadline" ] || die "$TO isn't serving $p after 15m — rollback: ops carloku service rollback $SVC --apply"
+        printf '.'; sleep 20
+      done; echo
+    done
   done
 
   # 8. The old copy stands down; its database stays in /data untouched.
@@ -445,6 +542,7 @@ rollback)
   [ -z "$APPLY" ] || own_terminal_or_die
   say "roll $SVC back onto $BOX (facts: $FACTS)"
   [ "$STYLE" = freeze ] && say "WARNING: writes $SVC took on Carloku since the flip are NOT carried back (accounts, passkeys, backups made since $(grep '^pointed' "$FACTS" | head -1 | awk '{print $3}'))"
+  [ "$SVC" = tunnel ] && say "note: relay hostnames first claimed on Carloku since the flip are not carried back; live trials end again"
   on_box true || die "can't reach $BOX over SSH — nothing changed"
   # Old service first, so DNS returns to something that answers.
   say "1 enable --now $UNIT on $BOX"
@@ -461,6 +559,13 @@ rollback)
       [ -z "$APPLY" ] || { dnsimple_token; delete_record A "$n"; }
     fi
   done < "$FACTS"
+  # A delegation CNAME the cutover made would stop the router box renewing
+  # its own wildcard certificate by DNS-01; it goes with the rollback.
+  while read -r tag n; do
+    [ "$tag" = cname ] || continue
+    say "3 delete the CNAME $n (the router box renews its own wildcard certificate again)"
+    [ -z "$APPLY" ] || { dnsimple_token; delete_record CNAME "$n"; }
+  done < "$FACTS"
   say "the Carloku instance $(grep '^instance=' "$FACTS" | cut -d= -f2) is KEPT (deleting it would only burn its name)"
   ;;
 
@@ -472,7 +577,17 @@ retire)
     printf '  %s: DNS %s, %s\n' "$n" "$(dig +short A "$n" @1.1.1.1 2>/dev/null | paste -sd, - || true)" \
       "$(printf '%s\n' "$pins" | grep -qxF "$n" && echo "STILL PINNED on $BOX" || echo "not pinned")"
   done
-  say "data stays where it is ($BOX:/data/$SVC.db, its env, its binary) — as for moved spaces"
+  for w in $WILD; do say "  *.$w: DNS $(dig +short A "carloku-probe.$w" @1.1.1.1 2>/dev/null | paste -sd, - || true)"; done
+  if [ "$SVC" = tunnel ]; then
+    # The gateway's registry rows (its control host, and any try-/r- name
+    # live when the unit stopped) outlive it; with DNS gone they serve
+    # nothing, but they are the old copy's last trace in the router.
+    rows="$(on_box "sudo -n /opt/lchat/lchat instances" 2>/dev/null | grep 'tunnel\.sock' || true)"
+    if [ -n "$rows" ]; then say "  registry rows still pointing at the old gateway's socket:"; printf '%s\n' "$rows" | sed 's/^/    /'
+    else say "  no registry rows point at the old gateway's socket"; fi
+    say "  $BOX's router still lists $WILD for its own wildcard certificate (LCHAT_WILDCARD_DOMAINS in /data/router.env) until that is edited; its DNS-01 renewals fail while the delegation CNAME stands"
+  fi
+  say "data stays where it is ($BOX:/data/$DBFILE, its env, its binary) — as for moved spaces"
   ;;
 
 *) usage ;;

@@ -3,8 +3,9 @@
 `lchat relay` is the permanent sibling of `lchat try` (issue #738, Phase 1):
 your instance runs on your own machine, dials out, and keeps a **stable
 public hostname** — no port forward, no domain, no DNS, no certificate, no
-root. Ships dormant: it only works against a gateway that offers a relay
-domain, and the fleet gateway doesn't yet.
+root. It works against a gateway that offers a relay domain; the fleet
+gateway has offered `r-<slug>.11relay.com` since 2026-07-12 (a beta cap of
+20 claimed hostnames).
 
 ```sh
 lchat relay                 # run a space from ./lchat-relay.db, keep it relayed
@@ -44,19 +45,33 @@ old clients are unaffected.
 lchat tunnel serve --relay-domain <domain> [--claims /data/tunnel-claims.db] [--max-relays 200] [--claim-idle-days 45]
 ```
 
-- **Use a dedicated domain**, not the trial/instance domain — relayed
-  content shares its reputation. It needs a wildcard A record and a
-  wildcard cert (same DNS-01 setup 11ch.at uses).
+🤖 Each setting also reads env, for a host that can't pass flags:
+`LCHAT_TUNNEL_RELAY_DOMAIN`, `LCHAT_TUNNEL_CLAIMS`, `LCHAT_TUNNEL_MAX_RELAYS`,
+`LCHAT_TUNNEL_CLAIM_IDLE_DAYS`. On Carloku the claims are the instance's own
+database (`--db`, which the platform passes) and the gateway runs with
+`LCHAT_TUNNEL_ROUTES=catchall` (`docs/tunnel-try.md § How it works`).
+
+- **Use a dedicated domain**, not the instance domain — relayed content
+  shares its reputation (the fleet uses `11relay.com` for relays and trials
+  both). It needs a wildcard A record and a wildcard cert: on a router box
+  the same DNS-01 setup 11ch.at uses; on Carloku the domain's
+  `--wildcard --catchall` claim, whose certificate is issued by DNS-01
+  through an `_acme-challenge` CNAME into the platform's zone.
 - Claims persist in the gateway's own sqlite (`relay_claims`: host, pubkey,
-  timestamps). Routes are the ordinary registry `service` rows; on gateway
-  restart stale `r-%` rows are swept and reappear as clients reconnect
-  (within ~32s).
+  timestamps). On a router box, routes are the ordinary registry `service`
+  rows; on gateway restart stale `r-%` rows are swept and reappear as
+  clients reconnect (within ~32s). On Carloku the catch-all routes every
+  name and nothing is published. Moving the gateway carries the claims as a
+  copy of that database (`lchat service snapshot tunnel`), so relays get
+  their own names back when they reconnect to the new one.
 - Grace window: 15 minutes by default. A sleeping relay answers 503 with an
   honest "this space's machine is offline" message.
-- `lchat tunnel kill r-….<domain>` withdraws the route; the claim stays, so
+- On a router box, `lchat tunnel kill r-….<domain>` withdraws the route; the claim stays, so
   the same keypair gets the same hostname back on reconnect. Add `--forget`
   to also delete the claim — the hostname returns to the pool and the
-  keypair starts fresh. That's the kick for a test or abusive relay.
+  keypair starts fresh. That's the kick for a test or abusive relay. (On
+  Carloku there's no route to withdraw and no verb yet for forgetting a
+  claim inside the instance.)
 - Abandoned claims free themselves: an hourly janitor deletes claims whose
   owner hasn't connected for `--claim-idle-days` (default 45).
   Currently-connected relays are never swept, however old their claim.

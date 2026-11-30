@@ -72,7 +72,7 @@ case "$APP" in
   eleven-home)    PKG=./home;   PROBE=healthz ;;
   eleven-connect) PKG=./broker; PROBE=healthz ;;
   eleven-status)  PKG=./status; PROBE=healthz ;;
-  eleven-links|eleven-fetch|eleven-cloud) PROBE=healthz ;;
+  eleven-links|eleven-fetch|eleven-cloud|eleven-tunnel) PROBE=healthz ;;
 esac
 running_build() {  # running_build <host> — the build the process itself reports
   if [ "$PROBE" = healthz ]; then
