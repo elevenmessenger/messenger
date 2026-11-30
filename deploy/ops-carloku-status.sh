@@ -32,8 +32,10 @@
 #
 # SECRETS (own terminal): the Bitwarden secure note "status.env" is the full
 # copy of the app's sealed config, the vault contract's shape:
-#   AMADAN_TOKEN          an Amadan agent token, role reader on
-#                         elevenmessenger/messenger only (agent "eleven-status")
+#   AMADAN_TOKEN          an Amadan agent token, role reader on the
+#                         elevenmessenger account (agent "eleven-status"); Amadan
+#                         grants per account, not per repo, and the app reads
+#                         only elevenmessenger/messenger
 #   LCHAT_STATUS_HANDLES  author address=Public Name, comma-separated: how
 #                         a ledger author shows (addresses are never shown)
 # `secrets --apply` mints the token if the note lacks one, writes the note
@@ -64,6 +66,7 @@ AWS_PROFILE_STATUS="${STATUS_AWS_PROFILE:-eleven-dev}"
 NOTE="status.env"
 AMADAN_AGENT=eleven-status
 AMADAN_REPO=elevenmessenger/messenger
+AMADAN_NS="${AMADAN_REPO%%/*}"   # `amadan agent grant` takes the account, not the repo
 FACTS="$HOME/secrets/carloku-status-cutover.facts"
 # Plain config: the fleet boxes the :22 probe checks (label=address). Labels
 # are what the page shows; addresses never leave this config.
@@ -191,7 +194,7 @@ secrets)
   app_exists || die "$APP doesn't exist yet — app --apply first"
   if [ -z "$APPLY" ]; then
     say "would: read note '$NOTE' (create it if missing); if it has no AMADAN_TOKEN, create Amadan agent"
-    say "  '$AMADAN_AGENT', grant it reader on $AMADAN_REPO only, mint its token; write the note first;"
+    say "  '$AMADAN_AGENT', grant it reader on the $AMADAN_NS account, mint its token; write the note first;"
     say "  then seal AMADAN_TOKEN and LCHAT_STATUS_HANDLES on $APP (values on stdin, never shown)"
     echo "  (dry run — add --apply, in your own terminal)"; exit 0
   fi
@@ -202,9 +205,9 @@ secrets)
   text=""; [ -z "$id" ] || text="$(bw_run 30 get item "$id" 2>/dev/null | jq -r '.notes // ""')"
   tok="$(value_of "$text" AMADAN_TOKEN)"
   if [ -z "$tok" ]; then
-    say "minting an Amadan reader token (agent $AMADAN_AGENT, $AMADAN_REPO only)"
+    say "minting an Amadan reader token (agent $AMADAN_AGENT, reader on the $AMADAN_NS account)"
     amadan agent list 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$AMADAN_AGENT" || amadan agent create "$AMADAN_AGENT" >/dev/null
-    amadan agent grant "$AMADAN_AGENT" "$AMADAN_REPO" -role reader >/dev/null
+    amadan agent grant "$AMADAN_AGENT" "$AMADAN_NS" -role reader >/dev/null
     tok="$(amadan agent token create "$AMADAN_AGENT" | sed -n 's/^New agent token: //p')"
     [ -n "$tok" ] || die "amadan did not print a token"
     text="$(printf '%s\n' "$text" | grep -v '^AMADAN_TOKEN=' || true)"
