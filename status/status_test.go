@@ -393,7 +393,7 @@ func TestAmadanReadAndFailClosed(t *testing.T) {
 	}))
 	defer hub.Close()
 	s := newTestStatus(t)
-	s.cfg.amadanURL, s.cfg.amadanRepo, s.cfg.amadanToken = hub.URL, "elevenmessenger/messenger", "reader-token"
+	s.cfg.amadanURL, s.cfg.amadanRepo, s.cfg.amadanToken = hub.URL, "eleven/messenger", "reader-token"
 	s.cfg.handles["paul@example.com"] = "Paul Campbell"
 	if err := s.pollAmadan(context.Background()); err != nil {
 		t.Fatal(err)
