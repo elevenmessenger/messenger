@@ -4616,17 +4616,18 @@ function clearSlow(cid) {
 // Web-only: the native embed never holds userPriv, so both no-op there.
 // Find a chat that has a bot in it (prefer a DM) — the bot is the actor that does
 // connected-service work (docs/connected-services.md).
-// Find the best thread to hand a connected-service op to. Only the default agents
-// (Eleven/Claude) run the connect handler, so rank agents: the always-present
-// assistant Eleven first, then Claude, then any AI bot; never the write-only
-// Announcer, and prefer a lower-ranked custom bot only if nothing better exists.
+// Find the best thread to hand a connected-service op to. Only the default agent
+// (Eleven) runs the connect handler, so rank agents: Eleven first, then any AI
+// bot; never a retired identity (the write-only Announcer, or Claude, which no
+// sidecar runs any more: docs/bots.md § Retired identities), and prefer a
+// lower-ranked custom bot only if nothing better exists.
 // (A proper per-bot "handles connect" capability flag is the real fix — see
 // docs/connected-services.md — this heuristic covers the default fleet.)
 function agentRank(e) {
   if (!e || !e.is_agent || !e.public_key) return -1;
   if (/announcer/i.test(e.label || "")) return -1;
+  if (/^claude$/i.test(e.label || "")) return -1;
   if (/eleven/i.test(e.label || "")) return 3;
-  if (/claude/i.test(e.label || "")) return 2;
   if (e.kind === "ai") return 1;
   return 0;
 }

@@ -61,8 +61,8 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     if (others.length)
       s +=
         `\n\nOther helper bots are members of this server alongside you: ${others.join(", ")}. ` +
-        `They are legitimate, separately-run assistants (Eleven guides people around the app; ` +
-        `Claude is a general companion). You may see their messages ` +
+        `They are legitimate, separately-run assistants (Eleven guides people around the app ` +
+        `and helps with general questions). You may see their messages ` +
         `in shared groups; you never reply to them, and there's no need to question their presence.`;
     // Context is rebuilt from message TEXT only, so the model sees its own past
     // chip replies as bare "tap to switch" texts and starts imitating them

@@ -249,8 +249,10 @@ credentials unset, the opt-in still answers "not yet" (HTTP 501, logged);
 there is no silent fake.
 
 The sidecar runs only the identities it has a session or an invite for, so
-an opt-in sidecar runs Eleven alone (as controld's did); the spaces moved by
-hand keep Claude and Eleven.
+an opt-in sidecar runs Eleven alone (as controld's did). The spaces moved by
+hand got Claude and Eleven; since the Claude bot's retirement their sidecars run
+Eleven alone too, and the Claude member stays on the roster, inert
+(`docs/bots.md` § Retired identities).
 
 **Credentials:** two more Carloku service credentials on the same account,
 bound to the bots app (`eleven-bots`), for the same reason create has two:

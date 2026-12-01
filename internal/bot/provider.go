@@ -73,9 +73,29 @@ type aiProvider struct {
 	// adaptiveThinking sends {"type":"adaptive"} on reply calls. Off where the
 	// models think on their own and the parameter isn't documented.
 	adaptiveThinking bool
-	// servesClaudeIDs is false where a saved claude-* model can't exist, so it
-	// falls back to the default instead of failing every call.
+	// servesClaudeIDs is false where a saved claude-* model can't exist, and
+	// onlyClaudeIDs true where nothing else can, so a model saved on another
+	// provider falls back to the default instead of failing every call.
 	servesClaudeIDs bool
+	onlyClaudeIDs   bool
+	// models is the admin console's picker: what an admin can choose for a bot
+	// on this provider. The sidecar reports it to its space (declareKind), so the
+	// picker follows the provider rather than listing Claude models everywhere.
+	models []ModelChoice
+}
+
+// ModelChoice is one entry in the admin picker.
+type ModelChoice struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// ModelCatalog is what a sidecar tells its space about its provider: plain
+// operator config, never content or a key.
+type ModelCatalog struct {
+	Provider string        `json:"provider"`
+	Default  string        `json:"default"`
+	Models   []ModelChoice `json:"models"`
 }
 
 var aiProviders = map[string]aiProvider{
@@ -90,6 +110,12 @@ var aiProviders = map[string]aiProvider{
 		classifierMaxTokens: 5,
 		adaptiveThinking:    true,
 		servesClaudeIDs:     true,
+		onlyClaudeIDs:       true,
+		models: []ModelChoice{
+			{"claude-opus-4-8", "Opus, most capable"},
+			{defaultModel, "Sonnet, balanced"},
+			{classifierModel, "Haiku, fast and cheap"},
+		},
 	},
 	// Measured 2026-11-05 (docs/ai-providers.md § TensorX). glm-5.3 was the only
 	// model that reported prefix-cache reads. The classifier model is deliberate:
@@ -104,6 +130,10 @@ var aiProviders = map[string]aiProvider{
 		model:               "z-ai/glm-5.3",
 		classifierModel:     "deepseek/deepseek-v4-flash-0731",
 		classifierMaxTokens: 16,
+		models: []ModelChoice{
+			{"z-ai/glm-5.3", "GLM 5.3, balanced"},
+			{"deepseek/deepseek-v4-flash-0731", "DeepSeek V4 Flash, fast and cheap"},
+		},
 	},
 }
 
@@ -157,10 +187,29 @@ func (p aiProvider) resolveModel(requested string) string {
 	if requested == "" {
 		return p.model
 	}
-	if !p.servesClaudeIDs && strings.HasPrefix(strings.ToLower(requested), "claude-") {
+	claude := strings.HasPrefix(strings.ToLower(requested), "claude-")
+	if (!p.servesClaudeIDs && claude) || (p.onlyClaudeIDs && !claude) {
 		return p.model
 	}
 	return requested
+}
+
+// Catalog is the configured provider's picker, for the space's admin console.
+// A custom provider offers just its configured model.
+func Catalog() ModelCatalog {
+	p := providerFromEnv()
+	def := p.resolveModel(envTrim(EnvModel))
+	models := p.models
+	listed := false
+	for _, m := range models {
+		listed = listed || m.ID == def
+	}
+	if !listed && def != "" {
+		// LCHAT_MODEL names one the table doesn't: offer it first, so the
+		// default is always pickable (and the space accepts the catalog).
+		models = append([]ModelChoice{{def, def}}, models...)
+	}
+	return ModelCatalog{Provider: p.label, Default: def, Models: models}
 }
 
 // thinkingFor is the reply calls' thinking parameter, or nil to send none.

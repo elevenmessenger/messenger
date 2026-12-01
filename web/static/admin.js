@@ -2,6 +2,7 @@ import { randomSecret, deriveInvite } from "/static/crypto.js";
 import { buildInviteFragment, buildInviteLink } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { formatBytes } from "/static/format.js";
+import { fillModelSelect } from "/static/aimodels.js";
 
 const ADMIN_KEY = "lchat_admin_token";
 
@@ -70,6 +71,10 @@ async function wireUserInvites() {
 
 // ---- feature gates (AI / bots / apps) ------------------------------------
 
+// The space's model catalog, as its bot sidecar last reported it (null until
+// one has): the bot pickers' options.
+let aiCatalog = null;
+
 // Each toggle is one partial settings write (like userInvites); the server
 // enforces the gates — the console just flips them. Bots off also hides the
 // "Add an agent" section: minting an agent invite would 403 anyway.
@@ -86,6 +91,9 @@ async function wireFeatures() {
   try {
     settings = await (await api("GET", "/api/admin/settings")).json();
   } catch {}
+  // The model picker lists what the space's provider serves (aimodels.js).
+  aiCatalog = settings.ai_models || null;
+  fillModelSelect(document.getElementById("agentModel"), aiCatalog);
   for (const [domId, key, onMsg, offMsg] of rows) {
     const box = document.getElementById(domId);
     box.checked = settings[key] !== false; // default on (older servers omit it)
@@ -807,18 +815,8 @@ async function showEditBotModal(u) {
     return el;
   };
   const model = field(document.createElement("select"), "");
-  for (const [v, t] of [
-    ["", "Default model (Sonnet)"],
-    ["claude-opus-4-8", "Opus — most capable"],
-    ["claude-sonnet-5", "Sonnet — balanced"],
-    ["claude-haiku-4-5", "Haiku — fast & cheap"],
-  ]) {
-    const o = document.createElement("option");
-    o.value = v;
-    o.textContent = t;
-    model.appendChild(o);
-  }
-  model.value = cfg.model || "";
+  model.setAttribute("aria-label", "Model");
+  fillModelSelect(model, aiCatalog, cfg.model || "");
   const desc = field(document.createElement("input"), cfg.description);
   desc.placeholder = "What this helper does, in one line — members see this in the Helpers list";
   desc.maxLength = 200;
@@ -834,7 +832,7 @@ async function showEditBotModal(u) {
   const listen = field(document.createElement("select"), "");
   for (const [v, t] of [
     ["", "Replies in groups only when @mentioned (default)"],
-    ["name", "Also replies when spoken to by name (“Claude, …”)"],
+    ["name", u.label ? `Also replies when spoken to by name (“${u.label}, …”)` : "Also replies when spoken to by its name"],
   ]) {
     const o = document.createElement("option");
     o.value = v;

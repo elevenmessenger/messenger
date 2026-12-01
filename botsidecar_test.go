@@ -14,12 +14,11 @@ func TestCarlosSidecarDefaults(t *testing.T) {
 	if !ok {
 		t.Fatal("a CARLOS sidecar with a space domain was not recognised")
 	}
+	// A leftover Claude invite (the Claude bot is retired) is never picked up.
 	want := carlosSidecarConfig{
-		base:          "https://x9-k.11ch.at",
-		claudeSession: "/data/x9-k.eleven-bots.bdr.sidecar.internal.db#Claude",
-		elevenSes:     "/data/x9-k.eleven-bots.bdr.sidecar.internal.db#Eleven",
-		claudeInvite:  "claude-invite",
-		elevenInv:     "eleven-invite",
+		base:      "https://x9-k.11ch.at",
+		elevenSes: "/data/x9-k.eleven-bots.bdr.sidecar.internal.db#Eleven",
+		elevenInv: "eleven-invite",
 	}
 	if c != want {
 		t.Fatalf("got %+v\nwant %+v", c, want)

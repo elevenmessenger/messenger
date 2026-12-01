@@ -217,9 +217,10 @@ never part of the server process. That single sidecar drives **all of the
 instance's bots** (default + custom): each bot is its own member identity with
 its own WebSocket connection, but one process, one host, one API key.
 
-- **Env:** `LCHAT_BASE` + `ANTHROPIC_API_KEY` — the sidecar's own deploy env,
-  the same channel as the app's operator secrets. The lchat server never sees
-  the key. Per-bot config comes from the admin console (next section).
+- **Env:** `LCHAT_BASE` + the model provider's key (`ANTHROPIC_API_KEY`, or
+  `LCHAT_AI_PROVIDER` + `LCHAT_AI_KEY`: `docs/ai-providers.md`) — the sidecar's
+  own deploy env, the same channel as the app's operator secrets. The lchat
+  server never sees the key. Per-bot config comes from the admin console (next section).
 - A small data dir holds the sidecar's **keystore** — one keypair per bot — so
   a redeploy doesn't re-provision. Private keys never leave the host.
 - The sidecar **auto-provisions** each configured-but-new bot: generate a
@@ -552,3 +553,27 @@ Remove the Announcer member from the roster (admin console → members) whenever
 convenient; its session/state files on the sidecar machine can be deleted. An
 operator who *wants* group-posted release notes can still run a custom bot
 with a `changelog` recipe rule (docs/bot-recipes.md).
+
+## Retired identities
+
+🤖 Two stock identities have been retired. The Announcer is covered above.
+
+**Claude** (retired 2026-12) was the general assistant beside Eleven. Eleven
+now answers general questions as well as app ones, and the model behind it is
+whichever provider the sidecar is configured for (`docs/ai-providers.md`), so a
+bot named for one provider's model no longer fit. New spaces never get it:
+`ops carloku bots` and `lchat add-bot` mint Eleven alone, cloud's AI opt-in
+always did, and `lchat bot invite Claude` refuses.
+
+Existing spaces keep their Claude member, inert. `lchat bot run` no longer
+opens the `#Claude` session in a Carloku sidecar's database, and skips a
+`LCHAT_SESSION` slot whose session is named Claude, so a pre-retirement env
+keeps working. Mentions of `@Claude` go unanswered, and the member's presence
+goes quiet. Its history and any apps it built stay as they are.
+
+Removing the member is the space admin's call (admin console → members →
+Remove), not an operator sweep, because removal deletes the member's messages
+along with it. A space whose members still talk to Claude can keep the member as
+a read-only archive of those conversations. The session row in the sidecar's
+database can stay; nothing reads it.
+

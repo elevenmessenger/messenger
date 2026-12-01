@@ -50,10 +50,18 @@ Three rules protect members and the keys:
   decrypted messages somewhere the operator didn't choose.
 - **The base URL must be https**, except on loopback.
 
-A model saved while the space was on Claude (the admin console's picker, a member
-bot's charter) falls back to the provider's default on a provider without Claude
-models. The picker in `admin.js` still lists only Claude models, so on another
-provider its choice has no effect until the picker follows the provider.
+A model saved on one provider (the admin console's picker, a member bot's
+charter) falls back to the next provider's default when that provider can't
+serve it: a `claude-*` id on TensorX, or a TensorX id back on Anthropic.
+
+**The admin picker follows the provider.** Each provider lists the models an
+admin can choose (`models` in `aiProviders`; a custom provider offers its
+`LCHAT_MODEL`). The sidecar reports that catalog to its space when it declares
+itself "ai" (`POST /api/bot-config`), the space keeps the latest in its config
+(`aimodels.go`), and the console reads it from `/api/admin/settings`
+(`web/static/aimodels.js`). Until a sidecar has reported one, the picker offers
+only the default. A bot's saved model the catalog doesn't list stays selectable,
+marked as not offered, so opening and saving the editor never changes it.
 
 **Budgets.** cloud prices usage from `LCHAT_CLOUD_AI_RATES`, keyed by model id. A
 model missing from it prices at zero, so add the provider's models there before

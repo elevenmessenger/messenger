@@ -154,7 +154,7 @@ in, so deploy is one file (no cgo).
   in its log — the server never learns which apps. Design + trust model
   `docs/space-apps.md`.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
-- The **bot sidecar** (Claude / Eleven): a separate headless process
+- The **bot sidecar** (Eleven; the Claude bot is retired): a separate headless process
   that is just another E2EE member; holds bot private keys + the model
   provider's key (`docs/ai-providers.md`), outbound-only, runs on any machine
   (see `docs/bots.md`).

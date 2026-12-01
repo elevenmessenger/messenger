@@ -195,7 +195,8 @@ instance (`docs/instance-router.md § Bots`, § Auto-updating).
 ssh root@<box> 'ANTHROPIC_API_KEY=sk-ant-... /opt/lchat/lchat add-bot chat.example.com'
 ```
 
-`add-bot` mints an agent invite per identity (Claude / Eleven) via the
+`add-bot` mints an agent invite for Eleven (the Claude identity is retired,
+`docs/bots.md` § Retired identities) via the
 instance's admin API, writes `/data/<host>-bot.env` (invites + `LCHAT_BASE` +
 `LCHAT_*_SESSION` paths + optional `ANTHROPIC_API_KEY`), and enables
 `lchat-bot@<host>` — which reads all of that from the env file, so there's nothing

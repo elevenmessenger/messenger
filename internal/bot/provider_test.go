@@ -89,6 +89,7 @@ func TestResolveModel(t *testing.T) {
 	}{
 		{"anthropic default", "", defaultModel, anthropic},
 		{"anthropic keeps a saved model", "claude-opus-4-8", "claude-opus-4-8", anthropic},
+		{"anthropic replaces a model saved on TensorX", "z-ai/glm-5.3", defaultModel, anthropic},
 		{"tensorx default", "", "z-ai/glm-5.3", tensorx},
 		{"tensorx replaces a saved Claude id", "claude-opus-4-8", "z-ai/glm-5.3", tensorx},
 		{"tensorx replaces any casing", "Claude-Sonnet-5", "z-ai/glm-5.3", tensorx},
@@ -333,5 +334,37 @@ func TestBearerAuthForACustomProvider(t *testing.T) {
 	}
 	if got.bearer != "Bearer the-key" || got.apiKey != "" {
 		t.Fatalf("want the key as a bearer token only, got x-api-key set %v, bearer set %v", got.apiKey != "", got.bearer != "")
+	}
+}
+
+// The admin picker's catalog follows the provider, and every default it offers
+// is one of its own models.
+func TestCatalogFollowsTheProvider(t *testing.T) {
+	clearAIEnv(t)
+	for _, tc := range []struct{ provider, label, def string }{
+		{"", "Anthropic's Claude API", defaultModel},
+		{"tensorx", "TensorX", "z-ai/glm-5.3"},
+	} {
+		t.Setenv(EnvAIProvider, tc.provider)
+		c := Catalog()
+		if c.Provider != tc.label || c.Default != tc.def {
+			t.Fatalf("%q: catalog %+v", tc.provider, c)
+		}
+		listed := false
+		for _, m := range c.Models {
+			listed = listed || m.ID == c.Default
+			if tc.provider == "tensorx" && strings.HasPrefix(m.ID, "claude-") {
+				t.Fatalf("TensorX offers a Claude model: %s", m.ID)
+			}
+		}
+		if !listed {
+			t.Fatalf("%q: default %s isn't in its own catalog", tc.provider, c.Default)
+		}
+	}
+	t.Setenv(EnvAIProvider, "acme")
+	t.Setenv(EnvAIBaseURL, "https://acme.example")
+	t.Setenv(EnvModel, "acme-1")
+	if c := Catalog(); len(c.Models) != 1 || c.Models[0].ID != "acme-1" || c.Default != "acme-1" {
+		t.Fatalf("custom catalog %+v", c)
 	}
 }
