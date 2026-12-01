@@ -837,7 +837,8 @@ Some important, honest points to convey:
 
 - **The lchat server never sees your messages — but a bot's language-model
   provider does.** To generate a reply, a bot sends the relevant *decrypted*
-  messages to the model provider (Anthropic's Claude API). That's leakage to the
+  messages to the model provider this server is set up to use (the system prompt
+  names it). That's leakage to the
   provider, not between users, and only a local model would close it entirely. It
   should always be disclosed where a bot is added — so be upfront about it if
   asked. Eleven's deterministic parts (welcomes, slash commands) need no model at

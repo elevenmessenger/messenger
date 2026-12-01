@@ -8,23 +8,25 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 )
 
 // A minimal Anthropic Messages API client — just the slice the bot brain
 // needs (system blocks with cache markers, adaptive thinking, tools), on
-// net/http so the static binary takes no new dependency. Base URL and key
-// come from the same env the SDKs read (ANTHROPIC_API_KEY,
-// ANTHROPIC_BASE_URL), so tests point it at an httptest server.
+// net/http so the static binary takes no new dependency. It's the modelClient
+// for any provider speaking this API: providerFromEnv supplies the base URL
+// (provider.go), so tests point it at an httptest server.
 
 const anthropicVersion = "2023-06-01"
 
 type anthropicClient struct {
-	key  string
-	base string
-	http *http.Client
+	// provider labels errors in the logs; empty reads as "anthropic".
+	provider string
+	key      string
+	base     string
+	auth     string // authAPIKey (also the zero value) or authBearer
+	http     *http.Client
 	// record, when set, receives every successful call's usage block — the
 	// usage meter's tap (#857). It sits here, not at the call sites, so every
 	// model path (reply, classifier, task, research, app build) is counted
@@ -32,14 +34,21 @@ type anthropicClient struct {
 	record func(model string, u anthUsage)
 }
 
+// newAnthropicClient is newModelClient with the concrete type, for tests that
+// reach into the client.
 func newAnthropicClient(key string, record func(model string, u anthUsage)) *anthropicClient {
-	base := os.Getenv("ANTHROPIC_BASE_URL")
-	if base == "" {
-		base = "https://api.anthropic.com"
+	return newModelClient(key, record).(*anthropicClient)
+}
+
+// setAuth puts the key where the provider expects it. anthropic-version rides
+// every request: Messages-compatible providers ignore it or require it.
+func (c *anthropicClient) setAuth(hr *http.Request) {
+	if c.auth == authBearer {
+		hr.Header.Set("Authorization", "Bearer "+c.key)
+	} else {
+		hr.Header.Set("x-api-key", c.key)
 	}
-	// Long timeout: a thinking run over a large cached system prompt can
-	// legitimately take a couple of minutes.
-	return &anthropicClient{key: key, base: base, http: &http.Client{Timeout: 5 * time.Minute}, record: record}
+	hr.Header.Set("anthropic-version", anthropicVersion)
 }
 
 type anthBlock struct {
@@ -144,11 +153,21 @@ type anthUsage struct {
 // loop can tell a deterministic client error (4xx: bad request/auth) from a
 // transient one (5xx/429) worth retrying.
 type anthHTTPError struct {
-	status int
-	body   string
+	provider string
+	status   int
+	body     string
 }
 
-func (e *anthHTTPError) Error() string { return fmt.Sprintf("anthropic: %d: %s", e.status, e.body) }
+func (e *anthHTTPError) Error() string {
+	return fmt.Sprintf("%s: %d: %s", e.provider, e.status, e.body)
+}
+
+func (c *anthropicClient) providerName() string {
+	if c.provider == "" {
+		return providerAnthropic
+	}
+	return c.provider
+}
 
 // createAttempts is how many times create tries a request. The long build call
 // (large max_tokens + thinking) is a non-streamed request that intermediaries
@@ -210,8 +229,7 @@ func (c *anthropicClient) doRequest(body []byte) (*anthResponse, error) {
 		return nil, err
 	}
 	hr.Header.Set("Content-Type", "application/json")
-	hr.Header.Set("x-api-key", c.key)
-	hr.Header.Set("anthropic-version", anthropicVersion)
+	c.setAuth(hr)
 	resp, err := c.http.Do(hr)
 	if err != nil {
 		return nil, err // transport error (DNS, TLS, connection reset/EOF before headers)
@@ -219,7 +237,7 @@ func (c *anthropicClient) doRequest(body []byte) (*anthResponse, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return nil, &anthHTTPError{status: resp.StatusCode, body: string(msg)}
+		return nil, &anthHTTPError{provider: c.providerName(), status: resp.StatusCode, body: string(msg)}
 	}
 	var out anthResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -238,8 +256,7 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 		return nil, err
 	}
 	hr.Header.Set("Content-Type", "application/json")
-	hr.Header.Set("x-api-key", c.key)
-	hr.Header.Set("anthropic-version", anthropicVersion)
+	c.setAuth(hr)
 	hr.Header.Set("Accept", "text/event-stream")
 	resp, err := c.http.Do(hr)
 	if err != nil {
@@ -248,7 +265,7 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return nil, &anthHTTPError{status: resp.StatusCode, body: string(msg)}
+		return nil, &anthHTTPError{provider: c.providerName(), status: resp.StatusCode, body: string(msg)}
 	}
 
 	// One accumulator per content block, indexed as the API indexes them.
@@ -350,9 +367,9 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 			}
 		case "error":
 			if ev.Error != nil {
-				return nil, fmt.Errorf("anthropic: stream error: %s: %s", ev.Error.Type, ev.Error.Message)
+				return nil, fmt.Errorf("%s: stream error: %s: %s", c.providerName(), ev.Error.Type, ev.Error.Message)
 			}
-			return nil, fmt.Errorf("anthropic: stream error")
+			return nil, fmt.Errorf("%s: stream error", c.providerName())
 		case "message_stop":
 			done = true
 		}
@@ -361,7 +378,7 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 		return nil, err // stream cut mid-response — retryable
 	}
 	if !done {
-		return nil, fmt.Errorf("anthropic: stream ended without message_stop") // retryable
+		return nil, fmt.Errorf("%s: stream ended without message_stop", c.providerName()) // retryable
 	}
 	for _, b := range blocks {
 		if b == nil {

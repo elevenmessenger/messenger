@@ -172,14 +172,14 @@ func (r *Runtime) execTaskOnce(persona string, t *TaskSpec, think bool) (res tas
 	if r.ai == nil {
 		// Fail closed but not silent: a scheduled task that can never run is a
 		// misconfiguration the owner should see once per firing, in the log.
-		return res, "", fmt.Errorf("no model available (ANTHROPIC_API_KEY unset)")
+		return res, "", fmt.Errorf("no model available (no provider key configured)")
 	}
 	if r.budgetExhausted() {
 		// Budget-spent runs ride the charter failure machinery (backoff, one
 		// notice per outage) instead of burning tokens the space doesn't have.
 		return res, "", fmt.Errorf("the space's included AI is used up for now — runs resume when the budget does")
 	}
-	model := firstOf(t.Model, r.model, defaultModel)
+	model := providerFromEnv().resolveModel(firstOf(t.Model, r.model))
 	maxCalls := t.MaxToolCalls
 	if maxCalls == 0 {
 		maxCalls = defaultMaxToolCalls

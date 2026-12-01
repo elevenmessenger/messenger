@@ -187,6 +187,10 @@ commons, not the provider.
 
 ## Phase 5 — the provider seam: Bedrock, local models, catalog
 
+🤖 **The seam itself is built** (`internal/bot/provider.go`,
+`docs/ai-providers.md`): the `modelClient` interface, with TensorX as the first
+provider beside Anthropic. Bedrock, local models and the catalog below are not.
+
 One small interface in `internal/bot` (today's client becomes implementation
 #1):
 

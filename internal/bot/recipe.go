@@ -233,7 +233,7 @@ type Engine struct {
 	Session     *Session
 	SessionPath string // for the announce state file (StatePathFor)
 	Recipe      *Recipe
-	// AIKey is the ANTHROPIC_API_KEY (empty = deterministic-only: model rules
+	// AIKey is the model provider's key (empty = deterministic-only: model rules
 	// fall through, the bot badges BOT, and nothing ever leaves the box).
 	AIKey string
 	// Charters marks this identity as the sidecar's charter host — it runs

@@ -11,11 +11,12 @@ import (
 	"lchat/integrations"
 )
 
-// The model brain: the Claude-backed reply path of agent/runtime.mjs in Go.
+// The model brain: the model-backed reply path of agent/runtime.mjs in Go.
 // It rides the same Runtime as the deterministic floor — recipes reach it via
 // the "model" action — and holds the line the trust model draws: the
-// ANTHROPIC_API_KEY and decrypted text meet only here, in the sidecar process,
-// never in the server (AGENTS.md, the one rule; docs/bots.md).
+// The model provider's key (provider.go) and decrypted text meet only here,
+// in the sidecar process, never in the server (AGENTS.md, the one rule;
+// docs/bots.md).
 
 const defaultModel = "claude-sonnet-5"
 
@@ -30,17 +31,11 @@ const defaultPersona = "Keep replies short, warm, and easy to read."
 // full model call, so the ceiling is small and deliberate.
 const maxSourceReadRounds = 3
 
-// adaptiveThinking returns the extended-thinking config for a model, or nil for
-// models that reject it. Haiku 400s on adaptive thinking ("adaptive thinking is
-// not supported on this model") where Sonnet/Opus accept it, so a Haiku bot must
-// send no thinking field at all (nil marshals away via omitempty). Gate by name
-// because the model id is all we have; the classifier call already runs on Haiku
-// with no thinking, so this only affects the main reply path.
+// adaptiveThinking returns the extended-thinking config for a reply call on the
+// configured provider, or nil to send none (aiProvider.thinkingFor). The
+// classifier call never asks for thinking, so this only affects reply paths.
 func adaptiveThinking(model string) map[string]any {
-	if strings.Contains(strings.ToLower(model), "haiku") {
-		return nil
-	}
-	return map[string]any{"type": "adaptive"}
+	return providerFromEnv().thinkingFor(model)
 }
 
 // safety is the non-overridable preamble; the console-set persona and docs
@@ -83,7 +78,7 @@ func (r *Runtime) loadConfig() {
 	// generic default.
 	name := r.Session.Name
 	r.persona = firstOf(c.SystemPrompt, builtinPersona(name), os.Getenv("LCHAT_SYSTEM"), defaultPersona)
-	r.model = firstOf(c.Model, os.Getenv("LCHAT_MODEL"), defaultModel)
+	r.model = providerFromEnv().resolveModel(firstOf(c.Model, os.Getenv(EnvModel)))
 	r.docs = firstOf(c.Docs, builtinDocs(name))
 	r.listen = firstOf(c.Listen, os.Getenv("LCHAT_LISTEN"), "mention")
 	// The admin's AI gate: construct or drop the model client here, so a flip
@@ -92,7 +87,7 @@ func (r *Runtime) loadConfig() {
 	// silent, and declareKind (which runs right after this) re-badges honestly.
 	if r.AIKey != "" && (c.AIEnabled == nil || *c.AIEnabled) {
 		if r.ai == nil {
-			r.ai = newAnthropicClient(r.AIKey, r.recordUsage)
+			r.ai = newModelClient(r.AIKey, r.recordUsage)
 		}
 	} else {
 		r.ai = nil
@@ -124,6 +119,9 @@ func firstOf(vals ...string) string {
 // buttons-need-tool-calls rule, then the reference docs.
 func (r *Runtime) systemPrompt() string {
 	s := safety(r.Session.Name) + "\n\n" + r.persona
+	// The knowledge doc is shared and can't know this, and members may ask who
+	// sees what they send. Keep the answer true whichever provider is configured.
+	s += "\n\nOn this server, the language model behind your replies is provided by " + providerFromEnv().label + "."
 	var others []string
 	for n := range r.agents {
 		if n != r.Session.Name {
@@ -700,9 +698,17 @@ func (r *Runtime) isAddressed(tc *ThreadCtx) bool {
 	if len(lines) == 0 {
 		return false
 	}
+	return r.classifyAddressed(lines)
+}
+
+// classifyAddressed asks the provider's classifier model the yes/no question. A
+// reply with no text means the model used its budget up, usually on thinking.
+// That reads as "not addressed", so log it or the bot just goes quiet in groups.
+func (r *Runtime) classifyAddressed(lines []string) bool {
+	p := providerFromEnv()
 	resp, err := r.ai.create(anthRequest{
-		Model:     classifierModel,
-		MaxTokens: 5,
+		Model:     p.classifierModel,
+		MaxTokens: p.classifierMaxTokens,
 		System: []anthBlock{{Type: "text", Text: fmt.Sprintf(
 			`"%s" is a chat bot in a group conversation. Given the recent messages, decide whether `+
 				`the LAST message is addressed to %s and expects %s to reply — as opposed to merely `+
@@ -712,6 +718,10 @@ func (r *Runtime) isAddressed(tc *ThreadCtx) bool {
 	})
 	if err != nil {
 		r.logf("addressed-classifier: %v", err)
+		return false
+	}
+	if strings.TrimSpace(resp.text()) == "" {
+		r.logf("addressed-classifier: no answer from %s (stop_reason=%s), treating as not addressed", p.classifierModel, resp.StopReason)
 		return false
 	}
 	return strings.Contains(strings.ToLower(resp.text()), "yes")
