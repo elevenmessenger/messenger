@@ -58,6 +58,9 @@ func (s *cloudServer) usageHandler(w http.ResponseWriter, r *http.Request) {
 // — the instance's one cloud-facing credential — so a space can only ever ask
 // for itself. Idempotent end to end (controld answers ok for an
 // already-staged sidecar), so the instance signals on every flip-to-on.
+// A space on Carloku goes to aiOptInCarloku with the Eleven invite it sent;
+// on the controld path that invite is unused (controld mints its own), and
+// the answer's missing invite_used tells the space to drop it.
 func (s *cloudServer) aiOptInHandler(w http.ResponseWriter, r *http.Request) {
 	spaceID, ok := s.db.spaceByMeterToken(bearerTokenHeader(r))
 	if !ok {
@@ -69,14 +72,9 @@ func (s *cloudServer) aiOptInHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown space"})
 		return
 	}
+	invite := readOptInInvite(r)
 	if s.carlokuBundles()[carlokuLabel(m.Host)] {
-		// Bots on opt-in for a Carloku space aren't built yet (the space
-		// will mint its own Eleven invite and cloud will run a sidecar on
-		// eleven-bots). Say so rather than pretend: the space logs the
-		// answer and asks again on its next flip to on.
-		log.Printf("cloud: ai-optin %s: not yet on Carloku — no sidecar provisioned", m.Host)
-		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "not_yet",
-			"detail": "AI for spaces on Carloku isn't available yet"})
+		s.aiOptInCarloku(w, spaceID, m.Host, invite)
 		return
 	}
 	detail, err := s.controlAttachBot(m.Host)

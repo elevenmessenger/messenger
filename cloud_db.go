@@ -79,7 +79,41 @@ CREATE TABLE IF NOT EXISTS creates_log (
 	if err := db.migrateUsage(); err != nil {
 		return err
 	}
-	return db.migratePool()
+	if err := db.migratePool(); err != nil {
+		return err
+	}
+	// 🤖 When cloud last sealed an Eleven invite into the bots app's bundle
+	// for this space (cloud_carloku_bots.go); 0 = none waiting to be unset.
+	if has, err := db.spacesHasColumn("bot_invite_at"); err != nil || has {
+		return err
+	}
+	_, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN bot_invite_at INTEGER NOT NULL DEFAULT 0`)
+	return err
+}
+
+func (db *cloudDB) setBotInviteAt(id, at int64) error {
+	_, err := db.sql.Exec(`UPDATE spaces SET bot_invite_at = ? WHERE id = ?`, at, id)
+	return err
+}
+
+// botInvitesBefore lists the spaces (id → host) whose sealed invite was
+// written before the cutoff and not yet unset.
+func (db *cloudDB) botInvitesBefore(cutoff int64) (map[int64]string, error) {
+	rows, err := db.sql.Query(`SELECT id, host FROM spaces WHERE bot_invite_at > 0 AND bot_invite_at < ? AND host IS NOT NULL`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var host string
+		if err := rows.Scan(&id, &host); err != nil {
+			return nil, err
+		}
+		out[id] = host
+	}
+	return out, rows.Err()
 }
 
 // migrateUsage (#857): the per-space usage ledger — quantities only (token

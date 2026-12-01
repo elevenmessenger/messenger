@@ -2114,6 +2114,31 @@ func (db *DB) isAgent(userID string) bool {
 	return n != 0
 }
 
+// agentsLabelled reports whether a bot with this roster label has joined (has
+// a device), and lists the ids of any that never claimed their invite. The AI
+// opt-in reads it to mint Eleven's invite only when no Eleven is here yet.
+func (db *DB) agentsLabelled(label string) (joined bool, pending []string, err error) {
+	rows, err := db.sql.Query(`SELECT u.id, (SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = u.id)
+		FROM users u WHERE COALESCE(u.is_agent, 0) = 1 AND u.label = ?`, label)
+	if err != nil {
+		return false, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var devices int
+		if err := rows.Scan(&id, &devices); err != nil {
+			return false, nil, err
+		}
+		if devices > 0 {
+			joined = true
+		} else {
+			pending = append(pending, id)
+		}
+	}
+	return joined, pending, rows.Err()
+}
+
 // isVettedAgent reports whether a user is an agent the admin marked available
 // to members. Vetted bots are instance-wide infrastructure: they appear in
 // everyone's Helpers catalog and read the full joined roster (so e.g. Eleven

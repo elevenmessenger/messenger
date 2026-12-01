@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"lchat/internal/e2ee"
 )
 
 // swapForBotTests points attachBot's seams at test doubles: invites mint
@@ -224,4 +226,63 @@ func TestSetSettingsAIFlipSignals(t *testing.T) {
 	// Off → on is consent again (the re-enable path re-asks the provisioner).
 	set(true)
 	waitSignal(true)
+}
+
+// 🤖 The space mints its own Eleven invite for the opt-in (Carloku has no
+// controld to do it), keeps the bot member only when the provisioner says it
+// used the invite, and mints nothing once an Eleven has joined.
+func TestSignalAIOptInMintsElevenInvite(t *testing.T) {
+	_, s := newTestServer(t)
+	var got []string
+	used := true
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ElevenInvite string `json:"eleven_invite"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		got = append(got, body.ElevenInvite)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "invite_used": used})
+	}))
+	defer cloud.Close()
+	s.meterURL, s.meterToken = cloud.URL+"/api/usage", "meter-tok"
+
+	s.signalAIOptIn()
+	if len(got) != 1 || got[0] == "" {
+		t.Fatalf("no invite sent: %q", got)
+	}
+	inv, err := e2ee.DeriveInvite(got[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ki, found, err := s.db.getKeyInvite(inv.ID)
+	if err != nil || !found || ki.Used {
+		t.Fatalf("the sent invite isn't a live invite here: %v %v", found, err)
+	}
+	joined, pending, _ := s.db.agentsLabelled("Eleven")
+	if joined || len(pending) != 1 || !s.db.isAgent(pending[0]) {
+		t.Fatalf("Eleven bot member: joined %v pending %v", joined, pending)
+	}
+
+	// Asking again before it joined replaces the pending one; an unused
+	// answer removes the new one too, so no ghost Eleven stays behind.
+	used = false
+	s.signalAIOptIn()
+	if _, pending, _ := s.db.agentsLabelled("Eleven"); len(pending) != 0 {
+		t.Fatalf("unclaimed Eleven kept: %v", pending)
+	}
+
+	// Once an Eleven has joined, the opt-in asks without minting.
+	used = true
+	s.signalAIOptIn()
+	_, pending, _ = s.db.agentsLabelled("Eleven")
+	if _, err := s.db.sql.Exec(`INSERT INTO device_tokens(token_hash, user_id, created_at) VALUES('h', ?, 0)`, pending[0]); err != nil {
+		t.Fatal(err)
+	}
+	s.signalAIOptIn()
+	if last := got[len(got)-1]; last != "" {
+		t.Fatal("minted an invite though Eleven has joined")
+	}
+	if _, pending, _ := s.db.agentsLabelled("Eleven"); len(pending) != 0 {
+		t.Fatalf("pending Elevens: %v", pending)
+	}
 }

@@ -207,8 +207,72 @@ Carloku space it wakes it with one public GET and decides on a later sweep;
 the space reports a minute after it wakes. The three guards (never set up,
 nobody joined, no content) and the cap of five per sweep are unchanged.
 
-**AI opt-in** on a Carloku space answers "not yet" (HTTP 501, logged)
-until bots on opt-in are built for Carloku; there is no silent fake.
+A space that opted into AI also loses its bot sidecar on delete
+(§ AI opt-in).
+
+### 🤖 AI opt-in: the space's bot sidecar
+
+When an admin turns AI on, the space asks cloud for its bot sidecar over
+its meter token (`POST /api/ai-optin`, #858). On the router box cloud asked
+controld, which minted the bot's invite with the space's admin token. A
+space on Carloku has no controld, so the work splits differently:
+
+1. **The space mints its own Eleven invite** (`usage.go`
+   `signalAIOptIn`): an agent member labelled Eleven with Eleven's catalog
+   entry and a fresh-identity invite (nothing wrapped in it; the bot makes
+   its own keypair when it claims). It sends the invite's secret in the
+   opt-in body (`{"eleven_invite": …}`). It mints nothing once an Eleven has
+   joined, and removes a never-claimed Eleven from an earlier attempt first.
+   Unless cloud answers `invite_used: true`, the space removes the bot member
+   it just made, so the roster never keeps a ghost Eleven (that is also what
+   happens on the router-box path, where controld mints its own).
+2. **Cloud seals it into the bots app's default bundle** as
+   `LCHAT_ELEVEN_INVITE_<LABEL>`: the name a sidecar of that app reads for
+   its own space (`botsidecar.go`). That bundle is read by bot sidecars
+   only, and holds the `ANTHROPIC_API_KEY`, which cloud never reads, writes
+   or holds. Every write to it restarts the app's sidecars (the same as
+   `ops carloku bots`).
+3. **Cloud creates the sidecar** on the bots app, named for the space's
+   label: the record `carlos sidecars create` writes, with channel and
+   placement from the app's sidecar manifest. If it already exists, the
+   fresh invite is still sealed, so a sidecar that never claimed picks it up
+   on the restart.
+4. **The invite leaves the bundle** at the next meter sweep at least an hour
+   later (one conditional write for all of them): by then it is spent, or
+   something failed and the next opt-in sends a new one.
+
+Cloud refuses (and the space drops its invite) when the space isn't
+`<label>.<LCHAT_SPACE_DOMAIN>` of the bots bundle (a sidecar derives its
+space from its name, so it would dial the wrong host), or the account's
+plan has no room for another always-on sidecar (`at_capacity`). With the
+credentials unset, the opt-in still answers "not yet" (HTTP 501, logged);
+there is no silent fake.
+
+The sidecar runs only the identities it has a session or an invite for, so
+an opt-in sidecar runs Eleven alone (as controld's did); the spaces moved by
+hand keep Claude and Eleven.
+
+**Credentials:** two more Carloku service credentials on the same account,
+bound to the bots app (`eleven-bots`), for the same reason create has two:
+the sidecar doors admit only `instance`, the bundle write only `operate`.
+
+- `cloud-bots-config`, role `operate`, app `eleven-bots`. Env
+  `LCHAT_CARLOKU_BOTS_TOKEN`.
+- `cloud-bots-provision`, role `instance`, app `eleven-bots`. Env
+  `LCHAT_CARLOKU_BOTS_PROVISION_TOKEN`.
+
+Both or neither: with one, cloud logs `carloku bots OFF` and keeps them off. `LCHAT_CARLOKU_BOTS_APP`
+overrides the app name. Cloud logs `cloud: carloku bots on (app …)` at start.
+
+**Platform limits:** Carloku keeps sidecars on one-box fleets for now: a
+sidecar create on a fleet with two or more active boxes is refused (409).
+When a second box joins fleet `eleven`, opt-ins fail until the platform
+lifts that, while existing sidecars keep running. A deleted sidecar's name
+stays taken while its data is kept, which is fine: labels are never reused.
+
+E2EE is unchanged. The invite is a claim secret that unlocks no key, the
+bot's private key lives only in its sidecar, and bot code runs only there,
+never in the space's server or in cloud.
 
 ### Timers and jobs
 
@@ -267,6 +331,9 @@ controld.
   cloud-provision`, the same way, as `LCHAT_CARLOKU_PROVISION_TOKEN`.
 - Push relay: its admin token (Bitwarden `push.env`) as
   `LCHAT_PUSH_RELAY_ADMIN_TOKEN` in cloud's env.
+- 🤖 Carloku: `cloud-bots-config` (`operate`) and `cloud-bots-provision`
+  (`instance`), both `--app eleven-bots`, as `LCHAT_CARLOKU_BOTS_TOKEN` and
+  `LCHAT_CARLOKU_BOTS_PROVISION_TOKEN` (§ AI opt-in).
 - Meter: nothing new; the space's existing meter token.
 
 ## Slices
@@ -293,5 +360,9 @@ Create and delete (§ Create and delete):
    `push-backfill`.
 
 Then: moving cloud itself onto Carloku (§ Timers and jobs; its database
-seeds with #1139's `--seed-file`, while the fleet has one box). Later: bots
-on AI opt-in, and retiring controld.
+seeds with #1139's `--seed-file`, while the fleet has one box). Later:
+retiring controld.
+
+🤖 10. Bots on AI opt-in (§ AI opt-in): the space mints its Eleven invite,
+cloud seals it into the bots app and creates the sidecar. Off until the two
+bots credentials are set.
