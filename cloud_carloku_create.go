@@ -97,6 +97,10 @@ func (s *cloudServer) provisionCarloku(id int64, host, entitlement, name string)
 	if tok := s.mintPushToken(host); tok != "" {
 		secrets["LCHAT_PUSH_RELAY_TOKEN"] = tok
 	}
+	// 🤖 Per-step times for the "ready in" line: a create is a handful of
+	// remote calls (push relay, console bundle, console instance, then the
+	// space's first answer), and "it feels slow" needs to say which one.
+	tPush := time.Since(start)
 
 	switch err := s.carloku.createBundle(label, plain, secrets); {
 	case errors.Is(err, errCarlokuBundleExists):
@@ -107,6 +111,7 @@ func (s *cloudServer) provisionCarloku(id int64, host, entitlement, name string)
 		s.revokePushTokens(host)
 		return 0, nil, fmt.Errorf("write bundle %s: %w", label, err)
 	}
+	tBundle := time.Since(start)
 	fail := func(instance bool, why error) (int, map[string]any, error) {
 		s.undoCarlokuCreate(host, instance)
 		log.Printf("cloud: carloku create %s failed, undone: %v", host, why)
@@ -121,10 +126,13 @@ func (s *cloudServer) provisionCarloku(id int64, host, entitlement, name string)
 	case err != nil:
 		return fail(false, fmt.Errorf("create instance: %w", err))
 	}
-	if err := s.waitSpaceReady(host); err != nil {
+	tInstance := time.Since(start)
+	polls, firstAnswer, err := s.waitSpaceReady(host)
+	if err != nil {
 		return fail(true, err)
 	}
-	ready := time.Since(start).Round(100 * time.Millisecond)
+	tReady := time.Since(start)
+	ready := tReady.Round(100 * time.Millisecond)
 
 	// From here the space is up and stays up: a failed link or name degrades
 	// the first run (the admin link still bootstraps), as on the controld path.
@@ -149,6 +157,9 @@ func (s *cloudServer) provisionCarloku(id int64, host, entitlement, name string)
 	}
 	// ops cloud carloku drill reads this line for the create-to-ready time.
 	log.Printf("cloud: carloku create %s ready in %s (setup link %t)", host, ready, link != "")
+	r := func(d time.Duration) time.Duration { return d.Round(100 * time.Millisecond) }
+	log.Printf("cloud: carloku create %s steps: push token %s, bundle +%s, instance +%s, ready +%s (%d polls; first answer: %s), link +%s",
+		host, r(tPush), r(tBundle-tPush), r(tInstance-tBundle), r(tReady-tInstance), polls, firstAnswer, r(time.Since(start)-tReady))
 	return http.StatusCreated, map[string]any{"url": "https://" + host, "setup_link": link}, nil
 }
 
@@ -185,7 +196,7 @@ func (s *cloudServer) spaceClient() *http.Client {
 // serves it: a 200 carrying x-carlos-version, the header every Carloku box
 // adds (so a stale answer from the old router box doesn't count). The first
 // request is also the space's first wake.
-func (s *cloudServer) waitSpaceReady(host string) error {
+func (s *cloudServer) waitSpaceReady(host string) (polls int, first string, err error) {
 	timeout, poll := s.readyTimeout, s.readyPoll
 	if timeout <= 0 {
 		timeout = 90 * time.Second
@@ -197,19 +208,26 @@ func (s *cloudServer) waitSpaceReady(host string) error {
 	client := s.spaceClient()
 	last := "no answer"
 	for {
+		polls++
 		resp, err := client.Get(s.spaceBase(host) + "/api/version")
 		if err == nil {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK && resp.Header.Get("X-Carlos-Version") != "" {
-				return nil
+				if first == "" {
+					first = "ready"
+				}
+				return polls, first, nil
 			}
 			last = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		} else {
 			last = err.Error()
 		}
+		if first == "" {
+			first = last
+		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("not serving on Carloku after %s (last: %s)", timeout, last)
+			return polls, first, fmt.Errorf("not serving on Carloku after %s (last: %s)", timeout, last)
 		}
 		time.Sleep(poll)
 	}
