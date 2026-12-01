@@ -60,6 +60,11 @@ ops — the operator command surface
   ./deploy/ops drain   <box> [--apply]  take a router box out of the mesh cleanly (dry run until --apply)
   ./deploy/ops router  restart <box> [--update] [--apply]
                                         graceful router restart (+ update pass), then check every space answers
+  ./deploy/ops box retire <box> --since <UTC> [--apply]
+                                        wind a router box down for good: last SSH-ledger pass, timers,
+                                        replicator (checked against S3) and router stopped
+  ./deploy/ops box retire <box> --ledger-check | --dns
+                                        did the status app import its last sessions / DNS still naming it
   ./deploy/ops retire  <host> [--box b] [--apply]
                                         take a space out of service, data kept (dry run until --apply)
   ./deploy/ops creation <status|pause|resume> [--box b] [--apply]
@@ -109,6 +114,7 @@ case "$verb" in
   drain)   exec "$here/ops-drain.sh"   "$@" ;;
   router)  exec "$here/ops-router.sh"  "$@" ;;
   retire)  exec "$here/ops-retire.sh"  "$@" ;;
+  box)     exec "$here/ops-box.sh"     "$@" ;;
   creation) exec "$here/ops-creation.sh" "$@" ;;
   ledger)  exec "$here/ops-ledger.sh"  "$@" ;;
   mesh)    exec "$here/ops-mesh.sh"    "$@" ;;
