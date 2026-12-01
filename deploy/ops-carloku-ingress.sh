@@ -164,7 +164,10 @@ delete_records() { set_records "$1" A; }
 # only the first time, so a re-run never records the new state as the old.
 record_old() {
   grep -q "^old $(printf '%s' "$1" | sed 's/[.*]/\\&/g') " "$FACTS" 2>/dev/null && return 0
-  local rows; rows="$(records_at "$1")"
+  local rows
+  # A failed read must never be recorded as "no records": rollback would
+  # then delete the name.
+  rows="$(records_at "$1")" || die "couldn't read $1's records from DNSimple — it was left as it is"
   if [ -z "$rows" ]; then echo "old $1 - -" >> "$FACTS"
   else printf '%s\n' "$rows" | awk -v n="$1" '{print "old", n, $2, $3}' >> "$FACTS"; fi
 }
