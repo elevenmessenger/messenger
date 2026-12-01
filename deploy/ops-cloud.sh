@@ -14,6 +14,25 @@
 #   ./deploy/ops cloud carloku push-backfill [label…] [--apply]
 #                     # no labels: read-only list of bundles lacking a push token;
 #                     # labels + --apply (OWN TERMINAL): mint one each and seal it
+#   ./deploy/ops cloud carloku configure --bots [--rotate|--off] [--apply]
+#                     # AI opt-in on Carloku spaces: the two eleven-bots
+#                     # credentials. Dry run until --apply (OWN TERMINAL)
+#
+# 🤖 Bots on AI opt-in (docs/cloud-on-carloku.md § AI opt-in): when a Carloku
+# space's admin turns AI on, cloud seals the Eleven invite the space minted
+# into the eleven-bots app's bundle and creates the space's sidecar there.
+# That takes two more credentials, both bound to eleven-bots, because the
+# sidecar doors admit only `instance` and the bundle write only `operate`:
+# "cloud-bots-config" (operate, LCHAT_CARLOKU_BOTS_TOKEN) and
+# "cloud-bots-provision" (instance, LCHAT_CARLOKU_BOTS_PROVISION_TOKEN).
+# configure --bots mints both with your carlos login, merges them into the
+# "cloud.env" note, then puts them where cloud reads them: the eleven-cloud
+# app's `cloud` bundle (sealed, value on stdin) once cloud runs on Carloku,
+# else the box's env file. It confirms cloud logged "carloku bots on", and
+# undoes everything (note, settings, the minted credentials) if not. Before
+# minting it checks that eleven-bots' edge build runs Eleven-only sidecars
+# (an older one crash-loops on the missing Claude session), and that the bots
+# bundle has LCHAT_SPACE_DOMAIN. The Anthropic key is never read here.
 #
 # Creating on Carloku (docs/cloud-on-carloku.md § Create and delete): with
 # LCHAT_CARLOKU_PROVISION_TOKEN (a second credential, "cloud-provision", role
@@ -82,6 +101,7 @@ usage: ops cloud carloku status
        ops cloud carloku creation pause|resume [--apply]          (own terminal)
        ops cloud carloku drill                                    (own terminal)
        ops cloud carloku push-backfill [label…] [--apply]
+       ops cloud carloku configure --bots [--rotate|--off] [--apply]   (own terminal)
 
   status     whether the running cloud logged the plan push on (no secrets
              read; one SSH session to the box).
@@ -98,6 +118,11 @@ usage: ops cloud carloku status
   push-backfill
              mint a push relay token per moved space and seal it into its
              bundle (each one restarts that space once).
+  configure --bots
+             AI opt-in on Carloku spaces: mint "cloud-bots-config"
+             (operate) and "cloud-bots-provision" (instance), both app
+             eleven-bots, into the note and cloud's settings; confirm.
+             Dry run until --apply. --off takes them out and revokes them.
 EOF
   exit 2
 }
@@ -105,11 +130,12 @@ EOF
 area="${1:-}"; [ $# -gt 0 ] && shift
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 [ "$area" = carloku ] || usage
-rotate=no provision=no off=no apply=no labels="" sub=""
+rotate=no provision=no bots=no off=no apply=no labels="" sub=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --rotate) rotate=yes ;;
     --provision) provision=yes ;;
+    --bots) bots=yes ;;
     --off) off=yes ;;
     --apply) apply=yes ;;
     -h|--help) usage ;;
@@ -125,6 +151,10 @@ PAUSE_KEY=LCHAT_CLOUD_CREATION_PAUSED
 CLOUD_URL="${LCHAT_CLOUD_PUBLIC_URL:-https://cloud.elevenmessenger.com}"
 RELAY_URL="${LCHAT_PUSH_RELAY_PUBLIC_URL:-https://push.elevenmessenger.com}"
 SPACE_DOMAIN="${LCHAT_CLOUD_SPACE_DOMAIN:-11ch.at}"
+BOTS_APP="${LCHAT_CARLOKU_BOTS_APP:-eleven-bots}"
+BOTS_CFG_NAME="cloud-bots-config" BOTS_CFG_KEY=LCHAT_CARLOKU_BOTS_TOKEN
+BOTS_PROV_NAME="cloud-bots-provision" BOTS_PROV_KEY=LCHAT_CARLOKU_BOTS_PROVISION_TOKEN
+CLOUD_APP="eleven-cloud" CLOUD_BUNDLE="cloud"
 
 on_box() { ssh -o ConnectTimeout=10 -o BatchMode=yes "$CLOUD_BOX" "$@"; }
 
@@ -294,6 +324,162 @@ configure_provision() {
   echo "note: this opened an operator SSH session — ledger why-entry: ops ledger \"…\""
 }
 
+# ---- configure --bots ------------------------------------------------------
+
+# bots_preflight: what an opt-in sidecar needs from eleven-bots, read-only.
+bots_preflight() {
+  ver="$("$CARLOS" channels --account "$ACCOUNT" --app "$BOTS_APP" </dev/null 2>/dev/null | awk '$1 == "edge" {print $2}')"
+  [ -n "$ver" ] || die "can't read $BOTS_APP's edge release (carlos channels --account $ACCOUNT --app $BOTS_APP)"
+  root="$(git -C "$here" rev-parse --show-toplevel)"
+  git -C "$root" fetch -q origin main 2>/dev/null || say "  (could not fetch origin/main — checking the local history)"
+  # The marker is botcmd.go's skip line: without it a sidecar named for a
+  # space with no Claude invite dies on the missing Claude session.
+  if git -C "$root" show "$ver:botcmd.go" 2>/dev/null | grep -qF "this space doesn't have that bot"; then
+    echo "  $BOTS_APP edge ($ver) runs Eleven-only sidecars"
+  else
+    die "$BOTS_APP's edge build ($ver) predates Eleven-only sidecars, so an opt-in sidecar would crash-loop — ship it first: ./deploy/ops carloku deploy $BOTS_APP"
+  fi
+  "$CARLOS" env list --account "$ACCOUNT" --app "$BOTS_APP" </dev/null 2>/dev/null | awk '{print $1}' | grep -qx LCHAT_SPACE_DOMAIN \
+    || die "$BOTS_APP's bundle has no LCHAT_SPACE_DOMAIN — sidecars can't derive their space (ops carloku bots sets it)"
+  if "$CARLOS" secrets list --account "$ACCOUNT" --app "$BOTS_APP" </dev/null 2>/dev/null | awk '{print $1}' | grep -qx ANTHROPIC_API_KEY; then
+    echo "  $BOTS_APP holds an ANTHROPIC_API_KEY (name only read)"
+  else
+    say "  warning: $BOTS_APP has no ANTHROPIC_API_KEY — opt-in bots will answer commands only"
+  fi
+}
+
+# cloud_bundle_says <text> <since>: cloud on Carloku logged <text> since then.
+cloud_bundle_says() {
+  "$CARLOS" logs --account "$ACCOUNT" --app "$CLOUD_APP" --since "$2" --grep "$1" </dev/null 2>/dev/null | grep -qF "$1"
+}
+
+# bundle_put <env text>: both bots keys from <env text> into cloud's bundle
+# (sealed, value on stdin), or unset where the text has none.
+bundle_put() {
+  for k in "$BOTS_CFG_KEY" "$BOTS_PROV_KEY"; do
+    v="$(printf '%s\n' "$1" | sed -n "s/^$k=//p" | head -n 1)"
+    if [ -n "$v" ]; then
+      printf '%s' "$v" | "$CARLOS" secrets set --account "$ACCOUNT" --app "$CLOUD_APP" --environment "$CLOUD_BUNDLE" "$k" - >/dev/null || return 1
+    else
+      "$CARLOS" secrets unset --account "$ACCOUNT" --app "$CLOUD_APP" --environment "$CLOUD_BUNDLE" "$k" </dev/null >/dev/null 2>&1 || true
+    fi
+  done
+  unset v
+}
+
+# apply_bots_carloku <new env> <want>: the note first, then cloud's bundle
+# from what the note returns; Carloku restarts cloud on each write. Waits up
+# to 2 minutes for cloud's log to show <want> (or, with a leading "!", for
+# it to come back up without it). Any failure puts note and bundle back.
+apply_bots_carloku() {
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  restore() {
+    say "ops cloud: $1 — rolling back"
+    if [ "${bundle_touched:-no}" = yes ]; then
+      bundle_put "$old_env" && say "  cloud's bundle restored" \
+        || say "  COULD NOT restore cloud's bundle — compare carlos secrets list --account $ACCOUNT --app $CLOUD_APP --environment $CLOUD_BUNDLE with the note"
+    fi
+    if [ "${note_written:-no}" = yes ]; then
+      write_note "$cid" "$old_env" && say "  vault note restored" \
+        || say "  COULD NOT restore the '$BW_ITEM_CLOUD_ENV' note — restore its previous content by hand"
+    fi
+    [ -n "${after_rollback:-}" ] && eval "$after_rollback"
+    exit 1
+  }
+  write_note "$cid" "$1" || restore "writing the '$BW_ITEM_CLOUD_ENV' note failed"
+  note_written=yes
+  installed="$(note_text "$cid")"
+  [ "$installed" = "$1" ] || restore "the vault note didn't read back as written"
+  bundle_touched=yes
+  bundle_put "$installed" || restore "writing cloud's bundle on $CLOUD_APP failed"
+  unset installed
+  echo "  cloud's bundle updated — waiting for it to restart and confirm"
+  i=0
+  while [ $i -lt 20 ]; do
+    i=$((i + 1)); sleep 6
+    case "$2" in
+      !*) cloud_bundle_says "cloud: provisioning" "$since" && ! cloud_bundle_says "${2#!}" "$since" && return 0 ;;
+      *) cloud_bundle_says "$2" "$since" && return 0 ;;
+    esac
+  done
+  restore "cloud didn't confirm ($2) within 2 minutes (carlos logs --account $ACCOUNT --app $CLOUD_APP --since 10m)"
+}
+
+configure_bots() {
+  need jq; need "$CARLOS" "the carlos CLI, logged in to console.carloku.com"
+  where="the box's env ($CLOUD_BOX:/data/cloud.env)"
+  on_carloku && where="cloud's bundle ($CLOUD_APP, environment $CLOUD_BUNDLE)"
+  if [ "$apply" = no ]; then
+    if [ "$off" = yes ]; then
+      echo "  would remove $BOTS_CFG_KEY and $BOTS_PROV_KEY from the '$BW_ITEM_CLOUD_ENV' note and $where,"
+      echo "  confirm cloud no longer logs 'carloku bots on', then revoke '$BOTS_CFG_NAME' and '$BOTS_PROV_NAME'"
+      echo "  (existing bot sidecars keep running; new opt-ins answer \"not yet\")"
+    else
+      bots_preflight
+      verb=mint; [ "$rotate" = yes ] && verb=rotate
+      echo "  would $verb '$BOTS_CFG_NAME' (operate, app $BOTS_APP) → $BOTS_CFG_KEY"
+      echo "  would $verb '$BOTS_PROV_NAME' (instance, app $BOTS_APP) → $BOTS_PROV_KEY"
+      echo "  would merge both into the '$BW_ITEM_CLOUD_ENV' note, then $where, and wait for 'carloku bots on'"
+    fi
+    echo "  (dry run — add --apply; own terminal)"
+    exit 0
+  fi
+  own_terminal_or_die
+  [ "$off" = yes ] || bots_preflight
+  bw_ready_or_die
+  load_cloud_env
+  if on_carloku; then apply_fn=apply_bots_carloku; else need ssh; apply_fn=apply_env; fi
+
+  if [ "$off" = yes ]; then
+    env_has "$old_env" "$BOTS_CFG_KEY" || env_has "$old_env" "$BOTS_PROV_KEY" \
+      || { echo "ops cloud: bots on Carloku are already off"; exit 0; }
+    "$apply_fn" "$(env_without "$(env_without "$old_env" "$BOTS_CFG_KEY")" "$BOTS_PROV_KEY")" "!carloku bots on"
+    for n in "$BOTS_CFG_NAME" "$BOTS_PROV_NAME"; do
+      "$CARLOS" services revoke --account "$ACCOUNT" "$n" </dev/null >/dev/null 2>&1 \
+        && echo "  revoked '$n'" || say "  could NOT revoke '$n' — revoke it with carlos services revoke"
+    done
+    echo "ops cloud: bots on Carloku OFF — running sidecars stay; new opt-ins answer \"not yet\""
+    exit 0
+  fi
+
+  if env_has "$old_env" "$BOTS_CFG_KEY" && env_has "$old_env" "$BOTS_PROV_KEY" && [ "$rotate" = no ]; then
+    echo "ops cloud: both bots credentials are already in the note — nothing minted (--rotate to re-mint; ops cloud carloku status shows whether cloud has them on)"
+    exit 0
+  fi
+  # 1. Mint (or rotate) both; the secrets live only in this shell.
+  after_rollback=""
+  mint() {  # mint <name> <role> → the secret on stdout
+    if [ "$rotate" = yes ]; then
+      "$CARLOS" services rotate --account "$ACCOUNT" --json "$1" </dev/null | jq -r '.secret // empty'
+    else
+      "$CARLOS" services create --role "$2" --app "$BOTS_APP" --account "$ACCOUNT" --json "$1" </dev/null | jq -r '.secret // empty'
+    fi
+  }
+  revoke_minted='for n in $minted_names; do "$CARLOS" services revoke --account "$ACCOUNT" "$n" </dev/null >/dev/null 2>&1 && say "  revoked $n" || say "  could NOT revoke $n"; done'
+  minted_names=""
+  cfg_secret="$(mint "$BOTS_CFG_NAME" operate)" || true
+  [ -n "$cfg_secret" ] || die "minting '$BOTS_CFG_NAME' failed (if it already exists: --rotate)"
+  [ "$rotate" = yes ] || minted_names="$BOTS_CFG_NAME"
+  prov_secret="$(mint "$BOTS_PROV_NAME" instance)" || true
+  if [ -z "$prov_secret" ]; then
+    eval "$revoke_minted"
+    die "minting '$BOTS_PROV_NAME' failed (if it already exists: --rotate)"
+  fi
+  [ "$rotate" = yes ] || minted_names="$minted_names $BOTS_PROV_NAME"
+  [ "$rotate" = yes ] || after_rollback="$revoke_minted"
+  say "  credentials '$BOTS_CFG_NAME' (operate) and '$BOTS_PROV_NAME' (instance) ready, app $BOTS_APP"
+
+  # 2. Note first, then cloud's settings from what the note returns; confirm.
+  new_env="$(env_without "$(env_without "$old_env" "$BOTS_CFG_KEY")" "$BOTS_PROV_KEY")"
+  new_env="$(printf '%s\n%s=%s\n%s=%s' "$new_env" "$BOTS_CFG_KEY" "$cfg_secret" "$BOTS_PROV_KEY" "$prov_secret")"
+  unset cfg_secret prov_secret
+  "$apply_fn" "$new_env" "carloku bots on"
+  unset new_env
+  echo "ops cloud: bots on Carloku ON — a Carloku space's AI opt-in now gets its Eleven sidecar on $BOTS_APP"
+  [ "$apply_fn" = apply_env ] && echo "note: this opened an operator SSH session — ledger why-entry: ops ledger \"…\""
+  return 0
+}
+
 creation_switch() {
   case "$sub" in pause|resume) ;; *) usage ;; esac
   if on_carloku; then
@@ -400,6 +586,11 @@ status)
   if on_carloku; then
     echo "cloud: $CLOUD_URL is served by Carloku (app eleven-cloud) — $CLOUD_BOX's copy is the rollback"
     echo "  its settings: carlos env list / secrets list --account $ACCOUNT --app eleven-cloud --environment cloud; pause: ops creation status"
+    if "$CARLOS" secrets list --account "$ACCOUNT" --app "$CLOUD_APP" --environment "$CLOUD_BUNDLE" </dev/null 2>/dev/null | awk '{print $1}' | grep -qx "$BOTS_PROV_KEY"; then
+      echo "cloud: bots on Carloku configured (AI opt-in provisions sidecars on $BOTS_APP)"
+    else
+      echo "cloud: bots on Carloku OFF — AI opt-in answers \"not yet\" (ops cloud carloku configure --bots)"
+    fi
     exit 0
   fi
   if cloud_says_on; then echo "cloud ($CLOUD_BOX): carloku plan push ON (this boot's log)"
@@ -407,6 +598,8 @@ status)
   if cloud_says "carloku create on"; then echo "cloud ($CLOUD_BOX): carloku create ON — spaces are created and deleted on Carloku"
   else echo "cloud ($CLOUD_BOX): carloku create OFF — creates go to controld (configure --provision to switch)"; fi
   if cloud_says "creation PAUSED"; then echo "cloud ($CLOUD_BOX): creation PAUSED by cloud's env (ops creation resume)"; fi
+  if cloud_says "carloku bots on"; then echo "cloud ($CLOUD_BOX): carloku bots ON — AI opt-in provisions sidecars on $BOTS_APP"
+  else echo "cloud ($CLOUD_BOX): carloku bots OFF — AI opt-in on a Carloku space answers \"not yet\" (configure --bots)"; fi
   echo "note: this opened an operator SSH session — ledger why-entry: ops ledger \"…\""
   ;;
 
@@ -415,6 +608,7 @@ drill) drill ;;
 push-backfill) push_backfill ;;
 
 configure)
+  [ "$bots" = yes ] && { [ "$provision" = no ] || die "--bots and --provision are separate runs"; configure_bots; exit 0; }
   [ "$provision" = yes ] && { configure_provision; exit 0; }
   [ "$off" = no ] || die "--off goes with --provision"
   on_carloku && moved_die "its credentials live in the app's bundle: add the line to the '$BW_ITEM_CLOUD_ENV' note, then ops carloku service env cloud --apply"
