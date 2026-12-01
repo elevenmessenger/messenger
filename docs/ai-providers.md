@@ -18,7 +18,9 @@ did before the seam: Anthropic, with `ANTHROPIC_API_KEY`.
 | Variable | Meaning |
 |---|---|
 | `LCHAT_AI_PROVIDER` | `anthropic` (the default), `tensorx`, or any other name for a custom endpoint |
-| `LCHAT_AI_KEY` | The provider's key (a secret). Anthropic also accepts `ANTHROPIC_API_KEY`. |
+| `ANTHROPIC_API_KEY` | Anthropic's key (a secret) |
+| `TENSORX_API_KEY` | TensorX's key (a secret) |
+| `LCHAT_AI_KEY` | A custom provider's key (a secret) |
 | `LCHAT_AI_BASE_URL` | Overrides the provider's URL. Required for a custom provider. |
 | `LCHAT_AI_AUTH` | How the key travels: `x-api-key` (the default) or `bearer` |
 | `LCHAT_MODEL` | The reply model. Required for a custom provider. |
@@ -38,10 +40,12 @@ the key. A config it can't use logs `bot: model replies off:` with the reason.
 `ANTHROPIC_API_KEY` only. They're being retired with the router fleet, so a
 router-box sidecar moves provider by editing its env file by hand.
 
-Three rules protect members and the key:
+Three rules protect members and the keys:
 
-- **An Anthropic key never goes to another provider**, even when it's the only key
-  in the env. The bot drops to its deterministic floor and logs why.
+- **Each key goes only to its own provider.** A built-in provider reads only its
+  own variable, so both keys can sit in one bundle, and switching provider, or
+  rolling back, is a change to `LCHAT_AI_PROVIDER` alone. A provider whose key is
+  missing drops the bot to its deterministic floor, and the log says why.
 - **A provider that can't be used never falls back to Anthropic.** That would send
   decrypted messages somewhere the operator didn't choose.
 - **The base URL must be https**, except on loopback.

@@ -37,6 +37,7 @@ const (
 	EnvClassifierModel     = "LCHAT_CLASSIFIER_MODEL"
 	EnvClassifierMaxTokens = "LCHAT_CLASSIFIER_MAX_TOKENS"
 	EnvAnthropicKey        = "ANTHROPIC_API_KEY"
+	EnvTensorXKey          = "TENSORX_API_KEY"
 	envAnthropicBaseURL    = "ANTHROPIC_BASE_URL"
 	providerAnthropic      = "anthropic"
 	providerTensorX        = "tensorx"
@@ -53,8 +54,13 @@ type aiProvider struct {
 	name string
 	// label is how Eleven names the provider when members ask who sees what.
 	label string
-	base  string
-	auth  string // authAPIKey or authBearer
+	// keyVar is where a built-in provider's key lives, one variable per
+	// provider, so both keys can sit in one env and switching provider is a
+	// change to LCHAT_AI_PROVIDER alone: no key ever reaches the wrong
+	// provider, mid-switch or on rollback. A custom provider uses LCHAT_AI_KEY.
+	keyVar string
+	base   string
+	auth   string // authAPIKey or authBearer
 	// The two roles a call can play. model writes replies, runs tasks and builds
 	// apps; classifierModel answers the one-word "is this addressed to me?" gate,
 	// so it should be the provider's fastest, cheapest model.
@@ -76,6 +82,7 @@ var aiProviders = map[string]aiProvider{
 	providerAnthropic: {
 		name:                providerAnthropic,
 		label:               "Anthropic's Claude API",
+		keyVar:              EnvAnthropicKey,
 		base:                "https://api.anthropic.com",
 		auth:                authAPIKey,
 		model:               defaultModel,
@@ -91,6 +98,7 @@ var aiProviders = map[string]aiProvider{
 	providerTensorX: {
 		name:                providerTensorX,
 		label:               "TensorX",
+		keyVar:              EnvTensorXKey,
 		base:                "https://api.tensorx.ai",
 		auth:                authAPIKey,
 		model:               "z-ai/glm-5.3",
@@ -119,7 +127,7 @@ func providerFromEnv() aiProvider {
 		// never falls back to Anthropic: that would send decrypted messages to a
 		// provider the operator didn't choose.
 		p = aiProvider{
-			name: name, label: name, auth: authAPIKey, servesClaudeIDs: true,
+			name: name, label: name, keyVar: EnvAIKey, auth: authAPIKey, servesClaudeIDs: true,
 			model: envTrim(EnvModel), classifierMaxTokens: customClassifierMaxTokens,
 		}
 		p.classifierModel = p.model
@@ -192,22 +200,21 @@ func ValidateAIProvider() error {
 	return fmt.Errorf("the base URL for provider %q must use https", p.name)
 }
 
-// AIKeyFromEnv returns the configured provider's key. An empty key leaves the
-// bot on its deterministic floor, and a non-nil error says why that's a
-// misconfiguration rather than a choice. ANTHROPIC_API_KEY is Anthropic's alone:
-// it is never sent to another provider, even if it's the only key present.
+// AIKeyFromEnv returns the configured provider's key, read only from that
+// provider's own variable (keyVar): every key is its provider's alone, and is
+// never sent anywhere else, even when it's the only key present. An empty key
+// leaves the bot on its deterministic floor, and a non-nil error says why that's
+// a misconfiguration rather than a choice. Anthropic without a key is the
+// long-standing deterministic-only setup, so it isn't an error.
 func AIKeyFromEnv() (string, error) {
 	if err := ValidateAIProvider(); err != nil {
 		return "", err
 	}
-	if key := envTrim(EnvAIKey); key != "" {
+	p := providerFromEnv()
+	if key := envTrim(p.keyVar); key != "" || p.name == providerAnthropic {
 		return key, nil
 	}
-	p := providerFromEnv()
-	if p.name == providerAnthropic {
-		return envTrim(EnvAnthropicKey), nil
-	}
-	return "", fmt.Errorf("provider %q needs %s", p.name, EnvAIKey)
+	return "", fmt.Errorf("provider %q needs %s", p.name, p.keyVar)
 }
 
 // AIProviderSummary is a loggable line: names only, never the key.

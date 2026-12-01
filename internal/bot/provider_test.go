@@ -13,7 +13,7 @@ func clearAIEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
 		EnvAIProvider, EnvAIKey, EnvAIBaseURL, EnvModel, EnvClassifierModel,
-		EnvClassifierMaxTokens, EnvAnthropicKey, envAnthropicBaseURL, EnvAIAuth,
+		EnvClassifierMaxTokens, EnvAnthropicKey, envAnthropicBaseURL, EnvAIAuth, EnvTensorXKey,
 	} {
 		t.Setenv(name, "")
 	}
@@ -44,22 +44,33 @@ func TestAnthropicBaseURLStillWorksButOnlyForAnthropic(t *testing.T) {
 	}
 }
 
-// The key that matters most: moving a sidecar to another provider must never
-// hand that provider the Anthropic key left behind in its env.
-func TestAnthropicKeyNeverGoesToAnotherProvider(t *testing.T) {
+// The key that matters most: a key reaches only its own provider. Both keys
+// can sit in one env, so a switch (and its rollback) is LCHAT_AI_PROVIDER alone.
+func TestEachKeyGoesOnlyToItsOwnProvider(t *testing.T) {
 	clearAIEnv(t)
 	t.Setenv(EnvAIProvider, "tensorx")
 	t.Setenv(EnvAnthropicKey, "sk-ant-secret")
+	t.Setenv(EnvAIKey, "generic-secret")
 	key, err := AIKeyFromEnv()
 	if key != "" {
-		t.Fatal("the Anthropic key was offered to TensorX")
+		t.Fatal("another provider's key was offered to TensorX")
 	}
-	if err == nil || !strings.Contains(err.Error(), EnvAIKey) || strings.Contains(err.Error(), "sk-ant-secret") {
-		t.Fatalf("want an error naming %s without the key, got %v", EnvAIKey, err)
+	if err == nil || !strings.Contains(err.Error(), EnvTensorXKey) || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("want an error naming %s without any key, got %v", EnvTensorXKey, err)
 	}
-	t.Setenv(EnvAIKey, "tx-key")
+	t.Setenv(EnvTensorXKey, "tx-key")
 	if key, err := AIKeyFromEnv(); err != nil || key != "tx-key" {
 		t.Fatalf("AIKeyFromEnv = %q, %v", key, err)
+	}
+	// Rollback: the same env, provider flipped back.
+	t.Setenv(EnvAIProvider, "anthropic")
+	if key, err := AIKeyFromEnv(); err != nil || key != "sk-ant-secret" {
+		t.Fatalf("after rollback AIKeyFromEnv = %q, %v", key, err)
+	}
+	// Anthropic without its own key stays deterministic-only, whatever else is set.
+	t.Setenv(EnvAnthropicKey, "")
+	if key, err := AIKeyFromEnv(); err != nil || key != "" {
+		t.Fatalf("anthropic took another key: %q, %v", key, err)
 	}
 }
 
@@ -123,6 +134,21 @@ func TestValidateAIProvider(t *testing.T) {
 				t.Fatalf("want an error containing %q, got %v", tc.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestCustomProviderUsesTheGenericKey(t *testing.T) {
+	clearAIEnv(t)
+	t.Setenv(EnvAIProvider, "acme")
+	t.Setenv(EnvAIBaseURL, "https://acme.example")
+	t.Setenv(EnvModel, "acme-1")
+	t.Setenv(EnvAnthropicKey, "sk-ant-secret")
+	if key, err := AIKeyFromEnv(); key != "" || err == nil || !strings.Contains(err.Error(), EnvAIKey) {
+		t.Fatalf("custom provider without %s: %q, %v", EnvAIKey, key, err)
+	}
+	t.Setenv(EnvAIKey, "acme-key")
+	if key, err := AIKeyFromEnv(); err != nil || key != "acme-key" {
+		t.Fatalf("AIKeyFromEnv = %q, %v", key, err)
 	}
 }
 
@@ -264,7 +290,8 @@ func TestReplyCallPerProvider(t *testing.T) {
 			base, got := fakeProvider(t)
 			t.Setenv(EnvAIProvider, tc.provider)
 			t.Setenv(EnvAIBaseURL, base)
-			t.Setenv(EnvAIKey, "the-key")
+			t.Setenv(EnvAnthropicKey, "the-key")
+			t.Setenv(EnvTensorXKey, "the-key")
 			key, err := AIKeyFromEnv()
 			if err != nil {
 				t.Fatal(err)

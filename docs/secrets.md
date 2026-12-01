@@ -151,10 +151,13 @@ private — is `docs/secrets-vault.md`.
   it. *Blast radius*: spend on the Anthropic account. *Rotate*: mint at the
   Anthropic console, swap sidecar envs + control.env, restart sidecars and
   `lchat-control` (note: a server release alone never restarts sidecars).
-- **`LCHAT_AI_KEY`** — the same shape as `ANTHROPIC_API_KEY`, for a sidecar on
-  any other model provider (`LCHAT_AI_PROVIDER`, `docs/ai-providers.md`). An
-  Anthropic key is never sent to another provider, even if it's the only key
-  present. *Blast radius*: spend on that provider's account, and its rate limit.
+- 🤖 **`TENSORX_API_KEY`**, and **`LCHAT_AI_KEY`** for a custom provider — the
+  same shape as `ANTHROPIC_API_KEY`, for a sidecar on another model provider
+  (`LCHAT_AI_PROVIDER`, `docs/ai-providers.md`). Each key goes only to its own
+  provider, even if it's the only key present, so all of them can sit in the
+  `eleven-bots` bundle at once. *Blast radius*: spend on that provider's
+  account, and its rate limit (TensorX's is per key, shared by every space).
+  *Rotate*: mint at the provider, reseal it in the sidecar env or bundle.
 - **Bot identity keys** — the deliberate exception: real E2EE member keys,
   held in sidecar session state, able to decrypt exactly the threads the bot
   was added to. *Rotate*: there is no key rotation — remove the bot member

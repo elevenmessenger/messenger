@@ -13,7 +13,7 @@ import (
 // use fakes, which can't show that a provider accepts what this client sends. It
 // costs a few cents, and only runs when asked:
 //
-//	LCHAT_LIVE_AI_TEST=1 LCHAT_AI_PROVIDER=tensorx LCHAT_AI_KEY=... \
+//	LCHAT_LIVE_AI_TEST=1 LCHAT_AI_PROVIDER=tensorx TENSORX_API_KEY=... \
 //	  go test -count=1 -run TestLiveProvider -v ./internal/bot
 //
 // It logs only stop reasons, block types, lengths,
