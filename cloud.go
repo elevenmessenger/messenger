@@ -883,7 +883,10 @@ func runCloud(args []string) {
 		die("cloud: %v", err)
 	}
 	if s.bots, err = newCarlokuBotsFromEnv(); err != nil {
-		die("cloud: %v", err)
+		// Not fatal, unlike the create pair: on Carloku the two secrets land
+		// in cloud's bundle one write (one restart) at a time, and a missing
+		// bots credential costs only the opt-in, which answers "not yet".
+		log.Printf("cloud: carloku bots OFF: %v", err)
 	}
 	if s.bots != nil {
 		// ops cloud carloku configure --bots reads this line (deploy/ops-cloud.sh).

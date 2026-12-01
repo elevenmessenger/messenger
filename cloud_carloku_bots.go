@@ -54,8 +54,8 @@ type carlokuBots struct {
 	prov   *carlokuClient // instance: the sidecar doors
 }
 
-// newCarlokuBotsFromEnv: both tokens or neither. One without the other is a
-// half-configured cloud, refused at start like the create path's pair.
+// newCarlokuBotsFromEnv: both tokens or neither. One without the other is
+// an error, and cloud keeps bots off (and says so) rather than half-on.
 func newCarlokuBotsFromEnv() (*carlokuBots, error) {
 	cfg := strings.TrimSpace(os.Getenv("LCHAT_CARLOKU_BOTS_TOKEN"))
 	prov := strings.TrimSpace(os.Getenv("LCHAT_CARLOKU_BOTS_PROVISION_TOKEN"))

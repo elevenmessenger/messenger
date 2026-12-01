@@ -261,7 +261,7 @@ the sidecar doors admit only `instance`, the bundle write only `operate`.
 - `cloud-bots-provision`, role `instance`, app `eleven-bots`. Env
   `LCHAT_CARLOKU_BOTS_PROVISION_TOKEN`.
 
-Both or neither (cloud refuses to start with one). `LCHAT_CARLOKU_BOTS_APP`
+Both or neither: with one, cloud logs `carloku bots OFF` and keeps them off. `LCHAT_CARLOKU_BOTS_APP`
 overrides the app name. Cloud logs `cloud: carloku bots on (app …)` at start.
 
 **Platform limits:** Carloku keeps sidecars on one-box fleets for now: a
