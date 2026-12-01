@@ -56,7 +56,11 @@ database (`--db`, which the platform passes) and the gateway runs with
   both). It needs a wildcard A record and a wildcard cert: on a router box
   the same DNS-01 setup 11ch.at uses; on Carloku the domain's
   `--wildcard --catchall` claim, whose certificate is issued by DNS-01
-  through an `_acme-challenge` CNAME into the platform's zone.
+  through an `_acme-challenge` CNAME into the platform's zone. 🤖 That
+  certificate lives on the platform's edges, not on the fleet box, so the
+  domain and its wildcard point at the edge addresses the attach names (a
+  fleet box only mints per-host certificates and can't answer an arbitrary
+  label).
 - Claims persist in the gateway's own sqlite (`relay_claims`: host, pubkey,
   timestamps). On a router box, routes are the ordinary registry `service`
   rows; on gateway restart stale `r-%` rows are swept and reappear as

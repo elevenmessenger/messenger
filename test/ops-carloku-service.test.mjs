@@ -68,7 +68,7 @@ else if(all.startsWith('instances create')){touch('created')}
 else if(all.startsWith('env list')||all.startsWith('secrets list')){console.log('KEY');console.log('LCHAT_X');if(all.startsWith('secrets list'))for(const k of (process.env.STUB_SEALED||'').split(' ').filter(Boolean))console.log(k)}
 else if(all.startsWith('domains attach')){
   if(argv.includes('--wildcard')&&!has('cname')){console.error('domains attach: 422: create CNAME _acme-challenge.11relay.com -> _acme-challenge.11relay.com.acme.example, then retry');process.exit(1)}
-  console.log('attached')}
+  console.log('attached');if(argv.includes('--wildcard')){const n=argv[argv.length-1];console.log('  Create: A '+n+' -> 192.0.2.10 (TTL 300)');console.log('          A '+n+' -> 192.0.2.11 (TTL 300)');console.log('     Also: CNAME _acme-challenge.'+n+' -> x (TTL 300)')}}
 `,
   ssh: `const cmd=argv.slice(argv.indexOf(argv.find(a=>!a.startsWith('-')&&a!=='15'&&!a.startsWith('ConnectTimeout')))+1).join(' ');
 log('ssh',{remote:cmd});
@@ -278,7 +278,15 @@ test('cutover --apply (tunnel): catch-all + delegation CNAME, record-only before
     const attaches = calls.filter((c) => c.cmd === 'carlos' && c.argv[0] === 'domains');
     assert.ok(attaches.filter((c) => c.argv.includes('11relay.com')).every((c) => c.argv.includes('--wildcard') && c.argv.includes('--catchall')));
     assert.ok(attaches.filter((c) => c.argv.includes('tunnel.11ch.at')).every((c) => !c.argv.includes('--wildcard')));
-    assert.ok(calls.some((c) => c.cmd === 'curl' && !c.dns && c.argv.join(' ').includes('carloku-probe.11relay.com:443:77.68.125.53')), 'a catch-all label is verified on the new box');
+    assert.ok(calls.some((c) => c.cmd === 'curl' && !c.dns && c.argv.join(' ').includes('carloku-probe.11relay.com:443:192.0.2.10')), 'a catch-all label is verified on a platform edge');
+    // The wildcard claim's certificate lives on the platform's edges, so both
+    // relay names point at every edge address the attach named, never the box.
+    const posted = calls.filter((c) => c.cmd === 'curl' && c.dns && c.argv.includes('POST') && /"type":"A"/.test(c.argv.join(' '))).map((c) => c.argv.join(' '));
+    for (const name of ['"name":""', '"name":"*"']) {
+      for (const ip of ['192.0.2.10', '192.0.2.11']) assert.ok(posted.some((a) => a.includes(name) && a.includes(ip)), name + ' ' + ip);
+      assert.ok(!posted.some((a) => a.includes(name) && a.includes('77.68.125.53')), name + ' not at the box');
+    }
+    assert.ok(posted.some((a) => a.includes('"name":"tunnel"') || a.includes('77.68.125.53')) || calls.some((c) => c.cmd === 'curl' && c.dns && c.argv.includes('PATCH')), 'tunnel.11ch.at still points at the box');
     const facts = readFileSync(join(r.home, 'secrets/carloku-service-tunnel.facts'), 'utf8');
     assert.match(facts, /^old_a \*\.11relay\.com /m);
     assert.match(facts, /^cname _acme-challenge\.11relay\.com$/m);
@@ -287,6 +295,16 @@ test('cutover --apply (tunnel): catch-all + delegation CNAME, record-only before
     assert.equal(rb.status, 0, rb.stderr);
     assert.match(rb.stdout, /delete the CNAME _acme-challenge\.11relay\.com/);
     assert.match(rb.stdout, /\*\.11relay\.com/);
+
+    // --resume: the instance exists; nothing is frozen, seeded or created again.
+    const before = r.calls().length;
+    const again = r.run(['cutover', 'tunnel', '--to', '77.68.125.53', '--resume', '--apply']);
+    assert.equal(again.status, 0, again.stderr + again.stdout);
+    const later = r.calls().slice(before);
+    assert.ok(!later.some((c) => c.cmd === 'ssh' && /service snapshot/.test(c.remote)), 'no second snapshot');
+    assert.ok(!later.some((c) => c.cmd === 'carlos' && c.argv[0] === 'instances' && c.argv[1] === 'create'), 'no second create');
+    assert.ok(later.some((c) => c.cmd === 'ssh' && /disable --now lchat-tunnel/.test(c.remote)), 'finishes the stand-down');
+    assert.match(readFileSync(join(r.home, 'secrets/carloku-service-tunnel.facts'), 'utf8'), /^old_a \*\.11relay\.com /m);
   } finally { r.done(); }
 });
 

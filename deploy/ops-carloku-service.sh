@@ -5,7 +5,7 @@
 #   ./deploy/ops carloku service plan     <svc>                       read-only
 #   ./deploy/ops carloku service app      <svc> [--apply]             create the app (placed) + ship landed main
 #   ./deploy/ops carloku service env      <svc> [--apply]             OWN TERMINAL: the Bitwarden note → its bundle
-#   ./deploy/ops carloku service cutover  <svc> --to <ip> [--host-suffix -2] [--apply]   OWN TERMINAL
+#   ./deploy/ops carloku service cutover  <svc> --to <ip> [--host-suffix -2] [--resume] [--apply]   OWN TERMINAL
 #   ./deploy/ops carloku service rollback <svc> [--apply]             OWN TERMINAL
 #   ./deploy/ops carloku service retire   <svc>                       read-only: is the old copy fully off?
 #
@@ -128,12 +128,13 @@ say() { echo "ops carloku service: $*"; }
 usage() { sed -n '5,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 verb="${1:-}"; [ $# -gt 0 ] && shift
-SVC="" APPLY="" TO="" SUFFIX=""
+SVC="" APPLY="" TO="" SUFFIX="" RESUME=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1; shift ;;
     --to) TO="${2:-}"; shift 2 ;;
     --host-suffix) SUFFIX="${2:-}"; shift 2 ;;
+    --resume) RESUME=1; shift ;;
     -h|--help) usage ;;
     -*) die "unknown flag $1" ;;
     *) [ -z "$SVC" ] || die "one service at a time"; SVC="$1"; shift ;;
@@ -270,6 +271,21 @@ upsert() {
 delete_record() {
   local z id; z="$(zone_of "$2")"; id="$(record_id "$1" "$2")"
   [ -z "$id" ] || dns DELETE "/zones/$z/records/$id" >/dev/null
+}
+# 🤖 set_a <host> [ip...]: exactly these A records at <host> (none = delete
+# them all). A wildcard claim is served from the platform's edges, which are
+# several addresses, so one PATCHed record isn't enough — and rollback has to
+# clear all of them before restoring the single box address.
+set_a() {
+  local h="$1" z l id ip; shift
+  z="$(zone_of "$h")"; l="${h%."$z"}"; [ "$h" = "$z" ] && l=""
+  [ -n "$z" ] || die "$h isn't in a zone on the Eleven DNSimple account ($DNSIMPLE_ZONES)"
+  for id in $(dns GET "/zones/$z/records?name=$l&type=A&per_page=100" | jq -r --arg n "$l" '.data[] | select(.name == $n) | .id'); do
+    dns DELETE "/zones/$z/records/$id" >/dev/null
+  done
+  for ip in "$@"; do
+    dns POST "/zones/$z/records" "$(jq -nc --arg n "$l" --arg c "$ip" '{type:"A",name:$n,content:$c,ttl:60}')" >/dev/null
+  done
 }
 
 # ---- env: the note → the bundle ---------------------------------------------
@@ -487,15 +503,25 @@ env)
   ;;
 
 cutover)
-  [ -n "$TO" ] || die "usage: service cutover $SVC --to <fleet box IPv4> [--host-suffix -2] [--apply]"
+  [ -n "$TO" ] || die "usage: service cutover $SVC --to <fleet box IPv4> [--host-suffix -2] [--resume] [--apply]"
   [ -z "$APPLY" ] || own_terminal_or_die
   say "cutover $SVC ($STYLE): $BOX → $IHOST on $TO; names: $NAMES"
 
   # 0. Preflight: everything that can fail before anything changes.
   r="$(app_region)"
   [[ "$r" == *"fleet ${PLACE#fleet/}"* ]] || die "$APP isn't created/placed on $PLACE yet (ops carloku service app $SVC)"
-  ! instance_exists || die "$IHOST already exists — a failed earlier seed? pick a fresh one with --host-suffix -2 (instance hosts are never reused)"
-  if [ -n "$SINGLETON" ]; then
+  # 🤖 --resume picks up a cutover that stopped after its instance was
+  # created (e.g. at a verify): the instance and the facts file stay, the
+  # freeze/seed/create steps are skipped, everything after them re-runs
+  # (each is idempotent: attach answers "already attached", DNS is set, not
+  # appended, schedules replace by name).
+  if [ -n "$RESUME" ]; then
+    [ -s "$FACTS" ] || die "--resume needs the earlier run's facts ($FACTS)"
+    instance_exists || die "--resume: $IHOST doesn't exist — run the cutover without --resume"
+  else
+    ! instance_exists || die "$IHOST already exists — a stopped cutover? --resume picks it up; a failed seed? pick a fresh one with --host-suffix -2 (instance hosts are never reused)"
+  fi
+  if [ -n "$SINGLETON" ] && [ -z "$RESUME" ]; then
     n="$(instance_count)"
     [ "${n:-0}" = 0 ] || die "$APP already has $n instance(s) and $SVC must be the only one (schedules fire on every instance; two would both reap and push plans) — carlos instances delete ${C[*]} --host <it> first (its data stays parked)"
   fi
@@ -524,7 +550,7 @@ cutover)
     for e in $SCHED; do echo "  would set schedule ${e%%:*}: every ${e#*:} → POST /jobs/${e%%:*}"; done
     for n in $NAMES; do
       if is_wild "$n"; then
-        echo "  would attach $n --wildcard --catchall → $IHOST (TXT proof / _acme-challenge CNAME if asked), point $n and *.$n A $TO, verify both on $TO"
+        echo "  would attach $n --wildcard --catchall → $IHOST (TXT proof / _acme-challenge CNAME if asked), point $n and *.$n A at the platform's edge addresses the attach names (the wildcard certificate lives there, not on $TO), verify both on an edge"
       else
         echo "  would attach $n → $IHOST (TXT proof if asked), point $n A $TO, verify on $TO"
       fi
@@ -538,22 +564,27 @@ cutover)
 
   dnsimple_token
   umask 077; mkdir -p "$SECRETS_DIR"
+  if [ -n "$RESUME" ]; then
+    say "resuming: $IHOST exists, facts kept ($FACTS)"
+    echo "resumed=$(date -u +%FT%TZ)" >> "$FACTS"
+  else
   {
     echo "service=$SVC"; echo "app=$APP"; echo "instance=$IHOST"; echo "unit=$UNIT"; echo "box=$BOX"; echo "style=$STYLE"
     echo "started=$(date -u +%FT%TZ)"
     for n in $DNSNAMES; do echo "old_a $n $(record_content A "$n")"; done
   } > "$FACTS"
   say "facts for rollback → $FACTS"
+  fi
 
   # 1. Freeze: the old copy stops taking writes before its database is read.
-  if [ "$STYLE" = freeze ]; then
+  if [ "$STYLE" = freeze ] && [ -z "$RESUME" ]; then
     say "1 stop $UNIT on $BOX (window starts $(date -u +%T)Z)"
     on_box "sudo -n /usr/local/sbin/lchat-svc stop $UNIT"
   fi
 
   # 2. The seed.
   seed=()
-  if [ -n "$SEED" ]; then
+  if [ -n "$SEED" ] && [ -z "$RESUME" ]; then
     say "2 snapshot $BOX:/data/$DBFILE → $SEED_FILE"
     rm -f "$SEED_FILE"
     on_box "sudo -n /opt/lchat/lchat service snapshot $SVC" > "$SEED_FILE" || die "snapshot failed — nothing created$([ "$STYLE" = freeze ] && echo "; restart: ssh $BOX sudo -n /usr/local/sbin/lchat-svc start $UNIT")"
@@ -570,9 +601,11 @@ cutover)
   fi
 
   # 3. The instance, from the seed, bound to its bundle.
-  say "3 create $IHOST"
-  carlos instances create "${C[@]}" --no-prompt --host "$IHOST" --environment "$ENVNAME" --channel edge ${seed[@]+"${seed[@]}"}
-  echo "created=$(date -u +%FT%TZ)" >> "$FACTS"
+  if [ -z "$RESUME" ]; then
+    say "3 create $IHOST"
+    carlos instances create "${C[@]}" --no-prompt --host "$IHOST" --environment "$ENVNAME" --channel edge ${seed[@]+"${seed[@]}"}
+    echo "created=$(date -u +%FT%TZ)" >> "$FACTS"
+  fi
 
   # 3b. Before any public name points here: the edge records, never
   # challenges (a challenge page can't answer a tunnelled WebSocket, nor a
@@ -628,23 +661,33 @@ cutover)
       sleep 30
       carlos domains verify "${C[@]}" "$n" || die "domain proof not accepted yet — rerun: carlos domains verify --app $APP $n, then this cutover's remaining steps"
     fi
-    probes="$n"
-    say "6 point $n A $TO (TTL 60)"
-    upsert A "$n" "$TO"
+    probes="$n" via="$TO"
     if is_wild "$n"; then
-      # The catch-all covers every label; DNS has to send them all too. A
-      # label the gateway can't mint answers /healthz itself, so it proves
-      # both the catch-all route and the wildcard certificate.
-      say "6 point *.$n A $TO (TTL 60)"
-      upsert A "*.$n" "$TO"
-      probes="$n carloku-probe.$n"
+      # 🤖 A delegated wildcard's certificate is minted and held by the
+      # platform's edges (DNS-01 through the CNAME above); a fleet box only
+      # mints per-host HTTP-01 certificates, so it can't answer an arbitrary
+      # *.$n label. So both names point at the edge addresses the attach
+      # names ("A <name> -> <ip>"), and the edges carry every label to the
+      # instance (2026-12-01: pointing *.11relay.com at kepler left every
+      # tunnel name without a certificate). The catch-all covers every
+      # label; DNS has to send them all too. A label the gateway can't mint
+      # answers /healthz itself, so it proves both the route and the cert.
+      edges="$(printf '%s\n' "$out" | grep -F " A $n -> " | sed 's/.* -> \([0-9.]*\).*/\1/' | sort -u | tr '\n' ' ')"
+      [ -n "$edges" ] || { printf '%s\n' "$out" >&2; die "the attach didn't name the edge addresses for $n — DNS untouched; carlos domains list ${C[*]}"; }
+      say "6 point $n and *.$n A $edges(the platform's edges, TTL 60)"
+      set_a "$n" $edges
+      set_a "*.$n" $edges
+      probes="$n carloku-probe.$n" via="${edges%% *}"
+    else
+      say "6 point $n A $TO (TTL 60)"
+      upsert A "$n" "$TO"
     fi
     echo "pointed $n $(date -u +%FT%TZ)" >> "$FACTS"
     for p in $probes; do
-      say "7 verify https://$p on $TO (the certificate is minted on first request — allow minutes)"
+      say "7 verify https://$p on $via (the certificate is minted on first request — allow minutes)"
       deadline=$(( $(date +%s) + 900 ))
-      until healthz_ok "https://$p" "$p:443:$TO"; do
-        [ "$(date +%s)" -lt "$deadline" ] || die "$TO isn't serving $p after 15m — rollback: ops carloku service rollback $SVC --apply"
+      until healthz_ok "https://$p" "$p:443:$via"; do
+        [ "$(date +%s)" -lt "$deadline" ] || die "$via isn't serving $p after 15m — rollback: ops carloku service rollback $SVC --apply"
         printf '.'; sleep 20
       done; echo
     done
@@ -714,11 +757,11 @@ rollback)
   while read -r tag n old; do
     [ "$tag" = old_a ] || continue
     if [ -n "$old" ]; then
-      say "2 point $n A $old (where it was)"
-      [ -z "$APPLY" ] || { dnsimple_token; upsert A "$n" "$old"; }
+      say "2 point $n A $old (where it was; any other A records there go)"
+      [ -z "$APPLY" ] || { dnsimple_token; set_a "$n" "$old"; }
     else
-      say "2 delete $n's A record (it rode the zone's wildcard before)"
-      [ -z "$APPLY" ] || { dnsimple_token; delete_record A "$n"; }
+      say "2 delete $n's A records (it rode the zone's wildcard before)"
+      [ -z "$APPLY" ] || { dnsimple_token; set_a "$n"; }
     fi
   done < "$FACTS"
   # A delegation CNAME the cutover made would stop the router box renewing
