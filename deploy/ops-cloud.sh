@@ -341,10 +341,17 @@ bots_preflight() {
   fi
   "$CARLOS" env list --account "$ACCOUNT" --app "$BOTS_APP" </dev/null 2>/dev/null | awk '{print $1}' | grep -qx LCHAT_SPACE_DOMAIN \
     || die "$BOTS_APP's bundle has no LCHAT_SPACE_DOMAIN — sidecars can't derive their space (ops carloku bots sets it)"
-  if "$CARLOS" secrets list --account "$ACCOUNT" --app "$BOTS_APP" </dev/null 2>/dev/null | awk '{print $1}' | grep -qx ANTHROPIC_API_KEY; then
-    echo "  $BOTS_APP holds an ANTHROPIC_API_KEY (name only read)"
+  # The bots' model provider and its key (docs/ai-providers.md; switched by
+  # ops carloku ai): each provider's key lives under its own name.
+  provider="$("$CARLOS" env list --account "$ACCOUNT" --app "$BOTS_APP" </dev/null 2>/dev/null | awk '$1 == "LCHAT_AI_PROVIDER" {print $2}' | head -n 1)"
+  case "${provider:-anthropic}" in
+    tensorx) keyvar=TENSORX_API_KEY ;;
+    *)       keyvar=ANTHROPIC_API_KEY ;;
+  esac
+  if "$CARLOS" secrets list --account "$ACCOUNT" --app "$BOTS_APP" </dev/null 2>/dev/null | awk '{print $1}' | grep -qx "$keyvar"; then
+    echo "  $BOTS_APP is on ${provider:-anthropic} and holds its $keyvar (name only read)"
   else
-    say "  warning: $BOTS_APP has no ANTHROPIC_API_KEY — opt-in bots will answer commands only"
+    say "  warning: $BOTS_APP is on ${provider:-anthropic} but has no $keyvar — opt-in bots will answer commands only"
   fi
 }
 

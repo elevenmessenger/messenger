@@ -41,6 +41,9 @@ ops — the operator command surface
   ./deploy/ops carloku status-site <plan|app|instance|secrets|import|archive-keys|cutover|rollback>
                                         the status site as its own app on Carloku's shared
                                         fleet (secrets/cutover: own terminal)
+  ./deploy/ops carloku ai <status|probe|switch|rollback> [provider] [--apply]
+                                        the bots' model provider: probe it, switch the
+                                        eleven-bots bundle, roll back (probe/switch: own terminal)
   ./deploy/ops canary  <create|deploy|reset|destroy|list> [slug]
                                         per-session test instances (test-<slug>.11ch.at)
   ./deploy/ops dev     <plan|apply|deploy|rebuild>

@@ -67,6 +67,24 @@ marked as not offered, so opening and saving the editor never changes it.
 model missing from it prices at zero, so add the provider's models there before
 moving spaces, or the included-AI allowance never runs out.
 
+## Switching the bots on Carloku
+
+`./deploy/ops carloku ai` (`deploy/ops-carloku-ai.sh`) is the only path. Every
+write is a dry run without `--apply`, and anything that reads a key refuses to
+run in an agent shell: run those in your own terminal.
+
+```sh
+./deploy/ops carloku ai status                  # provider, key names, each sidecar's provider line
+./deploy/ops carloku ai probe tensorx           # live test, key from Bitwarden "TensorX Key"
+./deploy/ops carloku ai switch tensorx          # dry run
+./deploy/ops carloku ai switch tensorx --apply  # seal TENSORX_API_KEY, then LCHAT_AI_PROVIDER=tensorx
+./deploy/ops carloku ai rollback --apply        # LCHAT_AI_PROVIDER=anthropic; no key touched
+```
+
+The key is sealed before the provider flips, so a sidecar that restarts in
+between keeps working on the old provider. The Anthropic key stays sealed
+through a switch, which is what makes rollback a one-value change.
+
 ## Adding a provider
 
 **If it has a Messages-compatible API** (`POST /v1/messages`), try it with env vars
