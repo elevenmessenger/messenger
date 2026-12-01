@@ -28,6 +28,9 @@
 #                                                      a space on its own domain: becomes <label>.11ch.at with the
 #                                                      custom name attached, so members keep the address (and keys)
 #                                                      undo a move: DNS back, lchat readopt, record deleted
+#   ./deploy/ops carloku fleet ingress <plan|check|cert|canary|all|rollback> …
+#                                                      space names through the platform's edges, not one box
+#                                                      (canary first; writes: own terminal — ops-carloku-ingress.sh)
 #
 # ORDER (found by `plan`, 2026-10-26): every space's A record points at
 # elevenbox; kepler serves none directly (it is a mesh peer). So kepler goes
@@ -115,9 +118,10 @@ carlos() { command "$CARLOS_BIN" "$@"; }
 
 die() { echo "ops carloku fleet: $*" >&2; exit 1; }
 say() { echo "ops carloku fleet: $*"; }
-usage() { sed -n '8,30p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '8,33p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 verb="${1:-}"; [ $# -gt 0 ] && shift
+[ "$verb" = ingress ] && exec "$here/ops-carloku-ingress.sh" "$@"
 APPLY="" BOX="" TO="" ARG="" AS="" WITH_DNS="" OPEN_WEB="" URLS_ONLY=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -589,8 +593,8 @@ point-wildcard)
   # serves (lchat instances: spaces not moved yet, tunnel.$DOMAIN, canaries)
   # gets its own A record at the box it is on today, so the flip moves
   # nothing that is still served there. Undo: point-wildcard --to <old box IP>.
-  # Holds while the fleet has ONE serving box (a second needs per-instance
-  # DNS from the platform).
+  # Holds while the fleet has ONE serving box; before a second joins,
+  # `fleet ingress` moves these names to the platform's edges instead.
   [ -n "$TO" ] || die "usage: fleet point-wildcard --to <fleet box IPv4> [--box <old box ssh alias>] [--apply]"
   BOX="${BOX:-elevenbox}"
   dnsimple_token
