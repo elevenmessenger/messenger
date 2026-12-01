@@ -321,6 +321,20 @@ Rollback at any point: remove `LCHAT_CARLOKU_PROVISION_TOKEN` from
 `cloud.env` (`configure --provision --off`) and creation goes back through
 controld.
 
+🤖 **Bots on AI opt-in** (§ AI opt-in), once its server change has merged:
+
+1. `ops carloku deploy eleven-bots`: the bots app's build must run
+   Eleven-only sidecars (an older one crash-loops on the missing Claude
+   session). The next step checks it and refuses otherwise.
+2. `ops cloud carloku configure --bots` (dry run: checks the bots app, says
+   what it would mint), then `--bots --apply` in your own terminal. It mints
+   `cloud-bots-config` and `cloud-bots-provision`, merges both into the
+   `cloud.env` note, seals them into cloud's bundle (or the box's env while
+   cloud is there), and waits for `carloku bots on`.
+
+Rollback: `ops cloud carloku configure --bots --off --apply` (the opt-in
+answers "not yet" again; sidecars already made keep running).
+
 ## Credentials
 
 - Carloku: `carlos services create --role operate --app eleven cloud-plan-push`,
@@ -333,7 +347,8 @@ controld.
   `LCHAT_PUSH_RELAY_ADMIN_TOKEN` in cloud's env.
 - 🤖 Carloku: `cloud-bots-config` (`operate`) and `cloud-bots-provision`
   (`instance`), both `--app eleven-bots`, as `LCHAT_CARLOKU_BOTS_TOKEN` and
-  `LCHAT_CARLOKU_BOTS_PROVISION_TOKEN` (§ AI opt-in).
+  `LCHAT_CARLOKU_BOTS_PROVISION_TOKEN` (§ AI opt-in): `ops cloud carloku
+  configure --bots --apply`, your own terminal.
 - Meter: nothing new; the space's existing meter token.
 
 ## Slices

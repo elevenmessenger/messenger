@@ -50,7 +50,7 @@ ops — the operator command surface
   ./deploy/ops homepush <status|configure|verify> [--dev] [--rotate] [--rotate-vapid]
                                         home's approval pushes: relay token + VAPID
                                         pair into home's env (configure: own terminal)
-  ./deploy/ops cloud carloku <status|configure|creation|drill|push-backfill> [--provision] [--rotate]
+  ./deploy/ops cloud carloku <status|configure|creation|drill|push-backfill> [--provision|--bots] [--rotate]
                                         cloud on Carloku: plan push, creating/deleting spaces
                                         there, its pause, the drill, per-space push tokens
                                         (configure/creation/drill/backfill: own terminal)

@@ -211,6 +211,22 @@ private — is `docs/secrets-vault.md`.
   your own terminal; it mints with your carlos login, writes the note,
   installs, restarts, and confirms. *Revoke*: `carlos services revoke
   --account eleven cloud-plan-push`.
+- 🤖 **Carloku bots credentials** (`LCHAT_CARLOKU_BOTS_TOKEN`,
+  `LCHAT_CARLOKU_BOTS_PROVISION_TOKEN`): cloud's "cloud-bots-config" (role
+  `operate`) and "cloud-bots-provision" (role `instance`), both bound to app
+  `eleven-bots`. On a Carloku space's AI opt-in, cloud seals the Eleven
+  invite the space minted into that app's default bundle and creates the
+  space's sidecar (`docs/cloud-on-carloku.md § AI opt-in`). *Blast radius*:
+  config writes the `eleven-bots` bundle (it can replace or unset the sealed
+  `ANTHROPIC_API_KEY` and every invite there, and restart the bot sidecars,
+  but can't read a sealed value back); provision creates, reads and deletes
+  bot sidecars. No message content, no member keys (bot keys live in each
+  sidecar's own database), no other app. *Lives*: two lines in the
+  Bitwarden `cloud.env` note, and in cloud's settings (the `cloud` bundle on
+  `eleven-cloud`, sealed). *Provision / rotate*: `./deploy/ops cloud carloku
+  configure --bots [--rotate] --apply` in your own terminal. *Revoke*:
+  `configure --bots --off --apply` (takes them out of the note and cloud's
+  settings, then revokes both).
 - Kept alongside but **not secrets**: `LCHAT_STRIPE_PRICES` (the price book —
   price ids are public by the time Checkout renders) and
   `LCHAT_STRIPE_PORTAL_CONFIG` (a portal configuration id).
