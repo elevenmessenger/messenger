@@ -168,6 +168,9 @@ type cloudServer struct {
 	creationPaused bool
 	// push mints and revokes per-space push relay tokens; nil = not configured.
 	push *pushRelay
+	// bots provisions a Carloku space's bot sidecar on AI opt-in
+	// (cloud_carloku_bots.go); nil = off (no LCHAT_CARLOKU_BOTS_* tokens).
+	bots *carlokuBots
 	// Test seams for reaching a new space: its base URL, the client, and the
 	// readiness budget. Production: https://<host>, 15s requests, 90s, 2s.
 	spaceBaseFor func(host string) string
@@ -878,6 +881,13 @@ func runCloud(args []string) {
 	}
 	if s.carlokuProv, err = newCarlokuProvisionFromEnv(s.carloku); err != nil {
 		die("cloud: %v", err)
+	}
+	if s.bots, err = newCarlokuBotsFromEnv(); err != nil {
+		die("cloud: %v", err)
+	}
+	if s.bots != nil {
+		// ops cloud carloku configure --bots reads this line (deploy/ops-cloud.sh).
+		log.Printf("cloud: carloku bots on (app %s)", s.bots.prov.app)
 	}
 	s.carlokuChannel = envOr("LCHAT_CARLOKU_CHANNEL", "edge")
 	s.push = newPushRelayFromEnv()

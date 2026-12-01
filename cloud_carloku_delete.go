@@ -6,7 +6,8 @@ package main
 // instance record goes (the box stops serving it and keeps its parked copy,
 // which is the archive and keeps the hostname taken), then every key in its
 // bundle is unset (Carloku has no door to delete a bundle), then its push
-// relay token is revoked. The member delete, the reaper and self-reclaim all
+// relay token is revoked, then its bot sidecar on the bots app (if it opted
+// into AI) is retired. The member delete, the reaper and self-reclaim all
 // come through deleteSpace; anything else still goes to controld.
 
 import (
@@ -53,6 +54,7 @@ func (s *cloudServer) carlokuDelete(host string) error {
 		log.Printf("cloud: carloku delete %s: clear bundle: %v (inert; clear it by hand)", host, err)
 	}
 	s.revokePushTokens(host)
+	s.deleteBotSidecar(host)
 	log.Printf("cloud: carloku deleted %s (parked copy kept in the fleet bucket)", host)
 	return nil
 }

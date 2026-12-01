@@ -109,6 +109,11 @@ func runBotRun(args []string) {
 		path   string
 		invite string // one-time agent invite; consulted only when the session is absent
 		name   string // identity name stamped into a self-provisioned session
+		// optional: the path came from a CARLOS sidecar's own derivation,
+		// which always names both identities. One with neither a session nor
+		// an invite is simply not this space's (an AI opt-in provisions
+		// Eleven alone), so it is skipped rather than fatal.
+		optional bool
 	}
 	var ids []botIdentity
 	if args := fs.Args(); len(args) > 0 {
@@ -136,8 +141,10 @@ func runBotRun(args []string) {
 			{"LCHAT_ANNOUNCER_SESSION", "", "Announcer", "", ""},
 		} {
 			p := strings.TrimSpace(os.Getenv(src.session))
+			optional := false
 			if p == "" {
 				p = src.scSession // a CARLOS sidecar's own database (botsidecar.go)
+				optional = p != ""
 			}
 			if p != "" {
 				var invite string
@@ -147,7 +154,7 @@ func runBotRun(args []string) {
 				if invite == "" {
 					invite = src.scInvite
 				}
-				ids = append(ids, botIdentity{path: p, invite: invite, name: src.name})
+				ids = append(ids, botIdentity{path: p, invite: invite, name: src.name, optional: optional})
 			}
 		}
 		if len(ids) == 0 {
@@ -159,6 +166,10 @@ func runBotRun(args []string) {
 		sess, err := bot.EnsureSession(strings.TrimRight(*base, "/"), id.path, id.invite, id.name, log.Printf)
 		if err != nil {
 			die("bot run: %v", err)
+		}
+		if sess == nil && id.optional {
+			log.Printf("bot run: no %s session and no invite for it — this space doesn't have that bot; skipping", id.name)
+			continue
 		}
 		if sess == nil {
 			die("bot run: no session at %s — provision it first (lchat bot provision, or set the matching invite env var)", id.path)
@@ -219,6 +230,9 @@ func runBotRun(args []string) {
 				log.Printf("bot run: %s: %v", eng.Session.Name, err)
 			}
 		}(eng)
+	}
+	if len(engines) == 0 {
+		die("bot run: no identity to run at %s — no session and no invite for any of them", *base)
 	}
 	log.Printf("bot run: %d identity(ies) connecting to %s", len(engines), *base)
 	select {} // run until killed; each runtime reconnects on its own

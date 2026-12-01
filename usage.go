@@ -18,12 +18,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
 	"time"
+
+	"lchat/internal/e2ee"
 )
 
 // botUsageRow is the wire shape shared by both hops (sidecar → instance →
@@ -134,6 +137,16 @@ func meterSibling(meterURL, name string) string {
 // (#858). Fire-and-forget from setSettings: the attach is idempotent, a
 // failure only means the admin flips the toggle again (or asks), and a
 // self-hosted instance (no meter env) has no provisioner to ask.
+//
+// 🤖 The space mints its own Eleven invite and hands it over on this call
+// (docs/cloud-on-carloku.md § AI opt-in): on Carloku there is no controld
+// holding the space's admin token, so the space, which owns its roster, makes
+// the one-time agent invite itself. It's a fresh-identity invite (nothing
+// wrapped): the claim secret lets one bot join and generate its own keypair,
+// and unlocks no key. Cloud seals it into the bots app's settings straight
+// away. If the provisioner didn't take it (a router-box space, where controld
+// mints its own; a failure; an older cloud), the unclaimed bot member is
+// removed again, so the roster never keeps a ghost Eleven.
 func (s *Server) signalAIOptIn() {
 	if s.meterURL == "" || s.meterToken == "" {
 		return
@@ -142,23 +155,94 @@ func (s *Server) signalAIOptIn() {
 	if target == "" {
 		return
 	}
-	req, err := http.NewRequest("POST", target, nil)
+	invite, botUID, err := s.elevenInviteForOptIn()
+	if err != nil {
+		log.Printf("ai-optin: minting Eleven's invite: %v (asking without one)", err)
+	}
+	var body []byte
+	if invite != "" {
+		body, _ = json.Marshal(map[string]string{"eleven_invite": invite})
+	}
+	used := false
+	defer func() {
+		if botUID != "" && !used {
+			if err := s.db.removeUser(botUID); err != nil {
+				log.Printf("ai-optin: removing the unclaimed Eleven invite: %v", err)
+			}
+		}
+	}()
+	req, err := http.NewRequest("POST", target, bytes.NewReader(body))
 	if err != nil {
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+s.meterToken)
-	client := &http.Client{Timeout: 30 * time.Second}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("ai-optin: provisioner unreachable: %v", err)
 		return
 	}
 	defer resp.Body.Close()
+	var out struct {
+		InviteUsed bool   `json:"invite_used"`
+		Detail     string `json:"detail"`
+		Error      string `json:"error"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out)
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("ai-optin: provisioner answered HTTP %d", resp.StatusCode)
+		log.Printf("ai-optin: provisioner answered HTTP %d %s", resp.StatusCode, out.Error)
 		return
 	}
-	log.Printf("ai-optin: sidecar requested from the provisioner")
+	used = out.InviteUsed
+	log.Printf("ai-optin: sidecar requested from the provisioner (%s)", out.Detail)
+}
+
+// elevenInviteForOptIn mints the one-time agent invite for this space's
+// Eleven, unless it already has one that joined. A never-claimed Eleven left
+// by an earlier attempt is removed first, so retries don't pile up bot
+// members. Returns the invite secret and the new bot's user id ("" for both
+// when no invite is needed, or bots are turned off for the space).
+func (s *Server) elevenInviteForOptIn() (secret, uid string, err error) {
+	joined, pending, err := s.db.agentsLabelled(elevenIdentity.label)
+	if err != nil || joined {
+		return "", "", err
+	}
+	for _, id := range pending {
+		if err := s.db.removeUser(id); err != nil {
+			return "", "", err
+		}
+	}
+	if !s.db.botsEnabled() {
+		return "", "", nil
+	}
+	secret, err = e2ee.RandomSecret()
+	if err != nil {
+		return "", "", err
+	}
+	inv, err := e2ee.DeriveInvite(secret)
+	if err != nil {
+		return "", "", err
+	}
+	// The same rows POST /api/admin/key-invites writes for add-bot's mint
+	// (mintAgentInvite): an agent user with Eleven's catalog entry, and its
+	// fresh-identity invite.
+	if uid, err = s.db.createUser(elevenIdentity.label); err != nil {
+		return "", "", err
+	}
+	if err = s.db.setUserAgent(uid); err == nil {
+		err = s.db.setBotConfig(uid, "", "", "", "mention", elevenIdentity.desc, true)
+	}
+	if err == nil {
+		err = s.db.createKeyInvite(inv.ID, uid, "", inv.ClaimHash, 0)
+	}
+	if err != nil {
+		_ = s.db.removeUser(uid)
+		return "", "", err
+	}
+	return secret, uid, nil
 }
 
 // relayUsage forwards a validated report to the cloud ledger and returns the

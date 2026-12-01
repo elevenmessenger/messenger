@@ -101,6 +101,8 @@ func (s *cloudServer) meterOnce() (metered int) {
 		}
 	}
 	bundles := s.carlokuBundles() // moved spaces, by label (cloud_carloku.go)
+	// Spent Eleven invites leave the bots bundle (cloud_carloku_bots.go).
+	s.sweepBotInvites(time.Now())
 	for _, sp := range spaces {
 		st, err := s.spaceStats(sp.ID, sp.Host)
 		if err != nil {

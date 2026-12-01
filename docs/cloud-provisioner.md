@@ -712,4 +712,8 @@ elevenbox unit stays, disabled, as the rollback. Details:
   wake, and its sweep adopts an already-awake child within seconds. Meter
   tokens are now also minted eagerly at create, so a fresh space can opt in
   during onboarding without waiting for the sweep.
+  🤖 For a space on Carloku there is no controld: the space mints its own
+  Eleven invite and sends it on the same call, and cloud seals it into the
+  `eleven-bots` app and creates the sidecar there
+  (`docs/cloud-on-carloku.md § AI opt-in`).
 - **Multi-box placement** — a cloud front choosing among several router boxes.

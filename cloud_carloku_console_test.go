@@ -27,7 +27,10 @@ type consoleFake struct {
 	envelopes map[string]map[string]string // bundle → key → envelope
 	versions  map[string]int
 	instances map[string]string // host → environment
-	full      bool              // instance create answers 503
+	sidecars  map[string]bool   // sidecar name → exists
+	taken     map[string]bool   // sidecar names that hold a deleted one's data
+	full      bool              // instance and sidecar creates answer 503
+	app       string
 	opTok     string
 	instTok   string
 	log       []string
@@ -35,14 +38,22 @@ type consoleFake struct {
 
 func newConsoleFake(t *testing.T) (*consoleFake, *httptest.Server) {
 	t.Helper()
+	return newConsoleFakeApp(t, "eleven")
+}
+
+// newConsoleFakeApp is the fake for another app of the same account (the
+// bots app, for the AI opt-in).
+func newConsoleFakeApp(t *testing.T, app string) (*consoleFake, *httptest.Server) {
+	t.Helper()
 	priv, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &consoleFake{priv: priv, account: "bdr", bundles: map[string]map[string]carlokuVar{},
 		envelopes: map[string]map[string]string{}, versions: map[string]int{},
-		instances: map[string]string{}, opTok: "op-tok", instTok: "inst-tok"}
-	const base = "/api/cli/apps/bdr/eleven"
+		instances: map[string]string{}, sidecars: map[string]bool{}, taken: map[string]bool{},
+		opTok: "op-tok", instTok: "inst-tok", app: app}
+	base := "/api/cli/apps/bdr/" + app
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+base+"/config", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -87,7 +98,7 @@ func newConsoleFake(t *testing.T) (*consoleFake, *httptest.Server) {
 			writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "bundle moved", "version": f.ver(env)})
 			return
 		}
-		sealer, _ := newCarlokuSealer(base64.StdEncoding.EncodeToString(f.priv.PublicKey().Bytes()), f.account, "eleven")
+		sealer, _ := newCarlokuSealer(base64.StdEncoding.EncodeToString(f.priv.PublicKey().Bytes()), f.account, f.app)
 		for k, v := range body.Set {
 			if v["kind"] == "secret" && (v["sealed_to"] != sealer.fingerprint() || v["value"] != "") {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": k + " sealed wrong"})
@@ -153,6 +164,54 @@ func newConsoleFake(t *testing.T) (*consoleFake, *httptest.Server) {
 		f.log = append(f.log, "delete "+r.PathValue("host"))
 		writeJSON(w, http.StatusOK, map[string]any{"result": "deleted"})
 	})
+	// The sidecar doors (apisidecars.go): instance role, create-only.
+	mux.HandleFunc("GET "+base+"/sidecars/{name}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !f.auth(w, r, f.instTok) {
+			return
+		}
+		if !f.sidecars[r.PathValue("name")] {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"name": r.PathValue("name")})
+	})
+	mux.HandleFunc("POST "+base+"/sidecars", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !f.auth(w, r, f.instTok) {
+			return
+		}
+		var body struct{ Name, Channel, Region string }
+		json.NewDecoder(r.Body).Decode(&body)
+		switch {
+		case f.full:
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "plan cap", "code": "cap"})
+		case f.sidecars[body.Name]:
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "sidecar " + body.Name + " already exists"})
+		case f.taken[body.Name]:
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "the name " + body.Name + " still holds data from a deleted sidecar"})
+		default:
+			f.sidecars[body.Name] = true
+			f.log = append(f.log, "sidecar "+body.Name+" ch="+body.Channel)
+			writeJSON(w, http.StatusCreated, map[string]any{"name": body.Name})
+		}
+	})
+	mux.HandleFunc("DELETE "+base+"/sidecars/{name}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !f.auth(w, r, f.instTok) {
+			return
+		}
+		if !f.sidecars[r.PathValue("name")] {
+			http.NotFound(w, r)
+			return
+		}
+		delete(f.sidecars, r.PathValue("name"))
+		f.log = append(f.log, "unsidecar "+r.PathValue("name"))
+		writeJSON(w, http.StatusOK, map[string]any{"result": "deleted"})
+	})
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 	return f, ts
@@ -182,12 +241,12 @@ func (f *consoleFake) opened(t *testing.T, env, key string) string {
 	if e == "" {
 		t.Fatalf("%s has no sealed %s", env, key)
 	}
-	return openTestEnvelope(t, f.priv, f.account, "eleven", e)
+	return openTestEnvelope(t, f.priv, f.account, f.app, e)
 }
 
 func (f *consoleFake) clients(ts *httptest.Server) (op, inst *carlokuClient) {
 	mk := func(tok string) *carlokuClient {
-		return &carlokuClient{base: ts.URL, account: "bdr", app: "eleven", token: tok, http: ts.Client()}
+		return &carlokuClient{base: ts.URL, account: "bdr", app: f.app, token: tok, http: ts.Client()}
 	}
 	return mk(f.opTok), mk(f.instTok)
 }
