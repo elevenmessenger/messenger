@@ -270,6 +270,7 @@ public enum HomeSync {
             if inst.isStarred { e["starred"] = true } else { e.removeValue(forKey: "starred") }
             if inst.isArchived { e["archived"] = true } else { e.removeValue(forKey: "archived") }
             var creds = (e["credentials"] as? [String: Any]) ?? [:]
+            PQSeedCarry.patch(&creds, with: inst) // before the identity fields change
             creds["token"] = inst.deviceToken
             creds["userPub"] = inst.userPub
             creds["userPriv"] = inst.userPriv

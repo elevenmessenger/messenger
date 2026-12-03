@@ -20,6 +20,11 @@ func TestKeepSeed(t *testing.T) {
 	if got := KeepSeed(id("SEED"), id("MINE")); got.UserPqPriv != "MINE" {
 		t.Fatalf("incoming seed overwritten: %+v", got)
 	}
+	// A sibling device: its own token, the same keypair.
+	sibling := &Session{Token: "other-device", UserPub: "P", UserPriv: "K"}
+	if got := KeepSeed(id("SEED"), sibling); got.UserPqPriv != "SEED" {
+		t.Fatalf("sibling device dropped the seed: %+v", got)
+	}
 	other := &Session{Token: "t", UserPub: "P2", UserPriv: "K2"}
 	if got := KeepSeed(id("SEED"), other); got.UserPqPriv != "" {
 		t.Fatalf("a different identity inherited a seed: %+v", got)

@@ -29,12 +29,16 @@ public struct HomeVault {
             public var userPub: String
             public var userPriv: String
             public var name: String?
+            // The post-quantum seed, when the member has one (SavedInstance.userPqPriv).
+            public var userPqPriv: String?
 
-            public init(token: String, userPub: String, userPriv: String, name: String? = nil) {
+            public init(token: String, userPub: String, userPriv: String, name: String? = nil,
+                        userPqPriv: String? = nil) {
                 self.token = token
                 self.userPub = userPub
                 self.userPriv = userPriv
                 self.name = name
+                self.userPqPriv = userPqPriv
             }
         }
 

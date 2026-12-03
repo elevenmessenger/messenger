@@ -254,7 +254,7 @@ final class AppState: ObservableObject {
                 groupName: s.name ?? "",
                 starred: s.isStarred ? true : nil,
                 archived: s.isArchived ? true : nil,
-                addedAt: Date().timeIntervalSince1970 * 1000))
+                addedAt: Date().timeIntervalSince1970 * 1000, userPqPriv: creds.userPqPriv))
         }
         applyVault(contents.servers.map {
             (url: $0.url, starred: $0.isStarred, archived: $0.isArchived, name: $0.name)
