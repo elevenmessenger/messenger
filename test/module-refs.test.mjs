@@ -30,10 +30,10 @@ const ALLOW = {
   // homestate.js: `state`'s get/set accessor names (get token() …), which
   // the scanner reads as bare references.
   "homestate.js": ["token", "dek", "credId"],
-  // home.js: later names in `const google = $(…), microsoft = $(…)` and
+  // homedoors.js: later names in `const google = $(…), microsoft = $(…)` and
   // `const apple = $(…), email = $(…), passkey = $(…)`; the scanner reads
   // only initializer-free multi-declarator lists.
-  "home.js": ["microsoft", "passkey"],
+  "homedoors.js": ["microsoft", "passkey"],
   "media.js": ["ch", "dims", "dur", "frame", "poster", "kept", "ignore", "no", "undecodable"],
 };
 
@@ -102,7 +102,7 @@ for (const name of MODULES) {
 // 🤖 The home page's modules (docs/home-modules.md), split out of home.js by
 // the same verbatim method, and home.js itself: each slice removes imports
 // from it, and this is what catches one removed too many.
-const HOME_MODULES = ["home", "homestate", "homeverbs", "homearchive", "homespaces", "homebilling", "homephrase", "homedevices", "homemethods", "homeaddmethod", "homecombine"];
+const HOME_MODULES = ["home", "homestate", "homeverbs", "homearchive", "homespaces", "homebilling", "homephrase", "homedevices", "homemethods", "homeaddmethod", "homecombine", "homedoors"];
 for (const name of HOME_MODULES) {
   test(`home/web/static/${name}.js has no unresolved references`, () => {
     const unresolved = scan(name, "home/web/static");
