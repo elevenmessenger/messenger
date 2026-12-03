@@ -211,7 +211,7 @@ export async function wrapThreadKey(threadKeyB64, recipientPubB64) {
 // ignores it, so callers can pass it unconditionally.
 export async function unwrapThreadKey(wrappedB64, privKeyB64, pqPrivB64) {
   const buf = b64urlToBytes(wrappedB64);
-  if (buf[0] === HYBRID_V1) return bytesToB64url(await openHybrid(buf, privKeyB64, pqPrivB64));
+  if (buf[0] === HYBRID_V2) return bytesToB64url(await openHybrid(buf, privKeyB64, pqPrivB64));
   const ephPub = await crypto.subtle.importKey("raw", buf.slice(0, 65), EC, false, []);
   const priv = await crypto.subtle.importKey("pkcs8", b64urlToBytes(privKeyB64), EC, false, ["deriveBits"]);
   const aes = await eciesKey(priv, ephPub);
@@ -245,7 +245,7 @@ export async function sealForPub(recipientPubB64, obj) {
 // with unwrapThreadKey, pqPrivB64 is only consulted for a hybrid blob.
 export async function openSealed(sealedB64, privKeyB64, pqPrivB64) {
   const buf = b64urlToBytes(sealedB64);
-  if (buf[0] === HYBRID_V1) {
+  if (buf[0] === HYBRID_V2) {
     return JSON.parse(new TextDecoder().decode(await openHybrid(buf, privKeyB64, pqPrivB64)));
   }
   const ephPub = await crypto.subtle.importKey("raw", buf.slice(0, 65), EC, false, []);
@@ -257,13 +257,13 @@ export async function openSealed(sealedB64, privKeyB64, pqPrivB64) {
 
 // ---- post-quantum hybrid wrap (see docs/pq-key-wrap.md) -----------------
 // 🤖 The same job as wrapThreadKey/sealForPub, but the wrapping key comes from
-// BOTH an ephemeral P-256 ECDH and an ML-KEM-768 encapsulation, so opening a
+// BOTH an ephemeral P-256 ECDH and an ML-KEM-1024 encapsulation, so opening a
 // stored blob needs both problems broken, not just elliptic curves. Wire shape:
 //
-//   0x01 || ephPub(65) || kemCt(1088) || iv(12) || ciphertext+tag
+//   0x02 || ephPub(65) || kemCt(1568) || iv(12) || ciphertext+tag
 //
 // key = HKDF-SHA256(ikm = kemSecret || ecdhSecret || ephPub || recipientEcPub,
-//                   salt = "", info = "lchat-hybrid-wrap-v1")
+//                   salt = "", info = "lchat-hybrid-wrap-v2")
 // and the whole header (version, ephPub, kemCt) is the AES-GCM AAD.
 //
 // The leading byte is what lets old and new blobs sit side by side: a classic
@@ -275,23 +275,27 @@ export async function openSealed(sealedB64, privKeyB64, pqPrivB64) {
 //
 // ML-KEM keys: the private key is the 64-byte FIPS 203 seed (d || z), the
 // form Go's crypto/mlkem and CryptoKit also take, so one base64url string
-// moves between platforms; the public key is the 1184-byte encapsulation key.
+// moves between platforms; the public key is the 1568-byte encapsulation key.
 // The ML-KEM code loads lazily so pages that never touch a hybrid blob don't
 // pay for it.
+//
+// Version 0x01 (the same shape over ML-KEM-768) shipped as a reader only and
+// was never written; it moved to ML-KEM-1024 before any blob existed
+// (docs/pq-key-wrap.md § Parameters). 0x01 is retired, never reused.
 
-const HYBRID_V1 = 0x01;
-const HYBRID_INFO = "lchat-hybrid-wrap-v1";
-const KEM_CT_LEN = 1088;
+const HYBRID_V2 = 0x02;
+const HYBRID_INFO = "lchat-hybrid-wrap-v2";
+const KEM_CT_LEN = 1568;
 const HYBRID_HEADER_LEN = 1 + 65 + KEM_CT_LEN;
 
 let mlkemMod;
 async function mlkem() {
   mlkemMod ??= import("./vendor/mlkem.js");
-  return (await mlkemMod).ml_kem768;
+  return (await mlkemMod).ml_kem1024;
 }
 
 // generatePqKeypair returns { publicKey, privateKey } as base64url (the
-// 1184-byte encapsulation key / the 64-byte seed).
+// 1568-byte encapsulation key / the 64-byte seed).
 export async function generatePqKeypair() {
   const kem = await mlkem();
   const seed = crypto.getRandomValues(new Uint8Array(64));
@@ -325,7 +329,7 @@ async function sealHybrid(pt, recipientPubB64, recipientPqPubB64) {
   const ecdh = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: recipient }, eph.privateKey, 256));
   const { cipherText, sharedSecret } = (await mlkem()).encapsulate(b64urlToBytes(recipientPqPubB64));
   const header = new Uint8Array(HYBRID_HEADER_LEN);
-  header[0] = HYBRID_V1;
+  header[0] = HYBRID_V2;
   header.set(ephPub, 1);
   header.set(cipherText, 66);
   const aes = await hybridKey(sharedSecret, ecdh, ephPub, recipientRaw);

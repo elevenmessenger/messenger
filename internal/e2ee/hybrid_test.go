@@ -120,7 +120,7 @@ func TestHybridClassicStillOpensAndTamperFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	buf, _ := B64uDecode(hybrid)
-	if buf[0] != hybridV1 || len(buf) != hybridHeaderLen+12+32+16 {
+	if buf[0] != hybridV2 || len(buf) != hybridHeaderLen+12+32+16 {
 		t.Fatalf("hybrid shape: first byte %#x, len %d", buf[0], len(buf))
 	}
 	for _, at := range []int{40, 500, hybridHeaderLen - 1, len(buf) - 1} {

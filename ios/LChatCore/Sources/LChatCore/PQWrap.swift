@@ -5,12 +5,12 @@ import Foundation
 // crypto.js's "post-quantum hybrid wrap" section and internal/e2ee/hybrid.go,
 // byte for byte (docs/pq-key-wrap.md):
 //
-//   blob = 0x01 || ephPub(65) || kemCt(1088) || iv(12) || ciphertext || tag(16)
+//   blob = 0x02 || ephPub(65) || kemCt(1568) || iv(12) || ciphertext || tag(16)
 //   key  = HKDF-SHA256(ikm  = kemSecret || ecdhSecret || ephPub || recipientEcPub,
-//                      salt = "", info = "lchat-hybrid-wrap-v1")
-//   AAD  = the 1154-byte header (version, ephPub, kemCt)
+//                      salt = "", info = "lchat-hybrid-wrap-v2")
+//   AAD  = the 1634-byte header (version, ephPub, kemCt)
 //
-// Opening needs both the member's P-256 private key and their ML-KEM-768 key,
+// Opening needs both the member's P-256 private key and their ML-KEM-1024 key,
 // so a break of elliptic curves alone doesn't open stored wraps. The ML-KEM
 // private key is the 64-byte FIPS 203 seed — the form CryptoKit, Go's
 // crypto/mlkem and noble (web) share, so the same base64url string moves
@@ -18,11 +18,11 @@ import Foundation
 // (PQWrapVectorTests).
 //
 // ECIES's openers dispatch here on the leading byte: a classic blob always
-// starts 0x04 (an uncompressed P-256 point), a hybrid one 0x01.
+// starts 0x04 (an uncompressed P-256 point), a hybrid one 0x02.
 public enum PQWrap {
-    static let version: UInt8 = 0x01
-    private static let info = Data("lchat-hybrid-wrap-v1".utf8)
-    private static let kemCtLen = 1088
+    static let version: UInt8 = 0x02
+    private static let info = Data("lchat-hybrid-wrap-v2".utf8)
+    private static let kemCtLen = 1568
     static let headerLen = 1 + 65 + kemCtLen
 
     public enum Failure: Error {
@@ -30,10 +30,10 @@ public enum PQWrap {
         case noPQKey
     }
 
-    /// A fresh ML-KEM-768 keypair as base64url: (1184-byte public key,
+    /// A fresh ML-KEM-1024 keypair as base64url: (1568-byte public key,
     /// 64-byte seed) — crypto.js generatePqKeypair's shape.
     public static func generateKeypair() throws -> (pub: String, seed: String) {
-        let priv = try MLKEM768.PrivateKey()
+        let priv = try MLKEM1024.PrivateKey()
         return (priv.publicKey.rawRepresentation.base64urlEncodedString(),
                 priv.seedRepresentation.base64urlEncodedString())
     }
@@ -43,9 +43,9 @@ public enum PQWrap {
         try privateKey(seedB64).publicKey.rawRepresentation.base64urlEncodedString()
     }
 
-    private static func privateKey(_ seedB64: String) throws -> MLKEM768.PrivateKey {
+    private static func privateKey(_ seedB64: String) throws -> MLKEM1024.PrivateKey {
         guard let seed = Data(base64urlEncoded: seedB64) else { throw CryptoError.badKey }
-        return try MLKEM768.PrivateKey(seedRepresentation: seed, publicKey: nil)
+        return try MLKEM1024.PrivateKey(seedRepresentation: seed, publicKey: nil)
     }
 
     private static func key(kemSecret: SymmetricKey, ecdhSecret: SharedSecret,
@@ -65,7 +65,7 @@ public enum PQWrap {
               let pqRaw = Data(base64urlEncoded: recipientPQPubB64) else { throw CryptoError.badWrap }
         do {
             let recipient = try P256.KeyAgreement.PublicKey(x963Representation: recipientRaw)
-            let pqPub = try MLKEM768.PublicKey(rawRepresentation: pqRaw)
+            let pqPub = try MLKEM1024.PublicKey(rawRepresentation: pqRaw)
             let eph = P256.KeyAgreement.PrivateKey()
             let ecdh = try eph.sharedSecretFromKeyAgreement(with: recipient)
             let kem = try pqPub.encapsulate()
@@ -94,7 +94,7 @@ public enum PQWrap {
         try sealBytes(bytes, recipientPubB64: recipientPubB64, recipientPQPubB64: recipientPQPubB64)
     }
 
-    /// Opens a hybrid blob (already base64url-decoded, leading 0x01). Throws
+    /// Opens a hybrid blob (already base64url-decoded, leading 0x02). Throws
     /// `Failure.noPQKey` when there's no ML-KEM key, so callers can tell "this
     /// device hasn't been given its post-quantum key" from a corrupt blob.
     static func open(blob: Data, priv: P256.KeyAgreement.PrivateKey, pqSeedB64: String?) throws -> Data {

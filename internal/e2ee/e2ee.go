@@ -10,7 +10,7 @@
 //     key = HKDF-SHA256(ECDH(eph, recipient), salt="", info="lchat-thread-wrap").
 //   - Invites:             id / wrapKey / claimSecret each HKDF-derived from the
 //     link-fragment secret T with domain-separated info strings.
-//   - Hybrid (post-quantum) wrap: 0x01 || ephPub || ML-KEM ct || iv || ct —
+//   - Hybrid (post-quantum) wrap: 0x02 || ephPub || ML-KEM ct || iv || ct —
 //     see hybrid.go and docs/pq-key-wrap.md.
 //
 // Compatibility is pinned by testdata/vectors.json, generated from crypto.js
@@ -291,14 +291,14 @@ func sealTo(recipientPubB64 string, pt []byte) (string, error) {
 	return B64uEncode(append(eph.PublicKey().Bytes(), body...)), nil
 }
 
-// openFrom opens either wire shape: a hybrid blob (leading 0x01, hybrid.go)
+// openFrom opens either wire shape: a hybrid blob (leading 0x02, hybrid.go)
 // needs pqPrivB64; a classic one (leading 0x04, the P-256 point) ignores it.
 func openFrom(sealedB64, privKeyB64, pqPrivB64 string) ([]byte, error) {
 	buf, err := B64uDecode(sealedB64)
 	if err != nil {
 		return nil, err
 	}
-	if len(buf) > 0 && buf[0] == hybridV1 {
+	if len(buf) > 0 && buf[0] == hybridV2 {
 		return openHybrid(buf, privKeyB64, pqPrivB64)
 	}
 	if len(buf) < 65+12 {

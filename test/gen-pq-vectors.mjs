@@ -1,5 +1,5 @@
 // 🤖 Generates internal/e2ee/testdata/pq-vectors.json from web/static/crypto.js
-// — the cross-platform contract for the hybrid (P-256 + ML-KEM-768) key wrap
+// — the cross-platform contract for the hybrid (P-256 + ML-KEM-1024) key wrap
 // (docs/pq-key-wrap.md). Every blob was produced by the code the browser runs;
 // Go (internal/e2ee) and Swift (LChatCore) must open all of them, and
 // test/pqwrap.test.mjs re-opens them in JS.
@@ -10,7 +10,7 @@
 //
 // Not part of `npm test` (vectors are committed). Regenerate only after a
 // deliberate wire-format change — which, for a format other clients already
-// read, means a NEW version byte, never an edit to v1:
+// read, means a NEW version byte, never an edit to v2:
 //
 //   node test/gen-pq-vectors.mjs   # then: go test ./internal/e2ee && npm test
 //
@@ -25,17 +25,17 @@ import {
 const OUT = new URL("../internal/e2ee/testdata/pq-vectors.json", import.meta.url);
 
 const vectors = {
-  _format: "0x01 || ephPub(65) || kemCt(1088) || iv(12) || ct+tag; " +
-    "key = HKDF-SHA256(kemSS || ecdhSS || ephPub || recipientEcPub, salt=\"\", info=\"lchat-hybrid-wrap-v1\"); " +
-    "AAD = the 1154-byte header. ML-KEM-768 private key = 64-byte FIPS 203 seed (d||z).",
+  _format: "0x02 || ephPub(65) || kemCt(1568) || iv(12) || ct+tag; " +
+    "key = HKDF-SHA256(kemSS || ecdhSS || ephPub || recipientEcPub, salt=\"\", info=\"lchat-hybrid-wrap-v2\"); " +
+    "AAD = the 1634-byte header. ML-KEM-1024 private key = 64-byte FIPS 203 seed (d||z).",
   pqKeys: [],
   threadWraps: [],
   seals: [],
 };
 
-// Seed → public key pins: any implementation must derive the same 1184-byte
+// Seed → public key pins: any implementation must derive the same 1568-byte
 // encapsulation key from the same seed (catches a d/z swap or the expanded
-// 2400-byte secret-key form sneaking in).
+// 3168-byte expanded secret-key form sneaking in).
 for (let i = 0; i < 2; i++) {
   const kp = await generatePqKeypair();
   vectors.pqKeys.push({ seed: kp.privateKey, publicKey: kp.publicKey });

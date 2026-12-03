@@ -3,13 +3,13 @@ package e2ee
 // 🤖 The hybrid (post-quantum) key wrap — crypto.js's "post-quantum hybrid
 // wrap" section, byte for byte (docs/pq-key-wrap.md):
 //
-//	0x01 || ephPub(65) || kemCt(1088) || iv(12) || ciphertext+tag
+//	0x02 || ephPub(65) || kemCt(1568) || iv(12) || ciphertext+tag
 //
 //	key = HKDF-SHA256(ikm = kemSecret || ecdhSecret || ephPub || recipientEcPub,
-//	                  salt = "", info = "lchat-hybrid-wrap-v1")
-//	AAD = the 1154-byte header (version, ephPub, kemCt)
+//	                  salt = "", info = "lchat-hybrid-wrap-v2")
+//	AAD = the 1634-byte header (version, ephPub, kemCt)
 //
-// Opening a blob needs both the member's P-256 private key and their ML-KEM-768
+// Opening a blob needs both the member's P-256 private key and their ML-KEM-1024
 // key, so a future break of elliptic curves alone doesn't open stored wraps.
 // The ML-KEM private key is the 64-byte FIPS 203 seed, the form crypto/mlkem,
 // noble (web) and CryptoKit share.
@@ -24,17 +24,17 @@ import (
 )
 
 const (
-	hybridV1        = 0x01
-	hybridInfo      = "lchat-hybrid-wrap-v1"
-	hybridHeaderLen = 1 + 65 + mlkem.CiphertextSize768
+	hybridV2        = 0x02
+	hybridInfo      = "lchat-hybrid-wrap-v2"
+	hybridHeaderLen = 1 + 65 + mlkem.CiphertextSize1024
 )
 
 // ErrNoPQKey is returned for a hybrid blob when no ML-KEM key was supplied —
 // the reader hasn't been given its post-quantum key yet.
 var ErrNoPQKey = errors.New("e2ee: hybrid wrap needs a post-quantum key")
 
-// PQKeypair is an ML-KEM-768 keypair as crypto.js generatePqKeypair returns
-// it: base64url encapsulation key (1184 bytes) and seed (64 bytes).
+// PQKeypair is an ML-KEM-1024 keypair as crypto.js generatePqKeypair returns
+// it: base64url encapsulation key (1568 bytes) and seed (64 bytes).
 type PQKeypair struct {
 	PublicKey  string
 	PrivateKey string
@@ -42,7 +42,7 @@ type PQKeypair struct {
 
 // GeneratePQKeypair mirrors crypto.js generatePqKeypair.
 func GeneratePQKeypair() (PQKeypair, error) {
-	dk, err := mlkem.GenerateKey768()
+	dk, err := mlkem.GenerateKey1024()
 	if err != nil {
 		return PQKeypair{}, err
 	}
@@ -61,12 +61,12 @@ func PQPublicFromPrivate(pqPrivB64 string) (string, error) {
 	return B64uEncode(dk.EncapsulationKey().Bytes()), nil
 }
 
-func parsePQPriv(pqPrivB64 string) (*mlkem.DecapsulationKey768, error) {
+func parsePQPriv(pqPrivB64 string) (*mlkem.DecapsulationKey1024, error) {
 	seed, err := B64uDecode(pqPrivB64)
 	if err != nil {
 		return nil, err
 	}
-	return mlkem.NewDecapsulationKey768(seed)
+	return mlkem.NewDecapsulationKey1024(seed)
 }
 
 func hybridKey(kemSecret, ecdhSecret, ephPub, recipientPub []byte) ([]byte, error) {
@@ -87,7 +87,7 @@ func sealHybrid(recipientPubB64, recipientPQPubB64 string, pt []byte) (string, e
 	if err != nil {
 		return "", err
 	}
-	ek, err := mlkem.NewEncapsulationKey768(ekRaw)
+	ek, err := mlkem.NewEncapsulationKey1024(ekRaw)
 	if err != nil {
 		return "", err
 	}
@@ -102,7 +102,7 @@ func sealHybrid(recipientPubB64, recipientPQPubB64 string, pt []byte) (string, e
 	kemSecret, kemCt := ek.Encapsulate()
 	ephPub := eph.PublicKey().Bytes()
 	header := make([]byte, 0, hybridHeaderLen)
-	header = append(header, hybridV1)
+	header = append(header, hybridV2)
 	header = append(header, ephPub...)
 	header = append(header, kemCt...)
 	key, err := hybridKey(kemSecret, ecdhSecret, ephPub, recipient.Bytes())
