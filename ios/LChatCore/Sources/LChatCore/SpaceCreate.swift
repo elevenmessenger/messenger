@@ -112,8 +112,9 @@ public enum SpaceClaim {
         // The wrapped payload (when present) decides the shape.
         // `name` is the hint a short link leaves out of its fragment
         // (docs/short-links.md); the fragment still wins when it has one.
-        struct InvitePayload: Decodable { let priv: String?; let pub: String?; let threadKey: String?; let name: String? }
+        struct InvitePayload: Decodable { let priv: String?; let pub: String?; let pqPriv: String?; let threadKey: String?; let name: String? }
         var keypair: (pub: String, priv: String)
+        var pqSeed: String? // add-device: the post-quantum seed, when the sender has one
         var wrappedSelf = "" // a DM invite's thread key, re-wrapped to us
         var suggested = ""   // add-device links carry the name in the fragment
         var addDevice = false // add-device re-registers an existing key: no new bind-MAC
@@ -124,6 +125,7 @@ public enum SpaceClaim {
             if let priv = payload.priv, let pub = payload.pub {
                 // Add-device: sign in as the existing identity.
                 keypair = (pub, priv)
+                pqSeed = payload.pqPriv
                 addDevice = true
                 suggested = suggestedName(fromFragment: joinURL.fragment ?? "")
                     ?? payload.name.map { String($0.prefix(64)) }.flatMap { $0.isEmpty ? nil : $0 }
@@ -167,7 +169,7 @@ public enum SpaceClaim {
 
         var inst = SavedInstance(origin: origin, deviceToken: token,
                                  screenName: screenName,
-                                 userPub: keypair.pub, userPriv: keypair.priv)
+                                 userPub: keypair.pub, userPriv: keypair.priv, userPqPriv: pqSeed)
         // A roster read straight after registering the key can miss us; an
         // empty id would skip the welcome thread below for good (nothing
         // re-arms it — #1376's "no welcome, everyone is Someone"), so give

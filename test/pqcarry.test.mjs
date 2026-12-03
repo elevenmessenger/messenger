@@ -16,6 +16,12 @@ test("an older device re-saving the same identity keeps the saved seed", () => {
   assert.equal(out.credentials.userPriv, "K");
 });
 
+test("a sibling device (own token, same keypair) re-saving keeps the seed", () => {
+  const out = keepSavedSeed(entry({ ...id, userPqPriv: "SEED" }), entry({ ...id, token: "other-device" }));
+  assert.equal(out.credentials.userPqPriv, "SEED");
+  assert.equal(out.credentials.token, "other-device");
+});
+
 test("keepSavedSeed doesn't mutate, and leaves other cases alone", () => {
   const incoming = entry({ ...id });
   keepSavedSeed(entry({ ...id, userPqPriv: "SEED" }), incoming);

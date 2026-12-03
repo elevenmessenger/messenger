@@ -572,6 +572,7 @@ final class MacAppState: ObservableObject {
             // Especially addedAt: a page-load extraction is not a deliberate
             // add, so it must not re-arm the entry against a removal tombstone.
             inst.addedAt = instances[i].addedAt
+            inst = inst.keepingSeed(from: instances[i]) // the post-quantum seed too
             guard instances[i] != inst else { return }
             instances[i] = inst
         } else {
@@ -783,9 +784,10 @@ final class MacAppState: ObservableObject {
                                      userPub: creds.userPub, userPriv: creds.userPriv,
                                      groupName: s.name ?? "",
                                      starred: s.isStarred ? true : nil,
-                                     archived: s.isArchived ? true : nil)
+                                     archived: s.isArchived ? true : nil, userPqPriv: creds.userPqPriv)
             if let i = instances.firstIndex(where: { $0.origin == s.url }) {
                 inst.myUserId = instances[i].myUserId
+                inst = inst.keepingSeed(from: instances[i]) // an older vault copy keeps ours
                 if inst.groupName.isEmpty { inst.groupName = instances[i].groupName }
                 inst.addedAt = instances[i].addedAt
                 instances[i] = inst

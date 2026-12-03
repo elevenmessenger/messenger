@@ -645,7 +645,7 @@ final class MacHomeSignIn: ObservableObject {
                     starred: inst.isStarred ? true : nil,
                     archived: inst.isArchived ? true : nil,
                     credentials: .init(token: inst.deviceToken, userPub: inst.userPub,
-                                       userPriv: inst.userPriv, name: inst.screenName))
+                                       userPriv: inst.userPriv, name: inst.screenName, userPqPriv: inst.userPqPriv))
             }
             let sealed = try HomeVault.sealFresh(HomeVault.Contents(v: 1, servers: servers),
                                                  credentialID: result.credentialID,

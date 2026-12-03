@@ -12,10 +12,12 @@ function creds(entry) {
   return (entry && entry.credentials) || {};
 }
 
-// sameIdentity: both entries hold the same P-256 credentials.
+// sameIdentity: both entries hold the same P-256 keypair. Not the token:
+// each of a member's devices signs in with its own, and the saved entry
+// carries whichever device saved last.
 function sameIdentity(a, b) {
   const x = creds(a), y = creds(b);
-  return !!x.userPriv && x.token === y.token && x.userPub === y.userPub && x.userPriv === y.userPriv;
+  return !!x.userPriv && x.userPub === y.userPub && x.userPriv === y.userPriv;
 }
 
 // keepSavedSeed returns `incoming`, with the saved entry's seed copied in when

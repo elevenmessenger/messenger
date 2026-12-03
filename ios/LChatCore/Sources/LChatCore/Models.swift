@@ -12,6 +12,10 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
     public var screenName: String    // our display name in this instance
     public var userPub: String       // base64url raw (uncompressed) P-256 public key
     public var userPriv: String      // base64url PKCS#8 private key — Keychain only
+    // The member's post-quantum seed (base64url), the second key a hybrid
+    // wrap needs (docs/pq-key-wrap.md). Optional: absent until minted, and
+    // older saved lists decode without it. Keychain only, like userPriv.
+    public var userPqPriv: String?
     public var myUserId: String = "" // our roster user_id, resolved on first roster load
     public var groupName: String = ""// cached instance name, for the switcher row
     // Whether this space is starred — it populates the rail; the rest collapse
@@ -35,12 +39,13 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
     public init(origin: String, deviceToken: String, screenName: String,
                 userPub: String, userPriv: String,
                 myUserId: String = "", groupName: String = "", starred: Bool? = nil,
-                archived: Bool? = nil, addedAt: Double? = nil) {
+                archived: Bool? = nil, addedAt: Double? = nil, userPqPriv: String? = nil) {
         self.origin = origin
         self.deviceToken = deviceToken
         self.screenName = screenName
         self.userPub = userPub
         self.userPriv = userPriv
+        self.userPqPriv = userPqPriv
         self.myUserId = myUserId
         self.groupName = groupName
         self.starred = starred

@@ -13,7 +13,9 @@ func KeepSeed(prev, next *Session) *Session {
 	if prev == nil || next == nil || prev.UserPqPriv == "" || next.UserPqPriv != "" {
 		return next
 	}
-	if prev.Token != next.Token || prev.UserPub != next.UserPub || prev.UserPriv != next.UserPriv {
+	// Same keypair, not same token: each of a member's devices has its own
+	// token, and a vault entry carries whichever device saved last.
+	if prev.UserPub != next.UserPub || prev.UserPriv != next.UserPriv {
 		return next
 	}
 	next.UserPqPriv = prev.UserPqPriv

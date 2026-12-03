@@ -626,7 +626,7 @@ final class HomeSignInModel: ObservableObject {
                 userPriv: creds.userPriv,
                 groupName: server.name ?? "",
                 starred: server.isStarred ? true : nil,
-                archived: server.isArchived ? true : nil
+                archived: server.isArchived ? true : nil, userPqPriv: creds.userPqPriv
             ))
             added += 1
         }
@@ -650,7 +650,7 @@ final class HomeSignInModel: ObservableObject {
                 starred: inst.isStarred ? true : nil,
                 archived: inst.isArchived ? true : nil,
                 credentials: .init(token: inst.deviceToken, userPub: inst.userPub,
-                                   userPriv: inst.userPriv, name: inst.screenName))
+                                   userPriv: inst.userPriv, name: inst.screenName, userPqPriv: inst.userPqPriv))
         }
     }
 
