@@ -72,6 +72,31 @@ boot wiring, about 700 lines. Slice 7's first module is over budget as
 listed, so it splits `method labels` (366 lines) into its own file if the
 moved code doesn't come in under 1,000.
 
+## Performance and memory: what the split buys
+
+Every home page load today fetches, parses and runs about **472 KB** of
+unminified JS up front: `home.js` plus its 16 static imports, whether the
+visitor is signing in, managing devices or deleting a space. Splitting by
+surface makes most of that optional:
+
+- **Lazy-load rarely used surfaces.** Modules for screens most visits never
+  open (archive and permanent delete, billing/upgrade/claim, combine your
+  accounts, approvals, making a phrase) load with dynamic `import()` the first
+  time their screen opens, not at boot. Boot keeps the session, the doors,
+  the spaces list and wiring. Still no build step: `import()` is plain ES.
+  Each slice says whether its module is eager or lazy, and why.
+- **`reset()` frees what it started.** home.js starts 20 timers and adds 154
+  listeners but has only 21 clears/removals. A module's `reset()`, which
+  sign-out calls, clears its timers, removes its document-level listeners
+  and drops its references to decrypted vault data, so a signed-out tab
+  doesn't keep them alive. Element-level listeners go away with their
+  elements and need nothing.
+- **Measure, don't assume.** Before slice 1, record a baseline on the dev
+  home server: JS bytes transferred and script evaluation time for a cold
+  signed-out load and a signed-in load (DevTools Performance panel, or the
+  `PerformanceResourceTiming` entries), plus heap size after sign-in → sign-out.
+  Each lazy-loading slice re-measures and puts both numbers in its PR.
+
 ## Rules for a slice
 
 1. **Delete before moving.** Remove dead code in the section first.
