@@ -3161,3 +3161,28 @@ func TestSocketAdminNotice(t *testing.T) {
 		t.Fatalf("non-host db name should fall back: %q", got)
 	}
 }
+
+// 🤖 /static/ revalidates to a 304: no-cache plus a content-hash ETag
+// (internal/staticetag), so a reload doesn't re-download every script.
+func TestStaticAssetsRevalidateWithETag(t *testing.T) {
+	ts, _ := newTestServer(t)
+	res, err := http.Get(ts.URL + "/static/shell.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	tag := res.Header.Get("ETag")
+	if res.StatusCode != 200 || tag == "" || res.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("GET: status %d, ETag %q, Cache-Control %q", res.StatusCode, tag, res.Header.Get("Cache-Control"))
+	}
+	req, _ := http.NewRequest("GET", ts.URL+"/static/shell.js", nil)
+	req.Header.Set("If-None-Match", tag)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotModified {
+		t.Fatalf("revalidation: status %d, want 304", res.StatusCode)
+	}
+}

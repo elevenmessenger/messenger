@@ -1,0 +1,60 @@
+// 🤖 Package staticetag gives embedded static files a content-hash ETag.
+//
+// Why: the messenger and home servers serve /static/* with
+// "Cache-Control: no-cache" so a deploy takes effect without a hard reload.
+// no-cache means "revalidate before reuse", but files from an embed.FS have
+// no modification time and the file server sends no ETag, so there was
+// nothing to revalidate against: every page load downloaded every script in
+// full (about 600 KB uncompressed on the home page alone). With a
+// content-hash ETag the browser asks "still this?" and gets a bodiless 304
+// unless a deploy actually changed the file, which keeps the deploy
+// guarantee.
+//
+// The hash is of the file's bytes, computed once per path on first request
+// (an embed.FS never changes while the process runs). net/http's
+// ServeContent already answers If-None-Match from the ETag header the
+// handler sets, using weak comparison, so it still matches when a gzipping
+// edge proxy weakens the tag to W/"…".
+package staticetag
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+	"sync"
+)
+
+// Handler sets an ETag for the file the request names in fsys, then calls
+// next (normally http.FileServer(http.FS(fsys))). The request path is
+// interpreted the way the file server will: relative to fsys, after any
+// http.StripPrefix. Directories and missing files get no ETag.
+func Handler(fsys fs.FS, next http.Handler) http.Handler {
+	var tags sync.Map // cleaned path → `"<hash>"`, or "" for no tag
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		tag, ok := tags.Load(name)
+		if !ok {
+			tag = tagFor(fsys, name)
+			tags.Store(name, tag)
+		}
+		if t := tag.(string); t != "" {
+			w.Header().Set("ETag", t)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func tagFor(fsys fs.FS, name string) string {
+	if name == "" {
+		return "" // the directory root
+	}
+	b, err := fs.ReadFile(fsys, name)
+	if err != nil {
+		return "" // missing, or a directory: let the file server answer
+	}
+	sum := sha256.Sum256(b)
+	return `"` + hex.EncodeToString(sum[:12]) + `"`
+}
