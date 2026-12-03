@@ -51,6 +51,11 @@ setter:
    `homestate.js` owns, with one assignment-only setter each, exactly like
    `shellstate.js`. State only, never behaviour.
 
+Behaviour goes the other way through **`homeverbs.js`**, the `shellverbs.js`
+pattern: an empty registry that home.js fills right after its imports, so a
+split-out module calls `verbs.showVault()` without importing home.js (no
+cycle). When a verb's code moves to its own module, its entry moves with it.
+
 ## The ladder
 
 Leaf-first. Each slice is a module of roughly 300–700 lines, never over 1,000.
@@ -58,8 +63,8 @@ Leaf-first. Each slice is a module of roughly 300–700 lines, never over 1,000.
 | # | Module | Sections | ≈ lines |
 |---|---|---|---|
 | 1 | `homestate.js` | session state + the boot/link flags | 250 |
-| 2 | `homearchive.js` | archive: undo banner + entry point; archive: list, unarchive, permanent delete | 610 |
-| 3 | `homespaces.js` | spaces list; drag to reorder | 310 |
+| 2 | `homearchive.js` | archive: list, unarchive, permanent delete (lazy) | 380 |
+| 3 | `homespaces.js` | spaces list; archive: undo banner + entry point; drag to reorder | 590 |
 | 4 | `homebilling.js` | upgrade a space; keep (claim) a demo space; create a new space; the pay-first claim; create-screen navigation | 640 |
 | 5 | `homephrase.js` | the five phrase sections | 560 |
 | 6 | `homedevices.js` | your devices; approve from a device you already use | 610 |
@@ -126,7 +131,12 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
 
 - [x] 1 `homestate.js` — 23 bindings + 4 constants/helpers moved, 66 writes now go
   through setters; home.js 6,766 → 6,597 lines
-- [ ] 2 `homearchive.js`
+- [x] 2 `homearchive.js` — the archive screen, lazy-loaded on first open (17 KB
+  off every boot), plus `homeverbs.js`; `loginBegin` joined homestate.js.
+  The "archive: undo banner + entry point" section turned out to be mostly
+  the spaces list's row rendering, so it moves with slice 3. home.js
+  6,597 → 6,262 lines. Cold load after slices 1+2: 23 scripts, 582 KB decoded
+  (−10 KB), 50 ms script; heap 2.1–2.5 MB across 5 runs, the same as baseline
 - [ ] 3 `homespaces.js`
 - [ ] 4 `homebilling.js`
 - [ ] 5 `homephrase.js`

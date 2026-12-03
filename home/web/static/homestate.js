@@ -211,6 +211,11 @@ export let paintedJoinURL = (() => {
 export let joinProfile = null;
 export let joinNameAnon = false;
 
+// 🤖 loginBegin: the pre-fetched sign-in ceremony options. home.js
+// prefetchLogin fills it (see there for why they're fetched ahead of the tap);
+// every passkey ceremony, including the archive's destroy step, reads it.
+export let loginBegin = null;
+
 // ---- setters (assignment only) -------------------------------------------
 
 export function setVault(v) { vault = v; }
@@ -236,3 +241,4 @@ export function setLapsedJoin(v) { lapsedJoin = v; }
 export function setPaintedJoinURL(v) { paintedJoinURL = v; }
 export function setJoinProfile(v) { joinProfile = v; }
 export function setJoinNameAnon(v) { joinNameAnon = v; }
+export function setLoginBegin(v) { loginBegin = v; }
