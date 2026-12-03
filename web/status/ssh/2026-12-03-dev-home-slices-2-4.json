@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-03",
+  "operator": "Paul Campbell",
+  "window": "12:20–14:30 UTC (approx)",
+  "why": "Claude session (Paul's go-ahead) checked three home-page refactor slices on the dev mesh: deployed each branch build to the Dublin box (dev home server and its siblings, previous binaries kept for rollback) and exercised the home page in a headless browser, including creating and destroying a throwaway space. Also read the dev cloud's reaper setting (names and values of the reaper switches only). Dev environment only; production untouched.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1735",
+    "https://github.com/elevenmessenger/messenger/pull/1736",
+    "https://github.com/elevenmessenger/messenger/pull/1737"
+  ]
+}
