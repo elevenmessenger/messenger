@@ -9,7 +9,7 @@ drafting/legal review; until it clears that process and the project adopts
 it, this file states the convention this project holds itself to
 regardless. It is versioned in anticipation of that licence eventually
 naming a version. (A friendlier working-notes form of the same convention
-lives in `CLAUDE.md § Who wrote this` — this file is the fuller spec that
+lives in `AGENTS.md § Who wrote this` — this file is the fuller spec that
 doc points at.)
 
 ## The marker

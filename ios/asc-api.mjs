@@ -18,7 +18,7 @@ export function need(name) {
 }
 
 // ASC wants an ES256 JWT. Node signs ECDSA in DER; JOSE wants raw r‖s, so the
-// signature is unpacked by hand — no dependency, no build step (CLAUDE.md).
+// signature is unpacked by hand — no dependency, no build step (AGENTS.md).
 function mint() {
   const keyId = need("LCHAT_ASC_KEY_ID");
   const issuer = need("LCHAT_ASC_ISSUER_ID");

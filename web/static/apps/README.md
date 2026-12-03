@@ -156,7 +156,7 @@ copy PRESENTS:
    shows it where the Add button would be.
 2. **Does it project into chat?** (a `chatMessage` hook) — with it, the app is a
    **companion** (a Chat view beside its Interface); without it, a **takeover**
-   (its `render` IS the whole surface). See "Views" in CLAUDE.md.
+   (its `render` IS the whole surface). See "Views" in AGENTS.md.
 
 Those compose into the archetypes you'll actually build:
 
@@ -465,7 +465,7 @@ A default-command thread is text-only: the composer hides its attach affordances
 
 ### Quiet apps
 
-🤖 A personal command answers **in place** by design (CLAUDE.md), but by
+🤖 A personal command answers **in place** by design (AGENTS.md), but by
 default it still has a side effect on your sidebar: the first time you run
 a personal app's global command, its app-thread is created — via
 `resolveAppThread`/`createAppThread` in `shell.js` — and appears in the
@@ -496,7 +496,7 @@ no different reply shape. The enforcement lives entirely in the host
 (`createAppThread` creates it pre-hidden; the WS message handler reasserts
 the hide instead of letting the server's default "new activity reopens a
 closed chat" rule apply) because the **server never learns which app owns a
-thread** (see CLAUDE.md), so only the client can make this call. See issue
+thread** (see AGENTS.md), so only the client can make this call. See issue
 #227. `quiet` only means something for a **personal** app-thread — it has no
 effect on a chat-placed app's shared group instance, since that thread is
 the chat the user already has open, never one the command creates.
@@ -584,7 +584,7 @@ privileged **host doorway** (`ctx.host.gif` — search/download/upload) and then
 the network or another privileged capability, don't reach for `fetch` (apps
 never fetch — Invariants #7): add a narrow, named doorway to `setHostBridge`
 in `shell.js`, the way `gif` and the connected services do, and route any new
-external host through the server's CSP deliberately (CLAUDE.md documents the
+external host through the server's CSP deliberately (AGENTS.md documents the
 Giphy exception).
 
 **The declarative form (and member apps).** Instead of a `render` closure you

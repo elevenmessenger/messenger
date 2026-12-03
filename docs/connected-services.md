@@ -20,7 +20,7 @@ confidential-only, so the public/PKCE sections further down are **superseded** b
 A **seamless, out-of-the-box** "Connect a service" experience on a *fresh*
 instance — a member clicks Connect (or pastes a token), and afterwards a command
 like `/register domain.com` just works — **without** weakening the load-bearing
-rule (`CLAUDE.md`): if the messenger server is compromised, the attacker gets
+rule (`AGENTS.md`): if the messenger server is compromised, the attacker gets
 nothing usable.
 
 "Anyone can already `scp` a `DNSIMPLE_TOKEN` onto a bot" is exactly what we're
@@ -247,7 +247,7 @@ custom-scheme redirect and skip the bouncer entirely, like DNSimple's own CLI.
 - **Authz for shared credentials.** A group-shared account means "who may run
   `/register`" is a policy the bot must enforce — the admin token authorises roster
   management, not spending money on domains. New surface to design.
-- **Confirmation.** `/register` spends money and mutates the world; per CLAUDE.md a
+- **Confirmation.** `/register` spends money and mutates the world; per AGENTS.md a
   command answers in place — irreversible actions confirm via an **action chip**,
   never silent execution.
 

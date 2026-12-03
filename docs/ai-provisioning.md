@@ -214,7 +214,7 @@ redeploy. Keep the menu small: default, better, cheaper.
 ## Bring your own key (advanced admin option)
 
 - **The invariant shapes the design**: compromising the server must not yield
-  the model key (CLAUDE.md), so a BYO key is **never persisted in the
+  the model key (AGENTS.md), so a BYO key is **never persisted in the
   instance DB**. Set flow: admin UI → instance (held in memory only, never
   stored, never logged) → cloud over the meter channel → controld writes it
   into `/data/<host>-bot.env` → sidecar restart. Same at-rest posture as the

@@ -1228,7 +1228,7 @@ export const app = defineApp({
 }
 /* The feed's inline status line — the transcript's twin of the thread view's
    .chatapp-thread-note, and deliberately NOT a floating toast: it sits in
-   flow above the feed and takes real layout space (CLAUDE.md's no-toast
+   flow above the feed and takes real layout space (AGENTS.md's no-toast
    rule). Today it answers a jump that has to page history back for its
    target, so a tap is never a silent no-op. */
 .chatapp-feed-note {

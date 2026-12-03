@@ -59,7 +59,7 @@ These paths fall through to today's behaviour untouched:
 Home's sign-in page (`home/`) grows a lightweight pre-join mode:
 
 - Query params: `?return=<url>` plus the instance host for display (host and
-  group name are plaintext branding by design — CLAUDE.md § branding).
+  group name are plaintext branding by design — AGENTS.md § branding).
 - Any door works. After the account exists **and a passkey is saved**, home
   redirects to the return URL. An account that already exists in this browser
   session completes immediately (the shipped session-reuse behaviour,

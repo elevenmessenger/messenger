@@ -5,7 +5,7 @@
 // a test pins the two together, so a reworded string can't drift between
 // web and app.
 //
-// Voice rules this table already obeys (CLAUDE.md): sentence case, lock-and-
+// Voice rules this table already obeys (AGENTS.md): sentence case, lock-and-
 // key words, never "passkey" or "backup" in new copy (decision 12 leaves the
 // shipped "Sign in with a passkey" rows for a separate pass).
 

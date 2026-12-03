@@ -249,7 +249,7 @@ filter on an app-level `render`, and gif has none (its `render` is the *panel's*
   natives already seed `instanceKey` into the embed
   (`ios/LChat/FeedWebCache.swift:172`, `ios/LChatMac/CommandPanelWebView.swift:51`),
   so the fix is short — let `bootEmbed` load the space thread when it has the key.
-  **iOS first** (CLAUDE.md), and note only the Mac has a command host today.
+  **iOS first** (AGENTS.md), and note only the Mac has a command host today.
 - **Member apps depend on the sidecar** and carry the registry question above.
 
 ## Open questions
@@ -268,7 +268,7 @@ filter on an app-level `render`, and gif has none (its `render` is the *panel's*
    serves the space. Disclosure covers Giphy; a metered API deserves more thought
    — and is the case that might yet want the bot-sealed variant above.
 5. **Event vectors deliberately skipped.** `gif.key` is a new app event, and
-   CLAUDE.md's contract says new app features add a vector. gif has no native
+   AGENTS.md's contract says new app features add a vector. gif has no native
    side (and, per the scope note, won't until `bootEmbed` learns the space
    thread), so there is no second implementation for a vector to hold in step
    yet. It gets one when native `/gif` lands — recorded here so the omission is a

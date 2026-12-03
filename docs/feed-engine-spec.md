@@ -148,7 +148,7 @@ a doc today:
 - Typing row as a permanent tail item; no batch animations on a custom
   layout (iOS — stacked cells).
 - Accessibility: labelled controls, Dynamic Type at the largest sizes,
-  Reduce Motion, state never by colour alone (CLAUDE.md § Conventions).
+  Reduce Motion, state never by colour alone (AGENTS.md § Conventions).
 
 ## Migration (each step a PR, each shippable alone)
 

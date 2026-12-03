@@ -3,7 +3,7 @@ package main
 // 🤖 The hardening probe: does anything answer on port 22 of a fleet box
 // from the public internet?
 //
-// The rule (CLAUDE.md, "Fleet boxes") is that operator SSH rides the
+// The rule (AGENTS.md, "Fleet boxes") is that operator SSH rides the
 // WireGuard tunnel and the public firewall opens only 80, 443 and the
 // WireGuard port. This checks that from outside: one TCP connect per box,
 // and if it is accepted, a read of the first line the server sends, to tell

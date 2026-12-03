@@ -66,7 +66,7 @@ a join link reuses onboarding flow 2's door and its one shared "How should
 
 1. The joiner opens the link. The join page shows the space's branding (group
    name, server avatar, description), which is already served to invite-link
-   holders (CLAUDE.md § branding), so no new plaintext is exposed.
+   holders (AGENTS.md § branding), so no new plaintext is exposed.
 2. Sign-in first: the page hands them to home (`goSignInFirst`, kind `knock`),
    asking for the name step with a note (`&jp=1&jq=1`,
    docs/onboarding-and-home-server.md § Sign-in-first invites, contract v3).

@@ -33,7 +33,7 @@
 > NSScrollView container (transactional scroll anchoring), retiring the
 > shell.js dead feed + ChatFeedWebView once the fallback is unneeded.**
 > Branch `native-mac-feed`. This note is the handoff brief.
-> Everything below the top heading is 🤖-authored (see CLAUDE.md authorship).
+> Everything below the top heading is 🤖-authored (see AGENTS.md authorship).
 
 ## Goal
 
@@ -50,7 +50,7 @@ follow-up*).
 
 ## The load-bearing constraint (unchanged)
 
-E2E encryption is load-bearing (CLAUDE.md §"The one rule"). Going native does
+E2E encryption is load-bearing (AGENTS.md §"The one rule"). Going native does
 **not** weaken it: crypto stays 100% client-side, the server still only ever sees
 ciphertext. If anything native crypto (CryptoKit + Keychain) is a *stronger* story
 than JS-in-a-webview.
@@ -298,7 +298,7 @@ compat policy (changing an `info` string or the KDF is data-orphaning).
 - **Run it on the Mac** (the point of Mac-first): build Release `LChatMac`,
   exercise the new type against a real instance.
 
-## Conventions (CLAUDE.md — don't skip)
+## Conventions (AGENTS.md — don't skip)
 
 - Work in **this worktree** (`../messenger-native-mac-feed`, branch
   `native-mac-feed`) — not the shared main checkout.

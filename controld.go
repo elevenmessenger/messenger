@@ -374,7 +374,7 @@ func (c *controld) meterHandler(w http.ResponseWriter, r *http.Request) {
 // re-opt-ins and admin toggle flips are safe to signal every time.
 //
 // The model key comes from controld's own environment (ANTHROPIC_API_KEY) —
-// the sidecar holds it, never the instance (CLAUDE.md's bot invariant). With
+// the sidecar holds it, never the instance (AGENTS.md's bot invariant). With
 // no key configured the sidecar still attaches deterministic-only and the
 // response says so, so the operator gap is visible rather than silent.
 func (c *controld) botHandler(w http.ResponseWriter, r *http.Request) {

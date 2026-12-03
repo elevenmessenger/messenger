@@ -8,7 +8,7 @@
 #   1. `lchat remove --stop <host>` on the box: the route goes, the instance
 #      and its bot/hooks sidecars stop, mesh peers are tombstoned. /data/<host>
 #      and the parked S3 copy are KEPT — retirement is reversible by hand and
-#      never deletes data (CLAUDE.md § Deploy: deploys are data-safe).
+#      never deletes data (AGENTS.md § Deploy: deploys are data-safe).
 #   2. Its DNS A record: deleted through DNSimple when the zone is on the
 #      Eleven account (11ch.at, elevenmessenger.com); otherwise named for the
 #      zone's owner to delete (luan.chat and paulca.com are Paul's personal

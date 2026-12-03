@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# 🤖 ops canary — per-session test instances (CLAUDE.md § Per-session canaries),
+# 🤖 ops canary — per-session test instances (AGENTS.md § Per-session canaries),
 # with the rules that used to live only in prose encoded as behaviour:
 #
 #   ./deploy/ops canary create  <slug>    # test-<slug>.11ch.at, flagged --canary

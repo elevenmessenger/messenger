@@ -2,7 +2,7 @@
 // a headless lchat member, being ported from agent/ so bots need no Node
 // runtime. It runs as its own process, never inside the server: the session
 // file below holds a private key that decrypts the bot's threads, and the
-// server must never be able to read it (CLAUDE.md, the one rule).
+// server must never be able to read it (AGENTS.md, the one rule).
 package bot
 
 import "lchat/internal/client"

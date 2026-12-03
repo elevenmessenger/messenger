@@ -105,7 +105,7 @@ async function wireFeatures() {
 // ---- updates (auto-update settings + what the channel offers) -----------
 
 // Feedback is inline (the status + feedback lines occupy layout space) — no
-// floating toast, per the convention in CLAUDE.md.
+// floating toast, per the convention in AGENTS.md.
 async function wireUpdates() {
   const auto = document.getElementById("updateAuto");
   const dl = document.getElementById("updateDownload");

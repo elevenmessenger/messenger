@@ -13,7 +13,7 @@ public enum AppFlows {
 
 // 🤖 The brand mark for Eleven-the-guide's threads: the app icon (the purple
 // "11" tile — web parity: welcome.js wears /static/icon-192.png), bundled per
-// the each-surface-embeds-its-own-copy convention in CLAUDE.md. Eleven has no
+// the each-surface-embeds-its-own-copy convention in AGENTS.md. Eleven has no
 // gender and no face — the mark is the product's, worn where an avatar goes.
 public enum ElevenBrand {
     public static let icon: PlatformImage? = {

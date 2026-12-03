@@ -19,8 +19,8 @@
 #            uploaded (--only mac --version 0.9.14 --build 28); still refused
 #            unless it is above the live appcast's head (Sparkle would ignore it).
 #   notes    changelog/*-native-<X-Y-Z>.md — the entry the mint PR lands
-#            (CLAUDE.md § Conventions). Missing entry = refusal: land it first.
-#   order    iPhone first, then Mac (CLAUDE.md: iOS comes first).
+#            (AGENTS.md § Conventions). Missing entry = refusal: land it first.
+#   order    iPhone first, then Mac (AGENTS.md: iOS comes first).
 #   keys     the login KEYCHAIN first — so an AI session on this machine can
 #            mint with nobody at the keyboard: Sparkle's own item (where
 #            generate_keys put it), and the App Store Connect key stored once
@@ -105,7 +105,7 @@ case "$ONLY" in ""|ios|mac) ;; *) echo "ops native: --only takes ios or mac" >&2
 die() { echo "ops native: $*" >&2; exit 1; }
 
 # ── main only ────────────────────────────────────────────────────────────────
-# A shipped build must match the repo (CLAUDE.md § TestFlight) — same rule
+# A shipped build must match the repo (AGENTS.md § TestFlight) — same rule
 # and same check as `ops publish`.
 if [ -z "$PREVIEW" ]; then
 git -C "$root" fetch -q origin main 2>/dev/null \

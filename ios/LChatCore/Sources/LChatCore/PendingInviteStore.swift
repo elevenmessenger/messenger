@@ -11,7 +11,7 @@ import Security
 // arrives and cleared only when it's used up, cancelled, or stale.
 //
 // The link carries the invite SECRET in its #fragment, so where it's kept
-// matters (CLAUDE.md, the one rule — the secret lives only in the link and
+// matters (AGENTS.md, the one rule — the secret lives only in the link and
 // in on-device protected storage, never on any server):
 //   - the Keychain, never UserDefaults/files — those land in device backups
 //     in the clear;

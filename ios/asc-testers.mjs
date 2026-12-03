@@ -2,7 +2,7 @@
 // 🤖 The TestFlight beta roster: who is in the beta, and whether anyone can
 // join it. Every one of these used to be a click in App Store Connect (or, in
 // a session, a hand-rolled curl) — encoded here so the beta's membership is a
-// command with a record, not a cookbook (CLAUDE.md § no LLM cookbooks).
+// command with a record, not a cookbook (AGENTS.md § no LLM cookbooks).
 //
 // Usage:
 //   node ios/asc-testers.mjs list [--emails]

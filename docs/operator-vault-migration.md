@@ -86,7 +86,7 @@ because there is no request.
 
 ## Security analysis
 
-Threat model is CLAUDE.md's: *if the server is compromised, the attacker gets
+Threat model is AGENTS.md's: *if the server is compromised, the attacker gets
 nothing.* Each property is stated against that bar and against "is this at least
 as good as sops." Claims marked **[verified]** survived the code red-team;
 claims marked **[gap]** are honest weaknesses the plan must carry.

@@ -15,7 +15,7 @@ import (
 // It rides the same Runtime as the deterministic floor — recipes reach it via
 // the "model" action — and holds the line the trust model draws: the
 // ANTHROPIC_API_KEY and decrypted text meet only here, in the sidecar process,
-// never in the server (CLAUDE.md, the one rule; docs/bots.md).
+// never in the server (AGENTS.md, the one rule; docs/bots.md).
 
 const defaultModel = "claude-sonnet-5"
 

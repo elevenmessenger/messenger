@@ -9,7 +9,7 @@ import LChatCore
 // UITextView's `shouldChangeTextIn` delegate gates every edit — the one place the
 // interception reliably wins.
 //
-// `sendOnReturn` follows the CLAUDE.md platform split: on the Mac a bare Return
+// `sendOnReturn` follows the AGENTS.md platform split: on the Mac a bare Return
 // sends and Shift+Return inserts a newline (matching the web composer on
 // desktop); on touch, Return always inserts a newline and the send button sends.
 //

@@ -1,7 +1,7 @@
 package main
 
 // 🤖 Formatting for the pages. Every number shown with a label pluralises
-// and groups its digits (CLAUDE.md); times are UTC, labelled GMT as the
+// and groups its digits (AGENTS.md); times are UTC, labelled GMT as the
 // design has them.
 
 import (

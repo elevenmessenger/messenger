@@ -11,7 +11,7 @@ the ladder without re-deriving it.
 - **Dead code first** (never move what you can delete): the legacy typing
   pipeline (#911), the feed-cache cluster + `#feed` div (#919), the hidden
   legacy composer + its staging chain (#931). The "retired original chat"
-  CLAUDE.md used to fence off is now fully gone.
+  AGENTS.md used to fence off is now fully gone.
 - **Leaf extractions** (sections with little/no shared state):
   `theme.js` (#913), `lightbox.js` (#928 — deduplicated the byte-identical
   copy chat.js carried), `media.js` (#933).
@@ -61,7 +61,7 @@ is.)
    canary and exercised before the next slice starts.
 4. Live tenants get traced, not assumed: a "dead" section can house live
    functions (`openMentionMenu`, `typeaheadItems`) and vice versa.
-5. CLAUDE.md's frontend module list gains one line per new module.
+5. AGENTS.md's frontend module list gains one line per new module.
 
 ## Outcome (2026-07-15)
 

@@ -234,7 +234,7 @@ re-run that script alone with the same version and build.
 
 The changelog entry is part of the mint, not of the feature PRs: a native
 change ships *without* one, and the PR that mints the release adds a single
-entry covering everything in the build (CLAUDE.md § Conventions).
+entry covering everything in the build (AGENTS.md § Conventions).
 
 ## The beta roster
 

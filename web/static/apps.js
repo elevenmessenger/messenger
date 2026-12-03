@@ -75,7 +75,7 @@ injectStyles(
 }
 /* A command's transient results panel (see openCommandPanel): in-flow chrome
    above the composer (default) or above the feed (.cmd-panel--top), occupying
-   layout space — never floating over content (CLAUDE.md). */
+   layout space — never floating over content (AGENTS.md). */
 .cmd-panel {
   flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0;
   background: var(--panel); border-top: 1px solid var(--border);
@@ -153,7 +153,7 @@ injectStyles(
   border-radius: 6px; padding: 1px 5px; margin-left: 6px; vertical-align: middle; white-space: nowrap;
 }
 /* The one-time orientation card atop a shared app's Interface pane: says WHERE
-   this copy lives. In-flow (occupies layout space, never floats — CLAUDE.md),
+   this copy lives. In-flow (occupies layout space, never floats — AGENTS.md),
    dismissed once per copy. .group-app-root is the app's own container under
    it, so an app's render can never wipe the host's card. */
 .place-card {
@@ -590,7 +590,7 @@ export function appCatalogReport() {
 // experience). An app WITHOUT chatMessage TAKES OVER the thread's full surface:
 // its render() is the whole thread, no chat view and no toggle (the original
 // full-pane model). "Wants a chat view" and "knows how to project into chat" are
-// the same fact, so companion stays opt-in and never mandatory — see CLAUDE.md.
+// the same fact, so companion stays opt-in and never mandatory — see AGENTS.md.
 //
 // 🤖 That rule holds with NO exceptions because feed projection is its own
 // hook: an app that wants its events narrated in a GROUP chat's feed without
@@ -1282,7 +1282,7 @@ function threadOwnerApp(threadId) {
 }
 // Open a thread — used ONLY by an action chip a command offers, never by the
 // command itself (a command answers in place; leaving the context is the user's
-// tap — see CLAUDE.md). shell.js injects openThread.
+// tap — see AGENTS.md). shell.js injects openThread.
 let openThreadFn = null;
 export function setThreadOpener(fn) {
   openThreadFn = fn;
@@ -1554,7 +1554,7 @@ export function defaultCommandFor(threadId) {
 // the action, and what lands in the thread is the EVENT (folded by every
 // member) — not a message. The same "the message becomes the action" idea as
 // defaultCommand in a personal app-thread, made explicit because a group's
-// plain text is real conversation that an app must never eat (see CLAUDE.md).
+// plain text is real conversation that an app must never eat (see AGENTS.md).
 
 // mentionableApps: the apps "@App …" can address in a thread — the chat's own
 // added apps first (the nearer scope), then the space-wide installs, deduped.
@@ -1775,7 +1775,7 @@ export function parseMeCommand(text) {
 // routed to the user's own app-thread (created on first use) no matter which
 // chat it was typed in; a shared app's command targets the current chat. The
 // handler answers with ctx.reply(...); it never navigates — moving out of
-// context is only ever an action chip the user taps (see CLAUDE.md).
+// context is only ever an action chip the user taps (see AGENTS.md).
 export function runCommand(text, activeThreadId, respond) {
   const cmd = parseCommand(text, activeThreadId);
   if (!cmd) return false; // not a command attempt → let the composer send it
@@ -2516,7 +2516,7 @@ export function appUnread(event) {
 // event announces itself where it belongs — the event lands in its thread, which
 // floats to the top of the chat list (sorted by recency) with an unread dot and
 // preview. A pop-up that overlays whatever you're reading is exactly the thing
-// CLAUDE.md bans. Never called during history refolds: replaying the past must not re-alert.
+// AGENTS.md bans. Never called during history refolds: replaying the past must not re-alert.
 export function notifyLive(threadId, event) {
   const app = typeOwner.get(event && event.type);
   if (!app) return;

@@ -308,7 +308,7 @@ public final class IntegrityMonitor: ObservableObject {
     }
 
     /// The /integrity read-out, one string per line. Pluralised + localised
-    /// counts (CLAUDE.md), matching the web command's private reply.
+    /// counts (AGENTS.md), matching the web command's private reply.
     public func reportLines() -> [String] {
         let r = report()
         var lines: [String] = []

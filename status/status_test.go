@@ -672,7 +672,7 @@ func TestFormatting(t *testing.T) {
 	}
 }
 
-// No page may ever carry an em dash in its copy (CLAUDE.md, UI copy).
+// No page may ever carry an em dash in its copy (AGENTS.md, UI copy).
 func TestNoEmDashInTemplates(t *testing.T) {
 	names, _ := fsGlob("web/templates/*.html")
 	for _, n := range names {
