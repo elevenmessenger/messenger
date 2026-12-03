@@ -1055,9 +1055,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 			return err
 		}
 	}
-	// Older push/APNs rows stored the session token in clear; replace it with its
-	// hash and scrub the plaintext so a stolen DB yields no live credentials.
-	return db.backfillPushTokenHashes()
+	return db.migrateMore() // migrations.go: push-token hashing, then newer steps
 }
 
 // backfillPushTokenHashes migrates any legacy plaintext push/APNs token to a hash

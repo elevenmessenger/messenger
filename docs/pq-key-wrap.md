@@ -1,9 +1,10 @@
 # 🤖 Post-quantum hybrid key wrap
 
-Status: **step 1 built** — readers and writers exist on web, Go and native
-(Swift, with the apps' minimum raised to iOS 26 / macOS 26); nothing writes
-hybrid blobs yet. Step 3 waits until a native build with the reader is minted
-and installed.
+Status: **step 1 shipped** (#1726, #1727): readers and writers exist on web,
+Go and native (Swift, with the apps' minimum raised to iOS 26 / macOS 26).
+**Step 2: server side built** (`pqkeys.go`); clients don't mint or publish
+ML-KEM keys yet. Nothing writes hybrid blobs yet, and step 3 waits until a
+native build with the reader is minted and installed.
 
 ## Why
 
@@ -92,11 +93,21 @@ reached it.
 1. **Readers everywhere** — web, Go and Swift done. No client writes hybrid
    blobs yet, so this is invisible. Native must be minted *and installed*
    before step 3.
-2. **Keys.** Each member gets an ML-KEM keypair; the public key is published in
-   a new nullable `users.pq_public_key` (additive) and journalled in key
-   transparency as its own event kind (`bind_mac` is write-once). The private
-   key is stored beside the P-256 key on each device and rides add-device
-   links (the fragment channel is symmetric, so already PQ-safe).
+2. **Keys.** Each member gets one ML-KEM keypair (per member, not per
+   device). Server side (`pqkeys.go`): the public key lives in its own table,
+   `user_pq_keys`, published with `POST /api/pqkey {token, pq_public_key}`
+   and read with `GET /api/pqkeys` → `{keys: {user_id: key}}`, scoped to
+   exactly the people the caller's roster shows (connections plus self; all
+   members for a vetted bot), so it leaks no extra user ids. It's a
+   separate table and endpoint so the roster wire format natives decode stays
+   untouched, and so `db.go`/`main.go` don't grow. Like the P-256 key it's
+   set once: re-publishing the same key is a no-op, a different one is a 409,
+   and a member must already have a P-256 key. The first publish is
+   journalled as a `pqkey` key-transparency event in the same transaction.
+   Client side: the seed is stored beside the P-256 private key on each
+   device, rides add-device links (the fragment channel is symmetric, so
+   already PQ-safe), and reaches existing sibling devices through the home
+   backup (below).
 3. **Writers.** Wrap hybrid to any recipient with a published ML-KEM key;
    classic to anyone without. Applies to thread keys, the instance key, tier
    keys and `sealForPub` grants.
@@ -106,16 +117,20 @@ reached it.
    the ML-KEM key. Only from here does a *new* copy of the database stop being
    P-256-only.
 
-## Hard parts (decide before step 2)
+## Hard parts
 
-- **A member's other existing devices.** The device that mints the ML-KEM key
-  has no PQ-safe channel to a sibling device it already shares an identity
-  with: approve-from-device (`HomeApproval`) is itself P-256 ECDH. Options:
-  (a) ship it through the passkey-protected home backup (symmetric, PQ-safe),
-  or (b) give each device its own ML-KEM key and wrap per device. Step 5 waits
-  until every active device of that member holds one. Deterministically
-  deriving the ML-KEM seed from the P-256 private key is **not** an option: it
-  falls exactly when P-256 does.
+- **A member's other existing devices — decided: the home backup** (Paul,
+  2026-12-03). The device that mints the ML-KEM key has no PQ-safe channel to
+  a sibling device it already shares an identity with: approve-from-device
+  (`HomeApproval`) is itself P-256 ECDH, so it must never carry the seed.
+  The seed instead rides the member's passkey-protected home backup, which is
+  symmetric and so PQ-safe. When two devices race to mint, the server's
+  write-once rule picks the winner (the other gets a 409) and the loser takes
+  the winner's seed from the backup. The alternative, a separate ML-KEM key
+  per device, was rejected as more server state and more wraps for the same
+  protection. Step 5 waits until every active device of that member holds the
+  seed. Deterministically deriving the ML-KEM seed from the P-256 private key
+  is **not** an option: it falls exactly when P-256 does.
 - **Approve-from-device and the home vault** use P-256 ECDH to hand over the
   vault DEK. They need the same hybrid treatment, or the vault (which holds the
   identity keys, ML-KEM included) becomes the soft path.
