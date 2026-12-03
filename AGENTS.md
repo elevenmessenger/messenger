@@ -228,6 +228,12 @@ Frontend module layout:
   (session bindings + the boot/link flags), `export let` + assignment-only
   setters, the `shellstate.js` pattern applied to `home.js`. The first slice
   of the home.js ladder (`docs/home-modules.md`).
+- 🤖 `home/web/static/homeverbs.js` — the home page's behaviour seam (the
+  `shellverbs.js` pattern): an empty registry `home.js` fills at boot, so
+  split-out modules call back without an import cycle.
+- 🤖 `home/web/static/homearchive.js` — the archive screen (archived spaces,
+  unarchive, the stern permanent-delete step); `home.js` loads it with
+  `import()` the first time the screen opens.
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.
