@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import LChatCore
 
-// 🤖 The hybrid (P-256 + ML-KEM-768) key-wrap contract, read from the SOURCE
+// 🤖 The hybrid (P-256 + ML-KEM-1024) key-wrap contract, read from the SOURCE
 // TREE — internal/e2ee/testdata/pq-vectors.json, generated from crypto.js
 // (test/gen-pq-vectors.mjs) and also run by the web (test/pqwrap.test.mjs) and
 // Go (internal/e2ee/hybrid_test.go) suites, so there's no copied fixture to
@@ -31,7 +31,7 @@ final class PQWrapVectorTests: XCTestCase {
     }
 
     /// CryptoKit's seed form must be noble's (web) and crypto/mlkem's (Go):
-    /// the same 64 bytes derive the same 1184-byte public key.
+    /// the same 64 bytes derive the same 1568-byte public key.
     func testSeedsDeriveThePinnedPublicKeys() throws {
         for c in try cases("pqKeys") {
             XCTAssertEqual(try PQWrap.publicKey(fromSeedB64: try XCTUnwrap(c["seed"])), c["publicKey"])
@@ -48,7 +48,7 @@ final class PQWrapVectorTests: XCTestCase {
             // Reverse direction with the web-generated keys: Swift wraps, Swift opens.
             let rewrapped = try PQWrap.wrap(rawKey: raw, recipientPubB64: try XCTUnwrap(c["pubKey"]),
                                             recipientPQPubB64: try XCTUnwrap(c["pqPub"]))
-            XCTAssertEqual(Data(base64urlEncoded: rewrapped)?.first, 0x01)
+            XCTAssertEqual(Data(base64urlEncoded: rewrapped)?.first, 0x02)
             XCTAssertEqual(try ECIES.unwrap(wrappedB64: rewrapped, privPkcs8B64: try XCTUnwrap(c["privKey"]),
                                             pqSeedB64: c["pqPriv"]), raw)
 

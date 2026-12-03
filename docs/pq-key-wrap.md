@@ -34,27 +34,33 @@ Neither alone opens it — which matters because the lattice side is also under
 (theoretical) pressure.
 
 ```
-blob = 0x01 || ephPub(65) || kemCt(1088) || iv(12) || ciphertext+tag
+blob = 0x02 || ephPub(65) || kemCt(1568) || iv(12) || ciphertext+tag
 
 key  = HKDF-SHA256(ikm  = kemSecret(32) || ecdhSecret(32) || ephPub(65) || recipientEcPub(65),
-                   salt = "", info = "lchat-hybrid-wrap-v1")
-AAD  = the 1154-byte header (0x01 || ephPub || kemCt)
+                   salt = "", info = "lchat-hybrid-wrap-v2")
+AAD  = the 1634-byte header (0x02 || ephPub || kemCt)
 ```
 
-- **ML-KEM-768** (FIPS 203). Private key = the 64-byte seed `d || z`, the form
+- **ML-KEM-1024** (FIPS 203). Private key = the 64-byte seed `d || z`, the form
   Go `crypto/mlkem`, noble (web) and CryptoKit all accept, so one base64url
-  string moves between platforms. Public key = 1184-byte encapsulation key.
+  string moves between platforms. Public key = 1568-byte encapsulation key.
+- **Why 1024, not 768** (Paul, 2026-12-03). The NSA advisory may mean
+  256-bit curves are weak *classically*, now. If so, the P-256 half adds
+  little and ML-KEM carries the wrap on its own, so it gets the largest
+  parameter set (CNSA 2.0's). The cost is about 500 bytes per wrap. The
+  first shape, `0x01` over ML-KEM-768, shipped only as a reader and was
+  never written; it is retired and its byte is never reused.
 - **The version byte is the migration.** A classic blob always begins `0x04`
   (an uncompressed P-256 point). Readers dispatch on byte 0; no column, flag or
   schema change says which shape a stored blob is. A future format takes a new
-  byte (`0x02`…), never an edit to v1.
+  byte (`0x03`…), never an edit to v2.
 - **Binding.** `ephPub` and the recipient's own point go into the KDF and the
   header is the GCM AAD. The classic shape binds neither, so negating the
   ephemeral point's Y yields a second blob that opens identically (harmless
   for key wraps, but not carried forward; `test/pqwrap.test.mjs` pins that the
   hybrid shape rejects it). Rastrillo's envelope has the same property (its
   #419).
-- Blob size: 1,198 bytes for a 32-byte thread key, versus 109 classic. One per
+- Blob size: 1,694 bytes for a 32-byte thread key, versus 109 classic. One per
   member per thread; fine.
 
 ## Where it lives
@@ -64,7 +70,7 @@ AAD  = the 1154-byte header (0x01 || ephPub || kemCt)
 | Web | `web/static/crypto.js` § post-quantum hybrid wrap | ML-KEM from `web/static/vendor/mlkem.js` (noble-post-quantum, vendored, lazy-loaded) |
 | Go (bots, sidecars) | `internal/e2ee/hybrid.go` | stdlib `crypto/mlkem` |
 | Node agent | imports `web/static/crypto.js` | gets it for free |
-| iOS / Mac | `ios/LChatCore/Sources/LChatCore/PQWrap.swift` | CryptoKit `MLKEM768`; `ECIES.unwrap`/`open` dispatch on byte 0 |
+| iOS / Mac | `ios/LChatCore/Sources/LChatCore/PQWrap.swift` | CryptoKit `MLKEM1024`; `ECIES.unwrap`/`open` dispatch on byte 0 |
 
 Contract: `internal/e2ee/testdata/pq-vectors.json`, generated from crypto.js
 by `test/gen-pq-vectors.mjs`, opened by `test/pqwrap.test.mjs`,
@@ -122,7 +128,7 @@ reached it.
 
 ## Decided: native ML-KEM via CryptoKit, minimum OS 26
 
-CryptoKit's `MLKEM768` needs iOS 26 / macOS 26. Rather than carry a second
+CryptoKit's `MLKEM1024` needs iOS 26 / macOS 26. Rather than carry a second
 Swift ML-KEM for older systems, the apps' minimum was raised from iOS 17 /
 macOS 14 to 26 (Paul, 2026-12-03). Members on older systems stop receiving
 app updates from the release that carries it.

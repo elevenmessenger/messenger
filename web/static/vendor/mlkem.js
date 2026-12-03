@@ -1,8 +1,8 @@
-// 🤖 ML-KEM-768 (FIPS 203) from noble-post-quantum (MIT, Paul Miller,
+// 🤖 ML-KEM-1024 (FIPS 203) from noble-post-quantum (MIT, Paul Miller,
 // paulmillr.com) — vendored single-file ESM bundle backing the hybrid
 // post-quantum key wrap in ../crypto.js (docs/pq-key-wrap.md). WebCrypto
 // doesn't offer ML-KEM in every browser yet, so the page carries this one
-// audited pure-JS implementation; `ml_kem768` is the only export.
+// audited pure-JS implementation; `ml_kem1024` is the only export.
 //
 // Packages: @noble/post-quantum@0.7.1, @noble/hashes@2.4.0,
 // @noble/curves@2.4.0 (all MIT).
@@ -10,7 +10,7 @@
 // Regenerate on any machine with node:
 //   D=$(mktemp -d) && cd "$D" && npm init -y
 //   npm install --ignore-scripts @noble/post-quantum@0.7.1 esbuild
-//   echo 'export { ml_kem768 } from "@noble/post-quantum/ml-kem.js";' > entry.mjs
+//   echo 'export { ml_kem1024 } from "@noble/post-quantum/ml-kem.js";' > entry.mjs
 //   npx esbuild entry.mjs --bundle --format=esm --legal-comments=inline --outfile=mlkem.js
 //   sed -i '' 's|^// .*node_modules/|// node_modules/|' mlkem.js
 //
@@ -1128,7 +1128,7 @@ var mk = (params) => createKyber({
   ...opts,
   ...params
 });
-var ml_kem768 = /* @__PURE__ */ (() => mk(PARAMS[768]))();
+var ml_kem1024 = /* @__PURE__ */ (() => mk(PARAMS[1024]))();
 export {
-  ml_kem768
+  ml_kem1024
 };

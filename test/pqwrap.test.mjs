@@ -1,4 +1,4 @@
-// 🤖 Tests for the hybrid (P-256 + ML-KEM-768) key wrap in web/static/crypto.js
+// 🤖 Tests for the hybrid (P-256 + ML-KEM-1024) key wrap in web/static/crypto.js
 // (docs/pq-key-wrap.md). Run in Node:  node test/pqwrap.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -40,11 +40,11 @@ const user = await generateUserKeypair();
 const pq = await generatePqKeypair();
 const threadKey = (await generateKey()).b64;
 
-await test("hybrid wrap round-trips and has the v1 shape", async () => {
+await test("hybrid wrap round-trips and has the v2 shape", async () => {
   const wrapped = await wrapThreadKeyHybrid(threadKey, user.publicKey, pq.publicKey);
   const buf = b64urlToBytes(wrapped);
-  assert.equal(buf[0], 0x01);
-  assert.equal(buf.length, 1 + 65 + 1088 + 12 + 32 + 16);
+  assert.equal(buf[0], 0x02);
+  assert.equal(buf.length, 1 + 65 + 1568 + 12 + 32 + 16);
   assert.equal(await unwrapThreadKey(wrapped, user.privateKey, pq.privateKey), threadKey);
 });
 
