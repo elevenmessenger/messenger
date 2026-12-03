@@ -255,6 +255,10 @@ Frontend module layout:
   card algorithm (which one door to show), "Create your sign-in", Apple and
   email, the OIDC web doors, and the all-ways step. The door table itself
   (`DOORS`, `OIDC_WEB`) is in `homestate.js`.
+- 🤖 `home/web/static/homeinvites.js` — sign-in-first invites: the join
+  card and its "…" menu, the join steps (without signing in, somewhere
+  else, another tab's invite, the name step), the join's key step, and the
+  trip back to the space (`consumeJoinReturn`).
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.

@@ -178,4 +178,15 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
   Eager (the signed-out card paints from it). `registerBegin` joined
   homestate.js beside `loginBegin`. Eleven more imports in home.js went dead
   and are removed. home.js 2,572 → 1,717 lines
-- [ ] 9 `homeinvites.js`
+- [x] 9 `homeinvites.js` — sign-in-first invites: the join card, its "…"
+  menu and steps, the other-tab switch, the name step, the join's key step,
+  and the trip back (`joinContext` through `consumeJoinReturn`, which moved
+  with it so the steps call it directly). Eager (an invite's card paints
+  from it). `joinMenuPointerOpen` gained a setter (the wiring writes it);
+  `onSignInError` became a function declaration so it can be a verb. 21
+  imports in home.js went dead and are removed. home.js 1,717 → 1,254
+  lines, over the ~700 estimate: the boot wiring alone is about 500 of
+  them, the device-held key about 180, showVault and the list around it
+  about 150. home.js stays in `tools/file-budgets.json` until a follow-up
+  takes it under 1,000 (the obvious seam: each module's wiring moves into
+  that module as a `wire()` it exports)
