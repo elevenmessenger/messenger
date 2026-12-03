@@ -246,6 +246,11 @@ Frontend module layout:
 - 🤖 `home/web/static/homedevices.js` — your devices (the browsers that keep
   a key, removing one, approval pushes, the sole-unlock guards) and approve
   from a device you already use, both halves (crypto stays in `approvals.js`).
+- 🤖 `home/web/static/homemethods.js` — Sign-in options: the proof pocket,
+  intents, the list with its row menus, renaming and removal, and the
+  confirm step. `homeaddmethod.js` holds the add steps (email, passkey,
+  Apple, OIDC); `homecombine.js` combining two accounts. Both import from
+  homemethods.js; calls the other way go through `homeverbs.js`.
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.

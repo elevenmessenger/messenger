@@ -11,6 +11,10 @@
 // replaceState), exactly as it did at the top of home.js; home.js imports this
 // module last so the order relative to every other module is unchanged.
 //
+// 🤖 It also holds the door table (DOORS, OIDC_WEB): constant boot config,
+// here because the doors in home.js and Sign-in options (homemethods.js,
+// homecombine.js) both read it.
+//
 // Moved verbatim from home.js; only `export` and the setters are new.
 
 import { BANDS } from "/static/fx.js";
@@ -232,6 +236,80 @@ export let passkeyFlavour = "signin";
 // visiting Sign-in options. Read by homedevices.js.
 export let livePasskeys = null;
 
+// 🤖 combine: the in-flight combine-your-accounts context, memory-only
+// (homecombine.js explains it). Written by the doors in home.js, Sign-in
+// options, the add steps and the combine flow itself.
+export let combine = null; // { kind, email?, absorbedToken?, absorbedProof?, absorbedExpires?, absorbedBlob?, absorbedPasskeyIds? }
+// passkeyAddBegin: the add-passkey step's register options, fetched with the
+// proof at step open (homeaddmethod.js); Sign-in options clears it.
+export let passkeyAddBegin = null;
+
+// ---- the door table (boot config) ----------------------------------------
+// 🤖 Read by the doors (home.js) and by Sign-in options (homemethods.js,
+// homecombine.js). DOORS.github is lit at load from the page's meta tag.
+
+// Which doors are LIVE on this build. Google and Microsoft ship lit;
+// GitHub lights per-instance below (its flow needs a server-held client
+// secret, so the page's client id is the signal). A future door slots in
+// the same way: a flag here + its button in the markup — no restructuring.
+export const DOORS = {
+  apple: true,
+  email: true,
+  passkey: true,
+  google: true,     // Android/ChromeOS's platform door (client id below)
+  microsoft: true,  // Windows's platform door (client id below)
+  github: false,    // set below — lit by the page's per-instance client id
+  phrase: true,     // 🤖 the phrase field (phrase.go) — leads only as last-used
+};
+const GITHUB_CLIENT_ID =
+  (document.querySelector('meta[name="github-client-id"]') || {}).content || "";
+DOORS.github = !!GITHUB_CLIENT_ID && GITHUB_CLIENT_ID !== "__GITHUB_CLIENT_ID__";
+
+const GOOGLE_CLIENT_ID =
+  "981276018948-b4cr3ctqi6cr9e8rs2fmqouip1hmd9iq.apps.googleusercontent.com";
+const MICROSOFT_CLIENT_ID = "25874cf3-213c-4124-9641-65de8a513787";
+export const OIDC_WEB = {
+  github: {
+    display: "GitHub",
+    verify: "/api/oidc/github/verify",
+    // Code flow, not OIDC: no nonce; the server exchanges the code with
+    // the secret it holds (github.go) and answers the same contract.
+    payload: (cred) => ({ code: cred }),
+    authorize: (st) => "https://github.com/login/oauth/authorize" +
+      "?client_id=" + encodeURIComponent(GITHUB_CLIENT_ID) +
+      "&redirect_uri=" + encodeURIComponent(location.origin + "/oidc/return") +
+      "&state=" + encodeURIComponent(st),
+  },
+  microsoft: {
+    display: "Microsoft",
+    verify: "/api/oidc/microsoft/verify",
+    // The "common" endpoint admits any tenant plus personal accounts —
+    // oidc.go's checkIssuer handles the per-tenant iss.
+    authorize: (st, nonce, sel) => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize" +
+      "?client_id=" + encodeURIComponent(MICROSOFT_CLIENT_ID) +
+      "&redirect_uri=" + encodeURIComponent(location.origin + "/oidc/return") +
+      "&response_type=id_token" +
+      "&response_mode=form_post" +
+      "&scope=openid" +
+      "&nonce=" + encodeURIComponent(nonce) +
+      "&state=" + encodeURIComponent(st) +
+      (sel ? "&prompt=select_account" : ""),
+  },
+  google: {
+    display: "Google",
+    verify: "/api/oidc/google/verify",
+    authorize: (st, nonce, sel) => "https://accounts.google.com/o/oauth2/v2/auth" +
+      "?client_id=" + encodeURIComponent(GOOGLE_CLIENT_ID) +
+      "&redirect_uri=" + encodeURIComponent(location.origin + "/oidc/return") +
+      "&response_type=id_token" +
+      "&response_mode=form_post" +
+      "&scope=openid" +
+      "&nonce=" + encodeURIComponent(nonce) +
+      "&state=" + encodeURIComponent(st) +
+      (sel ? "&prompt=select_account" : ""),
+  },
+};
+
 // ---- setters (assignment only) -------------------------------------------
 
 export function setVault(v) { vault = v; }
@@ -262,3 +340,5 @@ export function setAnchors(v) { anchors = v; }
 export function setPendingIntent(v) { pendingIntent = v; }
 export function setPasskeyFlavour(v) { passkeyFlavour = v; }
 export function setLivePasskeys(v) { livePasskeys = v; }
+export function setCombine(v) { combine = v; }
+export function setPasskeyAddBegin(v) { passkeyAddBegin = v; }
