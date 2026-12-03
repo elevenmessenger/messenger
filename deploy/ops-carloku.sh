@@ -82,8 +82,11 @@ running_build() {  # running_build <host> — the build the process itself repor
   fi
 }
 
-# hosts: the app's instance routes, one per line.
-hosts() { carlos routes "${C[@]}" 2>/dev/null | awk 'NR>1 && $2=="instance" {print $1}'; }
+# hosts: the app's instance routes, one per line. A fleet-placed app's routes
+# are KIND "forward" and its REGION is two words ("fleet eleven"), so match the
+# kind by value, not column; the "(routes on this deployment's own box …)"
+# footer never matches.
+hosts() { carlos routes "${C[@]}" 2>/dev/null | awk 'NR>1 { for (i = 2; i <= NF; i++) if ($i == "instance" || $i == "forward") { print $1; break } }'; }
 
 case "$cmd" in
 status)
@@ -122,6 +125,9 @@ deploy)
   # for the request (on the OLD build if adoption hasn't landed yet — the
   # adopt pass restarts it). The first proving deploy adopted ~3 minutes
   # after promote on the shared fleet, so allow 10.
+  # No routes means nothing below would be checked, which must not read as
+  # success (it did, silently, once fleet routes turned "forward").
+  [ -n "$(hosts)" ] || die "$APP: no instance routes found to watch (carlos routes ${C[*]}) — check by hand that it serves $VER"
   fail=0
   for h in $(hosts); do
     printf 'ops carloku: %s ' "$h"
