@@ -557,7 +557,7 @@ func (s *Server) handler() http.Handler {
 
 	// Threads & roster (see docs/threads-and-dms.md). The roster is the open
 	// directory; threads (DMs/groups) carry server-blind, per-member wrapped keys.
-	mux.HandleFunc("POST /api/pubkey", s.setPubkey)
+	s.keyRoutes(mux) // pqkeys.go: /api/pubkey, /api/pqkey, /api/pqkeys
 	mux.HandleFunc("GET /api/roster", s.getRoster)
 	mux.HandleFunc("GET /api/bot-config", s.getBotConfig)
 	mux.HandleFunc("POST /api/bot-config", s.declareBotKind)
