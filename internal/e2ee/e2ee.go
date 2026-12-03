@@ -10,10 +10,13 @@
 //     key = HKDF-SHA256(ECDH(eph, recipient), salt="", info="lchat-thread-wrap").
 //   - Invites:             id / wrapKey / claimSecret each HKDF-derived from the
 //     link-fragment secret T with domain-separated info strings.
+//   - Hybrid (post-quantum) wrap: 0x01 || ephPub || ML-KEM ct || iv || ct —
+//     see hybrid.go and docs/pq-key-wrap.md.
 //
 // Compatibility is pinned by testdata/vectors.json, generated from crypto.js
-// itself (test/gen-e2ee-vectors.mjs). Any change here or in crypto.js must keep
-// those vectors passing — they are the contract.
+// itself (test/gen-e2ee-vectors.mjs), and testdata/pq-vectors.json for the
+// hybrid wrap (test/gen-pq-vectors.mjs). Any change here or in crypto.js must
+// keep those vectors passing — they are the contract.
 package e2ee
 
 import (
@@ -288,10 +291,15 @@ func sealTo(recipientPubB64 string, pt []byte) (string, error) {
 	return B64uEncode(append(eph.PublicKey().Bytes(), body...)), nil
 }
 
-func openFrom(sealedB64, privKeyB64 string) ([]byte, error) {
+// openFrom opens either wire shape: a hybrid blob (leading 0x01, hybrid.go)
+// needs pqPrivB64; a classic one (leading 0x04, the P-256 point) ignores it.
+func openFrom(sealedB64, privKeyB64, pqPrivB64 string) ([]byte, error) {
 	buf, err := B64uDecode(sealedB64)
 	if err != nil {
 		return nil, err
+	}
+	if len(buf) > 0 && buf[0] == hybridV1 {
+		return openHybrid(buf, privKeyB64, pqPrivB64)
 	}
 	if len(buf) < 65+12 {
 		return nil, fmt.Errorf("e2ee: sealed blob too short")
@@ -322,8 +330,15 @@ func WrapThreadKey(threadKeyB64, recipientPubB64 string) (string, error) {
 }
 
 // UnwrapThreadKey recovers a thread key (base64url raw) with your private key.
+// A hybrid blob fails with ErrNoPQKey; use UnwrapThreadKeyPQ to open both.
 func UnwrapThreadKey(wrappedB64, privKeyB64 string) (string, error) {
-	raw, err := openFrom(wrappedB64, privKeyB64)
+	return UnwrapThreadKeyPQ(wrappedB64, privKeyB64, "")
+}
+
+// UnwrapThreadKeyPQ is crypto.js unwrapThreadKey with its optional ML-KEM key:
+// it opens a classic or a hybrid wrap (pqPrivB64 may be "" for classic).
+func UnwrapThreadKeyPQ(wrappedB64, privKeyB64, pqPrivB64 string) (string, error) {
+	raw, err := openFrom(wrappedB64, privKeyB64, pqPrivB64)
 	if err != nil {
 		return "", err
 	}
@@ -342,7 +357,12 @@ func SealForPub(recipientPubB64 string, v any) (string, error) {
 
 // OpenSealed opens a SealForPub blob into v with your private key.
 func OpenSealed(sealedB64, privKeyB64 string, v any) error {
-	pt, err := openFrom(sealedB64, privKeyB64)
+	return OpenSealedPQ(sealedB64, privKeyB64, "", v)
+}
+
+// OpenSealedPQ opens a classic or hybrid seal (pqPrivB64 may be "" for classic).
+func OpenSealedPQ(sealedB64, privKeyB64, pqPrivB64 string, v any) error {
+	pt, err := openFrom(sealedB64, privKeyB64, pqPrivB64)
 	if err != nil {
 		return err
 	}
