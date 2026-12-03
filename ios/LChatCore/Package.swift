@@ -7,7 +7,7 @@ import PackageDescription
 // anything platform-specific stays in the app targets. See docs/native-chat.md.
 let package = Package(
     name: "LChatCore",
-    platforms: [.iOS(.v17), .macOS(.v14)],
+    platforms: [.iOS("26.0"), .macOS("26.0")],
     products: [
         .library(name: "LChatCore", targets: ["LChatCore"])
     ],
