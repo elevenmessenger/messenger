@@ -14,7 +14,7 @@
 //   npx esbuild entry.mjs --bundle --format=esm --legal-comments=inline --outfile=mlkem.js
 //   sed -i '' 's|^// .*node_modules/|// node_modules/|' mlkem.js
 //
-// then re-add this header. Unminified on purpose (CLAUDE.md: human-manageable;
+// then re-add this header. Unminified on purpose (AGENTS.md: human-manageable;
 // version bumps diff reviewably). internal/e2ee's hybrid vectors pin it to the
 // FIPS 203 64-byte seed format Go's crypto/mlkem and CryptoKit also use.
 // node_modules/@noble/hashes/_u64.js
