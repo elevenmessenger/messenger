@@ -82,7 +82,7 @@ export function readKnockStash(json, L, now) {
 }
 
 // "3 of 50 joins used" when capped, else "No one has joined yet" / "1 join" /
-// "1,204 joins" — pluralised and localised (CLAUDE.md § Conventions).
+// "1,204 joins" — pluralised and localised (AGENTS.md § Conventions).
 export function joinsLabel(joins, maxJoins, locale) {
   const n = Number(joins) || 0;
   const fmt = (x) => x.toLocaleString(locale);

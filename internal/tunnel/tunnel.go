@@ -5,7 +5,7 @@
 //
 // The shape is deliberately simple — two WebSocket flavours and zero clever
 // framing — so it stays understandable and maintainable by a human with an
-// afternoon (CLAUDE.md: built to outlive AI):
+// afternoon (AGENTS.md: built to outlive AI):
 //
 //   - One CONTROL connection per tunnel: the client dials
 //     wss://<gateway>/api/tunnel/register and holds it open. The gateway

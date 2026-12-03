@@ -3,7 +3,7 @@ import Security
 
 // Keychain-backed JSON storage. The saved instances live here (not UserDefaults)
 // because each carries its user *private* key — the "key is load-bearing" rule
-// from CLAUDE.md.
+// from AGENTS.md.
 //
 // Every query sets kSecUseDataProtectionKeychain so Mac Catalyst uses the same
 // iOS-style data-protection keychain instead of the legacy file-based macOS

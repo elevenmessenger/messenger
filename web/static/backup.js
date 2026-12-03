@@ -14,7 +14,7 @@
 // the session here. A one-time nonce ties the return to a restore we started.
 //
 // A small inline banner in the sidebar nudges un-backed-up users to enrol. It
-// occupies layout space — never a floating toast (see CLAUDE.md).
+// occupies layout space — never a floating toast (see AGENTS.md).
 
 // Relative specifier (not /static/) so this module resolves both in the browser
 // — where it loads as /static/backup.js, making ./crypto.js == /static/crypto.js

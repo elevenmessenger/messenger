@@ -4,7 +4,7 @@
 // doorway (ctx.host.gif — search, bytes, post), and what lands in the thread
 // is an ordinary attachment blob, encrypted client-side to the thread key. The
 // server never sees the search, the pick, or the bytes; Giphy sees the query
-// from YOUR client (the one deliberate trade-off — see CLAUDE.md, next to
+// from YOUR client (the one deliberate trade-off — see AGENTS.md, next to
 // unfurl's), authenticated with the SPACE's free Giphy key.
 //
 // The key is asked for ONCE, from whoever runs /gif first, and then belongs to

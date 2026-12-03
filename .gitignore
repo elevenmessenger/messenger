@@ -29,7 +29,7 @@
 # Local, machine/operator-specific notes (server, secret locations, etc.)
 CLAUDE.local.md
 
-# Per-session git worktrees (CLAUDE.md § Branches: all PR work happens here).
+# Per-session git worktrees (AGENTS.md § Branches: all PR work happens here).
 # Never build inputs, but untracked they trip release-server.sh's clean-tree
 # gate (git status --porcelain) on every machine that does worktree PRs.
 .claude/worktrees/

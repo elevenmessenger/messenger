@@ -5193,7 +5193,7 @@ setHostBridge({
     // so a lock (or a give) can seal the vault key to them as a `member` handoff.
     // Excludes ME (the locker/giver already holds a durable wrap) and BOTS
     // (is_agent): a locked vault must NEVER hand its key to a machine member,
-    // whose private key lives on a sidecar box (CLAUDE.md). Keyless members
+    // whose private key lives on a sidecar box (AGENTS.md). Keyless members
     // (a pending invitee) are skipped — an insider gives them access once they
     // join. Names are the PUBLISHED label (rides into the emitted wrap, so it
     // must not carry my private nickname). Empty for a personal vault → the lock
@@ -8184,7 +8184,7 @@ function connectWS() {
     }
     // New activity normally reopens a closed chat — the server clears its hidden
     // flag on every message insert (db.go's insertMessage), unconditionally,
-    // because it never learns which app owns a thread (see CLAUDE.md) and so
+    // because it never learns which app owns a thread (see AGENTS.md) and so
     // can't tell a quiet app's activity from anything else. A quiet app's
     // thread must stay exactly as the user left it, so when activity lands in
     // one we're keeping hidden, reassert the hide the server just cleared

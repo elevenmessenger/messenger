@@ -20,7 +20,7 @@ touches content keys, and the server already knows membership. Message
 content, screen names, and file bytes stay opaque ciphertext throughout.
 
 What's genuinely new is a disclosed exception (alongside link previews and
-GIF search, CLAUDE.md § the one rule): **Stripe — and therefore the admin —
+GIF search, AGENTS.md § the one rule): **Stripe — and therefore the admin —
 sees a paying member's real payment identity, and the server learns
 uid ↔ tier ↔ paid-until.** Tier names and prices are plaintext by necessity:
 they must render at checkout and on join screens where no key exists yet.

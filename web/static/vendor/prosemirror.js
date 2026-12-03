@@ -30,7 +30,7 @@
 //     --legal-comments=inline --outfile=prosemirror.js
 //   sed -i '' 's|from "markdown-it"|from "./markdown-it.js"|' prosemirror.js
 //
-// then re-add this header. Unminified on purpose (CLAUDE.md: human-manageable;
+// then re-add this header. Unminified on purpose (AGENTS.md: human-manageable;
 // version bumps diff reviewably).
 // node_modules/orderedmap/dist/index.js
 function OrderedMap(content) {

@@ -1,7 +1,7 @@
 #!/usr/bin/swift
 // 🤖 Regenerates a Mac dev-alt icon set from the canonical app icon: the
 // SAME purple "11" tile, hue-rotated so a dev build is unmistakable in the
-// Dock without inventing a new mark (CLAUDE.md: never hand-roll a
+// Dock without inventing a new mark (AGENTS.md: never hand-roll a
 // substitute glyph). Two variants: "dev" (orange, the default) and "live"
 // (green — the convention for a dev build aimed at PRODUCTION home, so two
 // running alts with different aims never share an icon). Run from the repo

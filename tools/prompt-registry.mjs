@@ -55,7 +55,7 @@
 // (transcripts are append-only, so cached keys never go stale), and passed
 // through the same fail-closed verifier as everything else. Without a key the
 // index falls back to each session's first prompt and the viewer to each
-// reply's first line: the tool never *requires* AI (CLAUDE.md: built to
+// reply's first line: the tool never *requires* AI (AGENTS.md: built to
 // outlive it).
 //
 // Output layout (uploaded to the status bucket under prompts/):

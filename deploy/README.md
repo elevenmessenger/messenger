@@ -1,7 +1,7 @@
 # 🤖 The operator surface: `./deploy/ops`
 
 One command surface for deploying and managing the fleet, so operating doesn't
-mean re-gathering knowledge from `CLAUDE.md`, `docs/server-releases.md`,
+mean re-gathering knowledge from `AGENTS.md`, `docs/server-releases.md`,
 `docs/multi-edge-dev-cutover.md`, and the vault's `RUNBOOK.md` every time.
 Bare `./deploy/ops` lists the verbs:
 
@@ -92,7 +92,7 @@ script that runs drifts loudly, where a document drifts silently.
 **The standing rule — no cookbooks.** Operational procedure lives in these
 scripts and nowhere else. When a task has no verb, or a verb falls short,
 **extend ops** (a new verb, subcommand, or flag in a small PR) and then run
-it — never hand-run a sequence reconstructed from `docs/`, `CLAUDE.md`,
+it — never hand-run a sequence reconstructed from `docs/`, `AGENTS.md`,
 `CLAUDE.local.md`, or an old runbook. The docs are design rationale and
 history; each time one is caught carrying live procedure, encode the
 procedure here and banner the doc. This is what keeps operations safe and

@@ -33,7 +33,7 @@ Two onboarding moments, one shape for both:
   the **chat view**, where Eleven runs a welcome script — name, avatar, "save
   your profile", then an invitation to take the tour.
 
-The bar from CLAUDE.md holds: familiar before novel; a command/script invokes a
+The bar from AGENTS.md holds: familiar before novel; a command/script invokes a
 response *in place*; delight rides on top. Onboarding is a conversation because
 that's the most familiar thing in a chat app — not because it's clever.
 
@@ -48,7 +48,7 @@ that's the most familiar thing in a chat app — not because it's clever.
 - **E2E rules unchanged.** Everything the scripts collect lands on existing
   trust boundaries: display names encrypted under the instance key; group name,
   server photo, and contact email are admin-set **branding/settings**
-  (plaintext by design, already carved out in CLAUDE.md); no new plaintext
+  (plaintext by design, already carved out in AGENTS.md); no new plaintext
   categories are introduced.
 - **One voice.** Where a bot sidecar exists, its welcome-DM behaviour stands
   down in favour of the client script (see *Joiner flow*): two Elevens must

@@ -5,7 +5,7 @@ The goal of this work is one true, auditable sentence:
 > **The server stores no human-readable content. Every name, photo,
 > description, message, and file at rest is ciphertext.**
 
-The E2E rule (CLAUDE.md) already covers everything members *say and share* —
+The E2E rule (AGENTS.md) already covers everything members *say and share* —
 sealed under full-strength member keys the server never holds. What remains in
 plaintext today is a short tail: two genuine leftovers, one secret whose
 exposure hibernation just amplified, and the deliberately-plaintext branding
@@ -177,7 +177,7 @@ servers are never sent one."*
 ## The plan (small PRs, in order)
 
 1. **Drop `reactions`** + the two dead `DELETE`s + fix the stale hub
-   description in CLAUDE.md. Trivial, immediate.
+   description in AGENTS.md. Trivial, immediate.
 2. **Seal the link-preview cache**: key rows by `sha256(url)`, encrypt
    title/description/image under HKDF(url) — the server derives the key
    transiently at request time (it already sees the URL then; that is the

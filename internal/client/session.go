@@ -4,7 +4,7 @@
 // (internal/bot) keeps its own copy of this transport and moves onto this
 // package next. Like every client, it is pure outbound: the private key in
 // Session never leaves the process, and the server only ever sees ciphertext
-// (CLAUDE.md, the one rule).
+// (AGENTS.md, the one rule).
 package client
 
 import (

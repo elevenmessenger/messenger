@@ -10,7 +10,7 @@
 //   npx esbuild entry.mjs --bundle --format=esm --legal-comments=inline \
 //     --outfile=markdown-it.js
 //
-// then re-add this header. Unminified on purpose (CLAUDE.md: human-manageable;
+// then re-add this header. Unminified on purpose (AGENTS.md: human-manageable;
 // a version bump diffs reviewably). Bundled deps: entities (BSD-2-Clause),
 // linkify-it, mdurl, punycode.js, uc.micro (MIT). linkify-it is constructed but
 // unused — messages autolink through format.js tokenizeText (curated TLDs).

@@ -6,7 +6,7 @@
 #
 # The Mac's counterpart is ios/release-mac.sh (Developer ID + Sparkle). Mint
 # both from the same version/build so the two apps stay in step — they are one
-# product (CLAUDE.md § Conventions).
+# product (AGENTS.md § Conventions).
 #
 # Usage: ios/release-ios.sh <marketing-version> <build-number> [--external]
 #   ios/release-ios.sh 0.9.0 1              # internal testers only

@@ -38,7 +38,7 @@ the `.p8` later.
 ## Why E2E encryption survives untouched
 
 The `.p8` is Apple **auth**, not a message-decryption key — the same category as
-the admin token in the CLAUDE.md rule. The relay sees a device token, an opaque
+the admin token in the AGENTS.md rule. The relay sees a device token, an opaque
 `thread` id, a `sandbox` flag, and the **ciphertext** `blob`. That is a *strict
 subset of what Apple already sees per notification*. It never sees plaintext, a
 thread key, the instance key, or a user's private key. The iOS Notification

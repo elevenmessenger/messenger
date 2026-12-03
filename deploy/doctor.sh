@@ -11,7 +11,7 @@
 #   ./deploy/ops doctor --no-unlock # never prompt (it prompts to unlock by
 #                                   # default, so the key check is real)
 #
-# Why this exists: the knowledge for this was spread across CLAUDE.md,
+# Why this exists: the knowledge for this was spread across AGENTS.md,
 # CLAUDE.local.md, docs/server-releases.md, docs/multi-edge-dev-cutover.md, the
 # vault's RUNBOOK.md, and raw tofu source — and drifted from reality in four
 # places at once. Prose drifts silently; a script that runs drifts loudly. Every

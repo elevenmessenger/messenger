@@ -779,7 +779,7 @@ function reportMacFeedSkips() {
   for (const [why, n] of reasons) console.log(`- skipped ×${n}: ${why}`);
 }
 
-// Side-by-side dev alt of the Mac app (CLAUDE.md § Dev CLI): the same
+// Side-by-side dev alt of the Mac app (AGENTS.md § Dev CLI): the same
 // LChatMac target built under an alternate identity — bundle id suffix
 // (.alt-<slug>, so it gets its own sandbox container + Launch Services
 // identity and runs BESIDE the Sparkle-updated app), "Eleven Dev" naming,

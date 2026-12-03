@@ -1269,7 +1269,7 @@ func runDeploy(args []string) {
 			die("deploy %s: not an instance (kind %q) — only messenger instances are deployed", host, rt.Kind)
 		}
 		// A fleet sweep leaves pinned instances alone: a pin is someone's live
-		// canary (CLAUDE.md § per-session canaries), and until now only the
+		// canary (AGENTS.md § per-session canaries), and until now only the
 		// AUTO-updater honoured it — `deploy --all` was the loophole that
 		// stomped a pinned canary onto the channel build while its pin sat
 		// intact. Naming a host explicitly still deploys it (that's intent);

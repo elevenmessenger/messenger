@@ -7,7 +7,7 @@ package main
 // probe is an outside request to the same public name members' apps use,
 // from this app on Carloku's shared fleet, which is not where any of these
 // services run. The "sees / never sees" lines are the plain-language form of
-// each service's trust note (CLAUDE.md, docs/*.md); keep them to what is true
+// each service's trust note (AGENTS.md, docs/*.md); keep them to what is true
 // of the code, never what we hope.
 
 type service struct {

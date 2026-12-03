@@ -14,7 +14,7 @@ package main
 // server learns (random id, author, owner, size, times) and nothing else —
 // not the bot's name, schedule, sources, or prompt. Everything that RUNS
 // lives in the sidecar (internal/bot/charter.go), which is an ordinary E2EE
-// member; the server process never holds a usable key (CLAUDE.md, the one
+// member; the server process never holds a usable key (AGENTS.md, the one
 // rule).
 //
 // Ownership mirrors putMemberAppHandler: any member may create; an AGENT may

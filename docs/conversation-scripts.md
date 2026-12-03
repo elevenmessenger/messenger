@@ -215,7 +215,7 @@ rendering half is shared with native chat work, not extra.
   by the bot engine off-server. Conversation scripts are *client*-executed and
   serve native parity. Siblings — they share the chip/bubble message shapes —
   but unifying them into one behaviour language is the too-clever failure mode
-  CLAUDE.md warns about. Two small schemas beat one grand one.
+  AGENTS.md warns about. Two small schemas beat one grand one.
 - **Not a general mini-app format.** Mini-apps stay code (`apps/README.md`).
   A flow script cannot render arbitrary UI, only bubbles/chips/inputs — that
   ceiling is the point.

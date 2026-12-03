@@ -28,7 +28,7 @@ behaviour tests (`ArrivalPinTests`, `RevealedFeedTests`, …) read the offset
 black-box. The measurements further down this page dated before November 2026
 are the stack's, kept as the record of why things are the way they are.
 
-The convention (CLAUDE.md § Conventions): a PR touching `NativeFeedView`,
+The convention (AGENTS.md § Conventions): a PR touching `NativeFeedView`,
 `ChatFeedModel`, `RootView` or a theme runs `./tools/dev test macfeed` and
 pastes the `./tools/dev perf mac` table for base and branch into the PR body.
 

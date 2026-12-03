@@ -5,7 +5,7 @@ for taking attachment storage from one bucket (#550 Phase 1, the s3BlobStore
 merged as #987) to many providers — the storage twin of the co-op compute
 model (`docs/planet-scale.md` Part 10). Companion decisions this leans on:
 the durability ladder (`tier-economics.md § Durability per tier`) and the
-E2EE rule (`README.md` / `CLAUDE.md` — the whole design only works because
+E2EE rule (`README.md` / `AGENTS.md` — the whole design only works because
 of it).
 
 ## Why storage is the easy half of planet-scale
@@ -139,7 +139,7 @@ audit sweep can lower but only time can raise.
   simplicity. Media is where the volume, cost, and federation win live.
 - **No erasure coding.** Two full copies are legible, cheap at object-store
   prices, and degrade gracefully. Erasure across heterogeneous providers is
-  clever; the second rule (`CLAUDE.md`) says legibility wins.
+  clever; the second rule (`AGENTS.md`) says legibility wins.
 - **No DHT, no consensus, no gossip protocol for placement.** Placement is
   rows in a registry a human reads. The fleet is tens of boxes and tens of
   stores for the foreseeable future; designs for millions can wait for

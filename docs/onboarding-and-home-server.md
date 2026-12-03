@@ -374,7 +374,7 @@ Nudges, warnings, and status belong *inline*, occupying layout space (like
 this banner, above the thread list) — not overlaying content someone may be
 reading or about to tap. The floating `#toast` pill is retired as a pattern:
 existing uses (e.g. "Copied") move to inline/adjacent feedback as they're
-touched. This rule is also recorded in CLAUDE.md conventions.
+touched. This rule is also recorded in AGENTS.md conventions.
 
 **This replaces the existing backup toast.** chat.js currently shows a
 one-shot toast to single-device members (`maybeNudgeBackup()`, keyed on

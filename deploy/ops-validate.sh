@@ -11,7 +11,7 @@
 # one of them is easy to forget — the shell scripts and the tofu stack in
 # particular have no test suite and are only ever caught by running these by
 # hand. A contributor (human or agent) should not have to reconstruct the list
-# from CLAUDE.md; ops is where operational knowledge lives, and "what do I run
+# from AGENTS.md; ops is where operational knowledge lives, and "what do I run
 # before pushing" is exactly that.
 #
 # Non-goals: this never touches a box, a credential, or the network beyond what

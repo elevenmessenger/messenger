@@ -12,7 +12,7 @@
 //
 // Layering: parseMessage(text) → tree is pure (Node-testable, no DOM);
 // renderTree(el, tree, hooks) walks the tree into DOM nodes — createElement /
-// textContent only, never innerHTML (CLAUDE.md). Bare-URL autolinking is NOT
+// textContent only, never innerHTML (AGENTS.md). Bare-URL autolinking is NOT
 // markdown-it's linkify: text runs go through format.js tokenizeText, so the
 // curated BARE_TLDS + trailing-punctuation rules survive verbatim, and a URL
 // inside emphasis links correctly (**github.com/x** → strong > link — the bug

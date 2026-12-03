@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # 🤖 ops — the one operator command surface for deploying and managing the
 # fleet. Every verb encodes knowledge that used to live only in prose spread
-# across CLAUDE.md, docs/server-releases.md, docs/multi-edge-dev-cutover.md and
+# across AGENTS.md, docs/server-releases.md, docs/multi-edge-dev-cutover.md and
 # the operator runbook — prose drifts silently; a script that runs drifts
 # loudly. When a verb's advice goes stale, fix it IN THE SCRIPT, not in a doc.
 #
