@@ -123,6 +123,22 @@ Cold signed-out load, median of 5 (`.js` and `.mjs` counted): 33 scripts,
 623 KB decoded JS → 31 scripts, 498 KB (−20%); the image 108 KB → 23 KB.
 Script time (~23 ms) and heap (~2–2.5 MB) are within run-to-run noise.
 
+### 🤖 modulepreload
+
+home.js's static imports chain ten modules deep (home.js → homereturns →
+homedoors → homecombine → homemethods → homedevices → homephrase →
+phrasecard → phrasewords → phrase → crypto). A browser only learns about
+each level after fetching the one above it, so a cold load paid about one
+round trip per level. `index.html` now lists every module in that static
+graph as `<link rel="modulepreload">`, so they download in parallel.
+
+Time to the composed card with 150 ms added latency (headless Chromium,
+1.5 MB/s): ~885 ms → ~640 ms (−28%). The list is hand-kept;
+`test/home-preload.test.mjs` walks the real import graph and fails, printing
+the exact lines to add or drop, whenever the two differ. Modules loaded only
+by `import()` (the archive screen, the word list, Ed25519) stay off the list
+so they stay lazy.
+
 ## Rules for a slice
 
 1. **Delete before moving.** Remove dead code in the section first.

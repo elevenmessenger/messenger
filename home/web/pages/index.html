@@ -11,6 +11,41 @@
 <link rel="apple-touch-icon" href="/static/icon-512.png">
 <link rel="stylesheet" href="/static/home.css">
 <link rel="stylesheet" href="/static/phrase.css">
+<!-- 🤖 Every module home.js imports at boot, so the browser fetches them all
+     at once instead of discovering the ~10-deep import chain one round trip
+     at a time. test/home-preload.test.mjs keeps this list equal to the real
+     static graph; lazy import() modules stay off it on purpose. -->
+<link rel="modulepreload" href="/static/home.js">
+<link rel="modulepreload" href="/static/crypto.js">
+<link rel="modulepreload" href="/static/devicekey.js">
+<link rel="modulepreload" href="/static/backup-core.js">
+<link rel="modulepreload" href="/static/serverlist.js">
+<link rel="modulepreload" href="/static/sessionreuse.js">
+<link rel="modulepreload" href="/static/bootscene.js">
+<link rel="modulepreload" href="/static/homepush.js">
+<link rel="modulepreload" href="/static/homestate.js">
+<link rel="modulepreload" href="/static/homeverbs.js">
+<link rel="modulepreload" href="/static/homedoors.js">
+<link rel="modulepreload" href="/static/homereturns.js">
+<link rel="modulepreload" href="/static/homeinvites.js">
+<link rel="modulepreload" href="/static/homemethods.js">
+<link rel="modulepreload" href="/static/homeaddmethod.js">
+<link rel="modulepreload" href="/static/homecombine.js">
+<link rel="modulepreload" href="/static/homedevices.js">
+<link rel="modulepreload" href="/static/homephrase.js">
+<link rel="modulepreload" href="/static/homebilling.js">
+<link rel="modulepreload" href="/static/homespaces.js">
+<link rel="modulepreload" href="/static/fx.js">
+<link rel="modulepreload" href="/static/joinreturn.js">
+<link rel="modulepreload" href="/static/ceremony-errors.js">
+<link rel="modulepreload" href="/static/phrase.js">
+<link rel="modulepreload" href="/static/phrasecopy.js">
+<link rel="modulepreload" href="/static/approvals.js">
+<link rel="modulepreload" href="/static/phraseauth.js">
+<link rel="modulepreload" href="/static/phrasecard.js">
+<link rel="modulepreload" href="/static/phrasewords.js">
+<link rel="modulepreload" href="/static/dom.js">
+<link rel="modulepreload" href="/static/fader.js">
 <style>
   /* The landing is a single centered card: the Eleven mark, the sign-in
      doors (composed per browser — see composeCard in home.js), and a
