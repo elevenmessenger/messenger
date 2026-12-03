@@ -300,7 +300,7 @@ async function start() {
     // is the only possible action, but it still waits for the click.
     return showWelcome("device", () => {
       showStatus("Signing you in…");
-      finish(id, fragName || "Me", payload.pub, payload.priv);
+      finish(id, fragName || "Me", payload.pub, payload.priv, "", payload.pqPriv);
     });
   }
   if (payload && payload.threadKey) {
@@ -635,7 +635,7 @@ async function waitForApproval(stash) {
       // name (home's name step, or this page's form), so it goes into the
       // session — published locked once the space key arrives — and Eleven's
       // welcome skips its name question (named: welcome.flow.js resumedIf).
-      const session = { token: stash.token, name: stash.name || "", userPub: stash.pub, userPriv: stash.priv };
+      const session = { token: stash.token, name: stash.name || "", userPub: stash.pub, userPriv: stash.priv, userPqPriv: stash.pqPriv };
       localStorage.setItem(SESSION_KEY, JSON.stringify(session));
       try {
         localStorage.setItem("lchat_welcome_pending", JSON.stringify({ suggested: stash.name || "", named: !!stash.name }));
@@ -849,7 +849,7 @@ async function goSignInFirst(kind, onContinue, spaceDesc) {
   location.replace(homeSigninURL(home, location.origin, location.pathname, nonce, { name, icon, askName, askNote: kind === "knock" }));
 }
 
-async function finish(id, name, pub, priv, wrappedSelf = "") {
+async function finish(id, name, pub, priv, wrappedSelf = "", pqPriv = undefined) {
   let claim;
   try {
     claim = await (
@@ -885,7 +885,7 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     });
   } catch {}
   if (!window.__lchatEmbed) {
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv, userPqPriv: pqPriv }));
     // Land straight in the DM this invite created (the app opens it on boot).
     if (claim.thread_id) localStorage.setItem("lchat_open_thread", claim.thread_id);
     // First-paint label for the inviter (#1436) — provisional until their real
@@ -902,7 +902,7 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     // one-shot join webview down once it has this.
     try {
       window.webkit.messageHandlers.lchat.postMessage({
-        joined: { token: claim.token, name, userPub: pub, userPriv: priv },
+        joined: { token: claim.token, name, userPub: pub, userPriv: priv, userPqPriv: pqPriv },
       });
     } catch {}
     return;
@@ -932,7 +932,7 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     homeOrigin: homeOrigin(), embed: !!window.__lchatEmbed,
   })) {
     setSpaceName(brandingName); // the saved entry's name: chosen names only
-    return launchEnrol({ token: claim.token, name, userPub: pub, userPriv: priv }, { auto: true });
+    return launchEnrol({ token: claim.token, name, userPub: pub, userPriv: priv, userPqPriv: pqPriv }, { auto: true });
   }
   // 🤖 Signed in at home, but without the key that makes the silent save
   // possible: the space isn't in their account, and they just signed in —

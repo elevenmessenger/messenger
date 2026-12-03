@@ -62,8 +62,8 @@ export const KNOCK_STASH_KEY = "lchat_knock";
 // request is gone, so the stash is too.
 export const KNOCK_STASH_TTL = 30 * 24 * 60 * 60 * 1000;
 
-export function knockStash({ link, token, pub, priv, name, now }) {
-  return JSON.stringify({ link, token, pub, priv, name: name || "", at: now });
+export function knockStash({ link, token, pub, priv, pqPriv, name, now }) {
+  return JSON.stringify({ link, token, pub, priv, pqPriv, name: name || "", at: now });
 }
 
 // readKnockStash returns the stash for link L, or null when there isn't one,

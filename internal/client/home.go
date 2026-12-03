@@ -57,7 +57,9 @@ type VaultCredentials struct {
 	Token    string `json:"token"`
 	UserPub  string `json:"userPub"`
 	UserPriv string `json:"userPriv"`
-	Name     string `json:"name,omitempty"`
+	// UserPqPriv: the ML-KEM seed, when the member has one (session.go).
+	UserPqPriv string `json:"userPqPriv,omitempty"`
+	Name       string `json:"name,omitempty"`
 }
 
 // Session converts a vault entry into a live space session.
@@ -70,11 +72,12 @@ func (s VaultServer) Session() *Session {
 		name = s.Name
 	}
 	return &Session{
-		Base:     strings.TrimRight(s.URL, "/"),
-		Token:    s.Credentials.Token,
-		Name:     name,
-		UserPub:  s.Credentials.UserPub,
-		UserPriv: s.Credentials.UserPriv,
+		Base:       strings.TrimRight(s.URL, "/"),
+		Token:      s.Credentials.Token,
+		Name:       name,
+		UserPub:    s.Credentials.UserPub,
+		UserPriv:   s.Credentials.UserPriv,
+		UserPqPriv: s.Credentials.UserPqPriv,
 		// The roster label already exists server-side for a member restored
 		// from backup — this is an existing identity, not a fresh join.
 		LabelPublished: true,

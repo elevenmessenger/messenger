@@ -21,7 +21,7 @@ async function mintDeviceLink() {
     const T = randomSecret();
     const { id, wrapKey, claimHash } = await deriveInvite(T);
     // Ship this user's keypair (so the new device can read every thread).
-    const wrapped = await encrypt(wrapKey, { pub: session.userPub, priv: session.userPriv });
+    const wrapped = await encrypt(wrapKey, { pub: session.userPub, priv: session.userPriv, pqPriv: session.userPqPriv });
     const res = await fetch("/api/device-invites", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

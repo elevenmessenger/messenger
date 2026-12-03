@@ -25,6 +25,10 @@ type Session struct {
 	Name     string `json:"name"`
 	UserPub  string `json:"userPub"`
 	UserPriv string `json:"userPriv"`
+	// UserPqPriv is the member's ML-KEM-768 seed (base64url), the second half
+	// of a hybrid wrap (docs/pq-key-wrap.md). Optional: absent until minted,
+	// and omitted when empty so seedless files stay byte-identical.
+	UserPqPriv string `json:"userPqPriv,omitempty"`
 	// LabelPublished: this member's name has reached the roster (PublishLabel
 	// succeeded). CLI-only bookkeeping — publishing needs the instance key,
 	// which a fresh member is granted asynchronously, so the CLI retries on
