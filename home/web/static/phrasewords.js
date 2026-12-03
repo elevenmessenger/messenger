@@ -18,17 +18,32 @@
 // length applies to the letters and digits in the slot's whole normalised text,
 // never to dash-separated pieces inside it.
 
-import WORDS from "./vendor/eff-large-wordlist.mjs";
 import { normalisePhrase } from "./phrase.js";
 
 export const PHRASE_FLOOR_BITS = 74.7;
-export const WORD_BITS = Math.log2(7776);
+export const LIST_SIZE = 7776;
+export const WORD_BITS = Math.log2(LIST_SIZE);
 export const MIN_WORD_LEN = 3;
 export const DEFAULT_WORDS = 7;
 
 // Largest multiple of the list size that fits in 2^32; draws at or above it are
 // discarded so every word is equally likely (no modulo bias).
-const LIMIT = Math.floor(2 ** 32 / WORDS.length) * WORDS.length;
+const LIMIT = Math.floor(2 ** 32 / LIST_SIZE) * LIST_SIZE;
+
+// 🤖 The EFF list is ~100 KB and only the make card draws from it, so it
+// loads on demand: loadWordList() before newPhrase/rerollSlot/addRandomSlot.
+// randomWord refuses to run without it rather than draw from anything else,
+// and a list of the wrong size is refused outright (LIMIT and WORD_BITS
+// assume exactly 7,776 words).
+let WORDS = null;
+export async function loadWordList() {
+  if (!WORDS) {
+    const list = (await import("./vendor/eff-large-wordlist.mjs")).default;
+    if (!Array.isArray(list) || list.length !== LIST_SIZE) throw new Error("phrase word list: unexpected size");
+    WORDS = list;
+  }
+  return WORDS;
+}
 
 function cryptoUint32() {
   return crypto.getRandomValues(new Uint32Array(1))[0];
@@ -36,6 +51,7 @@ function cryptoUint32() {
 
 // rand returns a uint32; injectable for tests.
 export function randomWord(rand = cryptoUint32) {
+  if (!WORDS) throw new Error("phrase word list not loaded (loadWordList)");
   for (;;) {
     const v = rand();
     if (v < LIMIT) return WORDS[v % WORDS.length];
