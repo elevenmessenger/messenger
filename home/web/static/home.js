@@ -73,8 +73,15 @@ import {
   setSpaceInvite, setSpaceInviteOpened, setProvisioned, setBillingEnabled, setBillingTiers,
   setUpgradedHost, setPaidCreateSession, setPaidCreateRegion, setUpgradeLinkHost, setJoinDeclined,
   setLapsedJoin, setPaintedJoinURL, setJoinProfile, setJoinNameAnon, loginBegin, setLoginBegin,
+  METHOD_SCREENS, anchors, setAnchors, pendingIntent, setPendingIntent, passkeyFlavour, setPasskeyFlavour,
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
+import {
+  reset as resetPhrase, setArmedPhraseRemove, setPhraseMakeFrom, sealedInfo,
+  accountHasPhrase, canMakePhrase, closePhraseMake, closePhraseStep, closeSealedPhrase, composePhraseDoor, devicesFlash, doRemovePhrase,
+  ensureAnchorsFresh, focusPhraseRow, leavePasskeyStep, loadPmAnchors, mountPhraseEntryOnce, openConfirmPhrase, openPhraseMake, openPhraseStep,
+  openSealedPhrase, paintSealedOptions, renderPhraseGroup, renderPmGroup, resetPhraseStep, serverHasPhrase, startPhrase,
+} from "/static/homephrase.js";
 import {
   claimPaidCreate, claimedSessions, closeClaim, closeCreate, closeUpgrade, consumeClaimLink,
   consumeMakePhraseLink, openCreate, openPortal, openUpgrade, pendingCreateMarker, tierName,
@@ -90,6 +97,8 @@ Object.assign(verbs, {
   noteProof, emptyLine, twinDetail, detailLine, clearUndo,
   fmtBytes, openPortal, openUpgrade, persistedSession, setSignedOutBusy, setStatus, signIn, tierName,
   canMakePhrase, ensureAnchorsFresh, serverHasPhrase, startPhrase, dropSpaceInvite,
+  adoptDEK, backToMethodsList, devicesStatus, ensureDeviceWrap, freshProof, freshProofFor, loadAnchors, markSignedIn, methodLabel, openDevices,
+  openMethodsConfirmStep, openOtherWays, openWithThisDevice, paintNewDevice, persistSession, renderDevices, resetOtherWays, resumeIntent, showMethodsScreen, showSealedVault, showVaultIfVisible, startFreshVault,
 });
 
 // ---- session state ----------------------------------------------------------
@@ -1858,18 +1867,14 @@ function signOut({ removed = false } = {}) {
   $("phrase-make").classList.add("hidden");
   $("phrase-covered").classList.add("hidden");
   $("phrase-card").replaceChildren();
-  resetPhraseStep();
-  if (phraseEntry) phraseEntry.reset(); // no phrase lingers in the page
-  pendingAccountTag = "";
-  sealedInfo = { phrase: false, passkey: null };
-  armedPhraseRemove = false;
+  resetPhrase(); // homephrase.js: the phrase field, its account tag, sealedInfo, the armed removal
   armedDevice = "";
   if (!removed && nd.id && ND_LIVE.has(nd.phase)) approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
   stopApprovals();
   resetMethodsSteps();
-  pendingIntent = null;
+  setPendingIntent(null);
   combine = null;
-  anchors = null;
+  setAnchors(null);
   armedRemove = "";
   dropProof(); // proofs are per-person, never per-browser
   archiveScreen?.reset();
@@ -1960,7 +1965,7 @@ function devicesStatus(msg, kind) {
 function openDevices() {
   hideVault();
   armedDevice = "";
-  armedPhraseRemove = false;
+  setArmedPhraseRemove(false);
   devicesStatus("");
   devicesFlash("");
   loadPmAnchors(); // 🤖 the password-manager group fills in as it arrives
@@ -1983,7 +1988,7 @@ function startAddUnlock() {
   $("devices").classList.add("hidden");
   $("unlock-nudge").classList.add("hidden");
   $("signout-guard").classList.add("hidden");
-  passkeyFlavour = "unlock"; // 🤖 E's words, and Back returns to Ways to unlock
+  setPasskeyFlavour("unlock"); // 🤖 E's words, and Back returns to Ways to unlock
   startAddPasskey();
 }
 
@@ -2607,7 +2612,7 @@ const METHOD_KINDS = [
 // the list, the confirm beat, add-email, add-passkey. (Add-Apple's "step" is
 // the Apple journey itself.) showMethodsScreen swaps within the family;
 // callers manage focus.
-const METHOD_SCREENS = ["methods", "methods-confirm", "methods-email", "methods-passkey", "methods-combine"];
+// (METHOD_SCREENS lives in homestate.js.)
 function showMethodsScreen(id) {
   closeRowMenu(false);
   for (const s of METHOD_SCREENS) $(s).classList.toggle("hidden", s !== id);
@@ -2638,7 +2643,7 @@ function passkeyStepStatus(msg, kind) {
 // input, and what the confirm step consults to pick a ceremony this account
 // can actually run. armedRemove holds the row currently in its inline
 // are-you-sure state, so re-renders keep it armed.
-let anchors = null;
+// (anchors lives in homestate.js.)
 let armedRemove = "";
 // livePasskeys is the account's passkey credential ids (null = not known
 // yet) — what unlockCount needs to ignore a removed passkey's leftover wrap.
@@ -2661,7 +2666,7 @@ async function refreshLivePasskeys() {
 // way. Shapes: { kind: "add-email" | "add-passkey" | "add-apple" }, { kind:
 // "verify-email", email, code } (memory-only payload), { kind: "remove",
 // anchorKind, id, armed }.
-let pendingIntent = null;
+// (pendingIntent lives in homestate.js.)
 
 // intentToken / parseIntentToken serialize a pending intent for the Apple
 // confirmation's full-page round trip (sessionStorage, set-or-cleared per
@@ -2701,7 +2706,7 @@ function runIntent(intent, proof) {
     // 🤖 phrase sign-in: the card opens (or, after a reload, the removal
     // re-arms rather than auto-deleting — the anchors rule).
     case "add-phrase": case "replace-phrase": case "make-phrase":
-      phraseMakeFrom = intent.from || "devices";
+      setPhraseMakeFrom(intent.from || "devices");
       if (!canMakePhrase()) { for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden"); openDevices(); return; }
       openPhraseMake(intent.kind.replace("-phrase", ""));
       return;
@@ -2709,7 +2714,7 @@ function runIntent(intent, proof) {
       for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden");
       openDevices();
       if (!canMakePhrase()) return;
-      if (intent.armed === false) { armedPhraseRemove = true; renderPhraseGroup(); focusPhraseRow(); return; }
+      if (intent.armed === false) { setArmedPhraseRemove(true); renderPhraseGroup(); focusPhraseRow(); return; }
       doRemovePhrase(proof);
       return;
     case "verify-email":
@@ -2746,7 +2751,7 @@ async function openMethods() {
   hideVault();
   resetMethodsSteps();
   armedRemove = "";
-  pendingIntent = null;
+  setPendingIntent(null);
   methodsStatus("");
   showMethodsScreen("methods");
   $("methods-title").focus(); // announce the step; rows load in beneath
@@ -2755,7 +2760,7 @@ async function openMethods() {
 
 function closeMethods() {
   resetMethodsSteps();
-  pendingIntent = null;
+  setPendingIntent(null);
   combine = null; // abandoning the flow touches neither account
   for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
   // Back to whichever signed-in view this session actually has — anchor-born
@@ -2817,7 +2822,7 @@ function resetMethodsSteps() {
 async function loadAnchors() {
   try {
     const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
-    anchors = r.anchors || [];
+    setAnchors(r.anchors || []);
     noteAnchors(anchors);
     renderMethods();
   } catch (e) {
@@ -3129,7 +3134,7 @@ function performRemove(a) {
   if (p) { doRemoveAnchor(a, p); return; }
   // armed: the are-you-sure was just passed, so an in-page confirm completes
   // the removal; the round-trip serialization drops the flag on purpose.
-  pendingIntent = { kind: "remove", anchorKind: a.kind, id: a.id, armed: true };
+  setPendingIntent({ kind: "remove", anchorKind: a.kind, id: a.id, armed: true });
   openMethodsConfirmStep();
 }
 
@@ -3196,7 +3201,7 @@ async function dropPasskeyWrap(id) {
 
 function resumeIntent() {
   const intent = pendingIntent;
-  pendingIntent = null;
+  setPendingIntent(null);
   const p = freshProof();
   if (intent && p) runIntent(intent, p);
 }
@@ -3293,7 +3298,7 @@ function confirmMethodsApple(e) {
   // lands on the step family, and the serialized intent RESUMES the parked
   // change (the add step opens, a removal re-arms) instead of the bare list.
   const intent = intentToken(pendingIntent);
-  pendingIntent = null; // payloads can't survive the navigation; the token rides
+  setPendingIntent(null); // payloads can't survive the navigation; the token rides
   startAppleSignIn(e, { methodsReturn: true, intent });
 }
 
@@ -3303,7 +3308,7 @@ function confirmMethodsApple(e) {
 // person with several provider accounts can pick the linked one.
 function confirmMethodsOidc(provider, e) {
   const intent = intentToken(pendingIntent);
-  pendingIntent = null; // payloads can't survive the navigation; the token rides
+  setPendingIntent(null); // payloads can't survive the navigation; the token rides
   startOidcSignIn(provider, e, { methodsReturn: true, intent, select: true });
 }
 
@@ -3377,7 +3382,7 @@ function startAddApple(e) {
     { linkProof: { proof, expires: ceremonyProof ? ceremonyProof.expires : Date.now() + PROOF_TTL_MS } });
   const p = freshProof();
   if (p) { go(p); return; }
-  pendingIntent = { kind: "add-apple" };
+  setPendingIntent({ kind: "add-apple" });
   openMethodsConfirmStep();
 }
 
@@ -3389,7 +3394,7 @@ function startAddOidc(provider, e) {
     { select: true, linkProof: { proof, expires: ceremonyProof ? ceremonyProof.expires : Date.now() + PROOF_TTL_MS } });
   const p = freshProof();
   if (p) { go(p); return; }
-  pendingIntent = { kind: "add-" + provider };
+  setPendingIntent({ kind: "add-" + provider });
   openMethodsConfirmStep();
 }
 function startAddGoogle(e) { startAddOidc("google", e); }
@@ -3398,12 +3403,12 @@ function startAddGoogle(e) { startAddOidc("google", e); }
 // first when the pocket is empty (list → confirm → the add step → list).
 function startAddEmail() {
   if (freshProof()) { openMethodsEmailStep(); return; }
-  pendingIntent = { kind: "add-email" };
+  setPendingIntent({ kind: "add-email" });
   openMethodsConfirmStep();
 }
 function startAddPasskey() {
   if (freshProof()) { openMethodsPasskeyStep(); return; }
-  pendingIntent = { kind: "add-passkey" };
+  setPendingIntent({ kind: "add-passkey" });
   openMethodsConfirmStep();
 }
 
@@ -3448,7 +3453,7 @@ async function methodsEmailVerify(e) {
     // The proof lapsed while the code round-tripped. The code survives —
     // link mode gates on the proof BEFORE redeeming (email.go) — so run the
     // confirm step again, then retry this exact verify.
-    pendingIntent = { kind: "verify-email", email, code };
+    setPendingIntent({ kind: "verify-email", email, code });
     openMethodsConfirmStep("That took a little while — confirm it’s you again.");
     return;
   }
@@ -3500,7 +3505,7 @@ let passkeyAddBegin = null;
 // 🤖 passkeyFlavour: "signin" (Sign-in options' "Add a passkey") or
 // "unlock" (Ways to unlock's "Add another way to unlock" — E's words, and
 // Back returns there).
-let passkeyFlavour = "signin";
+// (passkeyFlavour lives in homestate.js.)
 function openMethodsPasskeyStep() {
   resetMethodsSteps();
   const unlock = passkeyFlavour === "unlock";
@@ -3536,7 +3541,7 @@ async function addPasskeyCeremony() {
       if (!proof) {
         // Sat on this step past the window — the confirm step runs again,
         // then reopens here with fresh proof-carrying options.
-        pendingIntent = { kind: "add-passkey" };
+        setPendingIntent({ kind: "add-passkey" });
         openMethodsConfirmStep("That took a little while — confirm it’s you again.");
         return;
       }
@@ -3905,7 +3910,7 @@ async function combineFinish(movedSpaces = 0) {
     // finishes right here (memory-only intent — a confirm-with-Apple trip
     // would lose the combine context, and intentToken serializes this to
     // nothing on purpose).
-    pendingIntent = { kind: "combine-finish", movedSpaces };
+    setPendingIntent({ kind: "combine-finish", movedSpaces });
     openMethodsConfirmStep("That took a while — confirm it’s you again to finish combining.");
     return;
   }
@@ -3950,566 +3955,8 @@ async function combineFinish(movedSpaces = 0) {
   if (movedSpaces > 0 && vault) setProvisioned(null); // the ledger may know the new spaces
 }
 
-// ---- 🤖 phrase sign-in (phrase.js, phraseauth.js, phrasecard.js) -----------------
-//
-// A generated word phrase is one more way in, with both jobs: a DOOR (it
-// signs in and mints a ceremony proof, like every other door — phrase.go)
-// and a KEY (its KEK wraps the DEK as the vault's "phrase/v1" entry). The
-// screens follow the signed-off mockups (docs/onboarding-flows/phrase):
-//   A/D  "Use a secure phrase" in the all-ways step (or leading, last-used)
-//   F    the sealed card's phrase unlock — only when the vault has a wrap
-//   G    Ways to unlock: add / replace / remove
-//   B/C  the make → save card
-//   E/H  the nudges: a key that can't unlock, and "only this browser"
-// The phrase, the seed, the signing key and the KEK never leave this tab
-// and are never stored; every use re-derives (PBKDF2-600k) and drops.
-//
-// ONE entry form serves every place a phrase is typed — the main card when
-// it leads, the door step, the sealed card, the confirm step — and moves
-// between them; phraseEntryMode says which job a submit does.
-
-// Every phrase call reports a removed session the same way as everything
-// else here (sessionreuse.js), then goes on as a plain fetch.
-const phraseDeps = {
-  fetch: async (...a) => { const r = await fetch(...a); checkRemoved(r); return r; },
-};
-
-let phraseEntry = null;    // the mounted entry form (mountPhraseEntry)
-let phraseEntryMode = "door"; // "door" | "sealed" | "confirm"
-let phraseCard = null;     // the mounted make card (mountPhraseCard), per opening
-let phraseMakeFrom = "devices"; // where Back / Done return: "devices" | "vault" | "methods"
-let sealedInfo = { phrase: false, passkey: null }; // what the sealed vault's keys map offers
-let armedPhraseRemove = false;
-const PHRASE_PROOF_MIN_MS = 3 * 60 * 1000; // a card opens only with this much proof left
-
-function userError(msg) {
-  const e = new Error(msg);
-  e.userMessage = msg;
-  return e;
-}
-
-// moveEntry parks the one entry form in a slot and says what it's for.
-function moveEntry(slotId, mode) {
-  phraseEntryMode = mode;
-  $(slotId).append($("phrase-entry"));
-  phraseEntry.reset();
-}
-
-function mountPhraseEntryOnce() {
-  if (phraseEntry) return;
-  phraseEntry = mountPhraseEntry($("phrase-entry"), {
-    device: "browser",
-    onSubmit: (canonical) => {
-      if (phraseEntryMode === "sealed") return unlockSealedWithPhrase(canonical);
-      if (phraseEntryMode === "confirm") return confirmWithPhrase(canonical);
-      return signInWithPhrase(canonical);
-    },
-  });
-}
-
-// A meaningful arrival earns a beat (700–1200ms): the remembered line reads
-// before the list replaces it.
-const PHRASE_BEAT_MS = 900;
-const beat = () => new Promise((r) => setTimeout(r, PHRASE_BEAT_MS));
-
-// The door (A, D): sign in with the phrase, then open the list with its wrap.
-async function signInWithPhrase(canonical) {
-  setSignedOutBusy(true);
-  try {
-    const derived = await derivePhrase(canonical);
-    const res = await phraseLogin(derived, phraseDeps);
-    state.token = res.token;
-    noteProof(res.proof);
-    markSignedIn("phrase");
-    persistSession(res.token, "phrase");
-    setDekKey(null);
-    const got = await fetchBlob(res.token);
-    let opened = false;
-    if (got) {
-      const keys = unpackBlob(got.bytes).keys;
-      if (hasPhraseEntry(keys)) {
-        try {
-          const dek = await unwrapDEKWithPhrase(keys[PHRASE_ENTRY], derived.kek);
-          const o = await openBlob(got.bytes, dek);
-          await adoptDEK(dek); // a phrase wrap can't be forged without the phrase
-          setVault({ obj: o.obj, keys: o.keys, version: got.version });
-          opened = true;
-        } catch { /* a wrap this phrase can't open — fall through to this browser's own */ }
-      }
-      if (!opened) opened = await openWithThisDevice(got);
-    }
-    await beat();
-    setSignedOutBusy(false);
-    resetPhraseStep();
-    if (!got) { await startFreshVault(null); showVault(); return; }
-    if (!opened) { setVault(null); showSealedVault(); return; }
-    showVault();
-    vaultStatus(pt("signin.remembered", { device: "browser" }), "ok");
-    ensureDeviceWrap({ explicit: true }).then(showVaultIfVisible).catch(() => {});
-  } catch (e) {
-    setSignedOutBusy(false);
-    throw e;
-  }
-}
-
-function openPhraseStep() {
-  mountPhraseEntryOnce();
-  resetOtherWays();
-  $("signed-out").classList.add("hidden");
-  $("reassure").classList.add("hidden");
-  setStatus("");
-  moveEntry("phrase-step-slot", "door");
-  $("phrase-step").classList.remove("hidden");
-  phraseEntry.focus();
-}
-
-function closePhraseStep() {
-  resetPhraseStep();
-  openOtherWays();
-  $("otherways-phrase").focus();
-}
-
-function resetPhraseStep() {
-  $("phrase-step").classList.add("hidden");
-}
-
-// composePhraseDoor: when the phrase is this browser's last-used door, the
-// field itself leads the main card (the mockup's "Last used: Phrase").
-function composePhraseDoor(primary) {
-  const slot = $("phrase-door-main");
-  const leads = primary === "phrase";
-  slot.classList.toggle("hidden", !leads);
-  if (leads) { mountPhraseEntryOnce(); moveEntry("phrase-door-main", "door"); }
-}
-
-// ---- F: the sealed card --------------------------------------------------------
-
-// paintSealedOptions: which other unlocks this account offers here. The
-// phrase option shows only when the SERVER lists a phrase (decision 4 — its
-// one bit of truth) AND the vault carries its wrap (what the unlock needs);
-// the quiet password-manager link only when a key's wrap is there.
-async function paintSealedOptions() {
-  sealedInfo = { phrase: false, passkey: null };
-  paintNewDevice();
-  try {
-    if (!state.token) return;
-    const [got] = await Promise.all([fetchBlob(state.token), ensureAnchorsFresh()]);
-    const keys = got ? unpackBlob(got.bytes).keys : {};
-    sealedInfo = {
-      phrase: serverHasPhrase() && hasPhraseEntry(keys),
-      passkey: Object.keys(keys).some((k) => keyEntryKind(k) === "passkey"),
-    };
-  } catch { /* offline or removed — the approve door still stands */ }
-  paintNewDevice();
-}
-
-// serverHasPhrase: the anchors listing's phrase row (anchors.go) — the
-// server's word, not a guess from the vault header.
-function serverHasPhrase() {
-  return !!(anchors && anchors.some((a) => a.kind === "phrase"));
-}
-
-// ensureAnchorsFresh reloads the anchors listing (quietly).
-async function ensureAnchorsFresh() {
-  try {
-    const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
-    anchors = r.anchors || [];
-  } catch { /* the last listing (or none) stands */ }
-}
-
-function openSealedPhrase() {
-  mountPhraseEntryOnce();
-  moveEntry("sealed-phrase-slot", "sealed");
-  $("sealed-phrase-slot").classList.remove("hidden");
-  $("sealed-phrase-cancel").classList.remove("hidden");
-  paintNewDevice();
-  phraseEntry.focus();
-}
-
-function closeSealedPhrase() {
-  $("sealed-phrase-slot").classList.add("hidden");
-  $("sealed-phrase-cancel").classList.add("hidden");
-  paintNewDevice();
-  if (!$("sealed-phrase").classList.contains("hidden")) $("sealed-phrase").focus();
-}
-
-// unlockSealedWithPhrase opens THIS account's stored vault with the phrase —
-// no server call beyond the blob read: the wrap opening IS the check (and a
-// phrase wrap can't be forged without the phrase, so the DEK it yields is
-// trusted like a passkey's). Wrong phrases count down locally the same way
-// the door does (phrasecard.js).
-async function unlockSealedWithPhrase(canonical) {
-  const got = await fetchBlob(state.token);
-  const keys = got ? unpackBlob(got.bytes).keys : {};
-  if (!got || !hasPhraseEntry(keys)) throw phraseError("not-matched");
-  const derived = await derivePhrase(canonical);
-  let dek;
-  try {
-    dek = await unwrapDEKWithPhrase(keys[PHRASE_ENTRY], derived.kek);
-  } catch {
-    throw phraseError("not-matched");
-  }
-  const o = await openBlob(got.bytes, dek);
-  await adoptDEK(dek);
-  setVault({ obj: o.obj, keys: o.keys, version: got.version });
-  await beat();
-  $("sealed-phrase-slot").classList.add("hidden");
-  $("sealed-phrase-cancel").classList.add("hidden");
-  showVault();
-  vaultStatus(pt("signin.remembered", { device: "browser" }), "ok");
-  ensureDeviceWrap({ explicit: true }).then(showVaultIfVisible).catch(() => {});
-}
-
-// ---- the confirm step's phrase rung --------------------------------------------
-
-// confirmWithPhrase: a fresh phrase sign-in, keeping ONLY its proof (the
-// tab's session stays as it is — exactly the passkey rung's rule).
-async function confirmWithPhrase(canonical) {
-  const derived = await derivePhrase(canonical);
-  const { proof } = await phraseLogin(derived, phraseDeps);
-  noteProof(proof);
-  $("methods-cphrase").classList.add("hidden");
-  resumeIntent();
-}
-
-function openConfirmPhrase() {
-  mountPhraseEntryOnce();
-  $("methods-confirm-phrase").classList.add("hidden");
-  moveEntry("methods-cphrase", "confirm");
-  $("methods-cphrase").classList.remove("hidden");
-  phraseEntry.focus();
-}
-
-// accountHasPhrase: the server's listing decides (one bit of documented
-// metadata); before it has loaded, an open vault's wrap stands in.
-function accountHasPhrase() {
-  if (anchors) return serverHasPhrase();
-  return !!(vault && hasPhraseEntry(vault.keys)) || sealedInfo.phrase;
-}
-
-// ---- B/C: making a phrase --------------------------------------------------------
-
-// canMakePhrase: only where the spaces are already open AND saved — a
-// phrase is another key to the same lock, so the lock must be open to cut
-// it, and the server takes the phrase only with the vault write that
-// carries its wrap.
-function canMakePhrase() {
-  return !!(vault && dekKey && vault.version !== "0");
-}
-
-// startPhrase is every "Make a phrase" / "Add a phrase" / "Replace your
-// phrase": adding a way in needs a fresh proof (phrase.go — a link token
-// alone never may), so the confirm step runs first when the pocket can't
-// cover the time it takes to make one.
-async function startPhrase(mode, from) {
-  phraseMakeFrom = from;
-  if (!canMakePhrase()) return;
-  if (freshProofFor(PHRASE_PROOF_MIN_MS)) { openPhraseMake(mode); return; }
-  await ensureAnchorsForConfirm();
-  hideVault();
-  $("devices").classList.add("hidden");
-  pendingIntent = { kind: mode + "-phrase", from };
-  openMethodsConfirmStep();
-}
-
-// ensureAnchorsForConfirm: the confirm step offers the doors this account
-// actually has (its anchors listing) — load it when nothing has yet, so a
-// phrase change from the spaces list or Ways to unlock never sees the
-// Apple-only fallback.
-async function ensureAnchorsForConfirm() {
-  if (anchors) return;
-  try {
-    const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
-    anchors = r.anchors || [];
-  } catch { /* the confirm step's own fallback stands */ }
-}
-
-// The account's password-manager tag (phrase.js newAccountTag) — kept from
-// the vault, or made now and saved with the phrase.
-let pendingAccountTag = "";
-function phraseAccountTag() {
-  const have = accountTagOf(vault && vault.obj);
-  if (have) return have;
-  if (!pendingAccountTag) pendingAccountTag = newAccountTag();
-  return pendingAccountTag;
-}
-
-function openPhraseMake(mode) {
-  hideVault();
-  for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
-  $("devices").classList.add("hidden");
-  const title = $("phrase-make-title");
-  const titled = mode === "add" || mode === "replace";
-  title.classList.toggle("hidden", !titled);
-  title.textContent = mode === "replace" ? pt("manage.replace") : titled ? pt("manage.add") : "";
-  $("phrase-replace-note").classList.toggle("hidden", mode !== "replace");
-  $("phrase-make-back").setAttribute("aria-label",
-    phraseMakeFrom === "vault" ? "Back to your spaces" : phraseMakeFrom === "methods" ? "Back to sign-in options" : "Back to ways to unlock");
-  $("phrase-make").classList.remove("hidden");
-  phraseCard = mountPhraseCard($("phrase-card"), {
-    heading: titled ? "h3" : "h2",
-    username: phraseUsername(pt("save.username"), phraseAccountTag()),
-    onSave: savePhrase,
-    onDone: () => closePhraseMake(true),
-  });
-  if (titled) title.focus(); else phraseCard.focus();
-}
-
-function closePhraseMake(saved) {
-  $("phrase-make").classList.add("hidden");
-  $("phrase-card").replaceChildren();
-  phraseCard = null;
-  if (phraseMakeFrom === "methods") {
-    showMethodsScreen("methods");
-    $("methods-title").focus();
-    loadAnchors();
-  } else if (phraseMakeFrom === "vault") {
-    showVault();
-    $("account-menu-btn").focus();
-  } else {
-    openDevices();
-    if (saved) devicesFlash(pt("save.done"));
-  }
-}
-
-// savePhrase: derive, wrap the DEK under the phrase KEK, and register the
-// phrase WITH the vault write that carries its wrap (one server step —
-// phrase.go). Re-read and re-applied on a save race, so another device's
-// save is never lost to it.
-async function savePhrase(canonical) {
-  const proof = freshProof();
-  if (!proof) throw userError("That took a little while — confirm it’s you again, then make your phrase.");
-  const derived = await derivePhrase(canonical);
-  const wrap = await wrapDEKForPhrase(dekKey, derived.kek);
-  const tag = phraseAccountTag();
-  const registerer = await phraseRegisterer(derived, phraseDeps);
-  try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const got = await fetchBlob(state.token);
-      if (!got) throw userError("Your spaces aren’t saved yet — save one first, then make your phrase.");
-      const o = await openBlob(got.bytes, dekKey);
-      const next = withPhraseWrap({ obj: o.obj, keys: o.keys }, wrap, Date.now(), tag);
-      const sealed = await sealBlob(next.obj, dekKey, next.keys);
-      try {
-        const { version } = await registerer.register({ token: state.token, proof, blob: sealed, ifMatch: got.version });
-        setVault({ obj: next.obj, keys: next.keys, version });
-        pendingAccountTag = "";
-        anchors = null; // the listing now has a phrase row — re-read when next needed
-        return;
-      } catch (e) {
-        if (e && e.code === "vault-changed") continue;
-        if (e && e.code === "confirm") throw userError("That took a little while — confirm it’s you again, then make your phrase.");
-        if (e && e.code === "phrase-taken") throw userError("That phrase can’t be used — go back and swap a word.");
-        throw e;
-      }
-    }
-    throw userError("Couldn’t save your phrase — try again.");
-  } finally {
-    registerer.done(); // the signing seed is zeroed whatever happened
-  }
-}
-
-// ---- G: the phrase in Ways to unlock ------------------------------------------------
-
-function devicesFlash(msg) {
-  const el = $("devices-flash");
-  el.textContent = msg || "";
-  el.className = "status" + (msg ? " ok" : "");
-}
-
-function fmtPhraseDate(ms) {
-  const d = new Date(ms);
-  const opts = { day: "numeric", month: "short" };
-  if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
-  return d.toLocaleDateString(undefined, opts);
-}
-
-function renderPhraseGroup() {
-  const list = $("wu-phrase-list");
-  list.textContent = "";
-  const has = accountHasPhrase();
-  const ul = document.createElement("ul");
-  ul.className = "methods";
-  const li = document.createElement("li");
-  li.dataset.key = "phrase";
-  const main = document.createElement("div");
-  main.className = "method-main";
-  const name = document.createElement("span");
-  name.className = "method-name";
-  name.textContent = pt("manage.phrase");
-  const sub = document.createElement("span");
-  sub.className = "method-added";
-  const added = has ? phraseAddedAt(vault.obj) : 0;
-  sub.textContent = has
-    ? (added ? pt("manage.phrase.set", { date: fmtPhraseDate(added) }) : "Opens your spaces on any device.")
-    : pt("manage.phrase.none");
-  main.append(name, sub);
-  li.append(main);
-  if (has && canMakePhrase()) {
-    if (armedPhraseRemove) {
-      li.classList.add("armed");
-      const why = document.createElement("p");
-      why.className = "row-confirm";
-      why.id = "phrase-remove-confirm";
-      why.textContent = "Remove your phrase? It will stop signing you in and stop opening your spaces.";
-      const yes = document.createElement("button");
-      yes.type = "button";
-      yes.className = "pill danger-ink";
-      yes.textContent = "Remove";
-      yes.setAttribute("aria-label", "Yes, remove your phrase");
-      yes.setAttribute("aria-describedby", why.id);
-      yes.addEventListener("click", () => startRemovePhrase());
-      const no = document.createElement("button");
-      no.type = "button";
-      no.className = "pill";
-      no.textContent = "Keep";
-      no.setAttribute("aria-label", "Keep your phrase");
-      no.addEventListener("click", () => { armedPhraseRemove = false; renderPhraseGroup(); focusPhraseRow(); });
-      li.append(yes, no, why);
-    } else {
-      const rm = document.createElement("button");
-      rm.type = "button";
-      rm.className = "pill";
-      rm.textContent = "Remove";
-      rm.setAttribute("aria-label", "Remove your phrase");
-      rm.addEventListener("click", () => { armedPhraseRemove = true; renderPhraseGroup(); focusPhraseRow(); });
-      li.append(rm);
-    }
-  }
-  ul.append(li);
-  list.append(ul);
-  const go = $("wu-phrase-go");
-  go.textContent = pt(has ? "manage.replace" : "manage.add");
-  go.classList.toggle("hidden", !canMakePhrase());
-}
-
-function focusPhraseRow() {
-  const b = $("wu-phrase-list").querySelector("button");
-  if (b) b.focus(); else $("devices-title").focus();
-}
-
-// The password-manager group: every key the account has saved in a manager
-// (its sign-in methods' passkeys), marked by what it can do — open the
-// spaces (a wrap in the vault) or only sign in (no PRF). Names come from
-// the encrypted method labels; the plain fallback never says "passkey".
-let pmAnchors = null;
-async function loadPmAnchors() {
-  try {
-    const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
-    anchors = r.anchors || []; // the confirm step reads the same listing
-    pmAnchors = anchors.filter((a) => a.kind === "passkey");
-  } catch { pmAnchors = null; }
-  if (!$("devices").classList.contains("hidden")) { renderPmGroup(); renderPhraseGroup(); }
-}
-
-function renderPmGroup() {
-  const keys = (vault && vault.keys) || {};
-  const ids = new Set((pmAnchors || []).map((a) => a.id));
-  for (const k of Object.keys(keys)) if (keyEntryKind(k) === "passkey") ids.add(k);
-  const box = $("wu-pm-list");
-  box.textContent = "";
-  $("wu-pm").classList.toggle("hidden", !ids.size);
-  if (!ids.size) return;
-  const ul = document.createElement("ul");
-  ul.className = "methods";
-  for (const id of ids) {
-    const opens = !!keys[id];
-    const li = document.createElement("li");
-    const main = document.createElement("div");
-    main.className = "method-main";
-    const name = document.createElement("span");
-    name.className = "method-name";
-    name.textContent = methodLabel("passkey/" + id) || "A key in your password manager";
-    const badge = document.createElement("span");
-    badge.className = "method-added wu-badge " + (opens ? "opens" : "signs");
-    const glyph = document.createElement("span");
-    glyph.setAttribute("aria-hidden", "true");
-    glyph.textContent = opens ? "✓" : "ⓘ";
-    badge.append(glyph, document.createTextNode(" " + pt(opens ? "manage.pm.opens" : "manage.pm.signsOnly")));
-    main.append(name, badge);
-    li.append(main);
-    ul.append(li);
-  }
-  box.append(ul);
-}
-
-async function startRemovePhrase() {
-  armedPhraseRemove = false;
-  if (unlockCount(vault && vault.keys) < 2) {
-    renderPhraseGroup();
-    devicesStatus("That’s the only thing that can open your spaces — add another way to unlock before removing it.", "error");
-    return;
-  }
-  const p = freshProof();
-  if (p) { doRemovePhrase(p); return; }
-  await ensureAnchorsForConfirm();
-  hideVault();
-  $("devices").classList.add("hidden");
-  pendingIntent = { kind: "remove-phrase", from: "devices" };
-  openMethodsConfirmStep();
-}
-
-// doRemovePhrase drops the wrap and retires the phrase in one server step,
-// re-read and re-applied on a save race; never removes the last way to
-// open the spaces (the devices rule).
-async function doRemovePhrase(proof) {
-  devicesStatus("Removing…", "busy");
-  try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const got = await fetchBlob(state.token);
-      if (!got) throw userError("Couldn’t remove it.");
-      const o = await openBlob(got.bytes, dekKey);
-      const next = withoutPhrase({ obj: o.obj, keys: o.keys });
-      if (!Object.keys(next.keys).length) {
-        throw userError("That’s the only thing that can open your spaces — add another way to unlock before removing it.");
-      }
-      const sealed = await sealBlob(next.obj, dekKey, next.keys);
-      // Always the server: the vault header can't say whether the phrase
-      // still signs in — only home knows, and only its remove retires it.
-      try {
-        const { version } = await phraseRemove({ token: state.token, proof, blob: sealed, ifMatch: got.version }, phraseDeps);
-        setVault({ obj: next.obj, keys: next.keys, version });
-      } catch (e) {
-        if (e && e.code === "vault-changed") continue;
-        if (e && e.code === "last-method") {
-          throw userError("That’s the last way into your account — add another way to sign in before removing it.");
-        }
-        if (!(e && e.code === "no-phrase")) throw e;
-        // Already gone at home: just make sure no wrap is left behind.
-        if (hasPhraseEntry(o.keys)) {
-          const v = await putBlob(state.token, sealed, got.version);
-          if (v === null) continue;
-          setVault({ obj: next.obj, keys: next.keys, version: v });
-        } else {
-          setVault({ obj: o.obj, keys: o.keys, version: got.version });
-        }
-      }
-      anchors = null;
-      await ensureAnchorsFresh();
-      renderDevices();
-      devicesStatus("Removed.", "ok");
-      $("devices-title").focus();
-      return;
-    }
-    throw userError("Couldn’t remove it.");
-  } catch (e) {
-    if (e && e.removed) return;
-    renderDevices();
-    devicesStatus((e && e.userMessage) || "Couldn’t remove it.", "error");
-  }
-  $("devices-title").focus();
-}
-
-// leavePasskeyStep: the add-a-key step's way out, back where it came from.
-function leavePasskeyStep() {
-  if (passkeyFlavour === "unlock") {
-    passkeyFlavour = "signin";
-    for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden");
-    openDevices();
-    return;
-  }
-  backToMethodsList("", "", { reload: false });
-}
+// ---- phrase sign-in (door, sealed card, confirm rung, make card, Ways to
+// unlock): homephrase.js --------------------------------------------------------
 
 // ---- spaces list --------------------------------------------------------------
 
@@ -5015,7 +4462,7 @@ $("methods-confirm-phrase").addEventListener("click", openConfirmPhrase);
 $("phrase-make-back").addEventListener("click", () => closePhraseMake(false));
 $("noprf-make").addEventListener("click", () => {
   const from = passkeyFlavour === "unlock" ? "devices" : "methods";
-  passkeyFlavour = "signin";
+  setPasskeyFlavour("signin");
   startPhrase("make", from);
 });
 $("noprf-later").addEventListener("click", leavePasskeyStep);
@@ -5030,7 +4477,7 @@ $("how-signin").addEventListener("click", () => { closeAccountMenu(false); openM
 $("methods-back").addEventListener("click", closeMethods);
 $("methods-confirm-back").addEventListener("click", () => {
   const from = pendingIntent && /-phrase$/.test(pendingIntent.kind) ? (pendingIntent.from || "devices") : "";
-  pendingIntent = null; // backing out cancels the parked change
+  setPendingIntent(null); // backing out cancels the parked change
   // 🤖 A phrase change came from Ways to unlock or the spaces list — back there.
   if (from === "devices" || from === "vault") {
     for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden");

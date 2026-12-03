@@ -216,6 +216,16 @@ export let joinNameAnon = false;
 // every passkey ceremony, including the archive's destroy step, reads it.
 export let loginBegin = null;
 
+// 🤖 Sign-in options state, shared with the phrase code (homephrase.js); the
+// comments where home.js uses them say what each holds. METHOD_SCREENS: the
+// serial card screens of Sign-in options. anchors: the last GET /api/anchors
+// listing. pendingIntent: the change the confirm step interrupted, as data.
+// passkeyFlavour: which screen "Add a passkey" was opened from.
+export const METHOD_SCREENS = ["methods", "methods-confirm", "methods-email", "methods-passkey", "methods-combine"];
+export let anchors = null;
+export let pendingIntent = null;
+export let passkeyFlavour = "signin";
+
 // ---- setters (assignment only) -------------------------------------------
 
 export function setVault(v) { vault = v; }
@@ -242,3 +252,6 @@ export function setPaintedJoinURL(v) { paintedJoinURL = v; }
 export function setJoinProfile(v) { joinProfile = v; }
 export function setJoinNameAnon(v) { joinNameAnon = v; }
 export function setLoginBegin(v) { loginBegin = v; }
+export function setAnchors(v) { anchors = v; }
+export function setPendingIntent(v) { pendingIntent = v; }
+export function setPasskeyFlavour(v) { passkeyFlavour = v; }

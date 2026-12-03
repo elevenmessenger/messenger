@@ -148,7 +148,11 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
   stubs first (a follow-up). The module-refs scanner now strips comments and
   strings in one pass (a "https://" string used to read as a comment) and
   scans home.js too. home.js 5,816 → 5,176 lines
-- [ ] 5 `homephrase.js`
+- [x] 5 `homephrase.js` — the five phrase sections. Eager (the phrase door
+  can be the card's primary door). Sign-out's phrase lines became its
+  `reset()`; `anchors`, `pendingIntent`, `passkeyFlavour` and
+  `METHOD_SCREENS` joined homestate.js (written from both sides). home.js
+  5,176 → 4,623 lines. Cold load: scripts 26, 590 KB decoded, 58 ms script, 2.4 MB heap
 - [ ] 6 `homedevices.js`
 - [ ] 7 `homemethods.js` + `homecombine.js`
 - [ ] 8 `homedoors.js`
