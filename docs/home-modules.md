@@ -104,6 +104,25 @@ surface makes most of that optional:
   `PerformanceResourceTiming` entries), plus heap size after sign-in → sign-out.
   Each lazy-loading slice re-measures and puts both numbers in its PR.
 
+### 🤖 After the ladder: the cold-load diet (2026-12-03)
+
+The per-slice numbers above summed only `.js` files, so they missed the two
+`.mjs` vendor modules every cold load also fetched: the EFF phrase word list
+(102 KB decoded) and the Ed25519 library (25 KB). Neither is needed unless
+someone makes a phrase or signs in with one. Now:
+
+- `phrasewords.js` loads the word list on demand (`loadWordList()`, which
+  `startPhrase` starts early and `openPhraseMake` awaits). `randomWord`
+  throws rather than draw before it has loaded, and a list that isn't
+  exactly 7,776 words is refused.
+- `phrase.js` imports Ed25519 inside the two async functions that sign.
+- The 64 px brand mark and join photo use `icon-192.png` (23 KB, enough for
+  3× screens) instead of `icon-512.png` (108 KB).
+
+Cold signed-out load, median of 5 (`.js` and `.mjs` counted): 33 scripts,
+623 KB decoded JS → 31 scripts, 498 KB (−20%); the image 108 KB → 23 KB.
+Script time (~23 ms) and heap (~2–2.5 MB) are within run-to-run noise.
+
 ## Rules for a slice
 
 1. **Delete before moving.** Remove dead code in the section first.
