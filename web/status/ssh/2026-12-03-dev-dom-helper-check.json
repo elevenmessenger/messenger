@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-03",
+  "operator": "Paul Campbell",
+  "window": "10:08–10:58 UTC (approx)",
+  "why": "Claude session (Paul's go-ahead) checked PR #1724's DOM-helper refactor on the dev mesh: read the Dublin box's deployed binary versions; deployed the branch build to Dublin (router, cloud, control and the dev home server, previous binaries kept for rollback); created a throwaway canary on the Helsinki box, deployed the branch to it, checked the changed screens in a headless browser, then destroyed the canary. Dev environment only; production untouched.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1724"
+  ]
+}
