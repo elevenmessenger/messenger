@@ -68,14 +68,15 @@ Leaf-first. Each slice is a module of roughly 300–700 lines, never over 1,000.
 | 4 | `homebilling.js` | upgrade a space; keep (claim) a demo space; create a new space; the pay-first claim; create-screen navigation | 640 |
 | 5 | `homephrase.js` | the five phrase sections | 560 |
 | 6 | `homedevices.js` | your devices; approve from a device you already use | 610 |
-| 7 | `homemethods.js` + `homecombine.js` | sign-in options, method labels, the confirm step, the add steps / combine your accounts | 1,040 + 370 |
+| 7 | `homemethods.js` + `homeaddmethod.js` + `homecombine.js` | sign-in options, method labels, the confirm step / the add steps / combine your accounts | 810 + 220 + 370 |
 | 8 | `homedoors.js` | sign in; the card algorithm; create a sign-in; Apple + email anchors; OIDC doors; the all-ways step | 920 |
 | 9 | `homeinvites.js` | sign-in-first invites | 400 |
 
 What stays in `home.js`: the blob save, sign out, the account menu and the
-boot wiring, about 700 lines. Slice 7's first module is over budget as
-listed, so it splits `method labels` (366 lines) into its own file if the
-moved code doesn't come in under 1,000.
+boot wiring, about 700 lines. Slice 7 was over budget as one module; the
+add steps split off rather than the method labels, because the labels and
+the options list call each other at every turn while the add steps hang off
+the side.
 
 ## Performance and memory: what the split buys
 
@@ -162,6 +163,13 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
   4,010 lines. Cold load (median of 5): 25 scripts, 468 KB decoded JS, 21 ms
   script, 2.1 MB heap. The script time drop is mostly #1741 (the boot
   scene's puff sprites filled the whole canvas per blob: 32 ms → 8 ms)
-- [ ] 7 `homemethods.js` + `homecombine.js`
+- [x] 7 `homemethods.js` (sign-in options, method labels, the confirm step),
+  `homeaddmethod.js` (the add steps), `homecombine.js` (combine your
+  accounts). Eager. One direction only: the add steps and combine import
+  from homemethods.js and the add steps from homecombine.js; everything
+  back goes through `verbs`. `combine` and `passkeyAddBegin` joined
+  homestate.js (written from several modules), and so did the door table
+  (`DOORS`, `OIDC_WEB`), which the doors in home.js and these modules both
+  read. home.js 4,010 → 2,572 lines
 - [ ] 8 `homedoors.js`
 - [ ] 9 `homeinvites.js`
