@@ -219,6 +219,9 @@ export let joinNameAnon = false;
 // prefetchLogin fills it (see there for why they're fetched ahead of the tap);
 // every passkey ceremony, including the archive's destroy step, reads it.
 export let loginBegin = null;
+// registerBegin: the pre-fetched create-a-passkey options, the same idea for
+// the registration ceremony (home.js prefetchRegister; homedoors.js reads it).
+export let registerBegin = null;
 
 // 🤖 Sign-in options state, shared with the phrase code (homephrase.js); the
 // comments where home.js uses them say what each holds. METHOD_SCREENS: the
@@ -342,3 +345,4 @@ export function setPasskeyFlavour(v) { passkeyFlavour = v; }
 export function setLivePasskeys(v) { livePasskeys = v; }
 export function setCombine(v) { combine = v; }
 export function setPasskeyAddBegin(v) { passkeyAddBegin = v; }
+export function setRegisterBegin(v) { registerBegin = v; }

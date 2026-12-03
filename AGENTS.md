@@ -251,6 +251,10 @@ Frontend module layout:
   confirm step. `homeaddmethod.js` holds the add steps (email, passkey,
   Apple, OIDC); `homecombine.js` combining two accounts. Both import from
   homemethods.js; calls the other way go through `homeverbs.js`.
+- 🤖 `home/web/static/homedoors.js` — the signed-out doors: signing in, the
+  card algorithm (which one door to show), "Create your sign-in", Apple and
+  email, the OIDC web doors, and the all-ways step. The door table itself
+  (`DOORS`, `OIDC_WEB`) is in `homestate.js`.
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.

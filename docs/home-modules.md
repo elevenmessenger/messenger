@@ -172,5 +172,10 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
   (`DOORS`, `OIDC_WEB`), which the doors in home.js and these modules both
   read. home.js 4,010 → 2,572 lines. Cold load: 28 scripts, 475 KB, 21 ms
   script, 2.2 MB heap (three more modules cost no measurable script time)
-- [ ] 8 `homedoors.js`
+- [x] 8 `homedoors.js` — signing in and the signed-out card: the card
+  algorithm, "Create your sign-in", the Apple and email anchors, the OIDC
+  web doors, the all-ways step, and the landing helpers every door ends in.
+  Eager (the signed-out card paints from it). `registerBegin` joined
+  homestate.js beside `loginBegin`. Eleven more imports in home.js went dead
+  and are removed. home.js 2,572 → 1,717 lines
 - [ ] 9 `homeinvites.js`
