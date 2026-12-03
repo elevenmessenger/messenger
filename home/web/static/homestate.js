@@ -225,6 +225,12 @@ export const METHOD_SCREENS = ["methods", "methods-confirm", "methods-email", "m
 export let anchors = null;
 export let pendingIntent = null;
 export let passkeyFlavour = "signin";
+// livePasskeys: the account's passkey credential ids (null = not known
+// yet) — what unlockCount needs to ignore a removed passkey's leftover wrap.
+// Kept fresh by every anchors listing (home.js noteAnchors), and fetched
+// quietly when the list opens so the sole-unlock guards are right without
+// visiting Sign-in options. Read by homedevices.js.
+export let livePasskeys = null;
 
 // ---- setters (assignment only) -------------------------------------------
 
@@ -255,3 +261,4 @@ export function setLoginBegin(v) { loginBegin = v; }
 export function setAnchors(v) { anchors = v; }
 export function setPendingIntent(v) { pendingIntent = v; }
 export function setPasskeyFlavour(v) { passkeyFlavour = v; }
+export function setLivePasskeys(v) { livePasskeys = v; }

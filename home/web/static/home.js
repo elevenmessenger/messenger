@@ -32,17 +32,12 @@ import {
 import {
   DEVICE_PREFIX, MAX_DEVICE_WRAPS, ensureDevice, loadDevice, forgetDevice, trustDEK,
   unlockWithDevice, wrapDEKForDevice, withDeviceWrap, deviceEntryOf, deviceWrapCount,
-  listUnlockDevices, mergeDeviceMeta, pruneDeviceMeta, unlockCount, strandsVault, deviceLabel, askToKeepStorage,
-  isTombstoned, withRemovedDevice, withoutTombstone, mergeTombstones, reconcileTombstones,
-  deviceRevokeKey, deviceSessionTag, keyEntryKind,
+  mergeDeviceMeta, pruneDeviceMeta, unlockCount, strandsVault, askToKeepStorage, isTombstoned,
+  withoutTombstone, mergeTombstones, reconcileTombstones, deviceRevokeKey, deviceSessionTag,
 } from "/static/devicekey.js";
 import {
-  commitFor, sasFor, formatSAS, spokenSAS, newApprovalKeys, sealLabel, openLabel,
-  wrapForNewDevice, openHandover, newDeviceStep, approverStep,
-} from "/static/approvals.js";
-import {
-  apiJSON, beginLogin, beginRegister, runLogin, runRegister, fetchBlob, putBlob,
-  onSessionRemoved, checkRemoved, isRemovedResponse,
+  apiJSON, beginLogin, beginRegister, runLogin, runRegister, fetchBlob, putBlob, onSessionRemoved,
+  checkRemoved,
 } from "/static/backup-core.js";
 import { friendlyCeremonyError, formatCeremonyError } from "/static/ceremony-errors.js";
 import { mergeRemoved, spaceLabel, spaceName } from "/static/serverlist.js";
@@ -55,15 +50,8 @@ import {
   PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
 } from "/static/sessionreuse.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
-import {
-  currentPushState, enableApprovalPush, refreshApprovalPush, disableApprovalPush,
-} from "/static/homepush.js";
-import {
-  PHRASE_ENTRY, derivePhrase, wrapDEKForPhrase, unwrapDEKWithPhrase, hasPhraseEntry,
-  withPhraseWrap, withoutPhrase, phraseAddedAt, newAccountTag, accountTagOf, phraseUsername,
-} from "/static/phrase.js";
-import { phraseLogin, phraseRegisterer, phraseRemove, phraseError } from "/static/phraseauth.js";
-import { mountPhraseCard, mountPhraseEntry } from "/static/phrasecard.js";
+import { refreshApprovalPush, disableApprovalPush } from "/static/homepush.js";
+import { hasPhraseEntry } from "/static/phrase.js";
 import { t as pt } from "/static/phrasecopy.js";
 import {
   state, joinSeenHere, JOIN_TAB_KEY, SPACE_INVITE_KEY, joinStores, vault, dekKey, device,
@@ -74,13 +62,21 @@ import {
   setUpgradedHost, setPaidCreateSession, setPaidCreateRegion, setUpgradeLinkHost, setJoinDeclined,
   setLapsedJoin, setPaintedJoinURL, setJoinProfile, setJoinNameAnon, loginBegin, setLoginBegin,
   METHOD_SCREENS, anchors, setAnchors, pendingIntent, setPendingIntent, passkeyFlavour, setPasskeyFlavour,
+  livePasskeys, setLivePasskeys,
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 import {
-  reset as resetPhrase, setArmedPhraseRemove, setPhraseMakeFrom, sealedInfo,
-  accountHasPhrase, canMakePhrase, closePhraseMake, closePhraseStep, closeSealedPhrase, composePhraseDoor, devicesFlash, doRemovePhrase,
-  ensureAnchorsFresh, focusPhraseRow, leavePasskeyStep, loadPmAnchors, mountPhraseEntryOnce, openConfirmPhrase, openPhraseMake, openPhraseStep,
-  openSealedPhrase, paintSealedOptions, renderPhraseGroup, renderPmGroup, resetPhraseStep, serverHasPhrase, startPhrase,
+  reset as resetDevices, NUDGE_SNOOZE_MS, ap, nd, apSet, approveNow, approverSecondary, canApprove,
+  cancelNewDevice, closeDevices, devicesStatus, ndSet, openDevices, paintApprover, paintNewDevice,
+  paintUnlockNudge, renderDevices, reviewApproval, scheduleInbox, startAddUnlock, startApproval,
+  startSignOut, turnOffPush, turnOnPush,
+} from "/static/homedevices.js";
+import {
+  reset as resetPhrase, setArmedPhraseRemove, setPhraseMakeFrom, accountHasPhrase, canMakePhrase,
+  closePhraseMake, closePhraseStep, closeSealedPhrase, composePhraseDoor, doRemovePhrase,
+  ensureAnchorsFresh, focusPhraseRow, leavePasskeyStep, mountPhraseEntryOnce, openConfirmPhrase,
+  openPhraseMake, openPhraseStep, openSealedPhrase, paintSealedOptions, renderPhraseGroup,
+  resetPhraseStep, serverHasPhrase, startPhrase,
 } from "/static/homephrase.js";
 import {
   claimPaidCreate, claimedSessions, closeClaim, closeCreate, closeUpgrade, consumeClaimLink,
@@ -99,6 +95,7 @@ Object.assign(verbs, {
   canMakePhrase, ensureAnchorsFresh, serverHasPhrase, startPhrase, dropSpaceInvite,
   adoptDEK, backToMethodsList, devicesStatus, ensureDeviceWrap, freshProof, freshProofFor, loadAnchors, markSignedIn, methodLabel, openDevices,
   openMethodsConfirmStep, openOtherWays, openWithThisDevice, paintNewDevice, persistSession, renderDevices, resetOtherWays, resumeIntent, showMethodsScreen, showSealedVault, showVaultIfVisible, startFreshVault,
+  closeAccountMenu, deviceRemoved, ensureVaultKeyForJoin, joinReturnURL, methodAdded, signOutWithBeat, startAddPasskey,
 });
 
 // ---- session state ----------------------------------------------------------
@@ -1868,9 +1865,7 @@ function signOut({ removed = false } = {}) {
   $("phrase-covered").classList.add("hidden");
   $("phrase-card").replaceChildren();
   resetPhrase(); // homephrase.js: the phrase field, its account tag, sealedInfo, the armed removal
-  armedDevice = "";
-  if (!removed && nd.id && ND_LIVE.has(nd.phase)) approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
-  stopApprovals();
+  resetDevices(removed); // homedevices.js: the armed removal, a live request, both polls
   resetMethodsSteps();
   setPendingIntent(null);
   combine = null;
@@ -1943,611 +1938,7 @@ function accountMenuKey(e) {
   if (e.key === "Escape") { e.preventDefault(); closeAccountMenu(true); }
 }
 
-// ---- your devices (🤖 rung 1's management surface) -------------------------------
-
-// The browsers whose own wrap is in the vault — the keys map is the source of
-// truth, obj.devices only names them (devicekey.js listUnlockDevices).
-// Removing one drops its wrap: it can't open the saved list on its next
-// cold open. 🤖 And it sticks: a tombstone in the vault stops it adding
-// itself back, and home signs it out (its sessions are revoked), so it
-// needs approving again (removeDevice). Honest limit, stated in
-// docs/accounts-and-recovery.md: a removed device that kept a copy of the
-// DEK is not cryptographically revoked until the DEK rotates (a follow-up —
-// passkey wraps need a ceremony to re-wrap).
-let armedDevice = "";
-
-function devicesStatus(msg, kind) {
-  const el = $("devices-status");
-  el.textContent = msg || "";
-  el.className = "status" + (kind ? " " + kind : "");
-}
-
-function openDevices() {
-  hideVault();
-  armedDevice = "";
-  setArmedPhraseRemove(false);
-  devicesStatus("");
-  devicesFlash("");
-  loadPmAnchors(); // 🤖 the password-manager group fills in as it arrives
-  $("devices").classList.remove("hidden");
-  renderDevices();
-  $("devices-title").focus();
-}
-
-function closeDevices() {
-  armedDevice = "";
-  $("devices").classList.add("hidden");
-  if (vault) showVault(); else showSealedVault();
-}
-
-// startAddUnlock is every "Add another way to unlock" button: today that's
-// a new passkey (in a password manager or on a security key), through the
-// Sign-in options step family — which confirms it's you first when needed.
-function startAddUnlock() {
-  hideVault();
-  $("devices").classList.add("hidden");
-  $("unlock-nudge").classList.add("hidden");
-  $("signout-guard").classList.add("hidden");
-  setPasskeyFlavour("unlock"); // 🤖 E's words, and Back returns to Ways to unlock
-  startAddPasskey();
-}
-
-function renderDevices() {
-  const box = $("devices-list");
-  box.textContent = "";
-  const rows = vault ? listUnlockDevices(vault.obj, vault.keys, device ? device.id : "") : [];
-  if (!rows.length) {
-    box.append(emptyLine("No browsers keep a key to your spaces yet."));
-  } else {
-    const ul = document.createElement("ul");
-    ul.className = "methods";
-    for (const d of rows) ul.append(deviceRow(d));
-    box.append(ul);
-  }
-  // 🤖 Keys in a password manager and the phrase list in their own groups;
-  // "others" is what's left — entries a newer build wrote.
-  const others = Object.keys((vault && vault.keys) || {})
-    .filter((k) => keyEntryKind(k) === "unknown" && k !== PHRASE_ENTRY).length;
-  renderPmGroup();
-  renderPhraseGroup();
-  $("devices-note").textContent = others > 0
-    ? (others === 1 ? "1 other way to unlock is set up, too." : others.toLocaleString() + " other ways to unlock are set up, too.")
-    : "";
-  $("devices-add").classList.toggle("hidden", !window.PublicKeyCredential || !(vault && dekKey));
-  paintPushRow();
-}
-
-// 🤖 Approval pushes on this browser (homepush.js): "Turn on notifications"
-// so a new device asking to open your spaces pings here, rather than
-// waiting for this page to be open. Only an unlocked browser offers it —
-// only it can approve.
-const PUSH_COPY = {
-  off: "Get a notification on this browser when a new device asks to open your spaces.",
-  on: "This browser gets a notification when a new device asks to open your spaces.",
-  blocked: "Notifications are blocked for this site in your browser’s settings.",
-};
-async function paintPushRow() {
-  const box = $("devices-push");
-  const st = vault && dekKey && vault.version !== "0" ? await currentPushState() : "unsupported";
-  box.classList.toggle("hidden", st === "unsupported");
-  if (st === "unsupported") return;
-  $("devices-push-note").textContent = PUSH_COPY[st];
-  $("devices-push-on").classList.toggle("hidden", st !== "off");
-  $("devices-push-off").classList.toggle("hidden", st !== "on");
-}
-async function turnOnPush() {
-  const btn = $("devices-push-on");
-  btn.disabled = true;
-  devicesStatus("");
-  try {
-    const ok = await enableApprovalPush(state.token);
-    if (!ok) devicesStatus("Notifications weren’t turned on — your browser may have said no.", "error");
-  } catch {
-    devicesStatus("Couldn’t turn on notifications — try again.", "error");
-  } finally {
-    btn.disabled = false;
-  }
-  await paintPushRow();
-  ($("devices-push-off").classList.contains("hidden") ? $("devices-push-on") : $("devices-push-off")).focus();
-}
-async function turnOffPush() {
-  await disableApprovalPush(state.token).catch(() => {});
-  await paintPushRow();
-  if (!$("devices-push-on").classList.contains("hidden")) $("devices-push-on").focus();
-}
-
-function deviceRow(d) {
-  const li = document.createElement("li");
-  li.dataset.key = d.id;
-  const main = document.createElement("div");
-  main.className = "method-main";
-  const name = document.createElement("span");
-  name.className = "method-name";
-  name.textContent = d.label;
-  const sub = document.createElement("span");
-  sub.className = "method-added";
-  sub.textContent = d.current ? "This browser" : (d.added ? methodAdded(Math.floor(d.added / 1000)) : "");
-  main.append(name);
-  if (sub.textContent) main.append(sub);
-  li.append(main);
-  if (d.current) {
-    // 🤖 Removing THIS browser is signing out (with sign-out's own guard
-    // when it's the only way in) — offered here so the row isn't a dead end.
-    const out = document.createElement("button");
-    out.type = "button";
-    out.className = "pill";
-    out.textContent = "Sign out";
-    out.setAttribute("aria-label", "Sign out of this browser");
-    out.addEventListener("click", startSignOut);
-    li.append(out);
-    return li;
-  }
-  const longName = d.label + (sub.textContent ? ", " + sub.textContent : "");
-  if (armedDevice === d.id) {
-    li.classList.add("armed");
-    // 🤖 Say what Remove does before it happens: it signs that device out
-    // for good (until it's approved again) — and, honestly, what it doesn't.
-    const why = document.createElement("p");
-    why.className = "row-confirm";
-    why.id = "device-confirm-" + d.id;
-    why.textContent = "Remove " + d.label + "? It will be signed out of Eleven and need approving again to open your spaces. Spaces already open on it stay until they’re signed out there.";
-    const yes = document.createElement("button");
-    yes.type = "button";
-    yes.className = "pill danger-ink";
-    yes.textContent = "Remove";
-    yes.setAttribute("aria-label", "Yes, remove " + longName);
-    yes.setAttribute("aria-describedby", why.id);
-    yes.addEventListener("click", () => removeDevice(d));
-    const no = document.createElement("button");
-    no.type = "button";
-    no.className = "pill";
-    no.textContent = "Keep";
-    no.setAttribute("aria-label", "Keep " + longName);
-    no.addEventListener("click", () => { armedDevice = ""; renderDevices(); focusDeviceRow(d.id); });
-    li.append(yes, no, why);
-  } else {
-    const rm = document.createElement("button");
-    rm.type = "button";
-    rm.className = "pill";
-    rm.textContent = "Remove";
-    rm.setAttribute("aria-label", "Remove " + longName);
-    rm.addEventListener("click", () => { armedDevice = d.id; renderDevices(); focusDeviceRow(d.id); });
-    li.append(rm);
-  }
-  return li;
-}
-
-function focusDeviceRow(id) {
-  const li = $("devices-list").querySelector('li[data-key="' + id + '"]');
-  const btn = li && li.querySelector("button");
-  if (btn) btn.focus(); else $("devices-title").focus();
-}
-
-async function removeDevice(d) {
-  armedDevice = "";
-  if (unlockCount(vault && vault.keys, livePasskeys) < 2) {
-    // removeDeviceFromVault would refuse anyway: nothing may remove the last way in.
-    renderDevices();
-    devicesStatus("That’s the only thing that can open your spaces — add another way to unlock before removing it.", "error");
-    return;
-  }
-  if (!dekKey) {
-    renderDevices();
-    devicesStatus("Open your spaces on this browser first, then try again.", "error");
-    return;
-  }
-  devicesStatus("Removing…", "busy");
-  try {
-    // 🤖 Sign it out first (home/devicesessions.go): if that fails nothing
-    // has changed and Remove can simply be tried again. Then the vault
-    // edit: its wrap goes and a tombstone stays, so it can't quietly add
-    // itself back.
-    const r = await fetch("/api/device-session/revoke", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
-      body: JSON.stringify({ key: await deviceRevokeKey(dekKey, d.id) }),
-    });
-    checkRemoved(r);
-    if (!r.ok) throw new Error("Couldn’t remove that device — try again.");
-    const gone = await removeDeviceFromVault(d.id);
-    renderDevices();
-    devicesStatus(gone
-      ? d.label + " is removed. It needs approving again to open your spaces."
-      : "That device was already gone.", "ok");
-  } catch (e) {
-    if (e && e.removed) return; // THIS browser was removed meanwhile — already signed out
-    renderDevices();
-    devicesStatus(e.message || "Couldn’t remove that device — try again.", "error");
-  }
-  $("devices-title").focus();
-}
-
-// 🤖 removeDeviceFromVault: the removal edit on the stored vault — the
-// device's wrap and label go, a tombstone stays (devicekey.js
-// withRemovedDevice) — re-read and re-applied on a save race, so another
-// device's save can neither undo it nor be lost to it. Never removes the
-// last way in. True when something was removed.
-async function removeDeviceFromVault(id) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const got = await fetchBlob(state.token);
-    if (!got) return false;
-    const opened = await openBlob(got.bytes, dekKey);
-    const had = !!opened.keys[DEVICE_PREFIX + id];
-    if (had && unlockCount(opened.keys, livePasskeys) < 2) {
-      throw new Error("That’s the only thing that can open your spaces — add another way to unlock before removing it.");
-    }
-    const next = withRemovedDevice({ obj: opened.obj, keys: opened.keys }, id, Date.now());
-    const sealed = await sealBlob(next.obj, dekKey, next.keys);
-    const v = await putBlob(state.token, sealed, got.version);
-    if (v !== null) {
-      setVault({ obj: next.obj, keys: next.keys, version: v });
-      return had;
-    }
-  }
-  throw new Error("Couldn’t remove that device — try again.");
-}
-
-// startSignOut is the account menu's Sign out (and "This browser"'s row in
-// Your devices): when this browser is the ONLY thing that opens the saved
-// list, signing out would lock it for good — so ask first, inline.
-function startSignOut() {
-  closeAccountMenu(false);
-  if (soleUnlockIsThisBrowser()) {
-    if (!$("devices").classList.contains("hidden")) closeDevices();
-    $("unlock-nudge").classList.add("hidden");
-    $("signout-guard").classList.remove("hidden");
-    $("signout-guard-add").classList.toggle("hidden", !window.PublicKeyCredential);
-    ($("signout-guard-add").classList.contains("hidden") ? $("signout-guard-cancel") : $("signout-guard-add")).focus();
-    return;
-  }
-  signOutWithBeat();
-}
-
-// The nudge shows while exactly one thing — this browser — can open the
-// saved list. 🤖 It leads with "Make a phrase" (H); "Not now" snoozes it for
-// 30 days on this browser (decision 5).
-const NUDGE_SNOOZE_MS = 30 * 24 * 60 * 60 * 1000;
-function nudgeSnoozed() {
-  try { return Number(localStorage.getItem("home_unlock_nudge_until") || "0") > Date.now(); } catch { return false; }
-}
-function soleUnlockIsThisBrowser() {
-  return !!(vault && dekKey && vault.version !== "0" && device &&
-    deviceEntryOf(vault.keys, device) && unlockCount(vault.keys, livePasskeys) === 1);
-}
-function paintUnlockNudge() {
-  $("unlock-nudge").classList.toggle("hidden", !soleUnlockIsThisBrowser() || nudgeSnoozed());
-}
-
-// ---- approve from a device you already use (🤖 rung 3 — approvals.js) ------------
-//
-// Two halves on one page. A SEALED browser (signed in, no key) asks: it opens
-// a request, shows the code, and adopts the DEK only once the person taps
-// "The codes match" AND the other device approved. An UNLOCKED browser
-// notices the request (a poll while the list is on screen; 🤖 an approval
-// push from home — homepush.js — only makes it look sooner; no push infra
-// yet), pins the request's commitment BEFORE contributing, shows the code,
-// and on "Approve" wraps the DEK to the new browser's key. The relay
-// (home/approvals.go) only ever carries opaque values; the threat analysis
-// is in approvals.js and docs/accounts-and-recovery.md.
-
-// approvalAPI: the relay calls, keeping the status (404 = gone/expired).
-async function approvalAPI(path, method = "GET", body) {
-  const headers = { Authorization: "Bearer " + state.token };
-  if (body) headers["Content-Type"] = "application/json";
-  try {
-    const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-    if (isRemovedResponse(r)) {
-      // 🤖 This browser was removed elsewhere — the inbox poll is often
-      // the first call to hear it.
-      deviceRemoved();
-      return { ok: false, status: 401, body: {} };
-    }
-    let data = {};
-    if (r.status !== 204) data = await r.json().catch(() => ({}));
-    return { ok: r.ok, status: r.status, body: data };
-  } catch {
-    return { ok: false, status: 0, body: {} }; // offline blip — callers retry
-  }
-}
-
-// The new browser's side.
-let nd = { phase: "idle" };
-let ndKeys = null;
-let ndTimer = 0;
-let ndClaiming = false;
-let ndBusyNote = false; // the relay said "too many requests" — say wait, not "went wrong"
-const ND_LIVE = new Set(["waiting", "comparing", "claiming"]);
-
-function paintNewDevice() {
-  const box = $("approve-new");
-  const title = $("approve-new-title");
-  const code = $("approve-new-code");
-  const match = $("approve-new-match");
-  const cancel = $("approve-new-cancel");
-  const live = ND_LIVE.has(nd.phase);
-  box.classList.toggle("hidden", nd.phase === "idle" || nd.phase === "cancelled" || nd.phase === "done");
-  // 🤖 F: "Use a secure phrase" only when the vault carries a phrase wrap
-  // (decision 4); the password-manager link only when it carries a key's.
-  // The phrase field, once unfolded, has the card to itself (Cancel folds it).
-  const phraseOpen = !$("sealed-phrase-slot").classList.contains("hidden");
-  $("approve-start").classList.toggle("hidden", live || phraseOpen);
-  $("sealed-phrase").classList.toggle("hidden", live || phraseOpen || !sealedInfo.phrase);
-  $("unlock-passkey").classList.toggle("hidden",
-    live || phraseOpen || !window.PublicKeyCredential || sealedInfo.passkey === false);
-  code.classList.toggle("hidden", nd.phase !== "comparing");
-  match.classList.toggle("hidden", !(nd.phase === "comparing" && !nd.confirmed));
-  // Mid-join, a finished attempt also gets a way back to the join's step.
-  const joining = !!joinReturnURL();
-  cancel.classList.toggle("hidden", live ? nd.phase === "claiming" : !(joining && nd.phase !== "idle"));
-  cancel.textContent = live ? "Cancel" : "Back";
-  if (nd.code) {
-    code.textContent = formatSAS(nd.code);
-    code.setAttribute("aria-label", spokenSAS(nd.code));
-  }
-  title.textContent = {
-    waiting: "On a device where your spaces already open, go to the Eleven home page. It will ask to approve this browser.",
-    comparing: nd.confirmed ? "Now approve this browser on your other device." : "Check the code matches on both screens.",
-    claiming: "Opening your spaces…",
-    declined: "That wasn’t approved. You can ask again.",
-    expired: "That request timed out. You can ask again.",
-    failed: ndBusyNote ? "Too many tries just now — wait a minute, then ask again." : "Something went wrong. You can ask again.",
-  }[nd.phase] || "";
-  $("approve-start").textContent = nd.phase === "idle" || nd.phase === "cancelled"
-    ? "Approve from a device you already use" : "Ask again";
-}
-
-function ndSet(ev) {
-  nd = newDeviceStep(nd, ev);
-  paintNewDevice();
-  if (!ND_LIVE.has(nd.phase)) { clearTimeout(ndTimer); ndKeys = null; }
-  if (nd.phase === "claiming") claimApproval();
-}
-
-async function startApproval() {
-  stopNewDevice();
-  nd = newDeviceStep({ phase: "idle" }, { type: "restart" });
-  paintNewDevice();
-  $("approve-start").disabled = true;
-  try {
-    ndKeys = await newApprovalKeys();
-    const r = await approvalAPI("/api/approvals", "POST", { commit: await commitFor(ndKeys.pub, ndKeys.nonce) });
-    ndBusyNote = r.status === 429;
-    if (!r.ok) { ndSet({ type: "failed" }); return; }
-    ndSet({ type: "opened", id: r.body.id });
-    $("approve-new-cancel").focus();
-    ndTimer = setTimeout(tickNewDevice, 2000);
-  } finally {
-    $("approve-start").disabled = false;
-  }
-}
-
-async function tickNewDevice() {
-  if (!ND_LIVE.has(nd.phase) || nd.phase === "claiming") return;
-  const r = await approvalAPI("/api/approvals/" + encodeURIComponent(nd.id));
-  // Cancelled — or both taps landed and the claim took over — meanwhile.
-  if (!ND_LIVE.has(nd.phase) || nd.phase === "claiming") return;
-  if (r.status === 404) { ndSet({ type: "expired" }); return; }
-  if (r.ok) {
-    const v = r.body;
-    if (v.state === "declined") { ndSet({ type: "declined" }); return; }
-    if (nd.phase === "waiting" && v.pub_a && v.nonce_a) {
-      // An approver joined: open our commitment (name sealed to ITS key)
-      // and show the code the person will compare.
-      const me = device ? device.label : deviceLabel(navigator.userAgent, { maxTouchPoints: navigator.maxTouchPoints || 0 });
-      const rr = await approvalAPI("/api/approvals/" + encodeURIComponent(nd.id) + "/reveal", "POST",
-        { pub: ndKeys.pub, nonce: ndKeys.nonce, label: await sealLabel(me, v.pub_a) });
-      if (!rr.ok) { ndSet({ type: rr.status === 404 ? "expired" : "failed" }); return; }
-      ndSet({ type: "contributed", pubA: v.pub_a, nonceA: v.nonce_a,
-        code: await sasFor(ndKeys.pub, ndKeys.nonce, v.pub_a, v.nonce_a) });
-      $("approve-new-match").focus();
-    }
-    if (v.state === "approved") ndSet({ type: "approved" });
-  }
-  if (ND_LIVE.has(nd.phase) && nd.phase !== "claiming") ndTimer = setTimeout(tickNewDevice, 2000);
-}
-
-// claimApproval runs only from "claiming" — both taps are in (approvals.js
-// newDeviceStep). The wrap must come from the pubA the code covered.
-async function claimApproval() {
-  if (ndClaiming) return;
-  ndClaiming = true;
-  clearTimeout(ndTimer);
-  // This exchange's values, pinned: nothing that happens meanwhile may swap
-  // the key the code covered.
-  const { id, pubA } = nd;
-  const keys = ndKeys;
-  try {
-    const r = await approvalAPI("/api/approvals/" + encodeURIComponent(id) + "/claim", "POST");
-    if (!r.ok || !r.body.wrap) throw new Error("claim " + r.status);
-    const dek = await openHandover(r.body.wrap, keys.priv, pubA);
-    const got = await fetchBlob(state.token);
-    if (!got) throw new Error("no saved list");
-    const opened = await openBlob(got.bytes, dek);
-    await adoptDEK(dek);
-    setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
-    ndSet({ type: "claimed" });
-    showVault();
-    vaultStatus("Approved — this browser can open your spaces now.", "ok");
-    ensureDeviceWrap({ explicit: true }).then(showVaultIfVisible).catch(() => {});
-  } catch {
-    ndSet({ type: "failed" });
-  } finally {
-    ndClaiming = false;
-    ndKeys = null;
-  }
-}
-
-function cancelNewDevice() {
-  if (nd.id && ND_LIVE.has(nd.phase)) approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
-  ndSet({ type: "cancelled" });
-  // Started from the join's key step: go back to it, not a bare sealed list.
-  if (joinReturnURL()) { ensureVaultKeyForJoin("unlock"); return; }
-  $("approve-start").focus();
-}
-
-function stopNewDevice() {
-  clearTimeout(ndTimer);
-  nd = { phase: "idle" };
-  ndKeys = null;
-}
-
-// The approving side.
-let ap = { phase: "idle" };
-let apKeys = null;
-let apPending = null; // the waiting request on offer: { id, commit }
-let apTimer = 0;
-let apInboxTimer = 0;
-const AP_POLL_MS = 2000;
-const AP_INBOX_MS = 15000;
-
-// canApprove: an unlocked, SAVED list on screen in a visible tab.
-function canApprove() {
-  return !!(vault && dekKey && vault.version !== "0" && state.token &&
-    !$("vault").classList.contains("hidden") && document.visibilityState === "visible");
-}
-
-function scheduleInbox(ms = AP_INBOX_MS) {
-  clearTimeout(apInboxTimer);
-  apInboxTimer = setTimeout(checkInbox, ms);
-}
-
-async function checkInbox() {
-  clearTimeout(apInboxTimer);
-  if (!canApprove()) return; // resumes on the next showVault / visibilitychange
-  if (ap.phase === "idle") {
-    const r = await approvalAPI("/api/approvals");
-    if (r.ok && ap.phase === "idle") {
-      const item = (r.body.approvals || []).find((x) => x.state === "waiting");
-      apPending = item ? { id: item.id, commit: item.commit } : null;
-      paintApprover();
-    }
-  }
-  scheduleInbox();
-}
-
-function paintApprover() {
-  const card = $("approve-card");
-  const title = $("approve-card-title");
-  const note = $("approve-card-note");
-  const code = $("approve-card-code");
-  const go = $("approve-card-go");
-  const no = $("approve-card-no");
-  const show = ap.phase !== "idle" || !!apPending;
-  card.classList.toggle("hidden", !show || !vault || !dekKey);
-  if (!show) return;
-  const label = ap.label || "the other browser";
-  const view = {
-    idle: ["A browser is asking to open your spaces", "Only approve it if you’re signing in there right now.", "Review", "Not me"],
-    contributing: ["Getting the code…", "", "", "Cancel"],
-    revealing: ["Getting the code…", "Keep the other browser open — its code appears in a moment.", "", "Cancel"],
-    comparing: ["Approve " + label + "?", "Check the code matches on both screens.", "Approve", "Don’t approve"],
-    approving: ["Approving…", "", "", ""],
-    done: [label + " can open your spaces now.", "", "", "Done"],
-    refused: ["Don’t approve this request", "It doesn’t match what this device saw, so it may not be from you.", "", "Dismiss"],
-    declined: ["Not approved.", "", "", "Done"],
-    expired: ["That request is no longer open.", "", "", "Done"],
-    failed: ["Something went wrong. Nothing was shared.", "", "", "Done"],
-  }[ap.phase] || ["", "", "", "Done"];
-  title.textContent = view[0];
-  note.textContent = view[1];
-  note.classList.toggle("hidden", !view[1]);
-  go.textContent = view[2];
-  go.classList.toggle("hidden", !view[2]);
-  no.textContent = view[3];
-  no.classList.toggle("hidden", !view[3]);
-  code.classList.toggle("hidden", ap.phase !== "comparing");
-  if (ap.phase === "comparing") {
-    code.textContent = formatSAS(ap.code);
-    code.setAttribute("aria-label", spokenSAS(ap.code));
-  }
-}
-
-function apSet(ev) {
-  ap = approverStep(ap, ev);
-  if (!["contributing", "revealing", "comparing", "approving"].includes(ap.phase)) { clearTimeout(apTimer); apKeys = null; }
-  paintApprover();
-}
-
-async function reviewApproval() {
-  if (!apPending || ap.phase !== "idle") return;
-  // Pin the commitment NOW — before our nonce goes out — and check the
-  // reveal against this copy, never against anything the relay says later.
-  ap = approverStep({ phase: "idle" }, { type: "review", id: apPending.id, commit: apPending.commit });
-  apPending = null;
-  paintApprover();
-  apKeys = await newApprovalKeys();
-  const r = await approvalAPI("/api/approvals/" + encodeURIComponent(ap.id) + "/contribute", "POST",
-    { pub: apKeys.pub, nonce: apKeys.nonce });
-  if (!r.ok) { apSet({ type: r.status === 404 || r.status === 409 ? "expired" : "failed" }); return; }
-  apSet({ type: "contributed" });
-  apTimer = setTimeout(tickApprover, AP_POLL_MS);
-}
-
-async function tickApprover() {
-  if (!["revealing", "comparing"].includes(ap.phase)) return;
-  const r = await approvalAPI("/api/approvals/" + encodeURIComponent(ap.id));
-  if (!["revealing", "comparing"].includes(ap.phase)) return;
-  if (r.status === 404) { apSet({ type: "expired" }); return; }
-  if (r.ok && ap.phase === "revealing" && r.body.pub_n && r.body.nonce_n) {
-    const v = r.body;
-    const commitOK = (await commitFor(v.pub_n, v.nonce_n)) === ap.commit;
-    if (!commitOK) {
-      apSet({ type: "revealed", commitOK: false });
-      approvalAPI("/api/approvals/" + encodeURIComponent(ap.id), "DELETE"); // decline it for the other side
-      $("approve-card-no").focus();
-      return;
-    }
-    apSet({ type: "revealed", commitOK: true, pubN: v.pub_n,
-      code: await sasFor(v.pub_n, v.nonce_n, apKeys.pub, apKeys.nonce),
-      label: await openLabel(v.label, apKeys.priv) });
-    $("approve-card-go").focus();
-  }
-  // Keep watching while comparing, so a withdrawn request doesn't linger.
-  if (["revealing", "comparing"].includes(ap.phase)) apTimer = setTimeout(tickApprover, AP_POLL_MS);
-}
-
-async function approveNow() {
-  if (ap.phase !== "comparing" || !dekKey || !apKeys) return;
-  const keys = apKeys;
-  apSet({ type: "approve" });
-  try {
-    const wrap = await wrapForNewDevice(dekKey, ap.pubN, keys);
-    const r = await approvalAPI("/api/approvals/" + encodeURIComponent(ap.id) + "/approve", "POST", { wrap });
-    apSet({ type: r.ok ? "approved" : (r.status === 404 ? "expired" : "failed") });
-  } catch {
-    apSet({ type: "failed" });
-  }
-  $("approve-card-no").focus();
-}
-
-// The second button: "Not me" / "Cancel" / "Don't approve" decline; the
-// closing states' "Done"/"Dismiss" just put the card away.
-function approverSecondary() {
-  const id = ap.phase === "idle" ? apPending && apPending.id : ap.id;
-  if (["idle", "contributing", "revealing", "comparing"].includes(ap.phase)) {
-    if (id) approvalAPI("/api/approvals/" + encodeURIComponent(id), "DELETE");
-    apPending = null;
-    apSet({ type: "declined" });
-    $("approve-card-no").focus();
-    return;
-  }
-  ap = { phase: "idle" };
-  apPending = null;
-  paintApprover();
-  $("account-menu-btn").focus();
-  scheduleInbox(AP_POLL_MS);
-}
-
-function stopApprovals() {
-  clearTimeout(apTimer);
-  clearTimeout(apInboxTimer);
-  ap = { phase: "idle" };
-  apKeys = null;
-  apPending = null;
-  stopNewDevice();
-  $("approve-card").classList.add("hidden");
-  paintNewDevice();
-}
+// ---- your devices; approve from a device you already use: homedevices.js ----
 
 // ---- sign-in options (issue #1098) ----------------------------------------------
 
@@ -2645,13 +2036,9 @@ function passkeyStepStatus(msg, kind) {
 // are-you-sure state, so re-renders keep it armed.
 // (anchors lives in homestate.js.)
 let armedRemove = "";
-// livePasskeys is the account's passkey credential ids (null = not known
-// yet) — what unlockCount needs to ignore a removed passkey's leftover wrap.
-// Kept fresh by every anchors listing, and fetched quietly when the list
-// opens so the sole-unlock guards are right without visiting Sign-in options.
-let livePasskeys = null;
+// (livePasskeys lives in homestate.js.)
 function noteAnchors(list) {
-  livePasskeys = (list || []).filter((x) => x.kind === "passkey").map((x) => x.id);
+  setLivePasskeys((list || []).filter((x) => x.kind === "passkey").map((x) => x.id));
 }
 async function refreshLivePasskeys() {
   try {

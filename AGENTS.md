@@ -243,6 +243,9 @@ Frontend module layout:
 - 🤖 `home/web/static/homephrase.js` — phrase sign-in on home: the phrase
   door and sealed-card option, the confirm step's phrase rung, the make card,
   and the phrase row in Ways to unlock (crypto stays in `phrase.js`).
+- 🤖 `home/web/static/homedevices.js` — your devices (the browsers that keep
+  a key, removing one, approval pushes, the sole-unlock guards) and approve
+  from a device you already use, both halves (crypto stays in `approvals.js`).
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.

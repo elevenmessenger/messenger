@@ -101,7 +101,7 @@ for (const name of MODULES) {
 // 🤖 The home page's modules (docs/home-modules.md), split out of home.js by
 // the same verbatim method, and home.js itself: each slice removes imports
 // from it, and this is what catches one removed too many.
-const HOME_MODULES = ["home", "homestate", "homeverbs", "homearchive", "homespaces", "homebilling", "homephrase"];
+const HOME_MODULES = ["home", "homestate", "homeverbs", "homearchive", "homespaces", "homebilling", "homephrase", "homedevices"];
 for (const name of HOME_MODULES) {
   test(`home/web/static/${name}.js has no unresolved references`, () => {
     const unresolved = scan(name, "home/web/static");
