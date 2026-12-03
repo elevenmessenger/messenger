@@ -27,11 +27,14 @@ fetch encodeURIComponent decodeURIComponent atob btoa JSON Promise Date Math Obj
 const ALLOW = {
   // media.js: destructured/defaulted params inside multiline signatures the
   // scanner's flat param regex doesn't walk; all local.
+  // homestate.js: `state`'s get/set accessor names (get token() …), which
+  // the scanner reads as bare references.
+  "homestate.js": ["token", "dek", "credId"],
   "media.js": ["ch", "dims", "dur", "frame", "poster", "kept", "ignore", "no", "undecodable"],
 };
 
-function scan(name) {
-  const src = readFileSync(new URL(`../web/static/${name}.js`, import.meta.url), "utf8");
+function scan(name, dir = "web/static") {
+  const src = readFileSync(new URL(`../${dir}/${name}.js`, import.meta.url), "utf8");
   let code = src.replace(/\/\/[^\n]*/g, "");
   code = code.replace(/\/\*[\s\S]*?\*\//g, "");
   // Template literals: their ${...} interpolations are real code — extract
@@ -85,5 +88,16 @@ for (const name of MODULES) {
   test(`web/static/${name}.js has no unresolved references`, () => {
     const unresolved = scan(name);
     assert.deepStrictEqual(unresolved, [], `unresolved in ${name}.js: ${unresolved.join(", ")}`);
+  });
+}
+
+// 🤖 The home page's modules (docs/home-modules.md), split out of home.js by
+// the same verbatim method. (home.js itself is too large and string-heavy for
+// this scope-blind scan; each slice's PR checks its import list instead.)
+const HOME_MODULES = ["homestate"];
+for (const name of HOME_MODULES) {
+  test(`home/web/static/${name}.js has no unresolved references`, () => {
+    const unresolved = scan(name, "home/web/static");
+    assert.deepStrictEqual(unresolved, [], `unresolved in home/web/static/${name}.js: ${unresolved.join(", ")}`);
   });
 }

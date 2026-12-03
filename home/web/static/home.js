@@ -73,33 +73,22 @@ import {
 import { phraseLogin, phraseRegisterer, phraseRemove, phraseError } from "/static/phraseauth.js";
 import { mountPhraseCard, mountPhraseEntry } from "/static/phrasecard.js";
 import { t as pt } from "/static/phrasecopy.js";
+import {
+  state, joinSeenHere, JOIN_TAB_KEY, SPACE_INVITE_KEY, joinStores, vault,
+  dekKey, device, spacesEnabled, spaceInvite, spaceInviteOpened, provisioned,
+  billingEnabled, billingTiers, upgradedHost, paidCreateSession, paidCreateRegion, upgradeLinkHost,
+  tierLink, bandLink, claimLinkHost, claimLinkName, makePhraseLink, joinDeclined,
+  lapsedJoin, paintedJoinURL, joinProfile, joinNameAnon, setVault, setDekKey,
+  setDevice, setSpacesEnabled, setSpaceInvite, setSpaceInviteOpened, setProvisioned, setBillingEnabled,
+  setBillingTiers, setUpgradedHost, setPaidCreateSession, setPaidCreateRegion, setUpgradeLinkHost, setTierLink,
+  setBandLink, setClaimLinkHost, setClaimLinkName, setMakePhraseLink, setJoinDeclined, setLapsedJoin,
+  setPaintedJoinURL, setJoinProfile, setJoinNameAnon,
+} from "/static/homestate.js";
 
 // ---- session state ----------------------------------------------------------
-// The identity-vs-key split, applied to persistence (stay signed in, Option
-// A): the link TOKEN outlives the tab — it also lives in localStorage with a
-// 30-day rolling expiry, so a cold open lands signed in — but the DEK itself
-// never does: it stays sessionStorage-only. 🤖 What persists instead is this
-// browser's non-extractable device key (devicekey.js), which re-opens its
-// own wrap of the DEK on a cold open — so a set-up browser lands unlocked,
-// like the native apps' keychain. (The old "a stolen disk yields membership,
-// never plaintext" line is deliberately relaxed to that native posture;
-// sign-out deletes the device key and its wrap.)
-const state = {
-  get token() { return sessionStorage.getItem("home_token") || ""; },
-  set token(v) {
-    // 🤖 A new token is a new home session: its device-session binding
-    // (bindThisDevice) hasn't happened yet.
-    if (v !== this.token) sessionStorage.removeItem("home_bound");
-    sessionStorage.setItem("home_token", v);
-  },
-  get dek() { return sessionStorage.getItem("home_dek") || ""; },
-  set dek(v) { sessionStorage.setItem("home_dek", v); },
-  get credId() { return sessionStorage.getItem("home_cred") || ""; },
-  set credId(v) { sessionStorage.setItem("home_cred", v); },
-};
-let vault = null;     // { obj, keys, version } once unlocked
-let dekKey = null;    // the imported CryptoKey
-let device = null;    // this browser's device-key record (devicekey.js), once loaded
+// The session bindings (state, vault, dekKey, device) live in homestate.js,
+// with the boot- and link-derived flags; whole-binding writes go through its
+// setters (docs/home-modules.md).
 
 // The persisted session, two localStorage keys: home_session (JSON {token,
 // method}) and home_session_expires (plain epoch-ms, a separate key so the
@@ -171,130 +160,14 @@ function fmtBytes(n) {
   return "<1 MB";
 }
 
-// Whether this home server offers self-serve space creation (set from
-// /api/features). The create-a-space controls only appear when it's both
-// enabled here and you're signed in.
-let spacesEnabled = false;
 
-// 🤖 Space invites (home/spaceinvite.go; mockup flow 1). An operator sends
-// <home>/s/<code>[#Name]: the one door a brand-new person has to creating a
-// space (otherwise you need a space first). The code is lifted off the path
-// into sessionStorage at load — so it survives a same-tab sign-in round trip
-// (Apple, Google…) — and the path goes back to "/". The #Name is display-
-// only and never reaches a server.
-const SPACE_INVITE_KEY = "home_space_invite";
-let spaceInvite = (() => {
-  const m = /^\/s\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\/?$/.exec(location.pathname);
-  if (m) {
-    let name = "";
-    try {
-      // eslint-disable-next-line no-control-regex
-      name = decodeURIComponent(location.hash.slice(1)).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 32);
-    } catch { /* a malformed name just drops */ }
-    const v = { code: m[1], name };
-    try { sessionStorage.setItem(SPACE_INVITE_KEY, JSON.stringify(v)); } catch { /* this tab only */ }
-    history.replaceState(null, "", "/");
-    return v;
-  }
-  try { return JSON.parse(sessionStorage.getItem(SPACE_INVITE_KEY) || "null"); } catch { return null; }
-})();
-let spaceInviteOpened = false; // the create opens once per page load
 function dropSpaceInvite() {
-  spaceInvite = null;
+  setSpaceInvite(null);
   try { sessionStorage.removeItem(SPACE_INVITE_KEY); } catch { /* gone with the tab */ }
   document.querySelector("main.card").classList.remove("space-inviting");
 }
-// provisioned: host → row from GET /api/spaces — which listed spaces THIS
-// account created, plus their entitlement. billingEnabled mirrors the
-// provisioner's flag; both drive the quiet Upgrade affordance + Supporter
-// badge. null = not fetched yet (fetched lazily, once per sign-in).
-let provisioned = null;
-let billingEnabled = false;
-let billingTiers = []; // the provisioner's price book: [{key, name, label}]
-// A checkout round trip lands back here with ?upgraded=<host>; consumed (once)
-// by the first showVault after return.
-let upgradedHost = new URLSearchParams(location.search).get("upgraded") || "";
-if (upgradedHost) history.replaceState(null, "", location.pathname + location.hash);
-// A pay-first create lands back with ?paidcreate=<session>&pcregion=<region>
-// (Stripe fills the session id into the template). Consumed by the first
-// vault render after sign-in, which claims the space into existence; a
-// localStorage marker backs it up so a closed tab can still finish later.
-// A DRAIN: creating a space stopped taking payment (every space is born
-// free), so nothing starts a pay-first create any more — this landing stays
-// only so a checkout paid just before that change still becomes its space.
-let paidCreateSession = new URLSearchParams(location.search).get("paidcreate") || "";
-let paidCreateRegion = new URLSearchParams(location.search).get("pcregion") || "";
-if (paidCreateSession) history.replaceState(null, "", location.pathname + location.hash);
-// A space's own menu deep-links here as #upgrade=<host>; consumed once the
-// provisioner ledger is in hand (before sign-in it just waits in the fragment).
-// Optional &band=<band> and &tier=<key> ride along (the space menu and
-// Eleven's "See the paid plans" chip don't send them; shared links may).
-let upgradeLinkHost = ((location.hash.match(/^#upgrade=([A-Za-z0-9.-]+)((?:&(?:band=[a-z]+|tier=[a-z0-9_-]+))*)$/) || [])[1] || "").toLowerCase();
-// A link's chosen tier: highlights that card in the picker — a nudge, never
-// a commitment; every card stays one tap from checkout.
-let tierLink = ((location.hash.match(/[#&]tier=([a-z0-9_-]+)/) || [])[1] || "").toLowerCase();
-// A shared link pre-selects an honor band (docs/pricing-bands.md § The
-// picker — "click a link, get the lower price, instantly"): #band=reduced,
-// ?band=reduced, or riding an #upgrade fragment. The server honours whatever
-// band arrives; this only pre-selects the picker. Unknown names are ignored.
-let bandLink = (() => {
-  const m = location.hash.match(/[#&]band=([a-z]+)/) || location.search.match(/[?&]band=([a-z]+)/);
-  const b = m ? m[1] : "";
-  return BANDS.some((x) => x.key === b) ? b : "";
-})();
-// A demo space's countdown banner deep-links here as #claim=<host>; waits in
-// the fragment through sign-in — a demo needs no account, so its claimant
-// often has to create their sign-in first, and the claim resumes after.
-// 🤖 The banner adds &jn=<the space's name> (display-only, untrusted — cleaned
-// like the join card's) so this screen and the saved entry go by the name.
-let { host: claimLinkHost, name: claimLinkName } = parseClaimLink(location.hash);
-// 🤖 A space's welcome sends "Make a phrase" here as #make-phrase (the phrase
-// nudge — web/static/phrasenudge.js): the card opens on the first unlocked
-// list render. It parks in sessionStorage too, so a sign-in round trip that
-// drops the hash (Apple, Google) doesn't lose it.
-let makePhraseLink = (() => {
-  if (location.hash === "#make-phrase") {
-    try { sessionStorage.setItem("home_make_phrase", "1"); } catch { /* the hash alone carries it */ }
-    history.replaceState(null, "", location.pathname + location.search);
-    return true;
-  }
-  try { return sessionStorage.getItem("home_make_phrase") === "1"; } catch { return false; }
-})();
-// A join page sends its visitor here to sign in FIRST (#joinret=<url> — the
-// signup-first join flow). The return URL parks in storage so it survives
-// the anchor doors' round trips (Apple/Google leave this page and come back
-// via their trampolines, dropping the hash), and the first vault render
-// after sign-in sends the person straight back to finish joining instead of
-// showing the space list. Guarded both ends: joinreturn.js pins the
-// destination to an https /join/ path.
-// 🤖 The space's name + photo ride beside it (display-only — the "Join
-// <name>" heading; renderJoinCard), parked with the URL for the same reason.
-// 🤖 localStorage, so the email door's magic link — which opens a NEW tab —
-// still finds it (joinreturn.js § JOIN_RETURN_KEY); taken once, by
-// whichever tab completes sign-in (consumeJoinReturn).
-// sessionStorage: the return URL THIS tab's invite started (joinSeenHere,
-// paintedJoinURL) — tab-scoped, so it survives the anchor doors' reloads.
-const JOIN_TAB_KEY = "home_join_tab";
-function joinStores() {
-  const out = [];
-  try { out.push(localStorage); } catch { /* storage denied */ }
-  try { out.push(sessionStorage); } catch { /* storage denied */ } // a tab parked before the move
-  return out;
-}
-{
-  const jc = parseJoinContext(location.hash);
-  if (jc && validJoinReturn(jc.url)) {
-    try { localStorage.setItem(JOIN_RETURN_KEY, stashJoinReturn(jc.url, Date.now(), jc)); } catch { /* no storage — plain sign-in */ }
-    try {
-      sessionStorage.removeItem(JOIN_RETURN_KEY); // a newer invite supersedes a tab's older one
-      sessionStorage.setItem(JOIN_TAB_KEY, jc.url);
-    } catch { /* storage denied */ }
-    history.replaceState(null, "", location.pathname + location.search);
-  }
-}
-// 🤖 joinDeclined: "Not now" on the switch prompt — this tab stops joining
-// (the pending invite stays for the tab that opened it).
-let joinDeclined = false;
+// provisioned / billing / the upgrade, claim, phrase and join links: parsed at
+// load in homestate.js; written here through its setters.
 function joinContext() {
   if (!joinSeenHere || joinDeclined) return null; // see joinSeenHere
   return peekJoinReturn(joinStores(), Date.now());
@@ -303,46 +176,6 @@ function joinReturnURL() {
   const c = joinContext();
   return c ? c.url : "";
 }
-// 🤖 lapsedJoin: a pending join found past its hour ({ name }), set when the
-// return is taken and painted once on the list (showVault) — the person
-// gets "open your invite link again", not a silent plain list.
-let lapsedJoin = null;
-// 🤖 joinSeenHere: only two tabs may take a pending join — the one the
-// invite itself opened (marked JOIN_TAB_KEY, tab-scoped, when it stashed),
-// and one booting from the sign-in email's magic link (#email=), the new tab
-// that used to lose it — and only when the join tab asked a code for that
-// very address (JOIN_EMAIL_KEY; joinEmailMatches). Nothing else: a home tab left open since yesterday
-// re-renders its list now and then (showVaultIfVisible), and an ordinary
-// visit within the hour shouldn't be steered by a #joinret= link some other
-// page opened — the worst a crafted one could then do is ride a magic-link
-// sign-in to a join page the person can close (validJoinReturn's floor).
-const joinSeenHere = (() => {
-  const pending = joinStores().some((st) => {
-    try { return !!st.getItem(JOIN_RETURN_KEY); } catch { return false; }
-  });
-  if (!pending) return false;
-  let thisTab = false;
-  try { thisTab = !!sessionStorage.getItem(JOIN_TAB_KEY) || !!sessionStorage.getItem(JOIN_RETURN_KEY); } catch { /* storage denied */ }
-  if (thisTab) return true;
-  const linkEmail = emailFromLinkHash(location.hash);
-  if (!linkEmail) return false;
-  try { return joinEmailMatches(localStorage.getItem(JOIN_EMAIL_KEY) || "", linkEmail, Date.now()); } catch { return false; }
-})();
-// 🤖 paintedJoinURL: the return this tab is joining — its own invite (the
-// tab marker), or for the magic link's tab whatever was pending when it
-// booted. The stash is shared across tabs, so another tab's invite can
-// overwrite it; every point that would follow it compares first
-// (joinSwitched) and ASKS rather than sending someone who thinks they're
-// joining one space into another (showJoinSwitch).
-let paintedJoinURL = (() => {
-  if (!joinSeenHere) return "";
-  try {
-    const own = sessionStorage.getItem(JOIN_TAB_KEY) || "";
-    if (own) return own;
-  } catch { /* storage denied */ }
-  const c = peekJoinReturn(joinStores(), Date.now());
-  return c ? c.url : "";
-})();
 // joinSwitchPending: the shared stash now names a different invite than the
 // one this tab is joining (null when it doesn't).
 function joinSwitchPending() {
@@ -369,8 +202,6 @@ function takeJoinHere() {
 // skipped — peeked, never taken, so the pending join survives the step. Its
 // answer (joinProfile) rides the return fragment. The app path skips it: the
 // app runs its own join.
-let joinProfile = null;
-let joinNameAnon = false;
 function consumeJoinReturn({ anon = false, app = false } = {}) {
   if (!joinSeenHere) return false;
   if (joinDeclined) return false;
@@ -386,7 +217,7 @@ function consumeJoinReturn({ anon = false, app = false } = {}) {
     }
   }
   const taken = takeJoinHere();
-  if (taken.lapsed) lapsedJoin = taken.lapsed;
+  if (taken.lapsed) setLapsedJoin(taken.lapsed);
   if (!taken.live) return false;
   const url = taken.live.url;
   // 🤖 "Use the Eleven app instead": straight back, carrying nothing but the
@@ -473,7 +304,7 @@ async function saveVault() {
     const tombs = mergeTombstones(opened.obj, vault.obj);
     if (Object.keys(tombs).length) obj.removedDevices = tombs; else delete obj.removedDevices;
     const settled = reconcileTombstones({ obj, keys });
-    vault = { obj: settled.obj, keys: settled.keys, version: cur.version };
+    setVault({ obj: settled.obj, keys: settled.keys, version: cur.version });
     if (device && isTombstoned(vault.obj, device.id)) {
       deviceRemoved();
       throw removedError();
@@ -491,9 +322,9 @@ async function saveVault() {
 // teach this browser's key to trust a DEK — a device wrap that unwraps to
 // anything else is refused (devicekey.js header).
 async function adoptDEK(dek) {
-  dekKey = dek;
+  setDekKey(dek);
   state.dek = await exportDEK(dek);
-  device = device || await ensureDevice();
+  setDevice(device || await ensureDevice());
   await trustDEK(device, dek);
 }
 
@@ -522,7 +353,7 @@ function stashPendingKeys() {
 // tombstone signs it out instead (deviceRemoved).
 async function ensureDeviceWrap({ explicit = false } = {}) {
   if (!vault || !dekKey) return;
-  device = device || await ensureDevice();
+  setDevice(device || await ensureDevice());
   if (device) {
     const removedHere = isTombstoned(vault.obj, device.id);
     if (removedHere && !explicit) { deviceRemoved(); return; }
@@ -586,7 +417,7 @@ let removing = false;
 function deviceRemoved() {
   if (removing) return;
   removing = true;
-  device = null;
+  setDevice(null);
   forgetDevice().catch(() => {});
   forgetRemovedSession(sessionStorage, localStorage);
   try {
@@ -606,15 +437,15 @@ function removedError() {
 // openWithThisDevice tries this browser's wrap on a fetched blob; true once
 // the vault is open (and the tab holds the DEK), false to stay sealed.
 async function openWithThisDevice(got) {
-  device = device || await loadDevice();
+  setDevice(device || await loadDevice());
   if (!device) return false;
   const dek = await unlockWithDevice(unpackBlob(got.bytes).keys, device);
   if (!dek) return false;
   let opened;
   try { opened = await openBlob(got.bytes, dek); } catch { return false; }
-  dekKey = dek;
+  setDekKey(dek);
   state.dek = await exportDEK(dek);
-  vault = { obj: opened.obj, keys: opened.keys, version: got.version };
+  setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
   bindThisDevice(); // 🤖 a fresh sign-in's session joins this device's tag
   return true;
 }
@@ -629,16 +460,16 @@ async function openWithThisDevice(got) {
 async function startFreshVault(makeKeys) {
   const dek = await generateDEK();
   const keys = makeKeys ? await makeKeys(dek) : {};
-  device = device || await ensureDevice();
+  setDevice(device || await ensureDevice());
   if (!device && !Object.keys(keys).length) {
-    dekKey = null;
+    setDekKey(null);
     try { sessionStorage.removeItem("home_dek"); } catch { /* nothing stored */ }
-    vault = { obj: { v: 1, servers: [] }, keys: {}, version: "0" };
+    setVault({ obj: { v: 1, servers: [] }, keys: {}, version: "0" });
     stashPendingKeys();
     return;
   }
   await adoptDEK(dek);
-  vault = { obj: { v: 1, servers: [] }, keys, version: "0" };
+  setVault({ obj: { v: 1, servers: [] }, keys, version: "0" });
   await ensureDeviceWrap();
 }
 
@@ -798,7 +629,7 @@ async function signIn() {
     setSignedOutBusy(false);
     setStatus("");
     if (await openWithThisDevice(got)) { showVault(); return; }
-    vault = null;
+    setVault(null);
     showSealedVault();
     return;
   }
@@ -806,7 +637,7 @@ async function signIn() {
   const dek = await unwrapDEK(wrapped, kek);
   const opened = await openBlob(got.bytes, dek);
   await adoptDEK(dek);
-  vault = { obj: opened.obj, keys: opened.keys, version: got.version };
+  setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
   setStatus(""); // "Signed in" is obvious — the list appearing says it
   showVault();
   // 🤖 A passkey sign-in on a new browser teaches it to open the vault on
@@ -1310,9 +1141,9 @@ async function resumeAfterLinkReturn() {
     if (state.token && state.dek) {
       const got = await fetchBlob(state.token);
       if (got) {
-        dekKey = await importDEK(state.dek);
+        setDekKey(await importDEK(state.dek));
         const opened = await openBlob(got.bytes, dekKey);
-        vault = { obj: opened.obj, keys: opened.keys, version: got.version };
+        setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
         showVault();
         ensureDeviceWrap().then(showVaultIfVisible).catch(() => {});
         return true;
@@ -1520,7 +1351,7 @@ async function finishEmailLink(email, code) {
 // only a browser with no wrap yet lands on the sealed prompt.
 async function enterAnchorSession(res) {
   state.token = res.token;
-  dekKey = null;
+  setDekKey(null);
   const got = res.created ? null : await fetchBlob(res.token);
   if (got) {
     if (await openWithThisDevice(got)) {
@@ -1528,7 +1359,7 @@ async function enterAnchorSession(res) {
       showVault();
       return;
     }
-    vault = null;
+    setVault(null);
     setStatus("");
     showSealedVault();
     return;
@@ -1561,7 +1392,7 @@ function showSealedVault({ forApproval = false } = {}) {
   // 🤖 A join that lapsed before sign-in finished says so here too.
   if (joinSeenHere && !joinDeclined && !joinReturnURL()) {
     const t = takeJoinHere();
-    if (t.lapsed) lapsedJoin = t.lapsed;
+    if (t.lapsed) setLapsedJoin(t.lapsed);
   }
   if (lapsedJoin) setStatus(joinLapsedLine(), "error");
   hideJoinSteps();
@@ -1607,7 +1438,7 @@ function renderJoinCard() {
   const c = joinContext();
   if (!c) return;
   if (joinSwitched(paintedJoinURL, c.url)) { showJoinSwitch(c); return; } // ask first
-  if (!paintedJoinURL) paintedJoinURL = c.url;
+  if (!paintedJoinURL) setPaintedJoinURL(c.url);
   document.querySelector("main.card").classList.add("joining");
   $("join-head").classList.remove("hidden");
   $("join-title").textContent = c.name ? "Join " + c.name : "Join a space";
@@ -1817,7 +1648,7 @@ function ensureVaultKeyForJoin(mode) {
 // here touches this server: it's handed to the space in the return fragment,
 // which publishes the name locked under its own key.
 function openJoinNameStep(anon) {
-  joinNameAnon = anon;
+  setJoinNameAnon(anon);
   const c = joinContext() || {};
   renderJoinCard();
   $("signed-out").classList.add("hidden");
@@ -1846,7 +1677,7 @@ function openJoinNameStep(anon) {
 // 🤖 Named when the lapsed stash still says which space (lapsedJoinLine).
 function joinLapsedLine() {
   const line = lapsedJoinLine(lapsedJoin ? lapsedJoin.name : "");
-  lapsedJoin = null; // said once
+  setLapsedJoin(null); // said once
   return line;
 }
 function joinLapsed() {
@@ -1899,7 +1730,7 @@ function acceptJoinSwitch() {
   joinSwitchCtx = null;
   $("join-switch-step").classList.add("hidden");
   if (!ctx) return;
-  paintedJoinURL = ctx.url;
+  setPaintedJoinURL(ctx.url);
   try { sessionStorage.setItem(JOIN_TAB_KEY, ctx.url); } catch { /* storage denied */ }
   if (state.token) {
     if (!consumeJoinReturn()) joinLapsed();
@@ -1912,7 +1743,7 @@ function acceptJoinSwitch() {
 // Not now: this tab stops joining; the invite stays pending for its own tab.
 function declineJoinSwitch() {
   joinSwitchCtx = null;
-  joinDeclined = true;
+  setJoinDeclined(true);
   try { sessionStorage.removeItem(JOIN_TAB_KEY); } catch { /* storage denied */ }
   $("join-switch-step").classList.add("hidden");
   document.querySelector("main.card").classList.remove("joining");
@@ -2000,7 +1831,7 @@ function signOut({ removed = false } = {}) {
   // token is dead, so there's nothing to retire — just forget.
   const retiringToken = removed ? "" : state.token;
   const known = device;
-  device = null;
+  setDevice(null);
   (async () => {
     const rec = known || await loadDevice();
     await forgetDevice(); // first: nothing below may delay forgetting the key
@@ -2016,9 +1847,9 @@ function signOut({ removed = false } = {}) {
   sessionStorage.removeItem("home_cred");
   sessionStorage.removeItem(PENDING_KEYS_KEY);
   clearPersistedSession();
-  vault = null;
-  dekKey = null;
-  provisioned = null; // the ledger read is per-sign-in
+  setVault(null);
+  setDekKey(null);
+  setProvisioned(null); // the ledger read is per-sign-in
   hideVault();
   $("create").classList.add("hidden");
   $("upgrade").classList.add("hidden");
@@ -2348,7 +2179,7 @@ async function removeDeviceFromVault(id) {
     const sealed = await sealBlob(next.obj, dekKey, next.keys);
     const v = await putBlob(state.token, sealed, got.version);
     if (v !== null) {
-      vault = { obj: next.obj, keys: next.keys, version: v };
+      setVault({ obj: next.obj, keys: next.keys, version: v });
       return had;
     }
   }
@@ -2532,7 +2363,7 @@ async function claimApproval() {
     if (!got) throw new Error("no saved list");
     const opened = await openBlob(got.bytes, dek);
     await adoptDEK(dek);
-    vault = { obj: opened.obj, keys: opened.keys, version: got.version };
+    setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
     ndSet({ type: "claimed" });
     showVault();
     vaultStatus("Approved — this browser can open your spaces now.", "ok");
@@ -3918,7 +3749,7 @@ async function combineVaultStage() {
   // This browser may already open the other account's list — it was signed
   // in to it before, and its device key holds a wrap there. Then no passkey
   // is needed at all, which is the usual case now passkeys are optional.
-  device = device || await ensureDevice();
+  setDevice(device || await ensureDevice());
   combine.absorbedDeviceDek = device ? await unlockWithDevice(unpackBlob(got.bytes).keys, device) : null;
   const canDevice = !!combine.absorbedDeviceDek;
   const canCeremony = !!window.PublicKeyCredential && combine.absorbedPasskeyIds.length > 0;
@@ -4120,7 +3951,7 @@ async function combineFinish(movedSpaces = 0) {
   msg += ".";
   combine = null;
   backToMethodsList(msg, "ok"); // reloads the anchors — the moved methods appear
-  if (movedSpaces > 0 && vault) provisioned = null; // the ledger may know the new spaces
+  if (movedSpaces > 0 && vault) setProvisioned(null); // the ledger may know the new spaces
 }
 
 // ---- 🤖 phrase sign-in (phrase.js, phraseauth.js, phrasecard.js) -----------------
@@ -4195,7 +4026,7 @@ async function signInWithPhrase(canonical) {
     noteProof(res.proof);
     markSignedIn("phrase");
     persistSession(res.token, "phrase");
-    dekKey = null;
+    setDekKey(null);
     const got = await fetchBlob(res.token);
     let opened = false;
     if (got) {
@@ -4205,7 +4036,7 @@ async function signInWithPhrase(canonical) {
           const dek = await unwrapDEKWithPhrase(keys[PHRASE_ENTRY], derived.kek);
           const o = await openBlob(got.bytes, dek);
           await adoptDEK(dek); // a phrase wrap can't be forged without the phrase
-          vault = { obj: o.obj, keys: o.keys, version: got.version };
+          setVault({ obj: o.obj, keys: o.keys, version: got.version });
           opened = true;
         } catch { /* a wrap this phrase can't open — fall through to this browser's own */ }
       }
@@ -4215,7 +4046,7 @@ async function signInWithPhrase(canonical) {
     setSignedOutBusy(false);
     resetPhraseStep();
     if (!got) { await startFreshVault(null); showVault(); return; }
-    if (!opened) { vault = null; showSealedVault(); return; }
+    if (!opened) { setVault(null); showSealedVault(); return; }
     showVault();
     vaultStatus(pt("signin.remembered", { device: "browser" }), "ok");
     ensureDeviceWrap({ explicit: true }).then(showVaultIfVisible).catch(() => {});
@@ -4324,7 +4155,7 @@ async function unlockSealedWithPhrase(canonical) {
   }
   const o = await openBlob(got.bytes, dek);
   await adoptDEK(dek);
-  vault = { obj: o.obj, keys: o.keys, version: got.version };
+  setVault({ obj: o.obj, keys: o.keys, version: got.version });
   await beat();
   $("sealed-phrase-slot").classList.add("hidden");
   $("sealed-phrase-cancel").classList.add("hidden");
@@ -4465,7 +4296,7 @@ async function savePhrase(canonical) {
       const sealed = await sealBlob(next.obj, dekKey, next.keys);
       try {
         const { version } = await registerer.register({ token: state.token, proof, blob: sealed, ifMatch: got.version });
-        vault = { obj: next.obj, keys: next.keys, version };
+        setVault({ obj: next.obj, keys: next.keys, version });
         pendingAccountTag = "";
         anchors = null; // the listing now has a phrase row — re-read when next needed
         return;
@@ -4641,7 +4472,7 @@ async function doRemovePhrase(proof) {
       // still signs in — only home knows, and only its remove retires it.
       try {
         const { version } = await phraseRemove({ token: state.token, proof, blob: sealed, ifMatch: got.version }, phraseDeps);
-        vault = { obj: next.obj, keys: next.keys, version };
+        setVault({ obj: next.obj, keys: next.keys, version });
       } catch (e) {
         if (e && e.code === "vault-changed") continue;
         if (e && e.code === "last-method") {
@@ -4652,9 +4483,9 @@ async function doRemovePhrase(proof) {
         if (hasPhraseEntry(o.keys)) {
           const v = await putBlob(state.token, sealed, got.version);
           if (v === null) continue;
-          vault = { obj: next.obj, keys: next.keys, version: v };
+          setVault({ obj: next.obj, keys: next.keys, version: v });
         } else {
-          vault = { obj: o.obj, keys: o.keys, version: got.version };
+          setVault({ obj: o.obj, keys: o.keys, version: got.version });
         }
       }
       anchors = null;
@@ -4789,8 +4620,8 @@ function showVault() {
     const marker = pendingCreateMarker();
     const session = paidCreateSession || (marker && marker.session) || "";
     const region = paidCreateRegion || (marker && marker.region) || "";
-    paidCreateSession = "";
-    paidCreateRegion = "";
+    setPaidCreateSession("");
+    setPaidCreateRegion("");
     if (state.token && session && !claimedSessions.has(session)) {
       claimedSessions.add(session);
       claimPaidCreate(session, region);
@@ -4805,8 +4636,8 @@ function showVault() {
     const up = (vault.obj.servers || []).find((sv) => hostOf(sv.url).toLowerCase() === upgradedHost.toLowerCase());
     const upName = up ? spaceName(up) : "";
     vaultStatus("Payment received — " + (upName || "your space") + " is upgraded. Thank you!", "ok");
-    upgradedHost = "";
-    setTimeout(() => { provisioned = null; if (vault && !$("vault").classList.contains("hidden")) showVault(); }, 5000);
+    setUpgradedHost("");
+    setTimeout(() => { setProvisioned(null); if (vault && !$("vault").classList.contains("hidden")) showVault(); }, 5000);
   }
 
   // A pending #claim=<host> deep link resumes here, the first vault render
@@ -4817,7 +4648,7 @@ function showVault() {
   // 🤖 Signed in with a space invite in hand: the create is the next step,
   // once (Back from it lands on the list like any create).
   if (spaceInvite && !spaceInviteOpened && !claiming) {
-    spaceInviteOpened = true;
+    setSpaceInviteOpened(true);
     openCreate();
   }
 }
@@ -4852,12 +4683,12 @@ async function paintSpaceInvite() {
 // entitlement (the provisioner's ledger, via home). No answer just means no
 // Upgrade affordance — the list renders fine without it.
 function refreshProvisioned() {
-  provisioned = {}; // in flight — re-renders don't refetch
+  setProvisioned({}); // in flight — re-renders don't refetch
   apiJSON("/api/spaces", { headers: { Authorization: "Bearer " + state.token } })
     .then((r) => {
-      billingTiers = (r.billing && r.billing.tiers) || [];
-      billingEnabled = billingTiers.length > 0;
-      provisioned = {};
+      setBillingTiers((r.billing && r.billing.tiers) || []);
+      setBillingEnabled(billingTiers.length > 0);
+      setProvisioned({});
       for (const sp of r.spaces || []) provisioned[sp.host] = sp;
       if (vault && !$("vault").classList.contains("hidden")) showVault();
       consumeUpgradeLink();
@@ -4872,7 +4703,7 @@ function refreshProvisioned() {
 function consumeUpgradeLink() {
   if (!upgradeLinkHost || !vault) return;
   const target = upgradeLinkHost;
-  upgradeLinkHost = "";
+  setUpgradeLinkHost("");
   history.replaceState(null, "", location.pathname + location.search);
   const s = (vault.obj.servers || []).find((sv) => {
     try { return new URL(sv.url).host.toLowerCase() === target; } catch { return false; }
@@ -5298,14 +5129,14 @@ let fxSnapshot = null; // {date, rates} once /api/fx answers; null before
 // Stripe's hosted page; this screen only chooses the plan and hands off.
 // fromLink keeps the deep link's &tier= highlight; a manual open drops it.
 function openUpgrade(s, fromLink) {
-  if (!fromLink) tierLink = "";
+  if (!fromLink) setTierLink("");
   hideVault();
   $("upgrade").classList.remove("hidden");
   $("upgrade-name").textContent = labelOf(s);
   upgradeStatus("");
   if (bandLink) {
     selectedBand = bandLink;
-    bandLink = "";
+    setBandLink("");
     history.replaceState(null, "", location.pathname + location.search);
   }
   // The ≈ rates: one fetch per page life, rendered in when they land. The
@@ -5494,7 +5325,7 @@ function claimStatus(msg, kind) {
 // make over an existing phrase (replacing has its own honest note there).
 async function consumeMakePhraseLink() {
   if (!makePhraseLink || !canMakePhrase()) return false;
-  makePhraseLink = false;
+  setMakePhraseLink(false);
   try { sessionStorage.removeItem("home_make_phrase"); } catch { /* one-shot either way */ }
   await ensureAnchorsFresh();
   if (makePhraseAnswer({ serverHasPhrase: serverHasPhrase(), keys: vault.keys }) === "covered") {
@@ -5510,8 +5341,8 @@ function consumeClaimLink() {
   if (!claimLinkHost || !vault) return;
   const host = claimLinkHost;
   const name = claimLinkName;
-  claimLinkHost = "";
-  claimLinkName = "";
+  setClaimLinkHost("");
+  setClaimLinkName("");
   history.replaceState(null, "", location.pathname + location.search);
   openClaim(host, name);
 }
@@ -5569,7 +5400,7 @@ async function doClaim(host, btn) {
       // The claim stuck even if the vault save raced; the entry lands on the
       // next successful save.
     }
-    provisioned = null; // the ledger now lists this space as this account's
+    setProvisioned(null); // the ledger now lists this space as this account's
     claimStatus("This space is yours now — the countdown is off, and it's saved to your list.", "ok");
     btn.hidden = true;
     const open = $("claim-open");
@@ -6380,11 +6211,11 @@ $("join-name-form").addEventListener("submit", (e) => {
     $("join-name-input").focus();
     return;
   }
-  joinProfile = { name, note: cleanNote($("join-note-input").value) };
+  setJoinProfile({ name, note: cleanNote($("join-note-input").value) });
   $("join-name-go").disabled = true;
   if (consumeJoinReturn({ anon: joinNameAnon })) return;
   // The hour-long return lapsed while they typed: say so, don't go dead.
-  joinProfile = null;
+  setJoinProfile(null);
   $("join-name-go").disabled = false;
   if (joinNameAnon) setStatus(joinLapsedLine(), "error");
   else joinLapsed();
@@ -6670,7 +6501,7 @@ $("space-search").addEventListener("input", () => { if (vault) showVault(); });
 // the + on the list if it does (and we're already signed in — session rehydrate).
 apiJSON("/api/features")
   .then((f) => {
-    spacesEnabled = !!f.spaces;
+    setSpacesEnabled(!!f.spaces);
     // The no-account demo path — newcomers only: a browser that has ever
     // signed in (the #1112 marker) has outgrown the demo card.
     // …and never on an invite's sign-in card: they're joining a real space.
@@ -6715,9 +6546,9 @@ if (state.token && state.dek) {
     try {
       const got = await fetchBlob(state.token);
       if (got) {
-        dekKey = await importDEK(state.dek);
+        setDekKey(await importDEK(state.dek));
         const opened = await openBlob(got.bytes, dekKey);
-        vault = { obj: opened.obj, keys: opened.keys, version: got.version };
+        setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
         setStatus("");
         showVault();
         // 🤖 A session from before device keys (or one whose wrap was
@@ -6726,11 +6557,11 @@ if (state.token && state.dek) {
       } else {
         // A fresh, still-unsaved vault reloaded: the tab kept its DEK and
         // the pending wraps (stashPendingKeys) — pick up where it was.
-        dekKey = await importDEK(state.dek);
+        setDekKey(await importDEK(state.dek));
         let keys = {};
         keys = pendingKeysFor(sessionStorage, state.dek) || {};
-        vault = { obj: { v: 1, servers: [] }, keys, version: "0" };
-        device = device || await loadDevice();
+        setVault({ obj: { v: 1, servers: [] }, keys, version: "0" });
+        setDevice(device || await loadDevice());
         setStatus("");
         showVault();
         ensureDeviceWrap().catch(() => {});

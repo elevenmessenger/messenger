@@ -117,7 +117,15 @@ surface makes most of that optional:
 
 ## Status
 
-- [ ] 1 `homestate.js`
+Baseline (2026-12-03, dev home server, cold signed-out load of `/`, median of
+5 in headless Chromium): 21 scripts, 592 KB decoded JS, 52 ms script
+evaluation, 2.2 MB JS heap. (Dev serves JS uncompressed; production's edge
+gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
+#1729 added ETags.
+
+
+- [x] 1 `homestate.js` — 23 bindings + 4 constants/helpers moved, 66 writes now go
+  through setters; home.js 6,766 → 6,597 lines
 - [ ] 2 `homearchive.js`
 - [ ] 3 `homespaces.js`
 - [ ] 4 `homebilling.js`

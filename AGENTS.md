@@ -224,6 +224,10 @@ Frontend module layout:
   of raw `createElement` chains or a private `el()`; existing files move
   over as they're split. `home/web/static/dom.js` is a byte-identical copy
   (enforced by `test/dom.test.mjs`).
+- 🤖 `home/web/static/homestate.js` — the home page's shared mutable state
+  (session bindings + the boot/link flags), `export let` + assignment-only
+  setters, the `shellstate.js` pattern applied to `home.js`. The first slice
+  of the home.js ladder (`docs/home-modules.md`).
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.
