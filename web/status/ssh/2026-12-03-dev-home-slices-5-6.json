@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-03",
+  "operator": "Paul Campbell",
+  "window": "12:10–12:56 UTC (approx)",
+  "why": "Claude session (Paul's go-ahead) checked two more home-page refactor slices on the dev mesh: deployed each branch build (and once the main build, for a before/after timing comparison) to the Dublin box's dev home server, previous binaries kept for rollback, and exercised the home page in a headless browser: phrase sign-in, the devices screen, and approving a second browser. Dev environment only; production untouched.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1740",
+    "https://github.com/elevenmessenger/messenger/pull/1742"
+  ]
+}
