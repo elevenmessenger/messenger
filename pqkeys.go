@@ -1,6 +1,6 @@
 package main
 
-// 🤖 Members' ML-KEM-768 public keys — step 2 of the post-quantum key-wrap
+// 🤖 Members' ML-KEM-1024 public keys — step 2 of the post-quantum key-wrap
 // migration (docs/pq-key-wrap.md). A member's ML-KEM public key sits beside
 // their P-256 one, so a client can wrap thread keys to both (the hybrid
 // format crypto.js / internal/e2ee / PQWrap.swift already read). The server
@@ -99,7 +99,7 @@ func (db *DB) pqPublicKeys() (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// validPQPublicKey accepts exactly a base64url ML-KEM-768 encapsulation key —
+// validPQPublicKey accepts exactly a base64url ML-KEM-1024 encapsulation key —
 // crypto/mlkem rejects malformed ones (wrong length, out-of-range
 // coefficients), so a client can't publish something no peer can wrap to.
 func validPQPublicKey(b64 string) bool {
@@ -107,7 +107,7 @@ func validPQPublicKey(b64 string) bool {
 	if err != nil {
 		return false
 	}
-	_, err = mlkem.NewEncapsulationKey768(raw)
+	_, err = mlkem.NewEncapsulationKey1024(raw)
 	return err == nil
 }
 
