@@ -1,0 +1,128 @@
+# 🤖 Breaking home.js into modules — the plan
+
+`home/web/static/home.js` (the home server's page: sign-in doors, the
+vault, devices, phrase sign-in, the spaces list, billing and archive) was
+1,364 lines in July 2026 and is 6,766 now, with 192 top-level functions in one
+file. This is the ladder for splitting it, using the same method that took
+`shell.js` from ~12,000 lines to ~7,800 (`docs/shell-modules.md`), plus two
+things that method lacked:
+
+- **A ceiling.** `tools/file-budgets.mjs` freezes `home.js` at its current
+  size and fails CI if it grows, so the split can't be undone by the next
+  feature. After each slice, `node tools/file-budgets.mjs --tighten` lowers
+  the budget to the new size.
+- **One DOM helper.** Extracted code builds DOM with `h()` from
+  `home/web/static/dom.js` (the byte-identical copy of `web/static/dom.js`).
+  The move itself stays verbatim; converting a module's `createElement`
+  chains to `h()` is a separate follow-up commit in the same PR, so a reviewer
+  can tell moving from rewriting.
+
+## The seam: `homestate.js`
+
+home.js has 80 top-level `let`s. Measured (2026-12-03, a scope-blind scan of
+which `// ---- section ----` each reference falls in):
+
+- **31 are section-local.** They move with their section and need nothing.
+- **10 are read across sections but written only in their own.** Their
+  module exports them, and readers import the live binding.
+- **~38 are written outside the section that declares them.** These are
+  the seam.
+
+Most of the ~38 come from three patterns, and each has a cheaper fix than a
+setter:
+
+1. **Sign-out resets everyone's state.** `sign out` assigns `armedDevice`,
+   `anchors`, `pendingIntent`, `sealedInfo`, `archiving`, … directly.
+   Instead each module exports `reset()`, and sign-out calls them. That's
+   one import per module, not one setter per variable.
+2. **Sibling sections that belong in one module.** The phrase sections
+   (`phrase sign-in`, `F: the sealed card`, `the confirm step's phrase
+   rung`, `B/C: making a phrase`, `G: the phrase in Ways to unlock`) write
+   each other's state. They're one module, so those writes become internal.
+   The same goes for the sign-in-methods sections (`pendingIntent`,
+   `combine`, `passkeyAddBegin`).
+3. **Boot and link-derived flags.** These are parsed from the URL or `/api`
+   at load and later updated by the spaces/billing code: `spacesEnabled`,
+   `provisioned`, `billingEnabled`, `billingTiers`, `upgradedHost`,
+   `upgradeLinkHost`, `tierLink`, `bandLink`, `claimLinkHost/Name`,
+   `makePhraseLink`, `paidCreateSession/Region`, `join*`. They sit under the
+   misnamed `tiny DOM helpers` section today. They, together with the session
+   bindings (`state`, `vault`, `dekKey`, `device`), are what
+   `homestate.js` owns, with one assignment-only setter each, exactly like
+   `shellstate.js`. State only, never behaviour.
+
+## The ladder
+
+Leaf-first. Each slice is a module of roughly 300–700 lines, never over 1,000.
+
+| # | Module | Sections | ≈ lines |
+|---|---|---|---|
+| 1 | `homestate.js` | session state + the boot/link flags | 250 |
+| 2 | `homearchive.js` | archive: undo banner + entry point; archive: list, unarchive, permanent delete | 610 |
+| 3 | `homespaces.js` | spaces list; drag to reorder | 310 |
+| 4 | `homebilling.js` | upgrade a space; keep (claim) a demo space; create a new space; the pay-first claim; create-screen navigation | 640 |
+| 5 | `homephrase.js` | the five phrase sections | 560 |
+| 6 | `homedevices.js` | your devices; approve from a device you already use | 610 |
+| 7 | `homemethods.js` + `homecombine.js` | sign-in options, method labels, the confirm step, the add steps / combine your accounts | 1,040 + 370 |
+| 8 | `homedoors.js` | sign in; the card algorithm; create a sign-in; Apple + email anchors; OIDC doors; the all-ways step | 920 |
+| 9 | `homeinvites.js` | sign-in-first invites | 400 |
+
+What stays in `home.js`: the blob save, sign out, the account menu and the
+boot wiring, about 700 lines. Slice 7's first module is over budget as
+listed, so it splits `method labels` (366 lines) into its own file if the
+moved code doesn't come in under 1,000.
+
+## Performance and memory: what the split buys
+
+Every home page load today fetches, parses and runs about **472 KB** of
+unminified JS up front: `home.js` plus its 16 static imports, whether the
+visitor is signing in, managing devices or deleting a space. Splitting by
+surface makes most of that optional:
+
+- **Lazy-load rarely used surfaces.** Modules for screens most visits never
+  open (archive and permanent delete, billing/upgrade/claim, combine your
+  accounts, approvals, making a phrase) load with dynamic `import()` the first
+  time their screen opens, not at boot. Boot keeps the session, the doors,
+  the spaces list and wiring. Still no build step: `import()` is plain ES.
+  Each slice says whether its module is eager or lazy, and why.
+- **`reset()` frees what it started.** home.js starts 20 timers and adds 154
+  listeners but has only 21 clears/removals. A module's `reset()`, which
+  sign-out calls, clears its timers, removes its document-level listeners
+  and drops its references to decrypted vault data, so a signed-out tab
+  doesn't keep them alive. Element-level listeners go away with their
+  elements and need nothing.
+- **Measure, don't assume.** Before slice 1, record a baseline on the dev
+  home server: JS bytes transferred and script evaluation time for a cold
+  signed-out load and a signed-in load (DevTools Performance panel, or the
+  `PerformanceResourceTiming` entries), plus heap size after sign-in → sign-out.
+  Each lazy-loading slice re-measures and puts both numbers in its PR.
+
+## Rules for a slice
+
+1. **Delete before moving.** Remove dead code in the section first.
+2. **Move verbatim.** Imports are added to the new module, and the moved
+   code is otherwise byte-identical. `h()` conversion is a second commit.
+3. **Static reference check.** Extend `test/module-refs.test.mjs` (or add a
+   home twin) so every new module is scanned for identifiers it uses but
+   neither declares nor imports. The shell ladder's one runtime break came
+   from that class (2026-07-15).
+4. **Verify before the next slice.** home is a singleton service, so a
+   slice is checked on the **dev home server**, not a canary. The PR lists
+   the flows it touched and the check covers each, signed in and signed
+   out, on desktop and a phone-sized viewport.
+5. **Ratchet.** Run `node tools/file-budgets.mjs --tighten` and commit the
+   lower budget in the same PR.
+6. **Record it.** Add one line per new module to AGENTS.md's frontend
+   module list, and tick the slice off here.
+
+## Status
+
+- [ ] 1 `homestate.js`
+- [ ] 2 `homearchive.js`
+- [ ] 3 `homespaces.js`
+- [ ] 4 `homebilling.js`
+- [ ] 5 `homephrase.js`
+- [ ] 6 `homedevices.js`
+- [ ] 7 `homemethods.js` + `homecombine.js`
+- [ ] 8 `homedoors.js`
+- [ ] 9 `homeinvites.js`
