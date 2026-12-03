@@ -2,8 +2,9 @@
 
 Status: **step 1 shipped** (#1726, #1727): readers and writers exist on web,
 Go and native (Swift, with the apps' minimum raised to iOS 26 / macOS 26).
-**Step 2: server side built** (`pqkeys.go`); clients don't mint or publish
-ML-KEM keys yet. Nothing writes hybrid blobs yet, and step 3 waits until a
+**Step 2: server side built** (`pqkeys.go`, #1733); clients don't mint or
+publish ML-KEM keys yet. The rollout below was revised after two independent
+reviews. Nothing writes hybrid blobs yet, and step 3 waits until a
 native build with the reader is minted and installed.
 
 ## Why
@@ -87,59 +88,85 @@ functions (`wrapThreadKeyHybrid`, `sealForPubHybrid`).
 
 ## Rollout (non-breaking)
 
-Every step ships on its own and changes nothing for a member who hasn't
-reached it.
+Every step ships on its own and changes nothing for a device that hasn't
+reached it. Revised 2026-12-03 after two independent reviews (Fable 5.2 and
+GPT-6-Astra) of how the seed reaches a member's devices; Paul chose the
+"middle path" below.
 
-1. **Readers everywhere** — web, Go and Swift done. No client writes hybrid
-   blobs yet, so this is invisible. Native must be minted *and installed*
-   before step 3.
-2. **Keys.** Each member gets one ML-KEM keypair (per member, not per
-   device). Server side (`pqkeys.go`): the public key lives in its own table,
-   `user_pq_keys`, published with `POST /api/pqkey {token, pq_public_key}`
-   and read with `GET /api/pqkeys` → `{keys: {user_id: key}}`, scoped to
-   exactly the people the caller's roster shows (connections plus self; all
-   members for a vetted bot), so it leaks no extra user ids. It's a
+1. **Readers everywhere** — shipped (#1726, #1727). Native must be minted
+   *and installed* before anything writes hybrid blobs.
+2. **Server: one ML-KEM public key per member** (`pqkeys.go`, #1733). Stored
+   in its own table, `user_pq_keys`, published with
+   `POST /api/pqkey {token, pq_public_key}` and read with `GET /api/pqkeys`
+   → `{keys: {user_id: key}}`, scoped to exactly the people the caller's
+   roster shows (connections plus self; all members for a vetted bot). A
    separate table and endpoint so the roster wire format natives decode stays
-   untouched, and so `db.go`/`main.go` don't grow. Like the P-256 key it's
-   set once: re-publishing the same key is a no-op, a different one is a 409,
-   and a member must already have a P-256 key. The first publish is
-   journalled as a `pqkey` key-transparency event in the same transaction.
-   Client side: the seed is stored beside the P-256 private key on each
-   device, rides add-device links (the fragment channel is symmetric, so
-   already PQ-safe), and reaches existing sibling devices through the home
-   backup (below).
-3. **Writers.** Wrap hybrid to any recipient with a published ML-KEM key;
-   classic to anyone without. Applies to thread keys, the instance key, tier
-   keys and `sealForPub` grants.
-4. **Re-wrap.** Each member re-wraps the keys they hold to themselves, via the
-   existing reconcile path. Server replaces their row.
-5. **Purge.** Delete remaining classic wraps for members whose devices all hold
-   the ML-KEM key. Only from here does a *new* copy of the database stop being
-   P-256-only.
+   untouched, and so `db.go`/`main.go` don't grow. Set once like the P-256
+   key (same key again is a no-op, a different one is a 409; a P-256 key must
+   exist first); the first publish is journalled as a `pqkey`
+   key-transparency event.
+3. **Carry the seed everywhere a P-256 private key goes** — web session,
+   knock stash, add-device payload, vault credentials, restore, Swift
+   `SavedInstance`, Go `Session` (also the Node sidecar's format) — as an
+   optional field, with round-trip tests proving no path drops it. Then
+   "fill in": a device that already has a space takes a missing seed from the
+   vault, accepting it only if it derives the published public key. Nothing
+   generates a seed yet.
+4. **Hybrid hand-overs.** Approve-from-device, the Mac/CLI browser sign-in
+   handoff and the web restore round trip all hand over secrets with a
+   P-256-only exchange today. They gain an ephemeral ML-KEM half (all three
+   are interactive, so fresh keys per exchange), version-negotiated, with the
+   ML-KEM material bound into the approval commitment and confirmation code.
+5. **Fresh vault DEK.** Any approval exchange recorded in the past already
+   exposes today's DEK to a future P-256 break, and hardening future
+   exchanges doesn't undo that. So before the seed goes in, each vault moves
+   to a new DEK, re-wrapped through its real secrets (passkey PRF, phrase,
+   device keys) and never derived from or bridged through the old one. Old
+   recorded hand-overs then open only the old DEK.
+6. **Establish the seed.** Mint, write it to the vault, confirm, *then*
+   publish. On a 409, take the winner's seed from the vault (or an add-device
+   link for members without a vault). Before this ships the server gains a
+   lost-seed escape (replacement allowed while no hybrid wrap to that member
+   exists) and per-device "holds the seed" acknowledgements with a last-seen
+   time.
+7. **Writers, gated.** Wrap hybrid only to members whose every recently seen
+   device holds the seed; classic otherwise. Needs an explicit, authorized
+   replace-my-wrap operation — today thread-member and instance-grant inserts
+   are `DO NOTHING`.
+8. **Re-wrap, then purge** classic wraps under the same gate.
+9. **Fresh content keys.** Protection belongs to the shared key, not one
+   recipient's wrap, and nothing can repair copies already harvested. Future
+   messages are fully protected only once thread, instance and tier keys
+   rotate to new epochs, keeping old keys for reading history.
 
-## Hard parts
+## Hard parts and what the reviews corrected
 
-- **A member's other existing devices — decided: the home backup** (Paul,
-  2026-12-03). The device that mints the ML-KEM key has no PQ-safe channel to
-  a sibling device it already shares an identity with: approve-from-device
-  (`HomeApproval`) is itself P-256 ECDH, so it must never carry the seed.
-  The seed instead rides the member's passkey-protected home backup, which is
-  symmetric and so PQ-safe. When two devices race to mint, the server's
-  write-once rule picks the winner (the other gets a 409) and the loser takes
-  the winner's seed from the backup. The alternative, a separate ML-KEM key
-  per device, was rejected as more server state and more wraps for the same
-  protection. Step 5 waits until every active device of that member holds the
-  seed. Deterministically deriving the ML-KEM seed from the P-256 private key
-  is **not** an option: it falls exactly when P-256 does.
-- **Approve-from-device and the home vault** use P-256 ECDH to hand over the
-  vault DEK. They need the same hybrid treatment, or the vault (which holds the
-  identity keys, ML-KEM included) becomes the soft path.
+- **Sibling devices get the seed through the home vault** (Paul,
+  2026-12-03), with a single ML-KEM key per member. Per-device keys were
+  rejected: more server state, more wraps, and a member who loses every
+  device can't open solo threads. Deriving the seed from the P-256 key is
+  never an option — it falls exactly when P-256 does.
+- **The vault at rest is not the soft path it first looked like.** Browser
+  and native device-key wraps (`device/<id>`) are P-256 ECIES, but the
+  device's public key lives only inside the encrypted vault
+  (`home/web/static/devicekey.js`), so a stolen vault blob plus a P-256 break
+  still lacks the recipient point. Converting device keys to hybrid is
+  deferred hardening, not a prerequisite — it would also need the vault's
+  24 KiB upload ceiling raised (`home/main.go`).
+- **The real exposure is recorded hand-overs**, not stored data: the approval
+  relay keeps exchanges in memory only, but someone recording the live home
+  server process could keep them. Hence steps 4 and 5.
+- **The vault is optional**, so it can't be the only channel: members
+  without one get the seed through add-device links.
+- **Mixed versions.** A stale client can recreate a classic path, overwrite
+  credentials without the seed, or strand a published key. Every step above
+  is gated so devices that haven't upgraded keep working on the classic
+  path, and nothing is purged until they have upgraded or been retired.
+- **The recovery phrase** is symmetric (PBKDF2) but has about 75 bits of
+  entropy; its post-quantum strength is a separate decision.
 - **Copies taken before the purge** — database snapshots, Litestream S3
-  generations, `/data/trash` archives — keep the classic wraps. History under
-  an unrotated thread key stays exposed to whoever already holds such a copy.
-  Real protection for future messages needs thread-key rotation (a new epoch
-  key), which is currently deferred (`db.go`: "rekey-on-leave is deferred").
-  Backup retention should be bounded so old copies age out.
+  generations, `/data/trash` archives — keep the classic wraps. Backup
+  retention should be bounded so old copies age out.
 
 ## Decided: native ML-KEM via CryptoKit, minimum OS 26
 
