@@ -37,71 +37,54 @@ import {
 import {
   apiJSON, beginLogin, beginRegister, fetchBlob, putBlob, onSessionRemoved, checkRemoved,
 } from "/static/backup-core.js";
-import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { mergeRemoved, spaceLabel, spaceName } from "/static/serverlist.js";
-import {
-  JOIN_RETURN_KEY, joinReturnStatus, joinSwitched, cleanPersonName, cleanNote,
-} from "/static/joinreturn.js";
 import {
   PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
 } from "/static/sessionreuse.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { refreshApprovalPush, disableApprovalPush } from "/static/homepush.js";
 import {
-  state, joinSeenHere, SPACE_INVITE_KEY, vault, dekKey, device, spacesEnabled, spaceInvite,
-  spaceInviteOpened, provisioned, billingTiers, upgradedHost, paidCreateSession, paidCreateRegion,
-  upgradeLinkHost, claimLinkHost, joinDeclined, lapsedJoin, paintedJoinURL, joinNameAnon, setVault,
-  setDekKey, setDevice, setSpacesEnabled, setSpaceInvite, setSpaceInviteOpened, setProvisioned,
-  setBillingEnabled, setBillingTiers, setUpgradedHost, setPaidCreateSession, setPaidCreateRegion,
-  setUpgradeLinkHost, setJoinProfile, setLoginBegin, METHOD_SCREENS, setAnchors, pendingIntent,
-  setPendingIntent, passkeyFlavour, setPasskeyFlavour, livePasskeys, combine, setCombine, OIDC_WEB,
-  registerBegin, setRegisterBegin,
+  state, SPACE_INVITE_KEY, vault, dekKey, device, spacesEnabled, spaceInvite, spaceInviteOpened,
+  provisioned, billingTiers, upgradedHost, paidCreateSession, paidCreateRegion, upgradeLinkHost,
+  claimLinkHost, lapsedJoin, setVault, setDekKey, setDevice, setSpacesEnabled, setSpaceInvite,
+  setSpaceInviteOpened, setProvisioned, setBillingEnabled, setBillingTiers, setUpgradedHost,
+  setPaidCreateSession, setPaidCreateRegion, setUpgradeLinkHost, setLoginBegin, METHOD_SCREENS,
+  setAnchors, setPendingIntent, livePasskeys, setCombine, registerBegin, setRegisterBegin,
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 import {
-  closeEmailDoor, closeOtherWays, composeCard, createPasskey, engageSiwaCover, enterAnchorSession,
-  everSignedIn, finishEmailLink, finishOidc, finishOidcLink, finishOidcMergeProve, finishSiwa,
-  finishSiwaLink, finishSiwaMergeProve, markSignedIn, openEmailDoor, openOtherWays,
-  releaseApplePending, resetEmailDoor, resetOtherWays, revealNewhere, sendEmailCode,
+  wire as wireDoors, onSignInError, composeCard, enterAnchorSession, everSignedIn,
+  markSignedIn, openOtherWays, releaseApplePending, resetEmailDoor, resetOtherWays,
   setSignedOutBusy, showSealedVault, showVaultIfVisible, signIn, startAppleSignIn, startOidcSignIn,
-  verifyEmailCode,
 } from "/static/homedoors.js";
+import { bootReturnLegs } from "/static/homereturns.js";
 import {
-  acceptJoinSwitch, closeJoinMenu, closeJoinStep, consumeJoinReturn, declineJoinSwitch,
-  ensureVaultKeyForJoin, goSignInElsewhere, hideJoinSteps, joinContext, joinLapsed, joinLapsedLine,
-  joinMenuOpen, joinReturnURL, joinTakenElsewhere, openJoinMenu, openJoinStep, renderJoinCard,
-  setJoinMenuPointerOpen, showJoinSwitch, takeJoinHere,
+  wire as wireInvites, consumeJoinReturn, ensureVaultKeyForJoin, hideJoinSteps, joinContext,
+  joinLapsedLine, joinReturnURL, renderJoinCard, takeJoinHere,
 } from "/static/homeinvites.js";
 import {
-  backToMethodsList, cemailSend, cemailVerify, closeMethods, confirmMethodsApple,
-  confirmMethodsEmail, confirmMethodsOidc, confirmMethodsPasskey, dropProof, freshProof,
-  freshProofFor, loadAnchors, methodAdded, methodLabel, noteProof, openMethods,
-  openMethodsConfirmStep, refreshLivePasskeys, resetMethodsSteps, resumeIntent, setArmedRemove,
-  showMethodsScreen,
+  wire as wireMethods, backToMethodsList, dropProof, freshProof, freshProofFor, loadAnchors,
+  methodAdded, methodLabel, noteProof, openMethodsConfirmStep, refreshLivePasskeys,
+  resetMethodsSteps, resumeIntent, setArmedRemove, showMethodsScreen,
 } from "/static/homemethods.js";
 import {
-  addPasskeyCeremony, finishEmailAdd, methodsEmailSend, methodsEmailVerify, openMethodsEmailStep,
-  openMethodsPasskeyStep, startAddApple, startAddEmail, startAddGoogle, startAddOidc,
-  startAddPasskey,
+  wire as wireAddMethod, finishEmailAdd, openMethodsEmailStep, openMethodsPasskeyStep,
+  startAddApple, startAddEmail, startAddGoogle, startAddOidc, startAddPasskey,
 } from "/static/homeaddmethod.js";
 import {
-  combineAppleProve, combineCodeVerify, combineFinish, combineRequestCode, combineSkip,
-  combineSkipYes, combineStatus, combineUnlock, combineVaultStage, kindGlyph, openCombineStep,
+  wire as wireCombine, combineFinish, combineStatus, kindGlyph,
 } from "/static/homecombine.js";
 import {
-  reset as resetDevices, NUDGE_SNOOZE_MS, ap, nd, apSet, approveNow, approverSecondary, canApprove,
-  cancelNewDevice, closeDevices, devicesStatus, ndSet, openDevices, paintApprover, paintNewDevice,
-  paintUnlockNudge, renderDevices, reviewApproval, scheduleInbox, startAddUnlock, startApproval,
-  startSignOut, turnOffPush, turnOnPush,
+  reset as resetDevices, wire as wireDevices, ap, devicesStatus, openDevices, paintApprover,
+  paintNewDevice, paintUnlockNudge, renderDevices, scheduleInbox, startAddUnlock, startSignOut,
 } from "/static/homedevices.js";
 import {
-  reset as resetPhrase, accountHasPhrase, canMakePhrase, closePhraseMake, closePhraseStep,
-  closeSealedPhrase, ensureAnchorsFresh, leavePasskeyStep, mountPhraseEntryOnce, openConfirmPhrase,
-  openPhraseStep, openSealedPhrase, resetPhraseStep, serverHasPhrase, startPhrase,
+  reset as resetPhrase, wire as wirePhrase, canMakePhrase, ensureAnchorsFresh, mountPhraseEntryOnce,
+  resetPhraseStep, serverHasPhrase, startPhrase,
 } from "/static/homephrase.js";
 import {
-  claimPaidCreate, claimedSessions, closeClaim, closeCreate, closeUpgrade, consumeClaimLink,
-  consumeMakePhraseLink, openCreate, openPortal, openUpgrade, pendingCreateMarker, tierName,
+  wire as wireBilling, claimPaidCreate, claimedSessions, consumeClaimLink, consumeMakePhraseLink,
+  openCreate, openPortal, openUpgrade, pendingCreateMarker, tierName,
 } from "/static/homebilling.js";
 import {
   renderSpaceList, archiveScreen, clearUndo, emptyLine, twinDetail, detailLine, persistVault,
@@ -747,26 +730,10 @@ function consumeUpgradeLink() {
 // loader) and homearchive.js (the screen).
 
 // ---- wiring -------------------------------------------------------------------
-
-function onSignInError(err) {
-  // A friendly, specific line for what went wrong (ceremony-errors.js), with
-  // the technical crumb parenthesised — it might just be the wrong passkey.
-  // ANY failure or cancel reveals #newhere, the one place the create path
-  // lives now: a cancelled prompt and a missing credential are deliberately
-  // indistinguishable (NotAllowedError either way), so the explainer serves
-  // both readings and only then offers "Create your passkey". It shows on
-  // whichever surface ran the ceremony (main card or all-ways).
-  setStatus(formatCeremonyError(err, "signin"), "error");
-  revealNewhere();
-  prefetchRegister(); // ready the create ceremony in case they're new
-  setSignedOutBusy(false);
-  prefetchLogin(); // options were spent — refresh for a retry
-}
-
-const onCreatePasskeyError = (err) => {
-  setStatus(formatCeremonyError(err, "create"), "error");
-  setSignedOutBusy(false);
-};
+//
+// 🤖 Each split-out module attaches its own listeners in its wire(); what
+// stays here is the boot sequence and the controls home.js itself owns (the
+// account menu, sign out, the cookie note, the search box).
 
 // Arriving from a demo banner's "Keep this space" while signed out: say why
 // you're looking at a sign-in page. The fragment waits; the claim screen
@@ -793,17 +760,8 @@ if (window.PublicKeyCredential) {
 }
 composeCard(); // the #1112 card: one primary door, email beneath, the other-ways link
 setSignedOutBusy(false); // paints the no-WebAuthn disable onto the passkey controls
-$("signin").addEventListener("click", () => signIn().catch(onSignInError));
-$("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
-$("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
+wireDoors(); // the doors' own listeners (homedoors.js)
 mountPhraseEntryOnce(); // 🤖 the one phrase field, parked in its door step until needed
-$("apple-signin").addEventListener("click", startAppleSignIn);
-$("google-signin").addEventListener("click", (e) => startOidcSignIn("google", e));
-$("microsoft-signin").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
-$("github-signin").addEventListener("click", (e) => startOidcSignIn("github", e));
-// The instant the Apple confirmation proceeds, this page navigates away —
-// the waiting face covers whatever frames remain (bfcache return releases it).
-window.addEventListener("pagehide", engageSiwaCover);
 // Coming BACK from Apple (bfcache restore) must not strand a spinning button.
 window.addEventListener("pageshow", (e) => {
   if (!e.persisted) return;
@@ -817,203 +775,10 @@ $("cookie-close").addEventListener("click", () => $("cookie-dialog").close());
 $("cookie-dialog").addEventListener("click", (e) => {
   if (e.target === $("cookie-dialog")) $("cookie-dialog").close(); // backdrop tap
 });
-$("email-signin").addEventListener("click", openEmailDoor);
-$("email-back").addEventListener("click", closeEmailDoor);
-$("email-form").addEventListener("submit", sendEmailCode);
-$("email-code-form").addEventListener("submit", verifyEmailCode);
-// The all-ways step: each door invokes the SAME handler as the main card's
-// version — the step is another surface, never another code path.
-$("other-ways").addEventListener("click", openOtherWays);
-$("otherways-back").addEventListener("click", closeOtherWays);
-$("otherways-apple").addEventListener("click", startAppleSignIn);
-$("otherways-google").addEventListener("click", (e) => startOidcSignIn("google", e));
-$("otherways-microsoft").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
-$("otherways-github").addEventListener("click", (e) => startOidcSignIn("github", e));
-$("combine-oidc-go").addEventListener("click", (e) => {
-  if (combine && OIDC_WEB[combine.kind]) startOidcSignIn(combine.kind, e, { intent: "merge-" + combine.kind, select: true });
-});
-$("otherways-email").addEventListener("click", openEmailDoor);
-$("otherways-passkey").addEventListener("click", () => signIn().catch(onSignInError));
-// 🤖 Sign-in-first invites: the "…" menu, its two steps, and the key step.
-$("join-more-btn").addEventListener("pointerdown", () => { setJoinMenuPointerOpen(true); });
-$("join-more-btn").addEventListener("click", () => {
-  if (joinMenuOpen()) closeJoinMenu(true); else openJoinMenu();
-});
-$("join-in-app").addEventListener("click", () => {
-  if (consumeJoinReturn({ app: true })) return;
-  setStatus(joinLapsedLine(), "error");
-});
-$("join-anon").addEventListener("click", () => { closeJoinMenu(false); openJoinStep("join-anon-step", "join-anon-title"); });
-$("join-elsewhere").addEventListener("click", () => { closeJoinMenu(false); openJoinStep("join-elsewhere-step", "join-elsewhere-title"); });
-$("join-anon-back").addEventListener("click", () => closeJoinStep("join-anon-step"));
-$("join-anon-go").addEventListener("click", () => {
-  $("join-anon-go").disabled = true;
-  $("join-anon-back").disabled = true;
-  if (consumeJoinReturn({ anon: true })) return;
-  // The hour-long return lapsed while they read: say so, don't go dead.
-  $("join-anon-go").disabled = false;
-  $("join-anon-back").disabled = false;
-  setStatus(joinLapsedLine(), "error");
-});
-// 🤖 The pending join is shared across this origin's tabs (localStorage);
-// when another tab takes it, this one stands its join card down.
-window.addEventListener("storage", (e) => {
-  if (e.key !== JOIN_RETURN_KEY || !joinSeenHere || joinDeclined) return;
-  if (e.newValue === null) {
-    if (joinReturnStatus(e.oldValue || "", Date.now()).live) joinTakenElsewhere(); // a lapsed one just expired
-    return;
-  }
-  // Another tab opened a different invite while this one is joining: ask
-  // now, rather than at the moment sign-in finishes.
-  const next = joinReturnStatus(e.newValue, Date.now()).live;
-  if (next && joinSwitched(paintedJoinURL, next.url) && !state.token &&
-      document.querySelector("main.card").classList.contains("joining")) showJoinSwitch(next);
-});
-$("join-switch-go").addEventListener("click", acceptJoinSwitch);
-$("join-switch-no").addEventListener("click", declineJoinSwitch);
-$("join-elsewhere-back").addEventListener("click", () => closeJoinStep("join-elsewhere-step"));
-$("join-elsewhere-form").addEventListener("submit", goSignInElsewhere);
-$("join-name-form").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const name = cleanPersonName($("join-name-input").value);
-  if (!name) {
-    $("join-name-status").textContent = "Add the name people there should see.";
-    $("join-name-input").focus();
-    return;
-  }
-  setJoinProfile({ name, note: cleanNote($("join-note-input").value) });
-  $("join-name-go").disabled = true;
-  if (consumeJoinReturn({ anon: joinNameAnon })) return;
-  // The hour-long return lapsed while they typed: say so, don't go dead.
-  setJoinProfile(null);
-  $("join-name-go").disabled = false;
-  if (joinNameAnon) setStatus(joinLapsedLine(), "error");
-  else joinLapsed();
-});
-$("join-key-skip").addEventListener("click", () => {
-  $("join-key-go").disabled = true;
-  $("join-key-skip").disabled = true;
-  // No key — the space claims and Eleven offers the save later.
-  if (!consumeJoinReturn()) joinLapsed();
-});
+wireInvites(); // the join card's listeners (homeinvites.js)
 
-// The SiwA web round trip lands back here as #siwa=<id_token>&state=web.<r>
-// (siwa.go's trampoline — the fragment never reaches the server). The state
-// must match the one this tab minted before leaving for Apple; the hash is
-// cleared either way, so a reload can't replay the token.
-let siwaBooting = false; // claims the boot — the cold-open path below stands down
-{
-  const m = location.hash.match(/^#siwa=([^&]*)&state=([^&]*)$/);
-  if (m) {
-    siwaBooting = true;
-    // The pre-paint gate already put the waiting face up (html.siwa-wait) —
-    // the clean card never shows.
-    history.replaceState(null, "", location.pathname + location.search);
-    const minted = sessionStorage.getItem("home_siwa_state") || "";
-    sessionStorage.removeItem("home_siwa_state");
-    // The methods step's round-trip markers (add-Apple's stashed proof, the
-    // confirm-with-Apple return flag, the serialized in-progress intent) —
-    // consumed exactly once, here, so a reload can't replay any of them.
-    const linkMark = sessionStorage.getItem("home_siwa_link");
-    const methodsReturn = !!sessionStorage.getItem("home_methods_return");
-    const methodsIntent = sessionStorage.getItem("home_methods_intent") || "";
-    sessionStorage.removeItem("home_siwa_link");
-    sessionStorage.removeItem("home_methods_return");
-    sessionStorage.removeItem("home_methods_intent");
-    if (minted && decodeURIComponent(m[2]) === minted) {
-      if (linkMark) finishSiwaLink(decodeURIComponent(m[1]), linkMark);
-      else if (methodsIntent === "merge-apple") finishSiwaMergeProve(decodeURIComponent(m[1]));
-      else finishSiwa(decodeURIComponent(m[1]), methodsReturn, methodsIntent);
-    } else {
-      // A state that didn't start here: straight to the signed-out card.
-      finishHomeLoader({ immediate: true });
-      setStatus("That Apple sign-in didn’t start here — try again.", "error");
-    }
-  }
-}
-
-// The OIDC web round trips (Google today) land as #oidc=<id_token>&state=
-// (oidc.go's provider-blind trampoline). Which door was opened — and the
-// nonce the verifier must see round-trip — rides home_oidc_state, minted
-// beside the state before departure. Same one-shot marker consumption as
-// the #siwa= leg above.
-let oidcBooting = false; // claims the boot — the cold-open path below stands down
-if (!siwaBooting) {
-  const m = location.hash.match(/^#oidc=([^&]*)&state=([^&]*)$/);
-  if (m) {
-    oidcBooting = true;
-    history.replaceState(null, "", location.pathname + location.search);
-    let rec = null;
-    try { rec = JSON.parse(sessionStorage.getItem("home_oidc_state") || "null"); } catch { /* mangled */ }
-    sessionStorage.removeItem("home_oidc_state");
-    const linkMark = sessionStorage.getItem("home_siwa_link");
-    const methodsReturn = !!sessionStorage.getItem("home_methods_return");
-    const methodsIntent = sessionStorage.getItem("home_methods_intent") || "";
-    sessionStorage.removeItem("home_siwa_link");
-    sessionStorage.removeItem("home_methods_return");
-    sessionStorage.removeItem("home_methods_intent");
-    if (rec && rec.state && OIDC_WEB[rec.provider] && decodeURIComponent(m[2]) === rec.state) {
-      if (linkMark) finishOidcLink(rec, decodeURIComponent(m[1]), linkMark);
-      else if (methodsIntent === "merge-" + rec.provider) finishOidcMergeProve(rec, decodeURIComponent(m[1]));
-      else finishOidc(rec, decodeURIComponent(m[1]), methodsReturn, methodsIntent);
-    } else {
-      finishHomeLoader({ immediate: true });
-      setStatus("That sign-in didn’t start here — try again.", "error");
-    }
-  }
-}
-
-// The code-flow return leg (GitHub) lands as #oauth=<code>&state=web.<r>
-// (github.go's GET trampoline). Same one-shot consumption; the code is
-// single-use and worthless without the server-held secret either way.
-let oauthBooting = false; // claims the boot — the cold-open path below stands down
-if (!siwaBooting && !oidcBooting) {
-  const m = location.hash.match(/^#oauth=([^&]*)&state=([^&]*)$/);
-  if (m) {
-    oauthBooting = true;
-    history.replaceState(null, "", location.pathname + location.search);
-    let rec = null;
-    try { rec = JSON.parse(sessionStorage.getItem("home_oidc_state") || "null"); } catch { /* mangled */ }
-    sessionStorage.removeItem("home_oidc_state");
-    const linkMark = sessionStorage.getItem("home_siwa_link");
-    const methodsReturn = !!sessionStorage.getItem("home_methods_return");
-    const methodsIntent = sessionStorage.getItem("home_methods_intent") || "";
-    sessionStorage.removeItem("home_siwa_link");
-    sessionStorage.removeItem("home_methods_return");
-    sessionStorage.removeItem("home_methods_intent");
-    if (rec && rec.state && OIDC_WEB[rec.provider] && decodeURIComponent(m[2]) === rec.state) {
-      if (linkMark) finishOidcLink(rec, decodeURIComponent(m[1]), linkMark);
-      else if (methodsIntent === "merge-" + rec.provider) finishOidcMergeProve(rec, decodeURIComponent(m[1]));
-      else finishOidc(rec, decodeURIComponent(m[1]), methodsReturn, methodsIntent);
-    } else {
-      finishHomeLoader({ immediate: true });
-      setStatus("That sign-in didn’t start here — try again.", "error");
-    }
-  }
-}
-
-// The mail's magic link (email.go) lands here as #email=<address>&code=<6
-// digits> — the same values the mail asks you to type, riding the fragment,
-// which never reaches any server. It runs the ordinary /api/email/verify, so
-// the code's single-use/expiry/attempt machinery is the whole story — and it
-// works in any browser, recovery-grade, exactly like typing the code. The
-// hash clears before the verify, so a reload can't rerun the (single-use
-// anyway) code.
-let emailLinkBooting = false; // claims the boot — the cold-open path below stands down
-if (!siwaBooting && !oidcBooting && !oauthBooting && location.hash.indexOf("#email=") === 0) {
-  emailLinkBooting = true;
-  // The pre-paint gate already put the waiting face up (html.siwa-wait) —
-  // the clean card never shows.
-  const m = location.hash.match(/^#email=([^&]*)&code=(\d{6})$/);
-  history.replaceState(null, "", location.pathname + location.search);
-  if (m) {
-    finishEmailLink(decodeURIComponent(m[1]), m[2]);
-  } else {
-    // A mangled link (a mail client truncated it): lift to the doors.
-    finishHomeLoader({ immediate: true });
-    setStatus("That sign-in link didn’t work — request a fresh code.", "error");
-  }
-}
+// The sign-in return legs (#siwa=, #oidc=, #oauth=, #email=): homereturns.js.
+const returnBooting = bootReturnLegs();
 
 $("account-menu-btn").addEventListener("pointerdown", () => { kebabPointerOpen = true; });
 $("account-menu-btn").addEventListener("click", () => {
@@ -1042,114 +807,13 @@ $("signout-guard-cancel").addEventListener("click", () => {
   paintUnlockNudge();
   $("account-menu-btn").focus();
 });
-$("open-devices").addEventListener("click", () => { closeAccountMenu(false); openDevices(); });
-$("approve-start").addEventListener("click", () => startApproval().catch(() => ndSet({ type: "failed" })));
-// From the join's key step: the sealed view's approve flow, in place of the
-// step; an approval lands in showVault → back to the space.
-$("join-key-approve").addEventListener("click", () => {
-  showSealedVault({ forApproval: true });
-  startApproval().catch(() => ndSet({ type: "failed" }));
-});
-$("approve-new-match").addEventListener("click", () => {
-  ndSet({ type: "confirmed" });
-  if (nd.phase === "comparing") $("approve-new-cancel").focus();
-});
-$("approve-new-cancel").addEventListener("click", cancelNewDevice);
-$("approve-card-go").addEventListener("click", () => {
-  if (ap.phase === "idle") reviewApproval().catch(() => apSet({ type: "failed" }));
-  else if (ap.phase === "comparing") approveNow();
-});
-$("approve-card-no").addEventListener("click", approverSecondary);
-// The approver's inbox only runs while the list is on screen in a visible
-// tab; coming back to the tab looks again straight away.
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && canApprove() && ap.phase === "idle") scheduleInbox(0);
-});
-$("devices-back").addEventListener("click", closeDevices);
-$("devices-push-on").addEventListener("click", turnOnPush);
-$("devices-push-off").addEventListener("click", turnOffPush);
-// 🤖 An approval notification tapped while this page is already open: the
-// service worker focuses it and says so — look at the inbox now.
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.addEventListener("message", (e) => {
-    if (e.data && e.data.type === "eleven-approval" && canApprove() && ap.phase === "idle") scheduleInbox(0);
-  });
-}
-// …and opened from one: #approve has done its job once the list (which
-// checks the inbox as it appears) is up — drop it from the address.
-if (location.hash === "#approve") history.replaceState(null, "", location.pathname + location.search);
-$("devices-add").addEventListener("click", startAddUnlock);
-// 🤖 Phrase sign-in's wiring (the phrase section above).
-$("unlock-nudge-make").addEventListener("click", () => startPhrase("make", "vault"));
-$("phrase-covered-go").addEventListener("click", () => { $("phrase-covered").classList.add("hidden"); openDevices(); });
-$("phrase-covered-ok").addEventListener("click", () => { $("phrase-covered").classList.add("hidden"); $("account-menu-btn").focus(); });
-$("wu-phrase-go").addEventListener("click", () =>
-  startPhrase(accountHasPhrase() ? "replace" : "add", "devices"));
-$("otherways-phrase").addEventListener("click", openPhraseStep);
-$("phrase-back").addEventListener("click", closePhraseStep);
-$("sealed-phrase").addEventListener("click", openSealedPhrase);
-$("sealed-phrase-cancel").addEventListener("click", closeSealedPhrase);
-$("methods-confirm-phrase").addEventListener("click", openConfirmPhrase);
-$("phrase-make-back").addEventListener("click", () => closePhraseMake(false));
-$("noprf-make").addEventListener("click", () => {
-  const from = passkeyFlavour === "unlock" ? "devices" : "methods";
-  setPasskeyFlavour("signin");
-  startPhrase("make", from);
-});
-$("noprf-later").addEventListener("click", leavePasskeyStep);
-$("unlock-nudge-later").addEventListener("click", () => {
-  try { localStorage.setItem("home_unlock_nudge_until", String(Date.now() + NUDGE_SNOOZE_MS)); } catch { /* shows again next time */ }
-  $("unlock-nudge").classList.add("hidden");
-  $("account-menu-btn").focus(); // the nudge's own buttons just vanished
-});
-// Sign-in options (issue #1098): the kebab's serial step family. The list's
-// own controls (row kebabs, first-add buttons) are wired per render.
-$("how-signin").addEventListener("click", () => { closeAccountMenu(false); openMethods(); });
-$("methods-back").addEventListener("click", closeMethods);
-$("methods-confirm-back").addEventListener("click", () => {
-  const from = pendingIntent && /-phrase$/.test(pendingIntent.kind) ? (pendingIntent.from || "devices") : "";
-  setPendingIntent(null); // backing out cancels the parked change
-  // 🤖 A phrase change came from Ways to unlock or the spaces list — back there.
-  if (from === "devices" || from === "vault") {
-    for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden");
-    if (from === "devices") openDevices(); else showVault();
-    return;
-  }
-  backToMethodsList("", "", { reload: false });
-});
-$("methods-confirm-passkey").addEventListener("click", confirmMethodsPasskey);
-$("methods-confirm-apple").addEventListener("click", confirmMethodsApple);
-$("methods-confirm-google").addEventListener("click", (e) => confirmMethodsOidc("google", e));
-$("methods-confirm-microsoft").addEventListener("click", (e) => confirmMethodsOidc("microsoft", e));
-$("methods-confirm-github").addEventListener("click", (e) => confirmMethodsOidc("github", e));
-$("methods-confirm-email").addEventListener("click", confirmMethodsEmail);
-$("methods-cemail-form").addEventListener("submit", cemailSend);
-$("methods-cemail-code-form").addEventListener("submit", cemailVerify);
-$("methods-email-back").addEventListener("click", () => backToMethodsList("", "", { reload: false }));
-$("methods-email-form").addEventListener("submit", methodsEmailSend);
-$("methods-email-code-form").addEventListener("submit", methodsEmailVerify);
-$("methods-passkey-back").addEventListener("click", leavePasskeyStep);
-$("methods-passkey-create").addEventListener("click", addPasskeyCeremony);
-// The combine step (#1098's merge): offer → prove → its spaces → the merge.
-$("combine-offer-go").addEventListener("click", openCombineStep);
-$("combine-back").addEventListener("click", () => {
-  setCombine(null); // cancel leaves both accounts untouched
-  backToMethodsList("", "", { reload: false });
-});
-$("combine-code-form").addEventListener("submit", combineCodeVerify);
-$("combine-resend").addEventListener("click", combineRequestCode);
-$("combine-apple-go").addEventListener("click", combineAppleProve);
-$("combine-unlock").addEventListener("click", combineUnlock);
-$("combine-skip").addEventListener("click", combineSkip);
-$("combine-skip-yes").addEventListener("click", combineSkipYes);
-$("combine-skip-no").addEventListener("click", combineVaultStage);
-$("open-create").addEventListener("click", openCreate);
-// Back from the slider: the list (it's the only step there is).
-$("create-back").addEventListener("click", closeCreate);
-$("create-done").addEventListener("click", closeCreate);
-// (Creating a space is the fader now — mounted in openCreate; see fader.js.)
-$("upgrade-back").addEventListener("click", closeUpgrade);
-$("claim-back").addEventListener("click", closeClaim);
+// Each surface's own listeners, in the order they used to sit here.
+wireDevices();
+wirePhrase();
+wireMethods();
+wireAddMethod();
+wireCombine();
+wireBilling();
 // Live fuzzy filter: re-render the (unlocked) list on each keystroke. The input
 // lives outside #spaces, so re-rendering the lists never steals its focus.
 $("space-search").addEventListener("input", () => { if (vault) showVault(); });
@@ -1226,7 +890,7 @@ if (state.token && state.dek) {
     } catch { /* token or DEK went stale; the button still works */ }
     finally { finishHomeLoader(); }
   })();
-} else if (!siwaBooting && !oidcBooting && !oauthBooting && !emailLinkBooting) {
+} else if (!returnBooting) {
   // The cold open (stay signed in, Option A): no tab session, but a live
   // persisted token in localStorage. Adopt it and land exactly like an anchor
   // sign-in — the sealed prompt when a blob exists, the empty list when not;

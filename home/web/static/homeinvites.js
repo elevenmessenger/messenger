@@ -14,18 +14,20 @@ import { apiJSON, runRegister } from "/static/backup-core.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import {
   takeJoinReturn, peekJoinReturn, lapsedJoinLine, joinSwitched, JOIN_EMAIL_KEY, withReturnMarks,
-  validAltHome, forwardJoinURL, joinWhereLine,
+  validAltHome, forwardJoinURL, joinWhereLine, JOIN_RETURN_KEY, cleanNote, cleanPersonName,
+  joinReturnStatus,
 } from "/static/joinreturn.js";
 import { PENDING_KEYS_KEY, pendingKeysRecord } from "/static/sessionreuse.js";
 import { hasPhraseEntry } from "/static/phrase.js";
 import {
   state, joinSeenHere, JOIN_TAB_KEY, joinStores, vault, dekKey, device, joinDeclined, lapsedJoin,
   paintedJoinURL, joinProfile, setJoinDeclined, setLapsedJoin, setPaintedJoinURL, setJoinNameAnon,
-  loginBegin,
+  loginBegin, joinNameAnon, setJoinProfile,
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 import { resetEmailDoor, resetOtherWays, showSealedVault, signIn } from "/static/homedoors.js";
 import { freshProof, noteProof } from "/static/homemethods.js";
+import { ndSet, startApproval } from "/static/homedevices.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -498,4 +500,79 @@ async function unlockForJoin() {
   } finally {
     $("join-key-go").disabled = false;
   }
+}
+
+// ---- wiring -------------------------------------------------------------------
+
+// 🤖 wire attaches this module's own listeners. home.js calls it once at boot,
+// where these lines used to sit in its wiring section (moved verbatim).
+export function wire() {
+  // 🤖 Sign-in-first invites: the "…" menu, its two steps, and the key step.
+  $("join-more-btn").addEventListener("pointerdown", () => { setJoinMenuPointerOpen(true); });
+  $("join-more-btn").addEventListener("click", () => {
+    if (joinMenuOpen()) closeJoinMenu(true); else openJoinMenu();
+  });
+  $("join-in-app").addEventListener("click", () => {
+    if (consumeJoinReturn({ app: true })) return;
+    verbs.setStatus(joinLapsedLine(), "error");
+  });
+  $("join-anon").addEventListener("click", () => { closeJoinMenu(false); openJoinStep("join-anon-step", "join-anon-title"); });
+  $("join-elsewhere").addEventListener("click", () => { closeJoinMenu(false); openJoinStep("join-elsewhere-step", "join-elsewhere-title"); });
+  $("join-anon-back").addEventListener("click", () => closeJoinStep("join-anon-step"));
+  $("join-anon-go").addEventListener("click", () => {
+    $("join-anon-go").disabled = true;
+    $("join-anon-back").disabled = true;
+    if (consumeJoinReturn({ anon: true })) return;
+    // The hour-long return lapsed while they read: say so, don't go dead.
+    $("join-anon-go").disabled = false;
+    $("join-anon-back").disabled = false;
+    verbs.setStatus(joinLapsedLine(), "error");
+  });
+  // 🤖 The pending join is shared across this origin's tabs (localStorage);
+  // when another tab takes it, this one stands its join card down.
+  window.addEventListener("storage", (e) => {
+    if (e.key !== JOIN_RETURN_KEY || !joinSeenHere || joinDeclined) return;
+    if (e.newValue === null) {
+      if (joinReturnStatus(e.oldValue || "", Date.now()).live) joinTakenElsewhere(); // a lapsed one just expired
+      return;
+    }
+    // Another tab opened a different invite while this one is joining: ask
+    // now, rather than at the moment sign-in finishes.
+    const next = joinReturnStatus(e.newValue, Date.now()).live;
+    if (next && joinSwitched(paintedJoinURL, next.url) && !state.token &&
+        document.querySelector("main.card").classList.contains("joining")) showJoinSwitch(next);
+  });
+  $("join-switch-go").addEventListener("click", acceptJoinSwitch);
+  $("join-switch-no").addEventListener("click", declineJoinSwitch);
+  $("join-elsewhere-back").addEventListener("click", () => closeJoinStep("join-elsewhere-step"));
+  $("join-elsewhere-form").addEventListener("submit", goSignInElsewhere);
+  $("join-name-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = cleanPersonName($("join-name-input").value);
+    if (!name) {
+      $("join-name-status").textContent = "Add the name people there should see.";
+      $("join-name-input").focus();
+      return;
+    }
+    setJoinProfile({ name, note: cleanNote($("join-note-input").value) });
+    $("join-name-go").disabled = true;
+    if (consumeJoinReturn({ anon: joinNameAnon })) return;
+    // The hour-long return lapsed while they typed: say so, don't go dead.
+    setJoinProfile(null);
+    $("join-name-go").disabled = false;
+    if (joinNameAnon) verbs.setStatus(joinLapsedLine(), "error");
+    else joinLapsed();
+  });
+  $("join-key-skip").addEventListener("click", () => {
+    $("join-key-go").disabled = true;
+    $("join-key-skip").disabled = true;
+    // No key — the space claims and Eleven offers the save later.
+    if (!consumeJoinReturn()) joinLapsed();
+  });
+  // From the join's key step: the sealed view's approve flow, in place of the
+  // step; an approval lands in showVault → back to the space.
+  $("join-key-approve").addEventListener("click", () => {
+    showSealedVault({ forApproval: true });
+    startApproval().catch(() => ndSet({ type: "failed" }));
+  });
 }

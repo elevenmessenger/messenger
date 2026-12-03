@@ -10,7 +10,6 @@
     "db.go": 5811,
     "home/main.go": 1053,
     "home/s3store.go": 1625,
-    "home/web/static/home.js": 1254,
     "internal/bot/appbuild.go": 1123,
     "internal/bot/runtime.go": 1150,
     "ios/LChat/Views/FlippedChatFeed.swift": 1022,

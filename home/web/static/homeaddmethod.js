@@ -245,3 +245,15 @@ export async function addPasskeyCeremony() {
     btn.disabled = false;
   }
 }
+
+// ---- wiring -------------------------------------------------------------------
+
+// 🤖 wire attaches this module's own listeners. home.js calls it once at boot,
+// where these lines used to sit in its wiring section (moved verbatim).
+export function wire() {
+  $("methods-email-back").addEventListener("click", () => backToMethodsList("", "", { reload: false }));
+  $("methods-email-form").addEventListener("submit", methodsEmailSend);
+  $("methods-email-code-form").addEventListener("submit", methodsEmailVerify);
+  $("methods-passkey-back").addEventListener("click", leavePasskeyStep);
+  $("methods-passkey-create").addEventListener("click", addPasskeyCeremony);
+}

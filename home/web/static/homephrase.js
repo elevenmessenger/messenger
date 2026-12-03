@@ -21,8 +21,8 @@ import { phraseLogin, phraseRegisterer, phraseRemove, phraseError } from "/stati
 import { mountPhraseCard, mountPhraseEntry } from "/static/phrasecard.js";
 import { t as pt } from "/static/phrasecopy.js";
 import {
-  state, vault, dekKey, device, setVault, setDekKey, METHOD_SCREENS,
-  anchors, setAnchors, pendingIntent, setPendingIntent, passkeyFlavour, setPasskeyFlavour,
+  state, vault, dekKey, device, setVault, setDekKey, METHOD_SCREENS, anchors, setAnchors,
+  pendingIntent, setPendingIntent, passkeyFlavour, setPasskeyFlavour,
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 
@@ -603,3 +603,28 @@ export function reset() {
 // pick where the make card returns to.
 export function setArmedPhraseRemove(v) { armedPhraseRemove = v; }
 export function setPhraseMakeFrom(v) { phraseMakeFrom = v; }
+
+// ---- wiring -------------------------------------------------------------------
+
+// 🤖 wire attaches this module's own listeners. home.js calls it once at boot,
+// where these lines used to sit in its wiring section (moved verbatim).
+export function wire() {
+  // 🤖 Phrase sign-in's wiring (the phrase section above).
+  $("unlock-nudge-make").addEventListener("click", () => startPhrase("make", "vault"));
+  $("phrase-covered-go").addEventListener("click", () => { $("phrase-covered").classList.add("hidden"); verbs.openDevices(); });
+  $("phrase-covered-ok").addEventListener("click", () => { $("phrase-covered").classList.add("hidden"); $("account-menu-btn").focus(); });
+  $("wu-phrase-go").addEventListener("click", () =>
+    startPhrase(accountHasPhrase() ? "replace" : "add", "devices"));
+  $("otherways-phrase").addEventListener("click", openPhraseStep);
+  $("phrase-back").addEventListener("click", closePhraseStep);
+  $("sealed-phrase").addEventListener("click", openSealedPhrase);
+  $("sealed-phrase-cancel").addEventListener("click", closeSealedPhrase);
+  $("methods-confirm-phrase").addEventListener("click", openConfirmPhrase);
+  $("phrase-make-back").addEventListener("click", () => closePhraseMake(false));
+  $("noprf-make").addEventListener("click", () => {
+    const from = passkeyFlavour === "unlock" ? "devices" : "methods";
+    setPasskeyFlavour("signin");
+    startPhrase("make", from);
+  });
+  $("noprf-later").addEventListener("click", leavePasskeyStep);
+}

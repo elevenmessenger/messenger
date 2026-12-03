@@ -26,6 +26,7 @@ import {
   runIntent,
 } from "/static/homemethods.js";
 import { openCombineStep, showCombineOffer } from "/static/homecombine.js";
+import { formatCeremonyError } from "/static/ceremony-errors.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -892,4 +893,57 @@ export function showSealedVault({ forApproval = false } = {}) {
   $("sealed-phrase-cancel").classList.add("hidden");
   paintNewDevice();
   paintSealedOptions(); // 🤖 F: the phrase option only when the vault has one
+}
+
+// ---- sign-in errors (moved from home.js's wiring) ------------------------------
+
+export function onSignInError(err) {
+  // A friendly, specific line for what went wrong (ceremony-errors.js), with
+  // the technical crumb parenthesised — it might just be the wrong passkey.
+  // ANY failure or cancel reveals #newhere, the one place the create path
+  // lives now: a cancelled prompt and a missing credential are deliberately
+  // indistinguishable (NotAllowedError either way), so the explainer serves
+  // both readings and only then offers "Create your passkey". It shows on
+  // whichever surface ran the ceremony (main card or all-ways).
+  verbs.setStatus(formatCeremonyError(err, "signin"), "error");
+  revealNewhere();
+  verbs.prefetchRegister(); // ready the create ceremony in case they're new
+  setSignedOutBusy(false);
+  verbs.prefetchLogin(); // options were spent — refresh for a retry
+}
+
+const onCreatePasskeyError = (err) => {
+  verbs.setStatus(formatCeremonyError(err, "create"), "error");
+  setSignedOutBusy(false);
+};
+
+// ---- wiring -------------------------------------------------------------------
+
+// 🤖 wire attaches this module's own listeners. home.js calls it once at boot,
+// where these lines used to sit in its wiring section (moved verbatim).
+export function wire() {
+  $("signin").addEventListener("click", () => signIn().catch(onSignInError));
+  $("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
+  $("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
+  $("apple-signin").addEventListener("click", startAppleSignIn);
+  $("google-signin").addEventListener("click", (e) => startOidcSignIn("google", e));
+  $("microsoft-signin").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
+  $("github-signin").addEventListener("click", (e) => startOidcSignIn("github", e));
+  // The instant the Apple confirmation proceeds, this page navigates away —
+  // the waiting face covers whatever frames remain (bfcache return releases it).
+  window.addEventListener("pagehide", engageSiwaCover);
+  $("email-signin").addEventListener("click", openEmailDoor);
+  $("email-back").addEventListener("click", closeEmailDoor);
+  $("email-form").addEventListener("submit", sendEmailCode);
+  $("email-code-form").addEventListener("submit", verifyEmailCode);
+  // The all-ways step: each door invokes the SAME handler as the main card's
+  // version — the step is another surface, never another code path.
+  $("other-ways").addEventListener("click", openOtherWays);
+  $("otherways-back").addEventListener("click", closeOtherWays);
+  $("otherways-apple").addEventListener("click", startAppleSignIn);
+  $("otherways-google").addEventListener("click", (e) => startOidcSignIn("google", e));
+  $("otherways-microsoft").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
+  $("otherways-github").addEventListener("click", (e) => startOidcSignIn("github", e));
+  $("otherways-email").addEventListener("click", openEmailDoor);
+  $("otherways-passkey").addEventListener("click", () => signIn().catch(onSignInError));
 }

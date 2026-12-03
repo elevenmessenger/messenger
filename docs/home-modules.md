@@ -71,9 +71,10 @@ Leaf-first. Each slice is a module of roughly 300–700 lines, never over 1,000.
 | 7 | `homemethods.js` + `homeaddmethod.js` + `homecombine.js` | sign-in options, method labels, the confirm step / the add steps / combine your accounts | 810 + 220 + 370 |
 | 8 | `homedoors.js` | sign in; the card algorithm; create a sign-in; Apple + email anchors; OIDC doors; the all-ways step | 920 |
 | 9 | `homeinvites.js` | sign-in-first invites | 400 |
+| 10 | `wire()` in each module + `homereturns.js` | each module's own listeners; the sign-in return legs | 130 |
 
 What stays in `home.js`: the blob save, sign out, the account menu and the
-boot wiring, about 700 lines. Slice 7 was over budget as one module; the
+boot wiring, about 700 lines (918 in the end; slice 10). Slice 7 was over budget as one module; the
 add steps split off rather than the method labels, because the labels and
 the options list call each other at every turn while the add steps hang off
 the side.
@@ -190,3 +191,14 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
   about 150. home.js stays in `tools/file-budgets.json` until a follow-up
   takes it under 1,000 (the obvious seam: each module's wiring moves into
   that module as a `wire()` it exports)
+- [x] 10 `wire()` in each module, and `homereturns.js` — every split-out
+  module attaches its own listeners in an exported `wire()`, moved verbatim
+  from home.js's wiring section; home.js calls them where the lines used to
+  sit, so registration order is unchanged. The sign-in return legs
+  (#siwa=, #oidc=, #oauth=, #email=) moved into `homereturns.js`
+  (`bootReturnLegs()`, true when one claimed the boot) rather than
+  homedoors.js, which would have gone over 1,000 lines. `onSignInError`
+  moved to homedoors.js. home.js 1,254 → 918 lines and out of
+  `tools/file-budgets.json`: the ladder is done. What stays in home.js is
+  the session plumbing (blob save, the device-held key, sign out), the
+  account menu, showVault, and the boot sequence

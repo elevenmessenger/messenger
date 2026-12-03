@@ -259,6 +259,11 @@ Frontend module layout:
   card and its "…" menu, the join steps (without signing in, somewhere
   else, another tab's invite, the name step), the join's key step, and the
   trip back to the space (`consumeJoinReturn`).
+- 🤖 `home/web/static/homereturns.js` — the sign-in return legs: reads a
+  provider's return fragment (#siwa=, #oidc=, #oauth=, #email=) once at boot
+  and hands it to its finish step in homedoors.js. Every split-out home
+  module attaches its own listeners in an exported `wire()`, which home.js
+  calls once at boot.
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.
