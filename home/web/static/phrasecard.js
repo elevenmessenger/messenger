@@ -18,6 +18,7 @@ import {
   newPhrase, rerollSlot, addRandomSlot, assemble, strength, randomWord, PHRASE_FLOOR_BITS,
 } from "./phrasewords.js";
 import { normalisePhrase } from "./phrase.js";
+import { h } from "./dom.js";
 
 const ICON = {
   refresh: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13 5.5A5.5 5.5 0 1 0 13.5 9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M13.6 2.2v3.6H10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -29,25 +30,15 @@ const ICON = {
 
 let seq = 0;
 
-function el(tag, attrs = {}, ...kids) {
-  const n = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === "class") n.className = v;
-    else if (k === "icon") n.innerHTML = ICON[v]; // static, in-code SVG only
-    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
-    else if (v === true) n.setAttribute(k, "");
-    else n.setAttribute(k, String(v));
-  }
-  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) n.append(kid);
-  return n;
-}
-const ico = (name) => el("span", { class: "pc-ico", icon: name });
+// Puts one of the static, in-code ICON SVGs (never user content) into an
+// otherwise empty element. h() deliberately has no innerHTML path.
+function withIcon(node, name) { node.innerHTML = ICON[name]; return node; }
+const ico = (name) => withIcon(h("span", { class: "pc-ico" }), name);
 
 // say paints a status line with an icon + words (state is never colour alone).
 function say(node, kind, text, icon) {
   node.className = "status" + (kind ? " " + kind : "");
-  node.replaceChildren(...(text ? [icon ? ico(icon) : null, el("span", {}, text)].filter(Boolean) : []));
+  node.replaceChildren(...(text ? [icon ? ico(icon) : null, h("span", {}, text)].filter(Boolean) : []));
 }
 
 // friendlyMessage: a thrown error's member-facing line. Callers set
@@ -78,27 +69,27 @@ export function mountPhraseCard(root, opts = {}) {
   root.classList.add("pc");
 
   function footer(...btns) {
-    return el("div", { class: "actions pc-actions" }, ...btns);
+    return h("div", { class: "actions pc-actions" }, ...btns);
   }
 
   function renderEditor(focusTitle) {
     root.replaceChildren();
     const titleId = "pc-t-" + id;
-    const title = el(H, { class: "pc-title", id: titleId, tabindex: "-1" }, t("card.title"));
-    const row = el("div", { class: "pc-row", role: "group", "aria-labelledby": titleId });
-    const fill = el("span", { class: "pc-fill" });
-    const bar = el("span", { class: "pc-meter", "aria-hidden": "true" }, fill);
-    const status = el("p", { class: "status", "aria-live": "polite" });
-    const hint = el("p", { class: "pc-hint", hidden: true }, t("card.typedHint"));
-    const next = el("button", { type: "button", disabled: true }, t("card.continue"));
+    const title = h(H, { class: "pc-title", id: titleId, tabindex: "-1" }, t("card.title"));
+    const row = h("div", { class: "pc-row", role: "group", "aria-labelledby": titleId });
+    const fill = h("span", { class: "pc-fill" });
+    const bar = h("span", { class: "pc-meter", "aria-hidden": "true" }, fill);
+    const status = h("p", { class: "status", "aria-live": "polite" });
+    const hint = h("p", { class: "pc-hint", hidden: true }, t("card.typedHint"));
+    const next = h("button", { type: "button", disabled: true }, t("card.continue"));
     next.addEventListener("click", () => { if (strength(st).ok) renderSave(); });
-    const add = el("button", { type: "button", class: "secondary pc-add" }, ico("plus"), t("card.addWord"));
+    const add = h("button", { type: "button", class: "secondary pc-add" }, ico("plus"), t("card.addWord"));
     add.addEventListener("click", () => {
       st = addRandomSlot(st, opts.rand);
       drawRow(() => focusAt(st.slots.length - 1));
     });
     const cancel = opts.onCancel
-      ? el("button", { type: "button", class: "passkey-link", onclick: () => opts.onCancel() }, t("card.cancel"))
+      ? h("button", { type: "button", class: "passkey-link", onclick: () => opts.onCancel() }, t("card.cancel"))
       : null;
     let inputs = [];
 
@@ -136,21 +127,21 @@ export function mountPhraseCard(root, opts = {}) {
       inputs = [];
       st.slots.forEach((slot, i) => {
         const n = i + 1;
-        const input = el("input", {
+        const input = h("input", {
           type: "text", class: "pc-word", autocomplete: "off", autocapitalize: "off",
           autocorrect: "off", spellcheck: "false", "aria-label": t("card.wordLabel", { n }),
         });
         input.value = slot.text;
         fit(input);
-        const reroll = el("button", {
-          type: "button", class: "pc-new", "aria-label": t("card.newWordFor", { n }), title: t("card.newWord"), icon: "refresh",
-        });
+        const reroll = withIcon(h("button", {
+          type: "button", class: "pc-new", "aria-label": t("card.newWordFor", { n }), title: t("card.newWord"),
+        }), "refresh");
         reroll.addEventListener("click", () => {
           st = rerollSlot(st, i, opts.rand);
           drawRow(() => row.querySelectorAll(".pc-new")[i].focus());
         });
-        const box = el("span", { class: "pc-box" + (slot.random ? "" : " yours") },
-          input, el("span", { class: "pc-tag" }, t("card.yours")), reroll);
+        const box = h("span", { class: "pc-box" + (slot.random ? "" : " yours") },
+          input, h("span", { class: "pc-tag" }, t("card.yours")), reroll);
         input.addEventListener("input", (e) => {
           if (e.isComposing) return;
           const v = input.value;
@@ -196,16 +187,16 @@ export function mountPhraseCard(root, opts = {}) {
           }
         });
         inputs.push(input);
-        row.append(el("span", { class: "pc-item" },
-          i ? el("span", { class: "pc-dash", "aria-hidden": "true" }, "-") : null, box));
+        row.append(h("span", { class: "pc-item" },
+          i ? h("span", { class: "pc-dash", "aria-hidden": "true" }, "-") : null, box));
       });
       update();
       if (after) after();
     }
 
     root.append(title,
-      el("p", { class: "pc-why" }, t("card.why")),
-      el("p", { class: "pc-intro" }, t("card.intro")),
+      h("p", { class: "pc-why" }, t("card.why")),
+      h("p", { class: "pc-intro" }, t("card.intro")),
       row, add, bar, status, hint, footer(next, cancel));
     drawRow();
     if (focusTitle) title.focus();
@@ -214,16 +205,16 @@ export function mountPhraseCard(root, opts = {}) {
   function renderSave() {
     root.replaceChildren();
     const phrase = normalisePhrase(assemble(st));
-    const title = el(H, { class: "pc-title", tabindex: "-1" }, t("save.title"));
-    const readout = el("p", { class: "pc-readout" }, phrase);
+    const title = h(H, { class: "pc-title", tabindex: "-1" }, t("save.title"));
+    const readout = h("p", { class: "pc-readout" }, phrase);
     const fid = "pc-f-" + id;
     // A real form, so a password manager notices the save and files the
     // phrase under this account's "Eleven account · K7QX" (opts.username,
     // phrase.js) for this site. The
     // value is set as a property, never written into the markup.
-    const user = el("input", { type: "text", name: "username", autocomplete: "username", readonly: true, hidden: true, tabindex: "-1" });
+    const user = h("input", { type: "text", name: "username", autocomplete: "username", readonly: true, hidden: true, tabindex: "-1" });
     user.value = opts.username || t("save.username");
-    const field = el("input", {
+    const field = h("input", {
       type: "password", id: fid, name: "password", class: "pc-saved", autocomplete: "new-password",
       readonly: true, spellcheck: "false",
     });
@@ -236,7 +227,7 @@ export function mountPhraseCard(root, opts = {}) {
       s.removeAllRanges();
       s.addRange(r);
     };
-    const copyBtn = el("button", { type: "button", class: "secondary pc-copy" }, t("save.copy"));
+    const copyBtn = h("button", { type: "button", class: "secondary pc-copy" }, t("save.copy"));
     let timer = 0;
     copyBtn.addEventListener("click", () => {
       if (!canCopy) { selectReadout(); return; }
@@ -246,21 +237,21 @@ export function mountPhraseCard(root, opts = {}) {
         timer = setTimeout(() => { copyBtn.textContent = t("save.copy"); }, 2000);
       }, selectReadout);
     });
-    const tick = el("input", { type: "checkbox", id: fid + "-ok" });
-    const status = el("p", { class: "status", "aria-live": "polite" });
-    const submit = el("button", { type: "submit", disabled: true }, t("save.submit"));
-    const back = el("button", { type: "button", class: "passkey-link" }, t("save.back"));
+    const tick = h("input", { type: "checkbox", id: fid + "-ok" });
+    const status = h("p", { class: "status", "aria-live": "polite" });
+    const submit = h("button", { type: "submit", disabled: true }, t("save.submit"));
+    const back = h("button", { type: "button", class: "passkey-link" }, t("save.back"));
     back.addEventListener("click", () => renderEditor(true));
     tick.addEventListener("change", () => { submit.disabled = !tick.checked; });
-    const form = el("form", { class: "pc-save", novalidate: true },
+    const form = h("form", { class: "pc-save", novalidate: true },
       user, title,
-      el("p", { class: "pc-warn" }, t("save.body")),
+      h("p", { class: "pc-warn" }, t("save.body")),
       readout,
-      el("div", { class: "pc-field" },
-        el("label", { class: "pc-label", for: fid }, t("save.fieldLabel")),
-        el("div", { class: "pc-field-row" }, field, copyBtn)),
-      el("p", { class: "pc-note" }, t("save.pmHint")),
-      el("label", { class: "pc-confirm", for: fid + "-ok" }, tick, el("span", {}, t("save.confirm"))),
+      h("div", { class: "pc-field" },
+        h("label", { class: "pc-label", for: fid }, t("save.fieldLabel")),
+        h("div", { class: "pc-field-row" }, field, copyBtn)),
+      h("p", { class: "pc-note" }, t("save.pmHint")),
+      h("label", { class: "pc-confirm", for: fid + "-ok" }, tick, h("span", {}, t("save.confirm"))),
       status,
       footer(submit, back));
     form.addEventListener("submit", async (e) => {
@@ -286,13 +277,13 @@ export function mountPhraseCard(root, opts = {}) {
 
   function renderDone() {
     root.replaceChildren();
-    const done = el("button", { type: "button" }, t("save.doneBtn"));
+    const done = h("button", { type: "button" }, t("save.doneBtn"));
     done.addEventListener("click", () => { if (opts.onDone) opts.onDone(); });
     root.append(
-      el("div", { class: "pc-done", role: "status" },
-        el("div", { class: "pc-tick", icon: "bigcheck" }),
-        el("p", { class: "pc-done-title" }, t("save.done")),
-        el("p", { class: "pc-intro" }, t("save.doneSub"))),
+      h("div", { class: "pc-done", role: "status" },
+        withIcon(h("div", { class: "pc-tick" }), "bigcheck"),
+        h("p", { class: "pc-done-title" }, t("save.done")),
+        h("p", { class: "pc-intro" }, t("save.doneSub"))),
       footer(done));
     done.focus();
   }
@@ -300,7 +291,7 @@ export function mountPhraseCard(root, opts = {}) {
   renderEditor(false);
   return {
     reset() { st = newPhrase(opts.rand); renderEditor(false); },
-    focus() { const h = root.querySelector(".pc-title"); if (h) h.focus(); },
+    focus() { const title = root.querySelector(".pc-title"); if (title) title.focus(); },
   };
 }
 
@@ -325,12 +316,12 @@ export function mountPhraseEntry(root, opts = {}) {
   // No username here: before sign-in we don't know whose phrase this is,
   // and managers offer every saved entry for the site to a current-password
   // field anyway.
-  const input = el("input", {
+  const input = h("input", {
     type: "password", id, name: "password", class: "pe-field", autocomplete: "current-password",
     placeholder: t("signin.placeholder"), autocapitalize: "off", autocorrect: "off",
     spellcheck: "false", "aria-describedby": id + "-s",
   });
-  const reveal = el("button", { type: "button", class: "pe-reveal", "aria-label": t("signin.showLabel"), "aria-pressed": "false" }, t("signin.show"));
+  const reveal = h("button", { type: "button", class: "pe-reveal", "aria-label": t("signin.showLabel"), "aria-pressed": "false" }, t("signin.show"));
   reveal.addEventListener("click", () => {
     const show = input.type === "password";
     input.type = show ? "text" : "password";
@@ -338,11 +329,11 @@ export function mountPhraseEntry(root, opts = {}) {
     reveal.setAttribute("aria-label", t(show ? "signin.hideLabel" : "signin.showLabel"));
     reveal.setAttribute("aria-pressed", String(show));
   });
-  const status = el("p", { class: "status", id: id + "-s", "aria-live": "polite" });
-  const submit = el("button", { type: "submit" }, t("signin.submit"));
-  const form = el("form", { class: "pe", novalidate: true },
-    el("label", { class: "pc-label", for: id }, t("signin.label")),
-    el("div", { class: "pe-row" }, input, reveal),
+  const status = h("p", { class: "status", id: id + "-s", "aria-live": "polite" });
+  const submit = h("button", { type: "submit" }, t("signin.submit"));
+  const form = h("form", { class: "pe", novalidate: true },
+    h("label", { class: "pc-label", for: id }, t("signin.label")),
+    h("div", { class: "pe-row" }, input, reveal),
     status, submit);
   input.addEventListener("input", () => {
     if (input.getAttribute("aria-invalid")) {
