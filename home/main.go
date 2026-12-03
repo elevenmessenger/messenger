@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"lchat/internal/staticetag"
 	"log"
 	"net"
 	"net/http"
@@ -485,7 +486,7 @@ func (s *Server) handler() http.Handler {
 	// The restore page: a signed-out instance opens this to sign back in from the
 	// backup. Like /enroll, the request rides in the fragment; this just serves it.
 	mux.HandleFunc("GET /restore", s.serveRestore)
-	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
+	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", staticetag.Handler(staticFS, http.FileServer(http.FS(staticFS))))))
 
 	// The planet-scale operations guide — optional (see the infrastructureDir
 	// doc comment); s.infrastructureDir == "" answers 404, checked at request

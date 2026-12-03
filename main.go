@@ -16,6 +16,7 @@ import (
 	"html"
 	"io"
 	"io/fs"
+	"lchat/internal/staticetag"
 	"log"
 	"net"
 	"net/http"
@@ -497,7 +498,7 @@ func (s *Server) handler() http.Handler {
 	// its path: the native apps claim /join/* as universal links, and they
 	// can't knock yet, so an open link has to stay in the browser.
 	mux.HandleFunc("GET /ask", s.servePage("join.html"))
-	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
+	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", staticetag.Handler(staticFS, http.FileServer(http.FS(staticFS))))))
 	// Custom (sideloaded) mini-apps. Deliberately one segment below /static/ so a
 	// custom app's relative `import "../apps.js"` resolves to /static/apps.js —
 	// same imports as a compiled-in app. See customapps.go for the trust model.
@@ -4804,7 +4805,8 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 // ---- helpers ------------------------------------------------------------
 
 // noCache makes browsers revalidate static assets, so deploys take effect without
-// a hard reload.
+// a hard reload. /static/ pairs it with staticetag's content-hash ETag, so the
+// revalidation is a bodiless 304 unless the file actually changed.
 func noCache(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
