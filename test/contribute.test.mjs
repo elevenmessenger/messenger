@@ -42,9 +42,12 @@ test('offers encrypt for self and admins; follow-up encrypts only for admins; na
 });
 
 test('member form saves successfully before offering the support chat, and preserves retry after failure', async () => {
+  // Like the real DOM: appended strings and textContent become text nodes,
+  // and textContent reads back the concatenated text of the subtree.
+  const text = c => typeof c === 'string' ? { tag: '#text', children: [], textContent: c } : c;
   function element(tag) {
-    return { tag, children: [], value: '', checked: false, append(...children) { this.children.push(...children); }, setAttribute() {},
-      set textContent(value) { this.text = value; this.children = []; }, get textContent() { return this.text || ''; } };
+    return { nodeType: 1, tag, children: [], value: '', checked: false, append(...children) { this.children.push(...children.map(text)); }, setAttribute() {},
+      set textContent(value) { this.children = value === '' ? [] : [text(String(value))]; }, get textContent() { return this.children.map(c => c.textContent).join(''); } };
   }
   const previous = globalThis.document;
   globalThis.document = { createElement: element };
@@ -70,7 +73,7 @@ test('member form saves successfully before offering the support chat, and prese
     assert.equal(saved.choices[0].id, 'other');
     assert.equal(saved.details, 'I can shop for groceries');
     assert.equal(opened, false);
-    await all(form).find(e => e.textContent === 'Open support group').onclick();
+    await all(form).find(e => e.tag === 'button' && e.textContent === 'Open support group').onclick();
     assert.equal(opened, true);
   } finally { globalThis.document = previous; }
 });

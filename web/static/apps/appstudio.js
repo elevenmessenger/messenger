@@ -14,6 +14,7 @@ import { defineApp, namespace, appByName } from "../apps.js";
 import { ICON_PUZZLE } from "../icons.js";
 import { ENABLE_MEMBER_APPS } from "../shellstate.js";
 import { appOpenPlan } from "../ui.js";
+import { h } from "../dom.js";
 import {
   listDeployedApps,
   listAppVersions,
@@ -95,13 +96,6 @@ let historyFor = "";
 let historyTitle = "";
 let historyData = null;
 
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = text;
-  return n;
-}
-
 // ---- the place-aware "Open" (appOpenPlan in ui.js) -------------------------
 // Where this app can live. The live registry has the normalized answer
 // (registerMemberApp folds the legacy boolean flags into places); fall back
@@ -125,7 +119,7 @@ function closeChooser() {
 }
 function chooserFor(row, label) {
   closeChooser();
-  const box = el("div", "chooser");
+  const box = h("div", { class: "chooser" });
   box.setAttribute("role", "group");
   box.setAttribute("aria-label", label);
   row.after(box);
@@ -133,13 +127,13 @@ function chooserFor(row, label) {
   return box;
 }
 function chooserCancel(box) {
-  const c = el("button", "cancel", "Cancel");
+  const c = h("button", { class: "cancel" }, "Cancel");
   c.onclick = closeChooser;
   box.appendChild(c);
 }
 function chooserNote(row, text) {
   const box = chooserFor(row, "Open");
-  box.appendChild(el("span", "chooser-note", text));
+  box.appendChild(h("span", { class: "chooser-note" }, text));
   chooserCancel(box);
   box.querySelector("button").focus();
 }
@@ -151,14 +145,14 @@ function showGroupPicker(m, row) {
   const groups = memberAppGroups();
   const box = chooserFor(row, `Add ${title} to a group chat`);
   if (!groups.length) {
-    box.appendChild(el("span", "chooser-note", "This app lives in group chats, and you're not in any yet — start one from ＋ New chat, then add the app there."));
+    box.appendChild(h("span", { class: "chooser-note" }, "This app lives in group chats, and you're not in any yet — start one from ＋ New chat, then add the app there."));
     chooserCancel(box);
     box.querySelector("button").focus();
     return;
   }
-  box.appendChild(el("span", "chooser-label", "Add to which group chat?"));
+  box.appendChild(h("span", { class: "chooser-label" }, "Add to which group chat?"));
   for (const g of groups) {
-    const b = el("button", null, g.title); // group names are user content — textContent via el()
+    const b = h("button", null, g.title); // group names are user content — text node via h()
     b.onclick = async () => {
       b.disabled = true;
       if (await openMemberAppInGroup(m.name, g.id)) {
@@ -166,7 +160,7 @@ function showGroupPicker(m, row) {
         return;
       }
       b.disabled = false;
-      box.appendChild(el("span", "chooser-note err", "Couldn't add it there — try again."));
+      box.appendChild(h("span", { class: "chooser-note err" }, "Couldn't add it there — try again."));
     };
     box.appendChild(b);
   }
@@ -180,9 +174,9 @@ function showGroupPicker(m, row) {
 function showHowChooser(m, row) {
   const places = placesOf(m);
   const box = chooserFor(row, `Where to open ${m.title || m.name}`);
-  box.appendChild(el("span", "chooser-label", "Open it where?"));
+  box.appendChild(h("span", { class: "chooser-label" }, "Open it where?"));
   if (places.includes("you")) {
-    const you = el("button", null, "Just for you");
+    const you = h("button", null, "Just for you");
     you.onclick = () => {
       closeChooser();
       openMemberApp(m.name);
@@ -190,7 +184,7 @@ function showHowChooser(m, row) {
     box.appendChild(you);
   }
   if (places.includes("space")) {
-    const sp = el("button", null, "For the whole space");
+    const sp = h("button", null, "For the whole space");
     sp.onclick = async () => {
       sp.disabled = true;
       if (await openMemberAppForSpace(m.name)) {
@@ -198,11 +192,11 @@ function showHowChooser(m, row) {
         return;
       }
       sp.disabled = false;
-      box.appendChild(el("span", "chooser-note err", "Couldn't add it for the whole space — that may be admins-only here."));
+      box.appendChild(h("span", { class: "chooser-note err" }, "Couldn't add it for the whole space — that may be admins-only here."));
     };
     box.appendChild(sp);
   }
-  const grp = el("button", null, "In a group chat…");
+  const grp = h("button", null, "In a group chat…");
   grp.onclick = () => showGroupPicker(m, row);
   box.appendChild(grp);
   chooserCancel(box);
@@ -304,10 +298,10 @@ export const app = defineApp({
   render(_state, root, ctx) {
     root.textContent = "";
     chooser = null; // the wipe above just removed any open chooser's DOM
-    const wrap = el("div", "studio");
+    const wrap = h("div", { class: "studio" });
     root.appendChild(wrap);
 
-    wrap.appendChild(el("h2", null, "App Studio 🧩"));
+    wrap.appendChild(h("h2", null, "App Studio 🧩"));
     // The member-apps gate (an admin setting; the server enforces it on every
     // deploy). Off hides the whole authoring surface — no editor to type into
     // only to be refused — while apps already deployed stay listed and usable.
@@ -315,61 +309,61 @@ export const app = defineApp({
     // page's reduced state, so it has to be the first thing a visitor spots.
     if (ENABLE_MEMBER_APPS) {
       wrap.appendChild(
-        el("p", "sub", "Make your own apps: paste a single-file app module below, Check it, and Deploy. It runs sandboxed like any app — it can't reach your messages, keys, or the network. Prefer to just describe one? Ask a bot to build it for you."),
+        h("p", { class: "sub" }, "Make your own apps: paste a single-file app module below, Check it, and Deploy. It runs sandboxed like any app — it can't reach your messages, keys, or the network. Prefer to just describe one? Ask a bot to build it for you."),
       );
     } else {
-      const gate = el("div", "gate-note");
-      const gg = el("span", "gg", "🔒"); // decorative — the text carries the meaning
+      const gate = h("div", { class: "gate-note" });
+      const gg = h("span", { class: "gg" }, "🔒"); // decorative — the text carries the meaning
       gg.setAttribute("aria-hidden", "true");
       gate.appendChild(gg);
-      const txt = el("div");
-      txt.appendChild(el("div", "gt", "Making your own apps is turned off for this space"));
-      txt.appendChild(el("p", "sub", "An admin can turn it back on in Admin → Features. Apps already deployed keep working."));
+      const txt = h("div");
+      txt.appendChild(h("div", { class: "gt" }, "Making your own apps is turned off for this space"));
+      txt.appendChild(h("p", { class: "sub" }, "An admin can turn it back on in Admin → Features. Apps already deployed keep working."));
       gate.appendChild(txt);
       wrap.appendChild(gate);
     }
 
     // ---- Version history (replaces the list/editor while open) --------------
     if (historyFor) {
-      const back = el("button", "link-btn", "← Back to apps");
+      const back = h("button", { class: "link-btn" }, "← Back to apps");
       back.onclick = () => { historyFor = ""; historyData = null; rerender(); };
       wrap.appendChild(back);
-      const panel = el("div");
-      panel.appendChild(el("h3", null, `History — ${historyTitle}`));
-      panel.appendChild(el("p", "sub", "Every deploy is kept. Restore an earlier version and it deploys as a new one, so nothing is lost."));
+      const panel = h("div");
+      panel.appendChild(h("h3", null, `History — ${historyTitle}`));
+      panel.appendChild(h("p", { class: "sub" }, "Every deploy is kept. Restore an earlier version and it deploys as a new one, so nothing is lost."));
       wrap.appendChild(panel);
       if (!historyData) {
-        panel.appendChild(el("div", "empty", "Loading…"));
+        panel.appendChild(h("div", { class: "empty" }, "Loading…"));
         listAppVersions(historyFor).then((res) => { historyData = res; rerender(); });
       } else if (historyData.error) {
-        panel.appendChild(el("div", "note err", historyData.error));
+        panel.appendChild(h("div", { class: "note err" }, historyData.error));
       } else if (!historyData.versions.length) {
-        panel.appendChild(el("div", "empty", "No history yet."));
+        panel.appendChild(h("div", { class: "empty" }, "No history yet."));
       } else {
         for (const v of historyData.versions) {
-          const row = el("div", "row");
-          const meta = el("div", "meta");
-          meta.appendChild(el("div", "t", `Version ${v.version}${v.current ? " · current" : ""}`));
+          const row = h("div", { class: "row" });
+          const meta = h("div", { class: "meta" });
+          meta.appendChild(h("div", { class: "t" }, `Version ${v.version}${v.current ? " · current" : ""}`));
           const sub = new Date(v.at * 1000).toLocaleString() + (v.byMe ? " · by you" : "") + (v.based_on ? ` · based on version ${v.based_on}` : "");
-          meta.appendChild(el("div", "by", sub));
+          meta.appendChild(h("div", { class: "by" }, sub));
           row.appendChild(meta);
-          const actions = el("div", "actions");
+          const actions = h("div", { class: "actions" });
           if (v.source) {
-            const dl = el("button", "icon-btn");
+            const dl = h("button", { class: "icon-btn" });
             dl.innerHTML = ICON_DOWNLOAD;
             dl.title = "Download this version";
             dl.onclick = () => downloadSource(v.source, `${historyTitle}-v${v.version}`);
             actions.appendChild(dl);
           }
           if (ENABLE_MEMBER_APPS && !v.current && v.source) {
-            const revert = el("button", "primary", "Revert to this");
+            const revert = h("button", { class: "primary" }, "Revert to this");
             revert.onclick = async () => {
               if (!confirm(`Revert to version ${v.version}? It deploys as a new version (marked "based on version ${v.version}") — nothing is lost.`)) return;
               revert.disabled = true;
               const r = await deployMemberApp(v.source, { id: historyFor, basedOn: v.version });
               if (r.error) {
                 revert.disabled = false;
-                row.after(el("div", "note err", r.error));
+                row.after(h("div", { class: "note err" }, r.error));
                 return;
               }
               // apps_changed reloads to apply; drop back to the list meanwhile.
@@ -387,39 +381,39 @@ export const app = defineApp({
     }
 
     // ---- Your apps ----------------------------------------------------------
-    const listSection = el("div");
-    listSection.appendChild(el("h3", null, "Apps on this space"));
-    const listBody = el("div");
+    const listSection = h("div");
+    listSection.appendChild(h("h3", null, "Apps on this space"));
+    const listBody = h("div");
     listSection.appendChild(listBody);
     wrap.appendChild(listSection);
-    listBody.appendChild(el("div", "empty", "Loading…"));
+    listBody.appendChild(h("div", { class: "empty" }, "Loading…"));
 
     const refreshList = async () => {
       const res = await listDeployedApps();
       listBody.textContent = "";
       if (res.error) {
-        listBody.appendChild(el("div", "note err", res.error));
+        listBody.appendChild(h("div", { class: "note err" }, res.error));
         return;
       }
       if (!res.apps.length) {
         listBody.appendChild(
-          el("div", "empty", ENABLE_MEMBER_APPS ? "No apps yet — deploy one below, or ask a bot to build you one." : "No apps yet."),
+          h("div", { class: "empty" }, ENABLE_MEMBER_APPS ? "No apps yet — deploy one below, or ask a bot to build you one." : "No apps yet."),
         );
         return;
       }
       for (const a of res.apps) {
         const m = a.manifest || {};
-        const row = el("div", "row");
-        row.appendChild(el("span", "g", m.glyph || "▦"));
-        const meta = el("div", "meta");
-        meta.appendChild(el("div", "t", m.title || m.name || a.id));
+        const row = h("div", { class: "row" });
+        row.appendChild(h("span", { class: "g" }, m.glyph || "▦"));
+        const meta = h("div", { class: "meta" });
+        meta.appendChild(h("div", { class: "t" }, m.title || m.name || a.id));
         // Ownership and authorship are independent: you can own an app a bot wrote
         // for you. Show "you + <bot>" (with a bot icon) for those, "by you" for
         // hand-written, "by <name>" for someone else's.
-        const by = el("div", "by");
+        const by = h("div", { class: "by" });
         if (a.mine && a.byBot) {
           by.appendChild(document.createTextNode("you + "));
-          const bot = el("span", "bot-badge");
+          const bot = h("span", { class: "bot-badge" });
           bot.innerHTML = ICON_BOT;
           bot.title = "AI-generated — this bot wrote it, you own it";
           by.appendChild(bot);
@@ -450,9 +444,9 @@ export const app = defineApp({
         row.appendChild(meta);
         // Buttons live in their own cluster so they wrap as a unit below the
         // title on a narrow pane instead of spilling off the right edge.
-        const actions = el("div", "actions");
+        const actions = h("div", { class: "actions" });
         if (m.name) {
-          const open = el("button", null, "Open");
+          const open = h("button", null, "Open");
           open.onclick = () => openApp(m, row);
           actions.appendChild(open);
         }
@@ -463,14 +457,14 @@ export const app = defineApp({
           // code is untouched, and History keeps the old version. Gated with
           // the editor (deploys 403 while member apps are off).
           if (ENABLE_MEMBER_APPS && manifestIsLegacy(m)) {
-            const up = el("button", "primary", "Upgrade");
+            const up = h("button", { class: "primary" }, "Upgrade");
             up.title = "Redeploys the same code with a current-format manifest — nothing about the app changes, and History keeps the old version.";
             up.onclick = async () => {
               up.disabled = true;
               const r = await deployMemberApp(a.source, { id: a.id });
               if (r.error) {
                 up.disabled = false;
-                row.after(el("div", "note err", r.error));
+                row.after(h("div", { class: "note err" }, r.error));
                 return;
               }
               // apps_changed reloads to apply, same as a revert deploy.
@@ -481,7 +475,7 @@ export const app = defineApp({
           // Edit code leads to the (gated) editor — with member apps off it
           // hides with it; History, Download, and Remove stay open.
           if (ENABLE_MEMBER_APPS) {
-            const edit = el("button", null, "Edit code");
+            const edit = h("button", null, "Edit code");
             edit.onclick = () => {
               draft = a.source;
               editing = a.id;
@@ -490,7 +484,7 @@ export const app = defineApp({
             };
             actions.appendChild(edit);
           }
-          const hist = el("button", null, "History");
+          const hist = h("button", null, "History");
           hist.onclick = () => {
             historyFor = a.id;
             historyTitle = m.title || m.name || a.id;
@@ -498,19 +492,19 @@ export const app = defineApp({
             rerender();
           };
           actions.appendChild(hist);
-          const dl = el("button", "icon-btn");
+          const dl = h("button", { class: "icon-btn" });
           dl.innerHTML = ICON_DOWNLOAD;
           dl.title = "Download source";
           dl.onclick = () => downloadSource(a.source, m.name || a.id);
           actions.appendChild(dl);
-          const del = el("button", "danger", "Remove");
+          const del = h("button", { class: "danger" }, "Remove");
           del.onclick = async () => {
             if (!confirm(`Remove “${m.title || m.name}”? This deletes the app for everyone.`)) return;
             del.disabled = true;
             const r = await retireMemberApp(a.id);
             if (r.error) {
               del.disabled = false;
-              const e = el("div", "note err", r.error);
+              const e = h("div", { class: "note err" }, r.error);
               row.after(e);
               return;
             }
@@ -532,11 +526,11 @@ export const app = defineApp({
     }
 
     // ---- Add / edit an app --------------------------------------------------
-    const editor = el("div");
-    editor.appendChild(el("h3", null, editing ? `Edit “${editingName}”` : "Write a new app"));
-    const guide = el("p", "sub");
+    const editor = h("div");
+    editor.appendChild(h("h3", null, editing ? `Edit “${editingName}”` : "Write a new app"));
+    const guide = h("p", { class: "sub" });
     guide.appendChild(document.createTextNode("One self-contained ES module — see the "));
-    const link = el("a", null, "authoring guide");
+    const link = h("a", null, "authoring guide");
     link.href = "/api/member-app-guide";
     link.target = "_blank";
     link.rel = "noreferrer";
@@ -544,14 +538,14 @@ export const app = defineApp({
     guide.appendChild(document.createTextNode("."));
     editor.appendChild(guide);
 
-    const ta = el("textarea", "eleven-input");
+    const ta = h("textarea", { class: "eleven-input" });
     ta.spellcheck = false;
     ta.value = draft || (editing ? "" : STARTER);
     ta.placeholder = "Paste your app's JavaScript here…";
     ta.oninput = () => { draft = ta.value; };
     editor.appendChild(ta);
 
-    const note = el("div", "note");
+    const note = h("div", { class: "note" });
     note.style.display = "none";
     const showNote = (text, kind) => {
       note.className = "note" + (kind ? " " + kind : "");
@@ -559,13 +553,13 @@ export const app = defineApp({
       note.style.display = "";
     };
 
-    const bar = el("div", "bar");
-    const checkBtn = el("button", null, "Check");
-    const deployBtn = el("button", "primary", editing ? "Update" : "Deploy");
+    const bar = h("div", { class: "bar" });
+    const checkBtn = h("button", null, "Check");
+    const deployBtn = h("button", { class: "primary" }, editing ? "Update" : "Deploy");
     bar.appendChild(checkBtn);
     bar.appendChild(deployBtn);
     if (editing) {
-      const cancel = el("button", null, "New app instead");
+      const cancel = h("button", null, "New app instead");
       cancel.onclick = () => { draft = ""; editing = ""; editingName = ""; rerender(); };
       bar.appendChild(cancel);
     }

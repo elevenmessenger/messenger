@@ -217,6 +217,13 @@ Frontend module layout:
 - `theme.js` — colour theme / appearance / desktop text size (local-only
   prefs; applies them at import time). First slice of breaking `shell.js`
   into modules — extract sections verbatim, leaf-most first.
+- 🤖 `dom.js` — the one DOM-building helper, `h(tag, attrs, ...children)`:
+  string children become text nodes, `on*` functions become listeners, no
+  innerHTML path, and the attrs slot is never guessed from a child (so
+  decrypted JSON can't turn into attributes). New DOM code uses it instead
+  of raw `createElement` chains or a private `el()`; existing files move
+  over as they're split. `home/web/static/dom.js` is a byte-identical copy
+  (enforced by `test/dom.test.mjs`).
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.

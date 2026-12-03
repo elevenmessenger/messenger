@@ -22,9 +22,12 @@ test("presentation defaults and bounds protect the scripted surface", () => {
 
 test("payment UI preserves retry identity and hands off only to a separate payment origin", async () => {
   const { renderDonationAmount } = await import("../web/static/donations-ui.js");
+  // Like the real DOM: appended strings and textContent become text nodes,
+  // and textContent reads back the concatenated text of the subtree.
+  const text = c => typeof c === "string" ? { tag: "#text", children: [], textContent: c } : c;
   function element(tag) {
-    return { tag, children: [], value: "", append(...children) { this.children.push(...children); }, setAttribute() {}, focus() {},
-      set textContent(value) { this.text = value; this.children = []; }, get textContent() { return this.text || ""; } };
+    return { nodeType: 1, tag, children: [], value: "", append(...children) { this.children.push(...children.map(text)); }, setAttribute() {}, focus() {},
+      set textContent(value) { this.children = value === "" ? [] : [text(String(value))]; }, get textContent() { return this.children.map(c => c.textContent).join(""); } };
   }
   const oldDocument = globalThis.document, oldLocation = globalThis.location;
   globalThis.document = { createElement: element }; globalThis.location = { origin: "https://chat.example" };
@@ -51,9 +54,10 @@ test("payment UI preserves retry identity and hands off only to a separate payme
 test("a brand-new app thread plays its introduction before any state exists", async () => {
   const { setSetupBridge, setupBridge } = await import("../web/static/apps.js");
   const oldBridge=setupBridge(), oldDocument=globalThis.document;
+  const text = c => typeof c === "string" ? { tag: "#text", children: [], textContent: c } : c; // DOM-like text nodes
   function element(tag) {
-    return { tag,children:[],append(...children){this.children.push(...children);},querySelector(){return null;},
-      set textContent(value){this.text=value;this.children=[];},get textContent(){return this.text||"";} };
+    return { nodeType:1,tag,children:[],append(...children){this.children.push(...children.map(text));},querySelector(){return null;},
+      set textContent(value){this.children=value===""?[]:[text(String(value))];},get textContent(){return this.children.map(c=>c.textContent).join("");} };
   }
   globalThis.document={createElement:element};
   setSetupBridge({donations:async()=>({enabled:true,available:true,name:"Tip jar",script:"Hello"}),isAdmin:async()=>false});
