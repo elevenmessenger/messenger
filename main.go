@@ -498,11 +498,11 @@ func (s *Server) handler() http.Handler {
 	// its path: the native apps claim /join/* as universal links, and they
 	// can't knock yet, so an open link has to stay in the browser.
 	mux.HandleFunc("GET /ask", s.servePage("join.html"))
-	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", staticetag.Handler(staticFS, http.FileServer(http.FS(staticFS))))))
+	mux.Handle("GET /static/", staticetag.NoCache(http.StripPrefix("/static/", staticetag.Handler(staticFS, http.FileServer(http.FS(staticFS))))))
 	// Custom (sideloaded) mini-apps. Deliberately one segment below /static/ so a
 	// custom app's relative `import "../apps.js"` resolves to /static/apps.js —
 	// same imports as a compiled-in app. See customapps.go for the trust model.
-	mux.Handle("GET /static/apps-custom/{name}", noCache(http.HandlerFunc(s.serveCustomApp)))
+	mux.Handle("GET /static/apps-custom/{name}", staticetag.NoCache(http.HandlerFunc(s.serveCustomApp)))
 	mux.HandleFunc("GET /api/apps", s.getCustomApps)
 	// The integrations registry (public, like /api/apps): which services can
 	// be connected and exactly what each op may do. See integrations_api.go.
@@ -4803,16 +4803,6 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- helpers ------------------------------------------------------------
-
-// noCache makes browsers revalidate static assets, so deploys take effect without
-// a hard reload. /static/ pairs it with staticetag's content-hash ETag, so the
-// revalidation is a bodiless 304 unless the file actually changed.
-func noCache(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		h.ServeHTTP(w, r)
-	})
-}
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")

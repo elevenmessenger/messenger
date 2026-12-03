@@ -486,7 +486,7 @@ func (s *Server) handler() http.Handler {
 	// The restore page: a signed-out instance opens this to sign back in from the
 	// backup. Like /enroll, the request rides in the fragment; this just serves it.
 	mux.HandleFunc("GET /restore", s.serveRestore)
-	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", staticetag.Handler(staticFS, http.FileServer(http.FS(staticFS))))))
+	mux.Handle("GET /static/", staticetag.NoCache(http.StripPrefix("/static/", staticetag.Handler(staticFS, http.FileServer(http.FS(staticFS))))))
 
 	// The planet-scale operations guide — optional (see the infrastructureDir
 	// doc comment); s.infrastructureDir == "" answers 404, checked at request
@@ -758,13 +758,6 @@ func (s *Server) serveServiceWorker(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'")
 	w.Write(b)
-}
-
-func noCache(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		next.ServeHTTP(w, r)
-	})
 }
 
 // serveInfrastructure answers /infrastructure/* from an on-disk directory

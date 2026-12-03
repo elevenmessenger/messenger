@@ -27,6 +27,16 @@ import (
 	"sync"
 )
 
+// NoCache makes browsers revalidate before reusing a response, so a deploy
+// takes effect without a hard reload. Paired with Handler's ETag, the
+// revalidation is a bodiless 304 unless the file actually changed.
+func NoCache(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		next.ServeHTTP(w, r)
+	})
+}
+
 // Handler sets an ETag for the file the request names in fsys, then calls
 // next (normally http.FileServer(http.FS(fsys))). The request path is
 // interpreted the way the file server will: relative to fsys, after any
