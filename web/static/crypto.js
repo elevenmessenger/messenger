@@ -206,9 +206,12 @@ export async function wrapThreadKey(threadKeyB64, recipientPubB64) {
 }
 
 // unwrapThreadKey recovers the thread key (base64url raw) using your user
-// private key (base64url pkcs8).
-export async function unwrapThreadKey(wrappedB64, privKeyB64) {
+// private key (base64url pkcs8). A hybrid blob (see "post-quantum hybrid
+// wrap" below) also needs your ML-KEM private key, pqPrivB64; a classic blob
+// ignores it, so callers can pass it unconditionally.
+export async function unwrapThreadKey(wrappedB64, privKeyB64, pqPrivB64) {
   const buf = b64urlToBytes(wrappedB64);
+  if (buf[0] === HYBRID_V1) return bytesToB64url(await openHybrid(buf, privKeyB64, pqPrivB64));
   const ephPub = await crypto.subtle.importKey("raw", buf.slice(0, 65), EC, false, []);
   const priv = await crypto.subtle.importKey("pkcs8", b64urlToBytes(privKeyB64), EC, false, ["deriveBits"]);
   const aes = await eciesKey(priv, ephPub);
@@ -238,14 +241,142 @@ export async function sealForPub(recipientPubB64, obj) {
 }
 
 // openSealed opens a sealForPub blob with your user private key (base64url
-// pkcs8), returning the object. Throws if it wasn't sealed to your key.
-export async function openSealed(sealedB64, privKeyB64) {
+// pkcs8), returning the object. Throws if it wasn't sealed to your key. As
+// with unwrapThreadKey, pqPrivB64 is only consulted for a hybrid blob.
+export async function openSealed(sealedB64, privKeyB64, pqPrivB64) {
   const buf = b64urlToBytes(sealedB64);
+  if (buf[0] === HYBRID_V1) {
+    return JSON.parse(new TextDecoder().decode(await openHybrid(buf, privKeyB64, pqPrivB64)));
+  }
   const ephPub = await crypto.subtle.importKey("raw", buf.slice(0, 65), EC, false, []);
   const priv = await crypto.subtle.importKey("pkcs8", b64urlToBytes(privKeyB64), EC, false, ["deriveBits"]);
   const aes = await eciesKey(priv, ephPub);
   const pt = await decryptBytes(aes, buf.slice(65));
   return JSON.parse(new TextDecoder().decode(pt));
+}
+
+// ---- post-quantum hybrid wrap (see docs/pq-key-wrap.md) -----------------
+// 🤖 The same job as wrapThreadKey/sealForPub, but the wrapping key comes from
+// BOTH an ephemeral P-256 ECDH and an ML-KEM-768 encapsulation, so opening a
+// stored blob needs both problems broken, not just elliptic curves. Wire shape:
+//
+//   0x01 || ephPub(65) || kemCt(1088) || iv(12) || ciphertext+tag
+//
+// key = HKDF-SHA256(ikm = kemSecret || ecdhSecret || ephPub || recipientEcPub,
+//                   salt = "", info = "lchat-hybrid-wrap-v1")
+// and the whole header (version, ephPub, kemCt) is the AES-GCM AAD.
+//
+// The leading byte is what lets old and new blobs sit side by side: a classic
+// blob always starts with 0x04 (an uncompressed P-256 point), so readers
+// dispatch on it with no schema change. Binding ephPub into the KDF and the
+// header into the AAD also closes a quirk of the classic shape, where the
+// ephemeral point's Y could be negated to make a second blob that opens the
+// same (harmless for key wraps, but not something to carry forward).
+//
+// ML-KEM keys: the private key is the 64-byte FIPS 203 seed (d || z), the
+// form Go's crypto/mlkem and CryptoKit also take, so one base64url string
+// moves between platforms; the public key is the 1184-byte encapsulation key.
+// The ML-KEM code loads lazily so pages that never touch a hybrid blob don't
+// pay for it.
+
+const HYBRID_V1 = 0x01;
+const HYBRID_INFO = "lchat-hybrid-wrap-v1";
+const KEM_CT_LEN = 1088;
+const HYBRID_HEADER_LEN = 1 + 65 + KEM_CT_LEN;
+
+let mlkemMod;
+async function mlkem() {
+  mlkemMod ??= import("./vendor/mlkem.js");
+  return (await mlkemMod).ml_kem768;
+}
+
+// generatePqKeypair returns { publicKey, privateKey } as base64url (the
+// 1184-byte encapsulation key / the 64-byte seed).
+export async function generatePqKeypair() {
+  const kem = await mlkem();
+  const seed = crypto.getRandomValues(new Uint8Array(64));
+  return { publicKey: bytesToB64url(kem.keygen(seed).publicKey), privateKey: bytesToB64url(seed) };
+}
+
+// pqPublicFromPrivate re-derives the encapsulation key from a seed.
+export async function pqPublicFromPrivate(pqPrivB64) {
+  return bytesToB64url((await mlkem()).keygen(b64urlToBytes(pqPrivB64)).publicKey);
+}
+
+async function hybridKey(kemSecret, ecdhSecret, ephPubRaw, recipientEcPubRaw) {
+  const ikm = new Uint8Array(32 + 32 + 65 + 65);
+  ikm.set(kemSecret, 0);
+  ikm.set(ecdhSecret, 32);
+  ikm.set(ephPubRaw, 64);
+  ikm.set(recipientEcPubRaw, 129);
+  const base = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: new TextEncoder().encode(HYBRID_INFO) },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
+  );
+}
+
+// sealHybrid wraps raw bytes to a recipient's P-256 + ML-KEM public keys.
+async function sealHybrid(pt, recipientPubB64, recipientPqPubB64) {
+  const recipientRaw = b64urlToBytes(recipientPubB64);
+  const recipient = await crypto.subtle.importKey("raw", recipientRaw, EC, false, []);
+  const eph = await crypto.subtle.generateKey(EC, true, ["deriveBits"]);
+  const ephPub = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+  const ecdh = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: recipient }, eph.privateKey, 256));
+  const { cipherText, sharedSecret } = (await mlkem()).encapsulate(b64urlToBytes(recipientPqPubB64));
+  const header = new Uint8Array(HYBRID_HEADER_LEN);
+  header[0] = HYBRID_V1;
+  header.set(ephPub, 1);
+  header.set(cipherText, 66);
+  const aes = await hybridKey(sharedSecret, ecdh, ephPub, recipientRaw);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: header }, aes, pt));
+  const out = new Uint8Array(header.length + 12 + ct.length);
+  out.set(header, 0);
+  out.set(iv, header.length);
+  out.set(ct, header.length + 12);
+  return out;
+}
+
+// openHybrid reverses sealHybrid. Throws a clear error when the reader has no
+// ML-KEM key yet (rather than a bare AES-GCM failure), so a device that hasn't
+// received it can say why a key won't open.
+async function openHybrid(buf, privKeyB64, pqPrivB64) {
+  if (!pqPrivB64) throw new Error("hybrid wrap: no post-quantum key on this device");
+  if (buf.length < HYBRID_HEADER_LEN + 12 + 16) throw new Error("hybrid wrap: blob too short");
+  const header = buf.slice(0, HYBRID_HEADER_LEN);
+  const ephPubRaw = header.slice(1, 66);
+  const kemCt = header.slice(66);
+  // The recipient's own public point is part of the KDF input; recover it from
+  // the private key (via JWK) rather than making every caller pass it.
+  const privExt = await crypto.subtle.importKey("pkcs8", b64urlToBytes(privKeyB64), EC, true, ["deriveBits"]);
+  const jwk = await crypto.subtle.exportKey("jwk", privExt);
+  const recipientRaw = new Uint8Array(65);
+  recipientRaw[0] = 0x04;
+  recipientRaw.set(b64urlToBytes(jwk.x), 1);
+  recipientRaw.set(b64urlToBytes(jwk.y), 33);
+  const ephPub = await crypto.subtle.importKey("raw", ephPubRaw, EC, false, []);
+  const ecdh = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: ephPub }, privExt, 256));
+  const kem = await mlkem();
+  const { secretKey } = kem.keygen(b64urlToBytes(pqPrivB64));
+  const kemSecret = kem.decapsulate(kemCt, secretKey);
+  const aes = await hybridKey(kemSecret, ecdh, ephPubRaw, recipientRaw);
+  const iv = buf.slice(HYBRID_HEADER_LEN, HYBRID_HEADER_LEN + 12);
+  return new Uint8Array(await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv, additionalData: header }, aes, buf.slice(HYBRID_HEADER_LEN + 12)
+  ));
+}
+
+// wrapThreadKeyHybrid is wrapThreadKey for a recipient who has published an
+// ML-KEM public key. unwrapThreadKey opens either shape.
+export async function wrapThreadKeyHybrid(threadKeyB64, recipientPubB64, recipientPqPubB64) {
+  return bytesToB64url(await sealHybrid(b64urlToBytes(threadKeyB64), recipientPubB64, recipientPqPubB64));
+}
+
+// sealForPubHybrid is sealForPub's hybrid twin. openSealed opens either shape.
+export async function sealForPubHybrid(recipientPubB64, recipientPqPubB64, obj) {
+  const pt = new TextEncoder().encode(JSON.stringify(obj));
+  return bytesToB64url(await sealHybrid(pt, recipientPubB64, recipientPqPubB64));
 }
 
 // ---- OAuth PKCE (see docs/connected-services.md) ------------------------
