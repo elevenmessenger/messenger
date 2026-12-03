@@ -170,6 +170,7 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
   back goes through `verbs`. `combine` and `passkeyAddBegin` joined
   homestate.js (written from several modules), and so did the door table
   (`DOORS`, `OIDC_WEB`), which the doors in home.js and these modules both
-  read. home.js 4,010 → 2,572 lines
+  read. home.js 4,010 → 2,572 lines. Cold load: 28 scripts, 475 KB, 21 ms
+  script, 2.2 MB heap (three more modules cost no measurable script time)
 - [ ] 8 `homedoors.js`
 - [ ] 9 `homeinvites.js`
