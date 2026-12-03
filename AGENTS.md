@@ -240,6 +240,9 @@ Frontend module layout:
 - 🤖 `home/web/static/homebilling.js` — paying for and making spaces: upgrade
   (tiers, bands, Stripe checkout/portal), keep a demo space, create a space
   (the fader + proof-of-work), the pay-first claim, the create screen.
+- 🤖 `home/web/static/homephrase.js` — phrase sign-in on home: the phrase
+  door and sealed-card option, the confirm step's phrase rung, the make card,
+  and the phrase row in Ways to unlock (crypto stays in `phrase.js`).
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.
