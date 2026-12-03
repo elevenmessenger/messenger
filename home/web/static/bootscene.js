@@ -38,7 +38,10 @@ function makePuffShape(size) {
     grad.addColorStop(0, "rgba(255,255,255,0.055)");
     grad.addColorStop(1, "rgba(255,255,255,0)");
     p.fillStyle = grad;
-    p.fillRect(0, 0, size, size);
+    // Fill only the blob's square: past radius br the gradient is its last,
+    // fully transparent stop, so the rest of the canvas was ~8x wasted work
+    // (the bulk of the boot scene's setup cost). Output is unchanged.
+    p.fillRect(bx - br, by - br, 2 * br, 2 * br);
   }
   const mask = p.createRadialGradient(size / 2, size / 2, size * 0.3, size / 2, size / 2, size * 0.5);
   mask.addColorStop(0, "rgba(0,0,0,1)");
