@@ -14,7 +14,7 @@ import {
 } from "../web/static/phrase.js";
 import {
   newPhrase, rerollSlot, typeSlot, insertTyped, addRandomSlot, removeSlot, assemble, strength,
-  randomWord, PHRASE_FLOOR_BITS, DEFAULT_WORDS,
+  randomWord, PHRASE_FLOOR_BITS, DEFAULT_WORDS, loadWordList,
 } from "../web/static/phrasewords.js";
 import WORDS from "../web/static/vendor/eff-large-wordlist.mjs";
 import { exportDEK, importDEK, generateDEK, sealBlob, openBlob, unpackBlob } from "../web/static/crypto.js";
@@ -95,6 +95,16 @@ await test("vector: the strength rule, every boundary", () => {
     assert.equal(r.ok, c.ok, c.note);
     assert.deepEqual(r.problems, c.problems, c.note);
   }
+});
+
+// 🤖 The list loads on demand; until it has, drawing a word is refused
+// rather than falling back to anything weaker.
+await test("generator: refuses to draw before the word list loads", async () => {
+  assert.throws(() => randomWord(() => 0), /not loaded/);
+  assert.throws(() => newPhrase(), /not loaded/);
+  const list = await loadWordList();
+  assert.equal(list, WORDS);
+  assert.equal(await loadWordList(), list, "loads once");
 });
 
 await test("generator: seven random words from the EFF list, D/K bookkeeping", () => {

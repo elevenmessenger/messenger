@@ -22,7 +22,6 @@
 // CONTRACT — the Go server verifies what this signs and the native apps
 // derive the same bytes: home/test/phrase.vectors.json pins them all.
 
-import * as ed from "./vendor/noble-ed25519.mjs";
 import { bytesToB64url, b64urlToBytes, wrapDEK, unwrapDEK } from "./crypto.js";
 
 // PHRASE_VERSION fixes every parameter below (salt, iterations, infos). It is
@@ -30,6 +29,11 @@ import { bytesToB64url, b64urlToBytes, wrapDEK, unwrapDEK } from "./crypto.js";
 // salt by. Raising the cost later is a new version string (and a new
 // keys-map entry name), never an edit here.
 export const PHRASE_VERSION = "eleven-phrase-v1";
+
+// 🤖 The Ed25519 library (~25 KB) is only needed to sign in with a phrase or
+// save one, so it loads the first time either happens instead of with every
+// home page. Both callers below are already async.
+const loadEd = () => import("./vendor/noble-ed25519.mjs");
 export const PHRASE_ENTRY = "phrase/v1";
 export const PBKDF2_ITERATIONS = 600000;
 const INFO_LOOKUP = "eleven-phrase-lookup";
@@ -68,6 +72,7 @@ export async function derivePhrase(canonical) {
 
 // phrasePublicKey is the raw 32-byte Ed25519 public key, base64url.
 export async function phrasePublicKey(authSeed) {
+  const ed = await loadEd();
   return bytesToB64url(await ed.getPublicKeyAsync(authSeed));
 }
 
@@ -90,6 +95,7 @@ export function phraseAuthMessage(purpose, challengeBytes, rpId) {
 // and returns the 64-byte Ed25519 signature, base64url.
 export async function signPhraseChallenge(authSeed, purpose, challengeB64u, rpId) {
   const msg = phraseAuthMessage(purpose, b64urlToBytes(challengeB64u), rpId);
+  const ed = await loadEd();
   return bytesToB64url(await ed.signAsync(msg, authSeed));
 }
 

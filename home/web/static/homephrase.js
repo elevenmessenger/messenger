@@ -19,6 +19,8 @@ import {
 } from "/static/phrase.js";
 import { phraseLogin, phraseRegisterer, phraseRemove, phraseError } from "/static/phraseauth.js";
 import { mountPhraseCard, mountPhraseEntry } from "/static/phrasecard.js";
+import { loadWordList } from "/static/phrasewords.js";
+import { h } from "/static/dom.js";
 import { t as pt } from "/static/phrasecopy.js";
 import {
   state, vault, dekKey, device, setVault, setDekKey, METHOD_SCREENS, anchors, setAnchors,
@@ -282,6 +284,7 @@ export function canMakePhrase() {
 export async function startPhrase(mode, from) {
   phraseMakeFrom = from;
   if (!canMakePhrase()) return;
+  loadWordList().catch(() => {}); // 🤖 fetch the word list while the proof step runs
   if (verbs.freshProofFor(PHRASE_PROOF_MIN_MS)) { openPhraseMake(mode); return; }
   await ensureAnchorsForConfirm();
   verbs.hideVault();
@@ -312,7 +315,7 @@ function phraseAccountTag() {
   return pendingAccountTag;
 }
 
-export function openPhraseMake(mode) {
+export async function openPhraseMake(mode) {
   verbs.hideVault();
   for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
   $("devices").classList.add("hidden");
@@ -324,6 +327,17 @@ export function openPhraseMake(mode) {
   $("phrase-make-back").setAttribute("aria-label",
     phraseMakeFrom === "vault" ? "Back to your spaces" : phraseMakeFrom === "methods" ? "Back to sign-in options" : "Back to ways to unlock");
   $("phrase-make").classList.remove("hidden");
+  // 🤖 The word list loads on demand (phrasewords.js loadWordList); usually
+  // startPhrase has already fetched it. If it can't load, say so in place of
+  // the card rather than show one that can't draw words. Back still works.
+  try {
+    await loadWordList();
+  } catch {
+    $("phrase-card").replaceChildren(h("p", { class: "status error" },
+      "Couldn’t load what’s needed to make a phrase. Check your connection, then go back and try again."));
+    return;
+  }
+  if ($("phrase-make").classList.contains("hidden")) return; // Back was pressed while it loaded
   phraseCard = mountPhraseCard($("phrase-card"), {
     heading: titled ? "h3" : "h2",
     username: phraseUsername(pt("save.username"), phraseAccountTag()),
