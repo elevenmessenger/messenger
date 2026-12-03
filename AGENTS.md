@@ -237,6 +237,9 @@ Frontend module layout:
 - 🤖 `home/web/static/homespaces.js` — the signed-in spaces list: search,
   Starred/More, each row, the archive Undo and entry point, drag/keyboard
   reorder. `home.js`'s `showVault()` calls its `renderSpaceList()`.
+- 🤖 `home/web/static/homebilling.js` — paying for and making spaces: upgrade
+  (tiers, bands, Stripe checkout/portal), keep a demo space, create a space
+  (the fader + proof-of-work), the pay-first claim, the create screen.
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.

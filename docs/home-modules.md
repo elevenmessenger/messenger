@@ -142,7 +142,12 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
   signed-in screen (other screens, deep links, claims), so its list block
   moved as `renderSpaceList()` instead. Eight more verbs. home.js 6,262 →
   5,816 lines. Cold load: 24 scripts, 584 KB, 48 ms (eager, as expected)
-- [ ] 4 `homebilling.js`
+- [x] 4 `homebilling.js` — upgrade, claim, create, the pay-first claim,
+  create-screen navigation. Eager for now: tierName, pendingCreateMarker and
+  the two deep-link consumers run on every list render, so lazy needs sync
+  stubs first (a follow-up). The module-refs scanner now strips comments and
+  strings in one pass (a "https://" string used to read as a comment) and
+  scans home.js too. home.js 5,816 → 5,176 lines
 - [ ] 5 `homephrase.js`
 - [ ] 6 `homedevices.js`
 - [ ] 7 `homemethods.js` + `homecombine.js`

@@ -30,22 +30,29 @@ const ALLOW = {
   // homestate.js: `state`'s get/set accessor names (get token() …), which
   // the scanner reads as bare references.
   "homestate.js": ["token", "dek", "credId"],
+  // home.js: the second name in `const google = $(…), microsoft = $(…)`; the
+  // scanner reads only initializer-free multi-declarator lists.
+  "home.js": ["microsoft"],
   "media.js": ["ch", "dims", "dur", "frame", "poster", "kept", "ignore", "no", "undecodable"],
 };
 
 function scan(name, dir = "web/static") {
   const src = readFileSync(new URL(`../${dir}/${name}.js`, import.meta.url), "utf8");
-  let code = src.replace(/\/\/[^\n]*/g, "");
-  code = code.replace(/\/\*[\s\S]*?\*\//g, "");
-  // Template literals: their ${...} interpolations are real code — extract
-  // them (one brace level) before stripping the literal text, or references
-  // hiding in interpolations vanish from the scan (the adddevice.js
-  // buildInviteFragment escape, 2026-07-15).
-  const interp = [...code.matchAll(/\$\{([^{}]*)\}/g)].map((m) => m[1]);
-  code = code.replace(/`(?:[^`\\]|\\[\s\S])*`/g, "``");
-  code += "\n;" + interp.join(";\n;") + ";";
-  code = code.replace(/"(?:[^"\\]|\\.)*"/g, '""');
-  code = code.replace(/'(?:[^'\\]|\\.)*'/g, "''");
+  // Comments, strings and template literals go in ONE left-to-right pass, so
+  // whichever opens first wins: a "https://…" string is not a comment, and an
+  // apostrophe in a comment is not a string (🤖 homebilling.js, 2026-12-03,
+  // where stripping comments first ate half a line from "https://").
+  // Template literals: their ${...} interpolations are real code — keep them
+  // (one brace level), or references hiding in interpolations vanish from the
+  // scan (the adddevice.js buildInviteFragment escape, 2026-07-15).
+  const LEXEME = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\[\s\S])*`/g;
+  const interp = [];
+  let code = src.replace(LEXEME, (m) => {
+    if (m.startsWith("//") || m.startsWith("/*")) return "";
+    if (m[0] === "`") { for (const i of m.matchAll(/\$\{([^{}]*)\}/g)) interp.push(i[1]); return "``"; }
+    return m[0] + m[0];
+  });
+  code += "\n;" + interp.join(";\n;").replace(LEXEME, (m) => (m[0] === "/" ? "" : m[0] + m[0])) + ";";
   code = code.replace(/\/(?:[^/\\\n[]|\\.|\[(?:[^\]\\]|\\.)*\])+\/[gimsuy]*/g, "0"); // regex literals
 
   const declared = new Set();
@@ -92,9 +99,9 @@ for (const name of MODULES) {
 }
 
 // 🤖 The home page's modules (docs/home-modules.md), split out of home.js by
-// the same verbatim method. (home.js itself is too large and string-heavy for
-// this scope-blind scan; each slice's PR checks its import list instead.)
-const HOME_MODULES = ["homestate", "homeverbs", "homearchive", "homespaces"];
+// the same verbatim method, and home.js itself: each slice removes imports
+// from it, and this is what catches one removed too many.
+const HOME_MODULES = ["home", "homestate", "homeverbs", "homearchive", "homespaces", "homebilling"];
 for (const name of HOME_MODULES) {
   test(`home/web/static/${name}.js has no unresolved references`, () => {
     const unresolved = scan(name, "home/web/static");
