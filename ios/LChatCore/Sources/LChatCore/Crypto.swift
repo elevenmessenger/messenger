@@ -91,21 +91,26 @@ public enum ECIES {
 
     /// Opens a `seal`/`sealForPub` blob with the PKCS#8 private key string,
     /// returning the plaintext bytes — `unwrap` without the thread-key length
-    /// rule (the web twin is `openSealed`).
-    public static func open(sealedB64: String, privPkcs8B64: String) throws -> Data {
+    /// rule (the web twin is `openSealed`). A hybrid blob (PQWrap) also needs
+    /// the member's ML-KEM seed; a classic one ignores it.
+    public static func open(sealedB64: String, privPkcs8B64: String, pqSeedB64: String? = nil) throws -> Data {
         guard let pkcs8 = Data(base64urlEncoded: privPkcs8B64),
               let priv = try? P256.KeyAgreement.PrivateKey(derRepresentation: pkcs8) else {
             throw CryptoError.badWrap
         }
-        return try unwrapBytes(wrappedB64: sealedB64, priv: priv)
+        return try unwrapBytes(wrappedB64: sealedB64, priv: priv, pqSeedB64: pqSeedB64)
     }
 
     /// Arbitrary-length variant of `unwrap`, taking a live private key: the
     /// browser sign-in handoff wraps a JSON session (home's `wrapToPublicKey`,
     /// same layout + info string), not a 32-byte thread key.
-    public static func unwrapBytes(wrappedB64: String, priv: P256.KeyAgreement.PrivateKey) throws -> Data {
+    public static func unwrapBytes(wrappedB64: String, priv: P256.KeyAgreement.PrivateKey,
+                                   pqSeedB64: String? = nil) throws -> Data {
         guard let blob = Data(base64urlEncoded: wrappedB64), blob.count > 65 + 12 else {
             throw CryptoError.badWrap
+        }
+        if blob.first == PQWrap.version {
+            return try PQWrap.open(blob: blob, priv: priv, pqSeedB64: pqSeedB64)
         }
         let ephPub = blob.prefix(65)
         let sealed = blob.suffix(from: blob.startIndex + 65) // iv || ciphertext || tag
@@ -121,11 +126,20 @@ public enum ECIES {
     }
 
     /// Unwraps a wrapped key blob (base64url) with a user private key (base64url
-    /// PKCS#8), returning the 32-byte raw AES key.
-    public static func unwrap(wrappedB64: String, privPkcs8B64: String) throws -> Data {
+    /// PKCS#8), returning the 32-byte raw AES key. Opens classic and hybrid
+    /// (PQWrap) blobs alike; a hybrid one needs `pqSeedB64`.
+    public static func unwrap(wrappedB64: String, privPkcs8B64: String, pqSeedB64: String? = nil) throws -> Data {
         guard let blob = Data(base64urlEncoded: wrappedB64), blob.count > 65 + 12,
               let pkcs8 = Data(base64urlEncoded: privPkcs8B64) else {
             throw CryptoError.badWrap
+        }
+        if blob.first == PQWrap.version {
+            guard let priv = try? P256.KeyAgreement.PrivateKey(derRepresentation: pkcs8) else {
+                throw CryptoError.badWrap
+            }
+            let raw = try PQWrap.open(blob: blob, priv: priv, pqSeedB64: pqSeedB64)
+            guard raw.count == 32 else { throw CryptoError.badWrap }
+            return raw
         }
         let ephPub = blob.prefix(65)
         let sealed = blob.suffix(from: blob.startIndex + 65) // iv || ciphertext || tag

@@ -1,7 +1,9 @@
 # 🤖 Post-quantum hybrid key wrap
 
-Status: **slice 1 built** (readers + writers exist in web and Go, nothing
-writes hybrid blobs yet). Native (Swift) reader is next and blocks slice 3.
+Status: **step 1 built** — readers and writers exist on web, Go and native
+(Swift, with the apps' minimum raised to iOS 26 / macOS 26); nothing writes
+hybrid blobs yet. Step 3 waits until a native build with the reader is minted
+and installed.
 
 ## Why
 
@@ -62,11 +64,11 @@ AAD  = the 1154-byte header (0x01 || ephPub || kemCt)
 | Web | `web/static/crypto.js` § post-quantum hybrid wrap | ML-KEM from `web/static/vendor/mlkem.js` (noble-post-quantum, vendored, lazy-loaded) |
 | Go (bots, sidecars) | `internal/e2ee/hybrid.go` | stdlib `crypto/mlkem` |
 | Node agent | imports `web/static/crypto.js` | gets it for free |
-| iOS / Mac | `ios/LChatCore/.../Crypto.swift` | **not yet** — see open decision |
+| iOS / Mac | `ios/LChatCore/Sources/LChatCore/PQWrap.swift` | CryptoKit `MLKEM768`; `ECIES.unwrap`/`open` dispatch on byte 0 |
 
 Contract: `internal/e2ee/testdata/pq-vectors.json`, generated from crypto.js
-by `test/gen-pq-vectors.mjs`, opened by `test/pqwrap.test.mjs` and
-`internal/e2ee/hybrid_test.go` (Swift to follow). Kept separate from
+by `test/gen-pq-vectors.mjs`, opened by `test/pqwrap.test.mjs`,
+`internal/e2ee/hybrid_test.go` and `PQWrapVectorTests.swift`. Kept separate from
 `vectors.json` so it can move into a shared crypto testdata set later.
 
 API shape: the classic openers take an optional ML-KEM private key
@@ -81,7 +83,7 @@ functions (`wrapThreadKeyHybrid`, `sealForPubHybrid`).
 Every step ships on its own and changes nothing for a member who hasn't
 reached it.
 
-1. **Readers everywhere** — web + Go done; Swift next. No client writes hybrid
+1. **Readers everywhere** — web, Go and Swift done. No client writes hybrid
    blobs yet, so this is invisible. Native must be minted *and installed*
    before step 3.
 2. **Keys.** Each member gets an ML-KEM keypair; the public key is published in
@@ -118,12 +120,12 @@ reached it.
   key), which is currently deferred (`db.go`: "rekey-on-leave is deferred").
   Backup retention should be bounded so old copies age out.
 
-## Open decision: native ML-KEM
+## Decided: native ML-KEM via CryptoKit, minimum OS 26
 
-CryptoKit's ML-KEM needs iOS 26 / macOS 26; the apps target iOS 17 /
-macOS 14. Either raise the deployment target, or carry a Swift ML-KEM
-implementation for older systems. This blocks step 1's native half, and so
-step 3.
+CryptoKit's `MLKEM768` needs iOS 26 / macOS 26. Rather than carry a second
+Swift ML-KEM for older systems, the apps' minimum was raised from iOS 17 /
+macOS 14 to 26 (Paul, 2026-12-03). Members on older systems stop receiving
+app updates from the release that carries it.
 
 ## Not in scope here
 
