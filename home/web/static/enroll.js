@@ -33,6 +33,7 @@ import {
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { clearTombstone, spaceLabel, spaceName } from "/static/serverlist.js";
 import { joinWhereLine } from "/static/joinreturn.js";
+import { keepSavedSeed, seedConflict } from "/static/pqcarry.js";
 import { afterReuse, bootShowsCard, NO_WEBAUTHN_LINE } from "/static/enrollgate.js";
 
 const $ = (id) => document.getElementById(id);
@@ -443,7 +444,7 @@ async function applyEntry({ token, dek, got, opened, explicit = false }) {
   // the stub with this space's key (and its real name).
   let cur = got;
   const existing = (opened.obj.servers || []).find((s) => s.url === payload.entry.url);
-  if (existing && existing.credentials && credFingerprint(existing) !== credFingerprint(payload.entry)) {
+  if (existing && existing.credentials && (credFingerprint(existing) !== credFingerprint(payload.entry) || seedConflict(existing, payload.entry))) {
     const ok = await confirmReplace(existing);
     if (!ok) {
       // The replace prompt replaced the action buttons, so this is terminal:
@@ -458,7 +459,10 @@ async function applyEntry({ token, dek, got, opened, explicit = false }) {
   // beats a removal tombstone (serverlist.js): re-enrolling a space the user
   // deleted on the home page must actually bring it back.
   for (let attempt = 0; attempt < 2; attempt++) {
-    let obj = { ...opened.obj, servers: upsert(opened.obj.servers, payload.entry) };
+    // An older device re-saving the same identity must not wipe the ML-KEM
+    // seed a newer one saved (pqcarry.js).
+    const saved = (opened.obj.servers || []).find((s) => s.url === payload.entry.url);
+    let obj = { ...opened.obj, servers: upsert(opened.obj.servers, keepSavedSeed(saved, payload.entry)) };
     obj.removed = clearTombstone(obj.removed, payload.entry.url);
     if (!obj.removed) delete obj.removed;
     // 🤖 Every save leaves this browser able to open the list on its own.

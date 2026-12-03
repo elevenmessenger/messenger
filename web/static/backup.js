@@ -346,6 +346,7 @@ export function launchEnrol(session, opts = {}) {
         token: session.token,
         userPub: session.userPub,
         userPriv: session.userPriv,
+        userPqPriv: session.userPqPriv, // ML-KEM seed (docs/pq-key-wrap.md); absent until minted
         name: session.name,
       },
     },
@@ -544,7 +545,7 @@ export async function checkRestoreReturn() {
     const credsB64 = await unwrapThreadKey(ret.wrapped, pending.ephPriv);
     const creds = JSON.parse(new TextDecoder().decode(b64urlToBytes(credsB64)));
     if (!creds || !creds.token || !creds.userPub || !creds.userPriv) return null;
-    const session = { token: creds.token, name: creds.name || "", userPub: creds.userPub, userPriv: creds.userPriv };
+    const session = { token: creds.token, name: creds.name || "", userPub: creds.userPub, userPriv: creds.userPriv, userPqPriv: creds.userPqPriv };
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
     // This session came straight from the backup, so this browser is already
     // backed up — don't nag with the "save securely" banner.

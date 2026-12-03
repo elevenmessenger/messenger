@@ -54,6 +54,7 @@ func Join(base, fragment, name string) (*Session, JoinResult, error) {
 	// means a plain fresh-person invite.
 	var payload struct {
 		Priv      string `json:"priv"`
+		PqPriv    string `json:"pqPriv"` // add-device: the ML-KEM seed, when the sender has one
 		Pub       string `json:"pub"`
 		ThreadKey string `json:"threadKey"`
 	}
@@ -63,14 +64,14 @@ func Join(base, fragment, name string) (*Session, JoinResult, error) {
 		}
 	}
 
-	pub, priv := payload.Pub, payload.Priv
+	pub, priv, pqPriv := payload.Pub, payload.Priv, payload.PqPriv
 	wrappedSelf := ""
 	if priv == "" {
 		kp, err := e2ee.GenerateUserKeypair()
 		if err != nil {
 			return nil, JoinResult{}, err
 		}
-		pub, priv = kp.PublicKey, kp.PrivateKey
+		pub, priv, pqPriv = kp.PublicKey, kp.PrivateKey, "" // a fresh identity never inherits an inviter-supplied seed
 		if payload.ThreadKey != "" {
 			// User invite: re-wrap the pending DM's key to our new keypair so the
 			// chat with the person who invited us opens readable.
@@ -100,7 +101,7 @@ func Join(base, fragment, name string) (*Session, JoinResult, error) {
 		return nil, JoinResult{}, err
 	}
 
-	sess := &Session{Base: base, Token: claim.Token, Name: name, UserPub: pub, UserPriv: priv}
+	sess := &Session{Base: base, Token: claim.Token, Name: name, UserPub: pub, UserPriv: priv, UserPqPriv: pqPriv}
 	return sess, JoinResult{AddDevice: payload.Priv != "", ThreadID: claim.ThreadID}, nil
 }
 

@@ -9043,14 +9043,14 @@ async function claimInvite(T, name) {
   const { id, wrapKey, claimSecret, bindKey } = await deriveInvite(T);
   const info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
   if (!info.ok) throw new Error("invite unavailable");
-  let pub, priv, wrappedSelf = "", addDevice = false;
+  let pub, priv, pqPriv, wrappedSelf = "", addDevice = false;
   if (info.wrapped) {
     const payload = await decrypt(wrapKey, info.wrapped);
     if (payload.priv) {
       // Add-device link: it carries this user's own keypair.
       pub = payload.pub;
       priv = payload.priv;
-      addDevice = true;
+      pqPriv = payload.pqPriv; addDevice = true; // the ML-KEM seed rides along when the sender has one
     } else if (payload.threadKey) {
       // User invite: a new person joining into a DM — fresh keypair, and re-wrap the
       // DM key to it so we can read the chat straight away. (Paste-to-join only runs
@@ -9089,7 +9089,7 @@ async function claimInvite(T, name) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: claim.token, public_key: pub, bind_mac: mac }),
   });
-  localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
+  localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv, userPqPriv: pqPriv }));
   // Land straight in the DM this invite created (boot opens it).
   if (claim.thread_id) localStorage.setItem("lchat_open_thread", claim.thread_id);
 }

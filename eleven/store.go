@@ -68,7 +68,9 @@ func (st *store) saveSpace(sess *client.Session) error {
 	if err != nil {
 		return err
 	}
-	return sess.Save(path)
+	// Overwriting with a copy that predates the ML-KEM seed must not drop it.
+	prev, _ := client.LoadSession(path)
+	return client.KeepSeed(prev, sess).Save(path)
 }
 
 // spaces loads every saved space, hosts alphabetical (stable for display and
