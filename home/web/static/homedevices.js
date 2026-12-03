@@ -644,3 +644,46 @@ export function reset(removed) {
   if (!removed && nd.id && ND_LIVE.has(nd.phase)) approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
   stopApprovals();
 }
+
+// ---- wiring -------------------------------------------------------------------
+
+// 🤖 wire attaches this module's own listeners. home.js calls it once at boot,
+// where these lines used to sit in its wiring section (moved verbatim).
+export function wire() {
+  $("open-devices").addEventListener("click", () => { verbs.closeAccountMenu(false); openDevices(); });
+  $("approve-start").addEventListener("click", () => startApproval().catch(() => ndSet({ type: "failed" })));
+  $("approve-new-match").addEventListener("click", () => {
+    ndSet({ type: "confirmed" });
+    if (nd.phase === "comparing") $("approve-new-cancel").focus();
+  });
+  $("approve-new-cancel").addEventListener("click", cancelNewDevice);
+  $("approve-card-go").addEventListener("click", () => {
+    if (ap.phase === "idle") reviewApproval().catch(() => apSet({ type: "failed" }));
+    else if (ap.phase === "comparing") approveNow();
+  });
+  $("approve-card-no").addEventListener("click", approverSecondary);
+  // The approver's inbox only runs while the list is on screen in a visible
+  // tab; coming back to the tab looks again straight away.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && canApprove() && ap.phase === "idle") scheduleInbox(0);
+  });
+  $("devices-back").addEventListener("click", closeDevices);
+  $("devices-push-on").addEventListener("click", turnOnPush);
+  $("devices-push-off").addEventListener("click", turnOffPush);
+  // 🤖 An approval notification tapped while this page is already open: the
+  // service worker focuses it and says so — look at the inbox now.
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("message", (e) => {
+      if (e.data && e.data.type === "eleven-approval" && canApprove() && ap.phase === "idle") scheduleInbox(0);
+    });
+  }
+  // …and opened from one: #approve has done its job once the list (which
+  // checks the inbox as it appears) is up — drop it from the address.
+  if (location.hash === "#approve") history.replaceState(null, "", location.pathname + location.search);
+  $("devices-add").addEventListener("click", startAddUnlock);
+  $("unlock-nudge-later").addEventListener("click", () => {
+    try { localStorage.setItem("home_unlock_nudge_until", String(Date.now() + NUDGE_SNOOZE_MS)); } catch { /* shows again next time */ }
+    $("unlock-nudge").classList.add("hidden");
+    $("account-menu-btn").focus(); // the nudge's own buttons just vanished
+  });
+}

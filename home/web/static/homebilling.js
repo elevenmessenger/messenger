@@ -664,3 +664,17 @@ export function closeCreate() {
   $("create").classList.add("hidden");
   verbs.showVault(); // reveals the list again, now including any newly created space
 }
+
+// ---- wiring -------------------------------------------------------------------
+
+// 🤖 wire attaches this module's own listeners. home.js calls it once at boot,
+// where these lines used to sit in its wiring section (moved verbatim).
+export function wire() {
+  $("open-create").addEventListener("click", openCreate);
+  // Back from the slider: the list (it's the only step there is).
+  $("create-back").addEventListener("click", closeCreate);
+  $("create-done").addEventListener("click", closeCreate);
+  // (Creating a space is the fader now — mounted in openCreate; see fader.js.)
+  $("upgrade-back").addEventListener("click", closeUpgrade);
+  $("claim-back").addEventListener("click", closeClaim);
+}

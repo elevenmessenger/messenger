@@ -388,3 +388,26 @@ export async function combineFinish(movedSpaces = 0) {
   backToMethodsList(msg, "ok"); // reloads the anchors — the moved methods appear
   if (movedSpaces > 0 && vault) setProvisioned(null); // the ledger may know the new spaces
 }
+
+// ---- wiring -------------------------------------------------------------------
+
+// 🤖 wire attaches this module's own listeners. home.js calls it once at boot,
+// where these lines used to sit in its wiring section (moved verbatim).
+export function wire() {
+  $("combine-oidc-go").addEventListener("click", (e) => {
+    if (combine && OIDC_WEB[combine.kind]) verbs.startOidcSignIn(combine.kind, e, { intent: "merge-" + combine.kind, select: true });
+  });
+  // The combine step (#1098's merge): offer → prove → its spaces → the merge.
+  $("combine-offer-go").addEventListener("click", openCombineStep);
+  $("combine-back").addEventListener("click", () => {
+    setCombine(null); // cancel leaves both accounts untouched
+    backToMethodsList("", "", { reload: false });
+  });
+  $("combine-code-form").addEventListener("submit", combineCodeVerify);
+  $("combine-resend").addEventListener("click", combineRequestCode);
+  $("combine-apple-go").addEventListener("click", combineAppleProve);
+  $("combine-unlock").addEventListener("click", combineUnlock);
+  $("combine-skip").addEventListener("click", combineSkip);
+  $("combine-skip-yes").addEventListener("click", combineSkipYes);
+  $("combine-skip-no").addEventListener("click", combineVaultStage);
+}

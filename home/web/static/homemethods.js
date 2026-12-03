@@ -840,3 +840,33 @@ export async function cemailVerify(e) {
 
 // 🤖 Sign-out clears the armed removal from home.js (signOut).
 export function setArmedRemove(v) { armedRemove = v; }
+
+// ---- wiring -------------------------------------------------------------------
+
+// 🤖 wire attaches this module's own listeners. home.js calls it once at boot,
+// where these lines used to sit in its wiring section (moved verbatim).
+export function wire() {
+  // Sign-in options (issue #1098): the kebab's serial step family. The list's
+  // own controls (row kebabs, first-add buttons) are wired per render.
+  $("how-signin").addEventListener("click", () => { verbs.closeAccountMenu(false); openMethods(); });
+  $("methods-back").addEventListener("click", closeMethods);
+  $("methods-confirm-back").addEventListener("click", () => {
+    const from = pendingIntent && /-phrase$/.test(pendingIntent.kind) ? (pendingIntent.from || "devices") : "";
+    setPendingIntent(null); // backing out cancels the parked change
+    // 🤖 A phrase change came from Ways to unlock or the spaces list — back there.
+    if (from === "devices" || from === "vault") {
+      for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden");
+      if (from === "devices") openDevices(); else verbs.showVault();
+      return;
+    }
+    backToMethodsList("", "", { reload: false });
+  });
+  $("methods-confirm-passkey").addEventListener("click", confirmMethodsPasskey);
+  $("methods-confirm-apple").addEventListener("click", confirmMethodsApple);
+  $("methods-confirm-google").addEventListener("click", (e) => confirmMethodsOidc("google", e));
+  $("methods-confirm-microsoft").addEventListener("click", (e) => confirmMethodsOidc("microsoft", e));
+  $("methods-confirm-github").addEventListener("click", (e) => confirmMethodsOidc("github", e));
+  $("methods-confirm-email").addEventListener("click", confirmMethodsEmail);
+  $("methods-cemail-form").addEventListener("submit", cemailSend);
+  $("methods-cemail-code-form").addEventListener("submit", cemailVerify);
+}
