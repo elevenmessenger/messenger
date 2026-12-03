@@ -94,7 +94,7 @@ for (const name of MODULES) {
 // 🤖 The home page's modules (docs/home-modules.md), split out of home.js by
 // the same verbatim method. (home.js itself is too large and string-heavy for
 // this scope-blind scan; each slice's PR checks its import list instead.)
-const HOME_MODULES = ["homestate", "homeverbs", "homearchive"];
+const HOME_MODULES = ["homestate", "homeverbs", "homearchive", "homespaces"];
 for (const name of HOME_MODULES) {
   test(`home/web/static/${name}.js has no unresolved references`, () => {
     const unresolved = scan(name, "home/web/static");
