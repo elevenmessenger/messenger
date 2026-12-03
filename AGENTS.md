@@ -388,6 +388,14 @@ open with the note itself) carry the 🤖 on their first line.
   invite check) — messages, uploads, blob downloads, unfurl, push subscribe.
 - **Pull pure logic into a testable module** rather than burying it in DOM code,
   then test it (see `format.js`/`ui.js` + `test/*.mjs`).
+- 🤖 **Source files stay under 1,000 lines (aim for ~500); oversized files
+  only shrink.** `tools/file-budgets.mjs` (run by `npm test`) fails any
+  `.go`/`.js`/`.mjs`/`.swift` file over the limit, except the ones already
+  listed in `tools/file-budgets.json`, which are frozen at their size when
+  listed. A breach means the new code belongs in its own module, never a
+  raised budget. Split along real seams (a section, a responsibility), not
+  at a line number (method: `docs/shell-modules.md`); after a split, run
+  `node tools/file-budgets.mjs --tighten` so the budget follows the file down.
 - 🤖 **The Mac transcript is an AppKit table** (`ios/LChatMac/FeedTableView.swift`,
   `docs/feed-engine-spec.md`): SwiftUI rows in `NSHostingController` cells, keyed
   on `Message.viewID`. A row reports its own height, so nothing has to know what
