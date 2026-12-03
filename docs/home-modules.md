@@ -153,7 +153,15 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
   `reset()`; `anchors`, `pendingIntent`, `passkeyFlavour` and
   `METHOD_SCREENS` joined homestate.js (written from both sides). home.js
   5,176 → 4,623 lines. Cold load: scripts 26, 590 KB decoded, 58 ms script, 2.4 MB heap
-- [ ] 6 `homedevices.js`
+- [x] 6 `homedevices.js` — your devices (rows, removal, the approval-push
+  toggle, the sign-out guard and unlock nudge) and both halves of approve
+  from a device. Eager (showVault checks the approver inbox on every list
+  render). Sign-out's lines became its `reset(removed)`; `livePasskeys`
+  joined homestate.js (written by the anchors listing, read by the sole-unlock
+  guards). 34 imports left dead by slices 5 and 6 removed. home.js 4,623 →
+  4,010 lines. Cold load (median of 5): 25 scripts, 468 KB decoded JS, 21 ms
+  script, 2.1 MB heap. The script time drop is mostly #1741 (the boot
+  scene's puff sprites filled the whole canvas per blob: 32 ms → 8 ms)
 - [ ] 7 `homemethods.js` + `homecombine.js`
 - [ ] 8 `homedoors.js`
 - [ ] 9 `homeinvites.js`
