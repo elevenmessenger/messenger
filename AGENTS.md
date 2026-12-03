@@ -234,6 +234,9 @@ Frontend module layout:
 - 🤖 `home/web/static/homearchive.js` — the archive screen (archived spaces,
   unarchive, the stern permanent-delete step); `home.js` loads it with
   `import()` the first time the screen opens.
+- 🤖 `home/web/static/homespaces.js` — the signed-in spaces list: search,
+  Starred/More, each row, the archive Undo and entry point, drag/keyboard
+  reorder. `home.js`'s `showVault()` calls its `renderSpaceList()`.
 - `lightbox.js` — the shared photo lightbox (FLIP fly-in/out + gestures);
   one copy, imported by both `shell.js` (avatar zoom) and `apps/chat.js`
   (message photos) — they used to carry twin verbatim copies.

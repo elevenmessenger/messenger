@@ -137,7 +137,11 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
   the spaces list's row rendering, so it moves with slice 3. home.js
   6,597 → 6,262 lines. Cold load after slices 1+2: 23 scripts, 582 KB decoded
   (−10 KB), 50 ms script; heap 2.1–2.5 MB across 5 runs, the same as baseline
-- [ ] 3 `homespaces.js`
+- [x] 3 `homespaces.js` — the list, its rows, archive Undo + entry point, drag
+  reorder. showVault itself stays in home.js: it orchestrates the whole
+  signed-in screen (other screens, deep links, claims), so its list block
+  moved as `renderSpaceList()` instead. Eight more verbs. home.js 6,262 →
+  5,816 lines. Cold load: 24 scripts, 584 KB, 48 ms (eager, as expected)
 - [ ] 4 `homebilling.js`
 - [ ] 5 `homephrase.js`
 - [ ] 6 `homedevices.js`
