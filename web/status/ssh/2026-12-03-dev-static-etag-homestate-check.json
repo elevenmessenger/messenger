@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-03",
+  "operator": "Paul Campbell",
+  "window": "11:10–13:40 UTC (approx)",
+  "why": "Claude session (Paul's go-ahead) checked two refactor PRs on the dev mesh. For the static-file caching change: deployed the branch build to the Dublin box (router, cloud, control and the dev home server, previous binaries kept for rollback), created a throwaway canary on the Helsinki box, deployed the branch to it, measured reload traffic in a headless browser, then destroyed the canary. For the first home-page module split: deployed that branch build to Dublin the same way and checked the home page's link handling and passkey sign-in in a headless browser. Dev environment only; production untouched.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1729",
+    "https://github.com/elevenmessenger/messenger/pull/1730"
+  ]
+}
