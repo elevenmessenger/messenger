@@ -44,7 +44,9 @@ globalThis.document = {
 };
 globalThis.window = globalThis;
 
-const { app } = await import("../web/static/apps/linear.js");
+// The surface lives in linearui.js (lazyRender); importing it directly keeps
+// the render synchronous, as it is in the app once loaded.
+const { render } = await import("../web/static/linearui.js");
 
 let failures = 0;
 async function test(name, fn) {
@@ -77,11 +79,11 @@ await test("render survives the auto-load and RELEASES busy for the next fetch",
     calls++;
     return { ok: false, error: "stub" };
   });
-  app.render(undefined, fakeEl(), ctx);
+  render(undefined, fakeEl(), ctx);
   await tick();
   await tick();
   assert.equal(calls, 1, "auto-load ran");
-  app.render(undefined, fakeEl(), ctx);
+  render(undefined, fakeEl(), ctx);
   await tick();
   await tick();
   assert.equal(calls, 2, "busy was released — the app can fetch again");
@@ -93,10 +95,10 @@ await test("a requestOp that THROWS still lands in the error path and releases",
     calls++;
     throw new Error("boom");
   });
-  app.render(undefined, fakeEl(), ctx);
+  render(undefined, fakeEl(), ctx);
   await tick();
   await tick();
-  app.render(undefined, fakeEl(), ctx);
+  render(undefined, fakeEl(), ctx);
   await tick();
   await tick();
   assert.equal(calls, 2, "a thrown fetch must not wedge the app");

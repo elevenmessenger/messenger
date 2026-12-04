@@ -963,7 +963,8 @@ next open. After that, renders are synchronous like any other app. Keep
 everything the host needs without opening the app (events, commands,
 `chatMessage`, `preview`, `unread`) in the app file. The surface module
 lives in `web/static/`, not `apps/`, which holds only `defineApp` files.
-Admin (`adminpanel.js`) and Vault (`vaultui.js`) work this way.
+Admin (`adminpanel.js`), Vault (`vaultui.js`), App Studio and the
+integration apps (`githubui.js`, `connectui.js`, …) work this way.
 
 ### Optional: `messageAction(msg)`
 
