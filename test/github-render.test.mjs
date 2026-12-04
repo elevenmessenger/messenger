@@ -45,7 +45,9 @@ globalThis.document = {
 };
 globalThis.window = globalThis;
 
-const { app } = await import("../web/static/apps/github.js");
+// The surface lives in githubui.js (lazyRender); importing it directly keeps
+// the render synchronous, as it is in the app once loaded.
+const { render } = await import("../web/static/githubui.js");
 
 let failures = 0;
 async function test(name, fn) {
@@ -80,13 +82,13 @@ await test("render survives the auto-load and RELEASES busy for the next fetch",
   });
   // First render auto-fetches (fetchedAt 0). A throw anywhere in that path —
   // the shipped TDZ bug — would reject unhandled and wedge the module `busy`.
-  app.render(undefined, fakeEl(), ctx);
+  render(undefined, fakeEl(), ctx);
   await tick();
   await tick();
   assert.equal(calls, 1, "auto-load ran");
   // Second render must be able to fetch again: a wedged busy flag (the bug's
   // signature) would swallow this silently and calls would stay at 1.
-  app.render(undefined, fakeEl(), ctx);
+  render(undefined, fakeEl(), ctx);
   await tick();
   await tick();
   assert.equal(calls, 2, "busy was released — the app can fetch again");
@@ -98,10 +100,10 @@ await test("a requestOp that THROWS still lands in the error path and releases",
     calls++;
     throw new Error("boom");
   });
-  app.render(undefined, fakeEl(), ctx);
+  render(undefined, fakeEl(), ctx);
   await tick();
   await tick();
-  app.render(undefined, fakeEl(), ctx);
+  render(undefined, fakeEl(), ctx);
   await tick();
   await tick();
   assert.equal(calls, 2, "a thrown fetch must not wedge the app");
