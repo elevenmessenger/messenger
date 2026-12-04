@@ -8,7 +8,7 @@
     "cloud.go": 1038,
     "control.go": 1770,
     "db.go": 5811,
-    "home/main.go": 1053,
+    "home/main.go": 1025,
     "home/s3store.go": 1625,
     "internal/bot/appbuild.go": 1123,
     "internal/bot/runtime.go": 1150,

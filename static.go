@@ -19,7 +19,7 @@ func (s *Server) mountStatic(mux *http.ServeMux, staticFS fs.FS) {
 	// pages' import map (withImportMap) sends every "/static/…" module import
 	// here, so a returning member's browser stops revalidating ~90 modules on
 	// every load (internal/staticetag/versioned.go).
-	mux.Handle("GET /s/{ver}/", staticetag.Versioned(s.version, files))
+	mux.Handle("GET /s/{ver}/", staticetag.Versioned("/s/", s.version, files))
 	// Custom (sideloaded) mini-apps. Deliberately one segment below /static/ so a
 	// custom app's relative `import "../apps.js"` resolves to /static/apps.js —
 	// same imports as a compiled-in app. See customapps.go for the trust model.
@@ -31,5 +31,8 @@ func (s *Server) mountStatic(mux *http.ServeMux, staticFS fs.FS) {
 // handler, so they keep their unversioned URL; the map points them at
 // themselves.
 func (s *Server) withImportMap(page, nonce string) string {
-	return staticetag.ImportMap(page, s.version, nonce, "/static/apps-custom/")
+	if s.version == "" {
+		return page
+	}
+	return staticetag.ImportMap(page, "/s/"+s.version+"/", nonce, "/static/apps-custom/")
 }

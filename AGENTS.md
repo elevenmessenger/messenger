@@ -203,7 +203,10 @@ in, so deploy is one file (no cgo).
   The page's own `<script type="module">` entry files stay on `/static/`,
   so only ever import one by its absolute `/static/X.js` path
   (`static.go`, `internal/staticetag/versioned.go`,
-  `test/static-entries.test.mjs`).
+  `test/static-entries.test.mjs`). Home does the same under `/v/<hash>/`
+  (`home/static.go`; its `/s/` is the invite page), with its import map
+  allowed by CSP hash and its modulepreload links moved to the versioned
+  prefix.
 
 Frontend module layout:
 - `crypto.js` — AES-GCM helpers (`encrypt`/`decrypt` for JSON, `encryptBytes`/
