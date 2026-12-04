@@ -2560,8 +2560,7 @@ export function renderApp(threadId, appName, el) {
   // unguarded throw here white-screens the entire client ("Something went
   // wrong"). Contain it: log, and show a localized, non-fatal message in the
   // app's own pane so the rest of the app still loads.
-  const mount = {};
-  paneMounts.set(el, mount);
+  paneMounts.set(el, {}); // a fresh mount: a lazy render still loading for this pane stands down
   try {
     app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
   } catch (e) {
