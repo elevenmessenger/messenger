@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-04",
+  "operator": "Paul Campbell",
+  "window": "11:25–11:31 UTC (approx)",
+  "why": "Claude session (Paul's go-ahead) tore down its throwaway canary space on the Helsinki dev box, then twice deployed a branch build to the Dublin box's dev home server (previous binary kept for rollback) to check versioned static file URLs on the home page in headless browsers. Dev environment only.",
+  "refs": [
+    "https://github.com/elevenmessenger/messenger/pull/1758",
+    "https://github.com/elevenmessenger/messenger/pull/1760"
+  ]
+}
