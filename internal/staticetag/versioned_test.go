@@ -104,7 +104,8 @@ func TestImportMap(t *testing.T) {
 // modulepreload href is a URL the import map never sees.
 func TestImportMapPreloadsAndHashedPages(t *testing.T) {
 	page := "<head>\n<link rel=\"modulepreload\" href=\"/static/a.js\">\n" +
-		"<link rel=\"modulepreload\" href=\"/static/vendor/b.mjs\">\n</head><body>\n" +
+		"<link rel=\"modulepreload\" href=\"/static/vendor/b.mjs\">\n" +
+		"<link rel=\"modulepreload\" href=\"/static/home.js\">\n</head><body>\n" +
 		"<script type=\"module\" src=\"/static/home.js\"></script>\n</body>"
 	out := ImportMap(page, "/v/abc/", "")
 	at := strings.Index(out, `<script type="importmap">`)
@@ -116,13 +117,14 @@ func TestImportMapPreloadsAndHashedPages(t *testing.T) {
 		`<link rel="modulepreload" href="/v/abc/vendor/b.mjs">`,
 		`<script type="module" src="/static/home.js">`,
 		`"/static/home.js":"/static/home.js"`,
+		`<link rel="modulepreload" href="/static/home.js">`, // the entry stays put
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %s in:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, `href="/static/`) {
-		t.Errorf("a preload still points at /static/:\n%s", out)
+	if strings.Count(out, `href="/static/`) != 1 {
+		t.Errorf("only the entry's preload may point at /static/:\n%s", out)
 	}
 }
 

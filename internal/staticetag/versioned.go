@@ -97,7 +97,8 @@ var (
 // and any extra prefixes in keep (paths served by some other handler, like
 // the messenger's custom apps), map to themselves. modulepreload hrefs are
 // URLs, not import specifiers, so the map doesn't reach them: they are
-// rewritten to target here, or the browser would fetch each module twice.
+// rewritten to target here, or the browser would fetch each module twice
+// (an entry's own preload keeps its /static/ href, for the same reason).
 // nonce, when set, goes on the map's script tag; a page that allows inline
 // scripts by hash instead hashes the returned page. A page with no module
 // script, or an empty target, is returned unchanged.
@@ -122,6 +123,12 @@ func ImportMap(page, target, nonce string, keep ...string) string {
 		open = `<script type="importmap" nonce="` + nonce + `">`
 	}
 	head, rest := page[:at], page[at:]
-	rest = preloadHref.ReplaceAllString(rest, `<link rel="modulepreload" href="`+target+`$1"`)
+	rest = preloadHref.ReplaceAllStringFunc(rest, func(tag string) string {
+		p := "/static/" + preloadHref.FindStringSubmatch(tag)[1]
+		if imports[p] == p {
+			return tag // an entry stays where its <script src> loads it
+		}
+		return `<link rel="modulepreload" href="` + target + p[len("/static/"):] + `"`
+	})
 	return head + open + string(b) + "</script>\n" + rest
 }

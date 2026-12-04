@@ -47,8 +47,10 @@ func TestHomePageImportMapToVersionedStatic(t *testing.T) {
 	if strings.Index(page, `<script type="importmap">`) > strings.Index(page, `<link rel="modulepreload"`) {
 		t.Error("the import map must come before the first modulepreload")
 	}
-	if strings.Contains(page, `rel="modulepreload" href="/static/`) {
-		t.Error("a modulepreload still points at /static/")
+	for _, m := range regexp.MustCompile(`rel="modulepreload" href="/static/([^"]+)"`).FindAllStringSubmatch(page, -1) {
+		if m[1] != "home.js" {
+			t.Errorf("modulepreload of %s still points at /static/", m[1])
+		}
 	}
 	if !strings.Contains(page, `<link rel="modulepreload" href="`+target+`homestate.js">`) {
 		t.Error("modulepreload hrefs were not moved to the versioned prefix")
