@@ -197,6 +197,13 @@ in, so deploy is one file (no cgo).
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
+  🤖 The same files are also served under `/s/<frontend version>/` as
+  `immutable`, and each page gets an import map that sends `/static/…`
+  module imports there, so a returning browser skips ~90 revalidations.
+  The page's own `<script type="module">` entry files stay on `/static/`,
+  so only ever import one by its absolute `/static/X.js` path
+  (`static.go`, `internal/staticetag/versioned.go`,
+  `test/static-entries.test.mjs`).
 
 Frontend module layout:
 - `crypto.js` — AES-GCM helpers (`encrypt`/`decrypt` for JSON, `encryptBytes`/
