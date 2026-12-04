@@ -17,7 +17,7 @@ func versionedServer() *httptest.Server {
 		"apps/c.js": {Data: []byte("export const c = 3;\n")},
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /s/{ver}/", Versioned("v1", Handler(fsys, http.FileServer(http.FS(fsys)))))
+	mux.Handle("GET /s/{ver}/", Versioned("/s/", "v1", Handler(fsys, http.FileServer(http.FS(fsys)))))
 	return httptest.NewServer(mux)
 }
 
@@ -58,7 +58,7 @@ func TestImportMap(t *testing.T) {
 	page := "<head>\n<script nonce=\"N\">var x;</script>\n</head><body>\n" +
 		"<script type=\"module\" src=\"/static/bootscene.js\"></script>\n" +
 		"<script type=\"module\" src=\"/static/shell.js\"></script>\n</body>"
-	out := ImportMap(page, "abc123", "N", "/static/apps-custom/")
+	out := ImportMap(page, "/s/abc123/", "N", "/static/apps-custom/")
 
 	at := strings.Index(out, `<script type="importmap"`)
 	if at < 0 || at > strings.Index(out, `<script type="module"`) {
@@ -91,10 +91,53 @@ func TestImportMap(t *testing.T) {
 		t.Errorf("page changed beyond the inserted map:\n%s", out)
 	}
 
-	if plain := "<p>no modules</p>"; ImportMap(plain, "abc123", "N") != plain {
+	if plain := "<p>no modules</p>"; ImportMap(plain, "/s/abc123/", "N") != plain {
 		t.Errorf("a page without module scripts must be unchanged")
 	}
 	if ImportMap(page, "", "N") != page {
 		t.Errorf("an empty version must leave the page unchanged")
+	}
+}
+
+// A page that preloads its modules (home): the map goes before the first
+// preload, and the preload hrefs move to the versioned prefix, because a
+// modulepreload href is a URL the import map never sees.
+func TestImportMapPreloadsAndHashedPages(t *testing.T) {
+	page := "<head>\n<link rel=\"modulepreload\" href=\"/static/a.js\">\n" +
+		"<link rel=\"modulepreload\" href=\"/static/vendor/b.mjs\">\n</head><body>\n" +
+		"<script type=\"module\" src=\"/static/home.js\"></script>\n</body>"
+	out := ImportMap(page, "/v/abc/", "")
+	at := strings.Index(out, `<script type="importmap">`)
+	if at < 0 || at > strings.Index(out, `<link rel="modulepreload"`) {
+		t.Fatalf("map missing, nonced, or after a preload:\n%s", out)
+	}
+	for _, want := range []string{
+		`<link rel="modulepreload" href="/v/abc/a.js">`,
+		`<link rel="modulepreload" href="/v/abc/vendor/b.mjs">`,
+		`<script type="module" src="/static/home.js">`,
+		`"/static/home.js":"/static/home.js"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `href="/static/`) {
+		t.Errorf("a preload still points at /static/:\n%s", out)
+	}
+}
+
+func TestTreeHash(t *testing.T) {
+	a := fstest.MapFS{"x.js": {Data: []byte("1")}, "d/y.js": {Data: []byte("2")}}
+	b := fstest.MapFS{"x.js": {Data: []byte("1")}, "d/y.js": {Data: []byte("3")}}
+	c := fstest.MapFS{"x.js": {Data: []byte("1")}, "d/z.js": {Data: []byte("2")}}
+	ha, _ := TreeHash(a)
+	ha2, _ := TreeHash(a)
+	hb, _ := TreeHash(b)
+	hc, _ := TreeHash(c)
+	if ha == "" || ha != ha2 {
+		t.Fatalf("hash unstable: %q %q", ha, ha2)
+	}
+	if ha == hb || ha == hc {
+		t.Errorf("a changed byte or a renamed file must change the hash: %q %q %q", ha, hb, hc)
 	}
 }

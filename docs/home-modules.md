@@ -139,6 +139,20 @@ the exact lines to add or drop, whenever the two differ. Modules loaded only
 by `import()` (the archive screen, the word list, Ed25519) stay off the list
 so they stay lazy.
 
+### 🤖 Versioned static URLs
+
+Preloading fixed the first visit. On every later visit the browser still
+asked "still this?" for each of the 31 modules, because `/static/` is
+`no-cache`. Home now also serves its static tree under `/v/<tree hash>/` as
+`immutable`, and the page gets an import map that sends `/static/` imports
+there (`home/static.go`, the messenger's scheme from #1758). The map is an
+inline script, so it is added at boot before `inlineScriptHashes` reads the
+page, and the CSP allows it by hash. Import maps don't apply to
+modulepreload hrefs, which are plain URLs, so those are rewritten to the
+versioned prefix too; without that, each module would download twice. The
+source `index.html` keeps `/static/` hrefs, so `home-preload.test.mjs` is
+unchanged.
+
 ## Rules for a slice
 
 1. **Delete before moving.** Remove dead code in the section first.

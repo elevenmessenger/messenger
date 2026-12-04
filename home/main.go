@@ -8,16 +8,13 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"embed"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
-	"lchat/internal/staticetag"
 	"log"
 	"net"
 	"net/http"
@@ -410,6 +407,7 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 	// so it rides the page as a meta tag; empty env leaves the door dark.
 	page = bytes.ReplaceAll(page, []byte("__GITHUB_CLIENT_ID__"),
 		[]byte(os.Getenv("LCHAT_HOME_GITHUB_CLIENT_ID")))
+	page = versionedPage(page) // before hashing: the import map is an inline script
 	enrollPage, err := webFS.ReadFile("web/pages/enroll.html")
 	if err != nil {
 		return nil, err
@@ -438,32 +436,6 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 	}, nil
 }
 
-// inlineScriptHashes renders 'sha256-…' CSP sources for every inline
-// <script> on a page. The landing page's pre-paint boot gate is inline BY
-// NECESSITY (it must run before first paint), and a hash allowance computed
-// from the served bytes can never drift from an edited script — the previous
-// hardcoded "no inline scripts" CSP silently discarded the gate for months,
-// which surfaced as an unfixable-looking sign-in flash (2026-07-18).
-func inlineScriptHashes(page []byte) string {
-	var out strings.Builder
-	rest := page
-	for {
-		i := bytes.Index(rest, []byte("<script>"))
-		if i < 0 {
-			break
-		}
-		rest = rest[i+len("<script>"):]
-		j := bytes.Index(rest, []byte("</script>"))
-		if j < 0 {
-			break
-		}
-		sum := sha256.Sum256(rest[:j])
-		out.WriteString(" 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'")
-		rest = rest[j:]
-	}
-	return out.String()
-}
-
 // handler wires up all routes. It's a method so tests can exercise the full
 // router via httptest without starting a real listener.
 func (s *Server) handler() http.Handler {
@@ -486,7 +458,7 @@ func (s *Server) handler() http.Handler {
 	// The restore page: a signed-out instance opens this to sign back in from the
 	// backup. Like /enroll, the request rides in the fragment; this just serves it.
 	mux.HandleFunc("GET /restore", s.serveRestore)
-	mux.Handle("GET /static/", staticetag.NoCache(http.StripPrefix("/static/", staticetag.Handler(staticFS, http.FileServer(http.FS(staticFS))))))
+	mountStatic(mux, staticFS)
 
 	// The planet-scale operations guide — optional (see the infrastructureDir
 	// doc comment); s.infrastructureDir == "" answers 404, checked at request

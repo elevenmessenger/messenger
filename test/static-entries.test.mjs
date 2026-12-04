@@ -14,10 +14,13 @@ import { test } from "node:test";
 import assert from "node:assert";
 
 const ROOT = new URL("..", import.meta.url).pathname;
-const STATIC = join(ROOT, "web/static");
-const PAGES = join(ROOT, "web/pages");
+// The messenger and home both serve this scheme (home's static.go).
+const TREES = [
+  { static: join(ROOT, "web/static"), pages: join(ROOT, "web/pages") },
+  { static: join(ROOT, "home/web/static"), pages: join(ROOT, "home/web/pages") },
+];
 
-function entries() {
+function entries(PAGES) {
   const out = new Set();
   for (const f of readdirSync(PAGES)) {
     const html = readFileSync(join(PAGES, f), "utf8");
@@ -26,7 +29,7 @@ function entries() {
   return out;
 }
 
-function modules(dir = STATIC, acc = []) {
+function modules(dir, acc = []) {
   for (const f of readdirSync(dir)) {
     const p = join(dir, f);
     if (statSync(p).isDirectory()) modules(p, acc);
@@ -43,19 +46,22 @@ function specifiers(src) {
 }
 
 test("the pages load at least the known entry modules", () => {
-  const e = entries();
+  const e = entries(TREES[0].pages);
   for (const f of ["shell.js", "bootscene.js", "join.js", "admin.js"]) assert.ok(e.has(f), f);
+  assert.ok(entries(TREES[1].pages).has("home.js"), "home.js");
 });
 
 test("entry modules are only ever imported by their absolute /static/ path", () => {
-  const e = entries();
   const bad = [];
-  for (const file of modules()) {
-    const here = posix.dirname(relative(STATIC, file).split("\\").join("/"));
-    for (const spec of specifiers(readFileSync(file, "utf8"))) {
-      if (!spec.startsWith(".")) continue;
-      const target = posix.normalize(posix.join(here, spec));
-      if (e.has(target)) bad.push(`${relative(ROOT, file)} imports "${spec}"; use "/static/${target}"`);
+  for (const { static: STATIC, pages } of TREES) {
+    const e = entries(pages);
+    for (const file of modules(STATIC)) {
+      const here = posix.dirname(relative(STATIC, file).split("\\").join("/"));
+      for (const spec of specifiers(readFileSync(file, "utf8"))) {
+        if (!spec.startsWith(".")) continue;
+        const target = posix.normalize(posix.join(here, spec));
+        if (e.has(target)) bad.push(`${relative(ROOT, file)} imports "${spec}"; use "/static/${target}"`);
+      }
     }
   }
   assert.deepStrictEqual(bad, []);
