@@ -31,7 +31,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *Server) {
 	}
 	hub := newHub()
 	go hub.run()
-	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), vapidPub: pub, vapidPriv: priv, homeOrigin: defaultHomeOrigin,
+	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: "testver", vapidPub: pub, vapidPriv: priv, homeOrigin: defaultHomeOrigin,
 		maxUpload: defaultMaxUploadBytes, blobQuota: defaultBlobQuotaBytes}
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)

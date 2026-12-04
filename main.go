@@ -16,7 +16,6 @@ import (
 	"html"
 	"io"
 	"io/fs"
-	"lchat/internal/staticetag"
 	"log"
 	"net"
 	"net/http"
@@ -498,11 +497,7 @@ func (s *Server) handler() http.Handler {
 	// its path: the native apps claim /join/* as universal links, and they
 	// can't knock yet, so an open link has to stay in the browser.
 	mux.HandleFunc("GET /ask", s.servePage("join.html"))
-	mux.Handle("GET /static/", staticetag.NoCache(http.StripPrefix("/static/", staticetag.Handler(staticFS, http.FileServer(http.FS(staticFS))))))
-	// Custom (sideloaded) mini-apps. Deliberately one segment below /static/ so a
-	// custom app's relative `import "../apps.js"` resolves to /static/apps.js —
-	// same imports as a compiled-in app. See customapps.go for the trust model.
-	mux.Handle("GET /static/apps-custom/{name}", staticetag.NoCache(http.HandlerFunc(s.serveCustomApp)))
+	s.mountStatic(mux, staticFS)
 	mux.HandleFunc("GET /api/apps", s.getCustomApps)
 	// The integrations registry (public, like /api/apps): which services can
 	// be connected and exactly what each op may do. See integrations_api.go.
@@ -893,6 +888,7 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 			page = strings.ReplaceAll(page, "__OG_IMAGE__", html.EscapeString(ogImage))
 		}
 		page = strings.ReplaceAll(page, "__CSP_NONCE__", nonce)
+		page = s.withImportMap(page, nonce)
 		w.Write([]byte(page))
 	}
 }
