@@ -941,6 +941,30 @@ managed by `keyedList` (no other children). Build any once-only skeleton
 - Style with the theme's CSS variables (`--ink`, `--muted`, `--accent`,
   `--border`, `--panel`, `--bubble-them`, …) so the app follows light/dark.
 
+### 🤖 A big surface loads on first open: `lazyRender`
+
+Every app file is imported at boot (that is how it registers), so its whole
+surface is downloaded and parsed on every page load, even if nobody opens it.
+When the surface is large and seldom opened, split it out:
+
+```js
+// apps/vault.js: the registration stays here (events, commands, hooks)
+render: lazyRender("vault", () => import("../vaultui.js")),
+
+// web/static/vaultui.js: the surface, fetched the first time a vault opens
+export const styles = `…`;
+export function render(state, el, ctx) { … }
+```
+
+`lazyRender` fetches the module on first open, injects its `styles`, and
+renders with fresh state. If another render has taken the pane by then, it
+does nothing. A failed fetch shows an error in the pane and retries on the
+next open. After that, renders are synchronous like any other app. Keep
+everything the host needs without opening the app (events, commands,
+`chatMessage`, `preview`, `unread`) in the app file. The surface module
+lives in `web/static/`, not `apps/`, which holds only `defineApp` files.
+Admin (`adminpanel.js`) and Vault (`vaultui.js`) work this way.
+
 ### Optional: `messageAction(msg)`
 
 Contribute an item to a chat message's long-press / hover menu. Given the

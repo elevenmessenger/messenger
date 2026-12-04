@@ -23,24 +23,12 @@
 
 import { BOT_COMMANDS } from "./bot-commands.js";
 import { parseMessage, renderTree } from "./markdown.js";
+import { injectStyles, paneMounts, renderFailed } from "./appmount.js";
+export { lazyRender } from "./appmount.js";
 
 const apps = [];
 const typeOwner = new Map(); // event type → owning app
 const commandOwner = new Map(); // "/todo" → owning app (app commands; bot commands live in BOT_COMMANDS)
-
-// injectStyles adds a <style> once, keyed so re-registration never duplicates
-// it. This is how an app ships its own CSS *inside its own file* — no edits to
-// the shared stylesheet, so a mini-app is a single self-contained module. Runs
-// only in the browser (guarded so apps.js stays importable in Node tests).
-function injectStyles(key, css) {
-  if (!css || typeof document === "undefined") return;
-  const id = "app-style-" + key;
-  if (document.getElementById(id)) return;
-  const el = document.createElement("style");
-  el.id = id;
-  el.textContent = css;
-  document.head.appendChild(el);
-}
 
 // The framework's own chrome: the panel mount + per-app section, and the generic
 // stream line. Everything app-specific ships in the app's own `styles`. Injected
@@ -2572,14 +2560,10 @@ export function renderApp(threadId, appName, el) {
   // unguarded throw here white-screens the entire client ("Something went
   // wrong"). Contain it: log, and show a localized, non-fatal message in the
   // app's own pane so the rest of the app still loads.
+  paneMounts.set(el, {}); // a fresh mount: a lazy render still loading for this pane stands down
   try {
     app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
   } catch (e) {
-    console.error(`app "${app.name}" render failed:`, e);
-    el.textContent = "";
-    const p = document.createElement("p");
-    p.style.cssText = "padding:16px;color:var(--muted);font-size:13px;line-height:1.5";
-    p.textContent = `This view hit an error and couldn't load (${(e && e.message) || e}). Try reopening it.`;
-    el.appendChild(p);
+    renderFailed(app.name, el, e);
   }
 }
