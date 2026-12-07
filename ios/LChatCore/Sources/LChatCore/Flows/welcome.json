@@ -220,22 +220,7 @@
       "chips": [
         {
           "label": "Continue",
-          "record": {
-            "step": "access",
-            "label": {
-              "if": {
-                "any": [
-                  "bridge.enrolled",
-                  "bridge.homeSignedIn"
-                ]
-              },
-              "then": "Signed in — your access is safe",
-              "else": "Signed in (in this browser)"
-            },
-            "value": "passkey"
-          },
-          "ack": "Perfect — you're all set. 🔒",
-          "goto": "name"
+          "goto": "access"
         },
         {
           "label": "It didn't work — skip for now",

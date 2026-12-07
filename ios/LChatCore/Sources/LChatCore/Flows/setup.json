@@ -715,24 +715,7 @@
       "chips": [
         {
           "label": "Continue",
-          "record": {
-            "step": "keys",
-            "label": {
-              "if": {
-                "any": [
-                  "bridge.enrolled",
-                  "bridge.homeSignedIn"
-                ]
-              },
-              "then": "Signed in — your space's key is safe",
-              "else": "Signed in (in this browser)"
-            },
-            "value": "passkey"
-          },
-          "set": {
-            "vars.backedUp": true
-          },
-          "goto": "finish"
+          "goto": "keys"
         },
         {
           "label": "It didn't work — skip for now",
