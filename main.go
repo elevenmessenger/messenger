@@ -116,10 +116,8 @@ type Server struct {
 	// env by the provisioner; empty = unmetered (self-hosted / BYO key).
 	meterURL   string // LCHAT_METER_URL
 	meterToken string // LCHAT_METER_TOKEN
-	// 🤖 paidSeats is the head count a per-seat plan pays for
-	// (LCHAT_PAID_SEATS, written by cloud; 0 = no seat limit, a flat or free
-	// plan). Instant joins from a join link stop at it
-	// (docs/open-join-links.md, docs/cloud-on-carloku.md).
+	// 🤖 paidSeats: LCHAT_PAID_SEATS from cloud (0 = no seat limit); instant
+	// joins from a join link stop at it (docs/open-join-links.md).
 	paidSeats int
 	// dbPath is this space's database file, for its own usage report
 	// (spacestats.go).
@@ -136,10 +134,7 @@ type Server struct {
 	// worst re-notifies once, and the queue itself is the durable record.
 	reportPushMu   sync.Mutex
 	lastReportPush time.Time
-	// The join-request twin (joinlinks.go pushJoinNotice): same once-per-
-	// quiet-window rule, its own clock so a report burst can't swallow it.
-	joinPushMu   sync.Mutex
-	lastJoinPush time.Time
+	joinPush       joinPushState // join-link push throttles (joinauto.go)
 	// inflight coalesces concurrent unfurls of the same URL+language: one
 	// fetch runs, the rest wait on its *previewFlight for the shared result.
 	inflight sync.Map

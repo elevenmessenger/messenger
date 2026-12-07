@@ -10,6 +10,10 @@ import {
   knockStash,
   readKnockStash,
   KNOCK_STASH_TTL,
+  groupListText,
+  openLinkWarning,
+  linkJoinLine,
+  seatsFullNotice,
   joinsLabel,
 } from "../web/static/knock.js";
 
@@ -62,4 +66,21 @@ test("join counts pluralise and localise", () => {
   assert.equal(joinsLabel(1204, 0, "en"), "1,204 joins");
   assert.equal(joinsLabel(3, 50, "en"), "3 of 50 joins used");
   assert.equal(joinsLabel(0, 1, "en"), "0 of 1 join used");
+});
+
+test("open-mode warning names the groups in prose", () => {
+  assert.equal(groupListText([]), "");
+  assert.equal(groupListText(["general"]), "#general");
+  assert.equal(groupListText(["general", "#races"]), "#general and #races");
+  assert.equal(groupListText(["a", "b", "c"]), "#a, #b and #c");
+  assert.match(openLinkWarning(["general", "races"]), /read #general and #races, including what was said before they arrived/);
+  assert.match(openLinkWarning([]), /won't be in any group/);
+  assert.doesNotMatch(openLinkWarning(["general"]), / — /); // no em dashes in UI copy
+});
+
+test("recent-join line and seats notice", () => {
+  assert.equal(linkJoinLine("Sam", "Newsletter"), "Sam joined from the Newsletter link.");
+  assert.equal(linkJoinLine("", "Newsletter"), "Someone new joined from the Newsletter link.");
+  assert.match(seatsFullNotice(1, "en"), /All 1 paid seat is taken/);
+  assert.match(seatsFullNotice(1204, "en"), /All 1,204 paid seats are taken/);
 });

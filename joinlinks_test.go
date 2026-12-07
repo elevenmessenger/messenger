@@ -218,8 +218,8 @@ func TestJoinLinkPolicy(t *testing.T) {
 	if code, _ := modAdminPost(t, ts.URL+"/api/admin/join-links", tokAdm, `{}`); code != 400 {
 		t.Fatalf("missing label should be 400, got %d", code)
 	}
-	if code, _ := modAdminPost(t, ts.URL+"/api/admin/join-links", tokAdm, `{"label":"x","approval":"auto"}`); code != 400 {
-		t.Fatalf("auto approval should be 400 for now, got %d", code)
+	if code, _ := modAdminPost(t, ts.URL+"/api/admin/join-links", tokAdm, `{"label":"x","approval":"auto"}`); code != 409 {
+		t.Fatalf("auto approval with no bot to hand over the key should be 409, got %d", code)
 	}
 	if code, _ := modAdminPost(t, ts.URL+"/api/admin/join-links", tokAdm, `{"label":"`+strings.Repeat("a", 81)+`"}`); code != 400 {
 		t.Fatalf("long label should be 400, got %d", code)
@@ -405,9 +405,9 @@ func TestJoinPushThrottled(t *testing.T) {
 	if srv.pushJoinNotice() {
 		t.Fatal("a second notice inside the window should be throttled")
 	}
-	srv.joinPushMu.Lock()
-	srv.lastJoinPush = time.Now().Add(-joinPushCooldown - time.Second)
-	srv.joinPushMu.Unlock()
+	srv.joinPush.requests.mu.Lock()
+	srv.joinPush.requests.last = time.Now().Add(-joinPushCooldown - time.Second)
+	srv.joinPush.requests.mu.Unlock()
 	if !srv.pushJoinNotice() {
 		t.Fatal("after the window it sends again")
 	}

@@ -104,7 +104,8 @@ func (s *Server) getJoinLinkHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": "closed"})
 		return
 	}
-	resp := map[string]any{"ok": true, "admins": admins}
+	mode, seatsFull := s.effectiveApproval(l)
+	resp := map[string]any{"ok": true, "admins": admins, "approval": mode, "seats_full": seatsFull}
 	s.addInviteBranding(resp)
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -183,10 +184,19 @@ func (s *Server) knockJoinLink(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// An "anyone with the link" link lets them straight in (joinauto.go); the
+	// joiner's page reads approved on its first poll. Otherwise, or when the
+	// seats are full or no bot can hand over the key, it's an ordinary request.
+	if l.Approval == "auto" {
+		if uid, ok := s.autoApprove(l, id); ok {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "token": tok, "status": "approved", "user_id": uid})
+			return
+		}
+	}
 	s.notifyAdmins(map[string]any{"type": "join_requested", "request_id": id})
 	// …and admins who aren't in the app right now (push), throttled.
 	go s.pushJoinNotice()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "token": tok})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "token": tok, "status": "pending"})
 }
 
 // joinRequestStatusHandler answers the joiner's poll. Once approved, the same
@@ -237,7 +247,16 @@ func (s *Server) adminJoinLinks(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"links": links})
+	recent, err := s.db.recentLinkJoins(time.Now().Add(-7 * 24 * time.Hour).Unix())
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	resp := map[string]any{"links": links, "recent": recent, "auto_blocked": s.autoJoinBlocked()}
+	if paid, used := s.seatUse(); paid > 0 {
+		resp["seats"] = map[string]int{"paid": paid, "used": used}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // joinLinkPolicy is the editable part of a link. Pointers so an update can
@@ -247,6 +266,7 @@ type joinLinkPolicy struct {
 	ExpiresAt *int64  `json:"expires_at"`
 	MaxJoins  *int    `json:"max_joins"`
 	Paused    *bool   `json:"paused"`
+	Approval  *string `json:"approval"` // "manual" or "auto" (joinauto.go)
 }
 
 // apply validates and folds the policy into l, or returns the message for a
@@ -275,6 +295,12 @@ func (p joinLinkPolicy) apply(l *JoinLink) string {
 	if p.Paused != nil {
 		l.Paused = *p.Paused
 	}
+	if p.Approval != nil {
+		if *p.Approval != "manual" && *p.Approval != "auto" {
+			return "approval must be manual or auto"
+		}
+		l.Approval = *p.Approval
+	}
 	return ""
 }
 
@@ -282,30 +308,25 @@ func (s *Server) adminCreateJoinLink(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	var body struct {
-		joinLinkPolicy
-		Approval string `json:"approval"`
-	}
+	var body joinLinkPolicy
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
-		return
-	}
-	// Auto-approve ships later, with its seat-cap fallback (slice 4).
-	if body.Approval != "" && body.Approval != "manual" {
-		httpError(w, http.StatusBadRequest, "only manual approval is supported")
 		return
 	}
 	if body.Label == nil {
 		httpError(w, http.StatusBadRequest, "label must be 1–80 characters")
 		return
 	}
-	var l JoinLink
-	if msg := body.joinLinkPolicy.apply(&l); msg != "" {
+	l := JoinLink{Approval: "manual"}
+	if msg := body.apply(&l); msg != "" {
 		httpError(w, http.StatusBadRequest, msg)
 		return
 	}
+	if !s.autoAllowed(w, l.Approval) {
+		return
+	}
 	actor := s.adminActor(r)
-	id, err := s.db.createJoinLink(l.Label, actor, l.ExpiresAt, l.MaxJoins)
+	id, err := s.db.createJoinLink(l.Label, actor, l.ExpiresAt, l.MaxJoins, l.Approval)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -332,9 +353,12 @@ func (s *Server) adminUpdateJoinLink(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "no such link")
 		return
 	}
-	was := l.Paused
+	was, wasMode := l.Paused, l.Approval
 	if msg := body.apply(&l); msg != "" {
 		httpError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if l.Approval != wasMode && !s.autoAllowed(w, l.Approval) {
 		return
 	}
 	if err := s.db.updateJoinLink(l); err != nil {
@@ -349,6 +373,9 @@ func (s *Server) adminUpdateJoinLink(w http.ResponseWriter, r *http.Request) {
 			act = "joinlink.paused"
 		}
 		s.db.addAudit(s.adminActor(r), act, "", "", "", l.ID)
+	}
+	if l.Approval != wasMode {
+		s.db.addAudit(s.adminActor(r), "joinlink.approval."+l.Approval, "", "", "", l.ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -433,16 +460,7 @@ func (s *Server) adminApproveJoinRequest(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	// The rest mirrors a first-device invite claim plus setPubkey. Best-effort
-	// past the commit on purpose: the member exists and their token works, and
-	// their client re-registers the same key on boot if this write was lost.
-	if err := s.db.setUserPublicKey(uid, pub, ""); err == nil {
-		out, _ := json.Marshal(map[string]any{"type": "joined", "user_id": uid})
-		s.hub.broadcast <- outbound{data: out}
-	}
-	_ = s.db.joinDefaultThreads(uid)
-	s.db.addAudit(actor, "join.approved", uid, "", "", id)
-	s.notifyAdmins(map[string]any{"type": "join_request_decided", "request_id": id})
+	s.afterJoinApproved(id, uid, pub, actor)
 	// The new member's public key goes back to the approving admin's client,
 	// which wraps the instance key to it straight away. Holders only grant to
 	// people in their own roster (connections), and a link joiner may share no
@@ -482,13 +500,9 @@ const joinPushCooldown = 15 * time.Minute
 // the admins, so the push says only that a request is waiting (and how many).
 // Returns false when throttled.
 func (s *Server) pushJoinNotice() bool {
-	s.joinPushMu.Lock()
-	if time.Since(s.lastJoinPush) < joinPushCooldown {
-		s.joinPushMu.Unlock()
+	if !s.joinPush.requests.take(joinPushCooldown) {
 		return false
 	}
-	s.lastJoinPush = time.Now()
-	s.joinPushMu.Unlock()
 
 	admins, err := s.db.adminUserIDs()
 	if err != nil || len(admins) == 0 {

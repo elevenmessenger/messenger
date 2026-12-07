@@ -90,3 +90,31 @@ export function joinsLabel(joins, maxJoins, locale) {
   if (n === 0) return "No one has joined yet";
   return `${fmt(n)} ${n === 1 ? "join" : "joins"}`;
 }
+
+// 🤖 The groups an "anyone with the link" joiner lands in, as prose:
+// "#general", "#general and #races", "#a, #b and #c".
+export function groupListText(names) {
+  const tags = (names || []).filter(Boolean).map((n) => (n.startsWith("#") ? n : `#${n}`));
+  if (tags.length <= 1) return tags.join("");
+  return `${tags.slice(0, -1).join(", ")} and ${tags[tags.length - 1]}`;
+}
+
+// The open-mode warning, in the space's own terms (the signed-off mock).
+export function openLinkWarning(groupNames) {
+  const groups = groupListText(groupNames);
+  const reach = groups
+    ? `They'll be able to read ${groups}, including what was said before they arrived.`
+    : "They won't be in any group until someone adds them.";
+  return `Anyone who finds this link can join. ${reach} You can remove anyone, and pause or delete the link at any time.`;
+}
+
+// One recent arrival through a link, for the Admin app's stream.
+export function linkJoinLine(name, label) {
+  return `${name || "Someone new"} joined from the ${label || "join"} link.`;
+}
+
+// The seats-full notice, pluralised and localised.
+export function seatsFullNotice(paid, locale) {
+  const n = Number(paid) || 0;
+  return `All ${n.toLocaleString(locale)} paid ${n === 1 ? "seat is" : "seats are"} taken. People using an "anyone with the link" link now wait here for you to let them in.`;
+}
