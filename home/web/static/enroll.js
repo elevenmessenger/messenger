@@ -393,7 +393,7 @@ async function createAndAdd() {
     reg = await runRegister(regBegin);
   } catch (e) {
     if (e.message === "no-prf") {
-      setStatus("This device can't protect your sign-in here (no PRF support). You can still use add-device links to move between devices.", "error");
+      setStatus("This passkey can't unlock your saved spaces in this browser. Try your device's own passkeys, or sign in another way.", "error");
       enable();
       return;
     }
@@ -405,7 +405,7 @@ async function createAndAdd() {
 // addWithLogin adds this chat to the backup behind an already-signed-in passkey.
 async function addWithLogin({ token, credId, prf }) {
   if (!prf) {
-    setStatus("Signed in, but this browser couldn't unlock your saved spaces here (no PRF result).", "error");
+    setStatus("You're signed in, but that passkey can't unlock your saved spaces in this browser. Try another way to unlock, or approve this browser from a device you already use.", "error");
     enable();
     return;
   }

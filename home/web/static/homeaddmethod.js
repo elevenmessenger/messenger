@@ -237,7 +237,7 @@ export async function addPasskeyCeremony() {
   } catch (e) {
     prefetchPasskeyAddBegin(); // options were spent — ready a retry
     if (e && e.message === "no-prf") {
-      passkeyStepStatus("This device can’t protect your sign-in here (no PRF support) — try a different device or password manager.", "error");
+      passkeyStepStatus("This passkey can’t unlock your saved spaces in this browser. Try a different device or password manager.", "error");
     } else {
       passkeyStepStatus(formatCeremonyError(e, "create"), "error");
     }

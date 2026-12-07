@@ -183,7 +183,7 @@ export async function createPasskey() {
     setRegisterBegin(null);
     verbs.prefetchRegister(); // options were spent — refresh for a retry
     if (e.message === "no-prf") {
-      verbs.setStatus("This device can't protect your sign-in here (no PRF support). You can still use add-device links to move between devices.", "error");
+      verbs.setStatus("This passkey can't unlock your saved spaces in this browser. Try your device's own passkeys, or sign in another way.", "error");
       setSignedOutBusy(false);
       return;
     }
