@@ -262,7 +262,12 @@ aggregation boundary lives in the generator and holds by construction:
   connect, the tunnel gateway, or the router box is withheld *whole* —
   credential redaction is not enough when the narrative itself maps the
   defences (where key material lives, how backups restore, what the sandbox
-  permits). Sweep before every accrual and review the hits:
+  permits). 🤖 Amadan's ledger now applies this automatically: the
+  markers live in `.amadan/ledger-sweep`, sessions over the threshold are
+  withheld before their ledger refs can be pushed, and
+  `amadan ledger sweep -all-branches` backfills old refs (AGENTS.md § The
+  prompt and carbon ledgers). The manual sweep below is the old registry's
+  form of the same rule. Sweep before every accrual and review the hits:
 
   ```sh
   find ~/.claude/projects -maxdepth 2 -name '*.jsonl' -path '*<repo>*' -print0 |
