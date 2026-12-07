@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -424,6 +425,88 @@ func TestAmadanReadAndFailClosed(t *testing.T) {
 	s.db.sql.QueryRow(`SELECT COUNT(*) FROM amadan_entries`).Scan(&n)
 	if n != 4 {
 		t.Fatalf("%d entries after a second poll", n)
+	}
+}
+
+// pktAdvert builds a smart-HTTP ref advertisement for refs.
+func pktAdvert(refs ...string) string {
+	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+	out := pkt("# service=git-upload-pack\n") + "0000"
+	for i, r := range refs {
+		line := strings.Repeat(fmt.Sprint(i%10), 40) + " " + r
+		if i == 0 {
+			line += "\x00multi_ack side-band-64k"
+		}
+		out += pkt(line + "\n")
+	}
+	return out + "0000"
+}
+
+// Prompts land on feature-branch ledgers, so the reader lists every ledger
+// ref and reads the ones that moved, not just main.
+func TestAmadanReadsEveryLedgerBranch(t *testing.T) {
+	var mu sync.Mutex
+	advert := pktAdvert("refs/heads/main", "refs/amadan/ledger/main", "refs/amadan/ledger/pq-carry", "refs/amadan/ledger/pq-carry^{}")
+	reads := map[string]int{}
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/info/refs") {
+			if r.Header.Get("Authorization") != "" {
+				t.Error("the reader token was sent to the git side")
+			}
+			io.WriteString(w, advert)
+			return
+		}
+		br := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/repos/eleven/messenger/branches/"), "/ledger")
+		reads[br]++
+		var entries []map[string]any
+		if br == "pq-carry" && r.URL.Query().Get("before") == "" {
+			entries = []map[string]any{{"id": "f1", "type": "prompt", "ts": "2026-12-03T10:00:00Z", "session": "b1", "author": "paul@example.com", "text": "Carry the PQ keys"}}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"entries": entries})
+	}))
+	defer hub.Close()
+	s := newTestStatus(t)
+	s.cfg.amadanURL, s.cfg.amadanRepo, s.cfg.amadanToken = hub.URL, "eleven/messenger", "reader-token"
+	s.cfg.handles["paul@example.com"] = "Paul Campbell"
+	if err := s.pollAmadan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := get(t, s, "/prompts"); !strings.Contains(body, "Carry the PQ keys") {
+		t.Error("a feature-branch prompt did not reach the page")
+	}
+	if reads["main"] == 0 || reads["pq-carry"] == 0 || reads["pq-carry^{}"] != 0 {
+		t.Fatalf("reads %v", reads)
+	}
+	// Unmoved refs are not read again; a moved one is.
+	before := map[string]int{"main": reads["main"], "pq-carry": reads["pq-carry"]}
+	if err := s.pollAmadan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if reads["main"] != before["main"] || reads["pq-carry"] != before["pq-carry"] {
+		t.Fatalf("unmoved refs read again: %v", reads)
+	}
+	mu.Lock()
+	advert = strings.Replace(advert, strings.Repeat("2", 40), strings.Repeat("a", 40), 1)
+	mu.Unlock()
+	if err := s.pollAmadan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if reads["pq-carry"] == before["pq-carry"] || reads["main"] != before["main"] {
+		t.Fatalf("moved ref not re-read (or unmoved one was): %v", reads)
+	}
+}
+
+func TestParseLedgerRefs(t *testing.T) {
+	got, err := parseLedgerRefs([]byte(pktAdvert("refs/heads/main", "refs/amadan/ledger/feature/x")))
+	if err != nil || len(got) != 1 || got["feature/x"] == "" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	for _, bad := range []string{"", `{"entries":[]}`, "00ff short", "0000"} {
+		if _, err := parseLedgerRefs([]byte(bad)); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
 	}
 }
 
