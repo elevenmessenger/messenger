@@ -1,0 +1,7 @@
+{
+  "date": "2026-11-24",
+  "operator": "Paul Campbell",
+  "window": "09:22–09:24 UTC",
+  "why": "Read-only: read the cloud service's logs to check whether plan, quota and replication updates still reach spaces now hosted on Carloku",
+  "refs": []
+}
