@@ -116,7 +116,7 @@ export async function runRegister(prefetched, { allowNoPrf = false } = {}) {
     prf = prfOutputOf(assertion);
   }
   if (!prf && allowNoPrf) return { token: fin.token, credId: fin.credential_id, prf: null, proof: fin.proof };
-  if (!prf) throw new Error("no PRF output from this passkey");
+  if (!prf) throw new Error("This passkey can't unlock your saved spaces in this browser. Try your device's own passkeys, or another way to unlock.");
   // proof: register/finish answers exactly like login/finish (finishCeremony),
   // so a fresh ceremony proof rides along for immediate gated ops.
   return { token: fin.token, credId: fin.credential_id, prf, proof: fin.proof };

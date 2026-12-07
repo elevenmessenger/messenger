@@ -290,7 +290,7 @@ const lockedSeen = {};
 function passkeyError(e, action) {
   const name = (e && e.name) || "";
   const msg = (e && e.message) || "";
-  if (msg === "no-prf") return "This passkey manager can't protect a vault (no PRF support) — try the browser's own passkeys.";
+  if (msg === "no-prf") return "This passkey manager can't lock a vault. Try the browser's own passkeys.";
   if (name === "NotAllowedError") return `${action} cancelled.`; // dismissed or timed out
   console.error("vault: passkey ceremony failed", e);
   if (name === "SecurityError") return `Passkeys can't run on this address (${location.origin}). Open the app over https or http://localhost — not an IP like 127.0.0.1.`;
