@@ -42,29 +42,31 @@ func NoCache(next http.Handler) http.Handler {
 // interpreted the way the file server will: relative to fsys, after any
 // http.StripPrefix. Directories and missing files get no ETag.
 func Handler(fsys fs.FS, next http.Handler) http.Handler {
-	var tags sync.Map // cleaned path → `"<hash>"`, or "" for no tag
+	var files sync.Map // cleaned path → *entry
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-		tag, ok := tags.Load(name)
+		v, ok := files.Load(name)
 		if !ok {
-			tag = tagFor(fsys, name)
-			tags.Store(name, tag)
+			v, _ = files.LoadOrStore(name, newEntry(fsys, name))
 		}
-		if t := tag.(string); t != "" {
-			w.Header().Set("ETag", t)
+		e := v.(*entry)
+		if e.gzip != nil {
+			// Caches must key on Accept-Encoding whichever form they get.
+			w.Header().Add("Vary", "Accept-Encoding")
+			if acceptsGzip(r) {
+				e.serveGzip(w, r)
+				return
+			}
+		}
+		if e.tag != "" {
+			w.Header().Set("ETag", e.tag)
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func tagFor(fsys fs.FS, name string) string {
-	if name == "" {
-		return "" // the directory root
-	}
-	b, err := fs.ReadFile(fsys, name)
-	if err != nil {
-		return "" // missing, or a directory: let the file server answer
-	}
+// tagOf is the content-hash ETag for a file's bytes.
+func tagOf(b []byte) string {
 	sum := sha256.Sum256(b)
 	return `"` + hex.EncodeToString(sum[:12]) + `"`
 }
