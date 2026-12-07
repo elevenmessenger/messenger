@@ -243,6 +243,17 @@ next adoption pass — measured at roughly 15 seconds from `promote` to the new
 `build` in `/api/version`, not the hourly worst case.
 `carlos rollback -app eleven <channel> <older-version>` points a channel back.
 
+🤖 **Edge copies of `/s/` (2026-12-07).** `./deploy/ops carloku deploy` ships
+each space release with `--assets /s/` (home's with `--assets /v/`), so the
+edges keep copies of the immutable versioned modules. Without them, a cold
+chat-page load on a backhaul-routed space sent ~90 module fetches across the
+hop at once, and the edge's 64-in-flight cap answered some of them `503
+backhaul-busy`, which stops the page booting. Measured on proving: copying
+off, 2 of 3 cold loads broke; on, 0 of 8. The edge fills at most 4 files per
+app at a time and serves the rest straight through, so a new version's
+copies build up over the first few loads. `carlos assets status|purge` and
+`carlos instances set-assets <host> off|on` inspect and control it.
+
 ### Adding another space
 
 ```sh
