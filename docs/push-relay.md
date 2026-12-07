@@ -118,14 +118,14 @@ there; the relay still persists no push traffic.
 🤖 **Provisioning is one verb: `./deploy/ops homepush`.** The relay must run
 a build containing #1569 *before* home is configured — an older relay
 treats `"approval": true` as an ordinary push with an empty blob and shows
-an empty "New message" banner. The relay and home both converge from the
-release feed's control channel (edge by default, no bake window), so
-`ops publish` + `ops ship` deploys both; `ops homepush status` checks the
-relay's binary sha against the signed feed, and `configure` refuses until
-it's new enough. `configure` (own terminal) then mints home's token here
+an empty "New message" banner. The relay and home both run on Carloku
+(`ops carloku deploy push|home`); `ops homepush status` reads the relay's
+build from its public `/healthz`, and `configure` refuses until it
+contains #1569. `configure` (own terminal) then mints home's token here
 under the label `home` (`home.dev` for the dev home, so each can be
-revoked alone), adds the VAPID pair, installs home's env and restarts it;
-`verify` confirms home logged both "approval pushes …" lines.
+revoked alone), adds the VAPID pair, writes home's Carloku bundle from the
+vault and restarts it; `verify` confirms home's public `/api/push/config`
+reports both transports on.
 
 ## Admin surface (mint / list / revoke tokens)
 

@@ -2,7 +2,7 @@
 # 🤖 ops homepush — approval pushes for the home server (#1569): the
 # "Approve a new device?" ping to a person's other devices.
 #
-#   ./deploy/ops homepush status [--no-ssh]        # read-only: is it on? is the relay ready?
+#   ./deploy/ops homepush status                   # read-only: is it on? is the relay ready?
 #   ./deploy/ops homepush configure [--dev] [--rotate] [--rotate-vapid]
 #                                                   # OWN TERMINAL ONLY (Bitwarden unlock)
 #   ./deploy/ops homepush verify [--dev]            # did the last restart bring both transports up?
@@ -21,15 +21,16 @@
 # What this encodes that prose used to carry:
 #   - The RELAY must run a build with #1569 before home is configured: an older
 #     relay turns the approval ping into an empty "New message" banner. The
-#     relay (like home) converges from the release feed's control channel
-#     (edge, no bake window) — `ops publish` then `ops ship`. Every verb here
-#     checks the relay's binary sha against the signed feed and refuses
-#     `configure` until it's new enough.
-#   - Production values live in the Bitwarden "home.env" note — the complete
-#     copy of /data/home.env (deploy/vault-items.sh). lchat-env-install
-#     REPLACES the whole file, so new lines are MERGED into the note, the note
-#     is written FIRST, and the box is installed from what the vault then
-#     returns. The relay admin token comes from the "push.env" note.
+#     relay and home both run on Carloku (apps eleven-push, eleven-home); the
+#     relay's public /healthz names its build, and every verb here checks
+#     that build contains #1569 and refuses `configure` until it does.
+#   - Production values live in the Bitwarden "home.env" note — home's whole
+#     env (deploy/vault-items.sh). New lines are MERGED into the note, the
+#     note is written FIRST, and home's Carloku bundle is then written from
+#     what the vault returns by `ops carloku service env home --apply` (the
+#     one verb that knows which keys are sealed), then home is restarted
+#     (`carlos restart`). The relay admin token comes from the "push.env"
+#     note.
 #   - The dev home (Dublin only — Helsinki runs no home) keeps the dev
 #     convention: its env lives on the box only, never vaulted (dev secrets
 #     die with the box, like `ops dev rebuild`'s). Dublin has full sudo, so the
@@ -42,20 +43,22 @@
 #     A configure that minted something revokes the label's OLDER relay
 #     tokens only after home is confirmed up on the new one.
 #   - Never a half-applied change: if home doesn't come up on the new env,
-#     the box AND the vault note go back to the previous content and the
+#     the vault note AND home's bundle go back to the previous content (keys
+#     this run added are unset, since the bundle verb only sets) and the
 #     just-minted token is revoked.
 #   - No secret is ever printed, put on a command line, or written to local
 #     disk: values live in shell variables and move through pipes into
 #     builtins (printf), curl's config-on-stdin (-K -), jq's env.*, bw's
-#     stdin, and ssh's stdin. Output is variable NAMES and yes/no only.
+#     stdin, `carlos secrets set`'s stdin (inside the bundle verb), and ssh's
+#     stdin (dev). Output is variable NAMES and yes/no only.
 #   - configure refuses to run without a terminal or inside an agent shell
 #     (CLAUDECODE): the Bitwarden unlock and the values belong in the
 #     operator's own terminal, and agent transcripts are public.
 #     (LCHAT_HOMEPUSH_TEST lifts that guard for test/ops-homepush.test.mjs,
 #     which drives the verb against stub bw/ssh/curl/go — nothing real.)
 #
-# Box SSH sessions (status's relay check, configure, verify) incur a why-entry
-# in the public access ledger: `ops ledger "…"` drafts it.
+# Production needs no SSH. The dev verbs SSH to the Dublin box, and that
+# session incurs a why-entry in the public access ledger: `ops ledger "…"`.
 set -eu
 
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -68,15 +71,15 @@ root="$(CDPATH= cd -- "$here/.." && pwd)"
 RELAY_URL="${LCHAT_HOMEPUSH_RELAY_URL:-https://push.elevenmessenger.com}"
 PROD_HOME_URL="${LCHAT_HOMEPUSH_HOME_URL:-https://home.elevenmessenger.com}"
 DEV_HOME_URL="${LCHAT_HOMEPUSH_DEV_HOME_URL:-https://home.dev.elevenmessenger.com}"
-# Production home and the push relay both run on the router box (ssh alias
-# from ~/.ssh/config, like LCHAT_BOXES).
-HOME_BOX="${LCHAT_HOME_BOX:-elevenbox}"
-PUSH_BOX="${LCHAT_PUSH_BOX:-$HOME_BOX}"
+# Production home runs on Carloku: app eleven-home, config bundle "home".
+CARLOKU_ACCOUNT="${CARLOKU_ACCOUNT:-eleven}"
+HOME_APP=eleven-home
+HOME_BUNDLE=home
+# The verb that writes home's bundle from the note (overridable for tests).
+SERVICE_SH="${LCHAT_HOMEPUSH_SERVICE_SH:-$here/ops-carloku-service.sh}"
 # The Dublin dev box — same defaults as ops-dev.sh.
 BOX_IE="${LCHAT_DEV_BOX_IE:-ubuntu@54.154.95.205}"
 KEY_IE="$HOME/.ssh/eleven-dev-box"
-RELEASES_REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
-MANIFEST_URL="https://github.com/$RELEASES_REPO/releases/download/server/manifest.json"
 # The merge commit of #1569 (approval pushes). A relay build that doesn't
 # contain it answers {"approval":true} with an empty "New message" push.
 MIN_COMMIT=26089423
@@ -90,23 +93,23 @@ need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required${2:+ ($2)}"; }
 
 usage() {
   cat >&2 <<'EOF'
-usage: ops homepush status [--no-ssh]
+usage: ops homepush status
        ops homepush configure [--dev] [--rotate] [--rotate-vapid]   (own terminal only)
        ops homepush verify [--dev]
 
   status     read-only: production + dev home (iPhone/browser pushes on or off,
              from home's public /api/push/config) and whether the push relay's
-             build includes #1569. --no-ssh skips the relay check.
+             build (its public /healthz) includes #1569.
   configure  mint home's relay token + VAPID pair (only what's missing),
-             merge them into home's env, install, restart lchat-home, verify.
-             Production: via the Bitwarden "home.env" note. --dev: the Dublin
-             dev home, on-box. --rotate re-mints the relay token;
+             merge them into home's env, restart home, verify. Production:
+             the Bitwarden "home.env" note, then home's Carloku bundle.
+             --dev: the Dublin dev home, on-box. --rotate re-mints the relay token;
              --rotate-vapid re-mints the VAPID pair (breaks browser
              subscriptions until people turn notifications on again).
-  verify     the running home logged both "approval pushes …" lines and
-             reports both transports on.
+  verify     the running home reports both transports on (--dev: and its
+             log has both "approval pushes …" lines).
 
-Order: the relay first (ops publish, then ops ship), then configure.
+Order: the relay on a build with #1569 first, then configure.
 EOF
   exit 2
 }
@@ -117,7 +120,6 @@ cmd="${1:-}"
 target=prod
 rotate_relay=no
 rotate_vapid=no
-no_ssh=no
 while [ $# -gt 0 ]; do
   case "$1" in
     --dev)
@@ -128,7 +130,7 @@ while [ $# -gt 0 ]; do
       esac ;;
     --rotate) rotate_relay=yes ;;
     --rotate-vapid) rotate_vapid=yes ;;
-    --no-ssh) no_ssh=yes ;;
+    --no-ssh) ;; # accepted for old habits: status no longer uses SSH
     -h|--help) usage ;;
     *) say "ops homepush: unknown argument $1"; usage ;;
   esac
@@ -139,18 +141,22 @@ done
 label_for() { if [ "$1" = dev ]; then echo home.dev; else echo home; fi; }
 url_for() { if [ "$1" = dev ]; then echo "$DEV_HOME_URL"; else echo "$PROD_HOME_URL"; fi; }
 
-# on_box <prod|dev> <remote command> — run one command on the box that runs
-# that home. Production is an operator account (the sudoers allowlist); the
-# Dublin dev box is the shared ubuntu account with full sudo.
+# on_box dev <remote command> — run one command on the Dublin dev box (the
+# shared ubuntu account, full sudo). Production home has no box: it's on
+# Carloku, reached only through carlos.
 on_box() {
-  if [ "$1" = dev ]; then
-    shift
-    if [ -f "$KEY_IE" ]; then ssh -i "$KEY_IE" -o ConnectTimeout=10 -o BatchMode=yes "$BOX_IE" "$@"
-    else ssh -o ConnectTimeout=10 -o BatchMode=yes "$BOX_IE" "$@"; fi
-  else
-    shift
-    ssh -o ConnectTimeout=10 -o BatchMode=yes "$HOME_BOX" "$@"
-  fi
+  [ "$1" = dev ] || die "internal: production home has no box (it runs on Carloku)"
+  shift
+  if [ -f "$KEY_IE" ]; then ssh -i "$KEY_IE" -o ConnectTimeout=10 -o BatchMode=yes "$BOX_IE" "$@"
+  else ssh -o ConnectTimeout=10 -o BatchMode=yes "$BOX_IE" "$@"; fi
+}
+
+# write_bundle — production home's Carloku bundle from the note, then a
+# restart of the routes that read it (a bundle change reaches nothing until
+# they cycle).
+write_bundle() {
+  "$SERVICE_SH" env home --apply >&2 \
+    && carlos restart --account "$CARLOKU_ACCOUNT" --app "$HOME_APP" --environment "$HOME_BUNDLE" >&2
 }
 
 # push_config <home-url> — what the RUNNING home offers, from its public
@@ -170,17 +176,12 @@ push_config() {
     (if (.web_key // "") != "" then "on" else "off" end)' 2>/dev/null || echo unreachable
 }
 
-# relay_version — which release the relay box's /opt/lchat/push is, by its
-# sha256 against the signed feed's channel heads. Prints the version, or
-# "unreachable" / "unrecognised" (older than every channel head, or a
-# hand-placed binary).
+# relay_version — the relay's build, from its public /healthz ("ok <sha>").
+# Prints the commit, or "unreachable" / "unrecognised" (a build stamped with
+# something that isn't a commit).
 relay_version() {
-  sha="$(ssh -o ConnectTimeout=10 -o BatchMode=yes "$PUSH_BOX" 'sha256sum /opt/lchat/push' 2>/dev/null | awk '{print $1}')" || sha=""
-  [ -n "$sha" ] || { echo unreachable; return; }
-  ver="$(curl -fsSL --max-time 30 "$MANIFEST_URL" 2>/dev/null | jq -r --arg s "$sha" '
-      .payload | @base64d | fromjson | [.channels | to_entries[] | .value
-      | select(.services.push.sha256 == $s or .services.push.arm64_sha256 == $s)
-      | .version] | first // empty' 2>/dev/null)" || ver=""
+  body="$(curl -fsS --max-time 15 "$RELAY_URL/healthz" 2>/dev/null)" || { echo unreachable; return; }
+  ver="$(printf '%s' "$body" | sed -n 's/^ok \([0-9a-f]\{7,40\}\)$/\1/p')"
   echo "${ver:-unrecognised}"
 }
 
@@ -200,8 +201,7 @@ relay_ready_or_die() {
   fi
   say "ops homepush: the push relay is not ready (build: $ver) — an older relay turns"
   say "  approval pings into empty \"New message\" pushes. Deploy it first:"
-  say "    ./deploy/ops publish \"…\"   # from a main that contains #1569 (edge — no bake window)"
-  say "    ./deploy/ops ship           # the relay + home converge from edge"
+  say "    ./deploy/ops carloku deploy push   # from a main that contains #1569"
   say "  then re-run: ./deploy/ops homepush status"
   exit 1
 }
@@ -217,10 +217,21 @@ journal_report() {
     | grep -E 'approval pushes to the iPhone app via|approval pushes to browsers \(Web Push\) on|need BOTH|approval push\[' || true
 }
 
-# verify_target <prod|dev> — poll up to ~30s: unit active, both log lines in
-# this invocation, both transports on at the public endpoint.
+# verify_target <prod|dev> — poll until both transports are on at the public
+# endpoint. Production (Carloku) has only that to go on, so it waits up to
+# ~60s for the restarted routes; dev also wants the unit active and both log
+# lines in this invocation (~30s).
 verify_target() {
   t="$1"; url="$(url_for "$t")"
+  if [ "$t" = prod ]; then
+    i=0
+    while [ $i -lt 20 ]; do
+      i=$((i + 1))
+      sleep 3
+      [ "$(push_config "$url")" = "on on" ] && return 0
+    done
+    return 1
+  fi
   i=0
   while [ $i -lt 10 ]; do
     i=$((i + 1))
@@ -370,14 +381,9 @@ status)
       *)        echo "$t home ($url): unreachable" ;;
     esac
   done
-  if [ "$no_ssh" = yes ]; then
-    echo "relay: not checked (--no-ssh)"
-  else
-    ver="$(relay_version)"
-    if has_min_commit "$ver"; then echo "relay ($PUSH_BOX): build $ver — includes approval pushes (#1569)"
-    else echo "relay ($PUSH_BOX): build $ver — NOT ready for approval pushes; ops publish + ops ship first"; fi
-    echo "note: the relay check opened an operator SSH session — ledger why-entry: ops ledger \"…\""
-  fi
+  ver="$(relay_version)"
+  if has_min_commit "$ver"; then echo "relay ($RELAY_URL): build $ver — includes approval pushes (#1569)"
+  else echo "relay ($RELAY_URL): build $ver — NOT ready for approval pushes; ops carloku deploy push first"; fi
   ;;
 
 verify)
@@ -385,23 +391,30 @@ verify)
   if verify_target "$target"; then
     echo "$target home: approval pushes live (iPhone via the relay, browsers via Web Push)"
   else
-    say "ops homepush: $target home is not reporting both transports live. This run's log:"
-    journal_report "$target" | sed 's/^/    /' >&2
+    say "ops homepush: $target home is not reporting both transports live."
+    if [ "$target" = dev ]; then
+      say "  this run's log:"
+      journal_report "$target" | sed 's/^/    /' >&2
+    else
+      say "  its log: carlos logs --account $CARLOKU_ACCOUNT --app $HOME_APP"
+    fi
     say "  state: $(push_config "$(url_for "$target")") (iPhone browser) at $(url_for "$target")/api/push/config"
     exit 1
   fi
-  echo "note: this opened an operator SSH session — ledger why-entry: ops ledger \"…\""
+  [ "$target" = prod ] || echo "note: this opened an operator SSH session — ledger why-entry: ops ledger \"…\""
   ;;
 
 configure)
   own_terminal_or_die
-  need curl; need jq; need ssh; need perl
+  need curl; need jq; need perl
+  if [ "$target" = dev ]; then need ssh
+  else need carlos "brew install carlosframework/tap/carlos, or ~/bin/carlos"; fi
   echo "ops homepush: configuring the $target home ($(url_for "$target"))"
   relay_ready_or_die
   # Home itself must be a #1569 build, or the restart can't bring pushes up.
   if [ "$(push_config "$(url_for "$target")")" = absent ]; then
     if [ "$target" = dev ]; then die "the dev home predates approval pushes — first: ./deploy/ops dev deploy --home (from main)"
-    else die "home predates approval pushes — it converges with the relay: ./deploy/ops publish, then ./deploy/ops ship"; fi
+    else die "home predates approval pushes — deploy it first: ./deploy/ops carloku deploy home"; fi
   fi
   # Production reads home's env from the vault; the dev home only needs the
   # vault when it mints a relay token (the admin token lives in push.env).
@@ -457,23 +470,39 @@ LCHAT_PUSH_RELAY_TOKEN=$new_relay_token"
   fi
 
   # On any failure from here, put everything back the way it was.
-  # rollback <why>. The box is only restored if it was touched.
+  # rollback <why>. The note goes back first: production's bundle is then
+  # rewritten FROM it. The box/bundle is only restored if it was touched.
   box_touched=no
   rollback() {
     say "ops homepush: $1 — rolling back"
-    if [ "$box_touched" = no ]; then :
-    elif [ "$target" = prod ]; then
-      printf '%s\n' "$old_env" | on_box prod sudo -n /usr/local/sbin/lchat-env-install home >/dev/null \
-        && on_box prod sudo -n /usr/local/sbin/lchat-svc restart lchat-home \
-        && say "  box env restored, lchat-home restarted" || say "  COULD NOT restore /data/home.env — reinstall it from the vault note"
-    else
-      on_box dev "sudo sh -c 'mv /data/home.env.homepush-prev /data/home.env && systemctl restart lchat-home'" \
-        && say "  dev env restored, lchat-home restarted" || say "  COULD NOT restore the dev env (/data/home.env.homepush-prev)"
-    fi
     if [ "${note_written:-no}" = yes ]; then
       bw_run 30 get item "$hid" | OPS_NOTES="$old_env" jq '.notes = env.OPS_NOTES' \
         | bw encode | bw_run_stdin 60 edit item "$hid" >/dev/null \
         && say "  vault note restored" || say "  COULD NOT restore the '$BW_ITEM_HOME_ENV' note — restore its previous content by hand"
+    fi
+    if [ "$box_touched" = no ]; then :
+    elif [ "$target" = prod ]; then
+      # The bundle verb only SETS keys, so a pair this run added is unset by
+      # hand (each half where it lives: public → env, sealed → secrets); a
+      # rotated value goes back to the note's old one.
+      C="--account $CARLOKU_ACCOUNT --app $HOME_APP --environment $HOME_BUNDLE"
+      if [ "$has_relay" = no ]; then
+        # shellcheck disable=SC2086 # C is word-split on purpose
+        carlos env unset $C LCHAT_PUSH_RELAY_URL >/dev/null 2>&1 || true
+        # shellcheck disable=SC2086
+        carlos secrets unset $C LCHAT_PUSH_RELAY_TOKEN >/dev/null 2>&1 || true
+      fi
+      if [ "$has_vapid" = no ]; then
+        # shellcheck disable=SC2086
+        carlos env unset $C LCHAT_HOME_VAPID_PUBLIC_KEY >/dev/null 2>&1 || true
+        # shellcheck disable=SC2086
+        carlos secrets unset $C LCHAT_HOME_VAPID_PRIVATE_KEY >/dev/null 2>&1 || true
+      fi
+      write_bundle && say "  home's bundle restored and restarted" \
+        || say "  COULD NOT restore home's bundle — run: ./deploy/ops carloku service env home --apply"
+    else
+      on_box dev "sudo sh -c 'mv /data/home.env.homepush-prev /data/home.env && systemctl restart lchat-home'" \
+        && say "  dev env restored, lchat-home restarted" || say "  COULD NOT restore the dev env (/data/home.env.homepush-prev)"
     fi
     [ -z "$minted_id" ] || revoke_ids "$minted_id"
     exit 1
@@ -491,13 +520,11 @@ LCHAT_PUSH_RELAY_TOKEN=$new_relay_token"
       note_written=yes
       echo "  vault note '$BW_ITEM_HOME_ENV' updated"
     fi
-    # Install exactly what the vault now holds — box == vault, always.
+    # The bundle is written from what the vault now holds — bundle == vault.
     installed="$(note_text "$hid")"
     [ "$installed" = "$new_env" ] || rollback "the vault note didn't read back as written"
     box_touched=yes
-    printf '%s\n' "$installed" | on_box prod sudo -n /usr/local/sbin/lchat-env-install home >/dev/null \
-      || rollback "installing /data/home.env failed"
-    on_box prod sudo -n /usr/local/sbin/lchat-svc restart lchat-home || rollback "restarting lchat-home failed"
+    write_bundle || rollback "writing home's Carloku bundle or restarting it failed"
   else
     merge_script='set -eu
 f=/data/home.env
@@ -515,14 +542,14 @@ mv "$t" "$f"'
       || rollback "merging into the dev /data/home.env failed"
     on_box dev 'sudo systemctl restart lchat-home' || rollback "restarting lchat-home failed"
   fi
-  echo "  lchat-home restarted — waiting for both transports"
+  echo "  home restarted — waiting for both transports"
 
   # 4. Confirm, then retire superseded tokens.
   verify_target "$target" || rollback "home did not come up with both transports on the new env"
   [ "$target" = dev ] && on_box dev 'sudo rm -f /data/home.env.homepush-prev' || true
   revoke_superseded
   echo "ops homepush: $target home — approval pushes live (iPhone via the relay, browsers via Web Push)"
-  echo "note: this opened operator SSH sessions — ledger why-entry: ops ledger \"…\""
+  [ "$target" = prod ] || echo "note: this opened operator SSH sessions — ledger why-entry: ops ledger \"…\""
   ;;
 
 ""|-h|--help|help) usage ;;
