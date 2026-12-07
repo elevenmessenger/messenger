@@ -395,7 +395,9 @@ async function requestSpace() {
   // 🤖 An address-only stub: no name yet (it's born nameless), and never the
   // address standing in for one — the list shows "Unnamed space" until the
   // enrolment entry merges the real name over it.
-  vault.obj.servers.push({ url });
+  // 🤖 …carrying its one-time setup link until enrolment replaces the entry
+  // (serverlist.js pendingSetup), so the list can still finish setting it up.
+  vault.obj.servers.push(reply.setup_link ? { url, setup: reply.setup_link, setupAt: Date.now() } : { url });
   vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
   try {
     await verbs.saveVault();
@@ -452,7 +454,7 @@ export async function claimPaidCreate(session, region) {
     if (!res.ok) throw new Error(reply.message || reply.error || `Couldn't finish the setup (HTTP ${res.status}).`);
     const url = reply.url;
     vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== url);
-    vault.obj.servers.push({ url }); // address-only stub — see requestSpace
+    vault.obj.servers.push(reply.setup_link ? { url, setup: reply.setup_link, setupAt: Date.now() } : { url }); // see requestSpace
     vault.obj.removed = clearTombstone(vault.obj.removed, url);
     try { await verbs.saveVault(); } catch { /* the space exists; the entry lands on the next save */ }
     clearPendingCreate();
@@ -581,7 +583,7 @@ function showNewSpaceResult(setupLink) {
     const note = document.createElement("p");
     note.className = "sub";
     note.style.marginTop = "12px";
-    note.textContent = "This one-time link is only for you.";
+    note.textContent = "This one-time link is only for you. It stays in your list until the space is set up.";
     body.append(a, note);
   } else {
     // No setup link (mint failed) — deliberately not the bare instance URL, which

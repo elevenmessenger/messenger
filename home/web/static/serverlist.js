@@ -281,3 +281,18 @@ export function deleteArmMatches(typed, phrase) {
   const want = armKey(phrase);
   return want !== "" && armKey(typed) === want;
 }
+
+// 🤖 pendingSetup: a space this account created but hasn't set up yet keeps
+// its one-time setup link in its (end-to-end encrypted) entry, so closing
+// the "ready" screen never strands the space (review P0-2). Returns the link
+// to open — with ?src=home, like the ready screen's — or "" once the entry
+// has its credentials (enrolment replaced it), the link is older than the
+// reaper's window, or there's none.
+export const SETUP_LINK_DAYS = 14;
+export function pendingSetup(entry, now = Date.now()) {
+  if (!entry || typeof entry.setup !== "string" || !entry.setup) return "";
+  if (entry.credentials) return "";
+  if (typeof entry.setupAt === "number" && now - entry.setupAt > SETUP_LINK_DAYS * 86400000) return "";
+  if (!/^https:\/\/[^/#?]+\/join\/setup#/.test(entry.setup) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/join\/setup#/.test(entry.setup)) return "";
+  return entry.setup.replace("/join/setup#", "/join/setup?src=home#");
+}

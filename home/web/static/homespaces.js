@@ -11,7 +11,7 @@
 import {
   partitionServers, partitionArchived, setArchived, spaceRestoreURL,
   toggleStar, moveInGroup, orderServers, filterServers, spaceDetails,
-  spaceHost as hostOf, spaceLabel as labelOf,
+  spaceHost as hostOf, spaceLabel as labelOf, pendingSetup,
 } from "/static/serverlist.js";
 import { vault, provisioned, billingEnabled } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
@@ -247,11 +247,15 @@ function serverRow(s, sortable) {
   // straight back here; restore.js reuses this tab's unlocked home session.
   name.href = spaceRestoreURL(s.url);
   name.textContent = labelOf(s);
+  // 🤖 Created here but not set up yet: the row finishes setting it up.
+  const setup = pendingSetup(s);
+  if (setup) name.href = setup;
   // Spaces go by name here — the address stays off the row. 🤖 It survives
   // only on TWINS (two "Family"s, several unnamed), as a quiet visible line
   // (not a tooltip: touch and screen readers need it too) — the one thing
   // that tells them apart (serverlist.js spaceDetails).
   main.append(name);
+  if (setup) main.append(detailLine("Not set up yet. Open it to finish."));
   const twin = twinDetail(s);
   if (twin) main.append(detailLine(twin));
 

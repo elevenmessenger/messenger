@@ -341,5 +341,21 @@ await test("deleteArmPhrase/deleteArmMatches: type the name, forgivingly; else '
   assert.ok(deleteArmMatches("Delete", "delete"));
 });
 
+// 🤖 pendingSetup: a created-but-not-set-up space keeps its setup link
+// (review P0-2) until enrolment replaces the entry or the link ages out.
+{
+  const { pendingSetup, SETUP_LINK_DAYS } = await import("../web/static/serverlist.js");
+  const now = 1_800_000_000_000;
+  const link = "https://cnz.11ch.at/join/setup#SECRET";
+  assert.equal(pendingSetup({ url: "https://cnz.11ch.at", setup: link, setupAt: now }, now),
+    "https://cnz.11ch.at/join/setup?src=home#SECRET");
+  assert.equal(pendingSetup({ url: "u", setup: link, setupAt: now, credentials: { token: "t" } }, now), "", "set up: no link");
+  assert.equal(pendingSetup({ url: "u", setup: link, setupAt: now - (SETUP_LINK_DAYS + 1) * 86400000 }, now), "", "aged out");
+  assert.equal(pendingSetup({ url: "u", setup: "javascript:alert(1)#x", setupAt: now }, now), "", "only a real setup link");
+  assert.equal(pendingSetup({ url: "u", setup: "https://evil.example/elsewhere#x", setupAt: now }, now), "");
+  assert.equal(pendingSetup({ url: "u" }, now), "");
+  console.log("pendingSetup: ok");
+}
+
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);
