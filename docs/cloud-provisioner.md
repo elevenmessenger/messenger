@@ -660,6 +660,13 @@ one new account create one space. Design in `home/spaceinvite.go`:
   `home.env` note, then the box, restarts home, confirms; rolls both back
   if home doesn't come up) and then `./deploy/ops spaceinvite mint Maya`
   per invite. Both run in the operator's own terminal.
+- **Shared invites ("side doors")**: `./deploy/ops spaceinvite mint --uses N`
+  (2–50) signs a use count into the code (version 2). Up to N new accounts
+  can each make one space with the same link: a meetup, a class, a
+  newsletter. Home claims seats `<nonce>`, `<nonce>.1` … `<nonce>.N-1` in
+  order with the same write-once record, so the stores need nothing new and
+  a single-use code is just seat 0. A shared link takes no `#Name`; its
+  page reads "You're invited to start a space".
 - Unset key = feature off: the landing page says this home doesn't create
   spaces, and the gate is unchanged.
 

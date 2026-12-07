@@ -30,15 +30,15 @@ func TestSpaceInviteMintVerify(t *testing.T) {
 	if len(code) > 64 {
 		t.Errorf("code is %d chars — keep links short", len(code))
 	}
-	nonce, _, err := s.verify(code, now)
+	nonce, _, _, err := s.verify(code, now)
 	if err != nil || nonce == "" {
 		t.Fatalf("verify: %q %v", nonce, err)
 	}
 	other, _ := s.mint(now.Add(time.Hour))
-	if n2, _, _ := s.verify(other, now); n2 == nonce {
+	if n2, _, _, _ := s.verify(other, now); n2 == nonce {
 		t.Error("two invites share a nonce")
 	}
-	if _, _, err := s.verify(code, now.Add(2*time.Hour)); err != errSpaceInviteExpired {
+	if _, _, _, err := s.verify(code, now.Add(2*time.Hour)); err != errSpaceInviteExpired {
 		t.Errorf("past expiry: %v", err)
 	}
 	// Any tampering (payload or mac) fails closed.
@@ -51,17 +51,17 @@ func TestSpaceInviteMintVerify(t *testing.T) {
 		return s[:i] + string(c) + s[i+1:]
 	}
 	for _, bad := range []string{flip(head, 3) + "." + tail, head + "." + flip(tail, 3), head, "", "x.y"} {
-		if _, _, err := s.verify(bad, now); err == nil {
+		if _, _, _, err := s.verify(bad, now); err == nil {
 			t.Errorf("tampered %q verified", bad)
 		}
 	}
 	// A different key's code is just invalid.
 	other2, _ := newSpaceInviteSigner(base64.StdEncoding.EncodeToString([]byte("ffffffffffffffffffffffffffffffff")))
-	if _, _, err := other2.verify(code, now); err == nil {
+	if _, _, _, err := other2.verify(code, now); err == nil {
 		t.Error("another key's signer accepted the code")
 	}
 	var nilSigner *spaceInviteSigner
-	if _, _, err := nilSigner.verify(code, now); err == nil {
+	if _, _, _, err := nilSigner.verify(code, now); err == nil {
 		t.Error("feature off: every invite must be invalid")
 	}
 	if s, err := newSpaceInviteSigner(""); s != nil || err != nil {
@@ -162,5 +162,65 @@ func TestSpaceInviteCheckAndPage(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
 		t.Errorf("/s/<code> = %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+}
+
+// 🤖 A shared invite ("side door", -uses N): the count is signed in, a v1
+// code still reads as one use, and N accounts each get exactly one seat.
+func TestSharedSpaceInvite(t *testing.T) {
+	s := testSpaceInviteSigner(t)
+	now := time.Now()
+	one, _ := s.mint(now.Add(time.Hour))
+	if _, _, uses, err := s.verify(one, now); err != nil || uses != 1 {
+		t.Fatalf("single-use code: uses=%d err=%v", uses, err)
+	}
+	three, err := s.mintUses(now.Add(time.Hour), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, uses, err := s.verify(three, now); err != nil || uses != 3 {
+		t.Fatalf("shared code: uses=%d err=%v", uses, err)
+	}
+	if _, err := s.mintUses(now, 0); err == nil {
+		t.Error("0 uses minted")
+	}
+	if _, err := s.mintUses(now, spaceInviteMaxUses+1); err == nil {
+		t.Error("over the cap minted")
+	}
+	// Raising the count breaks the signature.
+	head, tail, _ := strings.Cut(three, ".")
+	p, _ := base64.RawURLEncoding.DecodeString(head)
+	p[5] = 40
+	if _, _, _, err := s.verify(base64.RawURLEncoding.EncodeToString(p)+"."+tail, now); err == nil {
+		t.Error("a raised use count verified")
+	}
+
+	ts, srv := newTestServer(t)
+	srv.spaceInvites = s
+	cloud, _, _ := fakeCloud(t, http.StatusCreated, map[string]any{
+		"host": "h.example.com", "url": "https://h.example.com",
+		"setup_link": "https://h.example.com/join/setup#S",
+	})
+	srv.cloud = newCloudProvisioner(cloud.URL, "caller-token")
+	two, _ := s.mintUses(time.Now().Add(time.Hour), 2)
+	body, _ := json.Marshal(map[string]string{"invite": two})
+	_, aTok := seedUser(t, srv)
+	_, bTok := seedUser(t, srv)
+	_, cTok := seedUser(t, srv)
+	for _, step := range []struct {
+		who  string
+		tok  string
+		want int
+	}{
+		{"first", aTok, http.StatusCreated},
+		{"first again", aTok, http.StatusCreated}, // a retry keeps its seat
+		{"second", bTok, http.StatusCreated},
+		{"second again", bTok, http.StatusCreated},
+		{"third", cTok, http.StatusForbidden}, // both seats taken
+		{"first, after it filled", aTok, http.StatusCreated},
+	} {
+		if resp := postSpacesJSON(t, ts, step.tok, string(body)); resp.StatusCode != step.want {
+			t.Fatalf("%s: %d, want %d", step.who, resp.StatusCode, step.want)
+		}
 	}
 }

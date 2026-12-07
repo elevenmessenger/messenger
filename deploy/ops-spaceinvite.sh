@@ -5,6 +5,7 @@
 #   ./deploy/ops spaceinvite status                   # read-only: on or off?
 #   ./deploy/ops spaceinvite configure [--rotate]     # OWN TERMINAL ONLY (Bitwarden unlock)
 #   ./deploy/ops spaceinvite mint [Name] [--days N]   # OWN TERMINAL ONLY — prints one link
+#   ./deploy/ops spaceinvite mint --uses N [--days N] # a shared link: N people, one space each
 #
 # Home accepts space invites when its env carries LCHAT_HOME_SPACE_INVITE_KEY
 # (≥32 random bytes, base64). Invites are signed with that key; home only
@@ -62,6 +63,7 @@ usage() {
 usage: ops spaceinvite status
        ops spaceinvite configure [--rotate]     (own terminal only)
        ops spaceinvite mint [Name] [--days N]   (own terminal only)
+       ops spaceinvite mint --uses N [--days N] (own terminal only)
 
   status     read-only: does production home accept space invites?
   configure  put a space-invite key in home's env (the Bitwarden "home.env"
@@ -70,6 +72,9 @@ usage: ops spaceinvite status
   mint       print one space-invite link (default 14 days; -days 1–90).
              Name is optional — it greets them on the page and rides the
              link's #fragment, never a server.
+             --uses N (2–50) mints a shared link instead: up to N new
+             people can each make one space with it. It greets nobody by
+             name, so it takes no Name.
 
 Order: home (Carloku app eleven-home) on a build with space invites, then
 configure, then mint as often as you like.
@@ -82,11 +87,13 @@ cmd="${1:-}"
 [ $# -gt 0 ] && shift
 rotate=no
 days=14
+uses=1
 name=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --rotate) rotate=yes ;;
     --days|-days) [ $# -ge 2 ] || usage; days="$2"; shift ;;
+    --uses|-uses) [ $# -ge 2 ] || usage; uses="$2"; shift ;;
     -h|--help) usage ;;
     -*) say "ops spaceinvite: unknown argument $1"; usage ;;
     *) [ -z "$name" ] || usage; name="$1" ;;
@@ -266,6 +273,9 @@ mint)
   need curl; need jq; need go "the link is minted by home space-invite"
   case "$days" in ''|*[!0-9]*) die "--days must be a whole number of days (1–90)" ;; esac
   [ "$days" -ge 1 ] && [ "$days" -le 90 ] || die "--days must be 1–90"
+  case "$uses" in ''|*[!0-9]*) die "--uses must be a whole number (1–50)" ;; esac
+  [ "$uses" -ge 1 ] && [ "$uses" -le 50 ] || die "--uses must be 1–50"
+  [ "$uses" -eq 1 ] || [ -z "$name" ] || die "a shared link (--uses) greets nobody by name — drop the Name"
   state="$(probe)"
   [ "$state" = on ] || die "production home doesn't accept space invites yet ($state) — ./deploy/ops spaceinvite status"
   bw_ready_or_die
@@ -277,7 +287,7 @@ mint)
       sh -c 'cd "$1" && exec go run ./home space-invite -days "$2" -origin "$3" -for "$4"' mint "$root" "$days" "$HOME_URL" "$name"
   else
     LCHAT_HOME_SPACE_INVITE_KEY="$key" GOTOOLCHAIN="${GOTOOLCHAIN:-auto}" \
-      sh -c 'cd "$1" && exec go run ./home space-invite -days "$2" -origin "$3"' mint "$root" "$days" "$HOME_URL"
+      sh -c 'cd "$1" && exec go run ./home space-invite -days "$2" -origin "$3" -uses "$4"' mint "$root" "$days" "$HOME_URL" "$uses"
   fi
   ;;
 

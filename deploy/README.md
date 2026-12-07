@@ -47,6 +47,8 @@ Bare `./deploy/ops` lists the verbs:
                                  # OWN TERMINAL: space-invite key -> home's env
 ./deploy/ops spaceinvite mint [Name] [--days N]
                                  # OWN TERMINAL: print one "start a space" link
+./deploy/ops spaceinvite mint --uses N [--days N]
+                                 # OWN TERMINAL: a shared link, N people, one space each
 ./deploy/ops ledger "why..."     # draft the public SSH-access why-entry
 ./deploy/ops pages push          # committed web/status data -> the status box
 ```

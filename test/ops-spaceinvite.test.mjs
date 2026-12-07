@@ -163,10 +163,25 @@ test('mint hands the key to home space-invite through its environment only', () 
   } finally { r.done(); }
 });
 
+test('mint --uses mints a shared link and passes the count to home space-invite', () => {
+  const r = rig({ note: ORIGINAL + '\nLCHAT_HOME_SPACE_INVITE_KEY=' + SECRET, STUB_ALREADY_LIVE: '1' });
+  try {
+    const res = r.run(['mint', '--uses', '20']);
+    assert.equal(res.status, 0, res.stderr);
+    r.leakFree(res);
+    const goCall = r.read('argv.log').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((c) => c.cmd === 'go');
+    const i = goCall.argv.indexOf('-uses');
+    assert.ok(i > 0 && goCall.argv[i + 1] === '20', JSON.stringify(goCall.argv));
+    assert.ok(!goCall.argv.includes('-for'));
+  } finally { r.done(); }
+});
+
 test('mint refuses while home does not accept invites, and on bad days', () => {
   for (const [args, extra, msg] of [
     [['mint'], {}, /doesn't accept space invites/],
     [['mint', '--days', '200'], { STUB_ALREADY_LIVE: '1' }, /1–90/],
+    [['mint', '--uses', '51'], { STUB_ALREADY_LIVE: '1' }, /1–50/],
+    [['mint', 'Maya', '--uses', '5'], { STUB_ALREADY_LIVE: '1' }, /greets nobody by name/],
   ]) {
     const r = rig({ note: ORIGINAL + '\nLCHAT_HOME_SPACE_INVITE_KEY=' + SECRET, ...extra });
     try {

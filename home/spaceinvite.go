@@ -5,11 +5,14 @@ package main
 // (createSpaceHandler's not_eligible) — which leaves a brand-new person with
 // no way in at all. A space invite is the operator's door through that gate:
 // a link (`<home>/s/<code>`) that lets ONE new account create ONE space.
+// A shared invite (a "side door", minted with -uses N) lets up to N new
+// accounts each create one: a link for a meetup, a class, a newsletter.
 //
 // The code is a signed token, not a stored row — so minting needs no server
 // round trip, no admin endpoint, and no new place to keep secrets:
 //
 //	code = b64url( version(1) | expires(4, unix seconds BE) | nonce(9) ) "." b64url( mac(16) )
+//	v2   = b64url( version(1)=2 | expires(4) | uses(1) | nonce(9) ) "." b64url( mac(16) )
 //	mac  = HMAC-SHA256(LCHAT_HOME_SPACE_INVITE_KEY, payload)[:16]
 //
 // Whoever holds the key mints (`home space-invite` — an operator's machine,
@@ -18,6 +21,11 @@ package main
 // to create a space with it owns it. The SAME account may retry (a create
 // that failed, a tab closed mid-way) — the invite is theirs now — and once
 // they hold a space the ordinary gate lets them through anyway.
+//
+// A shared invite is N such seats under keys nonce, nonce.1 … nonce.N-1,
+// claimed in order with the same write-once record (redeemSpaceInviteFor).
+// So the stores need nothing new, a single-use code is exactly seat 0, and
+// the count is signed into the code: nobody can raise it.
 //
 // Nothing personal rides the code. The recipient's name, when the operator
 // wants the landing page to greet them, goes in the #fragment, which never
@@ -40,6 +48,8 @@ import (
 
 const (
 	spaceInviteVersion   = 1
+	spaceInviteShared    = 2  // the version that carries a use count
+	spaceInviteMaxUses   = 50 // a seat is one store write per create; keep the walk short
 	spaceInviteNonceLen  = 9
 	spaceInviteMACLen    = 16
 	spaceInviteDefaultTT = 14 * 24 * time.Hour
@@ -78,42 +88,64 @@ func (s *spaceInviteSigner) mac(payload []byte) []byte {
 	return h.Sum(nil)[:spaceInviteMACLen]
 }
 
-// mint returns a fresh code valid until expires.
+// mint returns a fresh single-use code valid until expires.
 func (s *spaceInviteSigner) mint(expires time.Time) (string, error) {
-	payload := make([]byte, 1+4+spaceInviteNonceLen)
-	payload[0] = spaceInviteVersion
+	return s.mintUses(expires, 1)
+}
+
+// mintUses returns a code that up to uses accounts can each make a space
+// with. One use mints the original v1 shape, so a single-use code reads
+// exactly as it always has.
+func (s *spaceInviteSigner) mintUses(expires time.Time, uses int) (string, error) {
+	if uses < 1 || uses > spaceInviteMaxUses {
+		return "", fmt.Errorf("uses must be 1–%d", spaceInviteMaxUses)
+	}
+	payload := []byte{spaceInviteVersion, 0, 0, 0, 0}
+	if uses > 1 {
+		payload = []byte{spaceInviteShared, 0, 0, 0, 0, byte(uses)}
+	}
 	binary.BigEndian.PutUint32(payload[1:5], uint32(expires.Unix()))
-	if _, err := rand.Read(payload[5:]); err != nil {
+	nonce := make([]byte, spaceInviteNonceLen)
+	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
+	payload = append(payload, nonce...)
 	enc := base64.RawURLEncoding
 	return enc.EncodeToString(payload) + "." + enc.EncodeToString(s.mac(payload)), nil
 }
 
 // verify checks the signature and expiry and returns the nonce (the
-// single-use key) and the expiry.
-func (s *spaceInviteSigner) verify(code string, now time.Time) (nonce string, expires time.Time, err error) {
+// seat key), the expiry, and how many accounts the code admits.
+func (s *spaceInviteSigner) verify(code string, now time.Time) (nonce string, expires time.Time, uses int, err error) {
 	if s == nil {
-		return "", time.Time{}, errSpaceInviteInvalid
+		return "", time.Time{}, 0, errSpaceInviteInvalid
 	}
 	head, tail, ok := strings.Cut(strings.TrimSpace(code), ".")
 	if !ok || len(code) > 128 {
-		return "", time.Time{}, errSpaceInviteInvalid
+		return "", time.Time{}, 0, errSpaceInviteInvalid
 	}
 	enc := base64.RawURLEncoding
 	payload, err1 := enc.DecodeString(head)
 	mac, err2 := enc.DecodeString(tail)
-	if err1 != nil || err2 != nil || len(payload) != 1+4+spaceInviteNonceLen || payload[0] != spaceInviteVersion {
-		return "", time.Time{}, errSpaceInviteInvalid
+	if err1 != nil || err2 != nil || len(payload) < 1 {
+		return "", time.Time{}, 0, errSpaceInviteInvalid
 	}
-	if !hmac.Equal(mac, s.mac(payload)) {
-		return "", time.Time{}, errSpaceInviteInvalid
+	uses = 1
+	switch {
+	case payload[0] == spaceInviteVersion && len(payload) == 1+4+spaceInviteNonceLen:
+	case payload[0] == spaceInviteShared && len(payload) == 1+4+1+spaceInviteNonceLen:
+		uses = int(payload[5])
+	default:
+		return "", time.Time{}, 0, errSpaceInviteInvalid
+	}
+	if !hmac.Equal(mac, s.mac(payload)) || uses < 1 || uses > spaceInviteMaxUses {
+		return "", time.Time{}, 0, errSpaceInviteInvalid
 	}
 	expires = time.Unix(int64(binary.BigEndian.Uint32(payload[1:5])), 0)
 	if now.After(expires) {
-		return "", expires, errSpaceInviteExpired
+		return "", expires, uses, errSpaceInviteExpired
 	}
-	return enc.EncodeToString(payload[5:]), expires, nil
+	return enc.EncodeToString(payload[len(payload)-spaceInviteNonceLen:]), expires, uses, nil
 }
 
 // spaceInviteCheckHandler: GET /api/space-invites/{code} — the landing page's
@@ -125,7 +157,7 @@ func (s *Server) spaceInviteCheckHandler(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": "unavailable"})
 		return
 	}
-	_, expires, err := s.spaceInvites.verify(r.PathValue("code"), time.Now())
+	_, expires, _, err := s.spaceInvites.verify(r.PathValue("code"), time.Now())
 	switch {
 	case errors.Is(err, errSpaceInviteExpired):
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": "expired"})
@@ -139,30 +171,43 @@ func (s *Server) spaceInviteCheckHandler(w http.ResponseWriter, r *http.Request)
 // redeemSpaceInviteFor is createSpaceHandler's gate for an account with no
 // space yet: "" when the invite lets uid create, else a member-facing reason.
 func (s *Server) redeemSpaceInviteFor(code, uid string) string {
-	nonce, _, err := s.spaceInvites.verify(code, time.Now())
+	nonce, _, uses, err := s.spaceInvites.verify(code, time.Now())
 	if errors.Is(err, errSpaceInviteExpired) {
 		return "This space invite has expired. Ask whoever sent it for a new one."
 	}
 	if err != nil {
 		return "That space invite isn't valid. Ask whoever sent it for a new one."
 	}
-	owner, err := s.store.redeemSpaceInvite(nonce, uid)
-	if err != nil {
-		return "Couldn't check your space invite just now. Try again in a moment."
+	// Walk the seats in order. Seats fill from the front, so an account that
+	// already holds one meets it before any free seat: a retry never takes a
+	// second.
+	for seat := 0; seat < uses; seat++ {
+		key := nonce
+		if seat > 0 {
+			key = fmt.Sprintf("%s.%d", nonce, seat)
+		}
+		owner, err := s.store.redeemSpaceInvite(key, uid)
+		if err != nil {
+			return "Couldn't check your space invite just now. Try again in a moment."
+		}
+		if owner == uid {
+			return ""
+		}
 	}
-	if owner != uid {
-		return "This space invite has already been used. Ask whoever sent it for a new one."
+	if uses > 1 {
+		return "Everyone this space invite was for has used it. Ask whoever sent it for a new one."
 	}
-	return ""
+	return "This space invite has already been used. Ask whoever sent it for a new one."
 }
 
-// runSpaceInviteCmd: `home space-invite [-days 14] [-for Maya]` — mint a code
+// runSpaceInviteCmd: `home space-invite [-days 14] [-for Maya] [-uses N]` — mint a code
 // with LCHAT_HOME_SPACE_INVITE_KEY from the environment and print the link.
 // Runs anywhere the key is; it never talks to a server.
 func runSpaceInviteCmd(args []string) {
 	fs := flag.NewFlagSet("space-invite", flag.ExitOnError)
 	days := fs.Int("days", int(spaceInviteDefaultTT/(24*time.Hour)), "days until the invite expires")
 	forName := fs.String("for", "", "optional first name to greet them by (rides the #fragment, never sent to a server)")
+	uses := fs.Int("uses", 1, fmt.Sprintf("how many people can each make one space with it (1–%d)", spaceInviteMaxUses))
 	origin := fs.String("origin", envOr("LCHAT_HOME_ORIGIN", "https://home.elevenmessenger.com"), "the home server's public origin")
 	_ = fs.Parse(args)
 	signer, err := newSpaceInviteSigner(os.Getenv("LCHAT_HOME_SPACE_INVITE_KEY"))
@@ -174,8 +219,18 @@ func runSpaceInviteCmd(args []string) {
 		fmt.Fprintln(os.Stderr, "space-invite: -days must be 1–90")
 		os.Exit(2)
 	}
+	if *uses < 1 || *uses > spaceInviteMaxUses {
+		fmt.Fprintf(os.Stderr, "space-invite: -uses must be 1–%d\n", spaceInviteMaxUses)
+		os.Exit(2)
+	}
+	// A shared link reaches people the operator hasn't named; greeting them
+	// all as one person would be wrong, so the page says "You're invited".
+	if *uses > 1 && strings.TrimSpace(*forName) != "" {
+		fmt.Fprintln(os.Stderr, "space-invite: a shared invite (-uses > 1) greets nobody by name; drop -for")
+		os.Exit(2)
+	}
 	expires := time.Now().Add(time.Duration(*days) * 24 * time.Hour)
-	code, err := signer.mint(expires)
+	code, err := signer.mintUses(expires, *uses)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "space-invite:", err)
 		os.Exit(1)
@@ -185,7 +240,11 @@ func runSpaceInviteCmd(args []string) {
 		link += "#" + urlFragmentEscape(name)
 	}
 	fmt.Println(link)
-	fmt.Fprintf(os.Stderr, "makes one space; expires %s\n", expires.Format("2 January 2006"))
+	if *uses > 1 {
+		fmt.Fprintf(os.Stderr, "up to %d people can each make one space; expires %s\n", *uses, expires.Format("2 January 2006"))
+	} else {
+		fmt.Fprintf(os.Stderr, "makes one space; expires %s\n", expires.Format("2 January 2006"))
+	}
 }
 
 func urlFragmentEscape(s string) string {
