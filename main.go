@@ -136,6 +136,10 @@ type Server struct {
 	// worst re-notifies once, and the queue itself is the durable record.
 	reportPushMu   sync.Mutex
 	lastReportPush time.Time
+	// The join-request twin (joinlinks.go pushJoinNotice): same once-per-
+	// quiet-window rule, its own clock so a report burst can't swallow it.
+	joinPushMu   sync.Mutex
+	lastJoinPush time.Time
 	// inflight coalesces concurrent unfurls of the same URL+language: one
 	// fetch runs, the rest wait on its *previewFlight for the shared result.
 	inflight sync.Map

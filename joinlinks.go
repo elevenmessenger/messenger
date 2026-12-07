@@ -15,8 +15,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -181,6 +184,8 @@ func (s *Server) knockJoinLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notifyAdmins(map[string]any{"type": "join_requested", "request_id": id})
+	// …and admins who aren't in the app right now (push), throttled.
+	go s.pushJoinNotice()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "token": tok})
 }
 
@@ -465,4 +470,59 @@ func (s *Server) adminDeclineJoinRequest(w http.ResponseWriter, r *http.Request)
 	s.db.addAudit(s.adminActor(r), "join.declined", "", "", "", id)
 	s.notifyAdmins(map[string]any{"type": "join_request_decided", "request_id": id})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// joinPushCooldown: one push per quiet window however many people knock — a
+// link shared in a newsletter can draw a burst, and every knock shouldn't be a
+// buzz. In-memory, like the report throttle: the queue is the durable record.
+const joinPushCooldown = 15 * time.Minute
+
+// pushJoinNotice tells the admins' away devices that someone asked to join.
+// Server-composed and content-free: the joiner's name and note are sealed to
+// the admins, so the push says only that a request is waiting (and how many).
+// Returns false when throttled.
+func (s *Server) pushJoinNotice() bool {
+	s.joinPushMu.Lock()
+	if time.Since(s.lastJoinPush) < joinPushCooldown {
+		s.joinPushMu.Unlock()
+		return false
+	}
+	s.lastJoinPush = time.Now()
+	s.joinPushMu.Unlock()
+
+	admins, err := s.db.adminUserIDs()
+	if err != nil || len(admins) == 0 {
+		return true // throttle consumed; nobody to tell
+	}
+	recipients := make(map[string]bool, len(admins))
+	for _, id := range admins {
+		recipients[id] = true
+	}
+	title, body := joinNoticeText(s.db.getGroupName(), s.db.pendingJoinRequests(""))
+	payload, _ := json.Marshal(map[string]any{"joinreq": true, "title": title, "body": body})
+	sent := s.sendToRecipients(payload, "joinreq", "", false, recipients)
+	sent += s.apnsAnnounce(title, body, recipients)
+	log.Printf("join links: notified admins (%d subscription(s))", sent)
+	return true
+}
+
+// joinNoticeText is the push's wording, split out to test the plural.
+func joinNoticeText(space string, pending int) (title, body string) {
+	title = "Someone asked to join " + space
+	body = "Open the Admin app to let them in."
+	if pending > 1 {
+		title = "People asked to join " + space
+		body = fmt.Sprintf("%s people are waiting. Open the Admin app to let them in.", groupThousands(pending))
+	}
+	return title, body
+}
+
+// groupThousands renders 1204 as "1,204" (CLAUDE.md: numbers localise). The
+// server has no reader locale; the comma is the app's default.
+func groupThousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }

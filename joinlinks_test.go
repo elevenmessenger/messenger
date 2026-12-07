@@ -383,3 +383,32 @@ func TestAskPageServesJoinPage(t *testing.T) {
 		t.Fatalf("GET /ask: %d", resp.StatusCode)
 	}
 }
+
+// The join push says nothing sealed: no name, no note, just that people wait.
+func TestJoinNoticeText(t *testing.T) {
+	title, body := joinNoticeText("Riverside Runners", 1)
+	if title != "Someone asked to join Riverside Runners" || body != "Open the Admin app to let them in." {
+		t.Fatalf("one: %q / %q", title, body)
+	}
+	title, body = joinNoticeText("Riverside Runners", 1204)
+	if title != "People asked to join Riverside Runners" || body != "1,204 people are waiting. Open the Admin app to let them in." {
+		t.Fatalf("many: %q / %q", title, body)
+	}
+}
+
+// One push per quiet window, however many knock.
+func TestJoinPushThrottled(t *testing.T) {
+	_, srv := newTestServer(t)
+	if !srv.pushJoinNotice() {
+		t.Fatal("first notice should send")
+	}
+	if srv.pushJoinNotice() {
+		t.Fatal("a second notice inside the window should be throttled")
+	}
+	srv.joinPushMu.Lock()
+	srv.lastJoinPush = time.Now().Add(-joinPushCooldown - time.Second)
+	srv.joinPushMu.Unlock()
+	if !srv.pushJoinNotice() {
+		t.Fatal("after the window it sends again")
+	}
+}
