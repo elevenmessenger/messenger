@@ -124,7 +124,8 @@ probe() {
 # routes that read it (a bundle change reaches nothing until they cycle).
 write_bundle() {
   "$SERVICE_SH" env home --apply >&2 \
-    && carlos restart --account "$CARLOKU_ACCOUNT" --app "$HOME_APP" --environment "$HOME_BUNDLE" >&2
+    && carlos restart --account "$CARLOKU_ACCOUNT" --app "$HOME_APP" --environment "$HOME_BUNDLE" \
+      --message "ops spaceinvite: space-invite key" --no-prompt >&2
 }
 
 own_terminal_or_die() {

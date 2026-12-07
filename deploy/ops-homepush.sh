@@ -156,7 +156,8 @@ on_box() {
 # they cycle).
 write_bundle() {
   "$SERVICE_SH" env home --apply >&2 \
-    && carlos restart --account "$CARLOKU_ACCOUNT" --app "$HOME_APP" --environment "$HOME_BUNDLE" >&2
+    && carlos restart --account "$CARLOKU_ACCOUNT" --app "$HOME_APP" --environment "$HOME_BUNDLE" \
+      --message "ops homepush: approval-push env" --no-prompt >&2
 }
 
 # push_config <home-url> — what the RUNNING home offers, from its public

@@ -117,9 +117,9 @@ deploy)
     for arch in arm64 amd64; do
       (cd "$root" && OUT="$TMP/linux-$arch" ARCH="$arch" PKG="$PKG" ./deploy/build-linux.sh "$VER" >/dev/null)
     done
-    carlos ship "${C[@]}" --version "$VER" --label "$LABEL" "$TMP/linux-arm64" "$TMP/linux-amd64"
+    carlos ship "${C[@]}" --version "$VER" --label "$LABEL" --message "$LABEL" --no-prompt "$TMP/linux-arm64" "$TMP/linux-amd64"
   fi
-  carlos promote "${C[@]}" "$VER" edge
+  carlos promote "${C[@]}" --message "$LABEL" --no-prompt "$VER" edge
 
   # Watch every instance route serve the new build. A sleeping instance wakes
   # for the request (on the OLD build if adoption hasn't landed yet — the
@@ -139,7 +139,7 @@ deploy)
     echo "— live on $VER"
   done
   [ "$fail" = 0 ] || exit 1
-  echo "ops carloku: $APP is on $VER (edge). Undo: carlos rollback ${C[*]} edge"
+  echo "ops carloku: $APP is on $VER (edge). Undo: carlos rollback ${C[*]} --no-prompt edge"
   ;;
 
 bots)
