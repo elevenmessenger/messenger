@@ -226,6 +226,11 @@ the intro, which goes through `LChatCore` the same as the web.
 4. Auto-approve: the per-link `approval = 'auto'` policy on the server, the
    seat-cap fallback (including teaching the instance its paid seat count), and
    the plain-language warning in the Admin app. No sidecar change is needed.
+   🤖 Its first prerequisite is built: the Go sidecar answers a member's
+   instance-key nudge by wrapping the key to that member's published roster
+   key (`internal/bot/keygrant.go`), so a joiner who shares no thread with
+   anyone still gets the key with no admin online. The Node reference
+   (`agent/`) does not do this; Go is the sidecar that runs.
 
 ## Open questions
 

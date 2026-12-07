@@ -67,8 +67,9 @@ type Runtime struct {
 	budgetState atomic.Value
 	connect     *connectConfig // connected-services (docs/connected-services.md)
 	keys        map[string]threadEntry
-	cursors     map[string]int64 // threadId -> last message id we've processed
-	agents      map[string]bool  // roster labels of ALL agents — never reply to one
+	cursors     map[string]int64     // threadId -> last message id we've processed
+	agents      map[string]bool      // roster labels of ALL agents — never reply to one
+	granted     map[string]time.Time // instance-key grants recently made (keygrant.go)
 	mention     *regexp.Regexp
 	bare        *regexp.Regexp // bare-name mention, for listen mode "name"
 
@@ -385,6 +386,7 @@ func (r *Runtime) connectOnce(ctx context.Context) error {
 
 type wsFrame struct {
 	Type      string `json:"type"`
+	UserID    string `json:"user_id"` // instance_key_nudge: who needs the key
 	ThreadID  string `json:"thread_id"`
 	ID        int64  `json:"id"`
 	Blob      string `json:"blob"`
@@ -394,6 +396,10 @@ type wsFrame struct {
 func (r *Runtime) onFrame(data []byte) {
 	var f wsFrame
 	if json.Unmarshal(data, &f) != nil {
+		return
+	}
+	if f.Type == "instance_key_nudge" {
+		r.onKeyNudge(f.UserID) // keygrant.go
 		return
 	}
 	// Ignore reactions/edits/deletes/typing, and — crucially — ephemeral frames:
