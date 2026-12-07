@@ -72,6 +72,16 @@ private — is `docs/secrets-vault.md`.
   GitHub OAuth flows as the Eleven app — no stored user material to read.
   *Rotate*: regenerate at the GitHub OAuth app, swap the env, restart; the
   per-provider pepper (covered above) is untouched.
+- 🤖 **Correomona intake key** (`LCHAT_CORREOMONA_INTAKE_KEY`, with
+  `LCHAT_CORREOMONA_INTAKE_URL`) — the bearer key of the "Request an
+  invite" Source on Eleven's correomona team (`home/requestinvite.go`).
+  *Blast radius*: propose addresses to that one list, with that Source's
+  return origin; correomona's double opt-in means a proposed address joins
+  only if its owner clicks. It reads nothing. *Lives*: a line in the
+  Bitwarden `home.env` note, applied with `./deploy/ops carloku service env
+  home --apply` in your own terminal. *Rotate*: make a new key on
+  correomona's Sources screen, swap the note line, re-apply, then revoke
+  the old one.
 - 🤖 **Push relay token** (`LCHAT_PUSH_RELAY_TOKEN`, with
   `LCHAT_PUSH_RELAY_URL`) — home's bearer auth to the APNs relay for
   approval pings (approvalpush.go); minted with the relay's admin API under

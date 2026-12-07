@@ -117,6 +117,35 @@ and the devices listing — nothing else. Anything that *changes who can get in*
 a live passkey ceremony — a stolen token can't lock you out, and it can't
 enrol an attacker's passkey to escalate itself into ceremony power either.
 
+## 🤖 Request an invite (correomona)
+
+The website's "Request an invite" form posts to `POST /api/request-invite`
+(`requestinvite.go`). Home is only the front door: it checks the form (a
+honeypot field named `website`, one bare address, the shared per-IP rate
+limit), makes one server-to-server intake call to
+[correomona](https://amadan.net/correomona/correomona), and answers the
+browser with a 303 to correomona's holding page, where the visitor's click
+is the consent and the double opt-in follows. Any failure (bad form,
+honeypot, correomona refusing or down) is the same 303 to the website's
+sorry page, so the response never says why.
+
+Home sees the address, an optional name and a group-kind key (`team`,
+`community`, `family`, `other`, sent as correomona's `segment`) for the
+length of one request. It stores none of them and logs only the outcome
+and correomona's status code, never the address or the key. There is no
+proof of work: home's hashcash needs JavaScript, and this form must work
+as a plain post.
+
+| Env | |
+|---|---|
+| `LCHAT_CORREOMONA_INTAKE_URL` | the correomona team instance's public origin, e.g. `https://<slug>.bdx.oncarlos.com` |
+| `LCHAT_CORREOMONA_INTAKE_KEY` | the Source's bearer key (correomona admin → Sources, shown once). Secret |
+| `LCHAT_CORREOMONA_SOURCE` | the Source's name; default `elevenmessenger-website` |
+| `LCHAT_CORREOMONA_RETURN_URL` | the holding page's Back link; default `https://elevenmessenger.com/request-invite/`. Must be on the Source's return origin, or correomona refuses |
+| `LCHAT_CORREOMONA_SORRY_URL` | where every failure lands; default `https://elevenmessenger.com/request-invite/sorry/` |
+
+URL and key come together or not at all; with neither, the route answers 404.
+
 ## Build, run, deploy
 
 ```sh

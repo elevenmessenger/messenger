@@ -131,6 +131,10 @@ type Server struct {
 	// docs/planet-scale-guide's own deploy note). Empty means the route is
 	// off entirely — most self-hosted deployments have no reason to publish it.
 	infrastructureDir string
+	// 🤖 inviteList is the website's "Request an invite" list in correomona
+	// (requestinvite.go); nil = LCHAT_CORREOMONA_INTAKE_URL/_KEY unset, and
+	// POST /api/request-invite answers 404.
+	inviteList *correomonaIntake
 }
 
 func main() {
@@ -280,6 +284,16 @@ func main() {
 	} else if signer != nil {
 		s.spaceInvites = signer
 		log.Printf("space invites accepted")
+	}
+	// 🤖 Request an invite (requestinvite.go): the website's form proposes
+	// addresses to a correomona list. URL + key both-or-neither.
+	if list, err := newCorreomonaIntake(os.Getenv("LCHAT_CORREOMONA_INTAKE_URL"),
+		os.Getenv("LCHAT_CORREOMONA_INTAKE_KEY"), os.Getenv("LCHAT_CORREOMONA_SOURCE"),
+		os.Getenv("LCHAT_CORREOMONA_RETURN_URL"), os.Getenv("LCHAT_CORREOMONA_SORRY_URL")); err != nil {
+		log.Fatal(err)
+	} else if list != nil {
+		s.inviteList = list
+		log.Printf("request-invite on (correomona source %s)", list.source)
 	}
 	if bits, _ := strconv.Atoi(envOr("LCHAT_POW_BITS", "0")); bits > 0 {
 		s.pow = newPowGate(bits, s.keys)
@@ -537,6 +551,9 @@ func (s *Server) handler() http.Handler {
 	// /api/features lets the page hide the "create a space" UI when this home
 	// server doesn't offer it (public — it reveals only whether the feature is on).
 	mux.HandleFunc("GET /api/features", s.featuresHandler)
+	// 🤖 The website's "Request an invite" form (requestinvite.go): a plain,
+	// cross-origin form post, answered with a 303 either way.
+	mux.HandleFunc("POST /api/request-invite", s.rateLimited(s.requestInviteHandler))
 	mux.HandleFunc("POST /api/spaces", s.rateLimited(s.createSpaceHandler))
 	// 🤖 Space invites: the landing page (/s/<code>, the same page — the
 	// client reads the path) and its public validity check.
