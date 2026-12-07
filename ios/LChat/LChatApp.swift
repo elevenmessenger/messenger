@@ -498,6 +498,7 @@ struct RootView: View {
             // before this view could subscribe) — route it now.
             routeNotificationTap()
             pullHome()
+            resumeKnocks()
             routeChangelogTap()
             // The DEK-sync migrate-by-addition moment (#1089, flag-gated):
             // an existing signed-in install adds the synchronizable DEK item
@@ -587,6 +588,7 @@ struct RootView: View {
                 routeNotificationTap()
                 routeChangelogTap()
                 pullHome()
+                resumeKnocks()
             }
             // …and lifts the store's suspension gate from the last background.
             if phase == .active { Task { await MessageStore.shared.resume() } }
@@ -750,6 +752,12 @@ struct RootView: View {
     }
 
     // The silent vault pull (no-op when signed out or rate-limited).
+    /// 🤖 An open-join-link request approved while the app was away joins now
+    /// (JoinKnock): launch and every return to the foreground.
+    private func resumeKnocks() {
+        Task { @MainActor in for inst in await JoinKnock.resumeApproved() { app.add(inst) } }
+    }
+
     private func pullHome() {
         // 🤖 A fresh account whose first vault write didn't land (offline at
         // the time): try again now — push writes it only with spaces to save.

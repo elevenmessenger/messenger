@@ -49,6 +49,9 @@ struct AddFromLinkConfirm: View {
     // destination — not from the link), so the card says "Join Family?"
     // instead of naming an address. Unknown (sealed / unreachable) → neutral.
     @StateObject private var preview = InviteSpacePreview()
+    // 🤖 An open join link (`/ask#l=…`) asks to join instead of claiming:
+    // the card is AskToJoinCard, driven by this model (inert otherwise).
+    @StateObject private var knock: JoinKnockModel
 
     init(link: String, signIn: HomeSignInModel, onAdded: @escaping (SavedInstance, String?) -> Void,
          onCancel: @escaping () -> Void = {}) {
@@ -56,6 +59,7 @@ struct AddFromLinkConfirm: View {
         self.signIn = signIn
         self.onAdded = onAdded
         self.onCancel = onCancel
+        _knock = StateObject(wrappedValue: JoinKnockModel(link: parseAskLink(link)))
         // The doors (Apple / email / OIDC / passkey) are gated to iOS 18 with
         // the first-run screen; below that the anonymous join is the only
         // path, and the confirm card's signed-out copy says so honestly.
@@ -66,7 +70,8 @@ struct AddFromLinkConfirm: View {
         _step = State(initialValue: openedSignedOut ? .signIn : .confirm)
     }
 
-    private var origin: String? { parseJoinLink(link)?.origin }
+    private var origin: String? { linkOrigin(link) }
+    private var isAskLink: Bool { parseAskLink(link) != nil }
     private var spaceName: String { preview.name }
 
     /// The identity this device already holds for the invite's space, if
@@ -82,7 +87,7 @@ struct AddFromLinkConfirm: View {
             Group {
                 switch step {
                 case .confirm:
-                    if let existing { alreadyInCard(existing) } else { confirmCard }
+                    if let existing { alreadyInCard(existing) } else if isAskLink { askCard } else { confirmCard }
                 case .signIn: signInCard
                 case .withoutSigningIn: withoutSigningInCard
                 }
@@ -164,6 +169,21 @@ struct AddFromLinkConfirm: View {
             Button("Cancel", action: cancel)
                 .disabled(busy)
         }
+    }
+
+    // ---- 🤖 an open join link: ask (or join), then wait -------------------------
+
+    private var askCard: some View {
+        AskToJoinCard(model: knock, spaceName: spaceName, suggestedName: carriedName,
+                      face: { spaceFace }, onClose: cancel)
+            .task(id: link) {
+                knock.onJoined = { inst in
+                    app.add(inst) // Keychain + list + vault push (a no-op signed out)
+                    onAdded(inst, nil)
+                }
+                await knock.start()
+            }
+            .onDisappear { knock.stop() } // the request stays parked; the app's foreground check finishes it
     }
 
     // ---- already in this space (flow 4) ---------------------------------------
@@ -329,6 +349,8 @@ struct AddFromLinkConfirm: View {
     /// opens the space (SpaceClaim.adopt). Never a second membership.
     private func openExisting(_ inst: SavedInstance) {
         guard !busy else { return }
+        // An open join link has nothing to adopt: you're in, so just open it.
+        if isAskLink { onAdded(inst, nil); return }
         busy = true
         error = nil
         Task { @MainActor in
@@ -344,8 +366,14 @@ struct AddFromLinkConfirm: View {
         }
     }
 
+    /// The name you already go by in another space, carried to this one.
+    private var carriedName: String {
+        app.instances.first(where: { !$0.isArchived })?.screenName ?? app.instances.first?.screenName ?? ""
+    }
+
     private func add() {
         if let existing { openExisting(existing); return } // never claim twice
+        if isAskLink { step = .confirm; return } // the ask card takes it from here
         guard !busy else { return }
         busy = true
         error = nil
@@ -353,9 +381,7 @@ struct AddFromLinkConfirm: View {
             do {
                 // Carry the name you already go by; an add-device link's own
                 // "~name" (or "Me") wins inside the claim when this is empty.
-                let screenName = app.instances.first(where: { !$0.isArchived })?.screenName
-                    ?? app.instances.first?.screenName ?? ""
-                let inst = try await SpaceClaim.claim(setupLink: link, screenName: screenName)
+                let inst = try await SpaceClaim.claim(setupLink: link, screenName: carriedName)
                 app.add(inst) // Keychain + list + vault push (a no-op signed out)
                 onAdded(inst, nil) // RootView: select + dismiss the pending link
             } catch {

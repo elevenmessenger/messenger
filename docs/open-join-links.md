@@ -1,6 +1,6 @@
 # 🤖 Open join links — a knock, not a key
 
-Status: **partially built** — slices 1, 2 and 4 are in on the web (server API in `joinlinks.go` and `joinauto.go`; the knock page; the Admin app's links, queue, recent joins and the "anyone with the link" choice). Native (slice 3) is next.
+Status: **built** — slices 1, 2 and 4 on the web (server API in `joinlinks.go` and `joinauto.go`; the knock page; the Admin app's links, queue, recent joins and the "anyone with the link" choice), and slice 3 natively (`LChatCore/JoinKnock.swift`; iOS and Mac add-from-link sheets). Still open: a pending request riding the member's Eleven account.
 
 ## Goal
 
@@ -223,6 +223,18 @@ the intro, which goes through `LChatCore` the same as the web.
    header). That fleet is being retired rather than fixed, and the per-link
    brake still applies there (`knockBucket` in `joinlinks.go`).
 3. iOS, then Mac parity.
+   🤖 **Built.** `/ask` is in the app links (`serveAASA`), and an ask link
+   opens the same add-from-link sheet as an invite. `LChatCore/JoinKnock.swift`
+   parses the link, seals the intro per admin, knocks and polls;
+   `JoinKnockModel` drives the iOS `AskToJoinCard` and the Mac
+   `MacAskToJoinStep` (words in `JoinKnockCopy`, matching the join page).
+   The pending request, private key included, is parked in the Keychain, so
+   reopening the link resumes the wait, and the app finishes an approved
+   request on launch and on every return to the foreground. Once in, the
+   name waits (`PendingLabel`) to publish under the space key, and Eleven's
+   welcome skips the name question without saying "welcome back"
+   (`WelcomeLanding.markPending(namedAtJoin:)`, the native `namedAtJoin`).
+   The approver side needs nothing native: it's the Admin app.
 4. Auto-approve: the per-link `approval = 'auto'` policy on the server, the
    seat-cap fallback (including teaching the instance its paid seat count), and
    the plain-language warning in the Admin app. No sidecar change is needed.

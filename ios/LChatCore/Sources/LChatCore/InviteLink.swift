@@ -32,10 +32,10 @@ public func inviteLink(fromOpenedURL url: URL) -> String? {
 /// invite link — the one gate both apps' receivers share (the iOS onOpenURL,
 /// the Mac's onOpenURL + its NSUserActivity universal-link path), so a URL
 /// that isn't an invite (a message permalink, a stray https link) falls
-/// through the same way everywhere. Receivers still never join: the result
+/// through the same way everywhere. Open join links (`/ask#l=…`) pass too. Receivers still never join: the result
 /// pre-fills the confirm sheet, whose tap is the consent.
 public func pendingInviteLink(fromOpenedURL url: URL) -> String? {
-    guard let link = inviteLink(fromOpenedURL: url), parseJoinLink(link) != nil else { return nil }
+    guard let link = inviteLink(fromOpenedURL: url), linkOrigin(link) != nil else { return nil }
     return link
 }
 
@@ -45,7 +45,7 @@ public func pendingInviteLink(fromOpenedURL url: URL) -> String? {
 /// back from the member's account, opening it beats spending the invite on
 /// a second, duplicate membership.
 public func savedInstance(forInviteLink link: String, in instances: [SavedInstance]) -> SavedInstance? {
-    guard let origin = parseJoinLink(link)?.origin else { return nil }
+    guard let origin = linkOrigin(link) else { return nil }
     func norm(_ s: String) -> String {
         var s = s.lowercased()
         while s.hasSuffix("/") { s.removeLast() }

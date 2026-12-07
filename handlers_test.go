@@ -1307,6 +1307,9 @@ func TestAppleAppSiteAssociation(t *testing.T) {
 	if got := doc.Applinks.Details[0].Components[0]["/"]; got != "/join/*" {
 		t.Fatalf("aasa join pattern = %q", got)
 	}
+	if c := doc.Applinks.Details[0].Components; len(c) != 2 || c[1]["/"] != "/ask" {
+		t.Fatalf("aasa ask pattern missing: %s", b)
+	}
 }
 
 // The welcome page's "Get the app" URL is injected per instance; an empty
