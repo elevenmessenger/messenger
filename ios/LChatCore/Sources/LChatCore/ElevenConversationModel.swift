@@ -170,6 +170,7 @@ public final class ElevenConversationModel: ObservableObject {
         publishedName = (mine?.label_blob?.isEmpty == false) ? (mine?.label ?? "") : ""
         let carried = instance.screenName.trimmingCharacters(in: .whitespacesAndNewlines)
         env.flags["suggested"] = .string(appId == "welcome" && publishedName.isEmpty ? carried : "")
+        env.flags["namedAtJoin"] = .bool(appId == "welcome" && WelcomeLanding.namedAtJoin(instance))
         // The roster carries no role natively — the greeting falls back to
         // "run by one of its members" (setup's creator IS the admin anyway).
         env.flags["adminName"] = .string("")

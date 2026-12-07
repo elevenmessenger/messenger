@@ -269,6 +269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // 🤖 …and checks for a device asking to open your spaces (the web's
         // visible-tab poll, in the Mac's terms: while Eleven is active).
         MacApprovals.refresh()
+        // 🤖 …and finishes an open-join-link request approved while away (JoinKnock).
+        Task { @MainActor [weak self] in
+            for inst in await JoinKnock.resumeApproved() { self?.appState?.addInstance(inst) }
+        }
     }
 
     func applicationDidResignActive(_ notification: Notification) {

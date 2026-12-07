@@ -44,7 +44,8 @@ public enum InviteLinkInput {
         } else {
             candidate = trimmed
         }
-        if parseJoinLink(candidate) != nil { return .valid(candidate) }
+        // A one-time invite, or an open join link (`/ask#l=…`, JoinKnock).
+        if linkOrigin(candidate) != nil { return .valid(candidate) }
         return .invalid(problem(candidate))
     }
 
@@ -54,7 +55,7 @@ public enum InviteLinkInput {
         guard let c = URLComponents(string: s),
               let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = c.host?.lowercased(), !host.isEmpty else { return .notAnInvite }
-        let looksLikeInvite = c.path.contains("/join/")
+        let looksLikeInvite = c.path.contains("/join/") || c.path == "/ask"
             || (shortLinkApexes.contains(host) && isShortLinkLabel(String(c.path.dropFirst())))
         guard looksLikeInvite else { return .notAnInvite }
         let frag = c.percentEncodedFragment ?? ""

@@ -31,7 +31,9 @@ struct AddFromLinkSheet: View {
     // Keychain) — forgotten on a join or an explicit Cancel, kept otherwise.
     @State private var arrivedLink: String?
 
-    private enum Step { case confirm, signIn, withoutSigningIn }
+    // 🤖 `.ask`: an open join link (`/ask#l=…`) asks to join instead of
+    // claiming (MacAskToJoinStep).
+    private enum Step: Equatable { case confirm, signIn, withoutSigningIn, ask(AskLink) }
     @State private var step: Step = .confirm
     // Set by the warning step's "Continue without signing in": the confirm
     // step's copy then says what's true (this Mac only).
@@ -57,8 +59,8 @@ struct AddFromLinkSheet: View {
     }
 
     private var trimmed: String { link.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var linkValid: Bool { parseJoinLink(trimmed) != nil }
-    private var origin: String? { parseJoinLink(trimmed)?.origin }
+    private var linkValid: Bool { linkOrigin(trimmed) != nil }
+    private var origin: String? { linkOrigin(trimmed) }
     private var spaceName: String { linkValid ? preview.name : "" }
     /// The identity this Mac already holds for the link's space, if any —
     /// then the sheet opens it as you and never claims (flow 4, review P0-6).
@@ -75,6 +77,10 @@ struct AddFromLinkSheet: View {
             case .confirm: confirmStep
             case .signIn: signInStep
             case .withoutSigningIn: withoutSigningInStep
+            case .ask(let ask):
+                MacAskToJoinStep(link: ask, spaceName: spaceName, suggestedName: carriedName,
+                                 onJoined: joined, onClose: cancel)
+                    .id(ask.linkID)
             }
         }
         .padding(20)
@@ -338,9 +344,17 @@ struct AddFromLinkSheet: View {
     /// over who you are in this space, on every device.
     private func openExisting(_ inst: SavedInstance) {
         guard !busy else { return }
+        let link = trimmed
+        // An open join link has nothing to adopt: you're in, so just open it.
+        if parseAskLink(link) != nil {
+            app.selection = app.chats.first(where: { $0.origin?.absoluteString == inst.origin })?.id ?? app.selection
+            PendingInviteStore.shared.clear(ifLink: link)
+            if let arrivedLink { PendingInviteStore.shared.clear(ifLink: arrivedLink) }
+            dismiss()
+            return
+        }
         busy = true
         error = nil
-        let link = trimmed
         Task { @MainActor in
             do {
                 let outcome = try await SpaceClaim.adopt(link: link, as: inst)
@@ -362,6 +376,19 @@ struct AddFromLinkSheet: View {
         }
     }
 
+    /// The name you already go by in another space, carried to this one.
+    private var carriedName: String {
+        app.instancesInRailOrder().first(where: { !$0.isArchived })?.screenName ?? app.instances.first?.screenName ?? ""
+    }
+
+    /// An open join link let us in (approved, or straight in).
+    private func joined(_ inst: SavedInstance) {
+        app.addInstance(inst) // Keychain + rail + select + vault push (a no-op signed out)
+        PendingInviteStore.shared.clear(ifLink: trimmed)
+        if let arrivedLink { PendingInviteStore.shared.clear(ifLink: arrivedLink) }
+        dismiss()
+    }
+
     private func add() {
         if let existing { openExisting(existing); return } // never claim twice
         guard !busy else { return }
@@ -379,15 +406,17 @@ struct AddFromLinkSheet: View {
         case .valid(let link):
             trimmed = link
         }
+        if let ask = parseAskLink(trimmed) {
+            step = .ask(ask) // the ask step takes it from here
+            return
+        }
         busy = true
         error = nil
         Task { @MainActor in
             do {
                 // Carry the name you already go by; an add-device link's own
                 // "~name" (or "Me") wins inside the claim when this is empty.
-                let screenName = app.instancesInRailOrder().first(where: { !$0.isArchived })?.screenName
-                    ?? app.instances.first?.screenName ?? ""
-                let inst = try await SpaceClaim.claim(setupLink: trimmed, screenName: screenName)
+                let inst = try await SpaceClaim.claim(setupLink: trimmed, screenName: carriedName)
                 app.addInstance(inst) // Keychain + rail + select + vault push (a no-op signed out)
                 PendingInviteStore.shared.clear(ifLink: trimmed)
                 if let arrivedLink { PendingInviteStore.shared.clear(ifLink: arrivedLink) }

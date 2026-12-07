@@ -954,12 +954,12 @@ const appleAppID = "J5NDF5PCD8.com.elevenmessenger.messenger"
 const appleMacAppID = "J5NDF5PCD8.com.elevenmessenger.messenger.mac"
 
 // serveAASA answers Apple's app-site-association probe. Apple's CDN fetches it
-// when the app installs/updates; matching /join/* links then open in the app
+// when the app installs/updates; matching /join/* and /ask links then open in the app
 // instead of Safari, with the URL (fragment included) handed to the app. Public,
 // unauthenticated, and identical on every instance by design.
 func serveAASA(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, `{"applinks":{"details":[{"appIDs":[%q,%q],"components":[{"/":"/join/*"}]}]}}`, appleAppID, appleMacAppID)
+	fmt.Fprintf(w, `{"applinks":{"details":[{"appIDs":[%q,%q],"components":[{"/":"/join/*"},{"/":"/ask"}]}]}}`, appleAppID, appleMacAppID)
 }
 
 // frontendVersion is a short hash of the embedded frontend (web/), computed once at

@@ -23,9 +23,25 @@ public enum WelcomeLanding {
     /// join.js's markWelcomePending. A fresh join must land even if an earlier
     /// life of this space (same origin, e.g. left and re-invited) already
     /// landed once on this device, so the once-per-device flag re-arms here.
-    public static func markPending(_ instance: SavedInstance) {
+    /// `namedAtJoin`: the joiner already gave their name on the way in (an
+    /// open join link's form), so the welcome skips the name question
+    /// without greeting them as a returning member (welcome.json resumedIf;
+    /// the web's lchat_welcome_pending `named`).
+    public static func markPending(_ instance: SavedInstance, namedAtJoin: Bool = false) {
         UserDefaults.standard.set(true, forKey: pendingKey(instance))
         UserDefaults.standard.removeObject(forKey: flagKey(instance))
+        if namedAtJoin {
+            UserDefaults.standard.set(true, forKey: namedKey(instance))
+        } else {
+            UserDefaults.standard.removeObject(forKey: namedKey(instance))
+        }
+    }
+
+    static func namedKey(_ instance: SavedInstance) -> String { "welcomeNamedAtJoin-" + instance.id }
+
+    /// Whether this device's join already carried the member's name.
+    public static func namedAtJoin(_ instance: SavedInstance) -> Bool {
+        UserDefaults.standard.bool(forKey: namedKey(instance))
     }
 
     /// Whether a native claim armed the welcome conversation for this space.
