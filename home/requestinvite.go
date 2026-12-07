@@ -47,7 +47,7 @@ import (
 const (
 	defaultInviteSource    = "elevenmessenger-website"
 	defaultInviteReturnURL = "https://elevenmessenger.com/request-invite/"
-	defaultInviteSorryURL  = "https://elevenmessenger.com/request-invite/?sorry=1"
+	defaultInviteSorryURL  = "https://elevenmessenger.com/request-invite/sorry/"
 	// inviteFormLimit bounds the form body: an address, a name, a kind key
 	// and an empty honeypot fit comfortably.
 	inviteFormLimit = 8 << 10

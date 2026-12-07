@@ -142,7 +142,7 @@ as a plain post.
 | `LCHAT_CORREOMONA_INTAKE_KEY` | the Source's bearer key (correomona admin → Sources, shown once). Secret |
 | `LCHAT_CORREOMONA_SOURCE` | the Source's name; default `elevenmessenger-website` |
 | `LCHAT_CORREOMONA_RETURN_URL` | the holding page's Back link; default `https://elevenmessenger.com/request-invite/`. Must be on the Source's return origin, or correomona refuses |
-| `LCHAT_CORREOMONA_SORRY_URL` | where every failure lands; default `https://elevenmessenger.com/request-invite/?sorry=1` |
+| `LCHAT_CORREOMONA_SORRY_URL` | where every failure lands; default `https://elevenmessenger.com/request-invite/sorry/` |
 
 URL and key come together or not at all; with neither, the route answers 404.
 
