@@ -850,46 +850,6 @@ func (r *Runtime) declareKind() {
 // Everything below rides the same ordinary member endpoints a browser uses —
 // the server has no bot-specific surface, and only ever sees ciphertext.
 
-// ScheduleEntry is one pending server-side schedule ({id, deliver_at, blob}).
-type ScheduleEntry struct {
-	ID        string `json:"id"`
-	DeliverAt int64  `json:"deliver_at"`
-	Blob      string `json:"blob"`
-}
-
-// schedule encrypts payload under the thread key NOW and asks the server to
-// deliver it into the thread at deliverAt — the mini-app "future message"
-// primitive (miniapps.go). The server learns only (thread, time).
-func (r *Runtime) schedule(threadID string, key []byte, payload map[string]any, deliverAt time.Time) (string, error) {
-	blob, err := e2ee.EncryptJSON(key, payload)
-	if err != nil {
-		return "", err
-	}
-	var out struct {
-		ID string `json:"id"`
-	}
-	err = r.post("/api/schedule", map[string]any{
-		"token": r.Session.Token, "thread_id": threadID,
-		"deliver_at": deliverAt.Unix(), "blob": blob,
-	}, &out)
-	return out.ID, err
-}
-
-// unschedule cancels a pending schedule. Cancelling one that already fired
-// succeeds quietly (races are by design, matching the server's semantics).
-func (r *Runtime) unschedule(id string) error {
-	return r.del("/api/schedule/" + url.PathEscape(id) + "?token=" + url.QueryEscape(r.Session.Token))
-}
-
-// listSchedules returns a thread's pending schedules.
-func (r *Runtime) listSchedules(threadID string) ([]ScheduleEntry, error) {
-	var out struct {
-		Schedules []ScheduleEntry `json:"schedules"`
-	}
-	err := r.get("/api/schedule?thread="+url.QueryEscape(threadID), &out)
-	return out.Schedules, err
-}
-
 // ensureSelfThread finds — or creates — the bot's private workspace: a self
 // thread only this bot is a member of. Charter alarms live here, so no human
 // thread carries tick traffic and nobody else can post into it. Frame

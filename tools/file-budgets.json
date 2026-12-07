@@ -7,11 +7,11 @@
     "cloud_db.go": 1105,
     "cloud.go": 1038,
     "control.go": 1770,
-    "db.go": 5811,
+    "db.go": 5809,
     "home/main.go": 1025,
     "home/s3store.go": 1625,
     "internal/bot/appbuild.go": 1123,
-    "internal/bot/runtime.go": 1150,
+    "internal/bot/runtime.go": 1116,
     "ios/LChat/Views/FlippedChatFeed.swift": 1022,
     "ios/LChat/Views/NativeChatScreen.swift": 2966,
     "ios/LChat/Views/SignInWithEleven.swift": 1378,
@@ -25,16 +25,15 @@
     "ios/LChatMac/NativeChatView.swift": 2375,
     "ios/LChatMac/NativeFeedView.swift": 2757,
     "ios/LChatMac/RootView.swift": 1066,
-    "main.go": 4953,
+    "main.go": 4952,
     "status/pages.go": 1060,
     "updater.go": 1254,
     "web/static/admin.js": 1025,
-    "web/static/apps.js": 2570,
+    "web/static/apps.js": 2569,
     "web/static/apps/chat.js": 5369,
     "web/static/groupactions.js": 1559,
-    "web/static/join.js": 1115,
     "web/static/newchat.js": 1069,
     "web/static/sandbox.js": 1193,
-    "web/static/shell.js": 9421
+    "web/static/shell.js": 9330
   }
 }

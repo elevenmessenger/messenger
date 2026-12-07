@@ -581,8 +581,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 -- Open join links (docs/open-join-links.md): reusable "ask to join" links.
 -- A link id is a lookup handle, never a secret, and the label is admin-set
--- branding-class text shown only to admins. approval is 'manual' (the only
--- mode slice 1 accepts) or 'auto'.
+-- branding-class text shown only to admins. approval is 'manual' or 'auto'
+-- ("anyone with the link", joinauto.go).
 CREATE TABLE IF NOT EXISTS join_links (
   id         TEXT PRIMARY KEY,
   label      TEXT NOT NULL DEFAULT '',
@@ -5512,14 +5512,14 @@ func scanJoinLink(sc interface{ Scan(...any) error }) (JoinLink, error) {
 	return l, err
 }
 
-func (db *DB) createJoinLink(label, createdBy string, expiresAt int64, maxJoins int) (string, error) {
+func (db *DB) createJoinLink(label, createdBy string, expiresAt int64, maxJoins int, approval string) (string, error) {
 	id, err := randToken()
 	if err != nil {
 		return "", err
 	}
 	_, err = db.sql.Exec(
-		"INSERT INTO join_links(id, label, created_by, created_at, expires_at, max_joins) VALUES(?, ?, ?, ?, ?, ?)",
-		id, label, createdBy, time.Now().Unix(), expiresAt, maxJoins)
+		"INSERT INTO join_links(id, label, created_by, created_at, expires_at, max_joins, approval) VALUES(?, ?, ?, ?, ?, ?, ?)",
+		id, label, createdBy, time.Now().Unix(), expiresAt, maxJoins, approval)
 	return id, err
 }
 
@@ -5555,8 +5555,8 @@ func (db *DB) updateJoinLink(l JoinLink) error {
 	if l.Paused {
 		paused = 1
 	}
-	_, err := db.sql.Exec("UPDATE join_links SET label = ?, expires_at = ?, max_joins = ?, paused = ? WHERE id = ?",
-		l.Label, l.ExpiresAt, l.MaxJoins, paused, l.ID)
+	_, err := db.sql.Exec("UPDATE join_links SET label = ?, expires_at = ?, max_joins = ?, paused = ?, approval = ? WHERE id = ?",
+		l.Label, l.ExpiresAt, l.MaxJoins, paused, l.Approval, l.ID)
 	return err
 }
 
@@ -5760,9 +5760,9 @@ func (db *DB) approveJoinRequest(id, actor string) (userID, publicKey string, er
 		return "", "", err
 	}
 	now := time.Now().Unix()
-	// invited_by holds a member id or ''; the break-glass console isn't one.
+	// invited_by holds a member id or ''; the console and an auto link aren't.
 	invitedBy := actor
-	if actor == "console" {
+	if actor == "console" || actor == "auto" {
 		invitedBy = ""
 	}
 	for _, st := range []struct {

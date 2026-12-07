@@ -13,11 +13,10 @@ import {
   bindMac,
   wrapThreadKey,
   bytesToB64url,
-  sealForPub,
 } from "/static/crypto.js";
 import { parseInviteFragment } from "/static/invite.js";
 import {
-  parseJoinLinkFragment, joinLinkClosedMessage, knockPollDelay, knockStash, readKnockStash, KNOCK_STASH_KEY,
+  parseJoinLinkFragment,
 } from "/static/knock.js";
 import { appSchemeFrom, appOfferFor, APP_DOWNLOADS } from "/static/ui.js";
 import {
@@ -25,6 +24,7 @@ import {
   homeSupportsSigninFirst, prejoinLostMessage, homeSupportsJoinProfile, readReturnProfile,
 } from "/static/prejoin.js";
 import { INVITER_HINT_KEY, inviterHintStash } from "/static/invitehint.js";
+import { startKnock, linkMode } from "/static/joinknock.js";
 import { launchEnrol, shrinkToDataURI, setSpaceName, markSaveOwed } from "/static/backup.js";
 import { homeOrigin, rememberHomeOrigin, validHomeOrigin } from "/static/homeorigin.js";
 import { noteHomeReturn } from "/static/phrasenudge.js";
@@ -101,6 +101,16 @@ let { T, name: fragName, b: fragB } = parseInviteFragment(location.hash.slice(1)
 // it's remembered on this origin so the setup conversation's key step can say
 // "add to your account" instead of pitching a sign-in from scratch.
 const fromHome = new URLSearchParams(location.search).get("src") === "home";
+// What joinknock.js borrows from this page. Getters for the values that
+// change as the page runs.
+const knockHost = {
+  SESSION_KEY, card, fromHome, prejoin,
+  get brandingName() { return brandingName; },
+  get returnProfile() { return returnProfile; },
+  applyBranding: (...a) => applyBranding(...a), applyServerPhoto: (r) => applyServerPhoto(r),
+  liveSession: () => liveSession(), plugIn: () => plugIn(), showCard: () => showCard(),
+  showError: (...a) => showError(...a), showLoader: () => showLoader(), showWelcome: (...a) => showWelcome(...a),
+};
 if (fromHome) {
   try { localStorage.setItem("lchat_from_home", "1"); } catch { /* storage denied: the generic copy shows */ }
 }
@@ -130,7 +140,7 @@ function init() {
   // 🤖 Opened inside Instagram/Facebook/TikTok's own browser: say so before
   // anything touches the invite (inappbrowser.js has the why). A join link
   // posted in a bio is the likeliest way in, so it gets the same warning.
-  const go = open ? () => startKnock(open.L, open.b) : start;
+  const go = open ? () => startKnock(open.L, open.b, knockHost) : start;
   const iab = window.__lchatEmbed ? "" : inAppBrowser(navigator.userAgent);
   if (iab) return showInApp(iab, go);
   if (open) return go();
@@ -474,194 +484,6 @@ async function applyBranding(info, fragB) {
   return spaceDesc;
 }
 
-// ---- open join links: ask, then wait (docs/open-join-links.md) -----------
-// A reusable link grants the right to ASK, never a key. The joiner makes their
-// keypair here, seals their name and note to each admin, and waits; once an
-// admin approves, the pending token they already hold becomes their device
-// token and the space key reaches them like any new member's.
-
-function loadKnockStash(L) {
-  try {
-    return readKnockStash(localStorage.getItem(KNOCK_STASH_KEY), L, Date.now());
-  } catch {
-    return null;
-  }
-}
-function clearKnockStash() {
-  try { localStorage.removeItem(KNOCK_STASH_KEY); } catch {}
-}
-
-async function startKnock(L, fragB) {
-  // The native add-chat webview hands a joined identity straight back to the
-  // shell; a request that waits on an admin doesn't fit that yet (slice 3).
-  if (window.__lchatEmbed) return showError("Open this link in a browser to ask to join.");
-  // A request already in flight from this browser: resume the wait rather
-  // than knock again with a fresh keypair.
-  const pending = loadKnockStash(L);
-  if (pending) {
-    // The photo flag first: the waiting card shows it. (This also keeps the
-    // resume path from touching the module's branding state before init()'s
-    // synchronous start has let those declarations run.)
-    await applyBranding({}, fragB);
-    return waitForApproval(pending);
-  }
-  // Already a member here: nothing to ask.
-  if (await liveSession()) return location.replace("/");
-  let info;
-  try {
-    info = await (await fetch(`/api/join-link/${encodeURIComponent(L)}`)).json();
-  } catch {
-    return showError("Couldn't reach the server. Try again.");
-  }
-  if (!info.ok) return showError(joinLinkClosedMessage(info.reason));
-  const spaceDesc = await applyBranding(info, fragB);
-  const admins = info.admins || [];
-  // Back from home's door with the name step answered (onboarding flow 2's
-  // shared screen, with the note for the admins): ask straight away.
-  if (prejoin.returned && returnProfile) {
-    showLoader();
-    const sent = await sendKnock(L, admins, returnProfile.name, returnProfile.note);
-    if (sent.error) {
-      // Let them see and fix it on the page's own form, name already in.
-      return showKnockForm(L, admins, { name: returnProfile.name, note: returnProfile.note, error: sent.error });
-    }
-    return;
-  }
-  // Sign in first on home (its name step asks the name and note), where home
-  // speaks that contract; otherwise — self-hosted, no home — this page's own
-  // form asks instead (goSignInFirst falls back to the card).
-  showWelcome("knock", () => showKnockForm(L, admins), spaceDesc);
-}
-
-// sendKnock seals the joiner's name and note to each admin in this browser,
-// asks to join, and on success parks the request and shows the waiting card.
-// Returns { error } with words for the person when it didn't go through.
-async function sendKnock(L, admins, name, note) {
-  let kp, blobs;
-  try {
-    kp = await generateUserKeypair();
-    // Sealed per admin in this browser: the server stores blobs it can't open.
-    const intro = { v: 1, name: name.slice(0, 32), note: (note || "").slice(0, 280) };
-    blobs = await Promise.all(
-      admins.map(async (a) => ({ admin_id: a.user_id, blob: await sealForPub(a.public_key, intro) })),
-    );
-  } catch {
-    return { error: "Something went wrong preparing your request. Try again." };
-  }
-  let r, out;
-  try {
-    r = await fetch(`/api/join-link/${encodeURIComponent(L)}/knock`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ public_key: kp.publicKey, blobs }),
-    });
-    out = await r.json().catch(() => ({}));
-  } catch {
-    return { error: "Couldn't reach the server. Try again." };
-  }
-  if (r.status === 429) return { error: "Lots of requests right now. Try again in a little while." };
-  if (r.status === 410) { showError(joinLinkClosedMessage("closed")); return {}; }
-  if (!r.ok || !out.token) return { error: "Your request didn't go through. Try again." };
-  const stash = { link: L, token: out.token, pub: kp.publicKey, priv: kp.privateKey, name, at: Date.now() };
-  try { localStorage.setItem(KNOCK_STASH_KEY, knockStash({ ...stash, now: stash.at })); } catch {}
-  waitForApproval(stash);
-  return {};
-}
-
-function showKnockForm(L, admins, prefill = {}) {
-  card.classList.remove("onboard", "status");
-  card.innerHTML = "";
-  card.appendChild(document.getElementById("knock-tpl").content.cloneNode(true));
-  showCard();
-  applyServerPhoto(card);
-  const nameIn = card.querySelector("#knock-name");
-  const noteIn = card.querySelector("#knock-note");
-  const err = card.querySelector("#knock-error");
-  const send = card.querySelector("#knock-send");
-  if (prefill.name) nameIn.value = prefill.name;
-  if (prefill.note) noteIn.value = prefill.note;
-  const fail = (msg) => {
-    err.textContent = msg;
-    err.classList.remove("hidden");
-    send.disabled = false;
-  };
-  if (prefill.error) fail(prefill.error);
-  nameIn.focus();
-  card.querySelector("#knock-form").onsubmit = async (e) => {
-    e.preventDefault();
-    const name = nameIn.value.trim();
-    if (!name) return nameIn.focus();
-    send.disabled = true;
-    err.classList.add("hidden");
-    const sent = await sendKnock(L, admins, name, noteIn.value.trim());
-    if (sent.error) fail(sent.error);
-  };
-}
-
-async function waitForApproval(stash) {
-  card.classList.add("onboard");
-  card.classList.remove("status");
-  card.innerHTML = "";
-  card.appendChild(document.getElementById("waiting-tpl").content.cloneNode(true));
-  applyServerPhoto(card);
-  showCard();
-  const status = card.querySelector("#waiting-status");
-  const started = Date.now();
-  let timer = 0;
-  const check = async () => {
-    clearTimeout(timer);
-    let r, out;
-    try {
-      r = await fetch(`/api/join-request?token=${encodeURIComponent(stash.token)}`);
-      out = await r.json().catch(() => ({}));
-    } catch {
-      status.textContent = "Can't reach the server. Still trying…";
-      timer = setTimeout(check, knockPollDelay(Date.now() - started));
-      return;
-    }
-    if (r.status === 404) {
-      clearKnockStash();
-      return showError("This request has expired. Open the link again to ask once more.");
-    }
-    if (out.status === "declined") {
-      clearKnockStash();
-      return showError("Your request wasn't approved.");
-    }
-    if (out.status === "approved") {
-      clearKnockStash();
-      document.removeEventListener("visibilitychange", onVisible);
-      // The same token is now this member's device token, and the server
-      // registered their public key at approval. They already told us their
-      // name (home's name step, or this page's form), so it goes into the
-      // session — published locked once the space key arrives — and Eleven's
-      // welcome skips its name question (named: welcome.flow.js resumedIf).
-      const session = { token: stash.token, name: stash.name || "", userPub: stash.pub, userPriv: stash.priv, userPqPriv: stash.pqPriv };
-      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-      try {
-        localStorage.setItem("lchat_welcome_pending", JSON.stringify({ suggested: stash.name || "", named: !!stash.name }));
-      } catch {}
-      // Signed in on the way here (this same page load): save the space to
-      // their account hands-free, exactly as a claimed invite does.
-      if (autoEnrolOnClaim({
-        signedUp: prejoin.signedUp, keyReady: prejoin.keyReady, fromHome,
-        homeOrigin: homeOrigin(), embed: !!window.__lchatEmbed,
-      })) {
-        return launchEnrol(session, { auto: true });
-      }
-      showLoader();
-      await plugIn();
-      location.href = "/";
-      return;
-    }
-    status.textContent = "Waiting for an admin…";
-    timer = setTimeout(check, knockPollDelay(Date.now() - started));
-  };
-  // Coming back to the tab checks at once rather than at the next tick.
-  const onVisible = () => { if (document.visibilityState === "visible") check(); };
-  document.addEventListener("visibilitychange", onVisible);
-  check();
-}
-
 // The pending marker hands the joiner to Eleven's welcome conversation on the
 // app's first load (shell.js maybeStartWelcome), carrying the inviter's
 // suggested name. Local-only — the name suggestion never touches the server.
@@ -755,10 +577,17 @@ function showWelcome(kind, onContinue, spaceDesc = "", opts = {}) {
       "You're already a member on this device. Continue to accept the admin role.";
     card.querySelector("#welcome-caveat").remove();
     card.querySelector("#welcome-web").textContent = "Accept";
+  } else if (kind === "knock" && linkMode === "auto") {
+    card.querySelector("#welcome-title").textContent = `Join ${brandingName || document.title}`;
+    card.querySelector("#welcome-sub").textContent = "Private, end-to-end encrypted chat. Anyone with this link can join.";
+    card.querySelector("#welcome-web").textContent = "Join";
+    card.querySelector("#welcome-app").closest(".row").remove();
+    card.querySelector("#welcome-store").closest(".row").remove();
   } else if (kind === "knock") {
     card.querySelector("#welcome-title").textContent = `Ask to join ${brandingName || document.title}`;
-    card.querySelector("#welcome-sub").textContent =
-      "Private, end-to-end encrypted chat. Send a request and an admin will let you in.";
+    card.querySelector("#welcome-sub").textContent = linkMode === "full"
+      ? "The space is full right now, so send a request and an admin will let you in."
+      : "Private, end-to-end encrypted chat. Send a request and an admin will let you in.";
     card.querySelector("#welcome-web").textContent = "Ask to join";
     // The apps can't knock yet (docs/open-join-links.md § Slices): the
     // request happens here in the browser, so the app buttons would strand it.
@@ -846,7 +675,7 @@ async function goSignInFirst(kind, onContinue, spaceDesc) {
       icon = (await shrinkToDataURI(await (await fetch(serverPhotoURL)).blob(), 96)) || "";
     } catch { /* no photo — home shows the name alone */ }
   }
-  location.replace(homeSigninURL(home, location.origin, location.pathname, nonce, { name, icon, askName, askNote: kind === "knock" }));
+  location.replace(homeSigninURL(home, location.origin, location.pathname, nonce, { name, icon, askName, askNote: kind === "knock" && linkMode !== "auto" }));
 }
 
 async function finish(id, name, pub, priv, wrappedSelf = "", pqPriv = undefined) {

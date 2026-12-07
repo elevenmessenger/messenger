@@ -1,6 +1,6 @@
 # 🤖 Open join links — a knock, not a key
 
-Status: **partially built** — slices 1–2 (server API in `joinlinks.go`; the web knock page and the Admin app's links and queue) are in. Native and auto-approve are not.
+Status: **partially built** — slices 1, 2 and 4 are in on the web (server API in `joinlinks.go` and `joinauto.go`; the knock page; the Admin app's links, queue, recent joins and the "anyone with the link" choice). Native (slice 3) is next.
 
 ## Goal
 
@@ -226,7 +226,17 @@ the intro, which goes through `LChatCore` the same as the web.
 4. Auto-approve: the per-link `approval = 'auto'` policy on the server, the
    seat-cap fallback (including teaching the instance its paid seat count), and
    the plain-language warning in the Admin app. No sidecar change is needed.
-   🤖 Its first prerequisite is built: the Go sidecar answers a member's
+   🤖 **Built** (`joinauto.go`). A link's approval is `manual` or `auto`;
+   `auto` is refused (409 `no_bot`) unless a vetted bot with a device holds
+   the space key (`hasKeyGrantingBot`), and a knock on an auto link is let in
+   only while that still holds and the paid seats (`LCHAT_PAID_SEATS`, written
+   by cloud) aren't all taken. Otherwise the knock waits in the queue like any
+   request, and the join page says the space is full. Instant joins are
+   pushed to admins in one batch two minutes after the first, and listed in
+   the Admin app with "Say welcome" and "Remove from the space". The joiner
+   still seals their name and note to the admins (it's the queue's copy if the
+   link falls back), so the instant path costs nothing extra.
+   Its first prerequisite: the Go sidecar answers a member's
    instance-key nudge by wrapping the key to that member's published roster
    key (`internal/bot/keygrant.go`), so a joiner who shares no thread with
    anyone still gets the key with no admin online. The Node reference

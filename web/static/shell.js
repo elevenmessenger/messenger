@@ -172,7 +172,7 @@ import { openLightbox } from "/static/lightbox.js";
 import { begin as perfBegin, afterPaint, sinceLoad } from "/static/perf.js"; // always-on spans + long-frame watcher (docs/performance.md)
 import { mutedPeople, blockedPeople, loadModPrefs, setPersonMuted, openReportSheet, loadBlocks, setPersonBlocked, onModerationChange } from "/static/moderation.js";
 import { parseInviteFragment, buildInviteLink, parseInviteLink } from "/static/invite.js";
-import { joinLinkURL } from "/static/knock.js";
+import { joinLinksBridge } from "/static/joinlinksbridge.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
 import { homeOrigin } from "/static/homeorigin.js";
@@ -6313,98 +6313,7 @@ setSetupBridge({
       return null;
     }
   },
-  // ---- Open join links (docs/open-join-links.md) ----
-  // Links are plain policy rows; the URL is built here because only this
-  // device holds the branding key a sealed space's links must carry. Each
-  // request's intro is sealed to THIS admin's key, opened only here.
-  joinLinks: async () => {
-    try {
-      const r = await fetch("/api/admin/join-links", { headers: adminAuth() });
-      if (!r.ok) return null;
-      const { links } = await r.json();
-      return links
-        .filter((l) => !l.revoked_at)
-        .map((l) => ({ ...l, url: joinLinkURL(location.origin, l.id, brandingB || "") }));
-    } catch {
-      return null;
-    }
-  },
-  createJoinLink: async (policy) => {
-    try {
-      const r = await fetch("/api/admin/join-links", { method: "POST", headers: adminAuth(), body: JSON.stringify(policy) });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
-  updateJoinLink: async (id, patch) => {
-    try {
-      const r = await fetch(`/api/admin/join-links/${encodeURIComponent(id)}`, {
-        method: "POST",
-        headers: adminAuth(),
-        body: JSON.stringify(patch),
-      });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
-  // verb: "revoke" (the link stops working for good) or "rotate" (a fresh
-  // URL replaces it, same label and limits).
-  joinLinkAction: async (id, verb) => {
-    try {
-      const r = await fetch(`/api/admin/join-links/${encodeURIComponent(id)}/${verb}`, { method: "POST", headers: adminAuth() });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  },
-  joinRequests: async () => {
-    try {
-      const r = await fetch("/api/admin/join-requests", { headers: adminAuth() });
-      if (!r.ok) return null;
-      const { requests } = await r.json();
-      for (const q of requests) {
-        q.intro = null;
-        if (q.blob && session.userPriv) {
-          try {
-            q.intro = await openSealed(q.blob, session.userPriv);
-          } catch {} // sealed before this admin was one — the row says so
-        }
-        delete q.blob;
-      }
-      return requests;
-    } catch {
-      return null;
-    }
-  },
-  // verb: "approve" or "decline". On approve, this admin wraps the space key
-  // to the new member at once: holders only grant to their own connections,
-  // and someone let in from a link may share no thread with anyone yet. The
-  // key is the one the server just published for that member — the same
-  // trust the roster grant path places in it — and it's this admin's own
-  // decision that names them. Best-effort: their nudge covers a miss.
-  decideJoinRequest: async (id, verb) => {
-    try {
-      const r = await fetch(`/api/admin/join-requests/${encodeURIComponent(id)}/${verb}`, { method: "POST", headers: adminAuth() });
-      if (!r.ok) return false;
-      if (verb === "approve" && instanceKeyB64) {
-        try {
-          const { user_id, public_key } = await r.json();
-          if (user_id && public_key) {
-            await fetch("/api/instance-key", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ token: session.token, grants: [{ user_id, wrapped: await wrapThreadKey(instanceKeyB64, public_key) }] }),
-            });
-          }
-        } catch {}
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  },
+  ...joinLinksBridge({ adminAuth, loadThreads }), // joinlinksbridge.js
   resolveReport: async (id, action) => {
     try {
       const r = await fetch(`/api/admin/reports/${encodeURIComponent(id)}/resolve`, {
