@@ -7,9 +7,17 @@ package main
 // first, for any member holding a bearer token (GET
 // /api/v1/repos/{ns}/{repo}/branches/{name}/ledger?limit&before). The status
 // app holds an agent token with the `reader` role (AMADAN_TOKEN, sealed on
-// Carloku) and reads every branch named in LCHAT_STATUS_AMADAN_BRANCHES
-// (default "main") once an hour, stopping at the first entry it has already
-// stored. There is no whole-repo export yet (filed on Amadan), hence the list.
+// Carloku) and reads the ledger once an hour, stopping on each branch at the
+// first entry it has already stored.
+//
+// Which branches: a prompt is recorded on whatever branch the session was
+// on, which is nearly always a feature branch, so reading main alone showed
+// almost nothing. There is no whole-repo export yet (filed on Amadan), so the
+// app lists the ledger refs (refs/amadan/ledger/<branch>) from the repo's
+// git ref advertisement, the same list `git ls-remote` prints, and reads a
+// branch only when its ref has moved since the last read. The branches in
+// LCHAT_STATUS_AMADAN_BRANCHES (default "main") are always read, so a failed
+// listing still leaves the page fed from those.
 //
 // Usage entries carry the token counts the carbon tally sums. Today's API
 // leaves the counts out of its entry shape (filed on Amadan too); the reader
@@ -24,11 +32,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -54,13 +66,113 @@ func (s *Server) pollAmadan(ctx context.Context) error {
 	if s.cfg.amadanToken == "" {
 		return nil // not configured yet: the page says so
 	}
+	branches := map[string]string{} // branch -> ledger ref sha ("" = unknown, always read)
 	for _, br := range s.cfg.amadanBranches {
+		branches[br] = ""
+	}
+	refs, err := s.listLedgerRefs(ctx)
+	if err != nil {
+		log.Printf("status: amadan: listing ledger branches: %v (reading %s only)", err, strings.Join(s.cfg.amadanBranches, ","))
+	}
+	for br, sha := range refs {
+		branches[br] = sha
+	}
+	names := make([]string, 0, len(branches))
+	for br := range branches {
+		names = append(names, br)
+	}
+	sort.Strings(names)
+	var errs []error
+	for _, br := range names {
+		sha := branches[br]
+		if sha != "" && s.db.get("amadan.ref."+br) == sha {
+			continue // nothing new on this branch since the last read
+		}
 		if err := s.pollAmadanBranch(ctx, br); err != nil {
-			return fmt.Errorf("branch %s: %w", br, err)
+			// One bad branch (deleted between listing and reading, say)
+			// must not starve the rest.
+			errs = append(errs, fmt.Errorf("branch %s: %w", br, err))
+			continue
+		}
+		if sha != "" {
+			s.db.set("amadan.ref."+br, sha)
 		}
 	}
-	s.db.setTime("amadan.last", s.now())
-	return s.rebuildAmadanSessions()
+	if len(errs) < len(names) {
+		s.db.setTime("amadan.last", s.now())
+	}
+	if err := s.rebuildAmadanSessions(); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// listLedgerRefs reads the repo's git ref advertisement (GET
+// <repo>/info/refs?service=git-upload-pack) and returns each ledger branch
+// with its ref's sha. It sends no credential: the reader token is granted
+// for the API, and Amadan's git side takes PATs only, so a public repo
+// answers anonymously and a private one fails here, which the caller treats
+// as "read the configured branches".
+func (s *Server) listLedgerRefs(ctx context.Context) (map[string]string, error) {
+	u := fmt.Sprintf("%s/%s/info/refs?service=git-upload-pack", strings.TrimRight(s.cfg.amadanURL, "/"), s.cfg.amadanRepo)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req.Header.Set("User-Agent", "eleven-status/"+buildVersion)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	return parseLedgerRefs(body)
+}
+
+const ledgerRefPrefix = "refs/amadan/ledger/"
+
+// parseLedgerRefs walks a smart-HTTP ref advertisement: pkt-lines, each a
+// 4-hex-digit length (counting itself) then "<sha> <ref>", the first one
+// carrying capabilities after a NUL; "0000" is a flush between sections.
+func parseLedgerRefs(b []byte) (map[string]string, error) {
+	out := map[string]string{}
+	sawRef := false
+	for len(b) > 0 {
+		if len(b) < 4 {
+			return nil, errors.New("truncated pkt-line")
+		}
+		n, err := strconv.ParseUint(string(b[:4]), 16, 16)
+		if err != nil {
+			return nil, errors.New("not a git ref advertisement")
+		}
+		if n == 0 {
+			b = b[4:]
+			continue
+		}
+		if n < 4 || int(n) > len(b) {
+			return nil, errors.New("bad pkt-line length")
+		}
+		line := string(b[4:n])
+		b = b[n:]
+		if i := strings.IndexByte(line, 0); i >= 0 {
+			line = line[:i]
+		}
+		sha, ref, ok := strings.Cut(strings.TrimRight(line, "\n"), " ")
+		if !ok || len(sha) != 40 {
+			continue // the "# service=" banner
+		}
+		sawRef = true
+		if br, ok := strings.CutPrefix(ref, ledgerRefPrefix); ok && br != "" && !strings.HasSuffix(br, "^{}") {
+			out[br] = sha
+		}
+	}
+	if !sawRef {
+		return nil, errors.New("no refs advertised")
+	}
+	return out, nil
 }
 
 func (s *Server) pollAmadanBranch(ctx context.Context, branch string) error {
