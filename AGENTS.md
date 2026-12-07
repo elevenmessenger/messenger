@@ -538,6 +538,13 @@ open with the note itself) carry the 🤖 on their first line.
   the carbon tally and the access log itself. The old `tools/carbon-tally.mjs`
   and `tools/prompt-registry.mjs` session nudges are retired; their history
   was imported into the status app.
+  🤖 **Nothing reaches Amadan unswept.** `.amadan/ledger-sweep` carries the
+  mandatory security markers (`docs/status.md` § The privacy rules): a
+  session with 3 or more marker records is withheld whole at
+  `sync-transcript` time, and the `pre-push` hook `amadan ledger init`
+  installs refuses ledger refs the current config hasn't swept (a push that
+  just withheld something is refused once; push again). Never push with
+  `--no-verify`. Change the marker list in that file, not here.
 
 ## 🤖 Cross-platform event contract (web ↔ native)
 

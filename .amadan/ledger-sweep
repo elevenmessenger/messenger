@@ -1,0 +1,21 @@
+# 🤖 Amadan ledger security sweep (amadan/amadan#212).
+# Centralised-service security, docs/status.md § The privacy rules: a
+# session with 3 or more records mentioning these is withheld whole before
+# its ledger refs can be pushed. Over-withholding can be undone (an `allow`
+# line); a push to the public ledger can't.
+threshold 3
+reason security
+marker AGE-SECRET-KEY
+marker secrets-vault
+marker sops -d\s
+marker vault-bundle
+marker /data/push\.env
+marker LCHAT_APNS_KEY
+marker control\.token
+marker litestream\.env
+marker sk_live_
+marker whsec_
+marker LCHAT_STRIPE_SECRET
+marker /data/acme
+marker LCHAT_DNSIMPLE_TOKEN
+marker LoadCredential
