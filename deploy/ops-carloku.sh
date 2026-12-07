@@ -74,6 +74,23 @@ case "$APP" in
   eleven-status)  PKG=./status; PROBE=healthz ;;
   eleven-links|eleven-fetch|eleven-cloud|eleven-tunnel) PROBE=healthz ;;
 esac
+
+# 🤖 The folder of immutable, content-versioned static files the edge may keep
+# copies of near visitors (CARLOS `--assets`). A space's chat page imports ~90
+# modules from /s/<ver>/; without copies every one crosses the backhaul hop on
+# a cold load, and a burst that size trips the edge's 64-in-flight cap (503
+# backhaul-busy) and kills the page's boot. Home serves the same scheme under
+# /v/ (its /s/ is the invite page). Only these two: the lchat-mode services
+# (tunnel especially, which forwards relay hosts to members' own servers) must
+# never have a path cached. The edge fetches copies with no cookies and
+# Accept-Encoding: identity, and keeps only a current-version response
+# (max-age=31536000) — an old version answers no-cache, which it refuses.
+ASSETS=()
+case "$APP" in
+  eleven-home) ASSETS=(--assets /v/) ;;
+  *-bots) ;;
+  *) if [ "$PKG" = . ] && [ "$PROBE" = version ]; then ASSETS=(--assets /s/); fi ;;
+esac
 running_build() {  # running_build <host> — the build the process itself reports
   if [ "$PROBE" = healthz ]; then
     curl -fsS --max-time 10 "https://$1/healthz" 2>/dev/null | sed -n 's/^ok \([^ ]*\).*/\1/p' | head -1
@@ -117,7 +134,7 @@ deploy)
     for arch in arm64 amd64; do
       (cd "$root" && OUT="$TMP/linux-$arch" ARCH="$arch" PKG="$PKG" ./deploy/build-linux.sh "$VER" >/dev/null)
     done
-    carlos ship "${C[@]}" --version "$VER" --label "$LABEL" --message "$LABEL" --no-prompt "$TMP/linux-arm64" "$TMP/linux-amd64"
+    carlos ship "${C[@]}" ${ASSETS[@]+"${ASSETS[@]}"} --version "$VER" --label "$LABEL" --message "$LABEL" --no-prompt "$TMP/linux-arm64" "$TMP/linux-amd64"
   fi
   carlos promote "${C[@]}" --message "$LABEL" --no-prompt "$VER" edge
 
