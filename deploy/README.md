@@ -70,11 +70,12 @@ vault item is a reviewed PR there plus the vault edit, in step.
 for home's space-invite key) writes secrets: it mints
 home's push-relay token (with the relay admin token from the vault's
 `push.env` note) and a VAPID pair, merges them into the vault's `home.env`
-note **first** — that note is the only readable copy of `/data/home.env`,
-and `lchat-env-install` replaces the whole file — then installs the box
-from what the vault returns, restarts `lchat-home`, confirms both
-transports came up, and only then revokes the superseded token; on any
-failure it puts the note, the box and the token back. Values move only
+note **first** — that note is the only readable copy of home's env —
+then writes home's Carloku bundle from what the vault returns (`ops
+carloku service env home --apply`), restarts home (`carlos restart`),
+confirms both transports came up, and only then revokes the superseded
+token; on any failure it puts the note, the bundle and the token back.
+(`--dev` targets the Dublin dev box's `/data/home.env` instead.) Values move only
 through variables and pipes (curl's config-on-stdin, jq's `env.*`, bw's and
 ssh's stdin), never argv or output. It refuses to run without a terminal or
 inside an agent shell: it is an own-terminal verb. The dev home (Dublin)
@@ -111,8 +112,8 @@ under each failure. It is read-only, never prints a secret, and exits non-zero
 on hard failures only, so it works as a gate in other scripts.
 
 Two obligations the surface reminds you of, because they are easy to forget:
-box-SSH verbs (`ship`, `canary`, `dev deploy`, `homepush` — its `status`
-takes `--no-ssh` too — and doctor's `fleet` section — use
+box-SSH verbs (`ship`, `canary`, `dev deploy`, `homepush --dev`, and
+doctor's `fleet` section — use
 `--no-ssh` to avoid it) incur a **why-entry in the public access ledger**
 (`web/status/ssh/`), which `ops ledger` drafts; and box aliases come from your
 `~/.ssh/config` (defaults in the scripts, overrides via `LCHAT_BOXES` /

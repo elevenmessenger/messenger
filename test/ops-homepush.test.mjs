@@ -1,9 +1,10 @@
 // 🤖 ops homepush (deploy/ops-homepush.sh) against stub bw / ssh / curl / go /
-// sleep, plus a jq wrapper that logs its argv before running the real jq.
-// Nothing real is touched. What this pins: secrets never reach any command
-// line or the verb's own output; the vault note is written BEFORE the box is
-// installed and the box is installed from the note; values aren't re-minted
-// when present; a home that doesn't come up is rolled back (note, box, token);
+// sleep / carlos and the Carloku bundle verb, plus a jq wrapper that logs its
+// argv before running the real jq. Nothing real is touched. What this pins:
+// secrets never reach any command line or the verb's own output; the vault
+// note is written BEFORE production home's bundle and the bundle is written
+// from the note; values aren't re-minted when present; a home that doesn't
+// come up is rolled back (note, bundle incl. added keys, token);
 // and the relay-readiness + own-terminal guards refuse before anything moves.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,9 +47,7 @@ else process.exit(3);
 `,
   ssh: `log('ssh');const input=stdin();
 if(all.includes('/data/home.env.homepush-prev')){seq(all.includes('mv ')?'dev-restore':'dev-cleanup')}
-else if(all.includes('sha256sum /opt/lchat/push'))console.log((process.env.STUB_RELAY_SHA||'aaa')+'  /opt/lchat/push');
-else if(all.includes('lchat-env-install home')){st('box',input);seq('env-install')}
-else if(all.includes('lchat-svc restart lchat-home')||all.includes('sudo systemctl restart lchat-home')){st('restarted','1');seq('restart')}
+else if(all.includes('sudo systemctl restart lchat-home')){st('restarted','1');seq('restart')}
 else if(all.includes('systemctl is-active')){}
 else if(all.includes('InvocationID')){const env=all.includes('sudo journalctl')?st('devbox'):st('box');
   if(process.env.STUB_HOME_BROKEN)console.log('2026/10/26 approval pushes need BOTH LCHAT_PUSH_RELAY_URL and LCHAT_PUSH_RELAY_TOKEN (or neither)');
@@ -59,8 +58,7 @@ else if(all.includes('sudo sh -c')&&/ homepush '[^']*'\s*$/.test(all)){st('devbo
   curl: `log('curl');const url=argv.find(x=>x.startsWith('http'))||'';
 if(argv.includes('-K')){fs.appendFileSync(path.join(D,'curl-config.log'),stdin())}
 const w=argv.includes('-w');const out=(b)=>process.stdout.write(b+(w?'\\n200':''));
-if(url.endsWith('/manifest.json')){const payload={channels:{edge:{version:process.env.STUB_HEAD,services:{push:{sha256:'aaa'}}}}};
-  console.log(JSON.stringify({payload:Buffer.from(JSON.stringify(payload)).toString('base64'),sig:'x'}))}
+if(url.endsWith('/healthz')){process.stdout.write('ok '+(process.env.STUB_RELAY_VER||process.env.STUB_HEAD))}
 else if(url.endsWith('/api/push/config')){const dev=url.includes('home.dev');const env=dev?st('devbox'):st('box');
   if(process.env.STUB_HOME_ABSENT){process.stdout.write('404 page not found'+(w?'\\n404':''))}
   else out(JSON.stringify(st('restarted')&&live(env)||process.env.STUB_ALREADY_LIVE?{apns:true,web_key:'BPUBLIC'}:{apns:false,web_key:''}))}
@@ -72,6 +70,12 @@ else process.exit(7);
 `,
   go: `log('go');console.log('LCHAT_HOME_VAPID_PUBLIC_KEY=BPUBLIC');console.log('LCHAT_HOME_VAPID_PRIVATE_KEY=VAPIDPRIVSECRET');`,
   sleep: `log('sleep');`,
+  // The Carloku bundle verb: writes "the bundle" from the vault note.
+  service: `log('service');if(all==='env home --apply'){st('box',st('note'));seq('bundle')}else process.exit(9);`,
+  carlos: `log('carlos');
+if(argv[0]==='restart'){st('restarted','1');seq('restart')}
+else if(argv[1]==='unset'){seq(argv[0]+'-unset '+argv[argv.length-1])}
+else process.exit(9);`,
   jq: `log('jq');const r=require('child_process').spawnSync(process.env.REAL_JQ,argv,{input:stdin(),env:process.env});
 process.stdout.write(r.stdout||'');process.stderr.write(r.stderr||'');process.exit(r.status??1);`,
 };
@@ -81,7 +85,8 @@ function rig(extra = {}) {
   for (const [name, body] of Object.entries(STUBS)) writeFileSync(join(dir, name), PRELUDE + body, { mode: 0o755 });
   writeFileSync(join(dir, 'note'), extra.note ?? ORIGINAL);
   const env = { ...process.env, PATH: dir + ':' + process.env.PATH, HOME: dir, STUB_DIR: dir, STUB_HEAD: head,
-    REAL_JQ: realJq, LCHAT_HOMEPUSH_TEST: '1', CLAUDECODE: '', BW_SESSION: '' };
+    REAL_JQ: realJq, LCHAT_HOMEPUSH_TEST: '1', CLAUDECODE: '', BW_SESSION: '',
+    LCHAT_HOMEPUSH_SERVICE_SH: join(dir, 'service') };
   delete extra.note;
   const run = (args, more = {}) => spawnSync('sh', [resolve('deploy/ops-homepush.sh'), ...args],
     { encoding: 'utf8', env: { ...env, ...extra, ...more } });
@@ -95,7 +100,7 @@ function rig(extra = {}) {
   return { dir, run, read, seq, argvs, leakFree, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-test('production configure: mint, vault first, install from vault, restart, verify, retire old token', () => {
+test('production configure: mint, vault first, bundle from vault, restart, verify, retire old token', () => {
   const r = rig();
   try {
     const res = r.run(['configure']);
@@ -106,9 +111,10 @@ test('production configure: mint, vault first, install from vault, restart, veri
     assert.match(note, /^LCHAT_PUSH_RELAY_URL=https:\/\/push\.elevenmessenger\.com$/m);
     assert.match(note, /^LCHAT_PUSH_RELAY_TOKEN=RELAYSECRET123$/m);
     assert.match(note, /^LCHAT_HOME_VAPID_PRIVATE_KEY=VAPIDPRIVSECRET$/m);
-    assert.equal(r.read('box').trim(), note.trim(), 'box installed exactly what the vault holds');
+    assert.equal(r.read('box').trim(), note.trim(), 'the bundle holds exactly what the vault holds');
     const s = r.seq();
-    assert.deepEqual(s.slice(0, 4), ['mint', 'bw-edit', 'env-install', 'restart']);
+    assert.deepEqual(s.slice(0, 4), ['mint', 'bw-edit', 'bundle', 'restart']);
+    assert.ok(!r.argvs().some((c) => c.cmd === 'ssh'), 'production needs no SSH');
     assert.ok(s.includes('revoke tok-old'));
     assert.ok(!s.includes('revoke tok-new') && !s.includes('revoke x') && !s.includes('revoke tok-dev-old'));
     assert.ok(r.read('curl-config.log').includes('Bearer ADMINSECRET999'), 'admin token rides curl stdin');
@@ -140,7 +146,7 @@ test('--rotate re-mints only the relay token and keeps the VAPID pair', () => {
   } finally { r.done(); }
 });
 
-test('a home that does not come up rolls back the note, the box and the new token', () => {
+test('a home that does not come up rolls back the note, the bundle and the new token', () => {
   const r = rig({ STUB_HOME_BROKEN: '1' });
   try {
     const res = r.run(['configure']);
@@ -148,6 +154,12 @@ test('a home that does not come up rolls back the note, the box and the new toke
     r.leakFree(res);
     assert.equal(r.read('note'), ORIGINAL);
     assert.equal(r.read('box').trim(), ORIGINAL);
+    for (const k of ['env-unset LCHAT_PUSH_RELAY_URL', 'secrets-unset LCHAT_PUSH_RELAY_TOKEN',
+      'env-unset LCHAT_HOME_VAPID_PUBLIC_KEY', 'secrets-unset LCHAT_HOME_VAPID_PRIVATE_KEY']) {
+      assert.ok(r.seq().includes(k), 'added key unset: ' + k);
+    }
+    const s = r.seq();
+    assert.ok(s.lastIndexOf('bw-edit') < s.lastIndexOf('bundle'), 'note restored before the bundle is rewritten from it');
     assert.ok(r.seq().includes('revoke tok-new'));
     assert.ok(!r.seq().includes('revoke tok-old'), 'old token kept when the switch failed');
   } finally { r.done(); }
@@ -155,7 +167,7 @@ test('a home that does not come up rolls back the note, the box and the new toke
 
 test('guards refuse before anything moves', () => {
   const cases = [
-    [{ STUB_RELAY_SHA: 'not-a-known-build' }, /relay is not ready/],
+    [{ STUB_RELAY_VER: 'not-a-known-build' }, /relay is not ready/],
     [{ note: 'LCHAT_CLOUD_TOKEN=x' }, /no LCHAT_HOME_ORIGIN/],
     [{ STUB_DUP: '1' }, /trash the stale copy/],
     [{ STUB_HOME_ABSENT: '1' }, /predates approval pushes/],
@@ -168,7 +180,7 @@ test('guards refuse before anything moves', () => {
       const res = r.run(['configure']);
       assert.notEqual(res.status, 0, JSON.stringify(extra));
       assert.match(res.stderr, msg);
-      assert.ok(!r.seq().some((e) => ['mint', 'bw-edit', 'env-install', 'restart'].includes(e)), JSON.stringify(extra));
+      assert.ok(!r.seq().some((e) => ['mint', 'bw-edit', 'bundle', 'restart'].includes(e)), JSON.stringify(extra));
     } finally { r.done(); }
   }
 });
