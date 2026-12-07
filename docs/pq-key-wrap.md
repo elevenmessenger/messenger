@@ -16,11 +16,14 @@ every app shares one method. Rastrillo's spec is
 That method is standard HPKE base mode with MLKEM1024-P384, HKDF-SHA256 and
 AES-256-GCM. A sealed blob is `02 01 ‖ enc(1665) ‖ ct`, and a box key is a
 32-byte seed of its own, not tied to the member's P-256 key. Go has it in
-`internal/e2ee/v2.go`, pinned to rastrillo's golden vectors and not yet
-called. The readers and writers switch to it on web, Go and native together,
-once the web twin (rastrillo's `crypto-v2.mjs`) exists. The Swift twin is
-ours to write: CryptoKit has ML-KEM-1024, P-384 and SHA3-256 but no
-SHAKE256. The server key check and this document change in the same PR.
+`internal/e2ee/v2.go`, and native in LChatCore's `PQSealV2.swift`. Both are
+pinned to rastrillo's golden vectors, and neither is called yet. Rastrillo
+has no Swift twin, so that one is ours. It builds the suite from CryptoKit's
+ML-KEM-1024, P-384, SHA3-256 and HMAC, plus a small `SHAKE256.swift`. It
+makes FIPS 203's public-key modulus check itself, because CryptoKit doesn't.
+The readers and writers switch to it on web, Go and native together, once
+the web twin (rastrillo's `crypto-v2.mjs`) exists. The server key check and
+this document change in the same PR.
 
 ## Why
 
