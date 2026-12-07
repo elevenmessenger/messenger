@@ -1,0 +1,9 @@
+{
+  "date": "2026-12-07",
+  "operator": "Paul Campbell",
+  "window": "21:28–21:30 UTC",
+  "why": "Deployed an unmerged home build to the Dublin dev box to test the new unlock-a-new-device screens (PR #1783).",
+  "refs": [
+    "#1783"
+  ]
+}
