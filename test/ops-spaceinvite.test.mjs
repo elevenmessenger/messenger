@@ -39,9 +39,12 @@ else if(a==='encode'){process.stdout.write(Buffer.from(stdin()).toString('base64
 else if(a==='edit'){const item=JSON.parse(Buffer.from(stdin(),'base64').toString());st('note',item.notes);seq('bw-edit');console.log(JSON.stringify(item))}
 else process.exit(3);
 `,
-  ssh: `log('ssh');const input=stdin();
-if(all.includes('lchat-env-install home')){st('box',input);seq('env-install')}
-else if(all.includes('lchat-svc restart lchat-home')){st('restarted','1');seq('restart')}
+  // ops-carloku-service.sh env home --apply: writes the bundle from the note.
+  service: `log('service');if(process.env.STUB_BUNDLE_FAIL)process.exit(1);st('box',st('note'));seq('bundle')`,
+  carlos: `log('carlos');
+if(argv[0]==='restart'){st('restarted','1');seq('restart')}
+else if(argv[0]==='secrets'&&argv[1]==='unset'){st('box',st('box').split('\\n').filter(l=>!l.startsWith(argv[argv.length-1]+'=')).join('\\n'));seq('unset')}
+else process.exit(4);
 `,
   curl: `log('curl');const url=argv.find(x=>x.startsWith('http'))||'';
 const w=argv.includes('-w');
@@ -63,7 +66,8 @@ function rig(extra = {}) {
   for (const [name, body] of Object.entries(STUBS)) writeFileSync(join(dir, name), PRELUDE + body, { mode: 0o755 });
   writeFileSync(join(dir, 'note'), extra.note ?? ORIGINAL);
   const env = { ...process.env, PATH: dir + ':' + process.env.PATH, HOME: dir, STUB_DIR: dir,
-    REAL_JQ: realJq, LCHAT_SPACEINVITE_TEST: '1', CLAUDECODE: '', BW_SESSION: '' };
+    REAL_JQ: realJq, LCHAT_SPACEINVITE_TEST: '1', CLAUDECODE: '', BW_SESSION: '',
+    LCHAT_SPACEINVITE_SERVICE_SH: join(dir, 'service') };
   delete extra.note;
   const run = (args, more = {}) => spawnSync('sh', [resolve('deploy/ops-spaceinvite.sh'), ...args],
     { encoding: 'utf8', env: { ...env, ...extra, ...more } });
@@ -85,8 +89,8 @@ test('configure: new key into the vault first, box installed from the vault, res
     const note = r.read('note');
     for (const line of ORIGINAL.split('\n')) assert.ok(note.includes(line), 'kept: ' + line);
     assert.match(note, new RegExp('^LCHAT_HOME_SPACE_INVITE_KEY=' + SECRET.replace(/[+=]/g, '\\$&') + '$', 'm'));
-    assert.equal(r.read('box').trim(), note.trim(), 'box installed exactly what the vault holds');
-    assert.deepEqual(r.seq(), ['bw-edit', 'env-install', 'restart']);
+    assert.equal(r.read('box').trim(), note.trim(), 'the bundle is written from exactly what the vault holds');
+    assert.deepEqual(r.seq(), ['bw-edit', 'bundle', 'restart']);
     assert.match(res.stdout, /accepts space invites/);
   } finally { r.done(); }
 });
@@ -113,7 +117,7 @@ test('--rotate replaces the key, exactly one line of it', () => {
   } finally { r.done(); }
 });
 
-test('a home that does not come up rolls back the note and the box', () => {
+test('a home that does not come up rolls back the note and the bundle', () => {
   const r = rig({ STUB_HOME_BROKEN: '1' });
   try {
     const res = r.run(['configure']);
@@ -121,6 +125,7 @@ test('a home that does not come up rolls back the note and the box', () => {
     r.leakFree(res);
     assert.equal(r.read('note'), ORIGINAL);
     assert.equal(r.read('box').trim(), ORIGINAL);
+    assert.ok(r.seq().includes('unset'), 'a key this run added is unset from the bundle');
     assert.match(res.stderr, /rolling back/);
   } finally { r.done(); }
 });
