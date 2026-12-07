@@ -4,9 +4,23 @@ Status: **step 1 shipped** (#1726, #1727): readers and writers on web, Go
 and native (Swift, with the apps' minimum raised to iOS 26 / macOS 26),
 moved to ML-KEM-1024 before any blob was written (#1748). **Step 2: server
 side built** (`pqkeys.go`, #1733). **Step 3: web and Go carry the seed**
-(#1739); native is next. Nothing mints a seed or writes a hybrid blob yet.
+(#1739), and native does too (#1752). Nothing mints a seed or writes a
+hybrid blob yet.
 The rollout was revised twice on 2026-12-03 after independent reviews (Fable
 5.2 and GPT-6-Astra), the second time in light of the NSA advisory.
+
+**The format below is interim and will never be written.** Paul decided on
+2026-12-03 that Eleven converges on rastrillo's crypto v2 sealing, so that
+every app shares one method. Rastrillo's spec is
+`docs/superpowers/specs/2026-12-04-crypto-v2-design.md` on rastrillo main.
+That method is standard HPKE base mode with MLKEM1024-P384, HKDF-SHA256 and
+AES-256-GCM. A sealed blob is `02 01 ‖ enc(1665) ‖ ct`, and a box key is a
+32-byte seed of its own, not tied to the member's P-256 key. Go has it in
+`internal/e2ee/v2.go`, pinned to rastrillo's golden vectors and not yet
+called. The readers and writers switch to it on web, Go and native together,
+once the web twin (rastrillo's `crypto-v2.mjs`) exists. The Swift twin is
+ours to write: CryptoKit has ML-KEM-1024, P-384 and SHA3-256 but no
+SHAKE256. The server key check and this document change in the same PR.
 
 ## Why
 
