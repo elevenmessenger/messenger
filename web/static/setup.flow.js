@@ -487,18 +487,11 @@ export default {
       bubbles: [{ text: "I'll wait here while you finish signing in. When you're done, tap Continue." }],
       chips: [
         {
+          // 🤖 Continue never records success itself (review P0-9): back to
+          // keys, whose entries record only what's true — signed in → "your
+          // space's key is safe" (and backedUp); not yet → the pitch again.
           label: "Continue",
-          record: {
-            step: "keys",
-            label: {
-              if: { any: ["bridge.enrolled", "bridge.homeSignedIn"] },
-              then: "Signed in — your space's key is safe",
-              else: "Signed in (in this browser)",
-            },
-            value: "passkey",
-          },
-          set: { "vars.backedUp": true },
-          goto: "finish",
+          goto: "keys",
         },
         {
           label: "It didn't work — skip for now",

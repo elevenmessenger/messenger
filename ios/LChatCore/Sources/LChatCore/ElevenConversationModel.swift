@@ -210,7 +210,12 @@ public final class ElevenConversationModel: ObservableObject {
         // session — so a signed-out device used to be told its key was "saved
         // with your Eleven account" when nothing had been pushed anywhere.
         // The flows branch on this now; both halves are honest.
-        env.live["bridge.homeSignedIn"] = { .bool(HomeSessionStore.load() != nil) }
+        // 🤖 …and "signed in" here means the space can actually be saved: a
+        // session that holds the account's key. A locked session (signed in
+        // with Apple/email on a device that hasn't been approved yet) can't
+        // push this space anywhere, so the flows must not tell the member
+        // their access is secured (review P0-9).
+        env.live["bridge.homeSignedIn"] = { .bool(HomeSessionStore.load()?.dek != nil) }
         // Can this host actually offer a sign-in? It can when it wired
         // signInToEleven — read live, because the shell assigns the callback
         // after the model is built, and a chip that goes nowhere is worse

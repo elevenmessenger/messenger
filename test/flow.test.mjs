@@ -291,7 +291,16 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
   await tick();
   assert.match(h.lastText(), /I'll wait here while you finish/);
 
-  // They finish the ceremony elsewhere; Continue records the verified label.
+  // 🤖 Continue before the sign-in finished records nothing and pitches again.
+  const before = h.records.length;
+  await h.tap("Continue");
+  assert.equal(h.records.length, before, "no success recorded for an unfinished sign-in");
+  assert.ok(h.lastChips.some((c) => c.label === "Sign in"), "the sign-in pitch comes back");
+  // Sign in again, back to waiting; they finish the ceremony elsewhere, and
+  // Continue now records the verified label.
+  await h.tap("Sign in");
+  h.pendingDelays.filter((d) => d.ms === 1500).at(-1).fn();
+  await tick();
   h.enrolled = true;
   await h.tap("Continue");
   assert.deepEqual(h.records.find((r) => r.step === "keys"), { step: "keys", label: "Signed in — your space's key is safe", value: "passkey" });
@@ -856,13 +865,20 @@ await test("welcome: invited fresh join — passkey probe, suggested name, photo
   accessProbe.fn();
   await tick();
   assert.match(h.lastText(), /I'll wait here while you finish/);
+  // 🤖 Continue before the sign-in finished records nothing (review P0-9).
+  await h.tap("Continue");
+  assert.equal(h.records.length, 0, "no success recorded for an unfinished sign-in");
+  await h.tap("Sign in (recommended)");
+  h.pendingDelays.filter((d) => d.ms === 1500).at(-1).fn();
+  await tick();
   h.enrolled = true;
   await h.tap("Continue");
   assert.deepEqual(h.records[0], { step: "access", label: "Signed in — your access is safe", value: "passkey" });
 
-  // The ack folds into the name question; the suggested-name chip is offered.
+  // The access step says so; the name question follows.
+  assert.ok(h.transcript.find((t) => /you're signed in, so your access is safe/.test(t.text)));
   const nameQ = h.transcript.find((t) => t.extra.key === "q-name");
-  assert.match(nameQ.text, /^Perfect — you're all set\. 🔒\n\nFirst things first/);
+  assert.match(nameQ.text, /First things first/);
   await h.tap("I'm Luan");
   assert.deepEqual(h.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "Luan"]);
   assert.equal(h.records[1].label, "noted: you're Luan");
