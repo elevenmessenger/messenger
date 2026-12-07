@@ -292,7 +292,7 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 		// Ask online holders to grant (an open tab wraps it on the spot), so
 		// "try again in a minute" is literally all it takes.
 		r.nudgeInstanceKey()
-		fail(fmt.Sprintf("I don't hold this space's shared key yet (%v). It's granted automatically as members use the app — try again in a minute.", err))
+		fail("I don't hold this space's shared key yet (%v). It's granted automatically as members use the app — try again in a minute.", err)
 		return
 	}
 	selfID, selfKey, ok := r.selfThread()
@@ -308,7 +308,7 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	if req.BotID != "" {
 		c, err := r.fetchCharter(req.BotID, instKey)
 		if err != nil {
-			fail(fmt.Sprintf("I couldn't load the bot to update (%v).", err))
+			fail("I couldn't load the bot to update (%v).", err)
 			return
 		}
 		switch {
@@ -356,7 +356,7 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 		charter.Thread = existing.Thread
 	}
 	if err := validateCharter(charter); err != nil {
-		fail(fmt.Sprintf("the charter didn't validate (%v).", err))
+		fail("the charter didn't validate (%v).", err)
 		return
 	}
 
@@ -366,17 +366,17 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 	phase <- "running a first edition as a test"
 	sample, err := r.execTask(charter.Title, &charter.Task)
 	if err != nil {
-		fail(fmt.Sprintf("the test run failed (%v). %s", err, nothing))
+		fail("the test run failed (%v). %s", err, nothing)
 		return
 	}
 	if sample.sourcesDown() {
 		// The model reached NONE of the sources: the "edition" is an apology,
 		// not proof. Same gate as empty — never mint a bot that's born failing.
-		fail("the test run couldn't read any of its sources — they may be down or blocking readers right now. " + nothing)
+		fail("the test run couldn't read any of its sources — they may be down or blocking readers right now. %s", nothing)
 		return
 	}
 	if strings.TrimSpace(sample.text) == "" {
-		fail("the test run came back empty — the sources may not be readable. " + nothing)
+		fail("the test run came back empty — the sources may not be readable. %s", nothing)
 		return
 	}
 
@@ -385,7 +385,7 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 		phase <- "opening its chat"
 		threadID, _, err := r.createCharterThread(requesterUID, req.Title+" "+req.Glyph)
 		if err != nil {
-			fail(fmt.Sprintf("I couldn't open the bot's chat (%v).", err))
+			fail("I couldn't open the bot's chat (%v).", err)
 			return
 		}
 		charter.Thread = threadID
@@ -404,7 +404,7 @@ func (r *Runtime) runBotBuild(tc *ThreadCtx, req botBuildReq, requester, request
 		verb = "is updated"
 	}
 	if err := r.putCharter(id, charter, instKey); err != nil {
-		fail(fmt.Sprintf("storing the bot was rejected (%v).", err))
+		fail("storing the bot was rejected (%v).", err)
 		return
 	}
 

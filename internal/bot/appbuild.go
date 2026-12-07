@@ -591,7 +591,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	// fail before spending a generation call.
 	instKey, err := r.instanceKey()
 	if err != nil {
-		fail(fmt.Sprintf("I don't hold this space's shared key yet (%v). It's granted automatically when a member has the app open — try again in a minute.", err))
+		fail("I don't hold this space's shared key yet (%v). It's granted automatically when a member has the app open — try again in a minute.", err)
 		return
 	}
 
@@ -623,7 +623,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 			r.logf("app build: app_id %q not found — creating a new app instead", req.AppID)
 			req.AppID = ""
 		case err != nil:
-			fail(fmt.Sprintf("I couldn't load the app to update (%v).", err))
+			fail("I couldn't load the app to update (%v).", err)
 			return
 		case doc.Manifest.Owner == "" || doc.Manifest.Owner != requesterUID:
 			fail("that app isn't one I can change for you — only the person it was built for can, by asking me themselves.")
@@ -650,7 +650,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 
 	source, types, err := r.generateApp(req, prevSource)
 	if err != nil {
-		fail(err.Error())
+		fail("%v", err)
 		return
 	}
 
@@ -665,7 +665,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	}
 	blob, err := e2ee.EncryptJSON(instKey, memberAppDoc{Source: source, Manifest: manifest})
 	if err != nil {
-		fail(fmt.Sprintf("encryption failed (%v).", err))
+		fail("encryption failed (%v).", err)
 		return
 	}
 
@@ -682,7 +682,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	}
 	version, err := r.putMemberApp(id, blob, requesterUID)
 	if err != nil {
-		fail(fmt.Sprintf("the deploy was rejected (%v).", err))
+		fail("the deploy was rejected (%v).", err)
 		return
 	}
 	// Double-check before telling the member anything: read the deployed list
@@ -692,11 +692,11 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	// report written on the strength of a 200 alone.
 	listed, err := r.deployedAppVersion(id)
 	if err != nil {
-		fail(fmt.Sprintf("the deploy didn't verify — I couldn't read the app back (%v).", err))
+		fail("the deploy didn't verify — I couldn't read the app back (%v).", err)
 		return
 	}
 	if listed == 0 || (version > 0 && listed < version) {
-		fail(fmt.Sprintf("the deploy didn't verify — the server lists version %d, expected %d.", listed, version))
+		fail("the deploy didn't verify — the server lists version %d, expected %d.", listed, version)
 		return
 	}
 	r.logf("app build %q: deployed as %s version %d (%d types, %d bytes)", req.Name, id, listed, len(types), len(source))
