@@ -52,7 +52,7 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     // the same cold-launch reason as pendingThreadID.
     @Published var pendingChangelogTap = false
 
-    // 🤖 An "Approve a new device?" push (home/approvalpush.go) arrived or was
+    // 🤖 An "A device wants to open your spaces" push (home/approvalpush.go) arrived or was
     // tapped: RootView looks at the approval inbox straight away, and the
     // request shows inline (above the spaces/chat list) — never a pop-up.
     @Published var approvalPing = 0
@@ -224,8 +224,8 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        // 🤖 An approval push while Eleven is open: the request shows inline
-        // (RootView's inbox) — no banner floating over what you're doing.
+        // 🤖 An approval push while Eleven is open: RootView brings the
+        // approval screen up instead, so no banner floats over it.
         let approval = notification.request.content.userInfo["approval"] != nil
         let thread = notification.request.content.userInfo["thread"] as? String
         // UNUserNotificationCenter delegate callbacks are not a main-queue
@@ -259,7 +259,7 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
             if let thread {
                 self.parkThreadTap(thread, origin: origin, messageID: messageID)
             } else if approval {
-                // 🤖 "Approve a new device?": open on the approval inbox.
+                // 🤖 "A device wants to open your spaces": bring the approval screen up.
                 self.approvalPing &+= 1
             } else if changelog {
                 self.pendingChangelogTap = true

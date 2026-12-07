@@ -15,8 +15,8 @@ import {
   unlockCount, withRemovedDevice,
 } from "/static/devicekey.js";
 import {
-  approverStep, commitFor, formatSAS, newApprovalKeys, newDeviceStep, openHandover, openLabel,
-  sasFor, sealLabel, spokenSAS, wrapForNewDevice,
+  approverStep, approverView, commitFor, formatSAS, newApprovalKeys, newDeviceStep, openHandover, openLabel,
+  requesterCopy, sasFor, sealLabel, spokenSAS, wrapForNewDevice,
 } from "/static/approvals.js";
 import { checkRemoved, fetchBlob, isRemovedResponse, putBlob } from "/static/backup-core.js";
 import { currentPushState, disableApprovalPush, enableApprovalPush } from "/static/homepush.js";
@@ -309,11 +309,12 @@ export function paintUnlockNudge() {
 //
 // Two halves on one page. A SEALED browser (signed in, no key) asks: it opens
 // a request, shows the code, and adopts the DEK only once the person taps
-// "The codes match" AND the other device approved. An UNLOCKED browser
-// notices the request (a poll while the list is on screen; 🤖 an approval
-// push from home — homepush.js — only makes it look sooner; no push infra
-// yet), pins the request's commitment BEFORE contributing, shows the code,
-// and on "Approve" wraps the DEK to the new browser's key. The relay
+// "They match" AND the other device allowed it. An UNLOCKED browser notices
+// the request (a poll while the list is on screen; 🤖 an approval push from
+// home — homepush.js — only makes it look sooner), steps the list aside for
+// the approval screen (flow 7: a screen of its own, never a card in the
+// list), pins the request's commitment BEFORE contributing, shows the code,
+// and on "Allow" wraps the DEK to the new browser's key. The relay
 // (home/approvals.go) only ever carries opaque values; the threat analysis
 // is in approvals.js and docs/accounts-and-recovery.md.
 
@@ -345,42 +346,65 @@ let ndClaiming = false;
 let ndBusyNote = false; // the relay said "too many requests" — say wait, not "went wrong"
 const ND_LIVE = new Set(["waiting", "comparing", "claiming"]);
 
-export function paintNewDevice() {
+// 🤖 Flow 7's sealed card: ONE lead (a passkey when the vault holds a
+// passkey wrap, else another device), the rest behind "Other ways to
+// unlock". An unanswered sealed read (sealedInfo.passkey null) hides nothing.
+let othersOpen = false;
+let ndStopped = false; // the person said the codes didn't match
+
+export function paintNewDevice({ fresh = false } = {}) {
+  if (fresh) othersOpen = false;
   const box = $("approve-new");
   const title = $("approve-new-title");
+  const lineEl = $("approve-new-line");
   const code = $("approve-new-code");
   const match = $("approve-new-match");
+  const nomatch = $("approve-new-nomatch");
   const cancel = $("approve-new-cancel");
   const live = ND_LIVE.has(nd.phase);
-  box.classList.toggle("hidden", nd.phase === "idle" || nd.phase === "cancelled" || nd.phase === "done");
-  // 🤖 F: "Use a secure phrase" only when the vault carries a phrase wrap
-  // (decision 4); the password-manager link only when it carries a key's.
-  // The phrase field, once unfolded, has the card to itself (Cancel folds it).
+  const words = requesterCopy(nd, { busy: ndBusyNote, stopped: ndStopped });
+  box.classList.toggle("hidden", nd.phase === "idle" || nd.phase === "done" || (!words.title && !words.line && !live));
+  // The phrase field, once unfolded, has the card to itself (Cancel folds
+  // it); so does a live request.
   const phraseOpen = !$("sealed-phrase-slot").classList.contains("hidden");
-  $("approve-start").classList.toggle("hidden", live || phraseOpen);
-  $("sealed-phrase").classList.toggle("hidden", live || phraseOpen || !sealedInfo.phrase);
-  $("unlock-passkey").classList.toggle("hidden",
-    live || phraseOpen || !window.PublicKeyCredential || sealedInfo.passkey === false);
+  const doors = !live && !phraseOpen;
+  const webauthn = !!window.PublicKeyCredential;
+  const passkeyLeads = webauthn && sealedInfo.passkey === true;
+  const offersPasskey = webauthn && sealedInfo.passkey !== false;
+  const hasOthers = passkeyLeads || sealedInfo.phrase || offersPasskey;
+  const start = $("approve-start");
+  $("unlock-passkey-lead").classList.toggle("hidden", !(doors && passkeyLeads));
+  start.classList.toggle("hidden", !doors || (passkeyLeads && !othersOpen));
+  start.classList.toggle("secondary", passkeyLeads);
+  $("sealed-phrase").classList.toggle("hidden", !doors || !othersOpen || !sealedInfo.phrase);
+  $("unlock-passkey").classList.toggle("hidden", !doors || !othersOpen || passkeyLeads || !offersPasskey);
+  $("sealed-others").classList.toggle("hidden", !doors || othersOpen || !hasOthers);
+  title.textContent = words.title;
+  title.classList.toggle("hidden", !words.title);
+  lineEl.textContent = words.line;
+  lineEl.classList.toggle("hidden", !words.line);
   code.classList.toggle("hidden", nd.phase !== "comparing");
-  match.classList.toggle("hidden", !(nd.phase === "comparing" && !nd.confirmed));
+  const comparing = nd.phase === "comparing" && !nd.confirmed;
+  match.classList.toggle("hidden", !comparing);
+  nomatch.classList.toggle("hidden", !comparing);
   // Mid-join, a finished attempt also gets a way back to the join's step.
   const joining = !!verbs.joinReturnURL();
-  cancel.classList.toggle("hidden", live ? nd.phase === "claiming" : !(joining && nd.phase !== "idle"));
+  const waiting = nd.phase === "waiting" || (nd.phase === "comparing" && nd.confirmed);
+  cancel.classList.toggle("hidden", live ? !waiting : !(joining && nd.phase !== "idle"));
   cancel.textContent = live ? "Cancel" : "Back";
   if (nd.code) {
     code.textContent = formatSAS(nd.code);
     code.setAttribute("aria-label", spokenSAS(nd.code));
   }
-  title.textContent = {
-    waiting: "On a device where your spaces already open, go to the Eleven home page. It will ask to approve this browser.",
-    comparing: nd.confirmed ? "Now approve this browser on your other device." : "Check the code matches on both screens.",
-    claiming: "Opening your spaces…",
-    declined: "That wasn’t approved. You can ask again.",
-    expired: "That request timed out. You can ask again.",
-    failed: ndBusyNote ? "Too many tries just now — wait a minute, then ask again." : "Something went wrong. You can ask again.",
-  }[nd.phase] || "";
-  $("approve-start").textContent = nd.phase === "idle" || nd.phase === "cancelled"
-    ? "Approve from a device you already use" : "Ask again";
+  start.textContent = nd.phase === "idle" || nd.phase === "cancelled" ? "Unlock from another device" : "Ask again";
+}
+
+// openSealedOthers: "Other ways to unlock" — unfold the rest in place.
+function openSealedOthers() {
+  othersOpen = true;
+  paintNewDevice();
+  const first = ["approve-start", "sealed-phrase", "unlock-passkey"].map($).find((b) => !b.classList.contains("hidden"));
+  if (first) first.focus();
 }
 
 export function ndSet(ev) {
@@ -392,6 +416,7 @@ export function ndSet(ev) {
 
 export async function startApproval() {
   stopNewDevice();
+  ndStopped = false;
   nd = newDeviceStep({ phase: "idle" }, { type: "restart" });
   paintNewDevice();
   $("approve-start").disabled = true;
@@ -454,7 +479,7 @@ async function claimApproval() {
     setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
     ndSet({ type: "claimed" });
     verbs.showVault();
-    verbs.vaultStatus("Approved — this browser can open your spaces now.", "ok");
+    verbs.vaultStatus("Unlocked. This browser can open your spaces now.", "ok");
     verbs.ensureDeviceWrap({ explicit: true }).then(verbs.showVaultIfVisible).catch(() => {});
   } catch {
     ndSet({ type: "failed" });
@@ -462,6 +487,16 @@ async function claimApproval() {
     ndClaiming = false;
     ndKeys = null;
   }
+}
+
+// 🤖 "They don't match": withdraw the request (the other screen's Allow
+// goes with it) and say nothing was shared.
+function codesDontMatch() {
+  if (nd.phase !== "comparing") return;
+  approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
+  ndStopped = true;
+  ndSet({ type: "cancelled" });
+  $("approve-start").focus();
 }
 
 export function cancelNewDevice() {
@@ -476,6 +511,7 @@ function stopNewDevice() {
   clearTimeout(ndTimer);
   nd = { phase: "idle" };
   ndKeys = null;
+  ndStopped = false;
 }
 
 // The approving side.
@@ -484,6 +520,7 @@ let apKeys = null;
 let apPending = null; // the waiting request on offer: { id, commit }
 let apTimer = 0;
 let apInboxTimer = 0;
+let apCloseTimer = 0;
 const AP_POLL_MS = 2000;
 const AP_INBOX_MS = 15000;
 
@@ -506,42 +543,56 @@ async function checkInbox() {
     if (r.ok && ap.phase === "idle") {
       const item = (r.body.approvals || []).find((x) => x.state === "waiting");
       apPending = item ? { id: item.id, commit: item.commit } : null;
-      paintApprover();
+      // 🤖 A request brings its own screen up (flow 7), which looks at
+      // the code straight away; the list waits behind it.
+      if (apPending) { openApproveView(); return; }
     }
   }
   scheduleInbox();
 }
 
+const AP_ICONS = {
+  ask: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="2" y="4" width="15" height="11" rx="1.8"/><path d="M6 19h7"/><rect x="16" y="9" width="6" height="11" rx="1.5"/></svg>',
+  ok: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  no: '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>',
+};
+
+// openApproveView: the list steps aside for the approval screen, which
+// fetches the code at once (no Review step: opening it is the review, and
+// contributing shares nothing; the key only leaves on Allow).
+function openApproveView() {
+  verbs.hideVault();
+  $("approve-view").classList.remove("hidden");
+  paintApprover();
+  $("approve-view-title").focus();
+  reviewApproval().catch(() => apSet({ type: "failed" }));
+}
+
+// closeApproveView: back to the list (which looks at the inbox again).
+export function closeApproveView() {
+  clearTimeout(apCloseTimer);
+  clearTimeout(apTimer);
+  ap = { phase: "idle" };
+  apKeys = null;
+  apPending = null;
+  $("approve-view").classList.add("hidden");
+  if (vault) verbs.showVault();
+  $("account-menu-btn").focus();
+}
+
 export function paintApprover() {
-  const card = $("approve-card");
-  const title = $("approve-card-title");
-  const note = $("approve-card-note");
-  const code = $("approve-card-code");
-  const go = $("approve-card-go");
-  const no = $("approve-card-no");
-  const show = ap.phase !== "idle" || !!apPending;
-  card.classList.toggle("hidden", !show || !vault || !dekKey);
-  if (!show) return;
-  const label = ap.label || "the other browser";
-  const view = {
-    idle: ["A browser is asking to open your spaces", "Only approve it if you’re signing in there right now.", "Review", "Not me"],
-    contributing: ["Getting the code…", "", "", "Cancel"],
-    revealing: ["Getting the code…", "Keep the other browser open — its code appears in a moment.", "", "Cancel"],
-    comparing: ["Approve " + label + "?", "Check the code matches on both screens.", "Approve", "Don’t approve"],
-    approving: ["Approving…", "", "", ""],
-    done: [label + " can open your spaces now.", "", "", "Done"],
-    refused: ["Don’t approve this request", "It doesn’t match what this device saw, so it may not be from you.", "", "Dismiss"],
-    declined: ["Not approved.", "", "", "Done"],
-    expired: ["That request is no longer open.", "", "", "Done"],
-    failed: ["Something went wrong. Nothing was shared.", "", "", "Done"],
-  }[ap.phase] || ["", "", "", "Done"];
-  title.textContent = view[0];
-  note.textContent = view[1];
-  note.classList.toggle("hidden", !view[1]);
-  go.textContent = view[2];
-  go.classList.toggle("hidden", !view[2]);
-  no.textContent = view[3];
-  no.classList.toggle("hidden", !view[3]);
+  const v = approverView(ap);
+  const ic = $("approve-view-ic");
+  const kind = ap.phase === "done" ? "ok" : (ap.phase === "declined" || ap.phase === "refused") ? "no" : "ask";
+  ic.className = "approve-ic" + (kind === "ask" ? "" : " " + kind);
+  ic.innerHTML = AP_ICONS[kind]; // static, in-code SVG only
+  $("approve-view-title").textContent = v.title;
+  for (const [id, text] of [["approve-view-note", v.note], ["approve-view-caption", v.caption],
+    ["approve-view-foot", v.foot], ["approve-view-go", v.go], ["approve-view-no", v.no]]) {
+    $(id).textContent = text;
+    $(id).classList.toggle("hidden", !text);
+  }
+  const code = $("approve-view-code");
   code.classList.toggle("hidden", ap.phase !== "comparing");
   if (ap.phase === "comparing") {
     code.textContent = formatSAS(ap.code);
@@ -553,6 +604,8 @@ export function apSet(ev) {
   ap = approverStep(ap, ev);
   if (!["contributing", "revealing", "comparing", "approving"].includes(ap.phase)) { clearTimeout(apTimer); apKeys = null; }
   paintApprover();
+  // Said once, then out of the way.
+  if (ap.phase === "done") apCloseTimer = setTimeout(closeApproveView, 2500);
 }
 
 export async function reviewApproval() {
@@ -581,13 +634,13 @@ async function tickApprover() {
     if (!commitOK) {
       apSet({ type: "revealed", commitOK: false });
       approvalAPI("/api/approvals/" + encodeURIComponent(ap.id), "DELETE"); // decline it for the other side
-      $("approve-card-no").focus();
+      $("approve-view-no").focus();
       return;
     }
     apSet({ type: "revealed", commitOK: true, pubN: v.pub_n,
       code: await sasFor(v.pub_n, v.nonce_n, apKeys.pub, apKeys.nonce),
       label: await openLabel(v.label, apKeys.priv) });
-    $("approve-card-go").focus();
+    $("approve-view-go").focus();
   }
   // Keep watching while comparing, so a withdrawn request doesn't linger.
   if (["revealing", "comparing"].includes(ap.phase)) apTimer = setTimeout(tickApprover, AP_POLL_MS);
@@ -604,25 +657,21 @@ export async function approveNow() {
   } catch {
     apSet({ type: "failed" });
   }
-  $("approve-card-no").focus();
+  $("approve-view-no").focus();
 }
 
-// The second button: "Not me" / "Cancel" / "Don't approve" decline; the
-// closing states' "Done"/"Dismiss" just put the card away.
+// The second button: "Not me" says no (the other side hears "said no") and
+// the screen shows "Blocked"; the closing states' "Close" goes back to the list.
 export function approverSecondary() {
   const id = ap.phase === "idle" ? apPending && apPending.id : ap.id;
   if (["idle", "contributing", "revealing", "comparing"].includes(ap.phase)) {
     if (id) approvalAPI("/api/approvals/" + encodeURIComponent(id), "DELETE");
     apPending = null;
     apSet({ type: "declined" });
-    $("approve-card-no").focus();
+    $("approve-view-no").focus();
     return;
   }
-  ap = { phase: "idle" };
-  apPending = null;
-  paintApprover();
-  $("account-menu-btn").focus();
-  scheduleInbox(AP_POLL_MS);
+  closeApproveView();
 }
 
 function stopApprovals() {
@@ -631,8 +680,9 @@ function stopApprovals() {
   ap = { phase: "idle" };
   apKeys = null;
   apPending = null;
+  clearTimeout(apCloseTimer);
   stopNewDevice();
-  $("approve-card").classList.add("hidden");
+  $("approve-view").classList.add("hidden");
   paintNewDevice();
 }
 
@@ -656,12 +706,11 @@ export function wire() {
     ndSet({ type: "confirmed" });
     if (nd.phase === "comparing") $("approve-new-cancel").focus();
   });
+  $("approve-new-nomatch").addEventListener("click", codesDontMatch);
+  $("sealed-others").addEventListener("click", openSealedOthers);
   $("approve-new-cancel").addEventListener("click", cancelNewDevice);
-  $("approve-card-go").addEventListener("click", () => {
-    if (ap.phase === "idle") reviewApproval().catch(() => apSet({ type: "failed" }));
-    else if (ap.phase === "comparing") approveNow();
-  });
-  $("approve-card-no").addEventListener("click", approverSecondary);
+  $("approve-view-go").addEventListener("click", () => { if (ap.phase === "comparing") approveNow(); });
+  $("approve-view-no").addEventListener("click", approverSecondary);
   // The approver's inbox only runs while the list is on screen in a visible
   // tab; coming back to the tab looks again straight away.
   document.addEventListener("visibilitychange", () => {

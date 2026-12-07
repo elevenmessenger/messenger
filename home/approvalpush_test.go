@@ -279,7 +279,7 @@ func TestServiceWorkerServed(t *testing.T) {
 	ts, _ := newTestServer(t)
 	res := do(t, "GET", ts.URL+"/sw.js", "", nil, nil)
 	b, _ := io.ReadAll(res.Body)
-	if res.StatusCode != 200 || !strings.Contains(string(b), "Approve a new device?") ||
+	if res.StatusCode != 200 || !strings.Contains(string(b), "A device wants to open your spaces") ||
 		!strings.HasPrefix(res.Header.Get("Content-Type"), "text/javascript") {
 		t.Fatalf("sw.js: %d %q", res.StatusCode, res.Header.Get("Content-Type"))
 	}

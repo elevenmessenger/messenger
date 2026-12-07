@@ -1,0 +1,148 @@
+import LChatCore
+import SwiftUI
+
+// 🤖 Unlocking saved spaces on this iPhone, and allowing another device to
+// do the same: the sealed landing's doors, the account menu's "Unlock your
+// spaces" sheet, and the approval screen. The design is the signed-off flow 7
+// mockup (2026-12-07): one lead button picked by what the account actually
+// has, the rest behind "Other ways to unlock", and approving on a screen of
+// its own rather than a card in a list. Shared copy + exchange views live in
+// LChatCore (HomeApprovalCopy / HomeApprovalViews), so the Mac says the same.
+
+/// The sealed landing's ways in. A passkey leads when the vault holds a
+/// passkey wrap (one Face ID glance beats fetching another device);
+/// otherwise another device leads. While a request is live the exchange has
+/// the card to itself.
+struct UnlockDoors<PasskeyDoor: View>: View {
+    @EnvironmentObject var app: AppState
+    @ObservedObject var model: HomeSignInModel
+    @ObservedObject var requester: ApprovalRequester
+    /// SignInDoors' own passkey door (its ceremony + spinner), lead or row.
+    @ViewBuilder var passkey: (_ leading: Bool) -> PasskeyDoor
+    var openPhrase: () -> Void
+    @State private var showOthers = false
+
+    private var passkeyLeads: Bool { model.sealedPasskey }
+    /// Offer the passkey row unless the vault is known to hold no passkey
+    /// wrap — an unanswered read must never hide a way in.
+    private var offersPasskey: Bool { !model.sealedOptionsKnown || model.sealedPasskey }
+    private var hasOthers: Bool { passkeyLeads || model.sealedPhrase || offersPasskey }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if requester.state.isLive {
+                ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
+                                     primaryStyle: DoorButtonStyle(prominent: true),
+                                     secondaryStyle: DoorButtonStyle(prominent: false))
+            } else {
+                if passkeyLeads { passkey(true) } else { deviceButton(prominent: true) }
+                // The last attempt's closing line ("said no", "timed out"…).
+                ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
+                                     primaryStyle: DoorButtonStyle(prominent: true),
+                                     secondaryStyle: DoorButtonStyle(prominent: false))
+                if showOthers {
+                    if passkeyLeads { deviceButton(prominent: false) }
+                    if model.sealedPhrase {
+                        Button(action: openPhrase) {
+                            Label(PhraseCopy.t("sealed.phrase"), systemImage: "character.textbox")
+                        }
+                        .buttonStyle(DoorButtonStyle(prominent: false))
+                        .disabled(model.phase.busy)
+                    }
+                    if !passkeyLeads && offersPasskey { passkey(false) }
+                } else if hasOthers {
+                    Button(HomeApprovalCopy.otherWays) { showOthers = true }
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: 44)
+                }
+            }
+        }
+    }
+
+    private func deviceButton(prominent: Bool) -> some View {
+        Button {
+            model.askForApproval(into: app)
+        } label: {
+            HStack(spacing: 8) {
+                if requester.starting {
+                    ProgressView().controlSize(.small).tint(prominent ? .white : nil)
+                } else {
+                    Image(systemName: "laptopcomputer.and.iphone").accessibilityHidden(true)
+                }
+                Text(requester.hasAttempted ? HomeApprovalCopy.askAgain : HomeApprovalCopy.startButton)
+            }
+        }
+        .buttonStyle(DoorButtonStyle(prominent: prominent))
+        .disabled(requester.starting || model.phase.busy)
+    }
+}
+
+// 🤖 The spaces home's "Unlock your spaces" (account menu, sealed session):
+// the same sealed landing as first run, in a sheet, that closes itself once
+// unlocked.
+struct UnlockSpacesSheet: View {
+    @ObservedObject var model: HomeSignInModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Text("Your spaces are locked on this \(DeviceName.current). Unlock them once and it'll remember.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 8)
+                    if case .failed(let msg) = model.phase {
+                        Label(msg, systemImage: "exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+                    SignInDoors(model: model, offersSwitchAccount: false)
+                }
+            }
+            .navigationTitle("Unlock your spaces")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") {
+                        model.approval.cancel()
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .onChange(of: model.sessionSealed) { _, sealed in
+            if !sealed { dismiss() }
+        }
+    }
+}
+
+// 🤖 The approval screen: RootView presents it by itself once per new
+// request (and from the account menu or a tapped push). "Later" only puts it
+// away; saying no is "Not me".
+struct ApproveDeviceSheet: View {
+    @ObservedObject var inbox: ApprovalInbox
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                ApprovalScreen(inbox: inbox,
+                               primaryStyle: DoorButtonStyle(prominent: true),
+                               secondaryStyle: DoorButtonStyle(prominent: false),
+                               onClose: { inbox.close() })
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 16)
+                    .containerRelativeFrame(.vertical, alignment: .center) { h, _ in max(h - 32, 0) }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(inbox.state.isActive ? "Later" : "Close") { inbox.close() }
+                }
+            }
+        }
+    }
+}

@@ -51,7 +51,7 @@ test("needsRefresh: at most daily", () => {
 
 test("the service worker's words are fixed, generic, and never read from the push", () => {
   const sw = readFileSync(new URL("../web/static/home-sw.js", import.meta.url), "utf8");
-  assert.match(sw, /Approve a new device\?/);
+  assert.match(sw, /A device wants to open your spaces/);
   assert.doesNotMatch(sw, /event\.data/, "the push payload must not drive what's shown");
   assert.doesNotMatch(sw.toLowerCase(), /passkey|backup/);
 });

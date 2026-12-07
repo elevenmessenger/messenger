@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # 🤖 ops homepush — approval pushes for the home server (#1569): the
-# "Approve a new device?" ping to a person's other devices.
+# "A device wants to open your spaces" ping to a person's other devices.
 #
 #   ./deploy/ops homepush status                   # read-only: is it on? is the relay ready?
 #   ./deploy/ops homepush configure [--dev] [--rotate] [--rotate-vapid]

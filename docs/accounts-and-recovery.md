@@ -450,9 +450,8 @@ stays as the fallback for everything.
   fixed approval banner. Browser: a Web Push signed with home's VAPID pair,
   shown by the home page's service worker (`/sw.js`). Dead addresses (410)
   are pruned.
-- **Generic by construction.** "Approve a new device?" / "A device is asking
-  to open your spaces. Only approve it if you're signing in there right
-  now." — no device name, no code, nothing about the account. The words
+- **Generic by construction.** "A device wants to open your spaces" / "Only
+  allow it if you're setting it up right now." — no device name, no code, nothing about the account. The words
   live in `internal/apns` (APNs) and the service worker (web); **neither
   reads anything from the push**, and the relay ignores any title/body a
   caller sends on this path. Tapping opens the approval view: the app's

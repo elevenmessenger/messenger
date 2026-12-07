@@ -196,3 +196,74 @@ export function approverStep(s, ev) {
       return s;
   }
 }
+
+// ---- 🤖 copy rules (flow 7; the native twins are HomeApprovalCopy) ----------
+
+// approveDeviceName: the device a request names, as a short noun phrase.
+// The apps name themselves "Eleven on iPhone", so a request from one reads
+// "this iPhone"; a browser keeps its own name ("Safari on Mac").
+export function approveDeviceName(label, demonstrative = "this") {
+  const app = "Eleven on ";
+  if (label && label.startsWith(app) && label.length > app.length) return demonstrative + " " + label.slice(app.length);
+  return label || demonstrative + " device";
+}
+
+// approveCodeCaption: the line over the code, naming the screen to look
+// across at: "The iPhone should show", "The Mac should show".
+export function approveCodeCaption(label) {
+  const app = "Eleven on ";
+  let noun = "";
+  if (label && label.startsWith(app)) noun = label.slice(app.length);
+  else if (label && label.lastIndexOf(" on ") >= 0) noun = label.slice(label.lastIndexOf(" on ") + 4);
+  return noun ? "The " + noun + " should show" : "The other device should show";
+}
+
+const ONLY_NOW = "Only allow it if you’re setting it up right now.";
+
+// approverView: the approval screen per phase: title, note, caption, the
+// two buttons and a closing footnote ("" = hidden). Allow exists only while
+// comparing, never for a refused reveal.
+export function approverView(s) {
+  const prompt = "Let " + approveDeviceName(s.label) + " open your spaces?";
+  switch (s.phase) {
+    case "idle": case "contributing": case "revealing":
+      return { title: "A device wants to open your spaces", note: ONLY_NOW, caption: "Getting the code…", go: "", no: "Not me", foot: "" };
+    case "comparing":
+      return { title: prompt, note: ONLY_NOW, caption: approveCodeCaption(s.label), go: "Allow", no: "Not me", foot: "" };
+    case "approving":
+      return { title: prompt, note: "Allowing…", caption: "", go: "", no: "", foot: "" };
+    case "done":
+      return { title: "Done", note: approveDeviceName(s.label, "That") + " can open your spaces now.", caption: "",
+        go: "", no: "Close", foot: "You can remove it any time in Ways to unlock." };
+    case "refused":
+      return { title: "Don’t allow this request", note: "It doesn’t match what this device saw, so it may not be from you.",
+        caption: "", go: "", no: "Close", foot: "" };
+    case "declined":
+      return { title: "Blocked", note: "Nothing was shared. That device still can’t open your spaces.", caption: "",
+        go: "", no: "Close", foot: "If you didn’t start this, someone else may be able to sign in as you." };
+    case "expired":
+      return { title: "That request is no longer open.", note: "", caption: "", go: "", no: "Close", foot: "" };
+    default:
+      return { title: "Something went wrong. Nothing was shared.", note: "", caption: "", go: "", no: "Close", foot: "" };
+  }
+}
+
+// requesterCopy: the new browser's heading and line per phase. `stopped`:
+// the person said the codes didn't match.
+export function requesterCopy(s, { busy = false, stopped = false } = {}) {
+  switch (s.phase) {
+    case "waiting":
+      return { title: "Open Eleven on your other device",
+        line: "Your phone, computer or another browser where you’re signed in. It’ll ask about this browser." };
+    case "comparing":
+      return s.confirmed ? { title: "Now tap Allow on your other device", line: "" }
+        : { title: "Same code on both?", line: "Your other device is showing a code too. Check they match." };
+    case "claiming": return { title: "Unlocking your spaces…", line: "" };
+    case "declined": return { title: "", line: "Your other device said no. You can ask again." };
+    case "expired": return { title: "", line: "That request timed out. You can ask again." };
+    case "failed": return { title: "", line: busy ? "Too many tries just now. Wait a minute, then ask again."
+      : "Something went wrong. You can ask again." };
+    case "cancelled": return { title: "", line: stopped ? "Stopped. Nothing was shared." : "" };
+    default: return { title: "", line: "" };
+  }
+}

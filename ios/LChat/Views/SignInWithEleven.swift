@@ -79,8 +79,8 @@ final class HomeSignInModel: ObservableObject {
     /// out of Eleven — the spaces home says so until the next sign-in.
     @Published private(set) var removedNotice = HomeRemoval.wasRemoved
 
-    /// 🤖 Approve from a device you already use — the sealed landing's lead
-    /// unlock (LChatCore ApprovalRequester; the exchange + threat analysis
+    /// 🤖 Unlock from another device — the sealed landing's
+    /// device unlock (LChatCore ApprovalRequester; the exchange + threat analysis
     /// are docs/accounts-and-recovery.md § Approve from another device). The
     /// verified DEK comes back through adoptApproved, the same session seam
     /// every other unlock uses.
@@ -109,10 +109,14 @@ final class HomeSignInModel: ObservableObject {
         refreshSealedOptions()
     }
 
-    /// 🤖 What the sealed landing offers besides approving from a device: a
-    /// phrase wrap (decision 4 — "Use a secure phrase" shows only when the
-    /// account has one; home's anchors listing AND the vault's wrap agree).
+    /// 🤖 What the sealed landing offers besides another device: a phrase
+    /// wrap (decision 4 — "Use a secure phrase" shows only when the account
+    /// has one; home's anchors listing AND the vault's wrap agree), and a
+    /// passkey wrap, which makes the passkey the lead (flow 7) — and whether
+    /// that read has answered yet (until it has, nothing is hidden).
     @Published private(set) var sealedPhrase = false
+    @Published private(set) var sealedPasskey = false
+    @Published private(set) var sealedOptionsKnown = false
 
     /// The in-flight read — every session change starts a new one, and an
     /// older answer (for an account since signed out of) must never land last.
@@ -122,13 +126,13 @@ final class HomeSignInModel: ObservableObject {
         sealedOptionsTask?.cancel()
         guard sessionSealed, let token = HomeSessionStore.load()?.token else {
             sealedOptionsTask = nil
-            sealedPhrase = false
+            (sealedPhrase, sealedPasskey, sealedOptionsKnown) = (false, false, false)
             return
         }
         sealedOptionsTask = Task {
             let options = await HomeSync.sealedOptions(token: token)
             guard !Task.isCancelled else { return }
-            sealedPhrase = options.phrase
+            (sealedPhrase, sealedPasskey, sealedOptionsKnown) = (options.phrase, options.passwordManager, true)
         }
     }
 
@@ -182,7 +186,7 @@ final class HomeSignInModel: ObservableObject {
         PhraseConfirmDoors(passkeyAnchor: { Self.keyWindow() }, apple: .native)
     }
 
-    /// The sealed landing's "Approve from a device you already use".
+    /// The sealed landing's "Unlock from another device".
     func askForApproval(into app: AppState) {
         approvalApp = app
         Task { await approval.start() }
@@ -911,10 +915,9 @@ struct SignInDoors: View {
     // sign-in options. Sealed keeps exactly one control, the passkey,
     // because it is the unlock rather than an alternative; the quiet escape
     // below it covers the wrong-account landing either way.
-    // 🤖 Sealed leads with approve-from-a-device (the device-held key: a
-    // device you already use holds the key); the passkey stays as the
-    // optional extra way in, demoted beneath it and hidden while a request
-    // is open.
+    // 🤖 Sealed leads with whichever way in the account has that's easiest
+    // (UnlockDoors: a passkey when there is one, else another device), the
+    // rest behind "Other ways to unlock".
     private var landed: some View {
         VStack(spacing: 12) {
             if model.sessionSealed && sealedPhraseOpen {
@@ -926,20 +929,9 @@ struct SignInDoors: View {
                     .font(.subheadline.weight(.medium))
                     .frame(minHeight: 44)
             } else if model.sessionSealed {
-                ApproveFromDeviceDoor(model: model, requester: model.approval) {
-                    // 🤖 "Use a secure phrase" is the second door — only when
-                    // the account has one (decision 4).
-                    if model.sealedPhrase {
-                        Button {
-                            sealedPhraseOpen = true
-                        } label: {
-                            Label(PhraseCopy.t("sealed.phrase"), systemImage: "character.textbox")
-                        }
-                        .buttonStyle(DoorButtonStyle(prominent: false))
-                        .disabled(model.phase.busy)
-                    }
-                    door(.passkey, leading: false)
-                }
+                UnlockDoors(model: model, requester: model.approval,
+                            passkey: { door(.passkey, leading: $0) },
+                            openPhrase: { sealedPhraseOpen = true })
             }
             if offersSwitchAccount {
                 Button("Sign in a different way") { model.switchAccount() }
@@ -1184,122 +1176,6 @@ struct SignInDoors: View {
     }
 }
 
-// 🤖 The sealed landing's lead door — "Approve from a device you already
-// use" — in the door geometry, with the live exchange (code, "The codes
-// match", Cancel — the shared LChatCore panel) folding in beneath it. The
-// demoted extra way in (the passkey door) rides along via `alternative` and
-// hides while a request is open, like the web's sealed card.
-struct ApproveFromDeviceDoor<Alternative: View>: View {
-    @EnvironmentObject var app: AppState
-    @ObservedObject var model: HomeSignInModel
-    @ObservedObject var requester: ApprovalRequester
-    @ViewBuilder var alternative: () -> Alternative
-
-    var body: some View {
-        VStack(spacing: 12) {
-            let live = requester.state.isLive
-            if !live {
-                Button {
-                    model.askForApproval(into: app)
-                } label: {
-                    HStack(spacing: 8) {
-                        if requester.starting {
-                            ProgressView().controlSize(.small).tint(.white)
-                        } else {
-                            Image(systemName: "iphone.and.arrow.forward")
-                                .accessibilityHidden(true)
-                        }
-                        Text(requester.hasAttempted ? HomeApprovalCopy.askAgain : HomeApprovalCopy.startButton)
-                    }
-                }
-                .buttonStyle(DoorButtonStyle(prominent: true))
-                .disabled(requester.starting || model.phase.busy)
-            }
-            ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
-                                 primaryStyle: DoorButtonStyle(prominent: true))
-            if !live {
-                alternative()
-            }
-        }
-    }
-}
-
-// 🤖 The spaces home's "Unlock your spaces" (account menu, sealed session):
-// the same sealed landing as first run, in a sheet — approve from a device
-// you already use, or the passkey — that closes itself once unlocked.
-struct UnlockSpacesSheet: View {
-    @ObservedObject var model: HomeSignInModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    Text("Your spaces are saved in your Eleven account. Open them here from a device where they already open.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                        .padding(.top, 8)
-                    if case .failed(let msg) = model.phase {
-                        Label(msg, systemImage: "exclamationmark.triangle")
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
-                    }
-                    SignInDoors(model: model, offersSwitchAccount: false)
-                }
-            }
-            .navigationTitle("Unlock your spaces")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        model.approval.cancel()
-                        dismiss()
-                    }
-                }
-            }
-        }
-        .onChange(of: model.sessionSealed) { _, sealed in
-            if !sealed { dismiss() }
-        }
-    }
-}
-
-// 🤖 Approve a new device — the account menu's way to the approver card (the
-// spaces home also shows it inline while a request is open).
-struct ApproveDeviceSheet: View {
-    @ObservedObject var inbox: ApprovalInbox
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    if inbox.hasRequest {
-                        ApprovalInboxCard(inbox: inbox, primaryStyle: DoorButtonStyle(prominent: true))
-                    } else {
-                        Text("No device is asking to open your spaces right now.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                .padding()
-            }
-            .navigationTitle("Approve a new device")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .task { await inbox.checkInbox() }
-    }
-}
-
 // 🤖 Ways to unlock (was "Your devices") — the account menu's inset grouped
 // list of everything that opens the saved spaces: devices, keys in a
 // password manager, the phrase (LChatCore WaysToUnlockView, which also runs
@@ -1359,7 +1235,7 @@ struct PhraseSignInSheet: View {
 // (or a step's main action); plain = a demoted row. The pressed door hosts
 // its own spinner (the web's .loading rule), so busy state lives in the
 // button, not beside it.
-private struct DoorButtonStyle: ButtonStyle {
+struct DoorButtonStyle: ButtonStyle {
     var prominent = false
     @Environment(\.isEnabled) private var enabled
 

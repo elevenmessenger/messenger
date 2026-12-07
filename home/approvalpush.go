@@ -1,4 +1,4 @@
-// 🤖 Approval pushes — "Approve a new device?" on the devices you already use
+// 🤖 Approval pushes — "A device wants to open your spaces" on the devices you already use
 // (docs/accounts-and-recovery.md § Approval pushes). When a new device opens
 // an approval request (approvals.go), home pings the account's OTHER
 // registered devices so the person doesn't have to have Eleven open on one:

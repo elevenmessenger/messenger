@@ -201,8 +201,8 @@ func BuildAlertPayload(title, body string) []byte {
 // a phone through this path. No mutable-content (nothing to decrypt; the NSE
 // never runs). The `approval` marker routes a tap to the approval inbox.
 const (
-	ApprovalTitle = "Approve a new device?"
-	ApprovalBody  = "A device is asking to open your spaces. Only approve it if you’re signing in there right now."
+	ApprovalTitle = "A device wants to open your spaces"
+	ApprovalBody  = "Only allow it if you’re setting it up right now."
 )
 
 // BuildApprovalPayload builds the approval banner's envelope. Exported so a

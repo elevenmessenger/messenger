@@ -119,7 +119,7 @@ type Server struct {
 	// approvals relays approve-from-another-device requests (approvals.go):
 	// opaque values between two browsers of one account, in memory only.
 	approvals *approvals
-	// push sends "Approve a new device?" to an account's other devices when
+	// push sends "A device wants to open your spaces" to an account's other devices when
 	// one asks (approvalpush.go): APNs through the central relay, Web Push
 	// with home's own VAPID pair. Both transports optional (env).
 	push *approvalPush

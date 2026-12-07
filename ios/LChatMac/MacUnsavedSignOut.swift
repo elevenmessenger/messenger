@@ -28,7 +28,7 @@ struct MacUnsavedSignOut: ViewModifier {
 enum MacSignOutCopy {
     static func title(soleWayIn: Bool) -> String {
         soleWayIn
-            ? "This Mac is the only way into your saved spaces. If you sign out, they can't be brought back. To keep them, sign in on another device and approve it from here first."
+            ? "This Mac is the only way into your saved spaces. If you sign out, they can't be brought back. To keep them, sign in on another device and allow it from here first."
             : "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back."
     }
 }

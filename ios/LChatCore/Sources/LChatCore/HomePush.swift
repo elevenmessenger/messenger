@@ -3,7 +3,7 @@ import Foundation
 // 🤖 Approval pushes for the iPhone app (home/approvalpush.go;
 // docs/accounts-and-recovery.md § Approval pushes): an unlocked app gives
 // home its APNs device token, so when a new device asks to open your spaces
-// home can have the central relay show "Approve a new device?" here instead
+// home can have the central relay show "A device wants to open your spaces" here instead
 // of waiting for you to open Eleven. The banner's words are the relay's,
 // fixed and generic; tapping it brings the app forward, where the approval
 // inbox shows the request inline.
@@ -15,8 +15,8 @@ public enum HomePush {
     /// The approval banner's words — the relay's fixed copy
     /// (internal/apns ApprovalTitle/ApprovalBody), reused by the Mac's local
     /// notification so every surface says the same thing.
-    public static let title = "Approve a new device?"
-    public static let body = "A device is asking to open your spaces. Only approve it if you’re signing in there right now."
+    public static let title = "A device wants to open your spaces"
+    public static let body = "Only allow it if you’re setting it up right now."
 
     /// Re-register at most this often (home expires registrations it hasn't
     /// heard from in a while).

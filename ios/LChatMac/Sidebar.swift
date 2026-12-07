@@ -18,10 +18,9 @@ struct Sidebar: View {
     @StateObject private var signOut = MacHomeSignIn()
     @State private var confirmSignOut = false
     @State private var soleWayIn = false
-    // 🤖 Approve from a device you already use: the app-wide inbox (a badge
+    // 🤖 Unlock from another device, the approving half: the app-wide inbox (a badge
     // on "…" while a request is open, and "Approve a new device…" in it).
     @ObservedObject private var approvals = MacApprovals.inbox
-    @State private var showApprove = false
     @State private var showDevices = false
     // Create-a-space: the rail's "+" (shown when home offers provisioning and
     // this Mac is signed in with at least one space — the web's gate). The
@@ -111,7 +110,6 @@ struct Sidebar: View {
             }
         }
         .modifier(MacUnsavedSignOut(model: signOut, app: app))
-        .sheet(isPresented: $showApprove) { MacApproveDeviceSheet(inbox: approvals) }
         .sheet(isPresented: $showDevices) {
             MacWaysToUnlockSheet(doors: signOut.phraseDoors) {
                 showDevices = false
@@ -218,7 +216,7 @@ struct Sidebar: View {
             if let session = HomeSessionStore.load() {
                 // 🤖 An unlocked Mac can approve this account's new devices.
                 if session.dek != nil {
-                    Button("Approve a new device…") { showApprove = true }
+                    Button("Approve a new device…") { approvals.showing = true }
                     // 🤖 Ways to unlock (was "Your devices…"): every device,
                     // password-manager key and phrase that opens the saved
                     // spaces; device Remove sticks (signed out, approve again).

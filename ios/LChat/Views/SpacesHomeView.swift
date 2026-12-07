@@ -15,10 +15,10 @@ struct SpacesHomeView: View {
     /// Shared with the first-run screen (owned by RootView): a device that has
     /// spaces but no Eleven session yet can sign in / back up from here.
     @ObservedObject var signIn: HomeSignInModel
-    /// 🤖 Approve from a device you already use — this device's inbox of
+    /// 🤖 Unlock from another device, the approving half — this device's inbox of
     /// requests (RootView polls it while the app is in the foreground and
-    /// unlocked). Shown inline at the top of the list while one is open, and
-    /// from the account menu.
+    /// unlocked, and presents the approval screen). The account menu opens
+    /// that screen too; the list itself never shows a request.
     @ObservedObject var inbox: ApprovalInbox
     /// The space you actually live in (stamped by opening one) — nil on a
     /// device that doesn't know yet (fresh sign-in). Distinct from
@@ -34,7 +34,6 @@ struct SpacesHomeView: View {
     @State private var showAllSpaces = false
     @State private var showProfile = false
     @State private var showUnlock = false
-    @State private var showApprove = false
     @State private var showDevices = false
     // 🤖 + ▸ Add from a link: the paste sheet, and the link it picked —
     // handed to the confirm card only once this sheet has gone (two sheets
@@ -81,15 +80,6 @@ struct SpacesHomeView: View {
             // (never a toast) until a later save does.
             if signIn.sessionExists, save.state.isBehind {
                 Section { saveLine }
-            }
-            // A device asking to open your spaces — inline, above everything,
-            // only while a request is open (never a floating toast).
-            if inbox.hasRequest {
-                Section {
-                    ApprovalInboxCard(inbox: inbox, primaryStyle: ApprovalPrimaryButtonStyle())
-                        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                        .listRowBackground(Color.clear)
-                }
             }
             if let cur = app.instances.first(where: { $0.id == currentID }) {
                 Section("Current") { row(cur) }
@@ -161,7 +151,6 @@ struct SpacesHomeView: View {
             }
         }
         .sheet(isPresented: $showUnlock) { UnlockSpacesSheet(model: signIn) }
-        .sheet(isPresented: $showApprove) { ApproveDeviceSheet(inbox: inbox) }
         .sheet(isPresented: $showDevices) {
             WaysToUnlockSheet(doors: signIn.phraseDoors) {
                 showDevices = false
@@ -247,7 +236,7 @@ struct SpacesHomeView: View {
                     // 🤖 Approve a new device (badged on the avatar while a
                     // request is open).
                     Button {
-                        showApprove = true
+                        inbox.showing = true
                     } label: {
                         Label("Approve a new device",
                               systemImage: inbox.hasRequest ? "lock.shield.fill" : "lock.shield")
@@ -286,8 +275,8 @@ struct SpacesHomeView: View {
             }
         } label: {
             Avatar(name: current?.screenName ?? "?", size: 30, source: myAvatarSource)
-                // A device asking to open your spaces: a quiet badge, never a
-                // pop-up — the inline card above the list carries the ask.
+                // A device asking to open your spaces: a quiet badge that
+                // stays while it's open (its screen may have been put away).
                 .overlay(alignment: .topTrailing) {
                     if inbox.hasRequest {
                         Circle()
@@ -359,7 +348,7 @@ struct SpacesHomeView: View {
         case .emptyBackup: return save.state == .saving ? HomeSaveCopy.saving : nil
         case .backedUp(let n): return "Saved \(n) space\(n == 1 ? "" : "s") to Eleven."
         case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
-        case .sealed: return "Signed in — unlock your spaces from a device you already use."
+        case .sealed: return "Signed in. Unlock your spaces to carry on."
         case .syncing: return "Syncing your spaces…"
         case .idle, .working: return nil
         }
