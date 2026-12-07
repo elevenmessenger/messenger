@@ -389,6 +389,9 @@ struct RootView: View {
     // Sign out clears the device — home's menu row only *requests* it; this
     // destructive confirmation gates the actual wipe.
     @State private var confirmSignOut = false
+    // 🤖 Set when the last save before sign-out didn't land (SignOutGuard):
+    // the wipe waits for the member's choice.
+    @State private var unsavedSignOut: HomePushOutcome?
     // Create-a-space (the goes-to-eleven flow): whether home offers it (GET
     // /api/features), and the in-flight model while the instrument is up
     // (item-based presentation — no present-before-content race).
@@ -463,7 +466,18 @@ struct RootView: View {
                 : "Sign out? Your spaces, messages and keys are removed from this \(DeviceName.current). Sign back in to get them back.",
             isPresented: $confirmSignOut, titleVisibility: .visible
         ) {
-            Button("Sign Out & Clear This \(DeviceName.current)", role: .destructive, action: signOut)
+            Button("Sign Out & Clear This \(DeviceName.current)", role: .destructive) { signOut() }
+        }
+        .confirmationDialog(
+            SignOutGuard.unsavedTitle,
+            isPresented: Binding(get: { unsavedSignOut != nil }, set: { if !$0 { unsavedSignOut = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(SignOutGuard.tryAgain) { signOut() }
+            Button(SignOutGuard.signOutAnyway, role: .destructive) { signOut(force: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(SignOutGuard.unsavedMessage(after: unsavedSignOut ?? .failed, device: DeviceName.current))
         }
         // Load server photos once at launch (and when the server set changes) so both
         // the toolbar space button and the switcher show them without opening anything.
@@ -894,10 +908,16 @@ struct RootView: View {
     // seconds-old changes are in the account before the wipe; then wipe, drop
     // the in-memory mirrors, and fold to first-run in place. The destructive
     // confirmation already happened (RootView's dialog).
-    private func signOut() {
+    private func signOut(force: Bool = false) {
         Task {
             if let session = HomeSessionStore.load() {
-                _ = await HomeSync.push(instances: app.instances, session: session)
+                // 🤖 Save first; wipe only what the account already holds
+                // (SignOutGuard, review P0-4). force = "Sign out anyway".
+                let outcome = await HomeSync.pushOutcome(instances: app.instances, session: session)
+                if !force, !SignOutGuard.safeToWipe(after: outcome, hasSpaces: !app.instances.isEmpty) {
+                    unsavedSignOut = outcome
+                    return
+                }
                 // 🤖 This device's key is about to be wiped — take its wrap out
                 // of the vault too (never the last way in; best effort).
                 await HomeSync.retireDeviceWrap(token: session.token)

@@ -64,6 +64,7 @@ final class MacHomeSignIn: ObservableObject {
     /// 🤖 This Mac was removed in "Your devices" (HomeRemoval) and signed out
     /// of Eleven — the window and Settings say so until the next sign-in.
     @Published private(set) var removedNotice = HomeRemoval.wasRemoved
+    @Published var unsavedSignOut: HomePushOutcome? // 🤖 MacUnsavedSignOut.swift
 
     /// 🤖 Approve from a device you already use — the sealed landing's lead
     /// unlock (LChatCore ApprovalRequester, the iOS twin's exact flow). The
@@ -186,9 +187,15 @@ final class MacHomeSignIn: ObservableObject {
     /// sign-in restores them. A last sync push first (so seconds-old changes
     /// reach the account), then the full local wipe, then a fresh relaunch
     /// (the running UI is saturated with the wiped state).
-    func signOut(from app: MacAppState) async {
+    func signOut(from app: MacAppState, force: Bool = false) async {
         if let session = HomeSessionStore.load() {
-            _ = await HomeSync.push(instances: app.instancesInRailOrder(), session: session)
+            // 🤖 Save first; wipe only what the account holds (SignOutGuard).
+            let instances = app.instancesInRailOrder()
+            let outcome = await HomeSync.pushOutcome(instances: instances, session: session)
+            if !force, !SignOutGuard.safeToWipe(after: outcome, hasSpaces: !instances.isEmpty) {
+                unsavedSignOut = outcome
+                return
+            }
             // 🤖 This Mac's key is about to be wiped — take its wrap out of the
             // vault too (never the last way in; best effort).
             await HomeSync.retireDeviceWrap(token: session.token)
@@ -716,6 +723,7 @@ struct HomeSignInSection: View {
                         Task { await model.signOut(from: app) }
                     }
                 }
+                .modifier(MacUnsavedSignOut(model: model, app: app))
                 if case .restored(let n) = model.phase, n > 0 {
                     Text("\(n) space\(n == 1 ? "" : "s") restored.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -1261,14 +1269,6 @@ struct MacApproveFromDeviceDoor<Alternative: View>: View {
 // 🤖 Sign-out's confirmation, shared by Settings and the rail's menu: when
 // this Mac is the vault's only way in (HomeSync.isSoleWayIn), say so first —
 // the web's inline guard, in the Mac's confirmation register.
-enum MacSignOutCopy {
-    static func title(soleWayIn: Bool) -> String {
-        soleWayIn
-            ? "This Mac is the only way into your saved spaces. If you sign out, they can't be brought back. To keep them, sign in on another device and approve it from here first."
-            : "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back."
-    }
-}
-
 // 🤖 The Mac's approve-from-device inbox: ONE for the whole app (every window
 // shows the same requests; one poll loop), polling while Eleven is the
 // active app and this Mac holds an unlocked, saved session.

@@ -110,6 +110,7 @@ struct Sidebar: View {
                 Task { await signOut.signOut(from: app) }
             }
         }
+        .modifier(MacUnsavedSignOut(model: signOut, app: app))
         .sheet(isPresented: $showApprove) { MacApproveDeviceSheet(inbox: approvals) }
         .sheet(isPresented: $showDevices) {
             MacWaysToUnlockSheet(doors: signOut.phraseDoors) {
