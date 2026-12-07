@@ -8,7 +8,7 @@
 import { wrapThreadKey, openSealed } from "/static/crypto.js";
 import { joinLinkURL } from "/static/knock.js";
 import { rosterLabel } from "/static/rosterui.js";
-import { openOrCreateDM } from "/static/groupactions.js";
+import { openOrCreateDM } from "/static/lazysurfaces.js"; // fetched on first use
 import { session, instanceKeyB64, brandingB, threads, threadName } from "/static/shellstate.js";
 
 export function joinLinksBridge({ adminAuth, loadThreads }) {

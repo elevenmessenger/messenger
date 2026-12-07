@@ -11,7 +11,7 @@ import { appStateFor, setupBridge, spaceInfo, emitAppEvent } from "/static/apps.
 import { appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
 import { planQuickForm } from "/static/quickform.js";
 import { startWelcome } from "/static/apps/welcome.js";
-import { showDiscover, createThread } from "/static/newchat.js";
+import { showDiscover, createThread } from "/static/lazysurfaces.js"; // fetched on first use
 import { openInApp } from "/static/adddevice.js";
 
 // ---- one Eleven: the scripted flows and the live agent share a thread -------

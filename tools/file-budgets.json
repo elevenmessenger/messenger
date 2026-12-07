@@ -31,8 +31,8 @@
     "web/static/admin.js": 1025,
     "web/static/apps.js": 2569,
     "web/static/apps/chat.js": 5369,
-    "web/static/groupactions.js": 1559,
-    "web/static/newchat.js": 1069,
+    "web/static/groupactions.js": 1484,
+    "web/static/newchat.js": 1055,
     "web/static/sandbox.js": 1193,
     "web/static/shell.js": 9330
   }
