@@ -2644,7 +2644,9 @@ button.danger { background: transparent; border: 1px solid var(--danger); color:
 .admin-fieldset { border: 1px solid var(--border); border-radius: 12px; padding: 8px 14px 12px; margin: 10px 0; }
 .admin-fieldset legend { font-size: 13px; font-weight: 600; padding: 0 4px; }
 .admin-radio { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; min-height: 24px; cursor: pointer; }
-.admin-radio input { margin-top: 3px; flex: none; }
+/* Same escape as .report-mute-row: without a width the radio takes the whole
+   row and pushes its label out past the fieldset. */
+.admin-radio input { width: 18px; height: 18px; margin: 3px 0 0; flex: none; accent-color: var(--accent); }
 .admin-radio input:disabled + span { opacity: 0.65; cursor: not-allowed; }
 .admin-notice { font-size: 13px; margin: 8px 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); }
 .admin-audit-row {
