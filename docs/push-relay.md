@@ -103,7 +103,7 @@ like an instance — its own per-service bearer token, minted here and set in
 home's env as `LCHAT_PUSH_RELAY_URL` + `LCHAT_PUSH_RELAY_TOKEN` — and posts
 `{"device_token": "<hex>", "sandbox": bool, "approval": true}`. The relay
 answers with its **own fixed banner** (`apns.BuildApprovalPayload`:
-"Approve a new device?", a generic body, an `approval` marker the app
+"A device wants to open your spaces", a generic body, an `approval` marker the app
 routes a tap on, no mutable-content). It ignores any `title`/`body` on this
 path, so the approval route can't carry a device name, a code, or text a
 caller chose — a leaked home token is spam with fixed words, no worse than

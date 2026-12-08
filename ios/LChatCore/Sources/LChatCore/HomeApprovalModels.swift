@@ -2,7 +2,7 @@ import Combine
 import CryptoKit
 import Foundation
 
-// 🤖 Approve from a device you already use — the two drivers, shared by iOS
+// 🤖 Unlock from another device — the two drivers, shared by iOS
 // and the Mac (the views are HomeApprovalViews; the pure state machines and
 // relay calls are HomeApprovalFlow; the crypto is HomeApproval). They run
 // the exact exchange the web runs (home/web/static/home.js § approve from a
@@ -23,6 +23,9 @@ public final class ApprovalRequester: ObservableObject {
     /// The relay said "too many requests" — say wait, not "went wrong".
     @Published public private(set) var busyNote = false
     @Published public private(set) var starting = false
+    /// 🤖 The person said the codes didn't match: the request was withdrawn,
+    /// and the line says nothing was shared.
+    @Published public private(set) var stopped = false
 
     private let client: HomeClient
     /// Hands the verified DEK to the host, which opens + adopts the vault.
@@ -56,6 +59,7 @@ public final class ApprovalRequester: ObservableObject {
         stopPolling()
         state = NewDeviceApproval()
         busyNote = false
+        stopped = false
         guard let token = HomeSessionStore.load()?.token else { set(.failed); return }
         let priv = P256.KeyAgreement.PrivateKey()
         let nonce = Self.random32()
@@ -75,7 +79,7 @@ public final class ApprovalRequester: ObservableObject {
         }
     }
 
-    /// The person tapped "The codes match". Claims at once if the approver
+    /// The person tapped "They match". Claims at once if the approver
     /// already approved; otherwise the next poll that sees the approval does.
     public func confirmCodesMatch() { set(.confirmed) }
 
@@ -89,10 +93,19 @@ public final class ApprovalRequester: ObservableObject {
         set(.cancelled)
     }
 
+    /// 🤖 The person tapped "They don't match": withdraw the request (the
+    /// other screen's Allow goes with it) and say nothing was shared.
+    public func codesDontMatch() {
+        guard state.phase == .comparing else { return }
+        cancel()
+        stopped = true
+    }
+
     /// Back to the start button (a finished attempt's "Back").
     public func reset() {
         stopPolling()
         keys = nil
+        stopped = false
         state = NewDeviceApproval()
     }
 
@@ -196,8 +209,13 @@ public final class ApprovalInbox: ObservableObject {
     private var inboxLoop: Task<Void, Never>?
     private var loopInterval: Duration = .seconds(15)
     private var watcher: Task<Void, Never>?
+    /// 🤖 Whether the approval screen is up. Set by itself once per
+    /// newly-seen request (the screen comes to the person, the way a
+    /// "sign-in requested" prompt does on their other devices) and by the
+    /// account menu; cleared when the screen closes. Closing never says no.
+    @Published public var showing = false
     /// 🤖 Called once per newly-seen waiting request — the Mac raises a local
-    /// "Approve a new device?" from it while Eleven isn't frontmost (it has no
+    /// "A device wants to open your spaces" from it while Eleven isn't frontmost (it has no
     /// APNs; docs/accounts-and-recovery.md § Approval pushes).
     public var onNewRequest: ((String) -> Void)?
     private var announced: Set<String> = []
@@ -250,13 +268,16 @@ public final class ApprovalInbox: ObservableObject {
         if state.phase == .idle { pending = p.map { Pending(id: $0.id, commit: $0.commit) } }
         if let id = p?.id, !announced.contains(id) {
             announced.insert(id)
+            showing = true
             onNewRequest?(id)
         }
     }
 
-    /// The person tapped Review: pin the request's commitment NOW — before
-    /// our nonce goes out — and check the reveal against this copy, never
-    /// against anything the relay says later.
+    /// The approval screen opened on a waiting request (🤖 no Review tap any
+    /// more: opening the screen is the review, and fetching the code shares
+    /// nothing; the key only leaves on Allow). Pin the request's commitment
+    /// NOW, before our nonce goes out, and check the reveal against this copy,
+    /// never against anything the relay says later.
     public func review() async {
         guard let p = pending, state.phase == .idle, let token = Self.approverToken() else { return }
         state = state.step(.review(id: p.id, commit: p.commit))
@@ -309,7 +330,7 @@ public final class ApprovalInbox: ObservableObject {
         return [.revealing, .comparing].contains(state.phase)
     }
 
-    /// The person tapped Approve: the DEK, wrapped to the new device's key
+    /// The person tapped Allow: the DEK, wrapped to the new device's key
     /// FROM our committed key.
     public func approve() async {
         guard state.phase == .comparing, let keys, let session = HomeSessionStore.load(),
@@ -328,9 +349,9 @@ public final class ApprovalInbox: ObservableObject {
         set(r.ok ? .approved : (r.status == 404 ? .expired : .failed))
     }
 
-    /// The secondary button: "Not me" / "Cancel" / "Decline" say no to the
-    /// request (the other side sees "wasn't approved"); on a closing line it
-    /// just puts the card away.
+    /// The secondary button: "Not me" says no to the request (the other side
+    /// sees "said no") and the screen shows "Blocked"; on a closing line it
+    /// puts the screen away.
     public func decline() {
         let id = state.phase == .idle ? pending?.id : state.id
         if [.idle, .contributing, .revealing, .comparing].contains(state.phase) {
@@ -341,7 +362,15 @@ public final class ApprovalInbox: ObservableObject {
             set(.declined)
             return
         }
-        dismiss()
+        close()
+    }
+
+    /// 🤖 Put the approval screen away. A finished exchange is cleared; one
+    /// still under way keeps running (its own short watch) so the account
+    /// menu can bring the screen back to it.
+    public func close() {
+        showing = false
+        if !state.isActive { dismiss() }
     }
 
     public func dismiss() {

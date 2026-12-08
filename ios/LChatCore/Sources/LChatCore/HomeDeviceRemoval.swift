@@ -175,7 +175,7 @@ public enum HomeRemoval {
 
     /// The notice's words, naming the device ("This iPhone", "This Mac").
     public static func notice(deviceNoun: String = HomeDeviceKey.deviceNoun) -> String {
-        "This \(deviceNoun) was removed from your Eleven account. Its spaces stay here, but they won’t sync until you sign in and approve it from a device you already use."
+        "This \(deviceNoun) was removed from your Eleven account. Its spaces stay here, but they won’t sync until you sign in and unlock them again."
     }
 
     /// The confirmation's words for removing another device.

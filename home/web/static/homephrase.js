@@ -167,7 +167,7 @@ export function composePhraseDoor(primary) {
 // paintSealedOptions: which other unlocks this account offers here. The
 // phrase option shows only when the SERVER lists a phrase (decision 4 — its
 // one bit of truth) AND the vault carries its wrap (what the unlock needs);
-// the quiet password-manager link only when a key's wrap is there.
+// 🤖 the passkey only when a key's wrap is there (and then it leads: flow 7).
 export async function paintSealedOptions() {
   sealedInfo = { phrase: false, passkey: null };
   verbs.paintNewDevice();

@@ -81,8 +81,8 @@ struct RootView: View {
     // Drives the first-run "Sign in" ceremony (empty rail only). Settings owns
     // its own MacHomeSignIn; both read the same Keychain session.
     @StateObject private var firstRunSignIn = MacHomeSignIn()
-    // 🤖 Approve from a device you already use — the app-wide inbox; its
-    // request shows inline above this window's detail pane.
+    // 🤖 The app-wide approval inbox: a request brings its own screen up
+    // (a sheet on this window), never a card above the chat.
     @ObservedObject private var approvals = MacApprovals.inbox
     // 🤖 Whether this Mac's spaces reached the Eleven account (MacSaveLine).
     @ObservedObject private var save = HomeSaveStatus.shared
@@ -171,17 +171,6 @@ struct RootView: View {
                         .frame(maxWidth: .infinity)
                     Divider()
                 }
-                // A device asking to open your spaces: inline above the pane
-                // (it takes layout space — nothing floats over the chat).
-                if approvals.hasRequest {
-                    ApprovalInboxCard(inbox: approvals, primaryStyle: ApprovalPrimaryButtonStyle())
-                        .frame(maxWidth: 560)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 30) // clears the hidden title bar's traffic lights
-                        .padding(.bottom, 10)
-                        .frame(maxWidth: .infinity)
-                    Divider()
-                }
                 detail
             }
         }
@@ -229,6 +218,9 @@ struct RootView: View {
         // Signed out, the sheet leads with the sign-in doors — the first-run
         // model, so its sign-in is the one the rail and first-run pane see.
         .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet(signIn: firstRunSignIn) }
+        .sheet(isPresented: $approvals.showing, onDismiss: { approvals.close() }) {
+            MacApproveDeviceSheet(inbox: approvals)
+        }
         // A sign-in that RESTORED spaces onto a fresh Mac (the whole rail
         // arrived with it): when exactly one space has Eleven's welcome still
         // unfinished, select it so the welcome lands (NativeChatView's
@@ -324,12 +316,9 @@ struct RootView: View {
         } actions: {
             if firstRunSignIn.sessionSealed {
                 // 🤖 Signed in, but the saved spaces (this one's key among
-                // them) are locked on this Mac: approve it from a device you
-                // already use.
-                MacApproveFromDeviceDoor(model: firstRunSignIn, requester: firstRunSignIn.approval) {
-                    MacSealedPhraseDoor(model: firstRunSignIn) // 🤖 F, when the account has a phrase
-                }
-                .frame(maxWidth: 320)
+                // them) are locked on this Mac: unlock them.
+                MacUnlockDoors(model: firstRunSignIn, requester: firstRunSignIn.approval)
+                    .frame(maxWidth: 320)
             } else if firstRunSignIn.phase.busy {
                 ProgressView().controlSize(.small)
             } else {

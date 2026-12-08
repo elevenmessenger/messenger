@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-// 🤖 Approve from a device you already use — the wire helpers, twin of
+// 🤖 Unlock from another device — the wire helpers, twin of
 // home/web/static/approvals.js (the relay is home/approvals.go; the threat
 // analysis is docs/accounts-and-recovery.md § Approve from another device).
 // Pinned to the SAME vector file the web runs (home/test/approve.vectors.json,

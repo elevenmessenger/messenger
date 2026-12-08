@@ -226,7 +226,25 @@
   }
   .sas-code.hidden { display: none; }
   .approve-title { font-weight: 600; }
-  #vault-sealed #approve-start { margin-top: 10px; }
+  #vault-sealed #approve-start, #vault-sealed #unlock-passkey-lead { margin-top: 10px; }
+  #vault-sealed #unlock-passkey, #vault-sealed #sealed-phrase { margin-top: 8px; }
+  #vault-sealed #sealed-others { display: block; margin: 10px auto 0; }
+  #vault-sealed #sealed-others.hidden { display: none; }
+  /* 🤖 The approval screen (flow 7): centred, the code big, two stacked buttons. */
+  #approve-view { text-align: center; }
+  #approve-view .approve-ic {
+    width: 56px; height: 56px; border-radius: 50%; margin: 4px auto 10px;
+    display: grid; place-items: center; color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  #approve-view .approve-ic.ok { color: var(--ok, #1f9d55); background: color-mix(in srgb, var(--ok, #1f9d55) 15%, transparent); }
+  #approve-view .approve-ic.no { color: var(--danger, #c0392b); background: color-mix(in srgb, var(--danger, #c0392b) 14%, transparent); }
+  #approve-view .approve-caption { margin: 16px 0 0; font-size: 13px; color: var(--muted); }
+  #approve-view .approve-caption.hidden, #approve-view .anchor-note.hidden { display: none; }
+  #approve-view .sas-code { font-size: 36px; margin: 2px 0 14px; }
+  #approve-view .approve-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
+  #approve-new-line { margin: 0 0 10px; color: var(--muted); }
+  #approve-new-line.hidden { display: none; }
   /* The reassurance sits OUTSIDE the card, under it. */
   /* The invite card is a guest, not the host: veiled with the rest during
      boot/compose, and its fade TRAILS the main card's reveal by a beat. */
@@ -1079,7 +1097,7 @@
     <p class="create-sub" id="join-key-note"></p>
     <div class="actions">
       <button id="join-key-go" type="button">Continue</button>
-      <button id="join-key-approve" class="secondary hidden" type="button">Approve from a device you already use</button>
+      <button id="join-key-approve" class="secondary hidden" type="button">Unlock from another device</button>
       <button id="join-key-skip" class="passkey-link" type="button">Not now</button>
     </div>
     <p class="status" id="join-key-status" aria-live="polite"></p>
@@ -1127,17 +1145,23 @@
          split, made visible. 🤖 Once any way unlocks it here, this browser
          keeps its own wrap and never lands sealed again. -->
     <div id="vault-sealed" class="hidden">
-      <p class="create-sub" id="sealed-note">Your spaces are saved, but this browser can’t open them yet. Approve it from a device you already use, or unlock with another way you’ve set up — once, and it’ll remember.</p>
-      <button id="approve-start" type="button">Approve from a device you already use</button>
+      <p class="create-sub" id="sealed-note">Your spaces are locked in this browser. Unlock them once and it’ll remember.</p>
+      <!-- 🤖 Flow 7: ONE lead (a passkey when the vault holds a passkey
+           wrap, else another device), the rest behind "Other ways to
+           unlock". homedevices.js paintNewDevice orders and styles them. -->
+      <button id="unlock-passkey-lead" class="hidden" type="button"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>Unlock with your passkey</button>
+      <button id="approve-start" type="button">Unlock from another device</button>
       <!-- 🤖 The new-browser half of approve-from-device (approvals.js):
            the waiting line, then the code to compare, then "The codes
            match" — this browser only adopts the key after that tap AND the
            other device's approval. -->
       <div id="approve-new" class="unlock-card hidden" role="region" aria-labelledby="approve-new-title">
         <p id="approve-new-title" class="approve-title" aria-live="polite"></p>
+        <p id="approve-new-line" class="hidden"></p>
         <p class="sas-code hidden" id="approve-new-code"></p>
         <div class="actions">
-          <button id="approve-new-match" class="hidden" type="button">The codes match</button>
+          <button id="approve-new-match" class="hidden" type="button">They match</button>
+          <button id="approve-new-nomatch" class="secondary hidden" type="button">They don’t match</button>
           <button id="approve-new-cancel" class="passkey-link" type="button">Cancel</button>
         </div>
       </div>
@@ -1146,19 +1170,8 @@
       <button id="sealed-phrase" class="secondary hidden" type="button"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="1" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="6" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Use a secure phrase</button>
       <div id="sealed-phrase-slot" class="phrase-slot hidden"></div>
       <button id="sealed-phrase-cancel" class="passkey-link hidden" type="button">Cancel</button>
-      <button id="unlock-passkey" type="button" class="passkey-link">Unlock with your password manager</button>
-    </div>
-    <!-- 🤖 The approving half (approvals.js): an unlocked list notices another
-         browser of this account asking, and — after the person compares the
-         code on both screens — hands it the key. -->
-    <div id="approve-card" class="unlock-card hidden" role="region" aria-labelledby="approve-card-title">
-      <p id="approve-card-title" class="approve-title" aria-live="polite"></p>
-      <p id="approve-card-note"></p>
-      <p class="sas-code hidden" id="approve-card-code"></p>
-      <div class="actions">
-        <button id="approve-card-go" type="button"></button>
-        <button id="approve-card-no" class="secondary" type="button"></button>
-      </div>
+      <button id="unlock-passkey" type="button" class="secondary hidden"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>Unlock with your passkey</button>
+      <button id="sealed-others" type="button" class="passkey-link hidden">Other ways to unlock</button>
     </div>
     <div id="spaces"></div>
     <!-- 🤖 The gentle nudge: shown while exactly one thing can open this
@@ -1198,6 +1211,24 @@
        own (its wrap is in the vault — devicekey.js), newest last, this one
        marked. Rows come from the decrypted vault; labels are E2EE. Remove
        arms an inline are-you-sure, like Sign-in options. -->
+  <!-- 🤖 The approving half (approvals.js), a screen of its own (flow 7):
+       an unlocked list that notices another browser of this account asking
+       steps aside for this view, which fetches the code at once; after the
+       person compares it on both screens, Allow hands that browser the key.
+       Never a card inside the list. -->
+  <div id="approve-view" class="hidden screen" role="region" aria-labelledby="approve-view-title">
+    <div class="approve-ic" id="approve-view-ic" aria-hidden="true"></div>
+    <h2 class="create-title" id="approve-view-title" tabindex="-1" aria-live="polite"></h2>
+    <p class="create-sub" id="approve-view-note"></p>
+    <p class="approve-caption hidden" id="approve-view-caption"></p>
+    <p class="sas-code hidden" id="approve-view-code"></p>
+    <p class="anchor-note hidden" id="approve-view-foot"></p>
+    <div class="approve-actions">
+      <button id="approve-view-go" class="hidden" type="button"></button>
+      <button id="approve-view-no" class="secondary hidden" type="button"></button>
+    </div>
+  </div>
+
   <div id="devices" class="hidden screen">
     <button id="devices-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <h2 class="create-title" id="devices-title" tabindex="-1">Ways to unlock</h2>
@@ -1232,7 +1263,7 @@
       <button id="devices-add" class="secondary" type="button">Add another way to unlock</button>
     </div>
     <p class="anchor-note devices-foot">A key in your password manager or on a security key works too — and keeps working even if you lose every device.</p>
-    <p class="anchor-note devices-foot">Signing in on another browser? Approve it from here when it asks — you’ll see the same code on both screens.</p>
+    <p class="anchor-note devices-foot">Unlocking a new device? Keep this page open and it’ll ask you to allow it, with the same code on both screens.</p>
     <p class="status" id="devices-status"></p>
   </div>
 

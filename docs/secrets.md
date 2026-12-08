@@ -86,7 +86,7 @@ private — is `docs/secrets-vault.md`.
   `LCHAT_PUSH_RELAY_URL`) — home's bearer auth to the APNs relay for
   approval pings (approvalpush.go); minted with the relay's admin API under
   the label `home`, exactly like an instance's. Both or neither. *Blast
-  radius*: fixed-word "Approve a new device?" banners to device tokens the
+  radius*: fixed-word "A device wants to open your spaces" banners to device tokens the
   holder already knows (the relay owns the words). *Lives*: a line in the
   Bitwarden `home.env` note (the vault contract, `deploy/vault-items.sh`);
   the dev home's (label `home.dev`) is on-box only, like every dev secret.

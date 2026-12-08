@@ -191,7 +191,7 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 		Title     string `json:"title"`
 		Body      string `json:"body"`
 		// 🤖 An approval ping from the home server (home/approvalpush.go):
-		// "Approve a new device?" on the person's other devices. The relay
+		// "A device wants to open your spaces" on the person's other devices. The relay
 		// owns the words (apns.BuildApprovalPayload) — the caller sends none,
 		// so this path can't carry a device name, a code, or chosen text.
 		Approval bool `json:"approval"`

@@ -354,7 +354,7 @@ async function bindThisDevice() {
 // that let it in — the device key, the DEK, the session — and land on the
 // doors saying why. The spaces' own tabs aren't touched: they keep working
 // until they're signed out there, and the copy says so.
-const REMOVED_COPY = "This browser was removed from your Eleven account. To open your spaces here again, sign in and approve it from a device you already use. Spaces already open in this browser keep working until you sign out of them.";
+const REMOVED_COPY = "This browser was removed from your Eleven account. To open your spaces here again, sign in and unlock them again. Spaces already open in this browser keep working until you sign out of them.";
 let removing = false;
 function deviceRemoved() {
   if (removing) return;
@@ -610,6 +610,7 @@ function showVault() {
   $("archive").classList.add("hidden");
   $("vault-sealed").classList.add("hidden");
   $("devices").classList.add("hidden");
+  $("approve-view").classList.add("hidden"); // 🤖 the approval screen steps back
   $("vault").classList.remove("hidden");
   $("open-create").classList.toggle("hidden", !canCreateSpace()); // the + to create
   paintUnlockNudge();

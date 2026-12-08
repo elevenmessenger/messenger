@@ -8,8 +8,8 @@
 // text a compromised server chose. Tapping opens (or focuses) the home page
 // on its approve view, where the inbox shows the request and the code.
 
-const TITLE = "Approve a new device?";
-const BODY = "A device is asking to open your spaces. Only approve it if you’re signing in there right now.";
+const TITLE = "A device wants to open your spaces";
+const BODY = "Only allow it if you’re setting it up right now.";
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));

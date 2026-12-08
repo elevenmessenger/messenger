@@ -1,6 +1,6 @@
 import Foundation
 
-// 🤖 Approve from a device you already use — the native flow's pure parts:
+// 🤖 Unlock from another device — the native flow's pure parts:
 // the two state machines (twins of newDeviceStep / approverStep in
 // home/web/static/approvals.js, ported test for test in
 // ApprovalStateMachineTests), the relay's HTTP calls (home/approvals.go),
@@ -9,7 +9,7 @@ import Foundation
 //
 // Why both people-taps matter (the doc's threat analysis, in one line each):
 // the approver's Approve guards the DEK going OUT to a key the person can't
-// see; the new device's "The codes match" guards it against adopting a DEK
+// see; the new device's "They match" guards it against adopting a DEK
 // the relay chose by impersonating an approver. So the new device claims
 // only once BOTH its own tap and the approval are in, in either order.
 
@@ -24,7 +24,7 @@ public struct NewDeviceApproval: Equatable {
         case restart
         case opened(id: String)
         case contributed(pubA: String, nonceA: String, code: String)
-        case confirmed   // the person tapped "The codes match"
+        case confirmed   // the person tapped "They match"
         case approved    // the relay says the approver approved
         case claimed
         case declined, expired, cancelled, failed
@@ -155,92 +155,154 @@ public struct ApproverApproval: Equatable {
 
 // ---- copy rules (pure, tested) ------------------------------------------------
 
+// 🤖 The wording follows the signed-off flow 7 mockup (2026-12-07): the new
+// device "unlocks" (with a passkey, from another device, with a phrase), and
+// the device that already opens the spaces "allows" it, on a screen of its
+// own. Same words on web home (homedevices.js).
 public enum HomeApprovalCopy {
-    /// The approver's question. The app names itself "Eleven on iPhone"
-    /// (HomeDeviceKey.label), so a request from another app reads "Approve
-    /// this iPhone?"; a browser keeps its own name — "Approve Safari on Mac?",
-    /// exactly as the web asks.
-    public static func approvePrompt(label: String) -> String {
+    /// The device a request names, as a short noun phrase. The app names
+    /// itself "Eleven on iPhone" (HomeDeviceKey.label), so a request from
+    /// another app reads "this iPhone"; a browser keeps its own name, "Safari
+    /// on Mac", exactly as the web says it.
+    public static func deviceName(label: String, demonstrative: String = "this") -> String {
         let app = HomeDeviceKey.label(deviceNoun: "")
         if label.hasPrefix(app), label.count > app.count {
-            return "Approve this \(label.dropFirst(app.count))?"
+            return "\(demonstrative) \(label.dropFirst(app.count))"
         }
-        return "Approve \(label)?"
+        return label.isEmpty ? "\(demonstrative) device" : label
     }
 
-    /// "123 456" for the eye; digit by digit for VoiceOver.
+    /// The approver's question: "Let this iPhone open your spaces?"
+    public static func approvePrompt(label: String) -> String {
+        "Let \(deviceName(label: label)) open your spaces?"
+    }
+
+    /// The line over the code: "The iPhone should show", "The Mac should
+    /// show" (for "Safari on Mac"): the screen the person looks across at.
+    public static func codeCaption(label: String) -> String {
+        let app = HomeDeviceKey.label(deviceNoun: "")
+        let noun: Substring
+        if label.hasPrefix(app), label.count > app.count {
+            noun = label.dropFirst(app.count)
+        } else if let r = label.range(of: " on ", options: .backwards), r.upperBound < label.endIndex {
+            noun = label[r.upperBound...]
+        } else {
+            return "The other device should show"
+        }
+        return "The \(noun) should show"
+    }
+
+    /// "Code 1 2 3 4 5 6" for VoiceOver; "123 456" for the eye.
     public static func spoken(_ code: String) -> String {
         "Code " + code.map(String.init).joined(separator: " ")
     }
 
     // The new device ------------------------------------------------------------
 
-    public static let startButton = "Approve from a device you already use"
+    public static let startButton = "Unlock from another device"
     public static let askAgain = "Ask again"
-    public static let codesMatch = "The codes match"
-    public static let checkCode = "Check the code matches on both screens."
+    public static let codesMatch = "They match"
+    public static let codesDontMatch = "They don't match"
+    public static let otherWays = "Other ways to unlock"
 
-    /// The line under the new device's start button, per phase ("" = none).
-    public static func requesterLine(_ s: NewDeviceApproval, busy: Bool, deviceNoun: String) -> String {
+    /// Where else the new device might look: "Your Mac, iPad or a browser…"
+    /// on a phone; a Mac points at the phone instead.
+    static func otherDevices(deviceNoun: String) -> String {
+        deviceNoun == "Mac"
+            ? "Your iPhone, iPad or a browser where you're signed in."
+            : "Your Mac, iPad or a browser where you're signed in."
+    }
+
+    /// The new device's heading per phase ("" = none).
+    public static func requesterTitle(_ s: NewDeviceApproval) -> String {
         switch s.phase {
-        case .idle, .cancelled: return ""
+        case .waiting: return "Open Eleven on your other device"
+        case .comparing: return s.confirmed ? "Now tap Allow on your other device" : "Same code on both?"
+        case .claiming: return "Unlocking your spaces…"
+        default: return ""
+        }
+    }
+
+    /// The line under it, per phase ("" = none). `stopped`: the person said
+    /// the codes didn't match.
+    public static func requesterLine(_ s: NewDeviceApproval, busy: Bool, deviceNoun: String,
+                                     stopped: Bool = false) -> String {
+        switch s.phase {
+        case .idle: return ""
+        case .cancelled: return stopped ? "Stopped. Nothing was shared." : ""
         case .waiting:
-            return "On a device where your spaces already open, open Eleven — the app or the home page. It will ask to approve this \(deviceNoun)."
+            return "\(otherDevices(deviceNoun: deviceNoun)) It'll ask about this \(deviceNoun)."
         case .comparing:
-            return s.confirmed ? "Now approve this \(deviceNoun) on your other device." : checkCode
-        case .claiming: return "Opening your spaces…"
-        case .done: return "Approved — this \(deviceNoun) can open your spaces now."
-        case .declined: return "That wasn’t approved. You can ask again."
+            return s.confirmed ? "" : "Your other device is showing a code too. Check they match."
+        case .claiming: return ""
+        case .done: return "Unlocked. This \(deviceNoun) can open your spaces now."
+        case .declined: return "Your other device said no. You can ask again."
         case .expired: return "That request timed out. You can ask again."
         case .failed:
-            return busy ? "Too many tries just now — wait a minute, then ask again."
+            return busy ? "Too many tries just now. Wait a minute, then ask again."
                         : "Something went wrong. You can ask again."
         }
     }
 
     // The approving device --------------------------------------------------------
 
-    /// The approver card, per phase: title, note, primary, secondary ("" = hidden).
+    /// The approval screen, per phase ("" = hidden): heading, the line under
+    /// it, the caption over the code, the two buttons, and a closing footnote.
     public struct ApproverView: Equatable {
         public let title: String
         public let note: String
+        public let caption: String
         public let primary: String
         public let secondary: String
-    }
+        public let footnote: String
 
-    public static func approverView(_ s: ApproverApproval) -> ApproverView {
-        let label = s.label.isEmpty ? "the other device" : s.label
-        switch s.phase {
-        case .idle:
-            return ApproverView(title: "A device is asking to open your spaces",
-                                note: "Only approve it if you’re signing in there right now.",
-                                primary: "Review", secondary: "Not me")
-        case .contributing:
-            return ApproverView(title: "Getting the code…", note: "", primary: "", secondary: "Cancel")
-        case .revealing:
-            return ApproverView(title: "Getting the code…",
-                                note: "Keep the other device open — its code appears in a moment.",
-                                primary: "", secondary: "Cancel")
-        case .comparing:
-            return ApproverView(title: approvePrompt(label: label), note: checkCode,
-                                primary: "Approve", secondary: "Decline")
-        case .approving:
-            return ApproverView(title: "Approving…", note: "", primary: "", secondary: "")
-        case .done:
-            return ApproverView(title: "\(label) can open your spaces now.", note: "", primary: "", secondary: "Done")
-        case .refused:
-            return ApproverView(title: "Don’t approve this request",
-                                note: "It doesn’t match what this device saw, so it may not be from you.",
-                                primary: "", secondary: "Dismiss")
-        case .declined:
-            return ApproverView(title: "Not approved.", note: "", primary: "", secondary: "Done")
-        case .expired:
-            return ApproverView(title: "That request is no longer open.", note: "", primary: "", secondary: "Done")
-        case .failed:
-            return ApproverView(title: "Something went wrong. Nothing was shared.", note: "", primary: "",
-                                secondary: "Done")
+        public init(title: String, note: String = "", caption: String = "", primary: String = "",
+                    secondary: String = "", footnote: String = "") {
+            self.title = title
+            self.note = note
+            self.caption = caption
+            self.primary = primary
+            self.secondary = secondary
+            self.footnote = footnote
         }
     }
+
+    static let onlyNow = "Only allow it if you're setting it up right now."
+
+    public static func approverView(_ s: ApproverApproval) -> ApproverView {
+        switch s.phase {
+        case .idle, .contributing, .revealing:
+            // Opening the screen fetches the code at once (no Review step):
+            // the name and code arrive a moment later.
+            return ApproverView(title: "A device wants to open your spaces", note: onlyNow, secondary: "Not me")
+        case .comparing:
+            return ApproverView(title: approvePrompt(label: s.label), note: onlyNow,
+                                caption: codeCaption(label: s.label), primary: "Allow", secondary: "Not me")
+        case .approving:
+            return ApproverView(title: approvePrompt(label: s.label), note: "Allowing…")
+        case .done:
+            let that = deviceName(label: s.label, demonstrative: "That")
+            return ApproverView(title: "Done", note: "\(that) can open your spaces now.", secondary: "Close",
+                                footnote: "You can remove it any time in Ways to unlock.")
+        case .refused:
+            return ApproverView(title: "Don't allow this request",
+                                note: "It doesn't match what this device saw, so it may not be from you.",
+                                secondary: "Close")
+        case .declined:
+            return ApproverView(title: "Blocked", note: "Nothing was shared. That device still can't open your spaces.",
+                                secondary: "Close",
+                                footnote: "If you didn't start this, someone else may be able to sign in as you.")
+        case .expired:
+            return ApproverView(title: "That request is no longer open.", secondary: "Close")
+        case .failed:
+            return ApproverView(title: "Something went wrong. Nothing was shared.", secondary: "Close")
+        }
+    }
+
+    /// The approval screen with nothing to approve (opened from the menu).
+    public static let nothingAsking = "Nothing is asking right now"
+    public static let nothingAskingNote =
+        "On your new device, choose \u{201C}\(startButton)\u{201D} and it'll show up here."
 }
 
 // ---- the relay (home/approvals.go) ---------------------------------------------

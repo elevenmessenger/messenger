@@ -376,7 +376,7 @@ struct RootView: View {
     @StateObject private var nav = NavModel()
     // Drives the first-run "Sign in with Eleven" ceremony + restore state.
     @StateObject private var signIn = HomeSignInModel()
-    // 🤖 Approve from a device you already use: requests from this account's
+    // 🤖 Unlock from another device, the approving half: requests from this account's
     // other devices, polled while the app is in the foreground and unlocked.
     @StateObject private var inbox = ApprovalInbox()
     // Sign-out's inline guard: this device is the vault's only way in.
@@ -431,17 +431,6 @@ struct RootView: View {
                 case .chats:
                     if let store = nav.store {
                         ThreadListView(store: store, path: $path)
-                            // 🤖 A device asking to open your spaces shows
-                            // here too — where you actually are — inline above
-                            // the list (it takes layout space; nothing floats).
-                            .safeAreaInset(edge: .top) {
-                                if inbox.hasRequest {
-                                    ApprovalInboxCard(inbox: inbox, primaryStyle: ApprovalPrimaryButtonStyle())
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(.bar)
-                                }
-                            }
                     } else {
                         ProgressView()
                     }
@@ -462,7 +451,7 @@ struct RootView: View {
         }
         .confirmationDialog(
             soleWayIn
-                ? "This \(DeviceName.current) is the only way into your saved spaces. If you sign out, they can't be brought back. To keep them, sign in on another device and approve it from here first."
+                ? "This \(DeviceName.current) is the only way into your saved spaces. If you sign out, they can't be brought back. To keep them, sign in on another device and allow it from here first."
                 : "Sign out? Your spaces, messages and keys are removed from this \(DeviceName.current). Sign back in to get them back.",
             isPresented: $confirmSignOut, titleVisibility: .visible
         ) {
@@ -548,8 +537,14 @@ struct RootView: View {
         // this fires. (onAppear covers the cold-launch case where it was set first.)
         .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }
         .onChange(of: push.pendingChangelogTap) { _, _ in routeChangelogTap() }
-        // 🤖 An approval push: look at the inbox now (the card shows inline).
-        .onChange(of: push.approvalPing) { _, _ in Task { await inbox.checkInbox() } }
+        // 🤖 An approval push (arriving, or tapped): look at the inbox now
+        // and bring the approval screen up on it.
+        .onChange(of: push.approvalPing) { _, _ in
+            Task {
+                await inbox.checkInbox()
+                if inbox.hasRequest { inbox.showing = true }
+            }
+        }
         // App Studio's Open, forwarded by an app pane's webview bridge
         // (WebBridge {openAppThread}): open — or create — the app's personal
         // thread and push it, like a notification tap. The pane itself must
@@ -652,6 +647,12 @@ struct RootView: View {
         // surface sees (first-run folds, home's account menu updates).
         // 🤖 Only a join or an explicit Cancel forgets the invite; the card
         // going away any other way leaves it parked for the next return.
+        // 🤖 Unlock from another device, the approving half: a screen of its
+        // own, never a card in a list. It comes up by itself once per new
+        // request (and from the account menu); closing it never says no.
+        .sheet(isPresented: $inbox.showing, onDismiss: { inbox.close() }) {
+            ApproveDeviceSheet(inbox: inbox)
+        }
         .sheet(item: $app.pendingAddLink) { pending in
             AddFromLinkConfirm(link: pending.link, signIn: signIn, onAdded: { inst, threadID in
                 // Joined OR adopted as an existing you: either way the

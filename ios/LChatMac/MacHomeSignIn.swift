@@ -66,8 +66,8 @@ final class MacHomeSignIn: ObservableObject {
     @Published private(set) var removedNotice = HomeRemoval.wasRemoved
     @Published var unsavedSignOut: HomePushOutcome? // 🤖 MacUnsavedSignOut.swift
 
-    /// 🤖 Approve from a device you already use — the sealed landing's lead
-    /// unlock (LChatCore ApprovalRequester, the iOS twin's exact flow). The
+    /// 🤖 Unlock from another device — the sealed landing's
+    /// device unlock (LChatCore ApprovalRequester, the iOS twin's exact flow). The
     /// verified DEK comes back through adoptApproved.
     private(set) lazy var approval = ApprovalRequester { [weak self] dek in
         try await self?.adoptApproved(dek)
@@ -86,7 +86,7 @@ final class MacHomeSignIn: ObservableObject {
         refreshSealedOptions()
     }
 
-    /// The sealed landing's "Approve from a device you already use".
+    /// The sealed landing's "Unlock from another device".
     func askForApproval(into app: MacAppState) {
         approvalApp = app
         Task { await approval.start() }
@@ -240,7 +240,11 @@ final class MacHomeSignIn: ObservableObject {
 
     /// The sealed landing offers "Use a secure phrase" only when the account
     /// has one (decision 4 — home lists it AND the vault carries its wrap).
+    /// 🤖 A passkey wrap makes the passkey the lead (flow 7); until the read
+    /// answers, nothing is hidden.
     @Published private(set) var sealedPhrase = false
+    @Published private(set) var sealedPasskey = false
+    @Published private(set) var sealedOptionsKnown = false
 
     /// The in-flight read — every session change starts a new one, and an
     /// older answer (for an account since signed out of) must never land last.
@@ -250,13 +254,13 @@ final class MacHomeSignIn: ObservableObject {
         sealedOptionsTask?.cancel()
         guard sessionSealed, let token = HomeSessionStore.load()?.token else {
             sealedOptionsTask = nil
-            sealedPhrase = false
+            (sealedPhrase, sealedPasskey, sealedOptionsKnown) = (false, false, false)
             return
         }
         sealedOptionsTask = Task {
-            let phrase = await HomeSync.sealedOptions(token: token).phrase
+            let options = await HomeSync.sealedOptions(token: token)
             guard !Task.isCancelled else { return }
-            sealedPhrase = phrase
+            (sealedPhrase, sealedPasskey, sealedOptionsKnown) = (options.phrase, options.passwordManager, true)
         }
     }
 
@@ -732,21 +736,14 @@ struct HomeSignInSection: View {
                     // An anchor session (Apple / email): signed in, but the
                     // saved spaces can't open on this Mac yet — #1132's
                     // .sealed framing, the Settings register. 🤖 The unlock
-                    // leads with approve-from-a-device; the passkey is the
-                    // demoted extra way in.
+                    // leads with the passkey when the account has one, else
+                    // another device (MacUnlockDoors).
                     LabeledContent("Spaces locked") {
                         if model.phase.busy { ProgressView().controlSize(.small) }
                     }
-                    MacApproveFromDeviceDoor(model: model, requester: model.approval) {
-                        MacSealedPhraseDoor(model: model)
-                        Button("Unlock with Your Passkey…") {
-                            Task { await model.signIn(into: app) }
-                        }
-                        .buttonStyle(.link)
-                        .disabled(model.phase.busy)
-                    }
-                    .frame(maxWidth: 360)
-                    Text("You're signed in, but your saved spaces stay locked on this Mac until a device where they already open approves it.")
+                    MacUnlockDoors(model: model, requester: model.approval)
+                        .frame(maxWidth: 360)
+                    Text("You're signed in, but your saved spaces stay locked on this Mac until you unlock them.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
                     Text("Your space list syncs with Eleven — stars and order follow you between devices.")
@@ -966,16 +963,13 @@ struct MacSignInDoors: View {
     // sign-in options. Sealed keeps exactly one control, the passkey,
     // because it is the unlock rather than an alternative; the quiet escape
     // below it covers the wrong-account landing either way.
-    // 🤖 Sealed leads with approve-from-a-device (the device-held key); the
-    // passkey stays as the optional extra way in, demoted beneath it and
-    // hidden while a request is open.
+    // 🤖 Sealed leads with the easiest way in the account has (a passkey
+    // when there is one, else another device), the rest behind "Other ways
+    // to unlock" (MacUnlockDoors).
     private var landed: some View {
         VStack(spacing: 10) {
             if model.sessionSealed {
-                MacApproveFromDeviceDoor(model: model, requester: model.approval) {
-                    MacSealedPhraseDoor(model: model) // 🤖 F: the second door, when there is one
-                    door(.passkey, leading: false)
-                }
+                MacUnlockDoors(model: model, requester: model.approval)
             }
             Button("Sign in a different way") { model.switchAccount() }
                 .buttonStyle(.plain)
@@ -1226,81 +1220,9 @@ struct MacSignInDoors: View {
     }
 }
 
-// 🤖 The sealed landing's lead door on the Mac — "Approve from a device you
-// already use" in the door geometry, the live exchange (the shared LChatCore
-// panel) folding in beneath it, and the demoted passkey door riding along
-// via `alternative` (hidden while a request is open). iOS's
-// ApproveFromDeviceDoor in the Mac idiom.
-struct MacApproveFromDeviceDoor<Alternative: View>: View {
-    @EnvironmentObject var app: MacAppState
-    @ObservedObject var model: MacHomeSignIn
-    @ObservedObject var requester: ApprovalRequester
-    @ViewBuilder var alternative: () -> Alternative
-
-    var body: some View {
-        VStack(spacing: 10) {
-            let live = requester.state.isLive
-            if !live {
-                Button {
-                    model.askForApproval(into: app)
-                } label: {
-                    HStack(spacing: 6) {
-                        if requester.starting {
-                            ProgressView().controlSize(.small).tint(.white)
-                        } else {
-                            Image(systemName: "macbook.and.iphone")
-                                .accessibilityHidden(true)
-                        }
-                        Text(requester.hasAttempted ? HomeApprovalCopy.askAgain : HomeApprovalCopy.startButton)
-                    }
-                }
-                .buttonStyle(MacDoorButtonStyle(prominent: true))
-                .disabled(requester.starting || model.phase.busy)
-            }
-            ApprovalRequestPanel(model: requester, deviceNoun: "Mac",
-                                 primaryStyle: MacDoorButtonStyle(prominent: true))
-            if !live {
-                alternative()
-            }
-        }
-    }
-}
-
 // 🤖 Sign-out's confirmation, shared by Settings and the rail's menu: when
 // this Mac is the vault's only way in (HomeSync.isSoleWayIn), say so first —
 // the web's inline guard, in the Mac's confirmation register.
-// 🤖 The Mac's approve-from-device inbox: ONE for the whole app (every window
-// shows the same requests; one poll loop), polling while Eleven is the
-// active app and this Mac holds an unlocked, saved session.
-@MainActor
-enum MacApprovals {
-    static let inbox: ApprovalInbox = {
-        let inbox = ApprovalInbox()
-        // 🤖 The Mac has no APNs (no push entitlement, and the relay's topic
-        // is the iPhone app's), so it watches for approval requests itself —
-        // every 15 s in front, every 60 s behind — and, when Eleven isn't
-        // frontmost, says so with a local notification (the same way it
-        // banners chat). Same fixed words as the iPhone's push.
-        inbox.onNewRequest = { _ in
-            guard !NSApp.isActive else { return } // the inline card already shows
-            let content = UNMutableNotificationContent()
-            content.title = HomePush.title
-            content.body = HomePush.body
-            content.sound = .default
-            content.userInfo = ["approval": true]
-            UNUserNotificationCenter.current().add(
-                UNNotificationRequest(identifier: "eleven-approval", content: content, trigger: nil))
-        }
-        return inbox
-    }()
-
-    static func refresh() {
-        let s = HomeSessionStore.load()
-        let unlocked = s?.dek != nil && s?.fresh != true
-        inbox.setActive(unlocked, interval: NSApp.isActive ? .seconds(15) : .seconds(60))
-    }
-}
-
 // 🤖 "Ways to unlock…" (was "Your devices…") from the rail's menu — the same
 // three groups as iPhone and the web (LChatCore WaysToUnlockView): devices
 // (with Remove), keys in a password manager, and the phrase (Add / Replace /
@@ -1362,36 +1284,6 @@ struct MacSealedPhraseDoor: View {
     }
 }
 
-// 🤖 "Approve a new device…" from the rail's menu — the approver card in a
-// sheet (each window's detail also shows it inline while a request is open).
-struct MacApproveDeviceSheet: View {
-    @ObservedObject var inbox: ApprovalInbox
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Approve a new device")
-                .font(.title3.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            if inbox.hasRequest {
-                ApprovalInboxCard(inbox: inbox, primaryStyle: ApprovalPrimaryButtonStyle())
-            } else {
-                Text("No device is asking to open your spaces right now. Sign in on the new device, choose “Approve from a device you already use”, and its request shows up here.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 420)
-        .task { await inbox.checkInbox() }
-    }
-}
-
 // Apple's own branded control (AppKit's ASAuthorizationAppleIDButton — the
 // HIG face,  glyph and all) wired to OUR action: the SwiftUI
 // SignInWithAppleButton drives the native request, which needs an entitlement
@@ -1426,7 +1318,7 @@ private struct AppleDoorButton: NSViewRepresentable {
 // (Paul, 2026-07-19: the Apple control fixes the shape; no mixed button
 // types in the list). Prominent = the promoted door / a step's main action.
 // The pressed door hosts its own spinner, so busy state lives in the button.
-private struct MacDoorButtonStyle: ButtonStyle {
+struct MacDoorButtonStyle: ButtonStyle {
     var prominent = false
     @Environment(\.isEnabled) private var enabled
 

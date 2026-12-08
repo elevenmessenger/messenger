@@ -3,7 +3,7 @@
 // to ping it — through the browser's own push service, with home's VAPID key
 // — when another device asks to be approved, instead of waiting for its
 // 15-second poll. The service worker (home-sw.js, served at /sw.js) shows a
-// fixed, generic "Approve a new device?"; the push itself carries nothing.
+// fixed, generic "A device wants to open your spaces"; the push itself carries nothing.
 //
 // What home learns: this browser's push endpoint and its two encryption
 // parameters, filed under the account (new metadata, documented). Never a

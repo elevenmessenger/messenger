@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import {
   commitFor, sasFor, sasFromDigest, formatSAS, spokenSAS, cleanLabel, newApprovalKeys,
   sealLabel, openLabel, wrapForNewDevice, openHandover, newDeviceStep, approverStep,
+  approveDeviceName, approveCodeCaption, approverView, requesterCopy,
 } from "../web/static/approvals.js";
 import { b64urlToBytes, importDEK, exportDEK, generateDEK, wrapToPublicKey } from "../web/static/crypto.js";
 
@@ -25,6 +26,50 @@ const vec = JSON.parse(readFileSync(new URL("./approve.vectors.json", import.met
 const f = vec.fixture;
 const EC = { name: "ECDH", namedCurve: "P-256" };
 const priv = (pkcs8) => crypto.subtle.importKey("pkcs8", b64urlToBytes(pkcs8), EC, false, ["deriveBits"]);
+
+// 🤖 Flow 7's words, the twins of native HomeApprovalCopy (ApprovalFlowTests).
+await test("copy: the approver names apps by device and browsers by name", () => {
+  assert.equal(approverView({ phase: "comparing", label: "Eleven on iPhone", code: "1" }).title, "Let this iPhone open your spaces?");
+  assert.equal(approverView({ phase: "comparing", label: "Safari on Mac", code: "1" }).title, "Let Safari on Mac open your spaces?");
+  assert.equal(approveDeviceName(""), "this device");
+  assert.equal(approveDeviceName("Eleven on Mac", "That"), "That Mac");
+  assert.equal(approveCodeCaption("Eleven on iPhone"), "The iPhone should show");
+  assert.equal(approveCodeCaption("Safari on Mac"), "The Mac should show");
+  assert.equal(approveCodeCaption("Firefox"), "The other device should show");
+});
+
+await test("copy: Allow exists only while comparing; no Review step", () => {
+  for (const phase of ["idle", "contributing", "revealing", "approving", "done", "refused", "declined", "expired", "failed"]) {
+    assert.equal(approverView({ phase, label: "Safari on Mac" }).go, "", phase);
+  }
+  assert.equal(approverView({ phase: "idle" }).no, "Not me");
+  const c = approverView({ phase: "comparing", label: "Eleven on Mac" });
+  assert.deepEqual([c.go, c.no, c.caption], ["Allow", "Not me", "The Mac should show"]);
+  assert.equal(approverView({ phase: "done", label: "Eleven on iPhone" }).note, "That iPhone can open your spaces now.");
+});
+
+await test("copy: the new browser's heading and line follow the phase", () => {
+  assert.equal(requesterCopy({ phase: "waiting" }).title, "Open Eleven on your other device");
+  assert.equal(requesterCopy({ phase: "comparing", confirmed: false }).title, "Same code on both?");
+  assert.equal(requesterCopy({ phase: "comparing", confirmed: true }).title, "Now tap Allow on your other device");
+  assert.equal(requesterCopy({ phase: "cancelled" }, { stopped: true }).line, "Stopped. Nothing was shared.");
+  assert.equal(requesterCopy({ phase: "cancelled" }).line, "");
+  assert.match(requesterCopy({ phase: "failed" }, { busy: true }).line, /^Too many tries/);
+});
+
+await test("copy: no em dashes, no passkey or backup words in the exchange", () => {
+  const lines = [];
+  for (const phase of ["idle", "contributing", "revealing", "comparing", "approving", "done", "refused", "declined", "expired", "failed"]) {
+    lines.push(...Object.values(approverView({ phase, label: "Safari on Mac", code: "1" })));
+  }
+  for (const phase of ["idle", "waiting", "comparing", "claiming", "declined", "expired", "failed", "cancelled"]) {
+    lines.push(...Object.values(requesterCopy({ phase }, { stopped: true })));
+  }
+  for (const l of lines) {
+    assert.ok(!l.includes("—"), l);
+    assert.ok(!/passkey|backup/i.test(l), l);
+  }
+});
 
 await test("vector: commitment and code", async () => {
   assert.equal(await commitFor(f.pubN, f.nonceN), f.commit);

@@ -70,41 +70,59 @@ final class ApprovalFlowTests: XCTestCase {
     // ---- copy -------------------------------------------------------------------------
 
     func testApprovePromptNamesAppsByDeviceAndBrowsersByName() {
-        XCTAssertEqual(HomeApprovalCopy.approvePrompt(label: "Eleven on iPhone"), "Approve this iPhone?")
-        XCTAssertEqual(HomeApprovalCopy.approvePrompt(label: "Eleven on Mac"), "Approve this Mac?")
-        XCTAssertEqual(HomeApprovalCopy.approvePrompt(label: "Safari on Mac"), "Approve Safari on Mac?")
-        XCTAssertEqual(HomeApprovalCopy.approvePrompt(label: "Eleven on "), "Approve Eleven on ?")
+        XCTAssertEqual(HomeApprovalCopy.approvePrompt(label: "Eleven on iPhone"), "Let this iPhone open your spaces?")
+        XCTAssertEqual(HomeApprovalCopy.approvePrompt(label: "Eleven on Mac"), "Let this Mac open your spaces?")
+        XCTAssertEqual(HomeApprovalCopy.approvePrompt(label: "Safari on Mac"), "Let Safari on Mac open your spaces?")
+        XCTAssertEqual(HomeApprovalCopy.approvePrompt(label: ""), "Let this device open your spaces?")
     }
 
-    func testRequesterLinesFollowThePhase() {
+    func testCodeCaptionNamesTheScreenToLookAt() {
+        XCTAssertEqual(HomeApprovalCopy.codeCaption(label: "Eleven on iPhone"), "The iPhone should show")
+        XCTAssertEqual(HomeApprovalCopy.codeCaption(label: "Safari on Mac"), "The Mac should show")
+        XCTAssertEqual(HomeApprovalCopy.codeCaption(label: "Firefox"), "The other device should show")
+        XCTAssertEqual(HomeApprovalCopy.codeCaption(label: ""), "The other device should show")
+    }
+
+    func testRequesterCopyFollowsThePhase() {
         var s = NewDeviceApproval()
         XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "iPhone"), "")
+        XCTAssertEqual(HomeApprovalCopy.requesterTitle(s), "")
         s = s.step(.opened(id: "r"))
-        XCTAssertTrue(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "iPhone")
-            .hasSuffix("It will ask to approve this iPhone."))
+        XCTAssertEqual(HomeApprovalCopy.requesterTitle(s), "Open Eleven on your other device")
+        XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "iPhone"),
+                       "Your Mac, iPad or a browser where you're signed in. It'll ask about this iPhone.")
+        XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "Mac"),
+                       "Your iPhone, iPad or a browser where you're signed in. It'll ask about this Mac.")
         s = s.step(.contributed(pubA: "A", nonceA: "n", code: "123456"))
+        XCTAssertEqual(HomeApprovalCopy.requesterTitle(s), "Same code on both?")
         XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "Mac"),
-                       "Check the code matches on both screens.")
+                       "Your other device is showing a code too. Check they match.")
+        let stopped = s.step(.cancelled)
+        XCTAssertEqual(HomeApprovalCopy.requesterLine(stopped, busy: false, deviceNoun: "Mac", stopped: true),
+                       "Stopped. Nothing was shared.")
+        XCTAssertEqual(HomeApprovalCopy.requesterLine(stopped, busy: false, deviceNoun: "Mac"), "")
         s = s.step(.confirmed)
-        XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "Mac"),
-                       "Now approve this Mac on your other device.")
+        XCTAssertEqual(HomeApprovalCopy.requesterTitle(s), "Now tap Allow on your other device")
         let failed = s.step(.failed)
         XCTAssertTrue(HomeApprovalCopy.requesterLine(failed, busy: true, deviceNoun: "Mac").hasPrefix("Too many tries"))
         XCTAssertTrue(HomeApprovalCopy.requesterLine(failed, busy: false, deviceNoun: "Mac").hasPrefix("Something went wrong"))
     }
 
-    func testApproverCardCopyHasNoApproveButtonOutsideComparing() {
+    func testApproverScreenHasNoAllowButtonOutsideComparing() {
         var s = ApproverApproval()
-        XCTAssertEqual(HomeApprovalCopy.approverView(s).primary, "Review")
+        XCTAssertEqual(HomeApprovalCopy.approverView(s).primary, "", "no Review step: opening the screen reviews")
         XCTAssertEqual(HomeApprovalCopy.approverView(s).secondary, "Not me")
         s = run(s, [.review(id: "r", commit: "C"), .contributed])
         XCTAssertEqual(HomeApprovalCopy.approverView(s).primary, "")
         let comparing = s.step(.revealed(commitOK: true, code: "123456", label: "Eleven on Mac", pubN: "N"))
         XCTAssertEqual(HomeApprovalCopy.approverView(comparing),
-                       .init(title: "Approve this Mac?", note: "Check the code matches on both screens.",
-                             primary: "Approve", secondary: "Decline"))
+                       .init(title: "Let this Mac open your spaces?",
+                             note: "Only allow it if you're setting it up right now.",
+                             caption: "The Mac should show", primary: "Allow", secondary: "Not me"))
+        XCTAssertEqual(HomeApprovalCopy.approverView(run(comparing, [.approve, .approved])).note,
+                       "That Mac can open your spaces now.")
         let refused = s.step(.revealed(commitOK: false, code: "", label: "", pubN: ""))
-        XCTAssertEqual(HomeApprovalCopy.approverView(refused).primary, "", "never an Approve for a refused reveal")
+        XCTAssertEqual(HomeApprovalCopy.approverView(refused).primary, "", "never an Allow for a refused reveal")
         for phase in [ApproverApproval.Phase.contributing, .revealing, .approving, .done, .declined, .expired, .failed] {
             var x = ApproverApproval()
             x.phase = phase
@@ -113,7 +131,9 @@ final class ApprovalFlowTests: XCTestCase {
     }
 
     func testCopyNeverSaysPasskeyOrBackup() {
-        var lines: [String] = [HomeApprovalCopy.startButton, HomeApprovalCopy.askAgain, HomeApprovalCopy.codesMatch]
+        var lines: [String] = [HomeApprovalCopy.startButton, HomeApprovalCopy.askAgain, HomeApprovalCopy.codesMatch,
+                               HomeApprovalCopy.codesDontMatch, HomeApprovalCopy.otherWays,
+                               HomeApprovalCopy.nothingAsking, HomeApprovalCopy.nothingAskingNote]
         var n = NewDeviceApproval().step(.opened(id: "r"))
         lines.append(HomeApprovalCopy.requesterLine(n, busy: false, deviceNoun: "iPhone"))
         n = n.step(.contributed(pubA: "A", nonceA: "n", code: "1"))
@@ -125,7 +145,7 @@ final class ApprovalFlowTests: XCTestCase {
             var x = ApproverApproval()
             x.phase = phase
             let v = HomeApprovalCopy.approverView(x)
-            lines += [v.title, v.note, v.primary, v.secondary]
+            lines += [v.title, v.note, v.caption, v.primary, v.secondary, v.footnote]
         }
         for line in lines {
             XCTAssertFalse(line.lowercased().contains("passkey"), line)

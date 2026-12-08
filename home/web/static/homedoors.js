@@ -40,7 +40,7 @@ export function setSignedOutBusy(busy) {
   for (const id of ["apple-signin", "google-signin", "microsoft-signin", "github-signin",
     "email-signin", "email-send", "email-verify", "other-ways", "otherways-apple",
     "otherways-google", "otherways-microsoft", "otherways-github", "otherways-email", "otherways-phrase"]) $(id).disabled = busy;
-  for (const id of ["signin", "create-passkey", "unlock-passkey", "otherways-passkey"]) {
+  for (const id of ["signin", "create-passkey", "unlock-passkey", "unlock-passkey-lead", "otherways-passkey"]) {
     $(id).disabled = busy || !window.PublicKeyCredential;
   }
 }
@@ -887,11 +887,11 @@ export function showSealedVault({ forApproval = false } = {}) {
   $("devices").classList.add("hidden");
   $("unlock-nudge").classList.add("hidden");
   $("signout-guard").classList.add("hidden");
-  $("approve-card").classList.add("hidden");
+  $("approve-view").classList.add("hidden");
   $("vault-sealed").classList.remove("hidden");
   $("sealed-phrase-slot").classList.add("hidden");
   $("sealed-phrase-cancel").classList.add("hidden");
-  paintNewDevice();
+  paintNewDevice({ fresh: true }); // 🤖 one lead again; "Other ways" folded
   paintSealedOptions(); // 🤖 F: the phrase option only when the vault has one
 }
 
@@ -925,6 +925,7 @@ export function wire() {
   $("signin").addEventListener("click", () => signIn().catch(onSignInError));
   $("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
   $("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
+  $("unlock-passkey-lead").addEventListener("click", () => signIn().catch(onSignInError));
   $("apple-signin").addEventListener("click", startAppleSignIn);
   $("google-signin").addEventListener("click", (e) => startOidcSignIn("google", e));
   $("microsoft-signin").addEventListener("click", (e) => startOidcSignIn("microsoft", e));
