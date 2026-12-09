@@ -831,18 +831,29 @@ func (r *Runtime) catchUp() {
 // declareKind self-reports what we are so the UI badges us honestly: "ai"
 // when the model brain is available, else "bot" (deterministic). Re-declared
 // on every connect, so toggling the key flips the badge with no admin action.
+// An "ai" declaration carries the provider's model catalog for the admin
+// console's picker.
 func (r *Runtime) declareKind() {
 	kind := "bot"
 	if r.ai != nil {
 		kind = "ai"
 	}
-	body, _ := json.Marshal(map[string]string{"token": r.Session.Token, "kind": kind})
+	decl := map[string]any{"token": r.Session.Token, "kind": kind}
+	if r.ai != nil {
+		// The admin picker follows the provider this sidecar actually uses.
+		decl["models"] = Catalog()
+	}
+	body, _ := json.Marshal(decl)
 	resp, err := r.client.Post(r.Base+"/api/bot-config", "application/json", strings.NewReader(string(body)))
 	if err != nil {
 		r.logf("declareKind: %v", err)
 		return
 	}
 	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		// An older space ignores the catalog; a 400 here means it refused it.
+		r.logf("declareKind: %s", resp.Status)
+	}
 }
 
 // ---- member-endpoint helpers (schedules, threads) ---------------------------

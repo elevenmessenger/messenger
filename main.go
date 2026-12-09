@@ -3312,8 +3312,12 @@ func (s *Server) declareBotKind(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token string `json:"token"`
 		Kind  string `json:"kind"`
+		// Models is the sidecar's model catalog (an "ai" declaration only): the
+		// provider's name and the models an admin can pick for a bot. Operator
+		// config, not content; the admin console renders it as text.
+		Models *aiModelCatalog `json:"models"`
 	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil {
+	if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
@@ -3333,6 +3337,17 @@ func (s *Server) declareBotKind(w http.ResponseWriter, r *http.Request) {
 	if err := s.db.setBotKind(uid, body.Kind); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
+	}
+	// The badge follows the truth even when the catalog is refused.
+	if body.Models != nil && !body.Models.valid() {
+		httpError(w, http.StatusBadRequest, "bad models")
+		return
+	}
+	if body.Models != nil {
+		if err := s.db.setAIModels(*body.Models); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -4610,6 +4625,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_invites":          s.db.usersCanInvite(),
 		"ai_enabled":            s.db.aiEnabled(),
+		"ai_models":             s.db.aiModels(),
 		"bots_enabled":          s.db.botsEnabled(),
 		"apps_enabled":          s.db.appsEnabled(),
 		"member_apps_enabled":   s.db.memberAppsEnabled(),

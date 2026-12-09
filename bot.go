@@ -27,17 +27,14 @@ func botSessionDir(host string) string { return filepath.Join(instanceDataDir, h
 
 // botIdentitySpec is one identity a sidecar hosts: which env vars carry its
 // invite + session path, and the catalog metadata its agent invite is minted
-// with. Both stock identities are catalog-available so Eleven's roster
-// baseline sees the joined members (docs/bots.md). (The Announcer is retired:
-// release notes are announced by the server itself — announce.go.)
+// with. The stock identity is catalog-available so Eleven's roster baseline
+// sees the joined members (docs/bots.md). Eleven is the only one now: the
+// Announcer is retired (the server announces its own release notes,
+// announce.go), and so is Claude (Eleven answers general questions too).
 type botIdentitySpec struct {
 	inviteVar, sessionVar, sessionFile, label, desc string
 }
 
-var claudeIdentity = botIdentitySpec{
-	"LCHAT_INVITE", "LCHAT_SESSION", "session.json",
-	"Claude", "General assistant — DM me or @mention me in a group.",
-}
 var elevenIdentity = botIdentitySpec{
 	"LCHAT_ELEVEN_INVITE", "LCHAT_ELEVEN_SESSION", "eleven-session.json",
 	"Eleven", "Your guide to the app — I welcome new members.",
@@ -146,7 +143,7 @@ func runAddBot(args []string) {
 		die("add-bot: %q is not a messenger instance (run add-instance first)", host)
 	}
 
-	msg, err := attachBot(host, rt.Hibernate, []botIdentitySpec{claudeIdentity, elevenIdentity}, apiKey, *model, *botUnit)
+	msg, err := attachBot(host, rt.Hibernate, []botIdentitySpec{elevenIdentity}, apiKey, *model, *botUnit)
 	if err != nil {
 		die("add-bot: %v", err)
 	}

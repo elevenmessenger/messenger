@@ -21,7 +21,7 @@ its wire format is guaranteed to match the app.
 
 | agent | what it does |
 |---|---|
-| **Claude** | The plain assistant: replies to every DM; in groups only when @mentioned (the default listen mode — the console can widen a bot to also answer its bare name, gated by a cheap "am I being addressed?" classifier). (`runtime.mjs`, identity via `LCHAT_SESSION`/`LCHAT_INVITE`.) |
+| **A custom bot** | A plain assistant you name with `LCHAT_AGENT_NAME`: replies to every DM; in groups only when @mentioned (the default listen mode — the console can widen a bot to also answer its bare name, gated by a cheap "am I being addressed?" classifier). (`runtime.mjs`, identity via `LCHAT_SESSION`/`LCHAT_INVITE`.) This slot used to hold the stock **Claude** bot, now retired (`docs/bots.md` § Retired identities). |
 | **Eleven** | The app guide: same chat loop with a shipped-in persona + app reference (updated with every deploy), and it **DMs each new member a welcome** when they join. (`eleven.mjs`, `LCHAT_ELEVEN_*`.) |
 
 Each identity is optional — it runs if its session file exists or its invite is
@@ -36,11 +36,15 @@ console, its `#fragment` passed once as the matching `*_INVITE` env var.
 | `LCHAT_BASE` | Your instance URL, e.g. `https://test.example.com`. |
 | `LCHAT_INVITE` | **One-time.** The `#fragment` of a `/join/…` link minted in the admin console (tick "This is an agent"). Spent after provisioning. |
 
-Optional: `LCHAT_AGENT_NAME` (default `Claude`), `LCHAT_MODEL` (default
+Optional: `LCHAT_AGENT_NAME` (default `Assistant`), `LCHAT_MODEL` (default
 `claude-sonnet-5`; try `claude-opus-4-8` when a bot needs deeper reasoning), `LCHAT_SYSTEM` (system
 prompt), `LCHAT_SESSION` (session-file path), `LCHAT_LISTEN` (`mention` = groups
 reply only on @mention, the default; `name` = also consider bare-name mentions —
 console config overrides per bot).
+
+🤖 This reference speaks to Anthropic only. The Go sidecar (`lchat bot run`)
+can use other model providers, chosen by `LCHAT_AI_PROVIDER`
+(`docs/ai-providers.md`).
 
 ## Run
 

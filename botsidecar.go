@@ -11,20 +11,23 @@ import "strings"
 //
 //	CARLOS_SIDECAR_HOST = <label>.<app>.<sqid>.sidecar.internal
 //	base     https://<label>.<LCHAT_SPACE_DOMAIN>
-//	sessions /data/<CARLOS_SIDECAR_HOST>.db#Claude / #Eleven — the worker's
-//	         own database, the one file the platform replicates and restores
+//	session  /data/<CARLOS_SIDECAR_HOST>.db#Eleven — the worker's own
+//	         database, the one file the platform replicates and restores
 //	         wherever the worker wakes (internal/client/sessiondb.go)
-//	invites  LCHAT_INVITE_<LABEL> / LCHAT_ELEVEN_INVITE_<LABEL>, LABEL upper-
-//	         cased with '-' → '_' (one-time; ignored once a session exists)
+//	invite   LCHAT_ELEVEN_INVITE_<LABEL>, LABEL upper-cased with '-' → '_'
+//	         (one-time; ignored once a session exists)
+//
+// The same database may also hold a #Claude session from before the Claude
+// bot was retired (docs/bots.md § Retired identities). Nothing opens it now.
 //
 // Explicit LCHAT_BASE / LCHAT_*_SESSION / LCHAT_*_INVITE still win, so a
 // hand-run bot and our router boxes' lchat-bot@ units are unchanged. ok is
 // false when the process isn't a CARLOS sidecar or LCHAT_SPACE_DOMAIN is
 // unset — the caller then falls back to the plain env contract.
 type carlosSidecarConfig struct {
-	base                     string
-	claudeSession, elevenSes string
-	claudeInvite, elevenInv  string
+	base      string
+	elevenSes string
+	elevenInv string
 }
 
 func carlosSidecarDefaults(getenv func(string) string) (carlosSidecarConfig, bool) {
@@ -44,10 +47,8 @@ func carlosSidecarDefaults(getenv func(string) string) (carlosSidecarConfig, boo
 	db := dataDir + "/" + host + ".db"
 	key := strings.ToUpper(strings.ReplaceAll(label, "-", "_"))
 	return carlosSidecarConfig{
-		base:          "https://" + label + "." + domain,
-		claudeSession: db + "#Claude",
-		elevenSes:     db + "#Eleven",
-		claudeInvite:  getenv("LCHAT_INVITE_" + key),
-		elevenInv:     getenv("LCHAT_ELEVEN_INVITE_" + key),
+		base:      "https://" + label + "." + domain,
+		elevenSes: db + "#Eleven",
+		elevenInv: getenv("LCHAT_ELEVEN_INVITE_" + key),
 	}, true
 }

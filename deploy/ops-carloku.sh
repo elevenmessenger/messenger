@@ -160,7 +160,8 @@ deploy)
   ;;
 
 bots)
-  # Give a space its Claude + Eleven bots. The bots run as a sidecar of a
+  # Give a space its Eleven bot (the Claude bot is retired, docs/bots.md
+  # § Retired identities). The bot runs as a sidecar of a
   # SEPARATE bots app (default "<app>-bots"), never of the space's own app:
   # that app's config bundle is read only by bot sidecars, so the
   # ANTHROPIC_API_KEY and the one-time invites never reach a chat server
@@ -205,27 +206,26 @@ bots)
   fi
   TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
   (cd "$root" && go build -o "$TMP/lchat" .)
-  inv_claude="$("$TMP/lchat" bot invite -base "https://$SPACE" Claude)"
   inv_eleven="$("$TMP/lchat" bot invite -base "https://$SPACE" Eleven)"
   carlos env set "${B[@]}" "LCHAT_SPACE_DOMAIN=$domain"
-  carlos secrets set "${B[@]}" "LCHAT_INVITE_$key=$inv_claude" "LCHAT_ELEVEN_INVITE_$key=$inv_eleven" \
+  carlos secrets set "${B[@]}" "LCHAT_ELEVEN_INVITE_$key=$inv_eleven" \
     ${ANTHROPIC_API_KEY:+"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY"}
-  unset inv_claude inv_eleven
+  unset inv_eleven
 
   # 3. The space's bot sidecar.
   if ! carlos sidecars ls -account "$ACCOUNT" -app "$BOTS_APP" 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$label"; then
     carlos sidecars create -account "$ACCOUNT" -app "$BOTS_APP" -channel edge "$label"
   fi
 
-  echo "ops carloku: waiting for ${label}'s bots to claim their invites..."
+  echo "ops carloku: waiting for ${label}'s bot to claim its invite..."
   deadline=$(( $(date +%s) + 600 ))
-  until [ "$(carlos sidecars logs -account "$ACCOUNT" -app "$BOTS_APP" "$label" 2>/dev/null | grep -c "connected to https://$SPACE")" -ge 2 ]; do
+  until [ "$(carlos sidecars logs -account "$ACCOUNT" -app "$BOTS_APP" "$label" 2>/dev/null | grep -c "connected to https://$SPACE")" -ge 1 ]; do
     [ "$(date +%s)" -lt "$deadline" ] || die "$label didn't connect in 10m — carlos sidecars logs -app $BOTS_APP $label (the invites stay sealed so a retry can still claim them)"
     printf '.'; sleep 10
   done
   echo
-  carlos secrets unset "${B[@]}" "LCHAT_INVITE_$key" "LCHAT_ELEVEN_INVITE_$key"
-  echo "ops carloku: $SPACE has its bots ($label on $BOTS_APP); invites spent and unset."
+  carlos secrets unset "${B[@]}" "LCHAT_ELEVEN_INVITE_$key"
+  echo "ops carloku: $SPACE has its bot ($label on $BOTS_APP); invite spent and unset."
   ;;
 
 *) usage ;;

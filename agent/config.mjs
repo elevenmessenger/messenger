@@ -17,7 +17,7 @@ export const WS_BASE = BASE.replace(/^http/, "ws");
 // self-declares kind), and non-command messages degrade to a commands hint.
 export const AI_ENABLED = !!(process.env.ANTHROPIC_API_KEY || "").trim();
 
-export const AGENT_NAME = process.env.LCHAT_AGENT_NAME || "Claude";
+export const AGENT_NAME = process.env.LCHAT_AGENT_NAME || "Assistant";
 // The app's user-facing name (the product is called Eleven; lchat is the
 // project/repo name). Bots refer to the app by this.
 export const APP_NAME = process.env.LCHAT_APP_NAME || "Eleven";

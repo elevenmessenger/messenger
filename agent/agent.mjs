@@ -2,15 +2,18 @@
 // E2EE member with its own identity on the /data disk (see runtime.mjs for the
 // per-bot chat loop):
 //
-//   Claude    the plain assistant — replies in DMs, on @mention in groups
-//             (LCHAT_SESSION / LCHAT_INVITE; name via LCHAT_AGENT_NAME)
+//   a custom  a plain assistant you name (LCHAT_AGENT_NAME) — replies in DMs,
+//   bot       on @mention in groups (LCHAT_SESSION / LCHAT_INVITE)
 //   Eleven    the app guide — same chat loop with a shipped-in persona, plus a
 //             welcome DM to each new member (LCHAT_ELEVEN_SESSION / _INVITE)
 //
 // Each identity is optional: it runs if its session exists or its invite is set,
 // so an instance can host any subset. (A third identity, the write-only
 // Announcer, is retired: the server announces its own changelog now — a push
-// to admins + the Admin app's update stream.)
+// to admins + the Admin app's update stream. The stock Claude bot that used to
+// fill the first slot is retired too, docs/bots.md § Retired identities; the Go
+// sidecar no longer runs it, while this reference still runs whatever session
+// that slot holds, as an example of a custom bot.)
 import fs from "node:fs";
 import http from "node:http";
 import { BASE, AGENT_NAME, requireBase, loadSession } from "./config.mjs";
@@ -54,7 +57,7 @@ if (process.env.PORT) {
     .listen(PORT, "0.0.0.0", () => log(`health listening on :${PORT}`));
 }
 
-// --- Claude: the plain assistant (the original sidecar bot) ----------------
+// --- A custom bot: the plain assistant (the original sidecar bot's slot) ----
 let claudeSession = loadSession();
 if (!claudeSession && process.env.LCHAT_INVITE) {
   log("no session; provisioning from LCHAT_INVITE…");

@@ -62,12 +62,12 @@ func runBotInvite(args []string) {
 	}
 	var spec botIdentitySpec
 	switch fs.Arg(0) {
-	case "Claude":
-		spec = claudeIdentity
 	case "Eleven":
 		spec = elevenIdentity
+	case "Claude":
+		die("bot invite: the Claude bot is retired; Eleven is the stock bot now (docs/bots.md § Retired identities)")
 	default:
-		die("bot invite: name the identity — Claude or Eleven")
+		die("bot invite: name the identity — Eleven")
 	}
 	t, err := mintAgentInvite(strings.TrimRight(*base, "/"), admin, spec.label, spec.desc, *model)
 	if err != nil {
@@ -101,66 +101,7 @@ func runBotRun(args []string) {
 	if *base == "" {
 		die("bot run: set -base (or LCHAT_BASE) to your instance URL")
 	}
-	// Each identity pairs a session path with the one-time invite that can
-	// mint it: a fresh sidecar self-provisions on first boot (#806) instead of
-	// crash-looping until an operator runs `bot provision` by hand — the
-	// behavior add-bot and the activator co-spawn were written to rely on.
-	type botIdentity struct {
-		path   string
-		invite string // one-time agent invite; consulted only when the session is absent
-		name   string // identity name stamped into a self-provisioned session
-		// optional: the path came from a CARLOS sidecar's own derivation,
-		// which always names both identities. One with neither a session nor
-		// an invite is simply not this space's (an AI opt-in provisions
-		// Eleven alone), so it is skipped rather than fatal.
-		optional bool
-	}
-	var ids []botIdentity
-	if args := fs.Args(); len(args) > 0 {
-		for _, p := range args {
-			ids = append(ids, botIdentity{path: p})
-		}
-		if len(ids) == 1 {
-			// A lone hand-run session may still self-provision, matching the
-			// Node reference sidecar (it redeems LCHAT_INVITE on first boot).
-			ids[0].invite = os.Getenv("LCHAT_INVITE")
-			ids[0].name = envOr("LCHAT_AGENT_NAME", "Claude")
-		}
-	} else {
-		// No sessions on the command line: source them from the env the sidecar
-		// unit provides, running whichever identities are set — so the generic
-		// lchat-bot@.service template needs no per-host args, and a full pair or an
-		// Eleven-only box both work. Falls back to a lone session.json for a
-		// hand-run bot with nothing set. (LCHAT_ANNOUNCER_SESSION stays listed so
-		// a pre-retirement EnvironmentFile still resolves; the session is then
-		// skipped by name below — and never self-provisioned: the identity is
-		// retired.)
-		for _, src := range []struct{ session, invite, name, scSession, scInvite string }{
-			{"LCHAT_SESSION", "LCHAT_INVITE", "Claude", sc.claudeSession, sc.claudeInvite},
-			{"LCHAT_ELEVEN_SESSION", "LCHAT_ELEVEN_INVITE", "Eleven", sc.elevenSes, sc.elevenInv},
-			{"LCHAT_ANNOUNCER_SESSION", "", "Announcer", "", ""},
-		} {
-			p := strings.TrimSpace(os.Getenv(src.session))
-			optional := false
-			if p == "" {
-				p = src.scSession // a CARLOS sidecar's own database (botsidecar.go)
-				optional = p != ""
-			}
-			if p != "" {
-				var invite string
-				if src.invite != "" {
-					invite = os.Getenv(src.invite)
-				}
-				if invite == "" {
-					invite = src.scInvite
-				}
-				ids = append(ids, botIdentity{path: p, invite: invite, name: src.name, optional: optional})
-			}
-		}
-		if len(ids) == 0 {
-			ids = []botIdentity{{path: "session.json", invite: os.Getenv("LCHAT_INVITE"), name: envOr("LCHAT_AGENT_NAME", "Claude")}}
-		}
-	}
+	ids := botIdentities(fs.Args(), os.Getenv, sc)
 	// A bad provider config drops to the deterministic floor rather than exiting:
 	// welcomes and commands keep working, and this line says why replies stopped.
 	aiKey, aiErr := bot.AIKeyFromEnv()
@@ -189,6 +130,16 @@ func runBotRun(args []string) {
 			// would turn the old write-only bot into a responder, so skip it; the
 			// operator should remove the member from the roster when convenient.
 			log.Printf("bot run: %s: the Announcer is retired — skipping this identity (remove it from the roster; see docs/bots.md)", path)
+			continue
+		}
+		if id.stock && sess.Name == "Claude" {
+			// The stock Claude bot is retired: Eleven answers general questions
+			// too, on whichever model provider the sidecar uses. Its member stays
+			// on the roster, inert, until an admin removes it (that deletes its
+			// messages, so it's the admin's call) — docs/bots.md § Retired
+			// identities. A session named on the command line still runs: that's
+			// an operator's own bot, whatever it's called.
+			log.Printf("bot run: %s: the Claude bot is retired — skipping this identity (docs/bots.md § Retired identities)", path)
 			continue
 		}
 		// A broken recipe stops the bot (fail closed) — silently falling back
@@ -240,17 +191,98 @@ func runBotRun(args []string) {
 		}(eng)
 	}
 	if len(engines) == 0 {
-		die("bot run: no identity to run at %s — no session and no invite for any of them", *base)
+		die("bot run: no identity to run at %s — no session and no invite for any of them (retired identities don't count)", *base)
 	}
 	log.Printf("bot run: %d identity(ies) connecting to %s", len(engines), *base)
 	select {} // run until killed; each runtime reconnects on its own
+}
+
+// Each identity pairs a session path with the one-time invite that can
+// mint it: a fresh sidecar self-provisions on first boot (#806) instead of
+// crash-looping until an operator runs `bot provision` by hand — the
+// behavior add-bot and the activator co-spawn were written to rely on.
+type botIdentity struct {
+	path   string
+	invite string // one-time agent invite; consulted only when the session is absent
+	name   string // identity name stamped into a self-provisioned session
+	// optional: the path came from a CARLOS sidecar's own derivation,
+	// which always names both identities. One with neither a session nor
+	// an invite is simply not this space's (an AI opt-in provisions
+	// Eleven alone), so it is skipped rather than fatal.
+	optional bool
+	// stock: sourced from the sidecar's env slots rather than the command
+	// line, so a retired stock identity found there (the Claude bot) is skipped.
+	stock bool
+}
+
+// agentNameOr is a hand-run bot's name: LCHAT_AGENT_NAME, else a generic one.
+func agentNameOr(getenv func(string) string) string {
+	if n := strings.TrimSpace(getenv("LCHAT_AGENT_NAME")); n != "" {
+		return n
+	}
+	return "Assistant"
+}
+
+// botIdentities works out which identities a `bot run` hosts: the sessions on
+// its command line, else the stock slots of the sidecar's env (or a CARLOS
+// sidecar's own derivation, sc). Pure, so the retirement rules are testable.
+func botIdentities(args []string, getenv func(string) string, sc carlosSidecarConfig) []botIdentity {
+	var ids []botIdentity
+	if len(args) > 0 {
+		for _, p := range args {
+			ids = append(ids, botIdentity{path: p})
+		}
+		if len(ids) == 1 {
+			// A lone hand-run session may still self-provision, matching the
+			// Node reference sidecar (it redeems LCHAT_INVITE on first boot).
+			ids[0].invite = getenv("LCHAT_INVITE")
+			ids[0].name = agentNameOr(getenv)
+		}
+	} else {
+		// No sessions on the command line: source them from the env the sidecar
+		// unit provides, running whichever identities are set — so the generic
+		// lchat-bot@.service template needs no per-host args, and a full pair or an
+		// Eleven-only box both work. Falls back to a lone session.json for a
+		// hand-run bot with nothing set. (LCHAT_SESSION was the stock Claude
+		// bot's slot; it now holds a bot of the operator's own, named by
+		// LCHAT_AGENT_NAME, and a Claude session found there is skipped by name
+		// below. LCHAT_ANNOUNCER_SESSION stays listed so a pre-retirement
+		// EnvironmentFile still resolves; that session is skipped by name too,
+		// and never self-provisioned. A CARLOS sidecar derives Eleven alone.)
+		for _, src := range []struct{ session, invite, name, scSession, scInvite string }{
+			{"LCHAT_SESSION", "LCHAT_INVITE", agentNameOr(getenv), "", ""},
+			{"LCHAT_ELEVEN_SESSION", "LCHAT_ELEVEN_INVITE", "Eleven", sc.elevenSes, sc.elevenInv},
+			{"LCHAT_ANNOUNCER_SESSION", "", "Announcer", "", ""},
+		} {
+			p := strings.TrimSpace(getenv(src.session))
+			optional := false
+			if p == "" {
+				p = src.scSession // a CARLOS sidecar's own database (botsidecar.go)
+				optional = p != ""
+			}
+			if p != "" {
+				var invite string
+				if src.invite != "" {
+					invite = getenv(src.invite)
+				}
+				if invite == "" {
+					invite = src.scInvite
+				}
+				ids = append(ids, botIdentity{path: p, invite: invite, name: src.name, optional: optional, stock: true})
+			}
+		}
+		if len(ids) == 0 {
+			ids = []botIdentity{{path: "session.json", invite: getenv("LCHAT_INVITE"), name: agentNameOr(getenv)}}
+		}
+	}
+	return ids
 }
 
 func runBotProvision(args []string) {
 	fs := flag.NewFlagSet("bot provision", flag.ExitOnError)
 	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL, e.g. https://chat.example.com (env: LCHAT_BASE)")
 	session := fs.String("session", envOr("LCHAT_SESSION", "session.json"), "session file to write (env: LCHAT_SESSION)")
-	name := fs.String("name", envOr("LCHAT_AGENT_NAME", "Claude"), "bot name for the session file (env: LCHAT_AGENT_NAME)")
+	name := fs.String("name", envOr("LCHAT_AGENT_NAME", "Assistant"), "bot name for the session file (env: LCHAT_AGENT_NAME)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	if *base == "" {
