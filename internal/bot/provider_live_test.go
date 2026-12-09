@@ -16,7 +16,8 @@ import (
 //	LCHAT_LIVE_AI_TEST=1 LCHAT_AI_PROVIDER=tensorx TENSORX_API_KEY=... \
 //	  go test -count=1 -run TestLiveProvider -v ./internal/bot
 //
-// It logs only stop reasons, block types, lengths,
+// `./deploy/ops carloku ai probe <provider>` runs it from the operator's own
+// terminal, with the key read from Bitwarden. It logs only stop reasons, block types, lengths,
 // usage and timings, never model text or keys. About ten calls, well inside a
 // 60-a-minute rate limit.
 
