@@ -36,7 +36,7 @@ type Runtime struct {
 	// thread's services (history, typing, the model brain); return ok=false to
 	// stay silent.
 	Handler func(*ThreadCtx, Incoming) (Reply, bool)
-	// AIKey is the ANTHROPIC_API_KEY. Set, the runtime self-declares kind "ai"
+	// AIKey is the model provider's key (AIKeyFromEnv). Set, the runtime self-declares kind "ai"
 	// and the model brain (brain.go) is live; empty, the bot is deterministic
 	// and badges "bot".
 	AIKey string
@@ -53,7 +53,7 @@ type Runtime struct {
 	Charters bool
 
 	client *http.Client
-	ai     *anthropicClient
+	ai     modelClient
 	meter  *usageMeter // model-spend accounting, flushed to the instance (#857, meter.go)
 	// pendingUsage is the one usage report in flight — kept verbatim across
 	// failed flushes so the ledger can dedupe a replay whose first ack was
@@ -277,7 +277,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.bare = regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	r.meter = newUsageMeter()
 	if r.AIKey != "" {
-		r.ai = newAnthropicClient(r.AIKey, r.recordUsage)
+		r.ai = newModelClient(r.AIKey, r.recordUsage)
 	}
 	r.connect = loadConnectConfig()
 	// The usage meter flushes on its own clock, independent of connection

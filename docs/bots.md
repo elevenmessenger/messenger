@@ -241,7 +241,8 @@ ports, so any box that can dial out can host it.)
 
 Split config by what it *is*:
 
-**The Anthropic API key → the sidecar's env** (`ANTHROPIC_API_KEY`, in
+**The model provider's key → the sidecar's env** (`ANTHROPIC_API_KEY`,
+`TENSORX_API_KEY`, or `LCHAT_AI_KEY` for a custom provider — `docs/ai-providers.md` — in
 `/data/<host>-bot.env` on the fleet), the same channel as the app's operator
 secrets (`LCHAT_ADMIN_TOKEN`, `LCHAT_DB`). Whoever deploys the sidecar is the
 operator; they set it at deploy and rotate it by updating env. Crucially the

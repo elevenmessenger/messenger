@@ -161,6 +161,14 @@ func runBotRun(args []string) {
 			ids = []botIdentity{{path: "session.json", invite: os.Getenv("LCHAT_INVITE"), name: envOr("LCHAT_AGENT_NAME", "Claude")}}
 		}
 	}
+	// A bad provider config drops to the deterministic floor rather than exiting:
+	// welcomes and commands keep working, and this line says why replies stopped.
+	aiKey, aiErr := bot.AIKeyFromEnv()
+	if aiErr != nil {
+		log.Printf("bot: model replies off: %v", aiErr)
+	} else if aiKey != "" {
+		log.Printf("bot: model provider %s", bot.AIProviderSummary())
+	}
 	var engines []*bot.Engine
 	for _, id := range ids {
 		sess, err := bot.EnsureSession(strings.TrimRight(*base, "/"), id.path, id.invite, id.name, log.Printf)
@@ -204,7 +212,7 @@ func runBotRun(args []string) {
 			Recipe:      recipe,
 			// With a key the bots upgrade to conversational AI (and badge AI);
 			// without one they run the deterministic floor and badge BOT.
-			AIKey: strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
+			AIKey: aiKey,
 			Logf:  log.Printf,
 		}
 		engines = append(engines, eng)

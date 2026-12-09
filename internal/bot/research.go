@@ -12,7 +12,7 @@ package bot
 // ops are never in the palette, whatever the grants say); every result is
 // pick-projected by the same pinned executor; and the tokens live only in
 // this handler's locals — they are never interpolated into a prompt, so the
-// model (and the Anthropic API) sees op RESULTS, never credentials. Worst
+// model (and its provider's API) sees op RESULTS, never credentials. Worst
 // case of a prompt-injected result is a weird answer in the thread that asked.
 
 import (
@@ -84,7 +84,7 @@ func (r *Runtime) handleResearch(threadID string, key []byte, p *researchPayload
 		}
 	}
 	if r.ai == nil {
-		reply(map[string]any{"error": "I don't have a model brain on this server, so I can't research — an operator needs to set ANTHROPIC_API_KEY on the sidecar."})
+		reply(map[string]any{"error": "I don't have a model brain on this server, so I can't research — an operator needs to configure a model provider on the sidecar."})
 		return
 	}
 	goal := strings.TrimSpace(p.Goal)

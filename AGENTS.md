@@ -70,7 +70,7 @@ so that machine holds the bot's private key and can decrypt exactly the threads
 the bot is in — never anything else, and the lchat *server process* still never
 holds a usable key. Two invariants follow: **bot code never runs inside the
 server process** (compromising the server must not yield bot keys or the
-Anthropic key), and the sidecar stays a **pure outbound client** (no inbound
+model provider's key), and the sidecar stays a **pure outbound client** (no inbound
 ports), so operators can move it to a better-defended machine — off-box, behind
 NAT, or in a no-inbound private network. Trust model + the Go sidecar (the
 default now — `lchat bot run`, a subcommand of the single binary, no Node;
@@ -155,8 +155,9 @@ in, so deploy is one file (no cgo).
   `docs/space-apps.md`.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
 - The **bot sidecar** (Claude / Eleven): a separate headless process
-  that is just another E2EE member; holds bot private keys + the
-  `ANTHROPIC_API_KEY`, outbound-only, runs on any machine (see `docs/bots.md`).
+  that is just another E2EE member; holds bot private keys + the model
+  provider's key (`docs/ai-providers.md`), outbound-only, runs on any machine
+  (see `docs/bots.md`).
   The default is **Go** — `lchat bot run`, a subcommand of the single binary
   (`botcmd.go`, `internal/bot/`), no Node runtime. `agent/` is the **Node
   reference implementation, kept on purpose** (a runnable example + the wire-format

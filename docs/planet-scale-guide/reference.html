@@ -185,7 +185,7 @@
 <div class="tablewrap">
 <table>
   <tr><th>File</th><th>Notable variables</th></tr>
-  <tr><td><code>/data/&lt;host&gt;-bot.env</code></td><td><code>LCHAT_BASE</code> (the instance&rsquo;s public URL), the per-identity session paths, optional <code>ANTHROPIC_API_KEY</code> and <code>LCHAT_MODEL</code>. <a href="processes.html#bot-sidecars">Part 03</a>.</td></tr>
+  <tr><td><code>/data/&lt;host&gt;-bot.env</code></td><td><code>LCHAT_BASE</code> (the instance&rsquo;s public URL), the per-identity session paths, optional <code>ANTHROPIC_API_KEY</code>, or <code>LCHAT_AI_PROVIDER</code> with that provider&rsquo;s key (<code>docs/ai-providers.md</code>), and <code>LCHAT_MODEL</code>. <a href="processes.html#bot-sidecars">Part 03</a>.</td></tr>
   <tr><td><code>/data/update.env</code></td><td><code>LCHAT_UPDATE_MANIFEST_URL</code> (point a box at a different release feed); mirror fallback via <code>LCHAT_RELEASE_MIRROR_URL</code>. <a href="deploys.html#signing">Part 04</a>.</td></tr>
   <tr><td><code>/data/home.env</code> (required)</td><td><code>LCHAT_HOME_ORIGIN</code> (the passkey origin — must never change), <code>LCHAT_CLOUD_URL</code> + <code>LCHAT_CLOUD_TOKEN</code> (enables self-serve creation), <code>LCHAT_HOME_STORE</code> (<code>sqlite</code> default, or <code>s3</code> with <code>LCHAT_HOME_S3_BUCKET</code>/<code>_REGION</code>).</td></tr>
   <tr><td><code>/data/push.env</code> (required)</td><td>The Apple push signing key and its identifiers — the one copy in the fleet, plus the relay&rsquo;s admin token.</td></tr>
