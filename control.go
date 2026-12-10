@@ -14,15 +14,14 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"lchat/internal/cli"
-	"lchat/internal/dnsname"
-	"lchat/internal/envfile"
-
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/benbjohnson/litestream"
+
+	"lchat/internal/cli"
+	"lchat/internal/dnsname"
+	"lchat/internal/envfile"
 )
 
 // The control subcommands automate what an operator would otherwise do by hand to

@@ -38,6 +38,8 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/ratelimit"
+	"lchat/internal/unfurl"
 )
 
 const (
@@ -45,7 +47,7 @@ const (
 	linksVerifyFailTTL  = time.Hour          // an unreachable/non-lchat host is retried sooner
 	linksVerifyTimeout  = 5 * time.Second
 	linksMarketingURL   = "https://elevenmessenger.com"
-	linksCacheSweepAt   = 10000 // sweep stale entries once the cache grows past this (mirrors modLimiter)
+	linksCacheSweepAt   = 10000 // sweep stale entries once the cache grows past this (mirrors ratelimit.Limiter)
 )
 
 // validLinkHost bounds what we'll ever attempt to dial to a conservative
@@ -61,7 +63,7 @@ var validLinkHost = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-
 var linksInsecureSkipVerifyCert = false
 
 // newLinksVerifyClient builds the client that fetches a candidate host's
-// /api/version. Same SSRF guard as unfurl.go's ogClient (guardDialControl) —
+// /api/version. Same SSRF guard as internal/unfurl's ogClient (unfurl.GuardDialControl) —
 // a host named in a /l/ path is exactly as attacker-influenced as a
 // member-pasted URL. Redirects aren't followed: we only ever trust the exact
 // host we were asked to verify. Built fresh per call (verification is rare —
@@ -73,7 +75,7 @@ func newLinksVerifyClient() *http.Client {
 		Transport: &http.Transport{
 			DialContext: (&net.Dialer{
 				Timeout: linksVerifyTimeout,
-				Control: guardDialControl,
+				Control: unfurl.GuardDialControl,
 			}).DialContext,
 			TLSClientConfig:       &tls.Config{InsecureSkipVerify: linksInsecureSkipVerifyCert}, //nolint:gosec // test-only, see the var's doc
 			TLSHandshakeTimeout:   linksVerifyTimeout,
@@ -167,11 +169,11 @@ func probeLchatInstance(host string) bool {
 // usage, a backstop against a script hammering unverified hosts.
 type linksServer struct {
 	cache   *linksVerifyCache
-	limiter *modLimiter
+	limiter *ratelimit.Limiter
 }
 
 func newLinksServer() *linksServer {
-	return &linksServer{cache: newLinksVerifyCache(), limiter: newModLimiter(20, 10.0/60)}
+	return &linksServer{cache: newLinksVerifyCache(), limiter: ratelimit.New(20, 10.0/60)}
 }
 
 func (l *linksServer) handler() http.Handler {
@@ -296,7 +298,7 @@ func (l *linksServer) serveLinkRedirect(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		ip = r.RemoteAddr
 	}
-	if !l.limiter.allow(ip) {
+	if !l.limiter.Allow(ip) {
 		httpError(w, http.StatusTooManyRequests, "slow down")
 		return
 	}

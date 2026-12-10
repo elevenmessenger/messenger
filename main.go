@@ -33,8 +33,10 @@ import (
 	"lchat/internal/apns"
 	"lchat/internal/buildinfo"
 	"lchat/internal/envvar"
+	"lchat/internal/fetch"
 	"lchat/internal/httpjson"
 	"lchat/internal/listener"
+	"lchat/internal/unfurl"
 )
 
 // defaultMaxUploadBytes caps an encrypted attachment upload when
@@ -139,9 +141,9 @@ type Server struct {
 	reportPushMu   sync.Mutex
 	lastReportPush time.Time
 	joinPush       joinPushState // join-link push throttles (joinauto.go)
-	// inflight coalesces concurrent unfurls of the same URL+language: one
-	// fetch runs, the rest wait on its *previewFlight for the shared result.
-	inflight sync.Map
+	// previews coalesces concurrent unfurls of the same URL+language: one
+	// fetch runs, the rest wait for its result.
+	previews unfurl.Flights
 	// active tracks the last time each device token reported being open + focused
 	// (token -> unix seconds); activeUsers rolls that up per owner (user id -> unix
 	// seconds) so a new message skips push to ALL of a person's devices when they're
@@ -229,7 +231,7 @@ func main() {
 			runLinksCmd(os.Args[2:])
 			return
 		case "fetch":
-			runFetchCmd(os.Args[2:])
+			fetch.RunCmd(os.Args[2:])
 			return
 		case "remove":
 			runRemove(os.Args[2:])
@@ -1154,7 +1156,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Same content-blind message brake as the WebSocket case (issue #578).
-	if s.db.userRole(userID) != "admin" && !s.brake().messages.allow(userID) {
+	if s.db.userRole(userID) != "admin" && !s.brake().messages.Allow(userID) {
 		httpError(w, http.StatusTooManyRequests, "sending too fast — give it a moment")
 		return
 	}
@@ -3199,14 +3201,14 @@ func (s *Server) unfurl(w http.ResponseWriter, r *http.Request) {
 	norm := u.String()
 	// The member's own request already carries their Accept-Language; forward
 	// it so the page unfurls in their language, not the fetching box's locale.
-	lang := previewLang(r.Header.Get("Accept-Language"))
+	lang := unfurl.Lang(r.Header.Get("Accept-Language"))
 
 	// Cache hit: serve it now; if it's stale, refresh in the background.
 	if pv, ok, _ := s.db.getLinkPreview(norm, lang); ok {
 		writeJSON(w, http.StatusOK, pv)
-		ttl := int64(previewFreshTTL)
+		ttl := int64(unfurl.FreshTTL)
 		if !pv.OK {
-			ttl = previewFailTTL
+			ttl = unfurl.FailTTL
 		}
 		if time.Now().Unix()-pv.FetchedAt > ttl {
 			go s.fetchAndCachePreview(norm, lang)
@@ -3217,40 +3219,10 @@ func (s *Server) unfurl(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.fetchAndCachePreview(norm, lang))
 }
 
-// previewFlight is one in-progress unfurl; concurrent requests for the same
-// URL+language wait on done and share pv rather than fetching again.
-type previewFlight struct {
-	done chan struct{}
-	pv   LinkPreview
-}
-
-// fetchAndCachePreview fetches+stores a preview, ensuring only one fetch per
-// URL+language runs at a time. Concurrent callers WAIT for that fetch and get
-// its result — answering them with an empty stub instead is why a recipient
-// (whose render of a just-posted link races the poster's synchronous fetch)
-// never saw a card the poster did. The wait is bounded by fetchOG's timeout.
-func (s *Server) fetchAndCachePreview(norm, lang string) LinkPreview {
-	flightKey := previewCacheKey(lang, norm)
-	f := &previewFlight{done: make(chan struct{})}
-	if cur, busy := s.inflight.LoadOrStore(flightKey, f); busy {
-		flight := cur.(*previewFlight)
-		<-flight.done
-		return flight.pv
-	}
-	defer func() {
-		s.inflight.Delete(flightKey)
-		close(f.done)
-	}()
-
-	pv, err := fetchOG(norm, lang)
-	if err != nil {
-		pv = LinkPreview{URL: norm, OK: false}
-	}
-	pv.URL = norm
-	pv.FetchedAt = time.Now().Unix()
-	_ = s.db.putLinkPreview(pv, lang)
-	f.pv = pv
-	return pv
+// fetchAndCachePreview fetches and stores a preview, one fetch per
+// URL+language at a time (unfurl.Flights).
+func (s *Server) fetchAndCachePreview(norm, lang string) unfurl.Preview {
+	return s.previews.FetchAndStore(norm, lang, func(pv unfurl.Preview) { _ = s.db.putLinkPreview(pv, lang) })
 }
 
 // ---- key-invites (invite redesign) --------------------------------------
@@ -4010,7 +3982,7 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	// The invite-minting brake (issue #578): content-blind, admin-exempt —
 	// nobody human mints twenty invites in a day by hand.
-	if s.db.userRole(uid) != "admin" && !s.brake().invites.allow(uid) {
+	if s.db.userRole(uid) != "admin" && !s.brake().invites.Allow(uid) {
 		httpError(w, http.StatusTooManyRequests, "that's a lot of invites — try again tomorrow")
 		return
 	}

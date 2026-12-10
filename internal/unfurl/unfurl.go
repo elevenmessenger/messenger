@@ -1,4 +1,10 @@
-package main
+// Package unfurl builds link (OpenGraph) previews. The server fetches a posted
+// URL only long enough to extract its title/description/image, then caches the
+// result. This is the one place the server sees plaintext URLs (message text
+// stays encrypted); it can be disabled later if that trade-off stops being
+// acceptable. Fetches are SSRF-guarded (GuardDialControl) and cached rows are
+// sealed at rest (Seal/Unseal).
+package unfurl
 
 import (
 	"crypto/aes"
@@ -22,21 +28,16 @@ import (
 	"time"
 )
 
-// Link (OpenGraph) previews. The server fetches a posted URL only long enough to
-// extract its title/description/image, then caches the result. This is the one
-// place the server sees plaintext URLs (message text stays encrypted); it can be
-// disabled later if that trade-off stops being acceptable.
-
 const (
-	previewFreshTTL = 7 * 24 * 60 * 60  // serve-stale-after, then refresh in the background
-	previewFailTTL  = 60 * 60           // retry failed/blank lookups sooner
-	previewMaxAge   = 30 * 24 * 60 * 60 // evict cache rows older than this (put-time sweep)
-	previewMaxBytes = 512 * 1024        // only read the start of the page
-	previewTimeout  = 6 * time.Second
+	FreshTTL = 7 * 24 * 60 * 60  // serve-stale-after, then refresh in the background
+	FailTTL  = 60 * 60           // retry failed/blank lookups sooner
+	MaxAge   = 30 * 24 * 60 * 60 // evict cache rows older than this (put-time sweep)
+	maxBytes = 512 * 1024        // only read the start of the page
+	timeout  = 6 * time.Second
 )
 
-// LinkPreview is the cached unfurl result (also the JSON shape sent to clients).
-type LinkPreview struct {
+// Preview is the cached unfurl result (also the JSON shape sent to clients).
+type Preview struct {
 	URL         string `json:"url"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
@@ -56,17 +57,17 @@ type LinkPreview struct {
 // differ), so the derivation input is the cache key — language + URL — not
 // the bare URL.
 
-// previewURLHash is the row key: hex sha256(salt || cache key).
-func previewURLHash(salt, u string) string {
+// URLHash is the row key: hex sha256(salt || cache key).
+func URLHash(salt, u string) string {
 	h := sha256.Sum256([]byte(salt + u))
 	return hex.EncodeToString(h[:])
 }
 
-// previewCacheKey folds the requester's language into the string the row hash
+// CacheKey folds the requester's language into the string the row hash
 // and AEAD derive from, so members with different languages get (and cache)
 // different cards — a card fetched via a Finnish exit never serves to an "en"
 // member. Empty lang (no preference) keys exactly as before.
-func previewCacheKey(lang, u string) string {
+func CacheKey(lang, u string) string {
 	if lang == "" {
 		return u
 	}
@@ -75,10 +76,10 @@ func previewCacheKey(lang, u string) string {
 
 var langTagRe = regexp.MustCompile(`^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$`)
 
-// previewLang normalises an Accept-Language header to its first tag
+// Lang normalises an Accept-Language header to its first tag
 // ("en-IE,en;q=0.9,fi;q=0.8" → "en-IE"): one low-cardinality value to forward
 // upstream and to vary the cache by. "" (no preference) on absent/malformed.
-func previewLang(header string) string {
+func Lang(header string) string {
 	tag, _, _ := strings.Cut(header, ",")
 	tag, _, _ = strings.Cut(tag, ";")
 	tag = strings.TrimSpace(tag)
@@ -88,8 +89,8 @@ func previewLang(header string) string {
 	return tag
 }
 
-// previewAEAD derives the URL's AES-GCM cipher.
-func previewAEAD(salt, u string) (cipher.AEAD, error) {
+// aead derives the URL's AES-GCM cipher.
+func aead(salt, u string) (cipher.AEAD, error) {
 	key, err := hkdf.Key(sha256.New, []byte(u), []byte(salt), "lchat link preview v1", 32)
 	if err != nil {
 		return nil, err
@@ -101,20 +102,20 @@ func previewAEAD(salt, u string) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// sealedPreview is the card as stored inside the ciphertext — everything but
+// sealed is the card as stored inside the ciphertext — everything but
 // the URL (which is the key) and fetched_at (plaintext, for eviction).
-type sealedPreview struct {
+type sealed struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	Image       string `json:"image"`
 	OK          bool   `json:"ok"`
 }
 
-// sealPreview encrypts a card to the base64url iv||ciphertext format
+// Seal encrypts a card to the base64url iv||ciphertext format
 // (crypto.js's convention, kept for consistency). key is the cache key
-// (previewCacheKey), not necessarily the bare URL.
-func sealPreview(salt, key string, pv LinkPreview) (string, error) {
-	aead, err := previewAEAD(salt, key)
+// (CacheKey), not necessarily the bare URL.
+func Seal(salt, key string, pv Preview) (string, error) {
+	aead, err := aead(salt, key)
 	if err != nil {
 		return "", err
 	}
@@ -122,7 +123,7 @@ func sealPreview(salt, key string, pv LinkPreview) (string, error) {
 	if _, err := rand.Read(iv); err != nil {
 		return "", err
 	}
-	plain, err := json.Marshal(sealedPreview{
+	plain, err := json.Marshal(sealed{
 		Title: pv.Title, Description: pv.Description, Image: pv.Image, OK: pv.OK,
 	})
 	if err != nil {
@@ -131,31 +132,31 @@ func sealPreview(salt, key string, pv LinkPreview) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(aead.Seal(iv, iv, plain, nil)), nil
 }
 
-// openPreview decrypts a stored card; false on any mismatch or corruption
-// (callers treat that as a cache miss). key matches sealPreview's.
-func openPreview(salt, key, blob string) (LinkPreview, bool) {
-	aead, err := previewAEAD(salt, key)
+// Unseal decrypts a stored card; false on any mismatch or corruption
+// (callers treat that as a cache miss). key matches Seal's.
+func Unseal(salt, key, blob string) (Preview, bool) {
+	aead, err := aead(salt, key)
 	if err != nil {
-		return LinkPreview{}, false
+		return Preview{}, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(blob)
 	if err != nil || len(raw) < aead.NonceSize() {
-		return LinkPreview{}, false
+		return Preview{}, false
 	}
 	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], nil)
 	if err != nil {
-		return LinkPreview{}, false
+		return Preview{}, false
 	}
-	var sp sealedPreview
+	var sp sealed
 	if json.Unmarshal(plain, &sp) != nil {
-		return LinkPreview{}, false
+		return Preview{}, false
 	}
-	return LinkPreview{Title: sp.Title, Description: sp.Description, Image: sp.Image, OK: sp.OK}, true
+	return Preview{Title: sp.Title, Description: sp.Description, Image: sp.Image, OK: sp.OK}, true
 }
 
-// allowPrivatePreviewHosts is flipped on only in tests (so an httptest server on
+// AllowPrivateHosts is flipped on only in tests (so an httptest server on
 // loopback can be fetched); in production the SSRF guard always applies.
-var allowPrivatePreviewHosts = false
+var AllowPrivateHosts = false
 
 // isPublicIP rejects loopback/private/link-local/CGNAT/unspecified addresses so a
 // posted URL can't make the server probe its own network (SSRF).
@@ -174,14 +175,14 @@ func isPublicIP(ip net.IP) bool {
 	return true
 }
 
-// guardDialControl blocks any connection whose *resolved* IP is not public, so a
+// GuardDialControl blocks any connection whose *resolved* IP is not public, so a
 // server-side fetch can't be pointed at the server's own network (SSRF). Shared
 // by the unfurl fetcher and the Web Push sender — both dial attacker-influenced
 // hosts. Checking at dial time (not on the pre-resolution hostname) also defeats
 // DNS rebinding: every connection and redirect hop is re-validated. Honors
-// allowPrivatePreviewHosts so tests can reach a loopback httptest server.
-func guardDialControl(network, address string, _ syscall.RawConn) error {
-	if allowPrivatePreviewHosts {
+// AllowPrivateHosts so tests can reach a loopback httptest server.
+func GuardDialControl(network, address string, _ syscall.RawConn) error {
+	if AllowPrivateHosts {
 		return nil
 	}
 	host, _, err := net.SplitHostPort(address)
@@ -197,14 +198,14 @@ func guardDialControl(network, address string, _ syscall.RawConn) error {
 // ogClient fetches preview pages. Its dialer checks the *resolved* IP of every
 // connection, which also defeats DNS-rebinding (each hop is re-validated).
 var ogClient = &http.Client{
-	Timeout: previewTimeout,
+	Timeout: timeout,
 	Transport: &http.Transport{
 		DialContext: (&net.Dialer{
-			Timeout: previewTimeout,
-			Control: guardDialControl,
+			Timeout: timeout,
+			Control: GuardDialControl,
 		}).DialContext,
-		TLSHandshakeTimeout:   previewTimeout,
-		ResponseHeaderTimeout: previewTimeout,
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
 		DisableKeepAlives:     true,
 	},
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -218,11 +219,11 @@ var ogClient = &http.Client{
 	},
 }
 
-// fetchOG downloads a URL and parses its OpenGraph/HTML metadata. lang (a
-// normalised previewLang tag, may be "") is forwarded so the page negotiates
+// Fetch downloads a URL and parses its OpenGraph/HTML metadata. lang (a
+// normalised Lang tag, may be "") is forwarded so the page negotiates
 // on the member's language, not the geolocation of whichever box fetches.
-func fetchOG(rawURL, lang string) (LinkPreview, error) {
-	pv := LinkPreview{URL: rawURL}
+func Fetch(rawURL, lang string) (Preview, error) {
+	pv := Preview{URL: rawURL}
 	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
 		return pv, err
@@ -250,11 +251,11 @@ func fetchOG(rawURL, lang string) (LinkPreview, error) {
 	if !strings.Contains(ct, "text/html") && !strings.Contains(ct, "xhtml") {
 		return pv, errors.New("not html")
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, previewMaxBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
 		return pv, err
 	}
-	return parseOG(string(body), rawURL), nil
+	return parse(string(body), rawURL), nil
 }
 
 var (
@@ -279,10 +280,10 @@ func tagAttrs(tag string) map[string]string {
 	return out
 }
 
-// parseOG extracts a preview from page HTML. og:* wins, then twitter:*, then the
+// parse extracts a preview from page HTML. og:* wins, then twitter:*, then the
 // <title>/<meta description> fallbacks. A relative og:image is resolved absolute.
-func parseOG(body, pageURL string) LinkPreview {
-	pv := LinkPreview{URL: pageURL}
+func parse(body, pageURL string) Preview {
+	pv := Preview{URL: pageURL}
 	for _, tag := range metaTagRe.FindAllString(body, -1) {
 		a := tagAttrs(tag)
 		key := a["property"]

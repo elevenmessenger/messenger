@@ -31,7 +31,7 @@ nothing."** Every change must preserve that:
 
 Two deliberate exceptions, both easy to gate behind a setting later:
 
-- **Link previews** (`unfurl.go`) — the *server* fetches a posted URL to build
+- **Link previews** (`internal/unfurl`) — the *server* fetches a posted URL to build
   an OpenGraph card, so it briefly sees URLs (not message text).
 - **GIF search** (`apps/gif.js` + `hostBridge.gif` in `shell.js`) — the
   *client* queries Giphy directly (CSP pins `connect-src` to `*.giphy.com`),
@@ -170,11 +170,11 @@ in, so deploy is one file (no cgo).
   strictly write-only (no websocket, no message reads, no instance key).
   Stood up per instance by `lchat add-hooks`. Design + trust model:
   `docs/webhooks.md`; management UI `web/static/apps/webhooks.js` (admin-only).
-- `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
-- `fetch.go` — `lchat fetch run`, the **public-web fetch service**: a shared,
+- `internal/unfurl` — OpenGraph link previews (SSRF-guarded fetch + cache).
+- `internal/fetch` — `lchat fetch run`, the **public-web fetch service**: a shared,
   identity-free service (unfurl + camo-style HMAC-signed image proxy) that
   fronts public web content for clients, so eventually the *instance* never
-  sees URLs and card-image hosts never see member IPs. Reuses unfurl.go's
+  sees URLs and card-image hosts never see member IPs. Reuses internal/unfurl's
   fetch/SSRF/sealed-cache machinery; sees URLs attached to nothing; member
   content categorically out of scope. Design + trust model + roadmap
   (client flip, resize, Giphy-with-our-key): `docs/fetch.md`.

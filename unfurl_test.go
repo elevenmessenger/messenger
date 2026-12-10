@@ -4,65 +4,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"lchat/internal/unfurl"
 )
-
-func TestIsPublicIP(t *testing.T) {
-	blocked := []string{"127.0.0.1", "10.0.0.5", "192.168.1.1", "172.16.0.1", "169.254.1.1", "::1", "0.0.0.0", "100.64.0.1"}
-	for _, s := range blocked {
-		if isPublicIP(net.ParseIP(s)) {
-			t.Errorf("%s should be blocked", s)
-		}
-	}
-	public := []string{"8.8.8.8", "1.1.1.1", "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"}
-	for _, s := range public {
-		if !isPublicIP(net.ParseIP(s)) {
-			t.Errorf("%s should be allowed", s)
-		}
-	}
-}
-
-func TestParseOG(t *testing.T) {
-	page := `<html><head>
-	  <title>Fallback Title</title>
-	  <meta property="og:title" content="Real &amp; Title" />
-	  <meta name="description" content="A nice description">
-	  <meta property="og:image" content="/img/cover.png">
-	</head><body>hi</body></html>`
-	pv := parseOG(page, "https://example.com/post")
-	if pv.Title != "Real & Title" {
-		t.Fatalf("title = %q", pv.Title)
-	}
-	if pv.Description != "A nice description" {
-		t.Fatalf("description = %q", pv.Description)
-	}
-	if pv.Image != "https://example.com/img/cover.png" {
-		t.Fatalf("image = %q (relative not resolved)", pv.Image)
-	}
-	if !pv.OK {
-		t.Fatal("should be OK")
-	}
-}
-
-func TestParseOGTitleFallback(t *testing.T) {
-	pv := parseOG(`<head><title>Just A Title</title></head>`, "https://x.com")
-	if pv.Title != "Just A Title" || !pv.OK {
-		t.Fatalf("fallback title = %q ok=%v", pv.Title, pv.OK)
-	}
-}
 
 func TestUnfurlEndpoint(t *testing.T) {
 	ts, srv := newTestServer(t)
 
 	// The preview target is on loopback (httptest), so allow private hosts here.
-	allowPrivatePreviewHosts = true
-	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+	unfurl.AllowPrivateHosts = true
+	t.Cleanup(func() { unfurl.AllowPrivateHosts = false })
 
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -89,7 +46,7 @@ func TestUnfurlEndpoint(t *testing.T) {
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("unfurl: %d", r.StatusCode)
 	}
-	var pv LinkPreview
+	var pv unfurl.Preview
 	json.NewDecoder(r.Body).Decode(&pv)
 	if !pv.OK || pv.Title != "Hello OG" {
 		t.Fatalf("preview = %+v", pv)
@@ -108,8 +65,8 @@ func TestUnfurlEndpoint(t *testing.T) {
 func TestUnfurlConcurrentRequestsShareFetch(t *testing.T) {
 	_, srv := newTestServer(t)
 
-	allowPrivatePreviewHosts = true
-	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+	unfurl.AllowPrivateHosts = true
+	t.Cleanup(func() { unfurl.AllowPrivateHosts = false })
 
 	// The page blocks until released, holding the first fetch in flight; a
 	// second fetch would panic the double-close, so one fetch is also asserted.
@@ -124,7 +81,7 @@ func TestUnfurlConcurrentRequestsShareFetch(t *testing.T) {
 	}))
 	t.Cleanup(page.Close)
 
-	var poster, recipient LinkPreview
+	var poster, recipient unfurl.Preview
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); poster = srv.fetchAndCachePreview(page.URL, "") }()
@@ -151,8 +108,8 @@ func TestUnfurlConcurrentRequestsShareFetch(t *testing.T) {
 func TestUnfurlLanguage(t *testing.T) {
 	ts, srv := newTestServer(t)
 
-	allowPrivatePreviewHosts = true
-	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+	unfurl.AllowPrivateHosts = true
+	t.Cleanup(func() { unfurl.AllowPrivateHosts = false })
 
 	// The page negotiates: its title echoes the Accept-Language it was sent.
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +121,7 @@ func TestUnfurlLanguage(t *testing.T) {
 
 	tok := mintDeviceToken(t, srv.db, "x")
 
-	fetch := func(acceptLang string) LinkPreview {
+	fetch := func(acceptLang string) unfurl.Preview {
 		t.Helper()
 		req, _ := http.NewRequest("GET", ts.URL+"/api/unfurl?token="+tok+"&url="+page.URL, nil)
 		if acceptLang != "" {
@@ -175,7 +132,7 @@ func TestUnfurlLanguage(t *testing.T) {
 			t.Fatalf("unfurl: %v", err)
 		}
 		defer r.Body.Close()
-		var pv LinkPreview
+		var pv unfurl.Preview
 		json.NewDecoder(r.Body).Decode(&pv)
 		return pv
 	}
@@ -196,7 +153,7 @@ func TestUnfurlLanguage(t *testing.T) {
 		t.Fatalf("cached fi = ok=%v %+v", ok, pv)
 	}
 	// Garbage headers degrade to "no preference", never to a poisoned key.
-	if got := previewLang(`" onload="x`); got != "" {
+	if got := unfurl.Lang(`" onload="x`); got != "" {
 		t.Fatalf("previewLang(garbage) = %q", got)
 	}
 }
@@ -205,7 +162,7 @@ func TestUnfurlLanguage(t *testing.T) {
 // the URL and opened only with a key derived from the URL itself.
 func TestLinkPreviewSealedAtRest(t *testing.T) {
 	db := newTestDB(t)
-	pv := LinkPreview{
+	pv := unfurl.Preview{
 		URL: "https://example.com/a-private-doc", Title: "Quarterly Numbers",
 		Description: "Do not share", Image: "https://example.com/chart.png",
 		OK: true, FetchedAt: time.Now().Unix(),
@@ -240,7 +197,7 @@ func TestLinkPreviewSealedAtRest(t *testing.T) {
 		t.Fatal("wrong URL matched a cached row")
 	}
 	salt, _ := db.previewSalt()
-	if _, ok := openPreview(salt, "https://example.com/other", blob); ok {
+	if _, ok := unfurl.Unseal(salt, "https://example.com/other", blob); ok {
 		t.Fatal("wrong URL decrypted the blob")
 	}
 }
@@ -278,12 +235,12 @@ func TestLinkPreviewEvictionAndLegacyDrop(t *testing.T) {
 	}
 
 	// Eviction: an ancient row disappears when the next put sweeps.
-	stale := LinkPreview{URL: "https://example.com/stale", Title: "old", OK: true,
-		FetchedAt: time.Now().Unix() - previewMaxAge - 60}
+	stale := unfurl.Preview{URL: "https://example.com/stale", Title: "old", OK: true,
+		FetchedAt: time.Now().Unix() - unfurl.MaxAge - 60}
 	if err := db.putLinkPreview(stale, ""); err != nil {
 		t.Fatalf("put stale: %v", err)
 	}
-	fresh := LinkPreview{URL: "https://example.com/fresh", Title: "new", OK: true,
+	fresh := unfurl.Preview{URL: "https://example.com/fresh", Title: "new", OK: true,
 		FetchedAt: time.Now().Unix()}
 	if err := db.putLinkPreview(fresh, ""); err != nil {
 		t.Fatalf("put fresh: %v", err)

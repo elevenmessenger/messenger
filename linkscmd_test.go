@@ -9,14 +9,15 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/unfurl"
 )
 
 func newTestLinksServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	allowPrivatePreviewHosts = true // reuse the shared SSRF-guard test escape hatch
+	unfurl.AllowPrivateHosts = true // reuse the shared SSRF-guard test escape hatch
 	linksInsecureSkipVerifyCert = true
 	t.Cleanup(func() {
-		allowPrivatePreviewHosts = false
+		unfurl.AllowPrivateHosts = false
 		linksInsecureSkipVerifyCert = false
 	})
 	l := newLinksServer()
@@ -141,7 +142,7 @@ func TestLinksRejectsUnverifiedHost(t *testing.T) {
 }
 
 func TestLinksRejectsMalformedHostWithoutAnyNetworkAttempt(t *testing.T) {
-	allowPrivatePreviewHosts = false // deliberately NOT the test escape hatch: this must 404 on shape alone
+	unfurl.AllowPrivateHosts = false // deliberately NOT the test escape hatch: this must 404 on shape alone
 	l := newLinksServer()
 	ts := httptest.NewServer(l.handler())
 	defer ts.Close()
@@ -162,10 +163,10 @@ func TestLinksRejectsMalformedHostWithoutAnyNetworkAttempt(t *testing.T) {
 }
 
 func TestLinksVerifyCacheServesFreshHitsWithoutReprobing(t *testing.T) {
-	allowPrivatePreviewHosts = true
+	unfurl.AllowPrivateHosts = true
 	linksInsecureSkipVerifyCert = true
 	defer func() {
-		allowPrivatePreviewHosts = false
+		unfurl.AllowPrivateHosts = false
 		linksInsecureSkipVerifyCert = false
 	}()
 
@@ -197,7 +198,7 @@ func TestLinksVerifyCacheFailEntryRetriesSoonerThanFreshEntry(t *testing.T) {
 	// Both entries are 2h stale: the fail TTL (1h) has elapsed so "dead" is due
 	// for a re-probe, but the fresh TTL (7d) hasn't for "alive" — it should
 	// still serve the cached true without a network attempt.
-	allowPrivatePreviewHosts = false // no real network should happen for the fresh hit
+	unfurl.AllowPrivateHosts = false // no real network should happen for the fresh hit
 	if !c.verify("alive.example") {
 		t.Fatal("a fresh (within 7d) cached ok=true entry should serve from cache, not re-probe")
 	}

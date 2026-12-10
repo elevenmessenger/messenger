@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"lchat/internal/e2ee"
+	"lchat/internal/ratelimit"
 	"lchat/internal/vault"
 )
 
@@ -22,7 +23,7 @@ func TestElevenVaultEventsRoundTrip(t *testing.T) {
 	// The message brake (burst 30, ~30/min) would turn a 200+-message history
 	// into a seven-minute test; the brake has its own tests, this one is about
 	// the pager.
-	srv.brakes.messages = newModLimiter(100000, 100000)
+	srv.brakes.messages = ratelimit.New(100000, 100000)
 	term := joinForTest(t, ts.URL, "Terminal")
 	friend := joinForTest(t, ts.URL, "Friend")
 	termUID, err := term.Me()

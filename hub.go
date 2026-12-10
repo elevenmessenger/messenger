@@ -302,7 +302,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			// The content-blind message brake (issue #578): far above any
 			// human pace; a flood just stops landing. Admins exempt.
-			if s.db.userRole(userID) != "admin" && !s.brake().messages.allow(userID) {
+			if s.db.userRole(userID) != "admin" && !s.brake().messages.Allow(userID) {
 				continue
 			}
 			// Ephemeral: relay to the thread's members and forget — no store, no
@@ -335,7 +335,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			// and ephemeral relays stay unthrottled on purpose: never stored,
 			// never pushed, and burning message tokens on typing beats would
 			// starve real sends.)
-			if s.db.userRole(userID) != "admin" && !s.brake().messages.allow(userID) {
+			if s.db.userRole(userID) != "admin" && !s.brake().messages.Allow(userID) {
 				continue
 			}
 			m, ok, err := s.db.editMessage(in.MessageID, in.Blob, userID, editWindow)

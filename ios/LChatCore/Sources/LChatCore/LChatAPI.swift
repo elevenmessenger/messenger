@@ -452,7 +452,7 @@ public struct LChatAPI {
     }
 
     /// The OpenGraph card for a posted URL — the ONE deliberate E2E exception
-    /// (unfurl.go): the server fetches the page to build the card, so it sees
+    /// (internal/unfurl): the server fetches the page to build the card, so it sees
     /// the URL (never message text). Returns nil when the fetch failed or the
     /// page offered nothing worth showing.
     /// The shared fetch service this instance points at, if any — set from
