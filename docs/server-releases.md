@@ -3,7 +3,7 @@
 How server builds get released, how the three channels work, and the trust
 model behind instance auto-updating. The operator entry point is
 `./deploy/ops publish|promote|ship`; the machinery those verbs drive is
-`deploy/release-server.sh`, and the format/signing code is `release.go`
+`deploy/release-server.sh`, and the format/signing code is `internal/release`
 (shared by the publisher and the box updater so they can't drift). The box-side updater
 that consumes this feed is described in `docs/instance-router.md`
 (§ Auto-updating).
@@ -93,11 +93,11 @@ public ledger entry); it isn't needed for a release anyway — edge spaces pick
 up a published build on their own within the hour.
 
 🤖 **Edge only, for now** (Paul, 2026-11-09). Until the fleet has settled on
-Carloku, `edgeOnly` in `release.go` makes every instance and the control
+Carloku, `release.EdgeOnly` (internal/release) makes every instance and the control
 plane follow edge, whatever channel was picked: beta and stable, and their
 bake windows, are suspended, and `ops publish` is the whole release for
 everyone. Picks are still stored and the admin console still accepts them;
-they take effect when `edgeOnly` is turned off. A pin still wins. This
+they take effect when `release.EdgeOnly` is turned off. A pin still wins. This
 reaches self-hosted boxes built from this tree too, not just our fleet.
 
 A channel is just a pointer in the manifest. Promotion re-signs the manifest;
@@ -136,14 +136,14 @@ Payload:
 The flat `url`/`sha256` fields are the **amd64** binary — kept flat so every
 updater ever shipped can read them; `arm64_*` are additive and optional (an
 arm64 box facing a release without them skips it rather than installing the
-wrong architecture — `releaseEntry.forArch` in `release.go`).
+wrong architecture — `Entry.ForArch` in `internal/release`).
 
 ## Trust model
 
 The updater downloads and *executes* native code, so the chain matters:
 
 - The **public key** is baked into the binary (`releasePubKeyB64` in
-  `release.go`). The **private key** (an Ed25519 seed) exists only in the
+  `internal/release`). The **private key** (an Ed25519 seed) exists only in the
   password manager — Bitwarden (legacy copy in 1Password), item *"Eleven
   Messenger server release signing key"* — and in the signing process's
   memory while signing (`LCHAT_RELEASE_KEY`, the seed value in the
@@ -182,7 +182,7 @@ pull the channel back, and a pull-back to a previously-seen version applies
 *immediately* (evacuation never bakes). This is also why stable-channel lag
 saved every distro from xz-utils.
 
-The mechanics (`bake.go`):
+The mechanics (`internal/release/bake.go`):
 
 - **The clock is the box's own first sighting** — `lchat update run` records
   "first saw `<ver>` at the head of `<chan>`" in

@@ -35,7 +35,7 @@ public struct CheckpointsResponse: Codable, Sendable {
     public let public_key: String?
 }
 
-/// The signed wrapper inside `CheckpointRow.signed` (release.go shape).
+/// The signed wrapper inside `CheckpointRow.signed` (internal/release shape).
 private struct SignedWrapper: Codable { let payload: String; let sig: String }
 
 /// The decoded payload the signature covers.

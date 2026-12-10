@@ -96,7 +96,7 @@ new journal rows:
   of equivocation, and serving a state older than a head a client has seen is
   *provable* rollback — not just an anomaly.
 - **Signature**: Ed25519 over the base64 JSON payload string, exactly the
-  `release.go` signed-manifest pattern (verify the signature over the encoded
+  `internal/release` signed-manifest pattern (verify the signature over the encoded
   string first, decode after — no canonicalization to get wrong).
 
 Checkpoints live in a `checkpoints` table and are served, member-token-gated,

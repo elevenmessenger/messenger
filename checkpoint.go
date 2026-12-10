@@ -6,7 +6,7 @@
 // edit / delete appends a row in the same transaction (db.go). A background
 // sweep periodically folds all new journal rows into a checkpoint: a Merkle
 // root over the batch, a chain hash committing to the previous checkpoint,
-// and an Ed25519 signature over the encoded payload (the release.go signed-
+// and an Ed25519 signature over the encoded payload (the internal/release signed-
 // manifest pattern — sign the base64 string, so there is no JSON
 // canonicalization to get wrong).
 //
@@ -163,7 +163,7 @@ func chainHash(prevChain, root string, seqTo int64) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ckptPayload is what gets signed. Like releaseManifest, the signature covers
+// ckptPayload is what gets signed. Like release.Manifest, the signature covers
 // the base64 of this JSON — verify first, decode after.
 type ckptPayload struct {
 	SeqFrom   int64  `json:"seq_from"`
@@ -179,7 +179,7 @@ type ckptPayload struct {
 	Pub string `json:"pub"` // base64 ed25519 public key
 }
 
-// signedCheckpoint mirrors release.go's signedManifest wire shape.
+// signedCheckpoint mirrors release.SignedManifest wire shape.
 type signedCheckpoint struct {
 	Payload string `json:"payload"` // base64(JSON ckptPayload)
 	Sig     string `json:"sig"`     // base64(ed25519 sig over the payload STRING)
@@ -261,7 +261,7 @@ func (s *Server) checkpointKey() (ed25519.PrivateKey, error) {
 
 // loadOrCreateCheckpointKey reads a base64 Ed25519 seed from path, minting one
 // on first use (temp-file + rename, so a crash mid-write can't leave a
-// truncated seed). Same storage shape as the release signing key (release.go).
+// truncated seed). Same storage shape as the release signing key (internal/release).
 // A corrupt existing file is a loud error, never silently regenerated — a new
 // key mid-chain is exactly the event this feature exists to make visible.
 func loadOrCreateCheckpointKey(path string) (ed25519.PrivateKey, error) {

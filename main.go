@@ -38,6 +38,7 @@ import (
 	"lchat/internal/httpjson"
 	"lchat/internal/links"
 	"lchat/internal/listener"
+	"lchat/internal/release"
 	"lchat/internal/unfurl"
 )
 
@@ -290,7 +291,7 @@ func main() {
 			runInitVersions(os.Args[2:])
 			return
 		case "release":
-			runRelease(os.Args[2:])
+			release.RunCmd(os.Args[2:])
 			return
 		case "update":
 			runUpdate(os.Args[2:])
@@ -3220,9 +3221,6 @@ func (s *Server) fetchAndCachePreview(norm, lang string) unfurl.Preview {
 
 // ---- key-invites (invite redesign) --------------------------------------
 
-// createKeyInvite stores a client-wrapped group key (the admin's browser did the
-// wrapping; the server never sees the secret or plaintext key). Creates a user
-// when no user_id is given (re-issue passes an existing user_id).
 // getBotConfig returns the caller's own agent config. The sidecar fetches this
 // with its device token to pick up console-managed model/prompt/docs; it's scoped
 // to the caller's user, so a bot only ever reads its own config.
@@ -3296,6 +3294,9 @@ func (s *Server) declareBotKind(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// createKeyInvite stores a client-wrapped group key (the admin's browser did the
+// wrapping; the server never sees the secret or plaintext key). Creates a user
+// when no user_id is given (re-issue passes an existing user_id).
 func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
@@ -4626,17 +4627,16 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	// Validate everything before writing anything, so a rejected request never
-	// half-applies (fields are independent config keys, not one transaction).
-	if body.UpdateChannel != nil && !validChannel(*body.UpdateChannel) {
+	// Validate all before writing any: the fields are separate config keys.
+	if body.UpdateChannel != nil && !release.ValidChannel(*body.UpdateChannel) {
 		httpError(w, http.StatusBadRequest, "unknown channel (edge, beta, or stable)")
 		return
 	}
-	if body.UpdatePin != nil && *body.UpdatePin != "" && !validVersion(*body.UpdatePin) {
+	if body.UpdatePin != nil && *body.UpdatePin != "" && !release.ValidVersion(*body.UpdatePin) {
 		httpError(w, http.StatusBadRequest, "invalid pin version")
 		return
 	}
-	if body.UpdateMajor != nil && !validMajor(*body.UpdateMajor) {
+	if body.UpdateMajor != nil && !release.ValidMajor(*body.UpdateMajor) {
 		httpError(w, http.StatusBadRequest, "invalid major version (a number, or empty to follow everything)")
 		return
 	}

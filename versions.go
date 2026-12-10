@@ -11,12 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"lchat/internal/buildinfo"
 	"lchat/internal/registry"
+	"lchat/internal/release"
 )
 
 // runCmd runs a command and returns its stdout (trimmed by callers). Used to read a
@@ -49,17 +49,16 @@ func versionsDir() string              { return filepath.Join(optDir, "versions"
 func liveDir() string                  { return filepath.Join(optDir, "live") }
 func versionBinPath(ver string) string { return filepath.Join(versionsDir(), ver, "lchat") }
 
+// firstSeenPath persists the release bake clock, next to the anti-replay stamp.
+func firstSeenPath() string { return filepath.Join(optDir, "channel-first-seen.json") }
+
+// loadFirstSeen reads this box's bake clock (internal/release).
+func loadFirstSeen() *release.FirstSeen { return release.LoadFirstSeen(firstSeenPath()) }
+
 // liveLink is the per-instance pointer the systemd unit execs
 // (/opt/lchat/live/<host>) — a symlink to a versionBinPath. Swapping it atomically
 // is how one instance moves between versions independently of the others.
 func liveLink(host string) string { return filepath.Join(liveDir(), host) }
-
-// versionRe keeps a version usable as a directory name (no slashes, no traversal).
-var versionRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-
-func validVersion(v string) bool {
-	return v != "" && len(v) <= 64 && v != "." && v != ".." && versionRe.MatchString(v)
-}
 
 // readBinaryVersion runs `<path> version` to read a built binary's compiled-in id,
 // so `stage` can key the store by it without the operator retyping the sha.
@@ -108,7 +107,7 @@ func copyFileAtomic(src, dst string, mode os.FileMode) error {
 // stageVersion copies a built binary into the store under ver, so instances can be
 // pointed at it. Idempotent: re-staging the same ver overwrites its binary.
 func stageVersion(srcPath, ver string) error {
-	if !validVersion(ver) {
+	if !release.ValidVersion(ver) {
 		return fmt.Errorf("invalid version %q (allowed: letters, digits, . _ -)", ver)
 	}
 	dir := filepath.Join(versionsDir(), ver)
@@ -204,7 +203,7 @@ func runStage(args []string) {
 	if ver == "" || ver == "dev" {
 		die("stage: refusing to stage build id %q — build with -ldflags \"-X lchat/internal/buildinfo.Version=$(git rev-parse --short HEAD)\" or pass --version <id>", ver)
 	}
-	if !validVersion(ver) {
+	if !release.ValidVersion(ver) {
 		die("stage: invalid version %q (allowed: letters, digits, . _ -)", ver)
 	}
 	if err := stageVersion(*file, ver); err != nil {
@@ -243,7 +242,7 @@ func runInitVersions(args []string) {
 		}
 		ver = v
 	}
-	if !validVersion(ver) {
+	if !release.ValidVersion(ver) {
 		die("init-versions: invalid seed version %q (build with -ldflags, or pass --version)", ver)
 	}
 	if err := stageVersion(src, ver); err != nil {
@@ -505,7 +504,7 @@ func runInstall(args []string) {
 	if name == "" || ver == "" {
 		die("install: usage: lchat install <home|push|connect> --version <ver>")
 	}
-	if !validVersion(ver) {
+	if !release.ValidVersion(ver) {
 		die("install: invalid version %q", ver)
 	}
 	msg, err := installSibling(name, ver)

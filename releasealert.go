@@ -18,6 +18,7 @@ import (
 	"log"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/release"
 )
 
 // releaseSeenKey is the per-channel last-sighted-head watermark, config-kept
@@ -29,20 +30,20 @@ const releaseSeenKey = "release_seen_heads"
 // head. ok=false when the sighting shouldn't alert: edge (no hold — its
 // riders are the operators doing the publishing, and the post-install
 // changelog banner covers arrival).
-func releaseAlertText(group, channel string, e releaseEntry, autoUpdate bool, major string) (title, body string, ok bool) {
+func releaseAlertText(group, channel string, e release.Entry, autoUpdate bool, major string) (title, body string, ok bool) {
 	label := e.Version
 	if e.Semver != "" {
 		label = "v" + e.Semver + " (" + e.Version + ")"
 	}
 	switch {
-	case majorHold(major, e) != "":
+	case release.MajorHold(major, e) != "":
 		body = fmt.Sprintf("%s appeared on the %s channel, but it crosses the major version this space stays on — nothing installs until you raise that in the admin console.", label, channel)
-	case bakeHours(channel) == 0:
+	case release.BakeHours(channel) == 0:
 		return "", "", false
 	case !autoUpdate:
 		body = fmt.Sprintf("%s appeared on the %s channel. Automatic updates are off for this space, so it's yours to apply from the admin console.", label, channel)
 	default:
-		body = fmt.Sprintf("%s appeared on the %s channel. It installs automatically after the safety hold (about %d hours) — check the admin console if you weren't expecting a release.", label, channel, bakeHours(channel))
+		body = fmt.Sprintf("%s appeared on the %s channel. It installs automatically after the safety hold (about %d hours) — check the admin console if you weren't expecting a release.", label, channel, release.BakeHours(channel))
 	}
 	return "Server update on the way — " + group, body, true
 }
@@ -50,7 +51,7 @@ func releaseAlertText(group, channel string, e releaseEntry, autoUpdate bool, ma
 // noteReleaseSightings runs after every verified feed fetch (checkForUpdate).
 // Returns (alerted, sent) for tests — whether this sighting warranted an
 // alert, and how many push sends succeeded.
-func (s *Server) noteReleaseSightings(m *releaseManifest) (alerted bool, sent int) {
+func (s *Server) noteReleaseSightings(m *release.Manifest) (alerted bool, sent int) {
 	ch := s.db.updateChannel()
 	e, ok := m.Channels[ch]
 	if !ok {

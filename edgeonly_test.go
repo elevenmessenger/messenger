@@ -1,24 +1,28 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"lchat/internal/release"
+)
 
 // 🤖 The rest of the package's tests exercise beta and stable as real rungs
-// (bake windows, promotion, per-space picks), so they run with edgeOnly off.
+// (bake windows, promotion, per-space picks), so they run with release.EdgeOnly off.
 // TestEdgeOnlyFollowsEdge below turns it back on for itself.
-func init() { edgeOnly = false }
+func init() { release.EdgeOnly = false }
 
 func TestEdgeOnlyFollowsEdge(t *testing.T) {
-	edgeOnly = true
-	defer func() { edgeOnly = false }()
+	release.EdgeOnly = true
+	defer func() { release.EdgeOnly = false }()
 
 	for _, c := range []string{"edge", "beta", "stable"} {
-		if got := followedChannel(c); got != "edge" {
-			t.Errorf("followedChannel(%q) = %q, want edge", c, got)
+		if got := release.FollowedChannel(c); got != "edge" {
+			t.Errorf("release.FollowedChannel(%q) = %q, want edge", c, got)
 		}
 	}
 	// The control plane's opt-out still opts out.
-	if got := followedChannel("off"); got != "off" {
-		t.Errorf("followedChannel(off) = %q, want off", got)
+	if got := release.FollowedChannel("off"); got != "off" {
+		t.Errorf("release.FollowedChannel(off) = %q, want off", got)
 	}
 
 	// A space whose admin picked stable follows edge, and keeps its pick.
@@ -27,13 +31,13 @@ func TestEdgeOnlyFollowsEdge(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := s.db.updateChannel(); got != "edge" {
-		t.Errorf("updateChannel() = %q with edgeOnly, want edge", got)
+		t.Errorf("updateChannel() = %q with release.EdgeOnly, want edge", got)
 	}
 	if v, _, _ := s.db.getConfig("update_channel"); v != "stable" {
 		t.Errorf("stored pick = %q, want stable kept", v)
 	}
-	edgeOnly = false
+	release.EdgeOnly = false
 	if got := s.db.updateChannel(); got != "stable" {
-		t.Errorf("updateChannel() = %q with edgeOnly off, want the pick back", got)
+		t.Errorf("updateChannel() = %q with release.EdgeOnly off, want the pick back", got)
 	}
 }

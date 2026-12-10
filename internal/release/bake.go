@@ -1,11 +1,10 @@
-package main
+package release
 
 import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
 	"os"
-	"path/filepath"
 	"time"
 )
 
@@ -28,39 +27,38 @@ import (
 // hold") — that flag is the first thing an attacker sets. The bypass is
 // local and explicit: `lchat update run --ignore-bake` or a plain
 // `lchat deploy <host> --version <ver>`, both of which need root on the box.
-var bakeDelays = map[string]time.Duration{
+var BakeDelays = map[string]time.Duration{
 	"edge":   0,
 	"beta":   24 * time.Hour,
 	"stable": 72 * time.Hour,
 }
 
-// bakeHours is the display form consoles show ("held up to N hours").
-func bakeHours(channel string) int { return int(bakeDelays[channel].Hours()) }
-
-// firstSeenPath persists the bake clock, next to the anti-replay stamp.
-func firstSeenPath() string { return filepath.Join(optDir, "channel-first-seen.json") }
+// BakeHours is the display form consoles show ("held up to N hours").
+func BakeHours(channel string) int { return int(BakeDelays[channel].Hours()) }
 
 // firstSeenKeep bounds each channel's history. Past heads are kept (not just
 // the current one) so a pull-back to a previously-seen version is immediately
 // eligible — evacuating a bad release must never itself sit in a bake window.
 const firstSeenKeep = 12
 
-// firstSeenState is the bake clock: for each channel, when this box first
+// FirstSeen is the bake clock: for each channel, when this box first
 // observed each version at its head.
-type firstSeenState struct {
+type FirstSeen struct {
 	// Jitter desynchronises a fleet of boxes: each waits delay*(1+Jitter), so
 	// self-hosted boxes don't all install in the same hour and the earliest
 	// become canaries for the rest. Minted once per box, in [0, 0.25).
 	Jitter   float64                         `json:"jitter"`
 	Channels map[string]map[string]time.Time `json:"channels"`
+
+	path string // where LoadFirstSeen read it from; save writes back there
 }
 
-// loadFirstSeen reads the bake clock. A missing or corrupt file is an empty
-// clock — every head then bakes from "now", which fails closed (a wiped clock
-// delays updates; it never lets one through early).
-func loadFirstSeen() *firstSeenState {
-	st := &firstSeenState{}
-	if raw, err := os.ReadFile(firstSeenPath()); err == nil {
+// LoadFirstSeen reads the bake clock from path. A missing or corrupt file is
+// an empty clock — every head then bakes from "now", which fails closed (a
+// wiped clock delays updates; it never lets one through early).
+func LoadFirstSeen(path string) *FirstSeen {
+	st := &FirstSeen{path: path}
+	if raw, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(raw, st)
 	}
 	if st.Channels == nil {
@@ -76,7 +74,7 @@ func loadFirstSeen() *firstSeenState {
 // seen at that head before. Returns whether anything changed (the caller
 // persists). Never called on a manifest that failed verification — the clock
 // only ever ticks for signed feeds.
-func (st *firstSeenState) observe(m *releaseManifest, now time.Time) bool {
+func (st *FirstSeen) Observe(m *Manifest, now time.Time) bool {
 	changed := false
 	if st.Jitter == 0 && len(st.Channels) == 0 {
 		// A fresh box mints its jitter once, alongside its first observation.
@@ -108,12 +106,12 @@ func (st *firstSeenState) observe(m *releaseManifest, now time.Time) bool {
 	return changed
 }
 
-func (st *firstSeenState) save() error {
+func (st *FirstSeen) Save() error {
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(firstSeenPath(), append(raw, '\n'), 0o644)
+	return os.WriteFile(st.path, append(raw, '\n'), 0o644)
 }
 
 // bakeEligibleAt is the moment a version first seen at a channel head may be
@@ -121,25 +119,25 @@ func (st *firstSeenState) save() error {
 // record at this channel's head — brand new, so not eligible (updatePass
 // calls observe() first, which makes that case unreachable there; status
 // reads the clock without ticking it and can legitimately see it).
-func (st *firstSeenState) bakeEligibleAt(channel, version string) (time.Time, bool) {
+func (st *FirstSeen) EligibleAt(channel, version string) (time.Time, bool) {
 	seen, ok := st.Channels[channel][version]
 	if !ok {
 		return time.Time{}, false
 	}
-	d := bakeDelays[channel]
+	d := BakeDelays[channel]
 	if d == 0 {
 		return seen, true
 	}
 	return seen.Add(time.Duration(float64(d) * (1 + st.Jitter))), true
 }
 
-// bakeHold returns a non-empty human reason while a channel head must not yet
+// BakeHold returns a non-empty human reason while a channel head must not yet
 // be installed on this box, "" once it may be.
-func bakeHold(st *firstSeenState, channel, version string, ignore bool, now time.Time) string {
+func BakeHold(st *FirstSeen, channel, version string, ignore bool, now time.Time) string {
 	if ignore {
 		return ""
 	}
-	at, ok := st.bakeEligibleAt(channel, version)
+	at, ok := st.EligibleAt(channel, version)
 	if !ok {
 		// Fail closed: no record means no clock has run, so nothing installs.
 		return "in its supply-chain bake window (clock starts this pass)"

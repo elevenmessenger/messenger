@@ -23,6 +23,7 @@ import (
 	"lchat/internal/dnsname"
 	"lchat/internal/envfile"
 	"lchat/internal/registry"
+	"lchat/internal/release"
 )
 
 // The control subcommands automate what an operator would otherwise do by hand to
@@ -1190,7 +1191,7 @@ func runDeploy(args []string) {
 
 	ver := strings.TrimSpace(*verFlag)
 	if ver != "" {
-		if !validVersion(ver) {
+		if !release.ValidVersion(ver) {
 			die("deploy: invalid version %q", ver)
 		}
 		if _, err := os.Stat(versionBinPath(ver)); err != nil {
@@ -1549,9 +1550,6 @@ func waitReachable(socket string, timeout time.Duration) error {
 
 // --- helpers ---------------------------------------------------------------
 
-// systemctl is a var so tests can stand in for systemd (e.g. bind the instance
-// socket themselves when they see "enable --now"); everything else in the
-// creation path — env files, registry, symlinks, health checks — runs for real.
 // systemctlQuery is the read-only twin of systemctl (is-active etc.) — its own
 // seam so tests asserting exact mutating-call sequences aren't polluted by
 // state queries.
@@ -1559,6 +1557,9 @@ var systemctlQuery = func(args ...string) error {
 	return exec.Command("systemctl", args...).Run()
 }
 
+// systemctl is a var so tests can stand in for systemd (e.g. bind the instance
+// socket themselves when they see "enable --now"); everything else in the
+// creation path — env files, registry, symlinks, health checks — runs for real.
 var systemctl = func(args ...string) error {
 	out, err := exec.Command("systemctl", args...).CombinedOutput()
 	if err != nil {
@@ -1567,10 +1568,6 @@ var systemctl = func(args ...string) error {
 	return nil
 }
 
-// matchOwner chowns path to whatever owns dir — the service user owns /data
-// (the box hardening), so this is "give the file to whoever runs the router"
-// without parsing systemd units for a user name. A no-op when both are
-// already the same (the single-user dev case).
 // litestreamConfigPath is where the box-wide backup replicator's config lives
 // (deploy/fleet-backup.sh writes it); overridable for tests and unusual boxes.
 func litestreamConfigPath() string {
@@ -1593,6 +1590,10 @@ func litestreamConfigTracks(host string) bool {
 	return strings.Contains(string(b), "path: "+filepath.Join(instanceDataDir, host+".db")+"\n")
 }
 
+// matchOwner chowns path to whatever owns dir — the service user owns /data
+// (the box hardening), so this is "give the file to whoever runs the router"
+// without parsing systemd units for a user name. A no-op when both are
+// already the same (the single-user dev case).
 func matchOwner(path, dir string) error {
 	st, err := os.Stat(dir)
 	if err != nil {
@@ -1605,9 +1606,6 @@ func matchOwner(path, dir string) error {
 	return os.Chown(path, int(sys.Uid), int(sys.Gid))
 }
 
-// writeEnvFile writes KEY=value lines (sorted for a stable file) at 0600 — it
-// holds the admin token, so it's operator-secret, like the platform env it
-// replaces.
 // instanceEnvMap builds a per-instance EnvironmentFile's contents — the ONE
 // definition, shared by materializeInstance and the mesh route receiver
 // (meshreplicate.go), so a replicated instance wakes with exactly the env its

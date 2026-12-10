@@ -24,6 +24,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"lchat/internal/release"
 )
 
 // serviceBinaries maps a manifest `services` key to the loose binary path
@@ -78,8 +80,8 @@ func fileSHA256(path string) (string, error) {
 // manifest, and the next pass runs it from the new build anyway. Like the
 // control swap, failures log and never fail the pass — the instances above
 // already converged.
-func serviceBinariesUpdate(m *releaseManifest, bake *firstSeenState, poisoned map[string]bool, dryRun, ignoreBake bool) {
-	channel := followedChannel(envOr("LCHAT_CONTROL_CHANNEL", defaultChannel))
+func serviceBinariesUpdate(m *release.Manifest, bake *release.FirstSeen, poisoned map[string]bool, dryRun, ignoreBake bool) {
+	channel := release.FollowedChannel(envOr("LCHAT_CONTROL_CHANNEL", release.DefaultChannel))
 	if channel == "off" {
 		return
 	}
@@ -93,7 +95,7 @@ func serviceBinariesUpdate(m *releaseManifest, bake *firstSeenState, poisoned ma
 		fmt.Printf("update: skipping service binaries for %s — it failed a health check on an instance this pass\n", e.Version)
 		return
 	}
-	if hold := bakeHold(bake, channel, e.Version, ignoreBake, time.Now()); hold != "" {
+	if hold := release.BakeHold(bake, channel, e.Version, ignoreBake, time.Now()); hold != "" {
 		fmt.Printf("update: service binaries -> %s: %s\n", e.Version, hold)
 		return
 	}
@@ -112,7 +114,7 @@ func serviceBinariesUpdate(m *releaseManifest, bake *firstSeenState, poisoned ma
 			}
 			continue
 		}
-		url, want, ok := sb.forArch(updaterArch)
+		url, want, ok := sb.ForArch(updaterArch)
 		if !ok {
 			continue // no build for this arch — same skip rule as instances
 		}
@@ -144,10 +146,10 @@ func serviceBinariesUpdate(m *releaseManifest, bake *firstSeenState, poisoned ma
 func swapServiceBinary(name, unit, path, url, wantSha, ver string) error {
 	tmp, err := downloadBinaryToTemp(url, wantSha, ver)
 	if err != nil {
-		if releaseMirrorURL == "" {
+		if release.MirrorURL == "" {
 			return err
 		}
-		murl := mirrorBinaryURL(releaseMirrorURL, url)
+		murl := release.MirrorBinaryURL(release.MirrorURL, url)
 		log.Printf("update: service %s primary download failed (%v) — trying mirror %s", name, err, murl)
 		if tmp, err = downloadBinaryToTemp(murl, wantSha, ver); err != nil {
 			return fmt.Errorf("download: primary and mirror failed (%v)", err)

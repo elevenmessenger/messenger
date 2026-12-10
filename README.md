@@ -355,6 +355,7 @@ bootstrap.go, control.go, router.go, versions.go, bot.go
                    self-hosted router: provision a box, add-instance / deploy /
                    rollback, TLS front door, versioned deploys
 internal/registry  the router's route table (hosts, sockets, versions, flags)
+internal/release   release channels, signed manifest, supply-chain bake window
 web/pages/*.html       chat / join / admin pages
 web/static/crypto.js   Web Crypto (encrypt/decrypt JSON + bytes, key wrap/unwrap)
 web/static/shell.js    chat page host: sidebar, thread list, WebSocket, keys, uploads
