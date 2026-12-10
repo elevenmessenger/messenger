@@ -18,7 +18,7 @@ import (
 
 // Event is one decrypted typed payload (a mini-app event — web/static/apps.js
 // routes these by their `type` string). ID is 0 for an ephemeral frame, which
-// the server relays without storing (hub.go: no insert, no id).
+// the server relays without storing (internal/messenger/hub.go: no insert, no id).
 type Event struct {
 	ThreadID string
 	ID       int64
@@ -75,7 +75,7 @@ func (c *Client) deliverEphemeral(threadID, blob string) {
 
 // SendEphemeral relays one typed event to the thread's connected members and
 // nothing else — never stored, never pushed, never folded (the Go end of the
-// web's ctx.emitEphemeral; hub.go re-broadcasts and forgets). The transport
+// web's ctx.emitEphemeral; internal/messenger/hub.go re-broadcasts and forgets). The transport
 // fields — name, ts, uid — are injected exactly as SendEvent injects them, so
 // receivers attribute both kinds the same way. Requires a live Run connection:
 // there is no REST fallback because an ephemeral frame has no store to land in.

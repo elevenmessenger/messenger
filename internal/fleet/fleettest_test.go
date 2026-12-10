@@ -66,5 +66,5 @@ func eventually(t *testing.T, what string, cond func() bool) {
 
 // The updater tests exercise every channel rung (bake windows, promotion,
 // per-space picks), so they run with release.EdgeOnly off, as the root
-// package's tests do (edgeonly_test.go there).
+// package's tests do (internal/messenger/edgeonly_test.go there).
 func init() { release.EdgeOnly = false }

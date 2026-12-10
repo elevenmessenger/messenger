@@ -63,7 +63,7 @@ const DefaultChannel = "edge"
 // still stored, so turning this off hands each space its own channel back.
 // It also skips beta/stable's bake windows, which is the point: one release
 // path, `ops publish`, reaching everyone. A var only so tests can exercise the
-// rungs (edgeonly_test.go turns it off for the package).
+// rungs (internal/messenger/edgeonly_test.go turns it off for the package).
 var EdgeOnly = true
 
 // FollowedChannel is the channel a stored pick actually follows: the pick

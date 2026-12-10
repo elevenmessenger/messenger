@@ -89,7 +89,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         # E2E instances are served over HTTPS in production. This single
         # exception only loosens ATS for loopback/.local addresses so you can
-        # test against a `go run .` instance during development.
+        # test against a `go run ./cmd/lchat` instance during development.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         # Background App Refresh: periodic wakes sync + decrypt new messages

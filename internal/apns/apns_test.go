@@ -126,7 +126,7 @@ func TestSendRejectsBadToken(t *testing.T) {
 }
 
 func TestBuildAlertPayloadStable(t *testing.T) {
-	// The plaintext changelog banner (announce.go): no mutable-content (the NSE
+	// The plaintext changelog banner (internal/messenger/announce.go): no mutable-content (the NSE
 	// never runs — the words are already readable), a `changelog` marker for tap
 	// routing. Pinned like BuildPayload so the messenger and relay can't drift.
 	got := string(BuildAlertPayload("What's new in Test Space", "Updates take seconds."))

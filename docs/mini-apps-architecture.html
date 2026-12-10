@@ -224,7 +224,7 @@
     </div>
     <div class="boundary-line">end-to-end encryption boundary — no key ever crosses</div>
     <div class="layer">
-      <div class="ltitle"><span class="nm">Server</span><span class="file">main.go · hub.go · miniapps.go · push.go</span></div>
+      <div class="ltitle"><span class="nm">Server</span><span class="file">internal/messenger/server.go · internal/messenger/hub.go · internal/messenger/miniapps.go · internal/messenger/push.go</span></div>
       <div class="cells">
         <span class="cell dim">message log (blobs)</span><span class="cell dim">schedule queue (blobs)</span>
         <span class="cell dim">state snapshots (blobs)</span><span class="cell dim">attachment blobs</span>
@@ -387,7 +387,7 @@ ctx.emit({ type: "remind.add", id, text, when: whenMs, sid: sid || "" });</code>
   <p>Short version (the full list lives in <code>web/static/apps/README.md</code>): reducers are pure and idempotent — the window re-folds on every open, so the same add twice must be one item; never set <code>name/ts/uid</code> on emit (the transport injects them); validate events in the reducer, not the emitter — anything a member can send is a legal input and must fold to a no-op at worst; user content renders via <code>textContent</code>, never <code>innerHTML</code>; and an app never touches keys, tokens, or the server — if you're reaching for <code>fetch</code>, the design took a wrong turn.</p>
 
   <footer>
-    Authoring guide: <code>web/static/apps/README.md</code> · framework: <code>web/static/apps.js</code> · host + bridge: <code>web/static/chat.js</code> · server: <code>miniapps.go</code>, <code>hub.go</code>, <code>push.go</code> · reference apps: <code>apps/remind.js</code> (primitives), <code>apps/chat.js</code> (flagship) · the chat app is the default; switch a device back via ⋮ menu → “Use original chat”
+    Authoring guide: <code>web/static/apps/README.md</code> · framework: <code>web/static/apps.js</code> · host + bridge: <code>web/static/chat.js</code> · server: <code>internal/messenger/miniapps.go</code>, <code>internal/messenger/hub.go</code>, <code>internal/messenger/push.go</code> · reference apps: <code>apps/remind.js</code> (primitives), <code>apps/chat.js</code> (flagship) · the chat app is the default; switch a device back via ⋮ menu → “Use original chat”
   </footer>
 </div>
 </body>

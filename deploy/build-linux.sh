@@ -24,6 +24,6 @@ OUT="${OUT:-lchat-$OS-$ARCH}"
 # the sibling services (home, push, broker, status) still keep theirs in
 # main.buildVersion. The linker ignores whichever symbol a package lacks.
 GOOS="$OS" GOARCH="$ARCH" CGO_ENABLED=0 \
-  go build -ldflags "-X lchat/internal/buildinfo.Version=${VER} -X main.buildVersion=${VER}" -o "$OUT" "${PKG:-.}"
+  go build -ldflags "-X lchat/internal/buildinfo.Version=${VER} -X main.buildVersion=${VER}" -o "$OUT" "${PKG:-./cmd/lchat}"
 
 echo "built ${VER} (${OS}/${ARCH}) -> ${OUT}"

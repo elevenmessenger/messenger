@@ -35,7 +35,7 @@ commands:
 	case "invite":
 		runInvite(args[1:])
 	case "announce":
-		// Retired: the server announces its own changelog now (announce.go) —
+		// Retired: the server announces its own changelog now (internal/messenger/announce.go) —
 		// admins get a push and read the notes in the Admin app's update stream.
 		cli.Die("bot announce: retired — the server announces release notes itself; see docs/bots.md")
 	case "run":
@@ -128,7 +128,7 @@ func runSidecar(args []string) {
 		path := id.path
 		if sess.Name == "Announcer" {
 			// The Announcer is retired (the server announces its own changelog —
-			// announce.go). Running this identity under the default message recipe
+			// internal/messenger/announce.go). Running this identity under the default message recipe
 			// would turn the old write-only bot into a responder, so skip it; the
 			// operator should remove the member from the roster when convenient.
 			log.Printf("bot run: %s: the Announcer is retired — skipping this identity (remove it from the roster; see docs/bots.md)", path)

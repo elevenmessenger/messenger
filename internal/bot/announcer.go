@@ -18,7 +18,7 @@ import (
 // (/api/changelog) and posts entries it hasn't announced yet into every
 // group/DM the bot has been added to. It powered the retired default
 // "Announcer" identity; today the app announces its own updates server-side
-// (announce.go — a push to admins + the Admin app's update stream), and this
+// (internal/messenger/announce.go — a push to admins + the Admin app's update stream), and this
 // engine stays for operators whose custom bots explicitly opt into posting
 // release notes to groups.
 //

@@ -3,7 +3,7 @@ import CryptoKit
 @testable import LChatCore
 
 // Native half of the tamper-evidence wire format (#573 slices 1+2). The
-// chain-hash vector here is the SAME frozen value checkpoint_test.go
+// chain-hash vector here is the SAME frozen value internal/messenger/checkpoint_test.go
 // (TestCheckpointHashVectors) and integrity.test.mjs pin: if any of the three
 // drifts, the platforms disagree about what a valid chain is. Fix the code,
 // not the vector.

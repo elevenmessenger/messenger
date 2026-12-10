@@ -165,7 +165,7 @@ esac
 TOOL="$TMP/lchat-tool"
 case "${1:-}" in publish|promote)
   echo "release-server: building the signing tool (go build — a cold build takes a few minutes)…" >&2
-  go build -o "$TOOL" . ;; esac
+  go build -o "$TOOL" ./cmd/lchat ;; esac
 
 # fetch_payload: current feed payload JSON (verified), or a fresh skeleton.
 fetch_payload() {

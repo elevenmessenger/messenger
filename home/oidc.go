@@ -222,7 +222,7 @@ type oidcClaims struct {
 // bound one — and returns the provider's stable `sub`. This IS the SiwA
 // verifier, generalized verbatim; the check order is unchanged (signature →
 // issuer → expiry → audience → nonce → sub), and it stays hand-rolled
-// (split/decode/RSA-verify, the apns.go style) rather than a JWT dependency:
+// (split/decode/RSA-verify, the internal/apns/apns.go style) rather than a JWT dependency:
 // ~sixty lines a person can read whole.
 func verifyIDToken(jwks *jwksCache, token string, checkIssuer func(oidcClaims) error, clientIDs []string, nonce string, now time.Time) (string, error) {
 	parts := strings.Split(token, ".")

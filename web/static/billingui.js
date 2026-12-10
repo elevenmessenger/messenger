@@ -1,4 +1,4 @@
-// Paid access levels + billing (subscriptions.go). The tier list load/render,
+// Paid access levels + billing (internal/messenger/subscriptions.go). The tier list load/render,
 // the per-tier key unwrap, and the member subscription calls (subscribe /
 // cancel / resume / change / portal — each returns {url} to redirect, true for
 // a plain ok, or null on failure). Extracted verbatim from shell.js; the 8

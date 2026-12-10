@@ -6,7 +6,7 @@
 // folds events, and snapshots like any app — while the untrusted code itself
 // runs only inside an opaque-origin <iframe sandbox="allow-scripts"> pointed
 // at /app-sandbox (no cookies, no storage, no parent DOM, no network; see
-// memberapps.go for the frame's CSP).
+// internal/messenger/memberapps.go for the frame's CSP).
 //
 // The proxy's fold is a trusted, generic queue: every wire event of the app's
 // types appends to `pend`. The frame folds those events with the app's real

@@ -70,7 +70,7 @@ public struct LChatAPI {
         _ = await postJSON("/api/tiers/\(tier)/nudge", ["token": token])
     }
 
-    // MARK: Paid access levels (member side, subscriptions.go)
+    // MARK: Paid access levels (member side, internal/messenger/subscriptions.go)
 
     /// A billing action's outcome: a hosted URL to send the member to (Stripe
     /// checkout or the billing portal), a plain success (change/cancel), or a
@@ -175,7 +175,7 @@ public struct LChatAPI {
     /// Ask any online instance-key holder to wrap the key to us — the web's
     /// keyless self-heal (shell.js setupInstanceKey → /api/instance-key/nudge).
     /// The token rides the query string: that's the only place the handler
-    /// looks (main.go nudgeInstanceKey), unlike the JSON-body POSTs above.
+    /// looks (internal/messenger/server.go nudgeInstanceKey), unlike the JSON-body POSTs above.
     public func nudgeInstanceKey() async {
         var comps = URLComponents(url: baseURL.appending(path: "api/instance-key/nudge"),
                                   resolvingAgainstBaseURL: false)
@@ -196,7 +196,7 @@ public struct LChatAPI {
     }
 
     /// The instance's hidden space thread backing space-wide app installs
-    /// (spacethread.go): (id, its open_key — the thread key wrapped under the
+    /// (internal/messenger/spacethread.go): (id, its open_key — the thread key wrapped under the
     /// INSTANCE key) once created, or (nil, "") when no space thread exists
     /// yet ({} on the wire). nil on a network error, so callers keep held
     /// state instead of reading a blip as "no installs".
@@ -364,7 +364,7 @@ public struct LChatAPI {
     public func setGroupSettings(name: String? = nil, adminEmail: String? = nil) async -> Bool {
         // setGroup clears any field it isn't sent, so a change to ONE field
         // must carry the current other two — which means the read has to work.
-        // It didn't: there is no GET /api/admin/group (main.go registers POST
+        // It didn't: there is no GET /api/admin/group (internal/messenger/server.go registers POST
         // only), so `current` was always empty and every write went out with
         // an empty name, which the server rejects outright ("name must be
         // 1-60 characters"). Two bugs in one: setting the contact email could

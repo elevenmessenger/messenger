@@ -144,7 +144,7 @@ func (c *verifyCache) verify(host string) bool {
 
 // probeLchatInstance does the actual SSRF-guarded fetch + shape check: does
 // this host answer its own /api/version with the fields a real instance always
-// sets (main.go's getVersion)? Weak on purpose — see the package doc on what
+// sets (internal/messenger/server.go's getVersion)? Weak on purpose — see the package doc on what
 // this can and can't defend against.
 func probeLchatInstance(host string) bool {
 	req, err := http.NewRequest("GET", "https://"+host+"/api/version", nil)
@@ -185,7 +185,7 @@ func newServer() *server {
 func (l *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	// Lets a tap on an 11ch.at permalink open the app directly instead of
-	// Safari — mirrors serveAASA (main.go) for /join/*, scoped to /l/*.
+	// Safari — mirrors serveAASA (internal/messenger/server.go) for /join/*, scoped to /l/*.
 	mux.HandleFunc("GET /.well-known/apple-app-site-association", serveLinkAASA)
 	mux.HandleFunc("GET /l/{host}", l.serveLinkRedirect)
 	// The platform's liveness probe (Carloku's contract): registered ahead of

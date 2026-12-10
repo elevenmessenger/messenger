@@ -234,7 +234,7 @@ a new path:
 
 The shape already exists implicitly; we're formalizing + versioning it, not
 inventing it. **Sources of truth:** `web/static/apps/chat.js` payload construction
-(~L264–283) and system lines (~L105); `hub.go` event switch (~L253);
+(~L264–283) and system lines (~L105); `internal/messenger/hub.go` event switch (~L253);
 `ios/LChat/Models.swift` `MessagePayload`.
 
 **Encrypted message payload (inside the blob):**
@@ -249,7 +249,7 @@ inventing it. **Sources of truth:** `web/static/apps/chat.js` payload constructi
 - **Reactions are NOT in the blob** — they're separate `react`/`unreact` frames,
   keyed (message id, emoji, user), folded onto the message at render time.
 
-**Wire events (`hub.go`):** `msg` (blob; may be `ephemeral` for private command
+**Wire events (`internal/messenger/hub.go`):** `msg` (blob; may be `ephemeral` for private command
 replies), `edit` (blob, editedAt), `delete` (messageId), `react` / `unreact`,
 `typing` (ephemeral relay-only), plus `active` / `ping` (presence/keepalive).
 
@@ -260,7 +260,7 @@ lines carry their own `actions[]` chips.
 **Versioning:** stamp `v` and define a compat policy. Unknown type/field →
 graceful fallback (dev-phase: fall back to the webview for that thread rather than
 render wrong). Confirm the exact `react` frame shape (is the emoji encrypted?) from
-`hub.go` + `chat.js` before implementing reactions.
+`internal/messenger/hub.go` + `chat.js` before implementing reactions.
 
 ## Crypto: spec is a follow-up (separate task)
 

@@ -116,36 +116,53 @@ fortunes.
 Single static Go binary; the frontend and a pure-Go SQLite engine are compiled
 in, so deploy is one file (no cgo).
 
-- `main.go` — routes (all wired in `Server.handler()` so tests exercise the real
+🤖 The Go code follows the usual module layout: the command lives in
+`cmd/lchat` (it picks a subcommand, or runs one space), and everything else
+is an `internal/` package named for what it does. The two big ones are
+`internal/messenger` (one space's chat server, the files below) and
+`internal/fleet` (everything that runs the boxes: bootstrap, the router,
+add-instance and friends, deploys and the auto-updater, controld, the
+activator, the mesh, relocation; each `lchat <verb>` is a `fleet.Run…`).
+Commands that belong to a package live with it (`lchat bot` in
+`internal/bot`, `lchat cloud` in `internal/cloud`, `lchat try` in
+`internal/tunnel`, …). The module root holds only `embed.go`, the files the
+binary carries (`lchat.Web`, `lchat.Changelog`, `lchat.AppGuide`); `go:embed`
+can't reach a parent directory, so `deploy/embed.go` and `web/status/embed.go`
+do the same beside their files. Every package has a doc comment, so
+`go list -f '{{.ImportPath}}: {{.Doc}}' ./...` is the map. Shared helpers
+(`envvar`, `httpjson`, `cli`, `tokens`, `dnsname`, `envfile`, `listener`)
+are called directly; don't reintroduce one-line wrappers.
+
+- `internal/messenger/server.go` — routes (all wired in `Server.handler()` so tests exercise the real
   router via `httptest`), HTTP handlers, bootstrap. Reads `LCHAT_ADMIN_TOKEN`,
   `LCHAT_DB`, `ADDR` from env.
-- `db.go` — SQLite (WAL, `modernc.org/sqlite`), all tables + queries. Migrations
+- `internal/messenger/db.go` — SQLite (WAL, `modernc.org/sqlite`), all tables + queries. Migrations
   are additive `CREATE TABLE IF NOT EXISTS`, so deploying over existing data is
   safe.
-- `hub.go` — WebSocket fan-out (`coder/websocket`). Handles `msg` (incl.
+- `internal/messenger/hub.go` — WebSocket fan-out (`coder/websocket`). Handles `msg` (incl.
   relay-only ephemeral frames) / `edit` / `delete` / `typing`; ignores unknown
   types (e.g. the client keepalive `ping`). Reactions are not a frame type —
   they ride inside encrypted message events, folded client-side.
-- `miniapps.go` — the mini-app server surface: scheduled "future messages"
+- `internal/messenger/miniapps.go` — the mini-app server surface: scheduled "future messages"
   (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
   and per-thread encrypted state snapshots with optimistic versioning.
   **Authoring guide: `web/static/apps/README.md`** — read it before writing or
   changing a mini-app.
-- `memberapps.go` — **member apps**: apps members build by asking a bot
+- `internal/messenger/memberapps.go` — **member apps**: apps members build by asking a bot
   ("build me a habit tracker"). Unlike admin-installed custom apps, member-app
   code is USER CONTENT: stored as an instance-key-encrypted blob and executed
   only inside an opaque-origin sandboxed iframe (`/app-sandbox` +
   `web/static/sandbox.js`/`sandbox-frame.js`) — no network, no keys, no parent
   DOM. The bot's builder is `internal/bot/appbuild.go`; authoring rules
   `docs/building-member-apps.md`; design + trust model `docs/member-apps.md`.
-- `memberbots.go` — **member bots**: the other axis from member apps —
+- `internal/messenger/memberbots.go` — **member bots**: the other axis from member apps —
   autonomous, scheduled agents members create by asking ("send me a news
   summary every morning"). A bot is a **charter** (persona + schedule + task),
   stored as an instance-key-encrypted blob exactly like a member app and run
   unattended by the sidecar's charter host (`internal/bot/charter.go`,
   `botbuild.go`, `task.go`, `chartersched.go`). Design + trust model
   `docs/member-bots.md`.
-- `spacethread.go` — **space-wide apps**: the hidden, all-members "space
+- `internal/messenger/spacethread.go` — **space-wide apps**: the hidden, all-members "space
   thread" backing apps installed *for the whole space* (`places` including
   `"space"`) — one shared instance per app, its commands available in every
   chat. Implicit
@@ -153,7 +170,7 @@ in, so deploy is one file (no cgo).
   instance key, and the install registry is `spaceapps.add/remove` fold events
   in its log — the server never learns which apps. Design + trust model
   `docs/space-apps.md`.
-- `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
+- `internal/messenger/push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
 - The **bot sidecar** (Eleven; the Claude bot is retired): a separate headless process
   that is just another E2EE member; holds bot private keys + the model
   provider's key (`docs/ai-providers.md`), outbound-only, runs on any machine
@@ -162,7 +179,7 @@ in, so deploy is one file (no cgo).
   (`internal/bot`), no Node runtime. `agent/` is the **Node
   reference implementation, kept on purpose** (a runnable example + the wire-format
   illustration the Go tests pin against) — don't delete it or let it rot.
-- `hooks.go` — **incoming webhooks** (#610): the admin-managed registry of
+- `internal/messenger/hooks.go` — **incoming webhooks** (#610): the admin-managed registry of
   webhook definition blobs (opaque to the server) behind the webhook-ingest
   sidecar — the bot sidecar's inverse. `lchat hooks run` (`internal/fleet/addhooks.go`,
   `internal/hooks/`) serves `in.<host>` behind the router and turns inbound
@@ -183,7 +200,7 @@ in, so deploy is one file (no cgo).
   `elevenmessenger.com`; `/l/<host>` live-checks the target (SSRF-guarded fetch
   of its own `/api/version`, cached in memory, no database) before
   redirecting. A subcommand of this binary, not a separate sibling service
-  like push/home — see `links.go` for the message-permalink tokens it fronts.
+  like push/home — see `internal/messenger/links.go` for the message-permalink tokens it fronts.
 - `internal/fleet/controld.go` / `internal/cloud` — self-serve space creation on a
   router box: a root-only local control daemon that executes `add-instance` (with
   a capacity cap), and the public, unprivileged provisioner in front of it (caller
@@ -196,33 +213,6 @@ in, so deploy is one file (no cgo).
   and the router wakes/sleeps instance processes on demand. The running half
   of the planet-scale design: `docs/planet-scale.md`.
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
-- 🤖 **Leaving the root package.** The root holds too much, so code that
-  doesn't need the messenger's `*Server` is moving into `internal/` packages
-  named for what they do, one PR per group. The shared helpers went first:
-  `internal/buildinfo` (the build id, stamped by `deploy/build-linux.sh`),
-  `envvar`, `httpjson`, `listener`, `cli`, `tokens`, `dnsname` and `envfile`.
-  Everything calls them directly (`envvar.Or`, `httpjson.Write`, `cli.Die`,
-  `tokens.Hash`); the root's old one-line wrappers are gone.
-  Moved so far: `internal/blobstore` (attachment bytes on disk or S3, with
-  `blobstoretest.FakeS3` for tests), `internal/unfurl` (link previews),
-  `internal/fetch` (the fetch service), `internal/ratelimit` (the per-key
-  token bucket), `internal/links` (the links redirector and short invite
-  links), `internal/aasa` (the Apple app ids), `internal/registry` (the
-  router's route table), `internal/release` (release channels, the
-  signed manifest, the bake window), `internal/certs` (the DNS-01 wildcard
-  and the cert cache), `internal/dnsprovider` (DNSimple and Route53
-  record writers), `internal/stripe` (Stripe signatures and limits),
-  `internal/usage` (the AI-usage report format), `internal/setupinvite`
-  (the first-admin invite minter), `internal/controlapi` (the control
-  daemon's wire contract) and `internal/cloud` (the cloud provisioner:
-  creation, billing, the meter, the reaper, demos and donations) and
-  `internal/fleet` (everything that runs the boxes: bootstrap, the router,
-  add-instance and friends, deploys and the auto-updater, controld, the
-  activator, the mesh, relocation; each `lchat <verb>` is a `fleet.Run…`
-  that `main` dispatches to). The
-  sidecar commands live with their packages: `lchat bot` in `internal/bot`,
-  `lchat agents` in `internal/agents`, `lchat hooks run` in `internal/hooks`,
-  `lchat try`, `lchat relay` and `lchat tunnel` in `internal/tunnel`.
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as
@@ -230,7 +220,7 @@ in, so deploy is one file (no cgo).
   module imports there, so a returning browser skips ~90 revalidations.
   The page's own `<script type="module">` entry files stay on `/static/`,
   so only ever import one by its absolute `/static/X.js` path
-  (`static.go`, `internal/staticetag/versioned.go`,
+  (`internal/messenger/static.go`, `internal/staticetag/versioned.go`,
   `test/static-entries.test.mjs`). Home does the same under `/v/<hash>/`
   (`home/static.go`; its `/s/` is the invite page), with its import map
   allowed by CSP hash and its modulepreload links moved to the versioned
@@ -330,7 +320,7 @@ Frontend module layout:
   fragment).
 - `onboardingui.js` — one Eleven: the scripted setup/welcome conversations +
   the quick forms, bridging the flow engine into the chat app.
-- `billingui.js` — paid access levels + billing (subscriptions.go): the tier
+- `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier
   list load/render, per-tier key unwrap, and member subscribe/cancel/resume/
   change/portal calls. The verbs newchat/groupactions use stay in the seam.
 - `store.js` — the local message store (#457): IndexedDB cache of RAW server
@@ -530,7 +520,7 @@ open with the note itself) carry the 🤖 on their first line.
   `changelog/<date>-<slug>.md` (one file per change — parallel PRs never
   conflict). Entries are embedded in the binary and served at `/api/changelog`;
   the server announces new ones after a deploy — a push to the space's admins
-  plus the Admin app's update stream (announce.go) — so write
+  plus the Admin app's update stream (internal/messenger/announce.go) — so write
   them for members, not developers. **Native Mac/iOS changes: hold the entry
   until the release is minted.** The changelog announces on the next *server*
   deploy, but a Mac/iOS change only reaches members once a build is actually
@@ -664,8 +654,8 @@ When working on this project, Claude agents will automatically load memory from 
 ## Build & test
 
 ```sh
-go build -o lchat .          # or: CGO_ENABLED=0 go build ./...
-go test ./...                # db_test, handlers_test, unfurl_test (httptest)
+go build -o lchat ./cmd/lchat   # or: CGO_ENABLED=0 go build ./...
+go test ./...                # internal/messenger's db/handlers tests (httptest), fleet, …
 npm test                     # node test/{crypto,ui,format,event-vectors}.test.mjs
 node --check web/static/shell.js   # JS isn't run by tests; syntax-check edits
 

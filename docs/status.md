@@ -389,7 +389,7 @@ started (refunds and payouts excluded — it's gross income, not net cash).
 
 `connect` is spaces selling to their own members through Stripe Connect
 (in-space subscriptions charge directly on the space admin's connected
-account, with an application fee to the platform — `subscriptions.go`).
+account, with an application fee to the platform — `internal/messenger/subscriptions.go`).
 Those charges never appear in the two reads above, so the fee list is the
 window: `commission_month_cents` sums this month's application-fee amounts
 (the platform's actual income from these sales), and `gmv_month_cents` sums

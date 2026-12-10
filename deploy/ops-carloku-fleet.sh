@@ -440,7 +440,7 @@ install)
 
 blobs-on)
   # Every space on a router box writes new uploads to S3, and each one's
-  # migration sweep (server: blobmigrate.go) copies its pre-flip disk uploads
+  # migration sweep (server: internal/messenger/blobmigrate.go) copies its pre-flip disk uploads
   # across at its next start. lchat env set --all restarts awake spaces (a
   # blip) and leaves hibernating ones to pick it up when they next wake.
   [ -n "$BOX" ] || die "usage: fleet blobs-on --box <ssh alias> [--apply]"

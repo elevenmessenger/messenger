@@ -18,7 +18,7 @@ import (
 // with. The stock identity is catalog-available so Eleven's roster baseline
 // sees the joined members (docs/bots.md). Eleven is the only one now: the
 // Announcer is retired (the server announces its own release notes,
-// announce.go), and so is Claude (Eleven answers general questions too).
+// internal/messenger/announce.go), and so is Claude (Eleven answers general questions too).
 type IdentitySpec struct {
 	InviteVar, SessionVar, SessionFile, Label, Desc string
 }

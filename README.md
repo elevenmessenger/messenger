@@ -68,7 +68,7 @@ see Trade-offs.)
 ## Run it
 
 ```sh
-go run .                 # listens on :1747, creates lchat.db
+go run ./cmd/lchat       # listens on :1747, creates lchat.db
 ```
 
 On first start it prints an **admin link** containing your admin token —
@@ -92,8 +92,8 @@ The frontend and the SQLite engine are compiled in (pure-Go SQLite, no cgo),
 so deployment is one file:
 
 ```sh
-go build -o lchat .          # native
-GOOS=linux GOARCH=amd64 go build -o lchat .   # cross-compile for a Linux box
+go build -o lchat ./cmd/lchat          # native
+GOOS=linux GOARCH=amd64 go build -o lchat ./cmd/lchat   # cross-compile for a Linux box
 ```
 
 See **[Deploy](#deploy)** for how to run it in production — a self-hosted router
@@ -206,7 +206,7 @@ The minimal path for one chat, if you'd rather run your own proxy: build, copy u
 and terminate TLS with Caddy or nginx.
 
 ```sh
-GOOS=linux GOARCH=amd64 go build -o lchat .
+GOOS=linux GOARCH=amd64 go build -o lchat ./cmd/lchat
 scp lchat you@server:/srv/lchat/
 LCHAT_DB=/srv/lchat/lchat.db ADDR=:1747 ./lchat     # via a systemd unit in practice
 ```
@@ -345,20 +345,28 @@ CI yet — exercise it against a throwaway instance.
 ## Layout
 
 ```
-main.go            HTTP routing, handlers, admin bootstrap, //go:embed
-db.go              SQLite: config, invites, messages (ciphertext only)
-hub.go             WebSocket fan-out hub + message ingest
-miniapps.go        mini-apps: scheduled messages + per-thread encrypted state
-push.go            Web Push (self-hosted VAPID); apns.go = central APNs relay client
-internal/unfurl    OpenGraph link previews (SSRF-guarded fetch + cache)
-internal/fleet     running the boxes: bootstrap, the router, add-instance /
-                   deploy / rollback, versioned deploys, the auto-updater,
-                   controld, hibernation, the mesh
-internal/registry  the router's route table (hosts, sockets, versions, flags)
-internal/release   release channels, signed manifest, supply-chain bake window
-internal/certs     DNS-01 wildcard certs + the shared certificate cache
-internal/dnsprovider  DNSimple / Route53 record writers (ACME TXT, relocation A)
-internal/cloud     the cloud provisioner: space creation, billing, meter, reaper
+cmd/lchat              the lchat command: picks a subcommand, or runs one space
+internal/messenger     one space's chat server: HTTP API, WebSocket hub, SQLite
+                       store (ciphertext only), push, mini-apps, member apps/bots
+internal/fleet         running the boxes: bootstrap, the router, add-instance /
+                       deploy / rollback, the auto-updater, controld,
+                       hibernation (the activator), the mesh, relocation
+internal/cloud         the cloud provisioner: space creation, billing, meter, reaper
+internal/bot           the bot sidecar (`lchat bot run`): Eleven, Claude, member bots
+internal/hooks         the webhook-ingest sidecar (`lchat hooks run`)
+internal/tunnel        `lchat try`, `lchat relay` and the tunnel gateway
+internal/fetch         the public-web fetch service (unfurl + signed image proxy)
+internal/links         the 11ch.at short-link redirector
+internal/registry      the router's route table (hosts, sockets, versions, flags)
+internal/release       release channels, signed manifest, supply-chain bake window
+internal/certs         DNS-01 wildcard certs + the shared certificate cache
+internal/e2ee          the Go mirror of web/static/crypto.js
+internal/…             smaller shared pieces, each named for what it does
+                       (`go list ./internal/...`; every package has a doc comment)
+embed.go               the files the binary carries: web/, changelog/, the app guide
+home/ push/ broker/    the sibling services (home server, APNs relay, OAuth broker)
+status/                the public status site; eleven/ is the terminal client
+deploy/                box scripts, systemd units and `./deploy/ops`
 web/pages/*.html       chat / join / admin pages
 web/static/crypto.js   Web Crypto (encrypt/decrypt JSON + bytes, key wrap/unwrap)
 web/static/shell.js    chat page host: sidebar, thread list, WebSocket, keys, uploads

@@ -201,7 +201,7 @@ Honest remaining work — the eventual-consistency plumbing the CRDT leaves us:
   edge B *now*, not at anti-entropy time — so edges want fast push to each other,
   not only periodic reconciliation.
 - **Server-side watermarks.** Read-marks are already forward-only max-wins
-  (CRDT-friendly). Scheduled future-messages (the sweep goroutine, `miniapps.go`)
+  (CRDT-friendly). Scheduled future-messages (the sweep goroutine, `internal/messenger/miniapps.go`)
   need one edge to own the timer or idempotent delivery. A handful of these, each
   solvable.
 - **Cost.** N copies of the data and gossip traffic — a real but bounded price.

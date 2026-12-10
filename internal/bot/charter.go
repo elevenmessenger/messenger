@@ -218,7 +218,7 @@ func (r *Runtime) fetchCharter(id string, instKey []byte) (*Charter, error) {
 
 // putCharter encrypts and stores a charter, recording the owner so it's
 // theirs to manage even though the host stored it (the agent-sets-owner
-// pattern, memberbots.go).
+// pattern, internal/messenger/memberbots.go).
 func (r *Runtime) putCharter(id string, c *Charter, instKey []byte) error {
 	blob, err := e2ee.EncryptJSON(instKey, c)
 	if err != nil {

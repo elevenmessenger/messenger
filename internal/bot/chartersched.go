@@ -3,7 +3,7 @@ package bot
 // The charter scheduler: how member bots act on their own clock, with no new
 // server surface. The server's existing scheduled-message queue is the alarm:
 // the charter host encrypts a bot.tick under its own SELF-THREAD key and asks
-// the server to deliver it at the due moment (miniapps.go). Delivery arrives
+// the server to deliver it at the due moment (internal/messenger/miniapps.go). Delivery arrives
 // as an ordinary msg frame, handleTyped routes it here, the charter's task
 // runs, and the next occurrence is re-armed. Because the queue is server-side,
 // alarms survive sidecar restarts for free — every connect (and a slow
@@ -148,7 +148,7 @@ func earliestCharterDue(live map[string]*Charter, now time.Time) int64 {
 }
 
 // reportCharterDue posts the earliest charter run to the instance
-// (POST /api/charter-next-due, memberbots.go). Best-effort — a failed report
+// (POST /api/charter-next-due, internal/messenger/memberbots.go). Best-effort — a failed report
 // costs promptness on the next hibernated occurrence (the instance wakes for
 // a member request instead), never correctness — and it rides r.client's
 // marked transport like every sidecar request, so it stamps no activity.

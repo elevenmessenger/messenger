@@ -79,7 +79,7 @@ type addInstanceOpts struct {
 	// no billing surface and show nothing.
 	Entitlement string
 	// GroupName seeds the space's display name (LCHAT_GROUP_NAME → the instance
-	// names itself at first boot; main.go applySeededName). The create flow asks
+	// names itself at first boot; internal/messenger/server.go applySeededName). The create flow asks
 	// for the name up front, so a provisioned space greets its admin by name
 	// instead of as "lchat". Seed-only: an already-named space ignores it.
 	GroupName  string
@@ -260,7 +260,7 @@ func materializeInstance(reg *registry.Registry, route registry.Route, token str
 	// build); and the ready row + router reload below (or no request can ever
 	// reach the host to wake it). What a hibernating instance must NOT have is
 	// a unit holding the socket — the instance refuses to clobber a live
-	// listener (listener.Open() in main.go), so a running unit would turn every wake
+	// listener (listener.Open() in internal/messenger/server.go), so a running unit would turn every wake
 	// into "socket already in use". No DB is created either: the first wake
 	// finds no replica in S3 and boots fresh. And there's no health check here
 	// because nothing runs yet — the public-readiness probe below is the first
@@ -967,7 +967,7 @@ func RunHibernate(args []string) {
 //  2. Stop + disable the unit — BEFORE the reload, because once the route is
 //     activator-managed the first wake's child must be able to bind the
 //     socket, and the instance refuses to clobber a live listener (listener.Open()
-//     in main.go): a still-running unit would turn every wake into "socket
+//     in internal/messenger/server.go): a still-running unit would turn every wake into "socket
 //     already in use" 503s. This opens the one unavoidable gap — the socket
 //     is dead until the wake in step 4 — and requests in it ride the router's
 //     13s dial-retry window, the same shape as a deploy restart. Disable (not

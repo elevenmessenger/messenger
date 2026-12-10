@@ -278,7 +278,7 @@ func (c *Client) deliver(threadID string, id int64, blob string) {
 	}
 }
 
-// serverThread is the /api/threads wire entry (db.go Thread).
+// serverThread is the /api/threads wire entry (internal/messenger/db.go Thread).
 type serverThread struct {
 	ID       string   `json:"id"`
 	Kind     string   `json:"kind"`

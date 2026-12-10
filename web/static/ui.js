@@ -59,7 +59,7 @@ export function appSchemeFrom(raw) {
 
 // 🤖 Where the native apps come from — the ONE place the web names them
 // (Eleven's welcome points here; the server's own copy of the TestFlight link
-// is defaultAppStoreURL in main.go, behind the join page's "Get the app").
+// is defaultAppStoreURL in internal/messenger/server.go, behind the join page's "Get the app").
 // Public links: the iPhone/iPad app is a public TestFlight beta; the Mac app
 // is the notarised DMG attached to the latest release of the public
 // elevenmessenger/releases repo (the stable "latest/download" path, so the

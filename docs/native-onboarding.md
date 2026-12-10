@@ -30,9 +30,9 @@ advertise it:
   the setup-invite shape; the member/DM and add-device shapes are small
   extensions (below).
 - **Every instance already serves the AASA.** `GET
-  /.well-known/apple-app-site-association` (main.go `serveAASA`) matches
+  /.well-known/apple-app-site-association` (internal/messenger/server.go `serveAASA`) matches
   `/join/*` for the iOS app id on **every** instance, tested in
-  `handlers_test.go`. The server side of universal links shipped long ago.
+  `internal/messenger/handlers_test.go`. The server side of universal links shipped long ago.
 - **`inviteLink(fromOpenedURL:)` + `parseJoinLink`** (LChatCore) still parse
   both the custom scheme (`elevenmessenger://add?url=…` — the join page's
   "Open in Eleven" button) and raw https join links.

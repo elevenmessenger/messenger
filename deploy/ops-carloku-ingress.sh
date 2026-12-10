@@ -254,7 +254,7 @@ timings() {  # <host> <ip> → "connect tls ttfb total" medians in ms over RUNS 
   done
   printf '%s %s %s %s\n' "$(printf '%s' "$C" | median)" "$(printf '%s' "$T" | median)" "$(printf '%s' "$F" | median)" "$(printf '%s' "$A" | median)"
 }
-# ws_probe <host> <ip>: an upgrade on the app's websocket path (hub.go, GET
+# ws_probe <host> <ip>: an upgrade on the app's websocket path (internal/messenger/hub.go, GET
 # /ws). Without a member token the app itself answers 403 "invalid invite" —
 # which proves the upgrade headers crossed the edge and reached the app. With
 # CARLOKU_INGRESS_WS_TOKEN_FILE (a device token, 0600, never argv) it holds a

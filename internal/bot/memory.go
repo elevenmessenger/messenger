@@ -4,7 +4,7 @@ package bot
 // keep about them, with the member holding every key. Design: docs/eleven-memory.md.
 //
 // The trust model does the heavy lifting: memory lives in the "memory" slot
-// of the DM thread's state store (miniapps.go), encrypted under the DM's
+// of the DM thread's state store (internal/messenger/miniapps.go), encrypted under the DM's
 // thread key — so it is E2EE to exactly the two participants, per
 // relationship (your memory with Eleven is not your memory with Claude), and
 // the server holds only ciphertext. And it is the MEMBER's data: the web

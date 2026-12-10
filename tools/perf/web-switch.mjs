@@ -3,7 +3,7 @@
 // in the web app, per theme? (docs/performance.md § The web app)
 //
 // Self-contained and hermetic: builds nothing (pass a binary, or it uses
-// ./lchat — `go build -o lchat .` first), starts a throwaway server on a free
+// ./lchat — `go build -o lchat ./cmd/lchat` first), starts a throwaway server on a free
 // port with a temp DB, seeds a heavy-ish space THROUGH THE REAL PROTOCOL
 // (members with encrypted profile photos, several long group chats), signs a
 // headless Chromium in, then for each theme switches between the chats and

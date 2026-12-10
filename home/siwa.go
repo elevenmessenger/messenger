@@ -20,7 +20,7 @@ package main
 // Apple's stable team-scoped sub never touches the store in the clear. The
 // pepper (LCHAT_HOME_SIWA_PEPPER) must be DURABLE: unlike the session key it
 // keys accounts, so there is no ephemeral fallback — unset means SiwA is off.
-// Verification is hand-rolled (split/decode/RSA-verify, the apns.go style)
+// Verification is hand-rolled (split/decode/RSA-verify, the internal/apns/apns.go style)
 // rather than a JWT dependency — and since #1112 that hand-rolled verifier is
 // the shared OIDC core in oidc.go (verifyIDToken + jwksCache), with Apple's
 // row supplying only its issuer check. Apple deliberately keeps its own

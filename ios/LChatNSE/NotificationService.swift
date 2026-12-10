@@ -2,7 +2,7 @@ import LChatCore
 import UserNotifications
 
 // The E2EE half of push: the APNs payload carries only the ciphertext blob and
-// thread id (apns.go) — this extension decrypts it ON DEVICE with the thread key
+// thread id (internal/messenger/apns.go) — this extension decrypts it ON DEVICE with the thread key
 // the app parked in the shared keychain (SharedThreadKeys) and rewrites the
 // placeholder "New message" banner into the real sender + text. If anything is
 // missing (no key yet, undecryptable, dev build without the shared keychain

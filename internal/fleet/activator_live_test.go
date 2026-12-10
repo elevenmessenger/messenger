@@ -10,7 +10,7 @@ package fleet
 // `go test ./...` stays green without AWS credentials. Run it with:
 //
 //	eval "$(aws configure export-credentials --profile eleven-dev --format env)"
-//	LCHAT_TEST_S3_BUCKET=<bucket> go test -run TestActivatorLiveHibernation -v .
+//	LCHAT_TEST_S3_BUCKET=<bucket> go test -run TestActivatorLiveHibernation -v ./internal/fleet
 
 import (
 	"bytes"

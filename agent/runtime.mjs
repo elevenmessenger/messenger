@@ -565,7 +565,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     }
     // Ignore reactions/edits/deletes/typing, and — crucially — ephemeral frames:
     // relay-only presence traffic (the chat app's "…is typing" beat, live cursors)
-    // arrives as `type:"msg"` with no id (see hub.go), so the type check alone lets
+    // arrives as `type:"msg"` with no id (see internal/messenger/hub.go), so the type check alone lets
     // it through. Without this a DM bot (replyTrigger "always") answers every beat.
     if (f.type !== "msg" || !f.thread_id || f.ephemeral) return;
     if (!keys.has(f.thread_id)) await loadThreads(); // a thread we were just added to

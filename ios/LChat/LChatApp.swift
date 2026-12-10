@@ -859,7 +859,7 @@ struct RootView: View {
         }
     }
 
-    // A tapped "What's new" banner (the release-notes push, announce.go). The
+    // A tapped "What's new" banner (the release-notes push, internal/messenger/announce.go). The
     // payload carries no thread id — the Admin thread's name rides encrypted, so
     // the server can't address it — so resolve locally: open the CURRENT space's
     // Admin app-thread if it has one, else just land in the app. The banner

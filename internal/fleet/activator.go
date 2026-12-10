@@ -29,7 +29,7 @@ package fleet
 // schedules live in blobs the server can't read — the former honest gap. It's
 // closed by charter-wake registration: the sidecar reports its earliest
 // charter run to the instance (POST /api/charter-next-due), the instance folds
-// it into GET /api/next-due (combineNextDue, miniapps.go), and the due-time
+// it into GET /api/next-due (combineNextDue, internal/messenger/miniapps.go), and the due-time
 // index below wakes for it like any scheduled delivery — no activator changes.
 // The hardened dedicated-sidecar tier (bot keys off-box) stays a non-goal here.
 //
@@ -46,7 +46,7 @@ package fleet
 // over the socket, admin-gated) and records it in the registry (routes.next_due
 // — persisted so it survives router restarts); the sweeper wakes any sleeping
 // host whose time has arrived, with no client request. Once up, the instance's
-// own scheduler (miniapps.go runScheduler, a 5s tick) delivers, and the normal
+// own scheduler (internal/messenger/miniapps.go runScheduler, a 5s tick) delivers, and the normal
 // idle window puts it back to sleep — which re-records the NEXT due time, so
 // the cycle maintains itself. Worst-case lateness ≈ one activator sweep
 // interval (≤30s) + spawn + one scheduler tick (≤5s).
@@ -1327,7 +1327,7 @@ func waitHealthyCtx(ctx context.Context, socket string, timeout time.Duration) e
 }
 
 // childProc is a spawned instance: SIGTERM starts the instance's own graceful
-// drain (main.go's shutdown path); SIGKILL only if it overstays.
+// drain (internal/messenger/server.go's shutdown path); SIGKILL only if it overstays.
 type childProc struct {
 	cmd  *exec.Cmd
 	done chan struct{}

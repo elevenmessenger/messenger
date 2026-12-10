@@ -99,7 +99,7 @@ Why this split, in order of weight:
 
 ## Implementation shape
 
-- `subscriptions.go` already has the seam: `PayProvider` is an interface and
+- `internal/messenger/subscriptions.go` already has the seam: `PayProvider` is an interface and
   "adding a provider never touches the state machine." `stripePlatform`
   (managed) lands beside `stripeConnect` (BYO). Normalized `SubEvent`s feed
   the same `applySubEvent`.

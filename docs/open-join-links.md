@@ -1,6 +1,6 @@
 # 🤖 Open join links — a knock, not a key
 
-Status: **built** — slices 1, 2 and 4 on the web (server API in `joinlinks.go` and `joinauto.go`; the knock page; the Admin app's links, queue, recent joins and the "anyone with the link" choice), and slice 3 natively (`LChatCore/JoinKnock.swift`; iOS and Mac add-from-link sheets). Still open: a pending request riding the member's Eleven account.
+Status: **built** — slices 1, 2 and 4 on the web (server API in `internal/messenger/joinlinks.go` and `internal/messenger/joinauto.go`; the knock page; the Admin app's links, queue, recent joins and the "anyone with the link" choice), and slice 3 natively (`LChatCore/JoinKnock.swift`; iOS and Mac add-from-link sheets). Still open: a pending request riding the member's Eleven account.
 
 ## Goal
 
@@ -9,7 +9,7 @@ a newsletter, a Discord bio, or a sign on the wall) that anyone can use to ask
 to join. This is familiar from WhatsApp/Signal group links and Discord/Slack
 invite links, and today's invites can't do it: every invite is **single-use**
 and minted for **one** named person (`docs/invite-redesign.md`,
-`claimKeyInvite` in `db.go`).
+`claimKeyInvite` in `internal/messenger/db.go`).
 
 We have to do it without breaking the one rule: a compromised server gets
 nothing.
@@ -98,7 +98,7 @@ already does the rest:
   `POST /api/instance-key`). A newcomer without a copy calls
   `POST /api/instance-key/nudge` to prompt the holders who are online.
 - Default groups are open groups, and their keys reach members via `open_key`
-  wrapped under the instance key (`joinOpenThread` in `db.go`). So once a joiner
+  wrapped under the instance key (`joinOpenThread` in `internal/messenger/db.go`). So once a joiner
   has the instance key, they can open the default groups too.
 
 One gap in that path matters here. Holders only wrap to people in their own
@@ -221,7 +221,7 @@ the intro, which goes through `LChatCore` the same as the web.
    client's chain on a verified mesh hop. On the legacy router fleet,
    mesh-forwarded and relay knocks share one bucket (every hop re-stamps the
    header). That fleet is being retired rather than fixed, and the per-link
-   brake still applies there (`knockBucket` in `joinlinks.go`).
+   brake still applies there (`knockBucket` in `internal/messenger/joinlinks.go`).
 3. iOS, then Mac parity.
    🤖 **Built.** `/ask` is in the app links (`serveAASA`), and an ask link
    opens the same add-from-link sheet as an invite. `LChatCore/JoinKnock.swift`
@@ -238,7 +238,7 @@ the intro, which goes through `LChatCore` the same as the web.
 4. Auto-approve: the per-link `approval = 'auto'` policy on the server, the
    seat-cap fallback (including teaching the instance its paid seat count), and
    the plain-language warning in the Admin app. No sidecar change is needed.
-   🤖 **Built** (`joinauto.go`). A link's approval is `manual` or `auto`;
+   🤖 **Built** (`internal/messenger/joinauto.go`). A link's approval is `manual` or `auto`;
    `auto` is refused (409 `no_bot`) unless a vetted bot with a device holds
    the space key (`hasKeyGrantingBot`), and a knock on an auto link is let in
    only while that still holds and the paid seats (`LCHAT_PAID_SEATS`, written

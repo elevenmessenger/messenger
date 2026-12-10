@@ -12,7 +12,7 @@ import UIKit
 // with no copied properties writes NO EXIF/GPS, exactly like the web's canvas
 // round-trip. Pure ImageIO/CoreGraphics, so it runs on both platforms.
 public let maxImageDim = 2048.0            // shell.js MAX_IMAGE_DIM
-public let maxUploadBytes = 25 << 20       // shell.js MAX_UPLOAD (matches main.go)
+public let maxUploadBytes = 25 << 20       // shell.js MAX_UPLOAD (matches internal/messenger/server.go)
 public let maxVideoUploadBytes = 50 << 20  // shell.js MAX_VIDEO_UPLOAD
 
 /// Downscale + re-encode an image for upload. Returns the JPEG bytes and the

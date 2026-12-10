@@ -39,7 +39,7 @@ coexist — so member apps get a cage instead of a vetting step.
 3. **Deploy.** The bot — an ordinary E2EE member holding its own wrapped copy
    of the instance key — encrypts `{ source, manifest }` under that key and
    `PUT`s the blob to `/api/member-apps/{id}` with its member token
-   (`memberapps.go`). The id is random; the server learns nothing but
+   (`internal/messenger/memberapps.go`). The id is random; the server learns nothing but
    (id, author, size, time). `apps_changed` broadcasts and clients reload.
 4. **Launch.** At boot the client fetches the list, decrypts each blob with
    the instance key, validates the manifest, and registers a **proxy app**
@@ -86,7 +86,7 @@ The proxy's `render` mounts:
   a null origin: no cookies, no localStorage/IndexedDB of the instance
   origin (where the session token and private key live), no DOM access to
   the parent page, no popups, no top navigation.
-- **Own CSP, not the page's.** `/app-sandbox` is a real page (memberapps.go)
+- **Own CSP, not the page's.** `/app-sandbox` is a real page (internal/messenger/memberapps.go)
   served with `default-src 'none'; connect-src 'none'; script-src
   '<sha256>' 'unsafe-eval'; img-src data: blob:; style-src 'unsafe-inline';
   frame-src 'none'; form-action 'none'`. No fetch/XHR/WebSocket/beacon to
@@ -153,7 +153,7 @@ closed app still accumulates events safely (they queue in `pend`, fold on
 next open). Scheduled events and `notice` pushes ride the normal wire paths
 untouched.
 
-## Server surface (`memberapps.go`)
+## Server surface (`internal/messenger/memberapps.go`)
 
 | route | gate | notes |
 |---|---|---|
@@ -247,7 +247,7 @@ Three capabilities cross the sandbox boundary by running the app's untrusted
 logic in the frame and letting the host act on the (validated) result:
 
 - **`../format.js`** — the pure text helpers are bundled *ahead of* the runtime
-  into the one `/app-sandbox` module (memberapps.go `sandboxBundle`), so a
+  into the one `/app-sandbox` module (internal/messenger/memberapps.go `sandboxBundle`), so a
   member app's `import { richTokens } from "../format.js"` resolves with no
   extra fetch. The CSP hash covers the whole bundle.
 - **Slash commands** — the manifest carries command *metadata* (names, for the

@@ -54,7 +54,7 @@ export let tierKeys = {}; // tier id -> CryptoKey
 export let tierKeyB64 = {}; // tier id -> raw base64url (kept to wrap for others)
 export let pendingJoinThread = null; // the DM a fresh invite created — the welcome conversation offers it at the end
 export const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
-export const MAX_UPLOAD = 25 * 1024 * 1024; // matches the default upload cap (main.go)
+export const MAX_UPLOAD = 25 * 1024 * 1024; // matches the default upload cap (internal/messenger/server.go)
 
 export function setSession(v) { session = v; }
 export function setRoster(v) { roster = v; }

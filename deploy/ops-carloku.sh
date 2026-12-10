@@ -64,11 +64,11 @@ command -v "$CARLOS_BIN" >/dev/null || die "the carlos CLI is required: brew ins
 C=(--account "$ACCOUNT" --app "$APP")
 
 # Which Go package an app ships, and how a deploy proves its process runs the
-# new build. Spaces (and the lchat-mode services, which run the root binary
+# new build. Spaces (and the lchat-mode services, which run the lchat binary
 # with LCHAT_SERVICE set in their bundle) report it at /api/version; the
 # sibling services answer GET /healthz with "ok <build>" — the same path their
 # apps are created with as --build-probe (ops carloku service app).
-PKG=. PROBE=version
+PKG=./cmd/lchat PROBE=version
 case "$APP" in
   eleven-push)    PKG=./push;   PROBE=healthz ;;
   eleven-home)    PKG=./home;   PROBE=healthz ;;
@@ -91,7 +91,7 @@ ASSETS=()
 case "$APP" in
   eleven-home) ASSETS=(--assets /v/) ;;
   *-bots) ;;
-  *) if [ "$PKG" = . ] && [ "$PROBE" = version ]; then ASSETS=(--assets /s/); fi ;;
+  *) if [ "$PKG" = ./cmd/lchat ] && [ "$PROBE" = version ]; then ASSETS=(--assets /s/); fi ;;
 esac
 running_build() {  # running_build <host> — the build the process itself reports
   if [ "$PROBE" = healthz ]; then
@@ -207,7 +207,7 @@ bots)
     exit 0
   fi
   TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-  (cd "$root" && go build -o "$TMP/lchat" .)
+  (cd "$root" && go build -o "$TMP/lchat" ./cmd/lchat)
   inv_eleven="$("$TMP/lchat" bot invite -base "https://$SPACE" Eleven)"
   carlos env set "${B[@]}" "LCHAT_SPACE_DOMAIN=$domain"
   carlos secrets set "${B[@]}" "LCHAT_ELEVEN_INVITE_$key=$inv_eleven" \

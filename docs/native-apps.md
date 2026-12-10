@@ -48,7 +48,7 @@ none of it requires server changes (see "What the server provides" below).
 into the binary (statically imported, `shell.js`). Admin-installed **custom
 apps** are plaintext JS: discovered via public `GET /api/apps` →
 `{apps:[{name,url}]}`, served at `/static/apps-custom/<name>`
-(`customapps.go`). **Member apps** are user content: instance-key-encrypted
+(`internal/messenger/customapps.go`). **Member apps** are user content: instance-key-encrypted
 blobs from `GET /api/member-apps`, executed only inside the opaque-origin
 sandbox (`/app-sandbox`, `sandbox.js` / `sandbox-frame.js`). All three tiers
 register through one `defineApp()` into one in-page registry (`apps.js`), and

@@ -18,7 +18,7 @@ self-provisioning bug).
 ## The gap today
 
 The onboarding toggles are real gates — `bots_enabled` 403s new-agent creation
-(`main.go`) and member-bot charters (`memberbots.go`); `ai_enabled` is a
+(`internal/messenger/server.go`) and member-bot charters (`internal/messenger/memberbots.go`); `ai_enabled` is a
 genuine kill-switch the sidecar honors on every reconnect
 (`internal/bot/brain.go`, via `GET /api/bot-config`). But a freshly
 provisioned `<sqid>.11ch.at` space has **no sidecar and no model key**, so

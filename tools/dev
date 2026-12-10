@@ -658,12 +658,12 @@ const commands = {
   // table's hop recorder names anything that moves a revealed chat
   // (tools/perf/mac-switch.mjs, RealSwitchTests).
   "test macswitch": () => {
-    run("go", ["build", "-o", "lchat", "."], { env: goEnv() });
+    run("go", ["build", "-o", "lchat", "./cmd/lchat"], { env: goEnv() });
     run("node", [path.join(REPO_ROOT, "tools", "perf", "mac-switch.mjs"), ...cmdArgs]);
   },
 
   "perf web": () => {
-    run("go", ["build", "-o", "lchat", "."], { env: { ...process.env, GOTOOLCHAIN: "auto" } });
+    run("go", ["build", "-o", "lchat", "./cmd/lchat"], { env: { ...process.env, GOTOOLCHAIN: "auto" } });
     run("node", [path.join(REPO_ROOT, "tools", "perf", "web-switch.mjs"), ...cmdArgs]);
   },
 

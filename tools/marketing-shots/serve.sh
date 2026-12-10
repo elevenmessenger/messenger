@@ -30,7 +30,7 @@ KEEP=0
 # Build the binary from THIS worktree if it's missing (or --rebuild).
 if [ ! -x "$ROOT/lchat" ] || [ "${1:-}" = "--rebuild" ]; then
   echo "serve: building lchat from this worktree…"
-  GOTOOLCHAIN=auto go build -o "$ROOT/lchat" .
+  GOTOOLCHAIN=auto go build -o "$ROOT/lchat" ./cmd/lchat
 fi
 
 # Refuse to trample another process on the port.

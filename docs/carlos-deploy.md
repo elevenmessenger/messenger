@@ -91,7 +91,7 @@ A CARLOS **binary app** must:
   socket).
 
 Eleven already had `-socket` and `-db` — they are how the instance router
-fronts an instance. `/healthz` was added for CARLOS (`main.go`,
+fronts an instance. `/healthz` was added for CARLOS (`internal/messenger/server.go`,
 `getHealthz`): untokened, body `ok`, touches no database, so it reports on
 the process and never on the space.
 

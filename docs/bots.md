@@ -410,7 +410,7 @@ Implications:
 ## Discovery under the connections-only roster
 
 Members now see `connections(userID)` = self + people they share a thread with —
-**not** the full directory (`db.go` `connections()`). A new bot shares no thread,
+**not** the full directory (`internal/messenger/db.go` `connections()`). A new bot shares no thread,
 so it would be invisible. Bots therefore **cannot ride the roster** for
 discovery.
 
@@ -542,7 +542,7 @@ notes into every group it was added to — is retired. The app now announces its
 own updates with **no bot in the loop**, so it works on instances that run no
 sidecar at all: on startup the server diffs its embedded changelog against a
 watermark and notifies the space's **admins** (a Web Push / APNs banner,
-`announce.go`), and the notes live in the **Admin app's update stream** (a
+`internal/messenger/announce.go`), and the notes live in the **Admin app's update stream** (a
 read-only chat view). Members no longer see release notes in their groups —
 updates are the admins' concern.
 

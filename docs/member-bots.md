@@ -42,7 +42,7 @@ document (persona + schedule + task + where output goes) that the member owns:
 ```
 
 The charter is encrypted under the **instance key** and stored in the server's
-`member_bots` table (`memberbots.go`) exactly like a member app's
+`member_bots` table (`internal/messenger/memberbots.go`) exactly like a member app's
 `{source, manifest}` blob: the server learns `(random id, author, owner,
 size, times)` and nothing else — not the bot's name, schedule, sources, or
 prompt. Ownership follows the member-app pattern verbatim: an **agent** may
@@ -59,7 +59,7 @@ One identity in the existing sidecar — **Eleven** when present, elected in
 - keeps one **alarm** pending per live charter, using the server's existing
   scheduled-message queue as the clock (`internal/bot/chartersched.go`): a
   `bot.tick` payload encrypted under the host's **self-thread** key,
-  delivered by the ordinary sweep (`miniapps.go`). No human thread carries
+  delivered by the ordinary sweep (`internal/messenger/miniapps.go`). No human thread carries
   tick traffic, nobody else can ring the alarms, alarms survive restarts
   (the queue is server-side), and reconcile (on connect + a slow ticker)
   heals lost or stale ones;
@@ -148,7 +148,7 @@ the bot's thread — the member's history — stays.
 
 ## What the server gained (deliberately little)
 
-One table + three routes (`memberbots.go`), mirroring member apps. Everything
+One table + three routes (`internal/messenger/memberbots.go`), mirroring member apps. Everything
 else rides surfaces the server already had: the schedule queue, self/group
 threads, encrypted thread names, `POST /api/messages`. The tick, the charter,
 the digest, the card — all ciphertext.
@@ -157,12 +157,12 @@ the digest, the card — all ciphertext.
 
 - `internal/bot`: charter/schedule validation + occurrence maths, fetch SSRF
   + allowlist, feed discovery, card normalization (vector-pinned).
-- Root: `bot_botbuild_test.go` drives the whole pipeline against the real
+- Root: `internal/messenger/bot_botbuild_test.go` drives the whole pipeline against the real
   router with a scripted model — create_bot → discovery → dry run (with a
   thinking block, pinning the echo-thinking-intact fix) → stored charter →
   dedicated thread → persona-named first edition with card → armed alarm;
   and the autonomous loop — tick delivered → task run → post → re-arm.
-  `memberbots_test.go` pins the ownership gates.
+  `internal/messenger/memberbots_test.go` pins the ownership gates.
 - Web: `test/cards.test.mjs` (+ `test/event-vectors/cards.json`); native:
   `CardVectorTests.swift` reads the same vectors.
 
