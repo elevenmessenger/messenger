@@ -14,6 +14,7 @@
 // a logged warning): single-process deployments — the self-hoster default —
 // keep working with zero config, and ceremonies just don't survive a restart,
 // which is exactly what the old in-memory map gave them.
+
 package main
 
 import (

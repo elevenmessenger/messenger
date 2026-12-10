@@ -38,6 +38,7 @@
 // This is not cryptographic revocation: a removed device that copied the DEK
 // can still open blobs sealed under it until the DEK rotates (option C, a
 // separate follow-up). It signs the device out and makes the apps forget.
+
 package main
 
 import (

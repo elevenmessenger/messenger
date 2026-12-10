@@ -28,6 +28,7 @@
 // requests are short-lived and single-use, a restart simply means asking
 // again, and the ciphertext never touches disk. If home ever runs
 // replicated, move this map into the store.
+
 package main
 
 import (

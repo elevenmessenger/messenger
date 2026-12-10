@@ -9,6 +9,7 @@
 // Secret values never ride argv (visible in `ps`/shell history): `set` reads a
 // hidden prompt, a pipe, or --from-file. `get` prints the raw value to stdout
 // for command substitution; everything else prints to stderr.
+
 package main
 
 import (
