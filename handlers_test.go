@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"lchat/internal/blobstore"
+
 	"github.com/coder/websocket"
 )
 
@@ -3189,3 +3191,8 @@ func TestStaticAssetsRevalidateWithETag(t *testing.T) {
 		t.Fatalf("revalidation: status %d, want 304", res.StatusCode)
 	}
 }
+
+// blobPath points tests at the default disk store's file for a blob id —
+// test-only sugar (asserting bytes really live on disk / were unlinked).
+// Production code goes through db.blobs and must not assume bytes are files.
+func (db *DB) blobPath(id string) string { return db.blobs.(*blobstore.Disk).Path(id) }

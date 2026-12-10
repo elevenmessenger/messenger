@@ -3105,7 +3105,7 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	// commit under the id only once it's fully written, so a partial/aborted
 	// upload is never served. The sha256 rides the same pass — it's the
 	// integrity anchor the blob mirror/audit sweeps verify against (#992).
-	blob, err := s.db.blobs.create()
+	blob, err := s.db.blobs.Create()
 	if err != nil {
 		log.Printf("upload: blob create: %v", err)
 		httpError(w, http.StatusInternalServerError, "storage error")
@@ -3114,23 +3114,23 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	hasher := sha256.New()
 	size, err := io.Copy(io.MultiWriter(blob, hasher), r.Body)
 	if err != nil {
-		blob.abort()
+		blob.Abort()
 		// MaxBytesReader trips here when the body exceeds the cap.
 		httpError(w, http.StatusRequestEntityTooLarge, "file too large")
 		return
 	}
 	if size == 0 {
-		blob.abort()
+		blob.Abort()
 		httpError(w, http.StatusBadRequest, "empty upload")
 		return
 	}
 	// Re-check the quota against the real size now we have it.
 	if total, err := s.db.blobBytesTotal(); err == nil && total+size > s.blobQuota {
-		blob.abort()
+		blob.Abort()
 		httpError(w, http.StatusInsufficientStorage, "storage full")
 		return
 	}
-	if err := blob.commit(id); err != nil {
+	if err := blob.Commit(id); err != nil {
 		log.Printf("upload: blob commit %s: %v", id, err)
 		httpError(w, http.StatusInternalServerError, "storage error")
 		return
@@ -3139,7 +3139,7 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	// with its thread / when the referencing message is deleted. Optional: avatar
 	// uploads carry no thread.
 	if err := s.db.recordBlob(id, r.URL.Query().Get("thread"), size, hex.EncodeToString(hasher.Sum(nil))); err != nil {
-		_ = s.db.blobs.remove(id)
+		_ = s.db.blobs.Remove(id)
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -3165,7 +3165,7 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 	// Store-backed (all new blobs): stream from the store. ServeContent gives
 	// Range support + conditional requests for free (matters for large video),
 	// and never loads the whole blob into RAM.
-	if f, _, modTime, err := s.db.blobs.open(id); err == nil {
+	if f, _, modTime, err := s.db.blobs.Open(id); err == nil {
 		defer f.Close()
 		http.ServeContent(w, r, "", modTime, f)
 		return
