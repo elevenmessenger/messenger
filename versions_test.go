@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"lchat/internal/release"
 )
 
 // withTempOpt points optDir at a fresh temp dir for a test and restores it after,
@@ -35,13 +37,13 @@ func TestValidVersion(t *testing.T) {
 	ok := []string{"abc123", "v1.2.3", "test-scroll", "dev", "a_b.c-d"}
 	bad := []string{"", ".", "..", "a/b", "with space", "semi;colon", "../etc"}
 	for _, v := range ok {
-		if !validVersion(v) {
-			t.Errorf("validVersion(%q) = false, want true", v)
+		if !release.ValidVersion(v) {
+			t.Errorf("release.ValidVersion(%q) = false, want true", v)
 		}
 	}
 	for _, v := range bad {
-		if validVersion(v) {
-			t.Errorf("validVersion(%q) = true, want false", v)
+		if release.ValidVersion(v) {
+			t.Errorf("release.ValidVersion(%q) = true, want false", v)
 		}
 	}
 }

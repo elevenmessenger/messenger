@@ -21,11 +21,12 @@ import (
 
 	"lchat/internal/buildinfo"
 	"lchat/internal/registry"
+	"lchat/internal/release"
 )
 
 // The box-side auto-updater: `lchat update run`, fired hourly by
 // lchat-update.timer (root — it stages binaries and restarts units, like
-// lchat-control). One pass reads the signed channel feed (release.go), asks
+// lchat-control). One pass reads the signed channel feed (internal/release), asks
 // each instance what its admin chose (GET /api/update-prefs over the unix
 // socket — instances are sandboxed and can't update themselves), then
 // downloads/stages/applies per those prefs, reusing the exact deploy dance
@@ -61,8 +62,8 @@ func writeManifestStamp(t time.Time) error {
 
 // fetchReleaseManifestFrom downloads and signature-verifies the channel feed
 // from one URL.
-func fetchReleaseManifestFrom(url string) (*releaseManifest, error) {
-	pub, err := releasePubKey()
+func fetchReleaseManifestFrom(url string) (*release.Manifest, error) {
+	pub, err := release.PubKey()
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +80,7 @@ func fetchReleaseManifestFrom(url string) (*releaseManifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	return verifyReleaseManifest(pub, raw)
+	return release.Verify(pub, raw)
 }
 
 // fetchReleaseManifest reads the channel feed, falling back to the S3 mirror
@@ -94,9 +95,9 @@ func fetchReleaseManifestFrom(url string) (*releaseManifest, error) {
 // every fallback logs loudly. Shared with the instance-side availability
 // checker (updatecheck.go), where no stamp file exists and so only outright
 // primary failure falls back.
-func fetchReleaseManifest(url string) (*releaseManifest, error) {
+func fetchReleaseManifest(url string) (*release.Manifest, error) {
 	m, err := fetchReleaseManifestFrom(url)
-	base := releaseMirrorURL
+	base := release.MirrorURL
 	if base == "" {
 		return m, err
 	}
@@ -105,7 +106,7 @@ func fetchReleaseManifest(url string) (*releaseManifest, error) {
 	if err == nil && !stale {
 		return m, nil
 	}
-	murl := mirrorManifestURL(base)
+	murl := release.MirrorManifestURL(base)
 	mm, merr := fetchReleaseManifestFrom(murl)
 	switch {
 	case err != nil && merr != nil:
@@ -137,8 +138,7 @@ type updatePrefs struct {
 	// skips it entirely (pin beats channel). How a canary declares itself.
 	Pin string `json:"pin"`
 	// Major, when set, keeps the instance on that major version: minors and
-	// patches follow the channel, a head whose semver crosses the major is
-	// held (majorHold, release.go).
+	// patches follow, a head crossing the major is held (release.MajorHold).
 	Major string `json:"major"`
 }
 
@@ -146,7 +146,7 @@ type updatePrefs struct {
 // too old to have the endpoint 404s — that means the defaults (on/on/edge),
 // which is exactly how a pre-feature fleet adopts auto-updating.
 func fetchUpdatePrefs(socket string) (updatePrefs, error) {
-	defaults := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: defaultChannel}
+	defaults := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: release.DefaultChannel}
 	client := unixHTTPClient(socket)
 	resp, err := client.Get("http://lchat/api/update-prefs")
 	if err != nil {
@@ -163,14 +163,14 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&p); err != nil {
 		return defaults, err
 	}
-	if !validChannel(p.Channel) {
-		p.Channel = defaultChannel
+	if !release.ValidChannel(p.Channel) {
+		p.Channel = release.DefaultChannel
 	}
-	p.Channel = followedChannel(p.Channel)
-	if !validVersion(p.Pin) {
+	p.Channel = release.FollowedChannel(p.Channel)
+	if !release.ValidVersion(p.Pin) {
 		p.Pin = "" // a garbled pin must not freeze anything silently
 	}
-	if !validMajor(p.Major) {
+	if !release.ValidMajor(p.Major) {
 		p.Major = "" // same rule as the pin
 	}
 	return p, nil
@@ -186,7 +186,7 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 // is the failure that matters. A skipped host converges on the pass after
 // its first wake leaves a warm local DB.
 func hibernatingPrefs(host string) (updatePrefs, error) {
-	p := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: defaultChannel}
+	p := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: release.DefaultChannel}
 	path := filepath.Join(instanceDataDir, host+".db")
 	if _, err := os.Stat(path); err != nil {
 		return p, err
@@ -216,7 +216,7 @@ func hibernatingPrefs(host string) (updatePrefs, error) {
 		return v, true, nil
 	}
 	// Same semantics as the instance's own readers: booleans default ON when
-	// absent, an unrecognised channel falls back to defaultChannel, a garbled pin
+	// absent, an unrecognised channel falls back to release.DefaultChannel, a garbled pin
 	// must not freeze anything silently.
 	if v, ok, err := get("update_auto"); err != nil {
 		return p, err
@@ -230,17 +230,17 @@ func hibernatingPrefs(host string) (updatePrefs, error) {
 	}
 	if v, ok, err := get("update_channel"); err != nil {
 		return p, err
-	} else if ok && validChannel(v) {
-		p.Channel = followedChannel(v)
+	} else if ok && release.ValidChannel(v) {
+		p.Channel = release.FollowedChannel(v)
 	}
 	if v, ok, err := get("update_pin"); err != nil {
 		return p, err
-	} else if ok && validVersion(v) {
+	} else if ok && release.ValidVersion(v) {
 		p.Pin = v
 	}
 	if v, ok, err := get("update_major"); err != nil {
 		return p, err
-	} else if ok && validMajor(v) {
+	} else if ok && release.ValidMajor(v) {
 		p.Major = v
 	}
 	return p, nil
@@ -313,8 +313,8 @@ func downloadBinaryToTemp(url, sha, ver string) (string, error) {
 // identical on both paths, so a mirror serving the wrong bytes only ever
 // causes a refusal. Returns the temp path; the caller stages it and removes
 // the temp.
-func downloadReleaseBinary(e releaseEntry) (string, error) {
-	url, sha, ok := e.forArch(updaterArch)
+func downloadReleaseBinary(e release.Entry) (string, error) {
+	url, sha, ok := e.ForArch(updaterArch)
 	if !ok {
 		// An arm64 box facing a pre-arm64 release: skip, never install the
 		// wrong arch. The next release publishes both and the box catches up.
@@ -325,8 +325,8 @@ func downloadReleaseBinary(e releaseEntry) (string, error) {
 		return path, nil
 	}
 	murl := ""
-	if releaseMirrorURL != "" {
-		murl = mirrorBinaryURL(releaseMirrorURL, url)
+	if release.MirrorURL != "" {
+		murl = release.MirrorBinaryURL(release.MirrorURL, url)
 	}
 	if murl == "" {
 		return "", err
@@ -341,7 +341,7 @@ func downloadReleaseBinary(e releaseEntry) (string, error) {
 
 // ensureVersionStaged makes a manifest entry's binary available in the version
 // store, downloading it if needed. Idempotent across hosts in one pass.
-func ensureVersionStaged(e releaseEntry) error {
+func ensureVersionStaged(e release.Entry) error {
 	if _, err := os.Stat(versionBinPath(e.Version)); err == nil {
 		return nil
 	}
@@ -357,9 +357,9 @@ func ensureVersionStaged(e releaseEntry) error {
 // tests drive it directly (die()-free: per-host problems log and continue —
 // an unreachable instance must not strand the rest of the fleet unchecked).
 // ignoreBake is the local, root-only override of the supply-chain bake window
-// (bake.go) — deliberately never a publisher-side flag.
+// (internal/release) — deliberately never a publisher-side flag.
 func updatePass(reg *registry.Registry, unitTmpl string, dryRun, ignoreBake bool) error {
-	m, err := fetchReleaseManifest(releaseManifestURL)
+	m, err := fetchReleaseManifest(release.ManifestURL)
 	if err != nil {
 		// No feed is a normal state (the releases repo may not exist yet, or
 		// the box is offline) — never an error exit the timer would flap on.
@@ -377,11 +377,11 @@ func updatePass(reg *registry.Registry, unitTmpl string, dryRun, ignoreBake bool
 	}
 	// Tick the bake clock: record every channel head this box hasn't seen at
 	// that head before, so the supply-chain window is measured from the box's
-	// own first sighting, never a feed timestamp (bake.go). Dry runs compute
+	// own first sighting, never a feed timestamp (internal/release). Dry runs compute
 	// eligibility but persist nothing.
 	bake := loadFirstSeen()
-	if bake.observe(m, time.Now()) && !dryRun {
-		if err := bake.save(); err != nil {
+	if bake.Observe(m, time.Now()) && !dryRun {
+		if err := bake.Save(); err != nil {
 			return fmt.Errorf("record bake clock: %v", err)
 		}
 	}
@@ -435,11 +435,11 @@ func updatePass(reg *registry.Registry, unitTmpl string, dryRun, ignoreBake bool
 		if cur == e.Version {
 			continue // up to date — stay quiet on the hourly tick
 		}
-		if hold := majorHold(prefs.Major, e); hold != "" {
+		if hold := release.MajorHold(prefs.Major, e); hold != "" {
 			fmt.Printf("  %s: %s\n", rt.Host, hold)
 			continue
 		}
-		if hold := bakeHold(bake, prefs.Channel, e.Version, ignoreBake, time.Now()); hold != "" {
+		if hold := release.BakeHold(bake, prefs.Channel, e.Version, ignoreBake, time.Now()); hold != "" {
 			fmt.Printf("  %s: %s (%s) is %s — apply now: lchat deploy %s --version %s\n",
 				rt.Host, e.Version, prefs.Channel, hold, rt.Host, e.Version)
 			continue
@@ -510,11 +510,11 @@ func updatePass(reg *registry.Registry, unitTmpl string, dryRun, ignoreBake bool
 		if cur == e.Version {
 			continue // up to date — stay quiet on the hourly tick
 		}
-		if hold := majorHold(prefs.Major, e); hold != "" {
+		if hold := release.MajorHold(prefs.Major, e); hold != "" {
 			fmt.Printf("  %s: %s\n", rt.Host, hold)
 			continue
 		}
-		if hold := bakeHold(bake, prefs.Channel, e.Version, ignoreBake, time.Now()); hold != "" {
+		if hold := release.BakeHold(bake, prefs.Channel, e.Version, ignoreBake, time.Now()); hold != "" {
 			fmt.Printf("  %s: %s (%s) is %s — apply now: lchat deploy %s --version %s\n",
 				rt.Host, e.Version, prefs.Channel, hold, rt.Host, e.Version)
 			continue
@@ -582,7 +582,7 @@ func updatePass(reg *registry.Registry, unitTmpl string, dryRun, ignoreBake bool
 // bake window as every instance binary.
 //
 // LCHAT_CONTROL_CHANNEL (in the unit's /data/update.env) picks the channel;
-// defaultChannel (edge) is the default — the sibling services ride this
+// release.DefaultChannel (edge) is the default — the sibling services ride this
 // channel too, and a fix to home or push waiting out stable's 72h bake is the
 // release pain edge-by-default removed. A box that wants its trust plane to
 // take new builds last sets "stable" here; "off" disables self-update. The
@@ -622,13 +622,13 @@ func updatePass(reg *registry.Registry, unitTmpl string, dryRun, ignoreBake bool
 // lchat-control that verifies the loose binary and reverts to .prev on doubt);
 // that's deferred because it touches the ingress start path, which we don't
 // want a timer-adjacent change to destabilise.
-func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, poisoned map[string]bool, dryRun, ignoreBake bool) error {
+func controlSelfUpdate(m *release.Manifest, bake *release.FirstSeen, poisoned map[string]bool, dryRun, ignoreBake bool) error {
 	if buildinfo.Version == "dev" {
 		// An unstamped (local or test) build has no place in the channel order:
 		// updating it would clobber what the operator hand-runs.
 		return nil
 	}
-	channel := followedChannel(envOr("LCHAT_CONTROL_CHANNEL", defaultChannel))
+	channel := release.FollowedChannel(envOr("LCHAT_CONTROL_CHANNEL", release.DefaultChannel))
 	if channel == "off" {
 		return nil
 	}
@@ -654,7 +654,7 @@ func controlSelfUpdate(m *releaseManifest, bake *firstSeenState, poisoned map[st
 		fmt.Printf("update: skipping control update to %s — it failed a health check on an instance this pass\n", e.Version)
 		return nil
 	}
-	if hold := bakeHold(bake, channel, e.Version, ignoreBake, time.Now()); hold != "" {
+	if hold := release.BakeHold(bake, channel, e.Version, ignoreBake, time.Now()); hold != "" {
 		fmt.Printf("update: control binary %s -> %s: %s\n", buildinfo.Version, e.Version, hold)
 		return nil
 	}
@@ -910,7 +910,7 @@ func waitControlHealthy(wantBuild string, timeout time.Duration) error {
 // exec). Without this, hourly edge updates would grow /opt/lchat/versions
 // without bound on a box that enforces a free-disk floor. Leftover crashed
 // downloads are swept too.
-func gcVersions(reg *registry.Registry, m *releaseManifest, keepExtra []string) {
+func gcVersions(reg *registry.Registry, m *release.Manifest, keepExtra []string) {
 	keep := map[string]bool{buildinfo.Version: true}
 	for _, v := range keepExtra {
 		keep[v] = true
@@ -1071,7 +1071,7 @@ func runUpdatePin(args []string, pin bool) {
 				die("update pin: %s has no live version — pass one explicitly", host)
 			}
 		}
-		if !validVersion(ver) {
+		if !release.ValidVersion(ver) {
 			die("update pin: invalid version %q", ver)
 		}
 	}
@@ -1101,7 +1101,7 @@ func runUpdateMajor(args []string) {
 	major := strings.TrimSpace(fs.Arg(1))
 	if major == "clear" {
 		major = ""
-	} else if major == "" || !validMajor(major) {
+	} else if major == "" || !release.ValidMajor(major) {
 		die("update major: pass a major version number, or `clear` to follow everything")
 	}
 	reg, err := registry.Open(*registryPath)
@@ -1176,7 +1176,7 @@ func runUpdateStatus(args []string) {
 	if err != nil {
 		die("update: %v", err)
 	}
-	m, merr := fetchReleaseManifest(releaseManifestURL)
+	m, merr := fetchReleaseManifest(release.ManifestURL)
 	bake := loadFirstSeen()
 
 	if *probe {
@@ -1216,12 +1216,12 @@ func runUpdateStatus(args []string) {
 				switch {
 				case e.Version == cur:
 					avail += " (current)"
-				case majorHold(major, e) != "":
+				case release.MajorHold(major, e) != "":
 					avail += " (held by major pin " + major + ")"
-				case bakeDelays[channel] > 0:
+				case release.BakeDelays[channel] > 0:
 					// Status reads the bake clock without ticking it — only an
 					// update pass observes. An unticked head shows as held too.
-					if at, ok := bake.bakeEligibleAt(channel, e.Version); !ok {
+					if at, ok := bake.EligibleAt(channel, e.Version); !ok {
 						avail += " (held — bake starts on the next update pass)"
 					} else if time.Now().Before(at) {
 						avail += " (held until " + at.UTC().Format("2006-01-02 15:04 MST") + ")"

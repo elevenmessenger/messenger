@@ -208,7 +208,9 @@ in, so deploy is one file (no cgo).
   `blobstoretest.FakeS3` for tests), `internal/unfurl` (link previews),
   `internal/fetch` (the fetch service), `internal/ratelimit` (the per-key
   token bucket), `internal/links` (the links redirector and short invite
-  links) and `internal/aasa` (the Apple app ids).
+  links), `internal/aasa` (the Apple app ids), `internal/registry` (the
+  router's route table) and `internal/release` (release channels, the
+  signed manifest, the bake window).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as

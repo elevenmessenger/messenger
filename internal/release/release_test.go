@@ -1,4 +1,4 @@
-package main
+package release
 
 import (
 	"crypto/ed25519"
@@ -12,11 +12,11 @@ import (
 	"time"
 )
 
-func testManifest() *releaseManifest {
-	return &releaseManifest{
+func testManifest() *Manifest {
+	return &Manifest{
 		Schema:      1,
 		GeneratedAt: time.Now().UTC(),
-		Channels: map[string]releaseEntry{
+		Channels: map[string]Entry{
 			"edge": {
 				Version: "abc1234",
 				URL:     "https://github.com/elevenmessenger/releases/releases/download/server-abc1234/lchat-linux-amd64",
@@ -37,11 +37,11 @@ func TestReleaseManifestSignVerifyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrapper, err := signReleaseManifest(priv, testManifest())
+	wrapper, err := Sign(priv, testManifest())
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
-	m, err := verifyReleaseManifest(pub, wrapper)
+	m, err := Verify(pub, wrapper)
 	if err != nil {
 		t.Fatalf("verify: %v", err)
 	}
@@ -60,17 +60,17 @@ func TestReleaseManifestSignVerifyRoundTrip(t *testing.T) {
 func TestReleaseManifestRejectsTamperAndWrongKey(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
-	wrapper, err := signReleaseManifest(priv, testManifest())
+	wrapper, err := Sign(priv, testManifest())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := verifyReleaseManifest(otherPub, wrapper); err == nil {
+	if _, err := Verify(otherPub, wrapper); err == nil {
 		t.Fatal("verified with the wrong public key")
 	}
 
 	// Flip the channel pointer inside the payload; the signature must not survive.
-	var sm signedManifest
+	var sm SignedManifest
 	if err := json.Unmarshal(wrapper, &sm); err != nil {
 		t.Fatal(err)
 	}
@@ -78,59 +78,59 @@ func TestReleaseManifestRejectsTamperAndWrongKey(t *testing.T) {
 	tampered := strings.Replace(string(payload), "abc1234", "eee6666", 1)
 	sm.Payload = base64.StdEncoding.EncodeToString([]byte(tampered))
 	rewrapped, _ := json.Marshal(sm)
-	if _, err := verifyReleaseManifest(pub, rewrapped); err == nil {
+	if _, err := Verify(pub, rewrapped); err == nil {
 		t.Fatal("verified a tampered payload")
 	}
 
-	if _, err := verifyReleaseManifest(pub, []byte(`{"payload":"","sig":""}`)); err == nil {
+	if _, err := Verify(pub, []byte(`{"payload":"","sig":""}`)); err == nil {
 		t.Fatal("verified an empty wrapper")
 	}
 }
 
 func TestValidateManifestRejectsBadEntries(t *testing.T) {
-	cases := map[string]func(*releaseManifest){
-		"unknown channel": func(m *releaseManifest) { m.Channels["nightly"] = m.Channels["edge"] },
-		"bad version":     func(m *releaseManifest) { e := m.Channels["edge"]; e.Version = "../evil"; m.Channels["edge"] = e },
-		"dev version":     func(m *releaseManifest) { e := m.Channels["edge"]; e.Version = "dev"; m.Channels["edge"] = e },
-		"http url":        func(m *releaseManifest) { e := m.Channels["edge"]; e.URL = "http://x/lchat"; m.Channels["edge"] = e },
-		"short sha256":    func(m *releaseManifest) { e := m.Channels["edge"]; e.SHA256 = "abcd"; m.Channels["edge"] = e },
-		"non-hex sha256": func(m *releaseManifest) {
+	cases := map[string]func(*Manifest){
+		"unknown channel": func(m *Manifest) { m.Channels["nightly"] = m.Channels["edge"] },
+		"bad version":     func(m *Manifest) { e := m.Channels["edge"]; e.Version = "../evil"; m.Channels["edge"] = e },
+		"dev version":     func(m *Manifest) { e := m.Channels["edge"]; e.Version = "dev"; m.Channels["edge"] = e },
+		"http url":        func(m *Manifest) { e := m.Channels["edge"]; e.URL = "http://x/lchat"; m.Channels["edge"] = e },
+		"short sha256":    func(m *Manifest) { e := m.Channels["edge"]; e.SHA256 = "abcd"; m.Channels["edge"] = e },
+		"non-hex sha256": func(m *Manifest) {
 			e := m.Channels["edge"]
 			e.SHA256 = strings.Repeat("zz", 32)
 			m.Channels["edge"] = e
 		},
-		"unknown schema":   func(m *releaseManifest) { m.Schema = 2 },
-		"zero generatedAt": func(m *releaseManifest) { m.GeneratedAt = time.Time{} },
+		"unknown schema":   func(m *Manifest) { m.Schema = 2 },
+		"zero generatedAt": func(m *Manifest) { m.GeneratedAt = time.Time{} },
 	}
 	for name, mutate := range cases {
 		m := testManifest()
 		mutate(m)
-		if err := validateManifest(m); err == nil {
+		if err := Validate(m); err == nil {
 			t.Errorf("%s: validateManifest accepted it", name)
 		}
 	}
-	if err := validateManifest(testManifest()); err != nil {
+	if err := Validate(testManifest()); err != nil {
 		t.Errorf("good manifest rejected: %v", err)
 	}
 }
 
 func TestReleaseEntryForArch(t *testing.T) {
-	both := releaseEntry{
+	both := Entry{
 		URL: "https://x/amd64", SHA256: strings.Repeat("aa", 32),
 		ARM64URL: "https://x/arm64", ARM64SHA256: strings.Repeat("bb", 32),
 	}
-	if u, s, ok := both.forArch("amd64"); !ok || u != "https://x/amd64" || s != strings.Repeat("aa", 32) {
+	if u, s, ok := both.ForArch("amd64"); !ok || u != "https://x/amd64" || s != strings.Repeat("aa", 32) {
 		t.Fatalf("amd64 = %q %q %v", u, s, ok)
 	}
-	if u, s, ok := both.forArch("arm64"); !ok || u != "https://x/arm64" || s != strings.Repeat("bb", 32) {
+	if u, s, ok := both.ForArch("arm64"); !ok || u != "https://x/arm64" || s != strings.Repeat("bb", 32) {
 		t.Fatalf("arm64 = %q %q %v", u, s, ok)
 	}
 	// A pre-arm64 entry: amd64 resolves, arm64 says "no build".
-	amdOnly := releaseEntry{URL: "https://x/amd64", SHA256: strings.Repeat("aa", 32)}
-	if _, _, ok := amdOnly.forArch("arm64"); ok {
+	amdOnly := Entry{URL: "https://x/amd64", SHA256: strings.Repeat("aa", 32)}
+	if _, _, ok := amdOnly.ForArch("arm64"); ok {
 		t.Fatal("arm64 resolved on an amd64-only entry")
 	}
-	if _, _, ok := amdOnly.forArch("riscv64"); ok {
+	if _, _, ok := amdOnly.ForArch("riscv64"); ok {
 		t.Fatal("unknown arch resolved")
 	}
 }
@@ -141,18 +141,18 @@ func TestValidateManifestChecksARM64Fields(t *testing.T) {
 	e.ARM64URL = "http://insecure.example/lchat"
 	e.ARM64SHA256 = strings.Repeat("cd", 32)
 	m.Channels["edge"] = e
-	if err := validateManifest(m); err == nil {
+	if err := Validate(m); err == nil {
 		t.Fatal("http arm64 URL accepted")
 	}
 	e.ARM64URL = "https://ok.example/lchat"
 	e.ARM64SHA256 = "short"
 	m.Channels["edge"] = e
-	if err := validateManifest(m); err == nil {
+	if err := Validate(m); err == nil {
 		t.Fatal("bad arm64 sha accepted")
 	}
 	e.ARM64SHA256 = strings.Repeat("cd", 32)
 	m.Channels["edge"] = e
-	if err := validateManifest(m); err != nil {
+	if err := Validate(m); err != nil {
 		t.Fatalf("good arm64 entry rejected: %v", err)
 	}
 }
@@ -164,7 +164,7 @@ func TestReadReleaseKeyRoundTrip(t *testing.T) {
 	if err := os.WriteFile(path, []byte(base64.StdEncoding.EncodeToString(priv.Seed())+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := readReleaseKey(path)
+	got, err := readKey(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestReadReleaseKeyRoundTrip(t *testing.T) {
 
 	bad := filepath.Join(t.TempDir(), "bad.b64")
 	os.WriteFile(bad, []byte("not-a-key\n"), 0o600)
-	if _, err := readReleaseKey(bad); err == nil {
+	if _, err := readKey(bad); err == nil {
 		t.Fatal("accepted a malformed key file")
 	}
 }
@@ -184,7 +184,7 @@ func TestReadReleaseKeyRoundTrip(t *testing.T) {
 // picks up, and rejects everything that isn't a 32-byte seed.
 func TestParseReleaseSeedFromValue(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	got, err := parseReleaseSeed(base64.StdEncoding.EncodeToString(priv.Seed())+"\n", "LCHAT_RELEASE_KEY")
+	got, err := parseSeed(base64.StdEncoding.EncodeToString(priv.Seed())+"\n", "LCHAT_RELEASE_KEY")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,14 +192,14 @@ func TestParseReleaseSeedFromValue(t *testing.T) {
 		t.Fatal("key didn't round-trip through the env value")
 	}
 	for _, bad := range []string{"", "not-a-key", base64.StdEncoding.EncodeToString([]byte("short"))} {
-		if _, err := parseReleaseSeed(bad, "LCHAT_RELEASE_KEY"); err == nil {
+		if _, err := parseSeed(bad, "LCHAT_RELEASE_KEY"); err == nil {
 			t.Fatalf("accepted %q as a seed", bad)
 		}
 	}
 }
 
 func TestBakedReleasePubKeyParses(t *testing.T) {
-	if _, err := releasePubKey(); err != nil {
+	if _, err := PubKey(); err != nil {
 		t.Fatalf("baked public key is invalid: %v", err)
 	}
 }

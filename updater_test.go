@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"lchat/internal/registry"
+	"lchat/internal/release"
 )
 
 // startFakeInstance serves /api/update-prefs + /api/version on a real unix
@@ -98,10 +99,10 @@ func startFeed(t *testing.T, binaries map[string]string) (*httptest.Server, func
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 
-	oldKey, oldURL := releasePubKeyB64, releaseManifestURL
-	releasePubKeyB64 = base64.StdEncoding.EncodeToString(pub)
-	releaseManifestURL = ts.URL + "/manifest.json"
-	t.Cleanup(func() { releasePubKeyB64, releaseManifestURL = oldKey, oldURL })
+	oldKey, oldURL := release.PubKeyB64, release.ManifestURL
+	release.PubKeyB64 = base64.StdEncoding.EncodeToString(pub)
+	release.ManifestURL = ts.URL + "/manifest.json"
+	t.Cleanup(func() { release.PubKeyB64, release.ManifestURL = oldKey, oldURL })
 
 	// Pin the box arch so feed tests are deterministic on any dev machine
 	// (an arm64 Mac would otherwise resolve the arm64 variant everywhere);
@@ -111,11 +112,11 @@ func startFeed(t *testing.T, binaries map[string]string) (*httptest.Server, func
 	t.Cleanup(func() { updaterArch = prevArch })
 
 	setChannels := func(channels map[string]string) {
-		m := &releaseManifest{Channels: map[string]releaseEntry{}}
+		m := &release.Manifest{Channels: map[string]release.Entry{}}
 		for ch, ver := range channels {
 			sum := sha256.Sum256([]byte(binaries[ver]))
 			armSum := sha256.Sum256([]byte(binaries[ver] + "@arm64"))
-			m.Channels[ch] = releaseEntry{
+			m.Channels[ch] = release.Entry{
 				Version:     ver,
 				URL:         ts.URL + "/bin/" + ver,
 				SHA256:      hex.EncodeToString(sum[:]),
@@ -124,7 +125,7 @@ func startFeed(t *testing.T, binaries map[string]string) (*httptest.Server, func
 				Semver:      feedSemvers[ver],
 			}
 		}
-		w, err := signReleaseManifest(priv, m)
+		w, err := release.Sign(priv, m)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,9 +137,9 @@ func startFeed(t *testing.T, binaries map[string]string) (*httptest.Server, func
 }
 
 // signManifestAt builds a signed wrapper with a caller-controlled
-// generated_at — signReleaseManifest always stamps now, but the mirror tests
+// generated_at — release.Sign always stamps now, but the mirror tests
 // need feeds whose relative ages are exact.
-func signManifestAt(t *testing.T, priv ed25519.PrivateKey, m *releaseManifest, at time.Time) []byte {
+func signManifestAt(t *testing.T, priv ed25519.PrivateKey, m *release.Manifest, at time.Time) []byte {
 	t.Helper()
 	m.Schema = 1
 	m.GeneratedAt = at.UTC().Truncate(time.Second)
@@ -148,7 +149,7 @@ func signManifestAt(t *testing.T, priv ed25519.PrivateKey, m *releaseManifest, a
 	}
 	b64 := base64.StdEncoding.EncodeToString(payload)
 	sig := ed25519.Sign(priv, []byte(b64))
-	w, err := json.Marshal(signedManifest{Payload: b64, Sig: base64.StdEncoding.EncodeToString(sig)})
+	w, err := json.Marshal(release.SignedManifest{Payload: b64, Sig: base64.StdEncoding.EncodeToString(sig)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,9 +160,9 @@ func signManifestAt(t *testing.T, priv ed25519.PrivateKey, m *releaseManifest, a
 // servers, restoring them after.
 func swapFeedGlobals(t *testing.T, pubB64, primaryURL, mirrorBase string) {
 	t.Helper()
-	oldKey, oldURL, oldMirror := releasePubKeyB64, releaseManifestURL, releaseMirrorURL
-	releasePubKeyB64, releaseManifestURL, releaseMirrorURL = pubB64, primaryURL, mirrorBase
-	t.Cleanup(func() { releasePubKeyB64, releaseManifestURL, releaseMirrorURL = oldKey, oldURL, oldMirror })
+	oldKey, oldURL, oldMirror := release.PubKeyB64, release.ManifestURL, release.MirrorURL
+	release.PubKeyB64, release.ManifestURL, release.MirrorURL = pubB64, primaryURL, mirrorBase
+	t.Cleanup(func() { release.PubKeyB64, release.ManifestURL, release.MirrorURL = oldKey, oldURL, oldMirror })
 }
 
 // stubSystemctl records unit restarts and leaves the "restart" to the fake
@@ -193,13 +194,13 @@ func seedInstance(t *testing.T, reg *registry.Registry, host, socket, ver string
 	}
 }
 
-// zeroBake disables the supply-chain bake window (bake.go) for tests that
+// zeroBake disables the supply-chain bake window (internal/release) for tests that
 // exercise the rest of the pipeline; bake behaviour has its own tests below.
 func zeroBake(t *testing.T) {
 	t.Helper()
-	prev := bakeDelays
-	bakeDelays = map[string]time.Duration{"edge": 0, "beta": 0, "stable": 0}
-	t.Cleanup(func() { bakeDelays = prev })
+	prev := release.BakeDelays
+	release.BakeDelays = map[string]time.Duration{"edge": 0, "beta": 0, "stable": 0}
+	t.Cleanup(func() { release.BakeDelays = prev })
 }
 
 func TestUpdatePassAppliesPerPrefs(t *testing.T) {
@@ -214,7 +215,7 @@ func TestUpdatePassAppliesPerPrefs(t *testing.T) {
 		"new1234":  "new-binary-content",
 		"beta5555": "beta-binary-content",
 	})
-	setChannels(map[string]string{"stable": "new1234", "beta": "beta5555", defaultChannel: "new1234"})
+	setChannels(map[string]string{"stable": "new1234", "beta": "beta5555", release.DefaultChannel: "new1234"})
 
 	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
@@ -300,7 +301,7 @@ func TestUpdatePassRollsBackAndPoisons(t *testing.T) {
 	t.Cleanup(func() { deployHealthTimeout = shrink })
 
 	_, setChannels := startFeed(t, map[string]string{"bad9999": "does-not-boot"})
-	setChannels(map[string]string{defaultChannel: "bad9999"})
+	setChannels(map[string]string{release.DefaultChannel: "bad9999"})
 
 	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
@@ -337,7 +338,7 @@ func TestUpdatePassRefusesReplayedManifest(t *testing.T) {
 	stubSystemctl(t)
 
 	_, setChannels := startFeed(t, map[string]string{"new1234": "x"})
-	setChannels(map[string]string{defaultChannel: "new1234"})
+	setChannels(map[string]string{release.DefaultChannel: "new1234"})
 
 	// Pretend we've already accepted a manifest from the future.
 	if err := writeManifestStamp(time.Now().Add(time.Hour)); err != nil {
@@ -358,7 +359,7 @@ func TestUpdatePassDryRunTouchesNothing(t *testing.T) {
 	calls := stubSystemctl(t)
 
 	_, setChannels := startFeed(t, map[string]string{"new1234": "content"})
-	setChannels(map[string]string{defaultChannel: "new1234"})
+	setChannels(map[string]string{release.DefaultChannel: "new1234"})
 
 	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
@@ -390,7 +391,7 @@ func TestUpdatePassStagesTheRightArch(t *testing.T) {
 	stubSystemctl(t)
 
 	_, setChannels := startFeed(t, map[string]string{"new1234": "binary-content"})
-	setChannels(map[string]string{defaultChannel: "new1234"})
+	setChannels(map[string]string{release.DefaultChannel: "new1234"})
 	// After startFeed (which pins amd64): this box is arm64.
 	updaterArch = "arm64"
 
@@ -425,16 +426,16 @@ func TestUpdatePassSkipsArchlessRelease(t *testing.T) {
 	// rather than install the wrong arch.
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		wrapper, _ := signReleaseManifest(priv, &releaseManifest{Channels: map[string]releaseEntry{
-			defaultChannel: {Version: "new1234", URL: "https://example.com/lchat", SHA256: strings.Repeat("ab", 32)},
+		wrapper, _ := release.Sign(priv, &release.Manifest{Channels: map[string]release.Entry{
+			release.DefaultChannel: {Version: "new1234", URL: "https://example.com/lchat", SHA256: strings.Repeat("ab", 32)},
 		}})
 		w.Write(wrapper)
 	}))
 	defer feed.Close()
-	oldKey, oldURL := releasePubKeyB64, releaseManifestURL
-	releasePubKeyB64 = base64.StdEncoding.EncodeToString(pub)
-	releaseManifestURL = feed.URL
-	t.Cleanup(func() { releasePubKeyB64, releaseManifestURL = oldKey, oldURL })
+	oldKey, oldURL := release.PubKeyB64, release.ManifestURL
+	release.PubKeyB64 = base64.StdEncoding.EncodeToString(pub)
+	release.ManifestURL = feed.URL
+	t.Cleanup(func() { release.PubKeyB64, release.ManifestURL = oldKey, oldURL })
 
 	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
@@ -519,7 +520,7 @@ func TestGCVersionsKeepsEverythingReferenced(t *testing.T) {
 	if err := pointLive("b.example.com", "linked1"); err != nil {
 		t.Fatal(err)
 	}
-	m := &releaseManifest{Channels: map[string]releaseEntry{"stable": {Version: "head1"}}}
+	m := &release.Manifest{Channels: map[string]release.Entry{"stable": {Version: "head1"}}}
 
 	// pinned9 is referenced only by an instance's pin (keepExtra) — a canary's
 	// branch build that no registry row or channel mentions.
@@ -649,10 +650,10 @@ func TestPinHostRefusesSilentlyIgnoredWrite(t *testing.T) {
 	}
 }
 
-// entryFor is a syntactically valid manifest entry (validateManifest passes)
+// entryFor is a syntactically valid manifest entry (release.Validate passes)
 // whose binary URL nothing in the manifest tests ever downloads.
-func entryFor(ver string) releaseEntry {
-	return releaseEntry{
+func entryFor(ver string) release.Entry {
+	return release.Entry{
 		Version: ver,
 		URL:     "https://example.com/server-" + ver + "/lchat-linux-amd64",
 		SHA256:  strings.Repeat("ab", 32),
@@ -666,7 +667,7 @@ func TestFetchManifestFallsBackToMirrorOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	good := signManifestAt(t, priv,
-		&releaseManifest{Channels: map[string]releaseEntry{"stable": entryFor("new1234")}}, time.Now())
+		&release.Manifest{Channels: map[string]release.Entry{"stable": entryFor("new1234")}}, time.Now())
 
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gone", http.StatusNotFound) // GitHub's brand-new-asset 404 window
@@ -684,7 +685,7 @@ func TestFetchManifestFallsBackToMirrorOnFailure(t *testing.T) {
 	swapFeedGlobals(t, base64.StdEncoding.EncodeToString(pub),
 		primary.URL+"/manifest.json", mirror.URL+"/releases")
 
-	m, err := fetchReleaseManifest(releaseManifestURL)
+	m, err := fetchReleaseManifest(release.ManifestURL)
 	if err != nil {
 		t.Fatalf("mirror fallback failed: %v", err)
 	}
@@ -704,7 +705,7 @@ func TestFetchManifestRejectsBadMirrorSignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	forged := signManifestAt(t, evilPriv,
-		&releaseManifest{Channels: map[string]releaseEntry{"stable": entryFor("evil999")}}, time.Now())
+		&release.Manifest{Channels: map[string]release.Entry{"stable": entryFor("evil999")}}, time.Now())
 
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
@@ -717,7 +718,7 @@ func TestFetchManifestRejectsBadMirrorSignature(t *testing.T) {
 	swapFeedGlobals(t, base64.StdEncoding.EncodeToString(pub),
 		primary.URL+"/manifest.json", mirror.URL+"/releases")
 
-	if _, err := fetchReleaseManifest(releaseManifestURL); err == nil {
+	if _, err := fetchReleaseManifest(release.ManifestURL); err == nil {
 		t.Fatal("a mirror manifest signed by the wrong key was accepted")
 	}
 }
@@ -730,9 +731,9 @@ func TestFetchManifestPrefersFresherMirrorWhenPrimaryStale(t *testing.T) {
 	}
 	now := time.Now()
 	staleFeed := signManifestAt(t, priv,
-		&releaseManifest{Channels: map[string]releaseEntry{"stable": entryFor("old1111")}}, now.Add(-2*time.Hour))
+		&release.Manifest{Channels: map[string]release.Entry{"stable": entryFor("old1111")}}, now.Add(-2*time.Hour))
 	freshFeed := signManifestAt(t, priv,
-		&releaseManifest{Channels: map[string]releaseEntry{"stable": entryFor("new1234")}}, now)
+		&release.Manifest{Channels: map[string]release.Entry{"stable": entryFor("new1234")}}, now)
 	// The box last accepted a feed newer than what the primary now serves —
 	// exactly what GitHub's stale CDN looks like right after a publish.
 	if err := writeManifestStamp(now.Add(-time.Hour)); err != nil {
@@ -750,7 +751,7 @@ func TestFetchManifestPrefersFresherMirrorWhenPrimaryStale(t *testing.T) {
 	swapFeedGlobals(t, base64.StdEncoding.EncodeToString(pub),
 		primary.URL+"/manifest.json", mirror.URL+"/releases")
 
-	m, err := fetchReleaseManifest(releaseManifestURL)
+	m, err := fetchReleaseManifest(release.ManifestURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,7 +768,7 @@ func TestFetchManifestKeepsStalePrimaryWhenMirrorNoFresher(t *testing.T) {
 	}
 	now := time.Now()
 	staleFeed := signManifestAt(t, priv,
-		&releaseManifest{Channels: map[string]releaseEntry{"stable": entryFor("old1111")}}, now.Add(-2*time.Hour))
+		&release.Manifest{Channels: map[string]release.Entry{"stable": entryFor("old1111")}}, now.Add(-2*time.Hour))
 	if err := writeManifestStamp(now); err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +783,7 @@ func TestFetchManifestKeepsStalePrimaryWhenMirrorNoFresher(t *testing.T) {
 
 	// Both stale: the primary result stands, and updatePass's replay check is
 	// what refuses it — the mirror must never mask a genuinely replayed feed.
-	m, err := fetchReleaseManifest(releaseManifestURL)
+	m, err := fetchReleaseManifest(release.ManifestURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -812,13 +813,13 @@ func mirrorBinaryFeed(t *testing.T, binaryContent, mirrorContent string) {
 	primaryMux := http.NewServeMux() // serves only the manifest; the binary path 404s
 	primary := httptest.NewServer(primaryMux)
 	t.Cleanup(primary.Close)
-	entry := releaseEntry{
+	entry := release.Entry{
 		Version: "new1234",
 		URL:     primary.URL + "/server-new1234/lchat-linux-amd64",
 		SHA256:  hex.EncodeToString(sum[:]),
 	}
 	wrapper := signManifestAt(t, priv,
-		&releaseManifest{Channels: map[string]releaseEntry{defaultChannel: entry}}, time.Now())
+		&release.Manifest{Channels: map[string]release.Entry{release.DefaultChannel: entry}}, time.Now())
 	primaryMux.HandleFunc("/manifest.json", func(w http.ResponseWriter, r *http.Request) { w.Write(wrapper) })
 
 	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

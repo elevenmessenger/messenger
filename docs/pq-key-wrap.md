@@ -217,7 +217,7 @@ weak *classically*, forgery time may be now. In order of urgency:
   used to say: it carries the wraps, the public keys and the app's
   JavaScript, so a recorder plus a curve break equals a database copy.
   Confirm hybrid X25519MLKEM768 on every edge, Carloku included.
-- **Server release signing.** Ed25519 (`release.go`) guards the fleet's
+- **Server release signing.** Ed25519 (`internal/release`) guards the fleet's
   hourly auto-update. Dual-sign with ML-DSA and require both.
 - **Tunnel claims** (`internal/tunnel/claims.go`, Ed25519): forgery steals
   a relay hostname, which is an origin. **Phrase sign-in** (`home/phrase.go`,

@@ -6,7 +6,7 @@
     "billing.go": 1025,
     "cloud_db.go": 1105,
     "cloud.go": 1038,
-    "control.go": 1701,
+    "control.go": 1699,
     "db.go": 5802,
     "home/s3store.go": 1625,
     "internal/bot/appbuild.go": 1123,

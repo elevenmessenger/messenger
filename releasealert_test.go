@@ -5,10 +5,11 @@ import (
 	"testing"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/release"
 )
 
 func TestReleaseAlertText(t *testing.T) {
-	e := releaseEntry{Version: "abc1234", Semver: "0.12.0"}
+	e := release.Entry{Version: "abc1234", Semver: "0.12.0"}
 
 	// stable + auto-update on: the safety-hold variant, semver-labelled.
 	title, body, ok := releaseAlertText("Familia", "stable", e, true, "")
@@ -29,7 +30,7 @@ func TestReleaseAlertText(t *testing.T) {
 	}
 
 	// A major hold wins over the bake copy — the admin's action is different.
-	held := releaseEntry{Version: "abc1234", Semver: "1.0.0"}
+	held := release.Entry{Version: "abc1234", Semver: "1.0.0"}
 	_, body, ok = releaseAlertText("Familia", "stable", held, true, "0")
 	if !ok || !strings.Contains(body, "major version") {
 		t.Fatalf("major-held body = %q (ok=%v)", body, ok)
@@ -51,8 +52,8 @@ func TestNoteReleaseSightings(t *testing.T) {
 	if err := s.db.setUpdateChannel("stable"); err != nil {
 		t.Fatal(err)
 	}
-	stable := func(ver, sv string) *releaseManifest {
-		return &releaseManifest{Channels: map[string]releaseEntry{"stable": {Version: ver, Semver: sv}}}
+	stable := func(ver, sv string) *release.Manifest {
+		return &release.Manifest{Channels: map[string]release.Entry{"stable": {Version: ver, Semver: sv}}}
 	}
 
 	// First sighting on the channel baselines silently.
@@ -92,8 +93,8 @@ func TestNoteReleaseSightings(t *testing.T) {
 	if err := s.db.setUpdateChannel("edge"); err != nil {
 		t.Fatal(err)
 	}
-	edge := func(ver string) *releaseManifest {
-		return &releaseManifest{Channels: map[string]releaseEntry{"edge": {Version: ver}}}
+	edge := func(ver string) *release.Manifest {
+		return &release.Manifest{Channels: map[string]release.Entry{"edge": {Version: ver}}}
 	}
 	s.noteReleaseSightings(edge("eee5555")) // baseline the edge channel
 	if alerted, _ := s.noteReleaseSightings(edge("fff6666")); alerted {

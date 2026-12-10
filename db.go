@@ -18,6 +18,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"lchat/internal/blobstore"
+	"lchat/internal/release"
 	"lchat/internal/tokens"
 	"lchat/internal/unfurl"
 )
@@ -210,13 +211,13 @@ func (db *DB) updateDownload() bool {
 func (db *DB) setUpdateDownload(on bool) error { return db.setConfig("update_download", boolStr(on)) }
 
 // updateChannel is the release channel this instance tracks; anything unset or
-// unrecognised (e.g. a channel later renamed) falls back to defaultChannel.
+// unrecognised (e.g. a channel later renamed) falls back to release.DefaultChannel.
 func (db *DB) updateChannel() string {
 	v, _, _ := db.getConfig("update_channel")
-	if !validChannel(v) {
-		return defaultChannel
+	if !release.ValidChannel(v) {
+		return release.DefaultChannel
 	}
-	return followedChannel(v)
+	return release.FollowedChannel(v)
 }
 func (db *DB) setUpdateChannel(c string) error { return db.setConfig("update_channel", c) }
 
@@ -227,21 +228,20 @@ func (db *DB) setUpdateChannel(c string) error { return db.setConfig("update_cha
 // head. Empty = not pinned; an unparseable stored value reads as unpinned.
 func (db *DB) updatePin() string {
 	v, _, _ := db.getConfig("update_pin")
-	if !validVersion(v) {
+	if !release.ValidVersion(v) {
 		return ""
 	}
 	return v
 }
 func (db *DB) setUpdatePin(v string) error { return db.setConfig("update_pin", v) }
 
-// updateMajor, when set, keeps this instance on one major version: it follows
-// its channel for minors and patches but a release whose semver crosses the
-// major is held, never auto-installed (majorHold, release.go). Empty = follow
-// everything; a garbled stored value reads as unset — like updatePin, it must
-// not freeze anything silently.
+// updateMajor, when set, keeps this instance on one major version: minors and
+// patches follow the channel, a release crossing the major is held, never
+// auto-installed (release.MajorHold). Empty = follow everything; a garbled
+// stored value reads as unset — like updatePin, it must not freeze silently.
 func (db *DB) updateMajor() string {
 	v, _, _ := db.getConfig("update_major")
-	if !validMajor(v) {
+	if !release.ValidMajor(v) {
 		return ""
 	}
 	return v

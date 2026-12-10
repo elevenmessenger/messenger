@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"lchat/internal/release"
 )
 
 // serviceTestEnv points the service-converge seams at temp doubles: a temp
@@ -58,22 +60,22 @@ func shaOf(b []byte) string {
 // serviceManifest builds a one-channel manifest whose edge head carries one
 // "connect" service binary served by the given URL, plus a bake state that
 // has already seen the head (edge bakes for 0, so recorded = eligible).
-func serviceManifest(url string, bin []byte) (*releaseManifest, *firstSeenState) {
-	m := &releaseManifest{
+func serviceManifest(url string, bin []byte) (*release.Manifest, *release.FirstSeen) {
+	m := &release.Manifest{
 		Schema:      1,
 		GeneratedAt: time.Now(),
-		Channels: map[string]releaseEntry{
+		Channels: map[string]release.Entry{
 			"edge": {
 				Version: "svcnew1",
 				URL:     url, // instance binary URL — unused by the service pass
 				SHA256:  shaOf([]byte("unused-instance-binary")),
-				Services: map[string]serviceBuild{
+				Services: map[string]release.ServiceBuild{
 					"connect": {URL: url, SHA256: shaOf(bin)},
 				},
 			},
 		},
 	}
-	bake := &firstSeenState{Channels: map[string]map[string]time.Time{
+	bake := &release.FirstSeen{Channels: map[string]map[string]time.Time{
 		"edge": {"svcnew1": time.Now().Add(-time.Hour)},
 	}}
 	return m, bake
@@ -222,7 +224,7 @@ func TestServiceUpdateFailsClosedOnUnbakedHead(t *testing.T) {
 	}
 	m, _ := serviceManifest(ts.URL+"/x", []byte("NEW"))
 	// A bake clock that has never seen the head: fail closed, nothing moves.
-	empty := &firstSeenState{Channels: map[string]map[string]time.Time{}}
+	empty := &release.FirstSeen{Channels: map[string]map[string]time.Time{}}
 	serviceBinariesUpdate(m, empty, nil, false, false)
 	if hits.Load() != 0 || len(*calls) != 0 {
 		t.Fatalf("unbaked head must hold (hits %d, calls %v)", hits.Load(), *calls)
@@ -235,10 +237,10 @@ func TestServiceUpdateIgnoresEntryWithoutServices(t *testing.T) {
 	if err := os.WriteFile(path, []byte("OLD"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	m := &releaseManifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]releaseEntry{
+	m := &release.Manifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]release.Entry{
 		"edge": {Version: "oldver12", URL: "https://example.invalid/x", SHA256: shaOf([]byte("y"))},
 	}}
-	bake := &firstSeenState{Channels: map[string]map[string]time.Time{"edge": {"oldver12": time.Now().Add(-time.Hour)}}}
+	bake := &release.FirstSeen{Channels: map[string]map[string]time.Time{"edge": {"oldver12": time.Now().Add(-time.Hour)}}}
 	serviceBinariesUpdate(m, bake, nil, false, false)
 	if len(*calls) != 0 {
 		t.Fatalf("pre-feature manifest must be a no-op, got %v", *calls)

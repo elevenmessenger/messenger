@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/release"
 )
 
 // Instance-side update awareness. The instance never applies updates itself —
@@ -18,14 +19,14 @@ import (
 //     and an old binary 404ing means "defaults" (auto-update on, stable).
 //   - Know whether its channel has something newer, so the admin console can
 //     say "a new version is available" — a periodic fetch+verify of the signed
-//     release manifest (release.go), surfaced through GET /api/admin/settings.
+//     release manifest (internal/release), surfaced through GET /api/admin/settings.
 //     A fetch failure just leaves the last result stale; nothing acts on it.
 
 // updateState is the last verified manifest fetch, guarded by mu — written by
 // the checker goroutine, read by getSettings.
 type updateState struct {
 	mu        sync.Mutex
-	manifest  *releaseManifest
+	manifest  *release.Manifest
 	checkedAt time.Time
 }
 
@@ -57,7 +58,7 @@ func (s *Server) runUpdateChecker() {
 // channel map — so an admin switching channels sees that channel's version
 // immediately, without waiting for the next fetch.
 func (s *Server) checkForUpdate() error {
-	m, err := fetchReleaseManifest(releaseManifestURL)
+	m, err := fetchReleaseManifest(release.ManifestURL)
 	if err != nil {
 		return err
 	}
@@ -89,14 +90,14 @@ func (s *Server) updateInfo() map[string]any {
 		}
 		// A major pin holding this head back is worth explaining in the console
 		// — same reason bake_hours below is served.
-		if hold := majorHold(s.db.updateMajor(), e); hold != "" {
+		if hold := release.MajorHold(s.db.updateMajor(), e); hold != "" {
 			info["major_held"] = true
 		}
-		// The channel's supply-chain bake window (bake.go), so the console can
+		// The channel's supply-chain bake window (internal/release), so the console can
 		// explain why a fresh release hasn't auto-installed yet. The instance
 		// can't see the box's bake clock — only the policy — so this is an
 		// "up to N hours" statement, never a countdown.
-		if h := bakeHours(s.db.updateChannel()); h > 0 {
+		if h := release.BakeHours(s.db.updateChannel()); h > 0 {
 			info["bake_hours"] = h
 		}
 	}

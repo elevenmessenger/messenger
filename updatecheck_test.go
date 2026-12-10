@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/release"
 )
 
 func TestUpdatePinSettings(t *testing.T) {
@@ -113,8 +114,8 @@ func TestUpdateCheckerSurfacesAvailableVersion(t *testing.T) {
 
 	// A signed manifest on a local server, trusted via a swapped-in test key.
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	wrapper, err := signReleaseManifest(priv, &releaseManifest{
-		Channels: map[string]releaseEntry{
+	wrapper, err := release.Sign(priv, &release.Manifest{
+		Channels: map[string]release.Entry{
 			"edge": {Version: "new1234", URL: "https://example.com/lchat",
 				SHA256: strings.Repeat("ab", 32), Notes: "a better build"},
 		},
@@ -127,10 +128,10 @@ func TestUpdateCheckerSurfacesAvailableVersion(t *testing.T) {
 	}))
 	defer feed.Close()
 
-	oldKey, oldURL := releasePubKeyB64, releaseManifestURL
-	releasePubKeyB64 = base64.StdEncoding.EncodeToString(pub)
-	releaseManifestURL = feed.URL
-	defer func() { releasePubKeyB64, releaseManifestURL = oldKey, oldURL }()
+	oldKey, oldURL := release.PubKeyB64, release.ManifestURL
+	release.PubKeyB64 = base64.StdEncoding.EncodeToString(pub)
+	release.ManifestURL = feed.URL
+	defer func() { release.PubKeyB64, release.ManifestURL = oldKey, oldURL }()
 
 	if err := srv.checkForUpdate(); err != nil {
 		t.Fatalf("checkForUpdate: %v", err)

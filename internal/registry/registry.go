@@ -137,11 +137,11 @@ func Open(path string) (*Registry, error) {
 	return r, nil
 }
 
-// migrate is additive (CREATE TABLE IF NOT EXISTS), like the instance schema, so
-// deploying new code over an existing registry is safe.
 // Close releases the registry's database.
 func (r *Registry) Close() error { return r.sql.Close() }
 
+// migrate is additive (CREATE TABLE IF NOT EXISTS), like the instance schema, so
+// deploying new code over an existing registry is safe.
 func (r *Registry) migrate() error {
 	if _, err := r.sql.Exec(`
 CREATE TABLE IF NOT EXISTS routes (
