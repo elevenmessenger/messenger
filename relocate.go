@@ -69,6 +69,8 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"lchat/internal/registry"
 )
 
 // storeLocation names one region's object store for a space's replica prefix.
@@ -215,7 +217,7 @@ type relocateResult struct {
 // home_region, re-fans-out the route, and optionally moves the A record. mesh
 // answers the "is the destination region live?" precondition and is beaten once
 // here for a fresh view; the actual route replication reuses fanOutMeshRoute.
-func relocate(reg *Registry, mesh *meshSvc, hc *hibernateConfig, opts relocateOpts) (*relocateResult, error) {
+func relocate(reg *registry.Registry, mesh *meshSvc, hc *hibernateConfig, opts relocateOpts) (*relocateResult, error) {
 	host := strings.ToLower(strings.TrimSpace(opts.Host))
 	if !validHost(host) {
 		return nil, fmt.Errorf("%w: %q", errInvalidHost, host)
@@ -231,7 +233,7 @@ func relocate(reg *Registry, mesh *meshSvc, hc *hibernateConfig, opts relocateOp
 		return nil, fmt.Errorf("relocate: the activator mesh is not configured (LCHAT_MESH_SELF/_DOMAINS/_TOKEN/_REGION) — placement-by-region needs it; run on a mesh box with /data/router.env sourced")
 	}
 
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +299,7 @@ func relocate(reg *Registry, mesh *meshSvc, hc *hibernateConfig, opts relocateOp
 	}
 
 	// Step 2 — flip home_region and re-fan-out the updated route to peers.
-	if err := reg.setHomeRegion(host, region); err != nil {
+	if err := reg.SetHomeRegion(host, region); err != nil {
 		return nil, fmt.Errorf("relocate: set home_region: %w", err)
 	}
 	updated := *rt
@@ -420,7 +422,7 @@ func runRelocate(args []string) {
 		die("relocate: mesh config: %v", err)
 	}
 
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("relocate: open registry: %v", err)
 	}

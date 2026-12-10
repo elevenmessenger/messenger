@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"lchat/internal/registry"
 )
 
 func TestRouterProxiesByHost(t *testing.T) {
@@ -29,11 +31,11 @@ func TestRouterProxiesByHost(t *testing.T) {
 	go backend.Serve(ln)
 	t.Cleanup(func() { backend.Close() })
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	if err := reg.upsert(Route{Host: "chat.example.com", Kind: "instance", Socket: sock}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "chat.example.com", Kind: "instance", Socket: sock}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	rt, err := newRouter(reg, nil)
@@ -56,7 +58,7 @@ func TestRouterProxiesByHost(t *testing.T) {
 	}
 
 	// A new route isn't served until reload; after reload it is (atomic swap).
-	if err := reg.upsert(Route{Host: "two.example.com", Kind: "instance", Socket: sock}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "two.example.com", Kind: "instance", Socket: sock}); err != nil {
 		t.Fatalf("upsert two: %v", err)
 	}
 	if rt.allowed("two.example.com") {
@@ -92,13 +94,13 @@ func TestRouterProxiesWebSocket(t *testing.T) {
 	go backend.Serve(ln)
 	t.Cleanup(func() { backend.Close() })
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
 	// Route the loopback host so the client reaches it without a Host override
 	// (ServeHTTP strips the port, matching "127.0.0.1").
-	if err := reg.upsert(Route{Host: "127.0.0.1", Kind: "instance", Socket: sock}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "127.0.0.1", Kind: "instance", Socket: sock}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	rt, err := newRouter(reg, nil)
@@ -142,11 +144,11 @@ func TestIsRetryableDialErr(t *testing.T) {
 
 func TestRouterRetriesAcrossRestart(t *testing.T) {
 	sock := tmpSock(t)
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.upsert(Route{Host: "chat.example.com", Kind: "instance", Socket: sock}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "chat.example.com", Kind: "instance", Socket: sock}); err != nil {
 		t.Fatal(err)
 	}
 	rt, err := newRouter(reg, nil)
@@ -198,16 +200,16 @@ func TestRouterRetriesAcrossRestart(t *testing.T) {
 }
 
 func TestReloadOnlyServesReady(t *testing.T) {
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range []Route{
+	for _, r := range []registry.Route{
 		{Host: "ready.example.com", Kind: "instance", Socket: "/run/lchat/a.sock", Status: "ready"},
 		{Host: "failed.example.com", Kind: "instance", Socket: "/run/lchat/b.sock", Status: "failed"},
 		{Host: "creating.example.com", Kind: "instance", Socket: "/run/lchat/c.sock", Status: "creating"},
 	} {
-		if err := reg.upsert(r); err != nil {
+		if err := reg.Upsert(r); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -275,7 +277,7 @@ func tmpSock(t *testing.T) string {
 }
 
 func TestRouterUnknownHostFallback(t *testing.T) {
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}

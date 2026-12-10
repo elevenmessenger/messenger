@@ -25,6 +25,7 @@ import (
 	"lchat/internal/bot"
 	"lchat/internal/e2ee"
 	"lchat/internal/hooks"
+	"lchat/internal/registry"
 )
 
 // hooksEnvPath / hooksSessionDir: the per-instance convention, mirroring
@@ -109,11 +110,11 @@ func runAddHooks(args []string) {
 	if !validHost(host) {
 		die("add-hooks: invalid host %q", host)
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("add-hooks: open registry: %v", err)
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil {
 		die("add-hooks: %v", err)
 	}
@@ -160,7 +161,7 @@ func runAddHooks(args []string) {
 	// zone change). A custom-domain instance needs its owner to add an
 	// in.<host> DNS record — see docs/webhooks.md.
 	ingest := "in." + host
-	if err := reg.upsert(Route{Host: ingest, Kind: "hooks", Socket: hooksSocketPath(host), Status: "ready"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: ingest, Kind: "hooks", Socket: hooksSocketPath(host), Status: "ready"}); err != nil {
 		die("add-hooks: register %s: %v", ingest, err)
 	}
 

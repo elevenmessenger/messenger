@@ -22,6 +22,7 @@ import (
 	"lchat/internal/cli"
 	"lchat/internal/dnsname"
 	"lchat/internal/envfile"
+	"lchat/internal/registry"
 )
 
 // The control subcommands automate what an operator would otherwise do by hand to
@@ -96,10 +97,10 @@ type addInstanceOpts struct {
 	// no systemd unit is created — the router wakes it on first request. Needs
 	// the router running with LCHAT_HIBERNATE_BUCKET, or the host never answers.
 	Hibernate bool
-	// Canary flags the instance as a throwaway test host (registry.go: Route.Canary).
+	// Canary flags the instance as a throwaway test host (internal/registry: Route.Canary).
 	Canary bool
 	// Replication is the durability class on the activator's S3 replica
-	// (registry.go: stream/batched/daily; "" = stream) — set at birth so a
+	// (internal/registry: stream/batched/daily; "" = stream) — set at birth so a
 	// provisioned space starts on its plan's rung instead of the most
 	// expensive one. Inert unless Hibernate.
 	Replication string
@@ -154,7 +155,7 @@ type addInstanceResult struct {
 // materialization deferred to the first wake (hibernation kills the day-one
 // blip). Today the two always run back to back and the caller's capacity cap
 // (controld.atCapacity) guards the pair, exactly as it did before the split.
-func addInstance(reg *Registry, opts addInstanceOpts) (*addInstanceResult, error) {
+func addInstance(reg *registry.Registry, opts addInstanceOpts) (*addInstanceResult, error) {
 	opts.GroupName = sanitizeGroupName(opts.GroupName)
 	route, token, err := registerInstance(reg, opts)
 	if err != nil {
@@ -168,20 +169,20 @@ func addInstance(reg *Registry, opts addInstanceOpts) (*addInstanceResult, error
 // Pure metadata — no env file, no unit, no process — so it never consumes box
 // capacity. Placement (HomeRegion/Provider) is recorded here because it's a
 // property of the space, not of any one materialization.
-func registerInstance(reg *Registry, opts addInstanceOpts) (Route, string, error) {
+func registerInstance(reg *registry.Registry, opts addInstanceOpts) (registry.Route, string, error) {
 	host := strings.ToLower(strings.TrimSpace(opts.Host))
 	if !validHost(host) {
-		return Route{}, "", fmt.Errorf("%w: %q (want a hostname like chat.example.com)", errInvalidHost, host)
+		return registry.Route{}, "", fmt.Errorf("%w: %q (want a hostname like chat.example.com)", errInvalidHost, host)
 	}
 	socket := filepath.Join(instanceSocketDir, host+".sock")
 	if err := checkSocketLen(socket); err != nil {
-		return Route{}, "", fmt.Errorf("%w: %v", errInvalidHost, err)
+		return registry.Route{}, "", fmt.Errorf("%w: %v", errInvalidHost, err)
 	}
 
-	if existing, err := reg.get(host); err != nil {
-		return Route{}, "", err
+	if existing, err := reg.Get(host); err != nil {
+		return registry.Route{}, "", err
 	} else if existing != nil && existing.Status == "ready" {
-		return Route{}, "", fmt.Errorf("%w: %q", errHostExists, host)
+		return registry.Route{}, "", fmt.Errorf("%w: %q", errHostExists, host)
 	}
 	// A prior failed/creating attempt is overwritten on retry.
 
@@ -192,22 +193,22 @@ func registerInstance(reg *Registry, opts addInstanceOpts) (Route, string, error
 	if token == "" {
 		var err error
 		if token, err = randToken(); err != nil {
-			return Route{}, "", fmt.Errorf("token: %v", err)
+			return registry.Route{}, "", fmt.Errorf("token: %v", err)
 		}
 	}
 
-	if !validReplication(opts.Replication) {
-		return Route{}, "", fmt.Errorf("unknown replication class %q (want %s, %s or %s)",
-			opts.Replication, replicationStream, replicationBatched, replicationDaily)
+	if !registry.ValidReplication(opts.Replication) {
+		return registry.Route{}, "", fmt.Errorf("unknown replication class %q (want %s, %s or %s)",
+			opts.Replication, registry.ReplicationStream, registry.ReplicationBatched, registry.ReplicationDaily)
 	}
 
-	route := Route{Host: host, Kind: "instance", Socket: socket,
+	route := registry.Route{Host: host, Kind: "instance", Socket: socket,
 		DBPath: filepath.Join(instanceDataDir, host+".db"), Status: "creating",
 		AppStoreURL: opts.AppStoreURL, HomeOrigin: opts.HomeOrigin, PushRelayURL: opts.PushRelayURL,
 		HomeRegion: opts.HomeRegion, Provider: opts.Provider, Hibernate: opts.Hibernate,
 		Canary: opts.Canary, Replication: opts.Replication}
-	if err := reg.upsert(route); err != nil {
-		return Route{}, "", fmt.Errorf("register: %v", err)
+	if err := reg.Upsert(route); err != nil {
+		return registry.Route{}, "", fmt.Errorf("register: %v", err)
 	}
 	return route, token, nil
 }
@@ -218,7 +219,7 @@ func registerInstance(reg *Registry, opts addInstanceOpts) (Route, string, error
 // socket, disk), which is why the capacity cap conceptually belongs to it — and
 // the seam exists so it can later run at first *wake* rather than at create
 // (#550 Part 4 v2).
-func materializeInstance(reg *Registry, route Route, token string, opts addInstanceOpts) (*addInstanceResult, error) {
+func materializeInstance(reg *registry.Registry, route registry.Route, token string, opts addInstanceOpts) (*addInstanceResult, error) {
 	host := route.Host
 	socket := route.Socket
 	unitTmpl := opts.UnitTmpl
@@ -307,7 +308,7 @@ func materializeInstance(reg *Registry, route Route, token string, opts addInsta
 	}
 
 	route.Status = "ready"
-	if err := reg.upsert(route); err != nil {
+	if err := reg.Upsert(route); err != nil {
 		return nil, fmt.Errorf("mark ready: %v", err)
 	}
 	if route.Hibernate {
@@ -406,7 +407,7 @@ func runAddInstance(args []string) {
 	canary := fs.Bool("canary", false, "mark as a throwaway test instance (a per-session canary) — a deliberate signal, never inferred from the hostname; lets fleet ops and a future scoped reset treat it as disposable")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("add-instance: open registry: %v", err)
 	}
@@ -465,11 +466,11 @@ func runAddService(args []string) {
 	if err := checkSocketLen(*socket); err != nil {
 		die("add-service: %v", err)
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("add-service: open registry: %v", err)
 	}
-	if existing, err := reg.get(host); err != nil {
+	if existing, err := reg.Get(host); err != nil {
 		die("add-service: %v", err)
 	} else if existing != nil {
 		die("add-service: host %q already exists (status %s)", host, existing.Status)
@@ -480,7 +481,7 @@ func runAddService(args []string) {
 	if err := waitReachable(*socket, 10*time.Second); err != nil {
 		die("add-service: %s not answering on %s: %v (start the service first)", host, *socket, err)
 	}
-	if err := reg.upsert(Route{Host: host, Kind: "service", Socket: *socket, Status: "ready"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: host, Kind: "service", Socket: *socket, Status: "ready"}); err != nil {
 		die("add-service: register: %v", err)
 	}
 	if err := systemctl("reload", *routerUnit); err != nil {
@@ -507,12 +508,12 @@ var errUnknownHost = fmt.Errorf("unknown host")
 // noncurrent-version expiry, so an orphaned prefix ages rather than grows.
 // Reclaiming orphaned prefixes is deferred to the S3 lifecycle work — an
 // offline sweep comparing bucket prefixes against the registry.
-func deleteInstance(reg *Registry, host string, discard bool) error {
+func deleteInstance(reg *registry.Registry, host string, discard bool) error {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if !validHost(host) {
 		return fmt.Errorf("%w: %q", errInvalidHost, host)
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil {
 		return err
 	}
@@ -533,7 +534,7 @@ func deleteInstance(reg *Registry, host string, discard bool) error {
 	} else if err := systemctl("disable", "--now", "lchat@"+host); err != nil {
 		return fmt.Errorf("stop unit: %v", err)
 	}
-	if err := reg.delete(host); err != nil {
+	if err := reg.Delete(host); err != nil {
 		return fmt.Errorf("deregister: %v", err)
 	}
 	if err := systemctl("reload", "lchat-router"); err != nil {
@@ -609,24 +610,24 @@ func runRemove(args []string) {
 	if !validHost(host) {
 		die("remove: invalid host %q", host)
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("remove: open registry: %v", err)
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil {
 		die("remove: %v", err)
 	}
 	if rt == nil {
 		die("remove: unknown host %q", host)
 	}
-	if err := reg.delete(host); err != nil {
+	if err := reg.Delete(host); err != nil {
 		die("remove: %v", err)
 	}
 	if rt.Kind == "instance" {
 		// An instance's webhook-ingest route (in.<host>, add-hooks) is part of
 		// the instance: drop it too so the ingest URL dies with the space.
-		if err := reg.delete("in." + host); err != nil {
+		if err := reg.Delete("in." + host); err != nil {
 			die("remove: %v", err)
 		}
 	}
@@ -657,9 +658,9 @@ func runRemove(args []string) {
 
 // canReset reports why host may not be reset, or nil if it may. The canary gate
 // IS the safety model: reset wipes a live DB, so it refuses anything not
-// explicitly flagged throwaway (registry.go: Route.Canary) — a real member
+// explicitly flagged throwaway (internal/registry: Route.Canary) — a real member
 // instance can never be wiped by this command, whatever its hostname.
-func canReset(rt *Route) error {
+func canReset(rt *registry.Route) error {
 	if rt == nil {
 		return fmt.Errorf("unknown host")
 	}
@@ -709,11 +710,11 @@ func runReset(args []string) {
 	if !validHost(host) {
 		die("reset: invalid host %q", host)
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("reset: open registry: %v", err)
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil {
 		die("reset: %v", err)
 	}
@@ -762,11 +763,11 @@ func runInstances(args []string) {
 	fs := flag.NewFlagSet("instances", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("instances: %v", err)
 	}
-	routes, err := reg.list()
+	routes, err := reg.List()
 	if err != nil {
 		die("instances: %v", err)
 	}
@@ -792,7 +793,7 @@ func runInstances(args []string) {
 		repl := r.Replication
 		if repl == "" {
 			if r.Hibernate {
-				repl = replicationStream
+				repl = registry.ReplicationStream
 			} else {
 				repl = "-"
 			}
@@ -810,7 +811,7 @@ func runInstances(args []string) {
 
 // runReplication: `lchat replication <host> [class]` — read or set one
 // instance's replication class on the activator's S3 replica (the per-plan
-// durability ladder: stream / batched / daily; registry.go has the intervals).
+// durability ladder: stream / batched / daily; internal/registry has the intervals).
 // The class is read at wake time, so a set takes effect on the host's next
 // wake — an awake instance keeps its current tick until it sleeps. Setting a
 // class on a systemd-managed (non-hibernating) host is allowed but inert: it
@@ -825,11 +826,11 @@ func runReplication(args []string) {
 	if !validHost(host) {
 		die("replication: invalid host %q (usage: lchat replication <host> [stream|batched|daily])", host)
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("replication: open registry: %v", err)
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil {
 		die("replication: %v", err)
 	}
@@ -842,14 +843,14 @@ func runReplication(args []string) {
 
 	effective := func(class string) string {
 		if class == "" {
-			return replicationStream
+			return registry.ReplicationStream
 		}
 		return class
 	}
 	describe := map[string]string{
-		replicationStream:  "change-driven S3 sync (~1s) — a hard crash loses seconds",
-		replicationBatched: "S3 sync at most every 5m — a hard crash loses minutes",
-		replicationDaily:   "S3 sync at wake, then at most every 24h — a hard crash loses up to a day",
+		registry.ReplicationStream:  "change-driven S3 sync (~1s) — a hard crash loses seconds",
+		registry.ReplicationBatched: "S3 sync at most every 5m — a hard crash loses minutes",
+		registry.ReplicationDaily:   "S3 sync at wake, then at most every 24h — a hard crash loses up to a day",
 	}
 
 	class := strings.ToLower(strings.TrimSpace(fs.Arg(1)))
@@ -860,7 +861,7 @@ func runReplication(args []string) {
 		}
 		return
 	}
-	if err := reg.setReplication(host, class); err != nil {
+	if err := reg.SetReplication(host, class); err != nil {
 		die("replication: %v", err)
 	}
 	fmt.Printf("%s replication → %s: %s\n", host, class, describe[class])
@@ -898,11 +899,11 @@ func runCanary(args []string) {
 	if !validHost(host) {
 		die("canary: invalid host %q", host)
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("canary: open registry: %v", err)
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil {
 		die("canary: %v", err)
 	}
@@ -912,7 +913,7 @@ func runCanary(args []string) {
 	if rt.Kind != "instance" {
 		die("canary: %q is a %s route, not an instance", host, rt.Kind)
 	}
-	if err := reg.setCanary(host, *on); err != nil {
+	if err := reg.SetCanary(host, *on); err != nil {
 		die("canary %s: %v", host, err)
 	}
 	if *on {
@@ -939,11 +940,11 @@ func runHibernate(args []string) {
 	if !validHost(host) {
 		die("hibernate: invalid host %q", host)
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("hibernate: open registry: %v", err)
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil {
 		die("hibernate: %v", err)
 	}
@@ -1017,14 +1018,14 @@ func unitActive(unit string) bool {
 	return systemctlQuery("is-active", "--quiet", unit) == nil
 }
 
-func hibernateOn(reg *Registry, rt *Route, unitTmpl, botUnit, routerUnit string) error {
+func hibernateOn(reg *registry.Registry, rt *registry.Route, unitTmpl, botUnit, routerUnit string) error {
 	// Existing instances' env files were written for the systemd path (root
 	// reads them); the router's activator reads them as the service user, so
 	// hand the file over first — a flip that can't wake is worse than no flip.
 	if err := matchOwner(filepath.Join(instanceDataDir, rt.Host+".env"), instanceDataDir); err != nil {
 		return fmt.Errorf("env file ownership: %v", err)
 	}
-	if err := reg.setHibernate(rt.Host, true); err != nil {
+	if err := reg.SetHibernate(rt.Host, true); err != nil {
 		return fmt.Errorf("flag: %v", err)
 	}
 	// Two litestream processes on one DB share the same derived meta dir and
@@ -1089,8 +1090,8 @@ func hibernateOn(reg *Registry, rt *Route, unitTmpl, botUnit, routerUnit string)
 //
 // Requests between the child's stop and the unit binding ride the router's 13s
 // dial-retry window, same as a deploy restart.
-func hibernateOff(reg *Registry, rt *Route, unitTmpl, botUnit, routerUnit string) error {
-	if err := reg.setHibernate(rt.Host, false); err != nil {
+func hibernateOff(reg *registry.Registry, rt *registry.Route, unitTmpl, botUnit, routerUnit string) error {
+	if err := reg.SetHibernate(rt.Host, false); err != nil {
 		return fmt.Errorf("flag: %v", err)
 	}
 	if err := systemctl("reload", routerUnit); err != nil {
@@ -1209,7 +1210,7 @@ func runDeploy(args []string) {
 	}
 	defer unlock()
 
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("deploy: open registry: %v", err)
 	}
@@ -1219,7 +1220,7 @@ func runDeploy(args []string) {
 	}
 
 	for _, host := range hosts {
-		rt, err := reg.get(host)
+		rt, err := reg.Get(host)
 		if err != nil {
 			die("deploy %s: %v", host, err)
 		}
@@ -1264,15 +1265,14 @@ func runDeploy(args []string) {
 			if err := pointLive(host, ver); err != nil {
 				die("deploy %s: %v", host, err)
 			}
-			if err := reg.setVersions(host, ver, cur); err != nil {
+			if err := reg.SetVersions(host, ver, cur); err != nil {
 				die("deploy %s: repointed but recording the version failed: %v", host, err)
 			}
 			fmt.Printf("deployed %s @ %s (hibernating — no health check; runs it on next wake)\n", host, ver)
 			if *pinFlag {
 				// The pin lives in the instance's DB, written over its socket —
 				// which wakes it, onto the build just repointed. Deliberate: a
-				// pinned deploy is a canary, and its operator is about to poke
-				// it anyway.
+				// pinned deploy is a canary its operator is about to poke.
 				if err := pinHost(rt, ver); err != nil {
 					die("deploy %s: deployed @ %s but PINNING FAILED (%v) — the next update pass may move it; retry with `lchat update pin %s %s`", host, ver, err, host, ver)
 				}
@@ -1328,7 +1328,7 @@ func runDeploy(args []string) {
 //     matching the auto-updater: its pin may live only in the unreadable
 //     copy, and "the one host that must not move, moves" is the failure
 //     that matters. It converges once a wake leaves a warm local DB.
-func sweepSkipsPinned(rt *Route, ver string) (skip bool, why string) {
+func sweepSkipsPinned(rt *registry.Route, ver string) (skip bool, why string) {
 	var prefs updatePrefs
 	var err error
 	if rt.Hibernate {
@@ -1353,7 +1353,7 @@ func sweepSkipsPinned(rt *Route, ver string) (skip bool, why string) {
 // deployHealthTimeout is a var so tests can shrink the failure path's wait.
 var deployHealthTimeout = 20 * time.Second
 
-func deployHostVersion(reg *Registry, rt *Route, unit, ver string) (changed bool, err error) {
+func deployHostVersion(reg *registry.Registry, rt *registry.Route, unit, ver string) (changed bool, err error) {
 	host := rt.Host
 	prev, _ := liveVersion(host) // "" if this instance isn't versioned yet
 	if prev == ver {
@@ -1374,7 +1374,7 @@ func deployHostVersion(reg *Registry, rt *Route, unit, ver string) (changed bool
 	// Narrow UPDATE, not a full upsert: rt was read before a possibly-long
 	// download, and writing every column back would clobber whatever the
 	// activator or an operator changed meanwhile (next_due, hibernate).
-	if err := reg.setVersions(host, ver, prev); err != nil {
+	if err := reg.SetVersions(host, ver, prev); err != nil {
 		return true, fmt.Errorf("record version: %v", err)
 	}
 	restartBotSidecar(host)
@@ -1640,12 +1640,12 @@ func readEnvFile(path string) (map[string]string, error) { return envfile.Read(p
 // the admin token (the DB stores just its hash), so removing it could strand a
 // still-running instance with an unrecoverable token. add-instance overwrites a
 // non-ready route on retry, so the failed row doesn't block a re-run.
-func markInstanceFailed(reg *Registry, host, unit, reason string) {
+func markInstanceFailed(reg *registry.Registry, host, unit, reason string) {
 	_ = systemctl("disable", "--now", unit)
-	if r, err := reg.get(host); err == nil && r != nil {
+	if r, err := reg.Get(host); err == nil && r != nil {
 		r.Status = "failed"
 		r.LastError = reason
-		_ = reg.upsert(*r)
+		_ = reg.Upsert(*r)
 	}
 }
 
@@ -1682,11 +1682,11 @@ func runReadopt(args []string) {
 	if tok == "" {
 		die("readopt: %s holds no LCHAT_ADMIN_TOKEN — refusing to mint a new one over a kept space", envPath)
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("readopt: open registry: %v", err)
 	}
-	if rt, _ := reg.get(host); rt != nil && rt.Status == "ready" {
+	if rt, _ := reg.Get(host); rt != nil && rt.Status == "ready" {
 		die("readopt: %s is already routed here", host)
 	}
 	res, err := addInstance(reg, addInstanceOpts{

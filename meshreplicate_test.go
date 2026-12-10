@@ -18,17 +18,19 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"lchat/internal/registry"
 )
 
 // toLocalRoute must never trust a peer's Socket/DBPath (box-local filesystem
 // layout) — it derives both itself from Host, exactly like registerInstance
 // does for a route created locally.
 func TestMeshRoutePayloadTrustBoundary(t *testing.T) {
-	route := Route{
+	route := registry.Route{
 		Host: "space1.11ch.at", Kind: "instance", Socket: "/peer/only/space1.sock",
 		DBPath: "/peer/only/space1.db", Hibernate: true, Version: "v1",
 		AppStoreURL: "https://apps.example.com", HomeRegion: "eu",
-		Replication: replicationDaily,
+		Replication: registry.ReplicationDaily,
 	}
 	payload := routeToPayload(route)
 
@@ -61,8 +63,8 @@ func TestMeshRoutePayloadTrustBoundary(t *testing.T) {
 	// The replication class rides the mesh too — a space that fails over to a
 	// peer box must keep its durability rung, not silently revert to stream
 	// (safe for the data, wrong for the plan's economics).
-	if local.Replication != replicationDaily {
-		t.Fatalf("replication class did not survive: %q, want %q", local.Replication, replicationDaily)
+	if local.Replication != registry.ReplicationDaily {
+		t.Fatalf("replication class did not survive: %q, want %q", local.Replication, registry.ReplicationDaily)
 	}
 	if local.Status != "" || local.NextDue != 0 || local.CreatedAt != 0 {
 		t.Fatalf("receiver-local lifecycle fields should be zero, got %+v", local)
@@ -81,7 +83,7 @@ func TestMeshRoutePayloadRejectsBadHost(t *testing.T) {
 // registry; a correctly authenticated request upserts the route and reloads
 // the router so it's immediately servable.
 func TestMeshRouteHandlerAuth(t *testing.T) {
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -92,7 +94,7 @@ func TestMeshRouteHandlerAuth(t *testing.T) {
 	srv := httptest.NewServer(meshRouteHandler(reg, rt, "correct-token"))
 	defer srv.Close()
 
-	route := Route{Host: "space2.11ch.at", Kind: "instance", Hibernate: true}
+	route := registry.Route{Host: "space2.11ch.at", Kind: "instance", Hibernate: true}
 	body, _ := json.Marshal(routeToPayload(route))
 
 	post := func(bearer string) int {
@@ -130,7 +132,7 @@ func TestMeshRouteHandlerAuth(t *testing.T) {
 // The full round trip over a plain HTTP peer: meshReplicateRoute dials the
 // peer's raw address and the handler on the other end upserts + reloads.
 func TestMeshReplicateRouteOverHTTP(t *testing.T) {
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -167,7 +169,7 @@ func TestMeshReplicationCarriesInstanceEnv(t *testing.T) {
 	instanceDataDir = dir
 	defer func() { instanceDataDir = oldData }()
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -223,7 +225,7 @@ func TestMeshRouteDeleteHandler(t *testing.T) {
 	instanceDataDir = dir
 	defer func() { instanceDataDir = oldData }()
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -243,7 +245,7 @@ func TestMeshRouteDeleteHandler(t *testing.T) {
 	if err := meshReplicateRoute(context.Background(), srv.URL, "shared-secret", payloadFromRouteEnv(route, env)); err != nil {
 		t.Fatalf("replicate: %v", err)
 	}
-	if err := reg.upsert(Route{Host: "in.gone.11ch.at", Kind: "hooks", Socket: "/run/lchat/hooks.sock"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "in.gone.11ch.at", Kind: "hooks", Socket: "/run/lchat/hooks.sock"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -261,7 +263,7 @@ func TestMeshRouteDeleteHandler(t *testing.T) {
 	if rt.allowed(route.Host) {
 		t.Error("route survived its tombstone")
 	}
-	if got, _ := reg.get("in." + route.Host); got != nil {
+	if got, _ := reg.Get("in." + route.Host); got != nil {
 		t.Error("webhook-ingest row survived the tombstone")
 	}
 	if _, err := os.Stat(filepath.Join(dir, route.Host+".env")); !os.IsNotExist(err) {
@@ -275,7 +277,7 @@ func TestMeshRouteDeleteHandler(t *testing.T) {
 
 // The reconciliation listing exposes only in-scope hibernating instance hosts.
 func TestMeshRouteListHandler(t *testing.T) {
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -285,7 +287,7 @@ func TestMeshRouteListHandler(t *testing.T) {
 	}
 	seed := func(host, kind string, hib bool) {
 		t.Helper()
-		if err := reg.upsert(Route{Host: host, Kind: kind, Socket: "/run/lchat/" + host + ".sock", Hibernate: hib}); err != nil {
+		if err := reg.Upsert(registry.Route{Host: host, Kind: kind, Socket: "/run/lchat/" + host + ".sock", Hibernate: hib}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -355,21 +357,21 @@ func TestMeshReplicationTargets(t *testing.T) {
 
 	// (a) region-owned but OUT of domain → only the fi box, which domain scope
 	// would have skipped entirely.
-	outOfDomain := Route{Host: "s.fi.dev.11ch.at", Kind: "instance", Hibernate: true, HomeRegion: "fi"}
+	outOfDomain := registry.Route{Host: "s.fi.dev.11ch.at", Kind: "instance", Hibernate: true, HomeRegion: "fi"}
 	if got := m.replicationTargets(outOfDomain); !sameSet(got, []string{"http://b"}) {
 		t.Fatalf("region-owned out-of-domain: targets = %v, want [http://b]", got)
 	}
 
 	// (b) empty home_region → domain scope only, both ways.
-	if got := m.replicationTargets(Route{Host: "s.fi.dev.11ch.at", Kind: "instance", Hibernate: true}); len(got) != 0 {
+	if got := m.replicationTargets(registry.Route{Host: "s.fi.dev.11ch.at", Kind: "instance", Hibernate: true}); len(got) != 0 {
 		t.Fatalf("empty home_region out of domain: targets = %v, want none", got)
 	}
-	if got := m.replicationTargets(Route{Host: "s.ie.dev.11ch.at", Kind: "instance", Hibernate: true}); !sameSet(got, []string{"http://b", "http://c"}) {
+	if got := m.replicationTargets(registry.Route{Host: "s.ie.dev.11ch.at", Kind: "instance", Hibernate: true}); !sameSet(got, []string{"http://b", "http://c"}) {
 		t.Fatalf("empty home_region in domain: targets = %v, want the whole live fleet [b c]", got)
 	}
 
 	// (c) domain-covered AND region-owned by http://b → union {b,c}, b exactly once.
-	both := Route{Host: "s.ie.dev.11ch.at", Kind: "instance", Hibernate: true, HomeRegion: "fi"}
+	both := registry.Route{Host: "s.ie.dev.11ch.at", Kind: "instance", Hibernate: true, HomeRegion: "fi"}
 	got := m.replicationTargets(both)
 	if !sameSet(got, []string{"http://b", "http://c"}) {
 		t.Fatalf("domain+region union: targets = %v, want [b c]", got)
@@ -380,7 +382,7 @@ func TestMeshReplicationTargets(t *testing.T) {
 
 	// (d) region-owned by our OWN region, out of domain → the other ie box only;
 	// self is excluded despite matching the region.
-	ownRegion := Route{Host: "s.11ch.at", Kind: "instance", Hibernate: true, HomeRegion: "ie"}
+	ownRegion := registry.Route{Host: "s.11ch.at", Kind: "instance", Hibernate: true, HomeRegion: "ie"}
 	if got := m.replicationTargets(ownRegion); !sameSet(got, []string{"http://c"}) {
 		t.Fatalf("own-region out-of-domain: targets = %v, want [http://c] (self excluded)", got)
 	}
@@ -400,10 +402,10 @@ func TestMeshReplicationTargetsAgnostic(t *testing.T) {
 
 	// A route carrying a home_region an agnostic box can't act on: out of domain ⇒
 	// nobody (not the fi box), in domain ⇒ domain scope only.
-	if got := m.replicationTargets(Route{Host: "s.fi.dev.11ch.at", Hibernate: true, HomeRegion: "fi"}); len(got) != 0 {
+	if got := m.replicationTargets(registry.Route{Host: "s.fi.dev.11ch.at", Hibernate: true, HomeRegion: "fi"}); len(got) != 0 {
 		t.Fatalf("agnostic box, out-of-domain region route: targets = %v, want none", got)
 	}
-	if got := m.replicationTargets(Route{Host: "s.ie.dev.11ch.at", Hibernate: true, HomeRegion: "fi"}); !sameSet(got, []string{"http://b"}) {
+	if got := m.replicationTargets(registry.Route{Host: "s.ie.dev.11ch.at", Hibernate: true, HomeRegion: "fi"}); !sameSet(got, []string{"http://b"}) {
 		t.Fatalf("agnostic box, in-domain route: targets = %v, want [http://b] (domain only)", got)
 	}
 }
@@ -415,12 +417,12 @@ func TestMeshReplicationTargetsAgnostic(t *testing.T) {
 func TestMeshSeedRegionUnion(t *testing.T) {
 	// The registry the seeding (existing) box reads from.
 	regPath := filepath.Join(t.TempDir(), "registry.db")
-	src, err := openRegistry(regPath)
+	src, err := registry.Open(regPath)
 	if err != nil {
 		t.Fatalf("open source registry: %v", err)
 	}
 	seed := func(host, region string, hibernate bool) {
-		if err := src.upsert(Route{Host: host, Kind: "instance", Socket: "/x.sock", Hibernate: hibernate, HomeRegion: region}); err != nil {
+		if err := src.Upsert(registry.Route{Host: host, Kind: "instance", Socket: "/x.sock", Hibernate: hibernate, HomeRegion: region}); err != nil {
 			t.Fatalf("upsert %s: %v", host, err)
 		}
 	}
@@ -428,10 +430,10 @@ func TestMeshSeedRegionUnion(t *testing.T) {
 	seed("own.fi.dev.11ch.at", "fi", true)   // out of domain but region-owned by the fi joiner → seeded
 	seed("other.fi.dev.11ch.at", "de", true) // out of domain, not the joiner's region → left behind
 	seed("live.ie.dev.11ch.at", "ie", false) // domain-covered but not hibernating → left behind
-	src.sql.Close()                          // release the file before the seed re-opens it
+	src.Close()                              // release the file before the seed re-opens it
 
 	// The joining box: a fresh registry + router behind the receive handler.
-	dst, err := openRegistry(filepath.Join(t.TempDir(), "dst.db"))
+	dst, err := registry.Open(filepath.Join(t.TempDir(), "dst.db"))
 	if err != nil {
 		t.Fatalf("open dst registry: %v", err)
 	}

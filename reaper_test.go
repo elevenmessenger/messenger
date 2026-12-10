@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"lchat/internal/registry"
 )
 
 // ---- trash purge --------------------------------------------------------------
@@ -242,7 +244,7 @@ func TestReapNeverWokenHibernatingSpace(t *testing.T) {
 
 	// The register-only footprint a hibernate-create leaves when its first wake
 	// never happened: a routed row + env file. No DB, no unit, no process.
-	if err := reg.upsert(Route{Host: host, Kind: "instance",
+	if err := reg.Upsert(registry.Route{Host: host, Kind: "instance",
 		Socket: filepath.Join(instanceSocketDir, host+".sock"), Status: "ready", Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +266,7 @@ func TestReapNeverWokenHibernatingSpace(t *testing.T) {
 		t.Fatalf("reaped=%d kept=%d, want 1/0 (calls: %v)", reaped, kept, calls)
 	}
 	// Route gone, env archived (recoverable), ledger row cleared.
-	if rt, _ := reg.get(host); rt != nil {
+	if rt, _ := reg.Get(host); rt != nil {
 		t.Errorf("route still present: %+v", rt)
 	}
 	matches, err := filepath.Glob(filepath.Join(instanceDataDir, "trash", host+"-*", host+".env"))

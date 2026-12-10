@@ -249,7 +249,7 @@ func TestControldDemoCreateNeverHibernates(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("demo create: HTTP %d", resp.StatusCode)
 	}
-	rt, err := reg.get("demo1.example.com")
+	rt, err := reg.Get("demo1.example.com")
 	if err != nil || rt == nil {
 		t.Fatalf("registry row missing: %v", err)
 	}

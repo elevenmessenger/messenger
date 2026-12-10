@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/registry"
 )
 
 // The box-side auto-updater: `lchat update run`, fired hourly by
@@ -357,7 +358,7 @@ func ensureVersionStaged(e releaseEntry) error {
 // an unreachable instance must not strand the rest of the fleet unchecked).
 // ignoreBake is the local, root-only override of the supply-chain bake window
 // (bake.go) — deliberately never a publisher-side flag.
-func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
+func updatePass(reg *registry.Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 	m, err := fetchReleaseManifest(releaseManifestURL)
 	if err != nil {
 		// No feed is a normal state (the releases repo may not exist yet, or
@@ -385,7 +386,7 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 		}
 	}
 
-	routes, err := reg.list()
+	routes, err := reg.List()
 	if err != nil {
 		return err
 	}
@@ -396,7 +397,7 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 	// registry row mentions them (a canary's branch build).
 	var pinnedVers []string
 	// Hibernating hosts, deferred to a second phase (see the branch below).
-	var hibernating []Route
+	var hibernating []registry.Route
 	for _, rt := range routes {
 		if rt.Kind != "instance" {
 			continue
@@ -543,7 +544,7 @@ func updatePass(reg *Registry, unitTmpl string, dryRun, ignoreBake bool) error {
 			fmt.Printf("  %s: repoint failed: %v\n", rt.Host, err)
 			continue
 		}
-		if err := reg.setVersions(rt.Host, e.Version, cur); err != nil {
+		if err := reg.SetVersions(rt.Host, e.Version, cur); err != nil {
 			fmt.Printf("  %s: repointed but recording the version failed: %v\n", rt.Host, err)
 			continue
 		}
@@ -909,12 +910,12 @@ func waitControlHealthy(wantBuild string, timeout time.Duration) error {
 // exec). Without this, hourly edge updates would grow /opt/lchat/versions
 // without bound on a box that enforces a free-disk floor. Leftover crashed
 // downloads are swept too.
-func gcVersions(reg *Registry, m *releaseManifest, keepExtra []string) {
+func gcVersions(reg *registry.Registry, m *releaseManifest, keepExtra []string) {
 	keep := map[string]bool{buildinfo.Version: true}
 	for _, v := range keepExtra {
 		keep[v] = true
 	}
-	routes, err := reg.list()
+	routes, err := reg.List()
 	if err != nil {
 		return
 	}
@@ -982,9 +983,8 @@ func runUpdate(args []string) {
 // panel shows and /api/update-prefs reports), not a registry side-channel. The
 // admin token comes from the instance's EnvironmentFile, like `admin-link`.
 // The write is read back before reporting success: a pin the operator
-// believes is set but isn't is exactly how the next hourly pass stomps a
-// canary.
-func pinHost(rt *Route, pin string) error {
+// believes set but isn't is how the next hourly pass stomps a canary.
+func pinHost(rt *registry.Route, pin string) error {
 	if err := writeHostSetting(rt, "update_pin", pin); err != nil {
 		return err
 	}
@@ -996,7 +996,7 @@ func pinHost(rt *Route, pin string) error {
 // setting ACCEPTS the POST and silently ignores the unknown field — found
 // live: `update major` against a pre-0.11.0 build reported success while
 // storing nothing.
-func confirmHostSetting(rt *Route, what, want string, read func(updatePrefs) string) error {
+func confirmHostSetting(rt *registry.Route, what, want string, read func(updatePrefs) string) error {
 	p, err := fetchUpdatePrefs(rt.Socket)
 	if err != nil {
 		return fmt.Errorf("wrote the %s but couldn't read it back (%v) — verify with `lchat update status`", what, err)
@@ -1009,7 +1009,7 @@ func confirmHostSetting(rt *Route, what, want string, read func(updatePrefs) str
 
 // writeHostSetting posts one settings key into the instance's own admin API —
 // the shared plumbing behind `update pin`/`update major`.
-func writeHostSetting(rt *Route, key, value string) error {
+func writeHostSetting(rt *registry.Route, key, value string) error {
 	env, err := readEnvFile(filepath.Join(instanceDataDir, rt.Host+".env"))
 	if err != nil {
 		return err
@@ -1053,11 +1053,11 @@ func runUpdatePin(args []string, pin bool) {
 	if !validHost(host) {
 		die("update %s: invalid host %q", cmd, host)
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("update %s: open registry: %v", cmd, err)
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil || rt == nil || rt.Kind != "instance" {
 		die("update %s: %s is not a managed instance", cmd, host)
 	}
@@ -1104,11 +1104,11 @@ func runUpdateMajor(args []string) {
 	} else if major == "" || !validMajor(major) {
 		die("update major: pass a major version number, or `clear` to follow everything")
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("update major: open registry: %v", err)
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil || rt == nil || rt.Kind != "instance" {
 		die("update major: %s is not a managed instance", host)
 	}
@@ -1139,7 +1139,7 @@ func runUpdateRun(args []string) {
 	}
 	defer unlock()
 
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("update: open registry: %v", err)
 	}
@@ -1153,7 +1153,7 @@ func runUpdateRun(args []string) {
 // update pass trusts) when it doesn't. The error keeps the caller's honest
 // "?" for a host unreadable either way — status must never guess what an
 // admin chose.
-func statusPrefs(rt Route) (updatePrefs, error) {
+func statusPrefs(rt registry.Route) (updatePrefs, error) {
 	p, err := fetchUpdatePrefs(rt.Socket)
 	if err != nil && rt.Hibernate {
 		return hibernatingPrefs(rt.Host)
@@ -1168,11 +1168,11 @@ func runUpdateStatus(args []string) {
 	probe := fs.Bool("probe", false, "also read each instance's socket /api/version — the build it's ACTUALLY serving, which an awake hibernating instance can lag behind its symlink (docs/awake-instance-convergence.md)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("update: open registry: %v", err)
 	}
-	routes, err := reg.list()
+	routes, err := reg.List()
 	if err != nil {
 		die("update: %v", err)
 	}

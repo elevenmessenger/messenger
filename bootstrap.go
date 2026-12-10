@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"lchat/internal/registry"
 )
 
 // The systemd units ship inside the binary (source of truth: deploy/systemd), so
@@ -376,7 +378,7 @@ const linksSocket = "/run/lchat/links.sock"
 // direction (an idle box rather than a service we couldn't justify starting),
 // and on a fresh box the registry legitimately has nothing in it yet.
 //
-// The Stat guard matters more than it looks. openRegistry CREATES the database
+// The Stat guard matters more than it looks. registry.Open CREATES the database
 // (sql.Open + migrate's CREATE TABLE IF NOT EXISTS), and this runs on every
 // plain bootstrap — including every self-hoster's install.sh. bootstrap is
 // root, while the router runs as the lchat user and creates the registry
@@ -387,11 +389,11 @@ func linksRouted(registryPath string) bool {
 	if _, err := os.Stat(registryPath); err != nil {
 		return false
 	}
-	reg, err := openRegistry(registryPath)
+	reg, err := registry.Open(registryPath)
 	if err != nil {
 		return false
 	}
-	routes, err := reg.list()
+	routes, err := reg.List()
 	if err != nil {
 		return false
 	}
@@ -472,16 +474,16 @@ func registerLinksApex(host, registryPath string) {
 	if err := waitReachable(linksSocket, 10*time.Second); err != nil {
 		die("bootstrap: links redirector not answering on %s: %v (check: journalctl -u lchat-links)", linksSocket, err)
 	}
-	reg, err := openRegistry(registryPath)
+	reg, err := registry.Open(registryPath)
 	if err != nil {
 		die("bootstrap: open registry: %v", err)
 	}
-	if existing, err := reg.get(host); err != nil {
+	if existing, err := reg.Get(host); err != nil {
 		die("bootstrap: %v", err)
 	} else if existing != nil && existing.Socket != linksSocket {
 		die("bootstrap: %s is already routed to %s (kind %s) — refusing to repoint it at the links redirector", host, existing.Socket, existing.Kind)
 	}
-	if err := reg.upsert(Route{Host: host, Kind: "service", Socket: linksSocket, Status: "ready"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: host, Kind: "service", Socket: linksSocket, Status: "ready"}); err != nil {
 		die("bootstrap: register %s: %v", host, err)
 	}
 	if err := systemctl("reload", "lchat-router"); err != nil {

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"lchat/internal/registry"
 )
 
 // A fleet sweep (`deploy --all --version`) must leave pinned instances alone —
@@ -37,7 +39,7 @@ func TestSweepSkipsPinned(t *testing.T) {
 
 	// Hibernating + pinned to something else → skipped.
 	mkDB("pinned.example", "aaaa111")
-	rt := &Route{Host: "pinned.example", Hibernate: true}
+	rt := &registry.Route{Host: "pinned.example", Hibernate: true}
 	if skip, why := sweepSkipsPinned(rt, "bbbb222"); !skip || why == "" {
 		t.Fatalf("pinned canary must be skipped by the sweep, got skip=%v why=%q", skip, why)
 	}
@@ -48,21 +50,21 @@ func TestSweepSkipsPinned(t *testing.T) {
 
 	// Hibernating, no pin → deploys.
 	mkDB("plain.example", "")
-	rt2 := &Route{Host: "plain.example", Hibernate: true}
+	rt2 := &registry.Route{Host: "plain.example", Hibernate: true}
 	if skip, _ := sweepSkipsPinned(rt2, "bbbb222"); skip {
 		t.Fatal("an unpinned host must not be skipped")
 	}
 
 	// Hibernating with an UNREADABLE parked DB fails closed (the updater's
 	// rule): the pin may live only in the copy we can't read.
-	rt3 := &Route{Host: "missing.example", Hibernate: true}
+	rt3 := &registry.Route{Host: "missing.example", Hibernate: true}
 	if skip, why := sweepSkipsPinned(rt3, "bbbb222"); !skip || why == "" {
 		t.Fatalf("unreadable hibernating prefs must fail closed, got skip=%v why=%q", skip, why)
 	}
 
 	// A RUNNING host whose socket is dead is probably crashed — the sweep is
 	// its rescue, so it deploys anyway (with a note, not silence).
-	rt4 := &Route{Host: "down.example", Socket: filepath.Join(dir, "no-such.sock")}
+	rt4 := &registry.Route{Host: "down.example", Socket: filepath.Join(dir, "no-such.sock")}
 	if skip, why := sweepSkipsPinned(rt4, "bbbb222"); skip || why == "" {
 		t.Fatalf("a dead-socket running host should deploy with a note, got skip=%v why=%q", skip, why)
 	}

@@ -35,6 +35,7 @@ import (
 
 	"lchat/internal/buildinfo"
 	"lchat/internal/envvar"
+	"lchat/internal/registry"
 )
 
 // controlTokenPath is root-owned (0600): readable by controld and loadable into
@@ -61,7 +62,7 @@ var freeDiskBytes = func(path string) (uint64, error) {
 // capacity policy, and the token gate. Creation is serialized (mu) so the
 // capacity check and the create it guards are atomic.
 type controld struct {
-	reg          *Registry
+	reg          *registry.Registry
 	tokenHash    string
 	maxInstances int
 	minFreeGB    int
@@ -104,7 +105,7 @@ type controlCreateReq struct {
 	// Name seeds the space's display name (→ LCHAT_GROUP_NAME; the create flow
 	// asks for it up front). Sanitized + capped by addInstance; optional.
 	Name string `json:"name,omitempty"`
-	// Replication classes the space at birth (registry.go's durability ladder)
+	// Replication classes the space at birth (internal/registry's durability ladder)
 	// so a free space never spends a single awake window on the streaming rung.
 	Replication string `json:"replication,omitempty"`
 	// HomeRegion is the space's placement region (multi-edge Phase 1,
@@ -158,7 +159,7 @@ func (c *controld) healthzHandler(w http.ResponseWriter, _ *http.Request) {
 }
 
 // replicationHandler records one instance's replication class on its registry
-// route (the durability ladder — registry.go) and reloads the router so the
+// route (the durability ladder — internal/registry) and reloads the router so the
 // next wake reads it. The class is wake-time config, so nothing is restarted
 // and no sleeping space is woken: an awake instance keeps its current sync
 // tick until it next sleeps. Idempotent, and deliberately reload-free when the
@@ -178,12 +179,12 @@ func (c *controld) replicationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	class := strings.ToLower(strings.TrimSpace(req.Class))
-	if class == "" || !validReplication(class) {
+	if class == "" || !registry.ValidReplication(class) {
 		writeControlErr(w, http.StatusBadRequest, "bad_request",
-			fmt.Sprintf("class must be %s, %s or %s", replicationStream, replicationBatched, replicationDaily))
+			fmt.Sprintf("class must be %s, %s or %s", registry.ReplicationStream, registry.ReplicationBatched, registry.ReplicationDaily))
 		return
 	}
-	rt, err := c.reg.get(host)
+	rt, err := c.reg.Get(host)
 	if err != nil {
 		log.Printf("controld: replication %s: lookup: %v", host, err)
 		writeControlErr(w, http.StatusInternalServerError, "lookup_failed", "db error")
@@ -197,7 +198,7 @@ func (c *controld) replicationHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": false})
 		return
 	}
-	if err := c.reg.setReplication(host, class); err != nil {
+	if err := c.reg.SetReplication(host, class); err != nil {
 		log.Printf("controld: replication %s: %v", host, err)
 		writeControlErr(w, http.StatusInternalServerError, "replication_failed", err.Error())
 		return
@@ -235,7 +236,7 @@ func (c *controld) materializeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.reg != nil {
-		rt, err := c.reg.get(host)
+		rt, err := c.reg.Get(host)
 		if err != nil {
 			log.Printf("controld: materialize %s: lookup: %v", host, err)
 			writeControlErr(w, http.StatusInternalServerError, "lookup_failed", "db error")
@@ -302,7 +303,7 @@ func (c *controld) quotaHandler(w http.ResponseWriter, r *http.Request) {
 	restarted := false
 	hibernating := false
 	if c.reg != nil {
-		if rt, err := c.reg.get(host); err == nil && rt != nil && rt.Hibernate {
+		if rt, err := c.reg.Get(host); err == nil && rt != nil && rt.Hibernate {
 			hibernating = true
 		}
 	}
@@ -354,7 +355,7 @@ func (c *controld) meterHandler(w http.ResponseWriter, r *http.Request) {
 	restarted := false
 	hibernating := false
 	if c.reg != nil {
-		if rt, err := c.reg.get(host); err == nil && rt != nil && rt.Hibernate {
+		if rt, err := c.reg.Get(host); err == nil && rt != nil && rt.Hibernate {
 			hibernating = true // picks the env up on its next wake
 		}
 	}
@@ -388,7 +389,7 @@ func (c *controld) botHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	hibernating := false
 	if c.reg != nil {
-		rt, err := c.reg.get(host)
+		rt, err := c.reg.Get(host)
 		if err != nil || rt == nil || rt.Kind != "instance" {
 			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
 			return
@@ -435,7 +436,7 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 			// first boot, so "no DB" there means a failed create — the reaper
 			// skips those, as before.)
 			if c.reg != nil {
-				if rt, rerr := c.reg.get(host); rerr == nil && rt != nil && rt.Kind == "instance" && rt.Hibernate {
+				if rt, rerr := c.reg.Get(host); rerr == nil && rt != nil && rt.Kind == "instance" && rt.Hibernate {
 					writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": 0, "people": 0, "setup_complete": false, "has_content": false, "storage_bytes": 0})
 					return
 				}
@@ -502,7 +503,7 @@ func (c *controld) auth(next http.HandlerFunc) http.HandlerFunc {
 // free-disk floor (disk, not RAM, is the binding resource — see
 // docs/instance-router.md § Sizing). It returns a human reason when full.
 func (c *controld) atCapacity() (string, error) {
-	routes, err := c.reg.list()
+	routes, err := c.reg.List()
 	if err != nil {
 		return "", err
 	}
@@ -594,7 +595,7 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		Replication:    strings.ToLower(strings.TrimSpace(req.Replication)),
 		// Placement region (multi-edge Phase 1): recorded on the registry row,
 		// where the mesh reads it to place the space (control.go registerInstance
-		// → registry.go). TrimSpace only — region is matched case-sensitively
+		// → internal/registry). TrimSpace only — region is matched case-sensitively
 		// against LCHAT_MESH_REGION (mesh.go), never lower-cased.
 		HomeRegion: strings.TrimSpace(req.HomeRegion),
 		// Hibernate-by-default (#550): with LCHAT_CONTROL_HIBERNATE_CREATES=1
@@ -667,7 +668,7 @@ func runControld(args []string) {
 	if err != nil {
 		die("controld: read token file: %v (run `lchat bootstrap` to mint it)", err)
 	}
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("controld: open registry: %v", err)
 	}

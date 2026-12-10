@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"lchat/internal/bot"
+	"lchat/internal/registry"
 )
 
 // --- fakes -------------------------------------------------------------------
@@ -120,8 +121,8 @@ type fakeBackend struct {
 	// syncIntervals records, per wake, the replication-class tick doWake
 	// threads into replicate() — the ladder's seam assertion.
 	syncIntervals []time.Duration
-	dueVal     int64 // what the instance reports at the sleep-time next-due probe
-	dueErr     error // when non-nil, the probe fails (dead socket, missing token, …)
+	dueVal        int64 // what the instance reports at the sleep-time next-due probe
+	dueErr        error // when non-nil, the probe fails (dead socket, missing token, …)
 
 	// execVerFn models the live/<host> target the child execs at spawn — start()
 	// returns it as the spawnVersion, exactly as s3Backend reads the symlink just
@@ -175,7 +176,7 @@ func (b *fakeBackend) restore(context.Context, string, string) error {
 	return nil
 }
 
-func (b *fakeBackend) start(context.Context, Route) (actProc, string, error) {
+func (b *fakeBackend) start(context.Context, registry.Route) (actProc, string, error) {
 	b.mu.Lock()
 	b.starts++
 	b.order = append(b.order, "start:instance")
@@ -194,7 +195,7 @@ func (b *fakeBackend) start(context.Context, Route) (actProc, string, error) {
 	return proc, ver, nil
 }
 
-func (b *fakeBackend) nextDue(context.Context, Route) (int64, error) {
+func (b *fakeBackend) nextDue(context.Context, registry.Route) (int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.order = append(b.order, "nextDue")
@@ -210,7 +211,7 @@ func (b *fakeBackend) hasSidecar(string) bool {
 	return b.sidecarStaged
 }
 
-func (b *fakeBackend) startSidecar(context.Context, Route) (actProc, error) {
+func (b *fakeBackend) startSidecar(context.Context, registry.Route) (actProc, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sidecarStarts++
@@ -284,11 +285,11 @@ func (c *fakeClock) advance(d time.Duration) {
 
 // testActivator wires the fakes to a REAL (temp-dir) registry as the due store,
 // so the due-time tests exercise the actual routes.next_due SQL, not a fake of it.
-func testActivator(t *testing.T, idle time.Duration) (*activatorSvc, *fakeBackend, *fakeClock, *Registry) {
+func testActivator(t *testing.T, idle time.Duration) (*activatorSvc, *fakeBackend, *fakeClock, *registry.Registry) {
 	t.Helper()
 	b := &fakeBackend{}
 	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -297,11 +298,11 @@ func testActivator(t *testing.T, idle time.Duration) (*activatorSvc, *fakeBacken
 	return a, b, clk, reg
 }
 
-func testRoute(host string) Route {
+func testRoute(host string) registry.Route {
 	// Hibernate is set because these routes model activator-managed hosts —
 	// the per-host gate (dueInstances, the router's upstream flag) only acts
 	// on flagged instances.
-	return Route{Host: host, Kind: "instance", Socket: "/tmp/nope.sock",
+	return registry.Route{Host: host, Kind: "instance", Socket: "/tmp/nope.sock",
 		DBPath: filepath.Join("/tmp", host+".db"), Hibernate: true}
 }
 
@@ -366,9 +367,9 @@ func TestActivatorWakeThreadsReplicationClass(t *testing.T) {
 		want  time.Duration
 	}{
 		{"", 0},
-		{replicationStream, 0},
-		{replicationBatched, 5 * time.Minute},
-		{replicationDaily, 24 * time.Hour},
+		{registry.ReplicationStream, 0},
+		{registry.ReplicationBatched, 5 * time.Minute},
+		{registry.ReplicationDaily, 24 * time.Hour},
 	} {
 		rt := testRoute(fmt.Sprintf("ladder%d.example.com", i))
 		rt.Replication = tc.class
@@ -729,11 +730,11 @@ func TestActivatorLeaseContention503(t *testing.T) {
 	a, b, _, _ := testActivator(t, time.Minute)
 	b.acquireErr = &errLeaseHeld{holder: "old-incarnation", retryAfter: 7 * time.Second}
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	if err := reg.upsert(Route{Host: "held.example.com", Kind: "instance", Socket: "/tmp/held.sock", Hibernate: true}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "held.example.com", Kind: "instance", Socket: "/tmp/held.sock", Hibernate: true}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	rt, err := newRouter(reg, a)
@@ -785,10 +786,10 @@ func TestRouterPerHostHibernateGating(t *testing.T) {
 		t.Cleanup(func() { srv.Close() })
 		return sock
 	}
-	if err := reg.upsert(Route{Host: "hib.example.com", Kind: "instance", Socket: bind("hib"), Hibernate: true}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "hib.example.com", Kind: "instance", Socket: bind("hib"), Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.upsert(Route{Host: "plain.example.com", Kind: "instance", Socket: bind("plain")}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "plain.example.com", Kind: "instance", Socket: bind("plain")}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -825,7 +826,7 @@ func TestRouterPerHostHibernateGating(t *testing.T) {
 func TestActivatorReloadRetiresUnflaggedHost(t *testing.T) {
 	a, b, clk, reg := testActivator(t, time.Hour)
 	route := testRoute("flip.example.com")
-	if err := reg.upsert(route); err != nil {
+	if err := reg.Upsert(route); err != nil {
 		t.Fatal(err)
 	}
 	rt, err := newRouter(reg, a)
@@ -842,7 +843,7 @@ func TestActivatorReloadRetiresUnflaggedHost(t *testing.T) {
 	// already-past value must stay inert under the flag filter.
 	b.setDue(clk.now().Add(-5 * time.Second).Unix())
 
-	if err := reg.setHibernate("flip.example.com", false); err != nil {
+	if err := reg.SetHibernate("flip.example.com", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := rt.reload(); err != nil {
@@ -869,7 +870,7 @@ func TestActivatorReloadRetiresUnflaggedHost(t *testing.T) {
 func TestActivatorRetireDuringWake(t *testing.T) {
 	a, b, clk, reg := testActivator(t, time.Hour)
 	route := testRoute("mid.example.com")
-	if err := reg.upsert(route); err != nil {
+	if err := reg.Upsert(route); err != nil {
 		t.Fatal(err)
 	}
 	rt, err := newRouter(reg, a)
@@ -879,14 +880,14 @@ func TestActivatorRetireDuringWake(t *testing.T) {
 
 	// Start a request-less (due-time) wake and hold it in the waking state.
 	b.startGate = make(chan struct{})
-	if err := reg.setNextDue("mid.example.com", clk.now().Add(-time.Second).Unix()); err != nil {
+	if err := reg.SetNextDue("mid.example.com", clk.now().Add(-time.Second).Unix()); err != nil {
 		t.Fatal(err)
 	}
 	a.sweepOnce()
 	waitFor(t, "the wake to begin", func() bool { _, _, s := b.counts(); return s == 1 })
 
 	// Flip off mid-wake: the reload's retire must defer, not deadlock.
-	if err := reg.setHibernate("mid.example.com", false); err != nil {
+	if err := reg.SetHibernate("mid.example.com", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := rt.reload(); err != nil {
@@ -918,11 +919,11 @@ func TestActivatorServiceRoutesBypass(t *testing.T) {
 	t.Cleanup(func() { backend.Close() })
 
 	a, b, _, _ := testActivator(t, time.Minute)
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	if err := reg.upsert(Route{Host: "svc.example.com", Kind: "service", Socket: sock}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "svc.example.com", Kind: "service", Socket: sock}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	rt, err := newRouter(reg, a)
@@ -997,7 +998,7 @@ func (a *activatorSvc) entryAwake(host string) bool {
 func TestActivatorDueTimeWakeCycle(t *testing.T) {
 	a, b, clk, reg := testActivator(t, 10*time.Second)
 	route := testRoute("due.example.com")
-	if err := reg.upsert(route); err != nil {
+	if err := reg.Upsert(route); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 
@@ -1014,7 +1015,7 @@ func TestActivatorDueTimeWakeCycle(t *testing.T) {
 	clk.advance(11 * time.Second)
 	a.sweepOnce()
 	waitFor(t, "hibernation", func() bool { return a.entryCount() == 0 })
-	if rt, err := reg.get(route.Host); err != nil || rt == nil || rt.NextDue != dueAt {
+	if rt, err := reg.Get(route.Host); err != nil || rt == nil || rt.NextDue != dueAt {
 		t.Fatalf("registry next_due = %+v, %v; want %d", rt, err, dueAt)
 	}
 
@@ -1038,7 +1039,7 @@ func TestActivatorDueTimeWakeCycle(t *testing.T) {
 	clk.advance(11 * time.Second)
 	a.sweepOnce()
 	waitFor(t, "re-hibernation", func() bool { return a.entryCount() == 0 })
-	if rt, _ := reg.get(route.Host); rt.NextDue != 0 {
+	if rt, _ := reg.Get(route.Host); rt.NextDue != 0 {
 		t.Fatalf("next_due = %d after empty-schedule sleep, want 0", rt.NextDue)
 	}
 	clk.advance(time.Hour)
@@ -1055,7 +1056,7 @@ func TestActivatorDueTimeWakeCycle(t *testing.T) {
 func TestActivatorDuePastWakesOnceNoPingPong(t *testing.T) {
 	a, b, clk, reg := testActivator(t, 10*time.Second)
 	route := testRoute("late.example.com")
-	if err := reg.upsert(route); err != nil {
+	if err := reg.Upsert(route); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	b.setDue(clk.now().Add(-5 * time.Second).Unix()) // overdue before it even sleeps
@@ -1092,7 +1093,7 @@ func TestActivatorDuePastWakesOnceNoPingPong(t *testing.T) {
 func TestActivatorDueProbeFailureRecordsZero(t *testing.T) {
 	a, b, clk, reg := testActivator(t, 10*time.Second)
 	route := testRoute("deaf.example.com")
-	if err := reg.upsert(route); err != nil {
+	if err := reg.Upsert(route); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	b.dueErr = errors.New("dial unix: no such file")
@@ -1106,7 +1107,7 @@ func TestActivatorDueProbeFailureRecordsZero(t *testing.T) {
 	a.sweepOnce()
 	waitFor(t, "hibernation despite probe failure", func() bool { return a.entryCount() == 0 })
 
-	if rt, _ := reg.get(route.Host); rt.NextDue != 0 {
+	if rt, _ := reg.Get(route.Host); rt.NextDue != 0 {
 		t.Fatalf("next_due = %d after failed probe, want 0", rt.NextDue)
 	}
 	clk.advance(time.Hour)
@@ -1122,7 +1123,7 @@ func TestActivatorDueProbeFailureRecordsZero(t *testing.T) {
 func TestActivatorDueSurvivesRestart(t *testing.T) {
 	a1, b1, clk, reg := testActivator(t, 10*time.Second)
 	route := testRoute("reborn.example.com")
-	if err := reg.upsert(route); err != nil {
+	if err := reg.Upsert(route); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 	b1.setDue(clk.now().Add(30 * time.Second).Unix())
@@ -1378,7 +1379,7 @@ func TestActivatorSidecarRequestsInvisibleToActivity(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 
 	const host = "bots.example.com"
-	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Hibernate: true}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: host, Kind: "instance", Socket: sock, Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
 	rt, err := newRouter(reg, a)

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	"flag"
 	"fmt"
 	"net"
@@ -13,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"lchat/internal/registry"
 )
 
 func TestFlagsAfterPositional(t *testing.T) {
@@ -56,34 +57,6 @@ func TestCheckSocketLen(t *testing.T) {
 	}
 }
 
-func TestRegistryGet(t *testing.T) {
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := reg.get("missing.example.com"); err != nil || got != nil {
-		t.Fatalf("get(missing) = %v, %v; want nil, nil", got, err)
-	}
-	if err := reg.upsert(Route{Host: "chat.example.com", Kind: "instance", Socket: "/run/lchat/chat.example.com.sock", Status: "ready"}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := reg.get("chat.example.com")
-	if err != nil || got == nil {
-		t.Fatalf("get(existing) = %v, %v", got, err)
-	}
-	if got.Socket != "/run/lchat/chat.example.com.sock" || got.Status != "ready" || got.Kind != "instance" {
-		t.Errorf("get returned %+v", *got)
-	}
-
-	// delete stops routing the host.
-	if err := reg.delete("chat.example.com"); err != nil {
-		t.Fatalf("delete: %v", err)
-	}
-	if got, err := reg.get("chat.example.com"); err != nil || got != nil {
-		t.Fatalf("after delete, get = %v, %v; want nil, nil", got, err)
-	}
-}
-
 // The register/materialize seam must be pure refactor: running the two named
 // steps by hand ends in exactly the state `lchat add-instance` produces.
 func TestRegisterThenMaterializeMatchesAddInstance(t *testing.T) {
@@ -100,7 +73,7 @@ func TestRegisterThenMaterializeMatchesAddInstance(t *testing.T) {
 	}
 	// After register alone the space exists but nothing runs: a "creating" row,
 	// no env file (the token's only persistent home is written by materialize).
-	if rt, err := reg.get("split.example.com"); err != nil || rt == nil || rt.Status != "creating" {
+	if rt, err := reg.Get("split.example.com"); err != nil || rt == nil || rt.Status != "creating" {
 		t.Fatalf("after register, route = %+v, err %v; want status creating", rt, err)
 	}
 	if _, err := os.Stat(filepath.Join(instanceDataDir, "split.example.com.env")); !os.IsNotExist(err) {
@@ -117,7 +90,7 @@ func TestRegisterThenMaterializeMatchesAddInstance(t *testing.T) {
 		if host == "split.example.com" {
 			res = split
 		}
-		rt, err := reg.get(host)
+		rt, err := reg.Get(host)
 		if err != nil || rt == nil {
 			t.Fatalf("get(%s): %+v, %v", host, rt, err)
 		}
@@ -140,9 +113,9 @@ func TestRegisterThenMaterializeMatchesAddInstance(t *testing.T) {
 
 	// Field-for-field, the two routes differ only in what derives from the host
 	// (paths, sockets) and the create timestamp.
-	a, _ := reg.get("composed.example.com")
-	b, _ := reg.get("split.example.com")
-	for _, rt := range []*Route{a, b} {
+	a, _ := reg.Get("composed.example.com")
+	b, _ := reg.Get("split.example.com")
+	for _, rt := range []*registry.Route{a, b} {
 		rt.Host, rt.Socket, rt.DBPath, rt.CreatedAt = "", "", "", 0
 	}
 	if !reflect.DeepEqual(*a, *b) {
@@ -164,11 +137,11 @@ func TestAddInstanceHomeRegionFlag(t *testing.T) {
 
 	runAddInstance([]string{"region.example.com", "--home-region", "  ie  ", "--registry", regPath})
 
-	reg, err := openRegistry(regPath)
+	reg, err := registry.Open(regPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := reg.get("region.example.com")
+	rt, err := reg.Get("region.example.com")
 	if err != nil || rt == nil {
 		t.Fatalf("route = %+v, err %v", rt, err)
 	}
@@ -185,324 +158,15 @@ func TestRegisterAcceptsRegionProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	if rt, _ := reg.get("geo.example.com"); rt == nil || rt.HomeRegion != "eu-central-1" || rt.Provider != "hetzner" {
+	if rt, _ := reg.Get("geo.example.com"); rt == nil || rt.HomeRegion != "eu-central-1" || rt.Provider != "hetzner" {
 		t.Fatalf("after register, route = %+v, want home_region/provider recorded", rt)
 	}
 	if _, err := materializeInstance(reg, route, token, opts); err != nil {
 		t.Fatalf("materialize: %v", err)
 	}
-	rt, _ := reg.get("geo.example.com")
+	rt, _ := reg.Get("geo.example.com")
 	if rt == nil || rt.Status != "ready" || rt.HomeRegion != "eu-central-1" || rt.Provider != "hetzner" {
 		t.Errorf("after materialize, route = %+v, want placement preserved on the ready row", rt)
-	}
-}
-
-// A registry created before the geo/co-op columns existed must gain them on
-// open, with existing rows reading as the implicit ""/"" placement — live boxes
-// carry such DBs, so the migration has to be safe over real data.
-func TestRegistryMigratesGeoProviderColumns(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reg.db")
-
-	// Build the pre-seam schema by hand and seed a row, as a live box would have.
-	old, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := old.Exec(`
-CREATE TABLE routes (
-  host             TEXT PRIMARY KEY,
-  kind             TEXT NOT NULL,
-  socket           TEXT NOT NULL,
-  status           TEXT NOT NULL DEFAULT 'ready',
-  last_error       TEXT NOT NULL DEFAULT '',
-  db_path          TEXT NOT NULL DEFAULT '',
-  version          TEXT NOT NULL DEFAULT '',
-  prev_version     TEXT NOT NULL DEFAULT '',
-  app_store_url    TEXT NOT NULL DEFAULT '',
-  home_origin      TEXT NOT NULL DEFAULT '',
-  push_relay_url   TEXT NOT NULL DEFAULT '',
-  push_relay_token TEXT NOT NULL DEFAULT '',
-  created_at       INTEGER NOT NULL
-);
-INSERT INTO routes (host, kind, socket, created_at) VALUES ('old.example.com', 'instance', '/run/lchat/old.sock', 1700000000);
-`); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	reg, err := openRegistry(path)
-	if err != nil {
-		t.Fatalf("open over pre-seam registry: %v", err)
-	}
-	rt, err := reg.get("old.example.com")
-	if err != nil || rt == nil {
-		t.Fatalf("get pre-existing row: %+v, %v", rt, err)
-	}
-	if rt.HomeRegion != "" || rt.Provider != "" {
-		t.Errorf("pre-existing row: home_region=%q provider=%q, want the implicit \"\"/\"\"", rt.HomeRegion, rt.Provider)
-	}
-	// The pre-seam schema predates next_due too — the same open must add it.
-	if rt.NextDue != 0 {
-		t.Errorf("pre-existing row: next_due=%d, want 0", rt.NextDue)
-	}
-
-	// New values round-trip through the migrated table.
-	rt.HomeRegion, rt.Provider = "us-east-1", "aws"
-	if err := reg.upsert(*rt); err != nil {
-		t.Fatalf("upsert with placement: %v", err)
-	}
-	got, err := reg.get("old.example.com")
-	if err != nil || got == nil || got.HomeRegion != "us-east-1" || got.Provider != "aws" {
-		t.Errorf("round-trip = %+v, %v", got, err)
-	}
-
-	// migrate is idempotent — reopening must not trip on the added columns.
-	if _, err := openRegistry(path); err != nil {
-		t.Errorf("reopen after migration: %v", err)
-	}
-}
-
-// The due-time index's registry half (activator.go's actDueStore): setNextDue
-// is a narrow write, dueInstances returns exactly the ready instances whose
-// time has arrived, and a route rewrite (deploy's read-modify-write upsert)
-// must not clobber a sleeping host's due time.
-func TestRegistryDueTimeIndex(t *testing.T) {
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	seed := []Route{
-		{Host: "sleepy.example.com", Kind: "instance", Socket: "/run/a.sock", Hibernate: true},
-		{Host: "quiet.example.com", Kind: "instance", Socket: "/run/b.sock", Hibernate: true},
-		{Host: "svc.example.com", Kind: "service", Socket: "/run/c.sock"},
-		{Host: "broken.example.com", Kind: "instance", Socket: "/run/d.sock", Status: "failed", Hibernate: true},
-		{Host: "manual.example.com", Kind: "instance", Socket: "/run/e.sock"}, // systemd-managed (hibernate off)
-	}
-	for _, rt := range seed {
-		if err := reg.upsert(rt); err != nil {
-			t.Fatalf("upsert %s: %v", rt.Host, err)
-		}
-	}
-	const now = int64(1_700_000_000)
-	for host, due := range map[string]int64{
-		"sleepy.example.com": now - 5, // due
-		"svc.example.com":    now - 5, // due but a service — never woken
-		"broken.example.com": now - 5, // due but not ready — never woken
-		"manual.example.com": now - 5, // due but NOT hibernating — always on, never due-woken
-		// quiet: next_due stays 0 — nothing scheduled, never due-woken
-	} {
-		if err := reg.setNextDue(host, due); err != nil {
-			t.Fatalf("setNextDue %s: %v", host, err)
-		}
-	}
-
-	due, err := reg.dueInstances(now)
-	if err != nil {
-		t.Fatalf("dueInstances: %v", err)
-	}
-	if len(due) != 1 || due[0].Host != "sleepy.example.com" {
-		t.Fatalf("dueInstances = %+v, want just sleepy.example.com", due)
-	}
-	// Not yet due: a future timestamp stays out of the set.
-	if err := reg.setNextDue("sleepy.example.com", now+60); err != nil {
-		t.Fatal(err)
-	}
-	if due, _ := reg.dueInstances(now); len(due) != 0 {
-		t.Fatalf("future due time returned early: %+v", due)
-	}
-
-	// Read-modify-write (how deploy/rollback update a route) carries next_due.
-	rt, err := reg.get("sleepy.example.com")
-	if err != nil || rt == nil {
-		t.Fatalf("get: %+v, %v", rt, err)
-	}
-	rt.Version = "v2"
-	if err := reg.upsert(*rt); err != nil {
-		t.Fatalf("upsert rewrite: %v", err)
-	}
-	if got, _ := reg.get("sleepy.example.com"); got.NextDue != now+60 {
-		t.Fatalf("route rewrite clobbered next_due: %d, want %d", got.NextDue, now+60)
-	}
-
-	// The narrow setters stay orthogonal: the rewrite above carried the
-	// hibernate flag, and setHibernate must not touch next_due.
-	if got, _ := reg.get("sleepy.example.com"); !got.Hibernate {
-		t.Fatal("route rewrite dropped the hibernate flag")
-	}
-	if err := reg.setHibernate("sleepy.example.com", false); err != nil {
-		t.Fatalf("setHibernate: %v", err)
-	}
-	if got, _ := reg.get("sleepy.example.com"); got.Hibernate || got.NextDue != now+60 {
-		t.Fatalf("setHibernate clobbered the route: hibernate=%v next_due=%d", got.Hibernate, got.NextDue)
-	}
-
-	// An unknown host is a quiet no-op — it can't be woken anyway.
-	if err := reg.setNextDue("ghost.example.com", now); err != nil {
-		t.Fatalf("setNextDue unknown host: %v", err)
-	}
-}
-
-// A registry created before the hibernate column existed must gain it on open,
-// with existing rows reading as hibernate=off — the live fleet's registry is
-// exactly such a DB, so the migration must default every real instance to the
-// classic systemd shape (the whole point of the per-host opt-in).
-func TestRegistryMigratesHibernateColumn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reg.db")
-
-	// The schema as of the due-time index — everything current EXCEPT hibernate.
-	old, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := old.Exec(`
-CREATE TABLE routes (
-  host             TEXT PRIMARY KEY,
-  kind             TEXT NOT NULL,
-  socket           TEXT NOT NULL,
-  status           TEXT NOT NULL DEFAULT 'ready',
-  last_error       TEXT NOT NULL DEFAULT '',
-  db_path          TEXT NOT NULL DEFAULT '',
-  version          TEXT NOT NULL DEFAULT '',
-  prev_version     TEXT NOT NULL DEFAULT '',
-  app_store_url    TEXT NOT NULL DEFAULT '',
-  home_origin      TEXT NOT NULL DEFAULT '',
-  push_relay_url   TEXT NOT NULL DEFAULT '',
-  push_relay_token TEXT NOT NULL DEFAULT '',
-  home_region      TEXT NOT NULL DEFAULT '',
-  provider         TEXT NOT NULL DEFAULT '',
-  next_due         INTEGER NOT NULL DEFAULT 0,
-  created_at       INTEGER NOT NULL
-);
-INSERT INTO routes (host, kind, socket, created_at) VALUES ('old.example.com', 'instance', '/run/lchat/old.sock', 1700000000);
-`); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	reg, err := openRegistry(path)
-	if err != nil {
-		t.Fatalf("open over pre-hibernate registry: %v", err)
-	}
-	rt, err := reg.get("old.example.com")
-	if err != nil || rt == nil {
-		t.Fatalf("get pre-existing row: %+v, %v", rt, err)
-	}
-	if rt.Hibernate {
-		t.Error("pre-existing row: hibernate=true, want the systemd-managed default (false)")
-	}
-
-	// The flag round-trips through both the narrow setter and a full upsert.
-	if err := reg.setHibernate("old.example.com", true); err != nil {
-		t.Fatalf("setHibernate: %v", err)
-	}
-	if got, _ := reg.get("old.example.com"); got == nil || !got.Hibernate {
-		t.Fatalf("after setHibernate, route = %+v, want hibernate on", got)
-	}
-	rt, _ = reg.get("old.example.com")
-	rt.Hibernate = false
-	if err := reg.upsert(*rt); err != nil {
-		t.Fatalf("upsert with hibernate: %v", err)
-	}
-	if got, _ := reg.get("old.example.com"); got == nil || got.Hibernate {
-		t.Fatalf("after upsert, route = %+v, want hibernate off", got)
-	}
-
-	// migrate is idempotent — reopening must not trip on the added column.
-	if _, err := openRegistry(path); err != nil {
-		t.Errorf("reopen after migration: %v", err)
-	}
-}
-
-// A registry created before the replication column existed must gain it on
-// open, with existing rows reading as "" — the stream class, i.e. exactly the
-// pre-ladder behavior, so a deploy over the live fleet's registry changes no
-// host's durability until an operator (or billing) says so.
-func TestRegistryMigratesReplicationColumn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reg.db")
-
-	// The schema as of the hibernate flag — everything current EXCEPT replication.
-	old, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := old.Exec(`
-CREATE TABLE routes (
-  host             TEXT PRIMARY KEY,
-  kind             TEXT NOT NULL,
-  socket           TEXT NOT NULL,
-  status           TEXT NOT NULL DEFAULT 'ready',
-  last_error       TEXT NOT NULL DEFAULT '',
-  db_path          TEXT NOT NULL DEFAULT '',
-  version          TEXT NOT NULL DEFAULT '',
-  prev_version     TEXT NOT NULL DEFAULT '',
-  app_store_url    TEXT NOT NULL DEFAULT '',
-  home_origin      TEXT NOT NULL DEFAULT '',
-  push_relay_url   TEXT NOT NULL DEFAULT '',
-  push_relay_token TEXT NOT NULL DEFAULT '',
-  home_region      TEXT NOT NULL DEFAULT '',
-  provider         TEXT NOT NULL DEFAULT '',
-  hibernate        INTEGER NOT NULL DEFAULT 0,
-  next_due         INTEGER NOT NULL DEFAULT 0,
-  created_at       INTEGER NOT NULL
-);
-INSERT INTO routes (host, kind, socket, hibernate, created_at) VALUES ('old.example.com', 'instance', '/run/lchat/old.sock', 1, 1700000000);
-`); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	reg, err := openRegistry(path)
-	if err != nil {
-		t.Fatalf("open over pre-replication registry: %v", err)
-	}
-	rt, err := reg.get("old.example.com")
-	if err != nil || rt == nil {
-		t.Fatalf("get pre-existing row: %+v, %v", rt, err)
-	}
-	if rt.Replication != "" {
-		t.Errorf("pre-existing row: replication=%q, want \"\" (the stream default)", rt.Replication)
-	}
-
-	// The class round-trips through the narrow setter, an upsert carries it,
-	// and setReplication stays orthogonal to the rest of the route.
-	if err := reg.setReplication("old.example.com", replicationDaily); err != nil {
-		t.Fatalf("setReplication: %v", err)
-	}
-	if got, _ := reg.get("old.example.com"); got == nil || got.Replication != replicationDaily || !got.Hibernate {
-		t.Fatalf("after setReplication, route = %+v, want daily + hibernate intact", got)
-	}
-	rt, _ = reg.get("old.example.com")
-	rt.Version = "v2"
-	if err := reg.upsert(*rt); err != nil {
-		t.Fatalf("upsert rewrite: %v", err)
-	}
-	if got, _ := reg.get("old.example.com"); got == nil || got.Replication != replicationDaily {
-		t.Fatalf("route rewrite dropped the class: %+v", got)
-	}
-
-	// Garbage never lands: no write path may store a class the wake path would
-	// silently read as stream.
-	if err := reg.setReplication("old.example.com", "hourly"); err == nil {
-		t.Error("setReplication accepted an unknown class")
-	}
-	if got, _ := reg.get("old.example.com"); got == nil || got.Replication != replicationDaily {
-		t.Fatalf("rejected set still changed the row: %+v", got)
-	}
-
-	// An unknown host is a quiet no-op, matching setHibernate/setNextDue.
-	if err := reg.setReplication("ghost.example.com", replicationBatched); err != nil {
-		t.Fatalf("setReplication unknown host: %v", err)
-	}
-
-	// migrate is idempotent — reopening must not trip on the added column.
-	if _, err := openRegistry(path); err != nil {
-		t.Errorf("reopen after migration: %v", err)
 	}
 }
 
@@ -511,22 +175,22 @@ INSERT INTO routes (host, kind, socket, hibernate, created_at) VALUES ('old.exam
 // the coarser classes stretch it — never the other way around.
 func TestReplicationSyncInterval(t *testing.T) {
 	for class, want := range map[string]time.Duration{
-		"":                 0,
-		replicationStream:  0,
-		replicationBatched: 5 * time.Minute,
-		replicationDaily:   24 * time.Hour,
+		"":                          0,
+		registry.ReplicationStream:  0,
+		registry.ReplicationBatched: 5 * time.Minute,
+		registry.ReplicationDaily:   24 * time.Hour,
 	} {
-		if got := replicationSyncInterval(class); got != want {
+		if got := registry.SyncInterval(class); got != want {
 			t.Errorf("replicationSyncInterval(%q) = %v, want %v", class, got, want)
 		}
 	}
 	for _, ok := range []string{"", "stream", "batched", "daily"} {
-		if !validReplication(ok) {
+		if !registry.ValidReplication(ok) {
 			t.Errorf("validReplication(%q) = false, want true", ok)
 		}
 	}
 	for _, bad := range []string{"hourly", "Stream", "off"} {
-		if validReplication(bad) {
+		if registry.ValidReplication(bad) {
 			t.Errorf("validReplication(%q) = true, want false", bad)
 		}
 	}
@@ -577,7 +241,7 @@ func TestAddInstanceHibernate(t *testing.T) {
 	}
 
 	// Registered: ready, flagged, under version management.
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil || rt == nil {
 		t.Fatalf("route = %+v, %v", rt, err)
 	}
@@ -642,7 +306,7 @@ func TestHibernateOnOrdering(t *testing.T) {
 	systemctl = func(args ...string) error {
 		call := strings.Join(args, " ")
 		calls = append(calls, call)
-		rt, _ := reg.get(host)
+		rt, _ := reg.Get(host)
 		switch call {
 		case "disable --now lchat@" + host:
 			flagAtDisable = rt.Hibernate
@@ -653,7 +317,7 @@ func TestHibernateOnOrdering(t *testing.T) {
 	}
 	confirmPublicReady = func(h, _ string) { calls = append(calls, "confirm "+h) }
 
-	rt, _ := reg.get(host)
+	rt, _ := reg.Get(host)
 	if err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
 		t.Fatalf("hibernateOn: %v", err)
 	}
@@ -665,7 +329,7 @@ func TestHibernateOnOrdering(t *testing.T) {
 	if !flagAtDisable || !flagAtReload {
 		t.Errorf("flag not set before unit stop/reload (disable=%v reload=%v) — a crash mid-flip would strand the ordering", flagAtDisable, flagAtReload)
 	}
-	if got, _ := reg.get(host); got == nil || !got.Hibernate {
+	if got, _ := reg.Get(host); got == nil || !got.Hibernate {
 		t.Error("flag not set after flip-on")
 	}
 }
@@ -679,7 +343,7 @@ func TestHibernateOffOrdering(t *testing.T) {
 	reg := controlTestEnv(t)
 	const host = "flip-off.example.com"
 	sock := filepath.Join(instanceSocketDir, host+".sock")
-	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Status: "ready", Hibernate: true}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: host, Kind: "instance", Socket: sock, Status: "ready", Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -711,7 +375,7 @@ func TestHibernateOffOrdering(t *testing.T) {
 				t.Error("unit started while the activator's child still held the socket")
 			}
 			// …and the flag off, so systemd unambiguously owns the host.
-			if rt, _ := reg.get(host); rt.Hibernate {
+			if rt, _ := reg.Get(host); rt.Hibernate {
 				t.Error("unit started with the hibernate flag still set")
 			}
 			// Bind like a started unit would (clearing the stale socket file
@@ -728,7 +392,7 @@ func TestHibernateOffOrdering(t *testing.T) {
 		return nil
 	}
 
-	rt, _ := reg.get(host)
+	rt, _ := reg.Get(host)
 	if err := hibernateOff(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
 		t.Fatalf("hibernateOff: %v", err)
 	}
@@ -736,7 +400,7 @@ func TestHibernateOffOrdering(t *testing.T) {
 	if !reflect.DeepEqual(calls, want) {
 		t.Errorf("flip-off sequence = %v, want %v", calls, want)
 	}
-	if got, _ := reg.get(host); got == nil || got.Hibernate {
+	if got, _ := reg.Get(host); got == nil || got.Hibernate {
 		t.Error("flag still set after flip-off")
 	}
 }
@@ -752,7 +416,7 @@ func TestHibernateFlipHandsSidecarUnitOver(t *testing.T) {
 	reg := controlTestEnv(t)
 	const host = "flip-bots.example.com"
 	sock := filepath.Join(instanceSocketDir, host+".sock")
-	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Status: "ready"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: host, Kind: "instance", Socket: sock, Status: "ready"}); err != nil {
 		t.Fatal(err)
 	}
 	// The instance env (hibernateOn chowns it) and the sidecar staging —
@@ -784,7 +448,7 @@ func TestHibernateFlipHandsSidecarUnitOver(t *testing.T) {
 		return nil
 	}
 
-	rt, _ := reg.get(host)
+	rt, _ := reg.Get(host)
 	if err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
 		t.Fatalf("hibernateOn: %v", err)
 	}
@@ -794,7 +458,7 @@ func TestHibernateFlipHandsSidecarUnitOver(t *testing.T) {
 	}
 
 	calls = nil
-	rt, _ = reg.get(host)
+	rt, _ = reg.Get(host)
 	if err := hibernateOff(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
 		t.Fatalf("hibernateOff: %v", err)
 	}
@@ -871,7 +535,7 @@ func TestHibernateOnRefusesWhileBoxLitestreamTracks(t *testing.T) {
 	}
 	confirmPublicReady = func(string, string) { t.Fatal("must not warm while guarded") }
 
-	rt, _ := reg.get(host)
+	rt, _ := reg.Get(host)
 	err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router")
 	if err == nil || !strings.Contains(err.Error(), "fleet-backup.sh") {
 		t.Fatalf("want the re-run-fleet-backup refusal, got %v", err)
@@ -879,7 +543,7 @@ func TestHibernateOnRefusesWhileBoxLitestreamTracks(t *testing.T) {
 	if len(calls) != 0 {
 		t.Fatalf("guarded flip touched systemd: %v", calls)
 	}
-	if got, _ := reg.get(host); !got.Hibernate {
+	if got, _ := reg.Get(host); !got.Hibernate {
 		t.Fatalf("flag must be set when the guard fires (the operator's fix depends on it)")
 	}
 
@@ -889,7 +553,7 @@ func TestHibernateOnRefusesWhileBoxLitestreamTracks(t *testing.T) {
 		t.Fatal(err)
 	}
 	confirmPublicReady = func(string, string) {}
-	rt, _ = reg.get(host)
+	rt, _ = reg.Get(host)
 	if err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
 		t.Fatalf("re-run flip after exclusion: %v", err)
 	}
@@ -907,7 +571,7 @@ func TestHibernateOnRerunFinishesHandover(t *testing.T) {
 	if _, err := addInstance(reg, addInstanceOpts{Host: host}); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.setHibernate(host, true); err != nil { // the guard's leftover state
+	if err := reg.SetHibernate(host, true); err != nil { // the guard's leftover state
 		t.Fatal(err)
 	}
 	oldQ := systemctlQuery
@@ -917,7 +581,7 @@ func TestHibernateOnRerunFinishesHandover(t *testing.T) {
 	systemctl = func(args ...string) error { calls = append(calls, strings.Join(args, " ")); return nil }
 	confirmPublicReady = func(string, string) { calls = append(calls, "confirm") }
 
-	rt, _ := reg.get(host)
+	rt, _ := reg.Get(host)
 	if err := hibernateOn(reg, rt, "lchat@", "lchat-bot@", "lchat-router"); err != nil {
 		t.Fatalf("re-run: %v", err)
 	}
@@ -926,98 +590,19 @@ func TestHibernateOnRerunFinishesHandover(t *testing.T) {
 	}
 }
 
-func TestRegistryMigratesCanaryColumn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reg.db")
-
-	// The schema as of the replication column — everything current EXCEPT canary.
-	old, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := old.Exec(`
-CREATE TABLE routes (
-  host             TEXT PRIMARY KEY,
-  kind             TEXT NOT NULL,
-  socket           TEXT NOT NULL,
-  status           TEXT NOT NULL DEFAULT 'ready',
-  last_error       TEXT NOT NULL DEFAULT '',
-  db_path          TEXT NOT NULL DEFAULT '',
-  version          TEXT NOT NULL DEFAULT '',
-  prev_version     TEXT NOT NULL DEFAULT '',
-  app_store_url    TEXT NOT NULL DEFAULT '',
-  home_origin      TEXT NOT NULL DEFAULT '',
-  push_relay_url   TEXT NOT NULL DEFAULT '',
-  push_relay_token TEXT NOT NULL DEFAULT '',
-  home_region      TEXT NOT NULL DEFAULT '',
-  provider         TEXT NOT NULL DEFAULT '',
-  hibernate        INTEGER NOT NULL DEFAULT 0,
-  replication      TEXT NOT NULL DEFAULT '',
-  next_due         INTEGER NOT NULL DEFAULT 0,
-  created_at       INTEGER NOT NULL
-);
-INSERT INTO routes (host, kind, socket, hibernate, created_at) VALUES ('old.example.com', 'instance', '/run/lchat/old.sock', 1, 1700000000);
-`); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	reg, err := openRegistry(path)
-	if err != nil {
-		t.Fatalf("open over pre-canary registry: %v", err)
-	}
-	// Existing rows read as canary=false — a live instance is never a throwaway
-	// by default; the flag is only ever set deliberately.
-	rt, err := reg.get("old.example.com")
-	if err != nil || rt == nil {
-		t.Fatalf("get pre-existing row: %+v, %v", rt, err)
-	}
-	if rt.Canary {
-		t.Error("pre-existing row: canary=true, want the never-inferred default (false)")
-	}
-
-	// The flag round-trips through the narrow setter, an upsert carries it, and
-	// setCanary stays orthogonal to the rest of the route (hibernate intact).
-	if err := reg.setCanary("old.example.com", true); err != nil {
-		t.Fatalf("setCanary: %v", err)
-	}
-	if got, _ := reg.get("old.example.com"); got == nil || !got.Canary || !got.Hibernate {
-		t.Fatalf("after setCanary, route = %+v, want canary + hibernate intact", got)
-	}
-	rt, _ = reg.get("old.example.com")
-	rt.Version = "v2"
-	if err := reg.upsert(*rt); err != nil {
-		t.Fatalf("upsert rewrite: %v", err)
-	}
-	if got, _ := reg.get("old.example.com"); got == nil || !got.Canary {
-		t.Fatalf("route rewrite dropped the canary flag: %+v", got)
-	}
-	// Clearing it round-trips too, and an unknown host is a quiet no-op.
-	if err := reg.setCanary("old.example.com", false); err != nil {
-		t.Fatalf("setCanary off: %v", err)
-	}
-	if got, _ := reg.get("old.example.com"); got == nil || got.Canary {
-		t.Fatalf("setCanary off left it flagged: %+v", got)
-	}
-	if err := reg.setCanary("ghost.example.com", true); err != nil {
-		t.Fatalf("setCanary unknown host should no-op: %v", err)
-	}
-}
-
 func TestCanResetGatesOnTheCanaryFlag(t *testing.T) {
 	// The whole safety model: reset refuses anything not flagged a throwaway.
 	if err := canReset(nil); err == nil {
 		t.Error("canReset(nil) should refuse an unknown host")
 	}
-	if err := canReset(&Route{Host: "push.example.com", Kind: "service", Canary: true}); err == nil {
+	if err := canReset(&registry.Route{Host: "push.example.com", Kind: "service", Canary: true}); err == nil {
 		t.Error("canReset should refuse a non-instance route even if flagged")
 	}
-	real := &Route{Host: "family.example.com", Kind: "instance", Canary: false}
+	real := &registry.Route{Host: "family.example.com", Kind: "instance", Canary: false}
 	if err := canReset(real); err == nil {
 		t.Fatal("canReset MUST refuse a real (unflagged) instance — this is the data-safety gate")
 	}
-	canary := &Route{Host: "test-x.11ch.at", Kind: "instance", Canary: true}
+	canary := &registry.Route{Host: "test-x.11ch.at", Kind: "instance", Canary: true}
 	if err := canReset(canary); err != nil {
 		t.Fatalf("canReset should allow a flagged canary instance, got: %v", err)
 	}
@@ -1229,7 +814,7 @@ func TestAddInstanceReadoptKeepsTheEnvAndBuild(t *testing.T) {
 			t.Errorf("env %s = %q after readopt, want the kept %q", k, got[k], v)
 		}
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil || rt == nil || rt.Status != "ready" || !rt.Hibernate {
 		t.Fatalf("route = %+v, %v; want a ready hibernating route", rt, err)
 	}
