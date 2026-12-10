@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+
+	"lchat/internal/controlapi"
 )
 
 func TestParseReplicationClasses(t *testing.T) {
@@ -105,7 +107,7 @@ func TestReplicationPushOnUpgradeAndSweep(t *testing.T) {
 	pushed := map[string]string{}
 	sock := replicationControl(t, pushed)
 	s := &cloudServer{
-		db: db, control: controlClient(sock), controlToken: "t",
+		db: db, control: controlapi.Client(sock), controlToken: "t",
 		replicationClasses: map[string]string{"free": "daily", "business": "stream"},
 	}
 
@@ -137,7 +139,7 @@ func TestReplicationPushOnUpgradeAndSweep(t *testing.T) {
 	// No classes configured → nothing pushes anywhere.
 	pushed2 := map[string]string{}
 	sock2 := replicationControl(t, pushed2)
-	s2 := &cloudServer{db: db, control: controlClient(sock2), controlToken: "t"}
+	s2 := &cloudServer{db: db, control: controlapi.Client(sock2), controlToken: "t"}
 	s2.meterOnce()
 	s2.pushReplicationByID(paidID)
 	if len(pushed2) != 0 {

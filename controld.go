@@ -16,6 +16,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -34,6 +35,7 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/controlapi"
 	"lchat/internal/envvar"
 	"lchat/internal/httpjson"
 	"lchat/internal/registry"
@@ -91,32 +93,6 @@ type controld struct {
 	// default (production boxes need nothing).
 	homeOrigin string
 	mu         sync.Mutex
-}
-
-// controlCreateReq mirrors addInstanceOpts across the socket. AdminToken is the
-// migration path (import an existing token) — unused by the cloud provisioner,
-// kept so the control API can do everything the CLI can.
-type controlCreateReq struct {
-	Host           string `json:"host"`
-	AdminToken     string `json:"admin_token,omitempty"`
-	AppStoreURL    string `json:"app_store_url,omitempty"`
-	HomeOrigin     string `json:"home_origin,omitempty"`
-	PushRelayURL   string `json:"push_relay_url,omitempty"`
-	PushRelayToken string `json:"push_relay_token,omitempty"`
-	Entitlement    string `json:"entitlement,omitempty"`
-	// Name seeds the space's display name (→ LCHAT_GROUP_NAME; the create flow
-	// asks for it up front). Sanitized + capped by addInstance; optional.
-	Name string `json:"name,omitempty"`
-	// Replication classes the space at birth (internal/registry's durability ladder)
-	// so a free space never spends a single awake window on the streaming rung.
-	Replication string `json:"replication,omitempty"`
-	// HomeRegion is the space's placement region (multi-edge Phase 1,
-	// docs/multi-edge.md): the mesh owns a space on a box whose LCHAT_MESH_REGION
-	// matches its home_region (mesh.candidatesFor), so relocating a space is just
-	// a home_region flip. The cloud provisioner stamps its own LCHAT_CLOUD_REGION
-	// here at create; "" (the default) keeps the space region-agnostic — hashed
-	// across the whole fleet exactly as before regions existed.
-	HomeRegion string `json:"home_region,omitempty"`
 }
 
 func (c *controld) handler() http.Handler {
@@ -538,7 +514,7 @@ func (c *controld) atCapacity() (string, error) {
 }
 
 func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
-	var req controlCreateReq
+	var req controlapi.CreateRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
@@ -708,3 +684,42 @@ func runControld(args []string) {
 
 // envInt reads an integer env var (internal/envvar).
 func envInt(key string, def int) int { return envvar.Int(key, def) }
+
+// controldMaterializeFunc builds the router's s3Backend.materialize hook
+// (activator.go): a POST to controld's privileged /instances/{host}/
+// materialize endpoint over its local socket, instead of staging the binary
+// and pointing the live symlink directly — the router runs sandboxed
+// (ProtectSystem=strict, no write access outside /data and /run/lchat) and
+// can't do that write itself; controld always runs unsandboxed as root.
+//
+// Returns nil when the control token isn't available — no systemd
+// LoadCredential=control-token:… on this unit, the case for any box that
+// doesn't run controld (self-hosters, and any box before it opts in via the
+// drop-in deploy/systemd/lchat-router-control-token.conf). A nil hook means
+// s3Backend.start falls back to the direct calls, today's behavior,
+// unchanged — so this is purely additive for boxes that don't opt in.
+func controldMaterializeFunc() func(ctx context.Context, host string) error {
+	token, err := controlapi.ReadToken()
+	if err != nil {
+		return nil
+	}
+	socket := envOr("LCHAT_CONTROL_SOCKET", "/run/lchat/control.sock")
+	client := controlapi.Client(socket)
+	return func(ctx context.Context, host string) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://control/instances/"+host+"/materialize", nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
+			return fmt.Errorf("controld materialize %s: HTTP %d %s", host, resp.StatusCode, body)
+		}
+		return nil
+	}
+}

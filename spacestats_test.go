@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"lchat/internal/controlapi"
 )
 
 func TestSpaceStatsURL(t *testing.T) {
@@ -66,7 +68,7 @@ func TestStaleSpaceReportFallsBack(t *testing.T) {
 	db := openTestCloudDB(t)
 	id := insertSpaceRow(t, db, "space.11ch.at", 1000)
 	old := time.Now().Add(-spaceReportFresh - time.Hour).Unix()
-	if err := db.recordSpaceReport(id, instanceStats{Members: 3, People: 3}, old); err != nil {
+	if err := db.recordSpaceReport(id, controlapi.Stats{Members: 3, People: 3}, old); err != nil {
 		t.Fatal(err)
 	}
 	cs := &cloudServer{db: db}

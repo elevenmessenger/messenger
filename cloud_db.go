@@ -4,14 +4,14 @@ import (
 	"database/sql"
 	"time"
 
+	"lchat/internal/controlapi"
 	"lchat/internal/usage"
 )
 
 // cloudDB is the provisioner's state: which callers (home servers) may
-// provision, and which spaces each caller's users already have (the quota
-// ledger). It never holds message data, keys, or anything about a space beyond
-// its hostname — the requester ids are the home server's opaque random user
-// ids, meaningless outside it.
+// provision, and which spaces each caller's users have (the quota ledger). It
+// never holds message data, keys, or anything about a space beyond its
+// hostname — requester ids are the home server's opaque random user ids.
 type cloudDB struct{ sql *sql.DB }
 
 func openCloudDB(path string) (*cloudDB, error) {
@@ -442,7 +442,7 @@ ALTER TABLE spaces ADD COLUMN reported_storage INTEGER NOT NULL DEFAULT 0;`)
 }
 
 // recordSpaceReport stores a space's own stats report.
-func (db *cloudDB) recordSpaceReport(id int64, st instanceStats, at int64) error {
+func (db *cloudDB) recordSpaceReport(id int64, st controlapi.Stats, at int64) error {
 	_, err := db.sql.Exec(`UPDATE spaces SET reported_at = ?, reported_members = ?, reported_people = ?,
 		reported_setup = ?, reported_content = ?, reported_storage = ? WHERE id = ?`,
 		at, st.Members, st.People, st.SetupComplete, st.HasContent, st.StorageBytes, id)
@@ -450,7 +450,7 @@ func (db *cloudDB) recordSpaceReport(id int64, st instanceStats, at int64) error
 }
 
 // spaceReport returns a space's last own report and when it was sent (0: never).
-func (db *cloudDB) spaceReport(id int64) (st instanceStats, at int64, err error) {
+func (db *cloudDB) spaceReport(id int64) (st controlapi.Stats, at int64, err error) {
 	err = db.sql.QueryRow(`SELECT reported_at, reported_members, reported_people, reported_setup,
 		reported_content, reported_storage FROM spaces WHERE id = ?`, id).
 		Scan(&at, &st.Members, &st.People, &st.SetupComplete, &st.HasContent, &st.StorageBytes)

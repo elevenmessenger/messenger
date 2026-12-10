@@ -23,14 +23,15 @@ import (
 	"time"
 
 	"lchat/internal/httpjson"
+	"lchat/internal/ratelimit"
+	"lchat/internal/stripe"
 )
 
-const (
-	// Minor units (cents/pence — identical numerals in every currency, like
-	// the Enterprise price list; we don't do exchange rates).
-	donateMinMinor = 110        // €1.10 — below this Stripe's fixed fee eats the gift
-	donateMaxMinor = 99_999_999 // Stripe's 8-digit single-payment cap
-)
+// donateMinMinor is in minor units (cents/pence — identical numerals in every
+// currency, like the Enterprise price list; we don't do exchange rates):
+// €1.10, below which Stripe's fixed fee eats the gift. The ceiling is
+// stripe.MaxChargeMinor.
+const donateMinMinor = 110
 
 var donateCurrencies = map[string]bool{"eur": true, "usd": true, "gbp": true}
 
@@ -41,7 +42,7 @@ type donateCheckout struct {
 	apiBase string
 	origin  string
 	client  *http.Client
-	limiter mintLimiter
+	limiter ratelimit.Window
 }
 
 func newDonateCheckout(key, apiBase, origin string) *donateCheckout {
@@ -54,7 +55,7 @@ func newDonateCheckout(key, apiBase, origin string) *donateCheckout {
 		apiBase: apiBase,
 		origin:  strings.TrimRight(origin, "/"),
 		client:  &http.Client{Timeout: 20 * time.Second},
-		limiter: mintLimiter{max: 30, window: time.Minute},
+		limiter: ratelimit.Window{Max: 30, Per: time.Minute},
 	}
 }
 
@@ -90,7 +91,7 @@ func (s *cloudServer) donateCheckoutHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	d := s.donate
-	if !d.limiter.allow(time.Now()) {
+	if !d.limiter.Allow(time.Now()) {
 		httpjson.ErrorCode(w, http.StatusTooManyRequests, "slow_down", "the till is busy — try again in a minute")
 		return
 	}
@@ -111,7 +112,7 @@ func (s *cloudServer) donateCheckoutHandler(w http.ResponseWriter, r *http.Reque
 		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "the smallest donation is 1.10 — below that the card fee eats the gift")
 		return
 	}
-	if req.AmountMinor > donateMaxMinor {
+	if req.AmountMinor > stripe.MaxChargeMinor {
 		httpjson.ErrorCode(w, http.StatusBadRequest, "over_stripe_cap", "Stripe cannot carry this much money in one payment — split it, or talk to us")
 		return
 	}

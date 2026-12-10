@@ -31,10 +31,10 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"lchat/internal/httpjson"
+	"lchat/internal/ratelimit"
 )
 
 // The price list, in minor units (cents/pence — EUR, USD and GBP all ×100).
@@ -62,7 +62,7 @@ type enterpriseCheckout struct {
 	apiBase string // https://api.stripe.com; tests point it at a fake
 	origin  string // the marketing origin: CORS allow + redirect base
 	client  *http.Client
-	limiter mintLimiter
+	limiter ratelimit.Window
 }
 
 func newEnterpriseCheckout(key, apiBase, origin string) *enterpriseCheckout {
@@ -75,35 +75,8 @@ func newEnterpriseCheckout(key, apiBase, origin string) *enterpriseCheckout {
 		apiBase: apiBase,
 		origin:  strings.TrimRight(origin, "/"),
 		client:  &http.Client{Timeout: 20 * time.Second},
-		limiter: mintLimiter{max: 30, window: time.Minute},
+		limiter: ratelimit.Window{Max: 30, Per: time.Minute},
 	}
-}
-
-// mintLimiter is a global rolling-window cap on session mints — this endpoint
-// is public, and each hit costs a Stripe API call. Per-IP bookkeeping isn't
-// worth carrying for a page whose realistic traffic is one CFO at a time.
-type mintLimiter struct {
-	mu     sync.Mutex
-	stamps []time.Time
-	max    int
-	window time.Duration
-}
-
-func (l *mintLimiter) allow(now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	keep := l.stamps[:0]
-	for _, t := range l.stamps {
-		if now.Sub(t) < l.window {
-			keep = append(keep, t)
-		}
-	}
-	l.stamps = keep
-	if len(l.stamps) >= l.max {
-		return false
-	}
-	l.stamps = append(l.stamps, now)
-	return true
 }
 
 // enterpriseCORS stamps the CORS headers on every response from the endpoint.
@@ -142,7 +115,7 @@ func (s *cloudServer) enterpriseCheckoutHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 	e := s.enterprise
-	if !e.limiter.allow(time.Now()) {
+	if !e.limiter.Allow(time.Now()) {
 		httpjson.ErrorCode(w, http.StatusTooManyRequests, "slow_down", "the till is busy — try again in a minute")
 		return
 	}

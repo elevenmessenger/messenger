@@ -17,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"lchat/internal/stripesig"
+	"lchat/internal/controlapi"
+	"lchat/internal/stripe"
 )
 
 // perSeatTiers is a book with one flat and one per-seat tier.
@@ -46,7 +47,7 @@ func statsControl(t *testing.T, members, people int, statsErr bool) string {
 		})
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		var req controlCreateReq
+		var req controlapi.CreateRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"host": req.Host, "url": "https://" + req.Host, "setup_link": "https://" + req.Host + "/join/setup#SECRET",
@@ -156,7 +157,7 @@ func TestWebhookRecordsSeats(t *testing.T) {
 		"id":"sub_1","status":"active","metadata":{"space_id":"1"},
 		"items":{"data":[{"current_period_end":%d,"quantity":12,"price":{"id":"price_business_seat_y"}}]}}}}`,
 		time.Now().Add(365*24*time.Hour).Unix())
-	sig := stripesig.Header([]byte(ev), "whsec_test", time.Now())
+	sig := stripe.SignatureHeader([]byte(ev), "whsec_test", time.Now())
 	if resp := postWebhook(t, srv, []byte(ev), sig); resp.StatusCode != http.StatusOK {
 		t.Fatalf("webhook status = %d", resp.StatusCode)
 	}
@@ -175,7 +176,7 @@ func TestWebhookRecordsSeats(t *testing.T) {
 		"id":"sub_1","status":"active","metadata":{"space_id":"1"},
 		"items":{"data":[{"current_period_end":%d,"quantity":1,"price":{"id":"price_friends_m"}}]}}}}`,
 		time.Now().Add(30*24*time.Hour).Unix())
-	if resp := postWebhook(t, srv, []byte(ev), stripesig.Header([]byte(ev), "whsec_test", time.Now())); resp.StatusCode != http.StatusOK {
+	if resp := postWebhook(t, srv, []byte(ev), stripe.SignatureHeader([]byte(ev), "whsec_test", time.Now())); resp.StatusCode != http.StatusOK {
 		t.Fatalf("flat webhook status = %d", resp.StatusCode)
 	}
 	if err := s.db.sql.QueryRow(`SELECT seats, tier FROM spaces WHERE id = 1`).Scan(&seats, &tier); err != nil {
@@ -260,7 +261,7 @@ func TestSeatTrueUpAtRenewal(t *testing.T) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	s := &cloudServer{
-		db: db, control: controlClient(fakeControl(t, mux.ServeHTTP)), controlToken: "t",
+		db: db, control: controlapi.Client(fakeControl(t, mux.ServeHTTP)), controlToken: "t",
 		seatCaps: map[string]int64{"business": 11e9},
 		billing:  &stripeBilling{apiBase: stripe.URL, key: "sk_test", tiers: perSeatTiers(), client: http.DefaultClient},
 	}
@@ -311,7 +312,7 @@ func TestSeatTrueUpHoldsOutsideWindowAndWhenMatched(t *testing.T) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	s := &cloudServer{
-		db: db, control: controlClient(fakeControl(t, mux.ServeHTTP)), controlToken: "t",
+		db: db, control: controlapi.Client(fakeControl(t, mux.ServeHTTP)), controlToken: "t",
 		billing: &stripeBilling{apiBase: stripe.URL, key: "sk_test", tiers: perSeatTiers(), client: http.DefaultClient},
 	}
 
@@ -436,7 +437,7 @@ func TestSeatTrueUpFloorsAtMinSeats(t *testing.T) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	s := &cloudServer{
-		db: db, control: controlClient(fakeControl(t, mux.ServeHTTP)), controlToken: "t",
+		db: db, control: controlapi.Client(fakeControl(t, mux.ServeHTTP)), controlToken: "t",
 		billing: &stripeBilling{apiBase: stripe.URL, key: "sk_test", tiers: perSeatTiers(), client: http.DefaultClient},
 	}
 

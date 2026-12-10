@@ -11,8 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"lchat/internal/controlapi"
 	"lchat/internal/httpjson"
-	"lchat/internal/stripesig"
+	"lchat/internal/stripe"
 )
 
 // fakeStripe stands in for api.stripe.com: it captures the checkout-session
@@ -192,15 +193,15 @@ func TestWebhookRejectsBadSignatures(t *testing.T) {
 	if r := postWebhook(t, srv, payload, "not-a-header"); r.StatusCode != http.StatusBadRequest {
 		t.Errorf("garbage header: %d, want 400", r.StatusCode)
 	}
-	if r := postWebhook(t, srv, payload, stripesig.Header(payload, "whsec_WRONG", time.Now())); r.StatusCode != http.StatusBadRequest {
+	if r := postWebhook(t, srv, payload, stripe.SignatureHeader(payload, "whsec_WRONG", time.Now())); r.StatusCode != http.StatusBadRequest {
 		t.Errorf("wrong secret: %d, want 400", r.StatusCode)
 	}
-	stale := stripesig.Header(payload, "whsec_test_secret", time.Now().Add(-time.Hour))
+	stale := stripe.SignatureHeader(payload, "whsec_test_secret", time.Now().Add(-time.Hour))
 	if r := postWebhook(t, srv, payload, stale); r.StatusCode != http.StatusBadRequest {
 		t.Errorf("stale timestamp: %d, want 400 (replay window)", r.StatusCode)
 	}
 	// And the real thing → 200.
-	if r := postWebhook(t, srv, payload, stripesig.Header(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
+	if r := postWebhook(t, srv, payload, stripe.SignatureHeader(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
 		t.Errorf("valid signature: %d, want 200", r.StatusCode)
 	}
 }
@@ -213,7 +214,7 @@ func TestWebhookEntitlementLifecycle(t *testing.T) {
 	deliver := func(event string) {
 		t.Helper()
 		payload := []byte(event)
-		if r := postWebhook(t, srv, payload, stripesig.Header(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
+		if r := postWebhook(t, srv, payload, stripe.SignatureHeader(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
 			t.Fatalf("webhook: %d, want 200", r.StatusCode)
 		}
 	}
@@ -328,7 +329,7 @@ func TestReaperNeverSeesPaidSpaces(t *testing.T) {
 	sock := reapControl(t,
 		map[string]int{"paid.11ch.at": 1, "free.11ch.at": 1},
 		nil, nil, deleted, nil)
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
 	if reaped, _ := s.reapOnce(now); reaped != 1 {
 		t.Fatalf("reaped = %d, want 1", reaped)
 	}
@@ -515,7 +516,7 @@ func TestPortalSession(t *testing.T) {
 // checkout sessions (capturing the form) and serves one retrievable session
 // (mutable — tests shape it per step), plus a control that records the last
 // create and can be told to fail n times.
-func payFirstRig(t *testing.T) (srv *httptest.Server, s *cloudServer, form *url.Values, sess *map[string]any, lastCreate *controlCreateReq, ctlFails *int) {
+func payFirstRig(t *testing.T) (srv *httptest.Server, s *cloudServer, form *url.Values, sess *map[string]any, lastCreate *controlapi.CreateRequest, ctlFails *int) {
 	t.Helper()
 	form = &url.Values{}
 	sess = &map[string]any{}
@@ -534,10 +535,10 @@ func payFirstRig(t *testing.T) (srv *httptest.Server, s *cloudServer, form *url.
 		}
 	}))
 	t.Cleanup(stripe.Close)
-	lastCreate = &controlCreateReq{}
+	lastCreate = &controlapi.CreateRequest{}
 	ctlFails = new(int)
 	ctl := fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
-		var req controlCreateReq
+		var req controlapi.CreateRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		*lastCreate = req
 		if *ctlFails > 0 {
@@ -786,7 +787,7 @@ func destroyRig(t *testing.T, cancelStatus int, cancelBody map[string]any) (srv 
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 			return
 		}
-		var req controlCreateReq
+		var req controlapi.CreateRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		writeJSON(w, http.StatusCreated, map[string]any{"host": req.Host, "url": "https://" + req.Host})
 	})

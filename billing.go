@@ -36,7 +36,7 @@ import (
 	"time"
 
 	"lchat/internal/httpjson"
-	"lchat/internal/stripesig"
+	"lchat/internal/stripe"
 )
 
 // billingTier is one purchasable upgrade. key routes (stored in the ledger,
@@ -828,7 +828,7 @@ func (s *cloudServer) stripeWebhookHandler(w http.ResponseWriter, r *http.Reques
 		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "unreadable body")
 		return
 	}
-	if !stripesig.Verify(payload, r.Header.Get("Stripe-Signature"), s.billing.webhookSecret, time.Now()) {
+	if !stripe.VerifySignature(payload, r.Header.Get("Stripe-Signature"), s.billing.webhookSecret, time.Now()) {
 		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_signature", "webhook signature verification failed")
 		return
 	}

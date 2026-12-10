@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"lchat/internal/controlapi"
 )
 
 func near(t *testing.T, name string, got, want float64) {
@@ -178,7 +180,7 @@ func TestMeterOnceRunsPoolSweep(t *testing.T) {
 			"members": 1, "setup_complete": true, "has_content": true, "storage_bytes": 1000,
 		})
 	})
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", pool: testPoolCfg()}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t", pool: testPoolCfg()}
 	s.meterOnce()
 	if _, _, ok, _ := db.latestPoolMeter(); !ok {
 		t.Fatal("meterOnce with the pool enabled should record a gauge reading")
@@ -187,7 +189,7 @@ func TestMeterOnceRunsPoolSweep(t *testing.T) {
 	// Pool off (the shipped default): same sweep, no reading.
 	db2 := openTestCloudDB(t)
 	insertSpaceRow(t, db2, "b.example.com", 1000)
-	s2 := &cloudServer{db: db2, control: controlClient(sock), controlToken: "t"}
+	s2 := &cloudServer{db: db2, control: controlapi.Client(sock), controlToken: "t"}
 	s2.meterOnce()
 	if _, _, ok, _ := db2.latestPoolMeter(); ok {
 		t.Fatal("meterOnce with the pool off must not record a reading")

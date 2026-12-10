@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"lchat/internal/controlapi"
 	"lchat/internal/httpjson"
 )
 
@@ -40,7 +41,7 @@ func fakeControl(t *testing.T, handler http.HandlerFunc) string {
 // okControl answers every create with a fresh instance, like a healthy box.
 func okControl(t *testing.T) string {
 	return fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
-		var req controlCreateReq
+		var req controlapi.CreateRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"host":       req.Host,
@@ -60,7 +61,7 @@ func newTestCloud(t *testing.T, controlSocket string) (*httptest.Server, *cloudS
 		db:           db,
 		adminHash:    hashToken("admin-secret"),
 		controlToken: "ctl-secret",
-		control:      controlClient(controlSocket),
+		control:      controlapi.Client(controlSocket),
 		baseDomain:   "example.com",
 		// The OPERATOR quota knob, set so the quota tests have something to
 		// hit. Production's default is 0 = no limit (TestCloudNoQuotaByDefault).
@@ -276,7 +277,7 @@ func TestCloudDeleteSpace(t *testing.T) {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 			return
 		}
-		var req controlCreateReq
+		var req controlapi.CreateRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"host": req.Host, "url": "https://" + req.Host, "setup_link": "https://" + req.Host + "/join/setup#S",
@@ -349,7 +350,7 @@ func mustCallerID(t *testing.T, s *cloudServer, label string) string {
 // and records what got deleted.
 type reclaimTracker struct {
 	mu      sync.Mutex
-	stats   instanceStats
+	stats   controlapi.Stats
 	deleted []string
 }
 
@@ -374,7 +375,7 @@ func reclaimControl(t *testing.T, tr *reclaimTracker) string {
 			tr.mu.Unlock()
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		default:
-			var req controlCreateReq
+			var req controlapi.CreateRequest
 			json.NewDecoder(r.Body).Decode(&req)
 			writeJSON(w, http.StatusCreated, map[string]any{
 				"host": req.Host, "url": "https://" + req.Host, "setup_link": "https://" + req.Host + "/join/setup#S",
@@ -437,7 +438,7 @@ func TestCloudQuotaSelfReclaim(t *testing.T) {
 // A space in real use — set up, joined, or holding content — is never
 // self-reclaimed: the quota refusal stands.
 func TestCloudQuotaSelfReclaimKeepsUsedSpaces(t *testing.T) {
-	tr := &reclaimTracker{stats: instanceStats{Members: 1, SetupComplete: true}}
+	tr := &reclaimTracker{stats: controlapi.Stats{Members: 1, SetupComplete: true}}
 	srv, s := newTestCloud(t, reclaimControl(t, tr))
 	s.quota = 1
 	tok := mintCaller(t, srv, "home")
@@ -622,7 +623,7 @@ func (tr *regionTracker) last() string {
 // regionCapturingControl answers every create 201 and records its home_region.
 func regionCapturingControl(t *testing.T, tr *regionTracker) string {
 	return fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
-		var req controlCreateReq
+		var req controlapi.CreateRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		tr.record(req.HomeRegion)
 		writeJSON(w, http.StatusCreated, map[string]any{
@@ -693,7 +694,7 @@ func TestCloudNoRegionLeavesHomeRegionEmpty(t *testing.T) {
 func TestCloudCreatePassesName(t *testing.T) {
 	var gotName string
 	ctl := fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
-		var req controlCreateReq
+		var req controlapi.CreateRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		gotName = req.Name
 		writeJSON(w, http.StatusCreated, map[string]any{

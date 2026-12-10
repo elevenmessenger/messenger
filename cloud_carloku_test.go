@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+
+	"lchat/internal/controlapi"
 )
 
 // 🤖 fakeCarloku stands in for the Carloku console's config doors: one
@@ -137,7 +139,7 @@ func TestMeterSweepSplitsCarlokuAndBox(t *testing.T) {
 	pushed := map[string]int64{}
 	sock := quotaControl(t, map[string]int64{"win.11ch.at": 1, "box.11ch.at": 1}, pushed)
 	f, ck := newFakeCarloku(t, map[string]map[string]carlokuVar{"win": {}})
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", carloku: ck,
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t", carloku: ck,
 		storageCaps: map[string]int64{"free": 10e9}}
 	s.meterOnce()
 	if _, viaBox := pushed["win.11ch.at"]; viaBox {

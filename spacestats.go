@@ -16,6 +16,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"lchat/internal/controlapi"
 )
 
 // spaceStatsEvery: daily while awake. The first report goes out shortly
@@ -48,8 +50,8 @@ func spaceStatsURL(meterURL string) string {
 // spaceStatsNow gathers the report. Storage is the database files plus the
 // uploads the space records (blobs.size), which counts uploads wherever they
 // live, on disk or in S3.
-func (s *Server) spaceStatsNow() (instanceStats, error) {
-	var st instanceStats
+func (s *Server) spaceStatsNow() (controlapi.Stats, error) {
+	var st controlapi.Stats
 	var err error
 	st.Members, st.People, st.SetupComplete, st.HasContent, err = spaceStatusFrom(s.db.sql)
 	if err != nil {

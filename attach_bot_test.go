@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"lchat/internal/controlapi"
 	"lchat/internal/e2ee"
 )
 
@@ -137,7 +138,7 @@ func TestAIOptInHandler(t *testing.T) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": "started"})
 	})
 	sock := fakeControl(t, mux.ServeHTTP)
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t"}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t"}
 
 	call := func(token string) int {
 		req := httptest.NewRequest("POST", "/api/ai-optin", nil)

@@ -31,7 +31,7 @@ import (
 	"strings"
 	"time"
 
-	"lchat/internal/stripesig"
+	"lchat/internal/stripe"
 )
 
 var errBillingOff = errors.New("paid access levels are not available on this space")
@@ -349,7 +349,7 @@ func (s *Server) startBillingSweep() {
 // stripeConnect charges on the space admin's connected account (Stripe-Account
 // header), with the platform's application fee on top. Hand-rolled like
 // billing.go — the surface is a few form-encoded POSTs plus the shared
-// stripesig.Verify. The connected account id lives in the space's config
+// stripe.VerifySignature. The connected account id lives in the space's config
 // (set at onboarding); with none set, nothing sells.
 type stripeConnect struct {
 	db            *DB
@@ -528,7 +528,7 @@ func (p *stripeConnect) PortalURL(ctx context.Context, extCustomer, returnURL st
 // and normalizes checkout.session.completed + customer.subscription.* into
 // SubEvents. Unknown events → nil, nil (acknowledged, never retried).
 func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error) {
-	if !stripesig.Verify(body, sig, p.webhookSecret, time.Now()) {
+	if !stripe.VerifySignature(body, sig, p.webhookSecret, time.Now()) {
 		return nil, errors.New("webhook signature verification failed")
 	}
 	var ev struct {

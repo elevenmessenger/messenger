@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"lchat/internal/controlapi"
 	"lchat/internal/usage"
 )
 
@@ -110,7 +111,7 @@ func TestMeterSweepMintsTokens(t *testing.T) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	sock := fakeControl(t, mux.ServeHTTP)
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t",
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t",
 		usageURL: "https://cloud.example/api/usage"}
 
 	s.meterOnce()
@@ -141,6 +142,6 @@ func TestMeterSweepNoUsageURL(t *testing.T) {
 		t.Error("meter push must not happen with the pipe off")
 	})
 	sock := fakeControl(t, mux.ServeHTTP)
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t"}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t"}
 	s.meterOnce()
 }

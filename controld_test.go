@@ -264,7 +264,7 @@ func TestControldCreateBornClassed(t *testing.T) {
 }
 
 // A create carrying home_region records it on the route (multi-edge Phase 1):
-// the field crosses the socket in controlCreateReq → addInstanceOpts.HomeRegion
+// the field crosses the socket in controlapi.CreateRequest → addInstanceOpts.HomeRegion
 // → the registry row the mesh later places by (mesh.candidatesFor). The value is
 // trimmed but not otherwise touched; omitted leaves the space region-agnostic.
 func TestControldCreateStampsHomeRegion(t *testing.T) {
