@@ -43,6 +43,7 @@ import (
 	"lchat/internal/links"
 	"lchat/internal/listener"
 	"lchat/internal/release"
+	"lchat/internal/tunnel"
 	"lchat/internal/unfurl"
 )
 
@@ -307,13 +308,13 @@ func main() {
 			cloud.RunCmd(os.Args[2:])
 			return
 		case "try":
-			runTryCmd(os.Args[2:])
+			tunnel.RunTry(os.Args[2:])
 			return
 		case "relay":
-			runRelayCmd(os.Args[2:])
+			tunnel.RunRelay(os.Args[2:])
 			return
 		case "tunnel":
-			runTunnelCmd(os.Args[2:])
+			tunnel.RunCmd(os.Args[2:])
 			return
 		}
 		// No case matched. A flag falls through to the single-instance form
@@ -2713,8 +2714,7 @@ func (s *Server) dmAllowed(from, to string) bool {
 }
 
 // postDMPrivacy sets the caller's own DM door: "" / "everyone" (anyone in the
-// space may open a DM with them) or "nobody". Enforced at DM creation — see
-// dmAllowed.
+// space may open a DM with them) or "nobody". Enforced at DM creation (dmAllowed).
 func (s *Server) postDMPrivacy(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token     string `json:"token"`
