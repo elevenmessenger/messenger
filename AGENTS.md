@@ -196,6 +196,14 @@ in, so deploy is one file (no cgo).
   and the router wakes/sleeps instance processes on demand. The running half
   of the planet-scale design: `docs/planet-scale.md`.
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
+- 🤖 **Leaving the root package.** The root holds too much, so code that
+  doesn't need the messenger's `*Server` is moving into `internal/` packages
+  named for what they do, one PR per group. The shared helpers went first:
+  `internal/buildinfo` (the build id, stamped by `deploy/build-linux.sh`),
+  `envvar`, `httpjson`, `listener`, `cli`, `tokens`, `dnsname` and `envfile`.
+  The root's `envOr`, `writeJSON`, `httpError`, `die`, `hashToken` and the
+  rest are now one-line wrappers over them. Code inside the root keeps using
+  the short names; code in a package imports the packages directly.
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as

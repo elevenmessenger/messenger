@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"testing"
 	"time"
+
+	"lchat/internal/buildinfo"
 )
 
 func newTestLinksServer(t *testing.T) *httptest.Server {
@@ -226,7 +228,7 @@ func TestLinksHealthz(t *testing.T) {
 	if rec.Code != 200 || rec.Header().Get("Location") != "" {
 		t.Fatalf("GET /healthz = %d (Location %q), want 200 with no redirect", rec.Code, rec.Header().Get("Location"))
 	}
-	if got, want := rec.Body.String(), "ok "+buildVersion+"\n"; got != want {
+	if got, want := rec.Body.String(), "ok "+buildinfo.Version+"\n"; got != want {
 		t.Fatalf("GET /healthz body = %q, want %q (the build probe's shape)", got, want)
 	}
 }

@@ -533,7 +533,7 @@ func TestGCVersionsKeepsEverythingReferenced(t *testing.T) {
 			t.Errorf("gc kept %s (should be pruned)", gone)
 		}
 	}
-	// buildVersion ("dev" under test) is always kept — the control binary's own.
+	// buildinfo.Version ("dev" under test) is always kept — the control binary's own.
 	// (No dir staged for it here; just assert gc didn't error on its absence.)
 }
 

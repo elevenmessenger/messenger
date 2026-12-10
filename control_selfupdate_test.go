@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"lchat/internal/buildinfo"
 )
 
 // selfUpdateEnv points every seam at temp doubles: a fake control binary on
@@ -26,11 +28,11 @@ import (
 func selfUpdateEnv(t *testing.T, newBinary []byte) (self string, entry releaseEntry, calls *[]string) {
 	t.Helper()
 	oldOpt, oldSelf, oldSysctl, oldChannel := optDir, selfPath, systemctl, os.Getenv("LCHAT_CONTROL_CHANNEL")
-	oldBuild, oldSock, oldTimeout := buildVersion, controlSocketPath, deployHealthTimeout
+	oldBuild, oldSock, oldTimeout := buildinfo.Version, controlSocketPath, deployHealthTimeout
 	oldActive, oldBinReports := isActive, controlBinaryReports
-	buildVersion = "testold1" // the dev-build guard must not fire in these tests
+	buildinfo.Version = "testold1" // the dev-build guard must not fire in these tests
 	t.Cleanup(func() {
-		optDir, selfPath, systemctl, buildVersion = oldOpt, oldSelf, oldSysctl, oldBuild
+		optDir, selfPath, systemctl, buildinfo.Version = oldOpt, oldSelf, oldSysctl, oldBuild
 		controlSocketPath, deployHealthTimeout = oldSock, oldTimeout
 		isActive, controlBinaryReports = oldActive, oldBinReports
 		os.Setenv("LCHAT_CONTROL_CHANNEL", oldChannel)
@@ -129,7 +131,7 @@ func TestControlSelfUpdateSwaps(t *testing.T) {
 	if staged, err := os.ReadFile(versionBinPath(entry.Version)); err != nil || string(staged) != string(newBin) {
 		t.Fatalf("new build not staged into the version store: %q %v", staged, err)
 	}
-	prev, err := os.ReadFile(self + ".prev-" + buildVersion)
+	prev, err := os.ReadFile(self + ".prev-" + buildinfo.Version)
 	if err != nil || string(prev) != "OLD-CONTROL-BINARY" {
 		t.Fatalf("rollback copy missing/wrong: %q %v", prev, err)
 	}
@@ -171,7 +173,7 @@ func TestControlSelfUpdateHealthyCommits(t *testing.T) {
 func TestControlSelfUpdateRollsBackOnUnhealthy(t *testing.T) {
 	newBin := []byte("NEW-CONTROL-BINARY")
 	self, entry, calls := selfUpdateEnv(t, newBin)
-	fakeControlSocket(t, buildVersion) // stale: reports the OLD build after the swap
+	fakeControlSocket(t, buildinfo.Version) // stale: reports the OLD build after the swap
 	m := &releaseManifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]releaseEntry{"stable": entry}}
 
 	err := controlSelfUpdate(m, loadFirstSeen(), nil, false, true)
@@ -254,7 +256,7 @@ func TestControlSelfUpdateInactiveControldCommits(t *testing.T) {
 func TestControlSelfUpdateQuarantinesFailedHead(t *testing.T) {
 	newBin := []byte("NEW-CONTROL-BINARY")
 	self, entry, calls := selfUpdateEnv(t, newBin)
-	setBuild := fakeControlSocket(t, buildVersion) // stale: reports OLD after the swap
+	setBuild := fakeControlSocket(t, buildinfo.Version) // stale: reports OLD after the swap
 	m := &releaseManifest{Schema: 1, GeneratedAt: time.Now(), Channels: map[string]releaseEntry{"stable": entry}}
 
 	// First pass: the head fails its health check, is rolled back and quarantined.
@@ -353,7 +355,7 @@ func TestControlSelfUpdateNoOpsAndBadSha(t *testing.T) {
 	os.Setenv("LCHAT_CONTROL_CHANNEL", "stable")
 
 	same := entry
-	same.Version = buildVersion
+	same.Version = buildinfo.Version
 	controlSelfUpdate(&releaseManifest{Channels: map[string]releaseEntry{"stable": same}}, loadFirstSeen(), nil, false, true)
 	if got, _ := os.ReadFile(self); string(got) != "OLD-CONTROL-BINARY" {
 		t.Fatal("at-head must be a no-op")

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"lchat/internal/buildinfo"
 )
 
 func TestUpdatePinSettings(t *testing.T) {
@@ -98,7 +100,7 @@ func TestUpdatePrefsDefaultsAndSettings(t *testing.T) {
 	if settings.UpdateAuto || !settings.UpdateDownload || settings.UpdateChannel != "beta" {
 		t.Fatalf("settings = %+v", settings)
 	}
-	if settings.Update["build"] != buildVersion {
+	if settings.Update["build"] != buildinfo.Version {
 		t.Fatalf("update.build = %v", settings.Update["build"])
 	}
 	if _, ok := settings.Update["available_version"]; ok {

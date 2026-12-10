@@ -31,6 +31,10 @@ import (
 	"unicode/utf8"
 
 	"lchat/internal/apns"
+	"lchat/internal/buildinfo"
+	"lchat/internal/envvar"
+	"lchat/internal/httpjson"
+	"lchat/internal/listener"
 )
 
 // defaultMaxUploadBytes caps an encrypted attachment upload when
@@ -264,10 +268,10 @@ func main() {
 			runSetupInvite(os.Args[2:])
 			return
 		case "version":
-			// The build id compiled in via -ldflags "-X main.buildVersion=<id>".
+			// The build id compiled in via -ldflags "-X lchat/internal/buildinfo.Version=<id>".
 			// `stage` reads it from a built binary; the running instance reports it
 			// at /api/version so a deploy can confirm the swap actually took.
-			fmt.Println(buildVersion)
+			fmt.Println(buildinfo.Version)
 			return
 		case "stage":
 			runStage(os.Args[2:])
@@ -443,34 +447,9 @@ func main() {
 	hub.shutdown()
 }
 
-// listen returns the instance's listener. With -socket set it serves on a unix
-// domain socket (how the router fronts an instance — see docs/instance-router.md);
-// otherwise it's a TCP listener on addr (the standalone default, unchanged). A
-// stale socket left by a crashed process is removed first (but a socket another
-// process is still serving on refuses to start), and the socket is chmod 0600 so
-// only the router (same user) can dial it.
+// listen opens the instance's TCP or unix-socket listener (internal/listener).
 func listen(addr, socketPath string) (net.Listener, string, error) {
-	if socketPath == "" {
-		ln, err := net.Listen("tcp", addr)
-		return ln, addr, err
-	}
-	// Don't clobber a live socket: only a stale one (nothing listening) is removed.
-	if c, err := net.DialTimeout("unix", socketPath, 200*time.Millisecond); err == nil {
-		c.Close()
-		return nil, "", fmt.Errorf("socket %s is already in use by another process", socketPath)
-	}
-	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
-		return nil, "", fmt.Errorf("remove stale socket %s: %w", socketPath, err)
-	}
-	ln, err := net.Listen("unix", socketPath)
-	if err != nil {
-		return nil, "", err
-	}
-	if err := os.Chmod(socketPath, 0o600); err != nil {
-		ln.Close()
-		return nil, "", fmt.Errorf("chmod socket %s: %w", socketPath, err)
-	}
-	return ln, "unix:" + socketPath, nil
+	return listener.Open(addr, socketPath)
 }
 
 // handler wires up all routes. It's a method so tests can exercise the full
@@ -988,7 +967,7 @@ func frontendVersion() string {
 // `build` is the compiled-in id `lchat deploy --version` health-checks against, so
 // a deploy can confirm the intended binary is actually the one now serving.
 func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"version": s.version, "build": buildVersion})
+	writeJSON(w, http.StatusOK, map[string]any{"version": s.version, "build": buildinfo.Version})
 }
 
 // getHealthz is the platform liveness probe: 200 and nothing else. The CARLOS
@@ -4815,15 +4794,9 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 
 // ---- helpers ------------------------------------------------------------
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
-}
+func writeJSON(w http.ResponseWriter, status int, v any) { httpjson.Write(w, status, v) }
 
-func httpError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]any{"error": msg})
-}
+func httpError(w http.ResponseWriter, status int, msg string) { httpjson.Error(w, status, msg) }
 
 func boolStr(b bool) string {
 	if b {
@@ -4832,12 +4805,7 @@ func boolStr(b bool) string {
 	return "0"
 }
 
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
-}
+func envOr(key, fallback string) string { return envvar.Or(key, fallback) }
 
 // envBytes reads a byte-count env var (a plain integer number of bytes), falling
 // back to def when unset, unparseable, or non-positive.

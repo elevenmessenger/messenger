@@ -76,9 +76,9 @@ From a clean `main` checkout (record the SHA — it stamps the build):
 ```sh
 # Dublin is arm64, Helsinki amd64 — build both.
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-X main.buildVersion=$(git rev-parse --short HEAD)" -o lchat-linux-arm64 .
+  -ldflags "-X lchat/internal/buildinfo.Version=$(git rev-parse --short HEAD)" -o lchat-linux-arm64 .
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-X main.buildVersion=$(git rev-parse --short HEAD)" -o lchat-linux-amd64 .
+  -ldflags "-X lchat/internal/buildinfo.Version=$(git rev-parse --short HEAD)" -o lchat-linux-amd64 .
 # (deploy/build-linux.sh builds amd64 the same way; arm64 needs the explicit GOARCH.)
 ```
 

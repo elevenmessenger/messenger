@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"lchat/internal/buildinfo"
 	"lchat/internal/tunnel"
 )
 
@@ -94,7 +95,7 @@ func runTryCmd(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cl := &tunnel.Client{Gateway: *gateway, LocalAddr: localAddr, Version: buildVersion}
+	cl := &tunnel.Client{Gateway: *gateway, LocalAddr: localAddr, Version: buildinfo.Version}
 	errCh := make(chan error, 1)
 	hostCh := make(chan string, 1)
 	go func() { errCh <- cl.Run(ctx, func(h string) { hostCh <- h }) }()
@@ -156,7 +157,7 @@ func runTryLocal(gateway, localAddr string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cl := &tunnel.Client{Gateway: gateway, LocalAddr: localAddr, Version: buildVersion}
+	cl := &tunnel.Client{Gateway: gateway, LocalAddr: localAddr, Version: buildinfo.Version}
 	errCh := make(chan error, 1)
 	hostCh := make(chan string, 1)
 	go func() { errCh <- cl.Run(ctx, func(h string) { hostCh <- h }) }()
@@ -219,7 +220,7 @@ func runTunnelCmd(args []string) {
 		Domain:      *domain,
 		MaxTunnels:  *maxTunnels,
 		MaxRelays:   *maxRelays,
-		Build:       buildVersion,
+		Build:       buildinfo.Version,
 	}
 	switch *routes {
 	case "catchall":

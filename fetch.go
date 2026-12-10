@@ -45,6 +45,8 @@ import (
 	"sync"
 	"time"
 
+	"lchat/internal/buildinfo"
+
 	xdraw "golang.org/x/image/draw"
 )
 
@@ -194,10 +196,10 @@ func (g *fetchServer) handler() http.Handler {
 	mux.HandleFunc("GET /img", g.serveImage)
 	mux.HandleFunc("GET /api/gif", g.powGated(g.serveGifSearch))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "ok", buildVersion)
+		fmt.Fprintln(w, "ok", buildinfo.Version)
 	})
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"service": "fetch", "build": buildVersion})
+		writeJSON(w, http.StatusOK, map[string]any{"service": "fetch", "build": buildinfo.Version})
 	})
 	// The fetch service has no pages of its own; a stray visit goes to the real site.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
