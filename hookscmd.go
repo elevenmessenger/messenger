@@ -1,30 +1,23 @@
-// The `lchat hooks` subcommand family (issue #610, docs/webhooks.md):
-//
-//   - `lchat hooks run` IS the webhook-ingest sidecar (internal/hooks) — run on
-//     the router box behind an `in.<host>` registry route, or anywhere for dev
-//     with -addr.
-//   - `lchat add-hooks <host>` is the router-box control command that stands it
-//     up for an instance: service-identity invite, EnvironmentFile, registry
-//     route, systemd unit — the add-bot shape.
+// `lchat add-hooks <host>` (issue #610, docs/webhooks.md) is the router-box
+// control command that stands the webhook-ingest sidecar (`lchat hooks run`,
+// internal/hooks) up for an instance: service-identity invite,
+// EnvironmentFile, registry route, systemd unit — the add-bot shape.
+
 package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"lchat/internal/bot"
 	"lchat/internal/e2ee"
-	"lchat/internal/hooks"
 	"lchat/internal/registry"
 )
 
@@ -37,62 +30,6 @@ func hooksSessionDir(host string) string { return filepath.Join(instanceDataDir,
 // hooksSocketPath is where the router reaches a host's hooks sidecar (the
 // in.<host> registry route's socket).
 func hooksSocketPath(host string) string { return "/run/lchat/" + host + "-hooks.sock" }
-
-func runHooksCmd(args []string) {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, `usage: lchat hooks <command>
-
-commands:
-  run   run the webhook-ingest sidecar: accept inbound HTTP on the socket/addr,
-        encrypt each request into a typed event, post it into its webhook's thread`)
-		os.Exit(2)
-	}
-	switch args[0] {
-	case "run":
-		runHooksRun(args[1:])
-	default:
-		die("hooks: unknown command %q", args[0])
-	}
-}
-
-func runHooksRun(args []string) {
-	fs := flag.NewFlagSet("hooks run", flag.ExitOnError)
-	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
-	session := fs.String("session", envOr("LCHAT_SESSION", "hooks-session.json"), "service-identity session file (env: LCHAT_SESSION)")
-	socket := fs.String("socket", envOr("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr (env: LCHAT_SOCKET); how the router fronts in.<host>")
-	addr := fs.String("addr", envOr("ADDR", ""), "TCP listen address for local development (no router)")
-	_ = fs.Parse(reorderFlagsFirst(fs, args))
-
-	if *base == "" {
-		die("hooks run: set -base (or LCHAT_BASE) to your instance URL")
-	}
-	if *socket == "" && *addr == "" {
-		die("hooks run: set -socket (production, behind the router) or -addr (dev)")
-	}
-	// Self-provision on first boot from the one-time invite add-hooks staged,
-	// exactly like the bot sidecar (#806). The invite is env-only — a flag
-	// would leak it into the process table.
-	sess, err := bot.EnsureSession(strings.TrimRight(*base, "/"), *session, os.Getenv("LCHAT_INVITE"), "Webhooks", log.Printf)
-	if err != nil {
-		die("hooks run: %v", err)
-	}
-	if sess == nil {
-		die("hooks run: no session at %s and no LCHAT_INVITE — run add-hooks (or mint an agent invite) first", *session)
-	}
-
-	sc := hooks.New(*base, sess, log.Printf)
-	go sc.Run(context.Background(), hooks.DefaultPoll)
-
-	ln, where, err := listen(*addr, *socket)
-	if err != nil {
-		die("hooks run: %v", err)
-	}
-	log.Printf("hooks run: ingesting on %s for %s (%d webhook(s) at last poll)", where, *base, sc.Routes())
-	srv := &http.Server{Handler: sc.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	if err := srv.Serve(ln); err != nil {
-		die("hooks run: %v", err)
-	}
-}
 
 // runAddHooks: `lchat add-hooks <host>` — stand up the webhook-ingest sidecar
 // for an instance on the router box. Mirrors add-bot: mint the service
@@ -175,7 +112,7 @@ func runAddHooks(args []string) {
 }
 
 // mintHooksServiceInvite mints the service identity's agent invite —
-// mintAgentInvite's shape with hooks_service set, so the server records which
+// bot.MintAgentInvite's shape with hooks_service set, so the server records which
 // pubkey webhook definitions seal to. Not catalog-listed: this identity is
 // plumbing, not a helper members talk to.
 func mintHooksServiceInvite(base, admin string) (string, error) {

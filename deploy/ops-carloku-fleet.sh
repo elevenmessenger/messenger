@@ -720,7 +720,7 @@ move-domain)
 
   # 6. DNS: the custom name to the fleet box.
   # The instance's own name too: the bots sidecar reaches its space there
-  # (botsidecar.go), and under the *.$DOMAIN wildcard it would otherwise
+  # (internal/bot/sidecar_carlos.go), and under the *.$DOMAIN wildcard it would otherwise
   # resolve to the old box.
   say "6/7 point $host (and $newhost) at $TO"
   if [ -n "$APPLY" ]; then upsert_a "$newhost" "$TO"; else echo "  would upsert: $newhost A $TO ttl 60"; fi

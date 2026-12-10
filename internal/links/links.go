@@ -317,9 +317,9 @@ func (l *server) serveLinkRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "https://"+host+"/", http.StatusFound)
 }
 
-// RunCmd dispatches `lchat links <command>`, mirroring runBotCmd's shape
-// (botcmd.go) — room for a future diagnostic subcommand (e.g. `links check
-// <host>`) without a breaking rename of the one that matters today.
+// RunCmd dispatches `lchat links <command>`, mirroring bot.RunCmd's shape —
+// room for a future diagnostic subcommand (e.g. `links check <host>`) without
+// a breaking rename of the one that matters today.
 func RunCmd(args []string) {
 	if len(args) < 1 {
 		fmt.Fprintln(os.Stderr, `usage: lchat links <command>

@@ -11,6 +11,7 @@
 // never content, per the meter-only-what-ciphertext-exposes rule (#668). They
 // live in memory: a sidecar restart loses at most one flush interval, which
 // is acceptable for metering (billing-grade reconciliation is cloud-side).
+
 package bot
 
 import (

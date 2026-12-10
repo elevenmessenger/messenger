@@ -222,7 +222,7 @@ authenticating with a one-time agent invite and persisting its session to disk.
 It serves no inbound traffic, so it never needs a socket or a cert, and the
 router never routes *to* it.
 
-**The sidecar is the same `lchat` binary** — `lchat bot run` (`botcmd.go`,
+**The sidecar is the same `lchat` binary** — `lchat bot run` (`internal/bot/cmd.go`,
 `internal/bot/`). No separate runtime: the Go port mirrors `crypto.js`'s wire
 format byte-for-byte (`internal/e2ee`, pinned by cross-language vectors generated
 from `crypto.js` itself), so its ciphertext can't drift from what clients expect,

@@ -3,7 +3,8 @@
 // command that stands up the Node sidecar): `lchat bot ...` IS the sidecar,
 // run wherever the operator wants the bot's keys to live — which need not be
 // the server box, since it only ever dials out.
-package main
+
+package bot
 
 import (
 	"context"
@@ -13,10 +14,11 @@ import (
 	"os"
 	"strings"
 
-	"lchat/internal/bot"
+	"lchat/internal/cli"
+	"lchat/internal/envvar"
 )
 
-func runBotCmd(args []string) {
+func RunCmd(args []string) {
 	if len(args) < 1 {
 		fmt.Fprintln(os.Stderr, `usage: lchat bot <command>
 
@@ -29,17 +31,17 @@ commands:
 	}
 	switch args[0] {
 	case "provision":
-		runBotProvision(args[1:])
+		runProvision(args[1:])
 	case "invite":
-		runBotInvite(args[1:])
+		runInvite(args[1:])
 	case "announce":
 		// Retired: the server announces its own changelog now (announce.go) —
 		// admins get a push and read the notes in the Admin app's update stream.
-		die("bot announce: retired — the server announces release notes itself; see docs/bots.md")
+		cli.Die("bot announce: retired — the server announces release notes itself; see docs/bots.md")
 	case "run":
-		runBotRun(args[1:])
+		runSidecar(args[1:])
 	default:
-		die("bot: unknown command %q", args[0])
+		cli.Die("bot: unknown command %q", args[0])
 	}
 }
 
@@ -51,27 +53,27 @@ commands:
 // door, for hosts with no box to stand on (a CARLOS sidecar is configured
 // entirely through `carlos env`/`carlos secrets` — deploy/ops-carloku.sh).
 // The admin token comes from the environment, never a flag (process table).
-func runBotInvite(args []string) {
+func runInvite(args []string) {
 	fs := flag.NewFlagSet("bot invite", flag.ExitOnError)
-	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
+	base := fs.String("base", envvar.Or("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
 	model := fs.String("model", "", "LCHAT_MODEL the bot advertises (optional)")
-	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	_ = fs.Parse(cli.ReorderFlagsFirst(fs, args))
 	admin := strings.TrimSpace(os.Getenv("LCHAT_ADMIN_TOKEN"))
 	if *base == "" || admin == "" {
-		die("bot invite: set -base (or LCHAT_BASE) and LCHAT_ADMIN_TOKEN")
+		cli.Die("bot invite: set -base (or LCHAT_BASE) and LCHAT_ADMIN_TOKEN")
 	}
-	var spec botIdentitySpec
+	var spec IdentitySpec
 	switch fs.Arg(0) {
 	case "Eleven":
-		spec = elevenIdentity
+		spec = ElevenIdentity
 	case "Claude":
-		die("bot invite: the Claude bot is retired; Eleven is the stock bot now (docs/bots.md § Retired identities)")
+		cli.Die("bot invite: the Claude bot is retired; Eleven is the stock bot now (docs/bots.md § Retired identities)")
 	default:
-		die("bot invite: name the identity — Eleven")
+		cli.Die("bot invite: name the identity — Eleven")
 	}
-	t, err := mintAgentInvite(strings.TrimRight(*base, "/"), admin, spec.label, spec.desc, *model)
+	t, err := MintAgentInvite(strings.TrimRight(*base, "/"), admin, spec.Label, spec.Desc, *model)
 	if err != nil {
-		die("bot invite: %v", err)
+		cli.Die("bot invite: %v", err)
 	}
 	fmt.Println(t)
 }
@@ -87,41 +89,41 @@ func runBotInvite(args []string) {
 // One process, many bots: each session file on the command line becomes one
 // identity with its own connection and recipe (<session>.recipe.json), so a
 // single `lchat bot run` replaces a whole sidecar's worth of Node.
-func runBotRun(args []string) {
+func runSidecar(args []string) {
 	fs := flag.NewFlagSet("bot run", flag.ExitOnError)
-	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
-	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	base := fs.String("base", envvar.Or("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
+	_ = fs.Parse(cli.ReorderFlagsFirst(fs, args))
 
 	// A CARLOS sidecar of the shared bots app works out its own space from its
-	// name (botsidecar.go); explicit env still wins.
+	// name (sidecar_carlos.go); explicit env still wins.
 	sc, isSidecar := carlosSidecarDefaults(os.Getenv)
 	if isSidecar && *base == "" {
 		*base = sc.base
 	}
 	if *base == "" {
-		die("bot run: set -base (or LCHAT_BASE) to your instance URL")
+		cli.Die("bot run: set -base (or LCHAT_BASE) to your instance URL")
 	}
-	ids := botIdentities(fs.Args(), os.Getenv, sc)
+	ids := identities(fs.Args(), os.Getenv, sc)
 	// A bad provider config drops to the deterministic floor rather than exiting:
 	// welcomes and commands keep working, and this line says why replies stopped.
-	aiKey, aiErr := bot.AIKeyFromEnv()
+	aiKey, aiErr := AIKeyFromEnv()
 	if aiErr != nil {
 		log.Printf("bot: model replies off: %v", aiErr)
 	} else if aiKey != "" {
-		log.Printf("bot: model provider %s", bot.AIProviderSummary())
+		log.Printf("bot: model provider %s", AIProviderSummary())
 	}
-	var engines []*bot.Engine
+	var engines []*Engine
 	for _, id := range ids {
-		sess, err := bot.EnsureSession(strings.TrimRight(*base, "/"), id.path, id.invite, id.name, log.Printf)
+		sess, err := EnsureSession(strings.TrimRight(*base, "/"), id.path, id.invite, id.name, log.Printf)
 		if err != nil {
-			die("bot run: %v", err)
+			cli.Die("bot run: %v", err)
 		}
 		if sess == nil && id.optional {
 			log.Printf("bot run: no %s session and no invite for it — this space doesn't have that bot; skipping", id.name)
 			continue
 		}
 		if sess == nil {
-			die("bot run: no session at %s — provision it first (lchat bot provision, or set the matching invite env var)", id.path)
+			cli.Die("bot run: no session at %s — provision it first (lchat bot provision, or set the matching invite env var)", id.path)
 		}
 		path := id.path
 		if sess.Name == "Announcer" {
@@ -144,19 +146,19 @@ func runBotRun(args []string) {
 		}
 		// A broken recipe stops the bot (fail closed) — silently falling back
 		// to the default would run behaviour the operator didn't write.
-		recipe, err := bot.LoadRecipe(bot.RecipePathFor(path))
+		recipe, err := LoadRecipe(RecipePathFor(path))
 		if err != nil {
-			die("bot run: %v", err)
+			cli.Die("bot run: %v", err)
 		}
 		if recipe == nil {
 			// No recipe file → the built-in default, so the standard pair
 			// (Claude / Eleven) deploys with zero config.
-			recipe = bot.DefaultRecipe()
+			recipe = DefaultRecipe()
 		} else {
-			log.Printf("bot run: %s follows %s%s", sess.Name, bot.RecipePathFor(path),
+			log.Printf("bot run: %s follows %s%s", sess.Name, RecipePathFor(path),
 				map[bool]string{true: " (watches every message)", false: ""}[recipe.Watches()])
 		}
-		eng := &bot.Engine{
+		eng := &Engine{
 			Base:        strings.TrimRight(*base, "/"),
 			Session:     sess,
 			SessionPath: path,
@@ -184,14 +186,14 @@ func runBotRun(args []string) {
 		if eng.Charters {
 			log.Printf("bot run: %s hosts member bots", eng.Session.Name)
 		}
-		go func(eng *bot.Engine) {
+		go func(eng *Engine) {
 			if err := eng.Run(context.Background()); err != nil {
 				log.Printf("bot run: %s: %v", eng.Session.Name, err)
 			}
 		}(eng)
 	}
 	if len(engines) == 0 {
-		die("bot run: no identity to run at %s — no session and no invite for any of them (retired identities don't count)", *base)
+		cli.Die("bot run: no identity to run at %s — no session and no invite for any of them (retired identities don't count)", *base)
 	}
 	log.Printf("bot run: %d identity(ies) connecting to %s", len(engines), *base)
 	select {} // run until killed; each runtime reconnects on its own
@@ -201,7 +203,7 @@ func runBotRun(args []string) {
 // mint it: a fresh sidecar self-provisions on first boot (#806) instead of
 // crash-looping until an operator runs `bot provision` by hand — the
 // behavior add-bot and the activator co-spawn were written to rely on.
-type botIdentity struct {
+type identity struct {
 	path   string
 	invite string // one-time agent invite; consulted only when the session is absent
 	name   string // identity name stamped into a self-provisioned session
@@ -226,11 +228,11 @@ func agentNameOr(getenv func(string) string) string {
 // botIdentities works out which identities a `bot run` hosts: the sessions on
 // its command line, else the stock slots of the sidecar's env (or a CARLOS
 // sidecar's own derivation, sc). Pure, so the retirement rules are testable.
-func botIdentities(args []string, getenv func(string) string, sc carlosSidecarConfig) []botIdentity {
-	var ids []botIdentity
+func identities(args []string, getenv func(string) string, sc carlosSidecar) []identity {
+	var ids []identity
 	if len(args) > 0 {
 		for _, p := range args {
-			ids = append(ids, botIdentity{path: p})
+			ids = append(ids, identity{path: p})
 		}
 		if len(ids) == 1 {
 			// A lone hand-run session may still self-provision, matching the
@@ -257,7 +259,7 @@ func botIdentities(args []string, getenv func(string) string, sc carlosSidecarCo
 			p := strings.TrimSpace(getenv(src.session))
 			optional := false
 			if p == "" {
-				p = src.scSession // a CARLOS sidecar's own database (botsidecar.go)
+				p = src.scSession // a CARLOS sidecar's own database (sidecar_carlos.go)
 				optional = p != ""
 			}
 			if p != "" {
@@ -268,45 +270,45 @@ func botIdentities(args []string, getenv func(string) string, sc carlosSidecarCo
 				if invite == "" {
 					invite = src.scInvite
 				}
-				ids = append(ids, botIdentity{path: p, invite: invite, name: src.name, optional: optional, stock: true})
+				ids = append(ids, identity{path: p, invite: invite, name: src.name, optional: optional, stock: true})
 			}
 		}
 		if len(ids) == 0 {
-			ids = []botIdentity{{path: "session.json", invite: getenv("LCHAT_INVITE"), name: agentNameOr(getenv)}}
+			ids = []identity{{path: "session.json", invite: getenv("LCHAT_INVITE"), name: agentNameOr(getenv)}}
 		}
 	}
 	return ids
 }
 
-func runBotProvision(args []string) {
+func runProvision(args []string) {
 	fs := flag.NewFlagSet("bot provision", flag.ExitOnError)
-	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL, e.g. https://chat.example.com (env: LCHAT_BASE)")
-	session := fs.String("session", envOr("LCHAT_SESSION", "session.json"), "session file to write (env: LCHAT_SESSION)")
-	name := fs.String("name", envOr("LCHAT_AGENT_NAME", "Assistant"), "bot name for the session file (env: LCHAT_AGENT_NAME)")
-	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	base := fs.String("base", envvar.Or("LCHAT_BASE", ""), "instance URL, e.g. https://chat.example.com (env: LCHAT_BASE)")
+	session := fs.String("session", envvar.Or("LCHAT_SESSION", "session.json"), "session file to write (env: LCHAT_SESSION)")
+	name := fs.String("name", envvar.Or("LCHAT_AGENT_NAME", "Assistant"), "bot name for the session file (env: LCHAT_AGENT_NAME)")
+	_ = fs.Parse(cli.ReorderFlagsFirst(fs, args))
 
 	if *base == "" {
-		die("bot provision: set -base (or LCHAT_BASE) to your instance URL")
+		cli.Die("bot provision: set -base (or LCHAT_BASE) to your instance URL")
 	}
 	// The invite fragment is a secret, so read it from the environment only (a
 	// flag would leak it into the process table + shell history) — same rule as
 	// ANTHROPIC_API_KEY in add-bot.
 	fragment := strings.TrimSpace(os.Getenv("LCHAT_INVITE"))
 	if fragment == "" {
-		die("bot provision: set LCHAT_INVITE to the #fragment of a /join/... link (mint an agent invite in the admin console)")
+		cli.Die("bot provision: set LCHAT_INVITE to the #fragment of a /join/... link (mint an agent invite in the admin console)")
 	}
-	if existing, err := bot.LoadSession(*session); err != nil {
-		die("bot provision: %v", err)
+	if existing, err := LoadSession(*session); err != nil {
+		cli.Die("bot provision: %v", err)
 	} else if existing != nil {
-		die("bot provision: already provisioned (%s) — delete it to re-provision", *session)
+		cli.Die("bot provision: already provisioned (%s) — delete it to re-provision", *session)
 	}
 
-	s, err := bot.Provision(*base, fragment, *name)
+	s, err := Provision(*base, fragment, *name)
 	if err != nil {
-		die("bot provision: %v", err)
+		cli.Die("bot provision: %v", err)
 	}
 	if err := s.Save(*session); err != nil {
-		die("bot provision: %v", err)
+		cli.Die("bot provision: %v", err)
 	}
 	fmt.Printf("Provisioned %q. Session written to %s — it holds the bot's private key; keep it secret, back it up.\n", *name, *session)
 	fmt.Println("Now add the bot to a group, or start a DM with it from the app.")

@@ -9,7 +9,7 @@ package cloud
 //     on the opt-in call it already makes (usage.go signalAIOptIn).
 //  2. Cloud seals it into the bots app's default settings bundle as
 //     LCHAT_ELEVEN_INVITE_<LABEL>, the name a bot sidecar reads for its own
-//     space (botsidecar.go). That bundle is read only by bot sidecars, and
+//     space (internal/bot/sidecar_carlos.go). That bundle is read only by bot sidecars, and
 //     holds the ANTHROPIC_API_KEY, which cloud never reads, writes or sees.
 //  3. Cloud creates the space's sidecar on the bots app, named for the
 //     space's label: the same record `carlos sidecars create` writes, and the
@@ -81,7 +81,7 @@ func newCarlokuBotsFromEnv() (*carlokuBots, error) {
 }
 
 // botInviteVar is the bundle name a sidecar named <label> reads its Eleven
-// invite from (botsidecar.go: upper-cased, '-' → '_').
+// invite from (internal/bot/sidecar_carlos.go: upper-cased, '-' → '_').
 func botInviteVar(label string) string {
 	return "LCHAT_ELEVEN_INVITE_" + strings.ToUpper(strings.ReplaceAll(label, "-", "_"))
 }

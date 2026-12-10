@@ -332,9 +332,10 @@ bots_preflight() {
   [ -n "$ver" ] || die "can't read $BOTS_APP's edge release (carlos channels --account $ACCOUNT --app $BOTS_APP)"
   root="$(git -C "$here" rev-parse --show-toplevel)"
   git -C "$root" fetch -q origin main 2>/dev/null || say "  (could not fetch origin/main — checking the local history)"
-  # The marker is botcmd.go's skip line: without it a sidecar named for a
-  # space with no Claude invite dies on the missing Claude session.
-  if git -C "$root" show "$ver:botcmd.go" 2>/dev/null | grep -qF "this space doesn't have that bot"; then
+  # The marker is the bot command's skip line: without it a sidecar named for
+  # a space with no Claude invite dies on the missing Claude session. The file
+  # moved (botcmd.go → internal/bot/cmd.go), so a build may have either.
+  if { git -C "$root" show "$ver:internal/bot/cmd.go" 2>/dev/null || git -C "$root" show "$ver:botcmd.go" 2>/dev/null; } | grep -qF "this space doesn't have that bot"; then
     echo "  $BOTS_APP edge ($ver) runs Eleven-only sidecars"
   else
     die "$BOTS_APP's edge build ($ver) predates Eleven-only sidecars, so an opt-in sidecar would crash-loop — ship it first: ./deploy/ops carloku deploy $BOTS_APP"

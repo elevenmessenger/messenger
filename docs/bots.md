@@ -129,7 +129,7 @@ raw/pkcs8 keypairs), pinned by `internal/e2ee/testdata/vectors.json` — fixture
 generated from `crypto.js` itself by `test/gen-e2ee-vectors.mjs` (regenerate
 them after any deliberate `crypto.js` change and re-run `go test
 ./internal/e2ee`). **Provisioning is landed too**: `lchat bot provision`
-(`internal/bot` + `botcmd.go`) claims an agent invite headlessly — the invite
+(`internal/bot` + `internal/bot/cmd.go`) claims an agent invite headlessly — the invite
 secret comes from `LCHAT_INVITE` in the env, never argv — and writes a session
 file byte-compatible with the Node sidecar's `session.json`, so either
 implementation can take over the other's identity in place. **And the

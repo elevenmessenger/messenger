@@ -1,4 +1,4 @@
-package main
+package bot
 
 import "testing"
 
@@ -15,7 +15,7 @@ func TestCarlosSidecarDefaults(t *testing.T) {
 		t.Fatal("a CARLOS sidecar with a space domain was not recognised")
 	}
 	// A leftover Claude invite (the Claude bot is retired) is never picked up.
-	want := carlosSidecarConfig{
+	want := carlosSidecar{
 		base:      "https://x9-k.11ch.at",
 		elevenSes: "/data/x9-k.eleven-bots.bdr.sidecar.internal.db#Eleven",
 		elevenInv: "eleven-invite",

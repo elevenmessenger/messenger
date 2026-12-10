@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"lchat/internal/bot"
 	"lchat/internal/e2ee"
 )
 
@@ -45,7 +46,7 @@ func TestAttachBotStagesElevenOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msg, err := attachBot(host, false, []botIdentitySpec{elevenIdentity}, "sk-test", "", "lchat-bot@")
+	msg, err := attachBot(host, false, []bot.IdentitySpec{bot.ElevenIdentity}, "sk-test", "", "lchat-bot@")
 	if err != nil {
 		t.Fatalf("attachBot: %v", err)
 	}
@@ -75,7 +76,7 @@ func TestAttachBotStagesElevenOnly(t *testing.T) {
 	}
 
 	// Idempotent: attach again → no new invite, no unit action, "already".
-	msg, err = attachBot(host, false, []botIdentitySpec{elevenIdentity}, "sk-test", "", "lchat-bot@")
+	msg, err = attachBot(host, false, []bot.IdentitySpec{bot.ElevenIdentity}, "sk-test", "", "lchat-bot@")
 	if err != nil || msg != "already staged" {
 		t.Fatalf("re-attach: %q %v", msg, err)
 	}
@@ -96,7 +97,7 @@ func TestAttachBotHibernatingSkipsUnit(t *testing.T) {
 	if err := writeEnvFile(filepath.Join(instanceDataDir, host+".env"), map[string]string{"LCHAT_ADMIN_TOKEN": "admintok"}); err != nil {
 		t.Fatal(err)
 	}
-	msg, err := attachBot(host, true, []botIdentitySpec{elevenIdentity}, "", "", "lchat-bot@")
+	msg, err := attachBot(host, true, []bot.IdentitySpec{bot.ElevenIdentity}, "", "", "lchat-bot@")
 	if err != nil {
 		t.Fatalf("attachBot: %v", err)
 	}

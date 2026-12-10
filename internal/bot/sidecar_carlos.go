@@ -1,4 +1,4 @@
-package main
+package bot
 
 import "strings"
 
@@ -24,21 +24,21 @@ import "strings"
 // hand-run bot and our router boxes' lchat-bot@ units are unchanged. ok is
 // false when the process isn't a CARLOS sidecar or LCHAT_SPACE_DOMAIN is
 // unset — the caller then falls back to the plain env contract.
-type carlosSidecarConfig struct {
+type carlosSidecar struct {
 	base      string
 	elevenSes string
 	elevenInv string
 }
 
-func carlosSidecarDefaults(getenv func(string) string) (carlosSidecarConfig, bool) {
+func carlosSidecarDefaults(getenv func(string) string) (carlosSidecar, bool) {
 	host := strings.TrimSpace(getenv("CARLOS_SIDECAR_HOST"))
 	domain := strings.Trim(strings.TrimSpace(getenv("LCHAT_SPACE_DOMAIN")), ".")
 	if host == "" || domain == "" || !strings.HasSuffix(host, ".sidecar.internal") {
-		return carlosSidecarConfig{}, false
+		return carlosSidecar{}, false
 	}
 	label, _, _ := strings.Cut(host, ".")
 	if label == "" {
-		return carlosSidecarConfig{}, false
+		return carlosSidecar{}, false
 	}
 	dataDir := strings.TrimRight(getenv("LCHAT_SIDECAR_DATA_DIR"), "/")
 	if dataDir == "" {
@@ -46,7 +46,7 @@ func carlosSidecarDefaults(getenv func(string) string) (carlosSidecarConfig, boo
 	}
 	db := dataDir + "/" + host + ".db"
 	key := strings.ToUpper(strings.ReplaceAll(label, "-", "_"))
-	return carlosSidecarConfig{
+	return carlosSidecar{
 		base:      "https://" + label + "." + domain,
 		elevenSes: db + "#Eleven",
 		elevenInv: getenv("LCHAT_ELEVEN_INVITE_" + key),

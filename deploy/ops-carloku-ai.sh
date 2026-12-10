@@ -137,7 +137,7 @@ status)
     if sealed_has "$k"; then echo "  $k sealed (name only read)"; else echo "  $k not set"; fi
   done
   sealed_has "$(key_var "$cur")" || say "  warning: the bots are on $cur without its key — they answer commands only"
-  # Each sidecar logs its provider at start (botcmd.go): names and URLs, never
+  # Each sidecar logs its provider at start (internal/bot/cmd.go): names and URLs, never
   # the key. A sidecar that hasn't restarted since a switch still shows the old.
   for s in $(carlos sidecars ls -account "$ACCOUNT" -app "$BOTS_APP" </dev/null 2>/dev/null | awk 'NR>1 {print $1}'); do
     line="$(carlos sidecars logs -account "$ACCOUNT" -app "$BOTS_APP" "$s" </dev/null 2>/dev/null \

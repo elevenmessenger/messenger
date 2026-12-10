@@ -25,6 +25,7 @@ import (
 	"path"
 	"time"
 
+	"lchat/internal/bot"
 	"lchat/internal/e2ee"
 	"lchat/internal/usage"
 )
@@ -152,7 +153,7 @@ func (s *Server) signalAIOptIn() {
 // members. Returns the invite secret and the new bot's user id ("" for both
 // when no invite is needed, or bots are turned off for the space).
 func (s *Server) elevenInviteForOptIn() (secret, uid string, err error) {
-	joined, pending, err := s.db.agentsLabelled(elevenIdentity.label)
+	joined, pending, err := s.db.agentsLabelled(bot.ElevenIdentity.Label)
 	if err != nil || joined {
 		return "", "", err
 	}
@@ -175,11 +176,11 @@ func (s *Server) elevenInviteForOptIn() (secret, uid string, err error) {
 	// The same rows POST /api/admin/key-invites writes for add-bot's mint
 	// (mintAgentInvite): an agent user with Eleven's catalog entry, and its
 	// fresh-identity invite.
-	if uid, err = s.db.createUser(elevenIdentity.label); err != nil {
+	if uid, err = s.db.createUser(bot.ElevenIdentity.Label); err != nil {
 		return "", "", err
 	}
 	if err = s.db.setUserAgent(uid); err == nil {
-		err = s.db.setBotConfig(uid, "", "", "", "mention", elevenIdentity.desc, true)
+		err = s.db.setBotConfig(uid, "", "", "", "mention", bot.ElevenIdentity.Desc, true)
 	}
 	if err == nil {
 		err = s.db.createKeyInvite(inv.ID, uid, "", inv.ClaimHash, 0)

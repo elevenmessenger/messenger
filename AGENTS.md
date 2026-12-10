@@ -159,7 +159,7 @@ in, so deploy is one file (no cgo).
   provider's key (`docs/ai-providers.md`), outbound-only, runs on any machine
   (see `docs/bots.md`).
   The default is **Go** — `lchat bot run`, a subcommand of the single binary
-  (`botcmd.go`, `internal/bot/`), no Node runtime. `agent/` is the **Node
+  (`internal/bot`), no Node runtime. `agent/` is the **Node
   reference implementation, kept on purpose** (a runnable example + the wire-format
   illustration the Go tests pin against) — don't delete it or let it rot.
 - `hooks.go` — **incoming webhooks** (#610): the admin-managed registry of
@@ -216,7 +216,9 @@ in, so deploy is one file (no cgo).
   `internal/usage` (the AI-usage report format), `internal/setupinvite`
   (the first-admin invite minter), `internal/controlapi` (the control
   daemon's wire contract) and `internal/cloud` (the cloud provisioner:
-  creation, billing, the meter, the reaper, demos and donations).
+  creation, billing, the meter, the reaper, demos and donations). The
+  sidecar commands live with their packages: `lchat bot` in `internal/bot`,
+  `lchat agents` in `internal/agents`, `lchat hooks run` in `internal/hooks`.
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as

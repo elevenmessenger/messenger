@@ -34,6 +34,7 @@ import (
 	"syscall"
 	"time"
 
+	"lchat/internal/bot"
 	"lchat/internal/buildinfo"
 	"lchat/internal/controlapi"
 	"lchat/internal/envvar"
@@ -364,7 +365,7 @@ func (c *controld) botHandler(w http.ResponseWriter, r *http.Request) {
 		hibernating = rt.Hibernate
 	}
 	apiKey := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
-	msg, err := attachBot(host, hibernating, []botIdentitySpec{elevenIdentity}, apiKey, "", envOr("LCHAT_BOT_UNIT", "lchat-bot@"))
+	msg, err := attachBot(host, hibernating, []bot.IdentitySpec{bot.ElevenIdentity}, apiKey, "", envOr("LCHAT_BOT_UNIT", "lchat-bot@"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// No instance env file: a registered-but-never-materialized host.
