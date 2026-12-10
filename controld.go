@@ -4,7 +4,7 @@ package main
 // in docs/instance-router.md as "the god surface … never exposed on a served
 // hostname". It executes the same creation core as `lchat add-instance`
 // (addInstance in control.go) on behalf of the unprivileged cloud provisioner
-// service (cloud.go), which is the public, policy-enforcing face at
+// service (internal/cloud), which is the public, policy-enforcing face at
 // cloud.elevenmessenger.com. The split exists because creation needs root
 // (systemctl, /opt/lchat writes) while everything network-facing runs sandboxed
 // as the lchat user. See docs/cloud-provisioner.md.
@@ -417,7 +417,7 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"host": host, "members": members, "people": people, "setup_complete": setupComplete, "has_content": hasContent,
-		// The storage meter's read (meter.go) — pure filesystem metadata,
+		// The storage meter's read (instancestate.go) — pure filesystem metadata,
 		// measured alongside the DB stats so one endpoint serves both sweeps.
 		"storage_bytes": instanceStorageBytes(host),
 	})

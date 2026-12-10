@@ -50,7 +50,7 @@ year** — the price scales with the team instead of gating at a size the
 space has to grow into. The crossover with the old flat price was ~91 people,
 so a small business pays a fraction of what it used to and a big one
 continuously *becomes* the old plan. Mechanics, all held by the provisioner
-(`per_seat` in the price book; billing.go, meter.go):
+(`per_seat` in the price book; internal/cloud/billing.go, internal/cloud/meter.go):
 
 - **Seats are counted server-side, never self-declared.** A seat is a
   non-agent member (`people` in controld's stats) — bots are free. Checkout

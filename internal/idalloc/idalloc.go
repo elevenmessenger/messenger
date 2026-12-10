@@ -31,9 +31,9 @@
 // mutex-guarded.
 //
 // Where it plugs in (the NEXT slice — this package does not wire it): cloud's
-// createSpaceHandler (cloud.go) currently takes the id from the cloud.db spaces
+// createSpaceHandler (internal/cloud/cloud.go) currently takes the id from the cloud.db spaces
 // PK via cloudDB.allocateSpace; that id source becomes Allocate(ctx). The demo
-// path (demo.go) and controld's direct add-instance create the same way. Home,
+// path (internal/cloud/demo.go) and controld's direct add-instance create the same way. Home,
 // cloud, and controld each construct an Allocator from the shared bucket and use
 // it identically.
 package idalloc

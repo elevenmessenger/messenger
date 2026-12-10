@@ -245,7 +245,7 @@ the hub; a self-hosted instance simply doesn't offer it.
 > policy are on main and in production. **Stripe Connect member subscriptions
 > (5) are built** (`subscriptions.go`): the entitlement engine on `user_tiers`,
 > the `PayProvider` seam + `stripeConnect` (10% application fee, hand-rolled
-> like `billing.go`), member subscribe/change/cancel/portal + the Membership
+> like `internal/cloud/billing.go`), member subscribe/change/cancel/portal + the Membership
 > UI, admin price + account linking, the webhook, and the 30-day grace→revoke
 > sweep. **Dormant** until `LCHAT_STRIPE_CONNECT_KEY` + `_WEBHOOK_SECRET` are
 > set and a space links a connected account. The **member** Membership surface

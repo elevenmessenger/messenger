@@ -184,11 +184,11 @@ in, so deploy is one file (no cgo).
   of its own `/api/version`, cached in memory, no database) before
   redirecting. A subcommand of this binary, not a separate sibling service
   like push/home — see `links.go` for the message-permalink tokens it fronts.
-- `controld.go` / `cloud.go` / `reaper.go` — self-serve space creation on a
+- `controld.go` / `internal/cloud` — self-serve space creation on a
   router box: a root-only local control daemon that executes `add-instance` (with
   a capacity cap), and the public, unprivileged provisioner in front of it (caller
   tokens, per-user quotas, friendly slugs). The home server's `POST /api/spaces`
-  forwards a signed-in user's request to it. `reaper.go` reclaims never-claimed
+  forwards a signed-in user's request to it. The reaper reclaims never-claimed
   (zero-member) spaces so abandoned creates don't eat the cap, archiving to
   `/data/trash` (recoverable) + a trash purge. See `docs/cloud-provisioner.md`.
 - `activator.go` + `internal/activator/` — instance **hibernation** (opt-in,
@@ -214,8 +214,9 @@ in, so deploy is one file (no cgo).
   and the cert cache), `internal/dnsprovider` (DNSimple and Route53
   record writers), `internal/stripe` (Stripe signatures and limits),
   `internal/usage` (the AI-usage report format), `internal/setupinvite`
-  (the first-admin invite minter) and `internal/controlapi` (the control
-  daemon's wire contract).
+  (the first-admin invite minter), `internal/controlapi` (the control
+  daemon's wire contract) and `internal/cloud` (the cloud provisioner:
+  creation, billing, the meter, the reaper, demos and donations).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as

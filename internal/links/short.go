@@ -35,7 +35,7 @@ import (
 var shortLinkApexes = []string{"11ch.at", "dev.11ch.at"}
 
 // shortLinkLabelRe is the space label a short link may name: the provisioner's
-// sqid alphabet (cloud.go: lowercase base36, minLength 3), capped well past
+// sqid alphabet (internal/cloud/cloud.go: lowercase base36, minLength 3), capped well past
 // any id we'll mint. Anything else — hyphenated canaries, custom domains —
 // keeps its long link. The redirector validates against this same pattern,
 // so it can never be steered anywhere but <label>.<its own apex>.

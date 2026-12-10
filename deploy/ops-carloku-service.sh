@@ -68,13 +68,13 @@
 # Its env is configuration only (no secret, no Bitwarden note) and lives in
 # this table.
 #
-# CLOUD. 🤖 The provisioner (cloud.go) is the last service off elevenbox
+# CLOUD. 🤖 The provisioner (internal/cloud/cloud.go) is the last service off elevenbox
 # (docs/cloud-on-carloku.md § Cloud itself). It already creates and deletes
 # spaces on Carloku (LCHAT_CARLOKU_PROVISION_TOKEN), so on Carloku it needs
 # no control daemon: the control settings and LCHAT_CLOUD_ID_LEDGER (it needs
 # S3 credentials, which Carloku strips with AWS_*) stay behind. Its JSON
 # values (the price book, portal configs, AI rates) travel as NAME_B64, which
-# cloud reads (cloud_jobs.go envJSON). Three things are cloud's alone:
+# cloud reads (internal/cloud/jobs.go envJSON). Three things are cloud's alone:
 #   - it is a singleton. Two clouds with the same credentials and Stripe keys
 #     would both reap and both push plans, and `carlos schedule` fires on
 #     every instance of an app, so cutover refuses an app that already has an
@@ -172,7 +172,7 @@ case "$SVC" in
            CONF="LCHAT_TUNNEL_ROUTES=catchall LCHAT_TUNNEL_HOST=tunnel.11ch.at LCHAT_TUNNEL_DOMAIN=11relay.com LCHAT_TUNNEL_RELAY_DOMAIN=11relay.com LCHAT_TUNNEL_MAX_RELAYS=20" ;;
   # Freeze: the ledger and Stripe's webhook writes must not split; Stripe
   # retries a webhook for days, so a few minutes' gap costs nothing. The
-  # cadences are cloud.go's loop defaults (reap/meter 6h, demos hourly).
+  # cadences are internal/cloud/cloud.go's loop defaults (reap/meter 6h, demos hourly).
   # Record-only protection: every caller is a machine (home, spaces, Stripe's
   # webhooks, the checkout pages' CORS fetches), so a challenge page could
   # only ever break a caller; cloud's own tokens, signatures and proof-of-work
@@ -298,7 +298,7 @@ DROP_RE='^(ADDR|LCHAT_SOCKET|LCHAT_DB|LCHAT_[A-Z]+_DB|LCHAT_CONTROL_SOCKET|LCHAT
 PUBLIC_RE='^(LCHAT_HOME_ORIGIN|LCHAT_HOME_STORE|LCHAT_HOME_S3_(BUCKET|REGION|PREFIX|ENDPOINT)|LCHAT_HOME_SES_REGION|LCHAT_HOME_EMAIL_FROM|LCHAT_HOME_(SIWA|GOOGLE|MICROSOFT)_CLIENT_IDS|LCHAT_HOME_GITHUB_CLIENT_ID|LCHAT_HOME_VAPID_(PUBLIC_KEY|SUBJECT)|LCHAT_PUSH_RELAY_URL|LCHAT_CLOUD_URL|LCHAT_CLOUD_DEFAULT_REGION|LCHAT_HOME_DEMO|LCHAT_DEMO_POW_BITS|LCHAT_POW_BITS|LCHAT_HOME_FX_URL|LCHAT_FETCH_POW_BITS|LCHAT_APNS_(KEY_ID|TEAM_ID|TOPIC)|LCHAT_DNSIMPLE_(CLIENT_ID|REDIRECT_URI|AUTHORIZE_URL|TOKEN_URL)|LCHAT_OAUTH_[A-Z0-9_]+_(CLIENT_ID|REDIRECT_URI|AUTHORIZE_URL|TOKEN_URL)|LCHAT_CLOUD_(BASE_DOMAIN|REGION|QUOTA|REAP_[A-Z_]+|METER_INTERVAL_HOURS|MAX_CREATES_PER_DAY|MAX_SPACES|STORAGE_CAPS|REPLICATION_CLASSES|USAGE_URL|AI_ALLOWANCE_EUR|AI_POOL_EUR|AI_RATES_B64)|LCHAT_DEMO_(TTL_HOURS|MAX_LIVE)|LCHAT_POOL_[A-Z_]+|LCHAT_STRIPE_(PRICES_B64|PORTAL_CONFIG|PORTAL_CONFIGS_B64|AUTOMATIC_TAX|API_BASE)|LCHAT_(ENTERPRISE|DONATE)_ORIGIN|LCHAT_CARLOKU_(CONSOLE|ACCOUNT|APP|CHANNEL))$'
 # 🤖 JSON-valued settings: their quotes can't ride a bundle, so each goes in
 # as NAME_B64 (base64 of the exact text), which the service decodes (cloud:
-# cloud_jobs.go envJSON). Checked to parse as JSON first, so a mangled note
+# internal/cloud/jobs.go envJSON). Checked to parse as JSON first, so a mangled note
 # line stops here naming the key rather than at the service's boot.
 JSON_RE='^(LCHAT_STRIPE_PRICES|LCHAT_STRIPE_PORTAL_CONFIGS|LCHAT_CLOUD_AI_RATES)$'
 

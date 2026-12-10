@@ -1021,7 +1021,7 @@ build_books() {
   [ -n "$expenses_json" ] && expenses_kv=",
   'expenses', json('$expenses_json')"
 
-  # The Stripe key comes from the cloud provisioner's env (billing.go reads the
+  # The Stripe key comes from the cloud provisioner's env (internal/cloud/billing.go reads the
   # same var). Absent → billing isn't configured here; publish an honest
   # "unavailable" rather than zeros that would read as "no income".
   STRIPE_KEY=$(grep -E '^LCHAT_STRIPE_SECRET_KEY=' "$CLOUD_ENV" 2>/dev/null | head -n1 | cut -d= -f2- || true)

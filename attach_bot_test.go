@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"lchat/internal/controlapi"
 	"lchat/internal/e2ee"
 )
 
@@ -121,46 +120,6 @@ func countAgentInvites(t *testing.T, s *Server) int {
 		t.Fatal(err)
 	}
 	return n
-}
-
-// The cloud's opt-in endpoint: meter-token auth resolves the space, controld
-// gets the attach call, a stranger is refused.
-func TestAIOptInHandler(t *testing.T) {
-	db := openTestCloudDB(t)
-	id := insertSpaceRow(t, db, "space.11ch.at", 1000)
-	if err := db.setMeterTokenHash(id, hashToken("meter-tok")); err != nil {
-		t.Fatal(err)
-	}
-	var attached []string
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /instances/{host}/bot", func(w http.ResponseWriter, r *http.Request) {
-		attached = append(attached, r.PathValue("host"))
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "detail": "started"})
-	})
-	sock := fakeControl(t, mux.ServeHTTP)
-	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t"}
-
-	call := func(token string) int {
-		req := httptest.NewRequest("POST", "/api/ai-optin", nil)
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		rec := httptest.NewRecorder()
-		s.aiOptInHandler(rec, req)
-		return rec.Code
-	}
-	if code := call("meter-tok"); code != http.StatusOK {
-		t.Fatalf("opt-in: %d", code)
-	}
-	if len(attached) != 1 || attached[0] != "space.11ch.at" {
-		t.Fatalf("controld attach calls: %v", attached)
-	}
-	if code := call("wrong"); code != http.StatusForbidden {
-		t.Fatal("stranger must be refused")
-	}
-	if len(attached) != 1 {
-		t.Fatalf("refused call still attached: %v", attached)
-	}
 }
 
 func TestMeterSibling(t *testing.T) {

@@ -24,7 +24,7 @@
 #     meter-token/AI-bot pushes into a space. For spaces already on Carloku
 #     these fail today anyway (controld has no route for them).
 #   - the reaper and self-reclaim read stats through controld; a stats error
-#     is a skip, never a reclaim (reaper.go), so nothing is deleted.
+#     is a skip, never a reclaim (internal/cloud/reaper.go), so nothing is deleted.
 # What keeps working: billing (Stripe checkout/portal/webhooks), the price
 # book, home sign-in and backups, every existing space, `ops canary`
 # (canaries use `lchat add-instance` directly). The hourly updater's control

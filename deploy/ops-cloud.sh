@@ -45,7 +45,7 @@
 #
 # carloku: cloud writes each moved space's plan (entitlement, storage cap,
 # paid seats) into its Carloku settings bundle (docs/cloud-on-carloku.md,
-# cloud_carloku.go). It's switched on by one env line in /data/cloud.env,
+# internal/cloud/carloku.go). It's switched on by one env line in /data/cloud.env,
 # LCHAT_CARLOKU_TOKEN: a Carloku service credential, role `operate`, bound to
 # app `eleven`, named "cloud-plan-push".
 #
@@ -170,7 +170,7 @@ moved_die() {
 cloud_says_on() { cloud_says "carloku plan push on"; }
 
 # cloud_says <fixed text>: did this boot of lchat-cloud log it? (The lines it
-# reads are cloud.go's startup log lines; none carries a secret.)
+# reads are internal/cloud/cloud.go's startup log lines; none carries a secret.)
 cloud_says() {
   on_box "id=\$(systemctl show -p InvocationID --value lchat-cloud); [ -n \"\$id\" ] && journalctl --no-pager -o cat _SYSTEMD_INVOCATION_ID=\"\$id\" 2>/dev/null | grep -cF '$1'" 2>/dev/null \
     | awk '{ exit !($1 > 0) }'

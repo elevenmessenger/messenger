@@ -848,3 +848,98 @@ func TestControldHomeOriginDefault(t *testing.T) {
 		t.Fatalf("explicit create's LCHAT_HOME_ORIGIN = %q, want the request's own", got)
 	}
 }
+
+// A demo create is never activator-managed, even on a hibernate-by-default
+// box — the structural half of "no backups": no lease, no replica, no prefix.
+// (That a FREE create on the same box is born asleep is pinned by the
+// existing hibernate-creates tests; no wakeOnProbe here because the demo
+// path is materialized — the fixture's fake systemctl serves its probe.)
+func TestControldDemoCreateNeverHibernates(t *testing.T) {
+	reg := controlTestEnv(t)
+	c := &controld{reg: reg, tokenHash: hashToken("test-control-token"), maxInstances: 10, minFreeGB: 5,
+		hibernateCreates: true}
+	srv := httptest.NewServer(c.handler())
+	defer srv.Close()
+
+	body, _ := json.Marshal(map[string]string{"host": "demo1.example.com", "entitlement": "demo"})
+	req, _ := http.NewRequest("POST", srv.URL+"/instances", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer test-control-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("demo create: HTTP %d", resp.StatusCode)
+	}
+	rt, err := reg.Get("demo1.example.com")
+	if err != nil || rt == nil {
+		t.Fatalf("registry row missing: %v", err)
+	}
+	if rt.Hibernate {
+		t.Fatal("demo create was registered activator-managed — it must never touch S3")
+	}
+}
+
+// discard=1 removes an instance's files outright; the default still archives.
+func TestControldDeleteDiscard(t *testing.T) {
+	reg := controlTestEnv(t)
+	c := &controld{reg: reg, tokenHash: hashToken("test-control-token"), maxInstances: 10, minFreeGB: 5}
+	srv := httptest.NewServer(c.handler())
+	defer srv.Close()
+
+	del := func(host, query string) {
+		t.Helper()
+		req, _ := http.NewRequest("DELETE", srv.URL+"/instances/"+host+query, nil)
+		req.Header.Set("Authorization", "Bearer test-control-token")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("delete %s%s: HTTP %d", host, query, resp.StatusCode)
+		}
+	}
+	trashEntries := func() []string {
+		entries, _ := os.ReadDir(filepath.Join(instanceDataDir, "trash"))
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+
+	if resp := controlCreate(t, srv, "test-control-token", "gone.example.com"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: HTTP %d", resp.StatusCode)
+	}
+	envPath := filepath.Join(instanceDataDir, "gone.example.com.env")
+	if _, err := os.Stat(envPath); err != nil {
+		t.Fatalf("env file missing after create: %v", err)
+	}
+	del("gone.example.com", "?discard=1")
+	if _, err := os.Stat(envPath); !os.IsNotExist(err) {
+		t.Fatalf("discarded env file still exists (err=%v)", err)
+	}
+	for _, name := range trashEntries() {
+		if strings.HasPrefix(name, "gone.example.com-") {
+			t.Fatalf("discard archived to trash anyway: %s", name)
+		}
+	}
+
+	if resp := controlCreate(t, srv, "test-control-token", "kept.example.com"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: HTTP %d", resp.StatusCode)
+	}
+	del("kept.example.com", "")
+	found := false
+	for _, name := range trashEntries() {
+		if strings.HasPrefix(name, "kept.example.com-") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("default delete did not archive to trash")
+	}
+}
+
+// ---- claiming (the happy exit) ----------------------------------------------

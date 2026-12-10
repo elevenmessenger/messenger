@@ -414,7 +414,7 @@ async function requestSpace() {
 // Stripe: {session, at}. Nothing writes it any more (creating a space never
 // takes payment now); it's still READ so a tab that closed on Stripe's page
 // before that change finishes its create on the next visit. Remove with the
-// claim landing once the drain is done (billing.go § pay-before-create).
+// claim landing once the drain is done (internal/cloud/billing.go § pay-before-create).
 const PENDING_CREATE_KEY = "lchat-pending-create";
 export const claimedSessions = new Set(); // auto-claim once per page life; Try again drives retries
 

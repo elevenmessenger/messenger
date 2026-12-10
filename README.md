@@ -358,6 +358,7 @@ internal/registry  the router's route table (hosts, sockets, versions, flags)
 internal/release   release channels, signed manifest, supply-chain bake window
 internal/certs     DNS-01 wildcard certs + the shared certificate cache
 internal/dnsprovider  DNSimple / Route53 record writers (ACME TXT, relocation A)
+internal/cloud     the cloud provisioner: space creation, billing, meter, reaper
 web/pages/*.html       chat / join / admin pages
 web/static/crypto.js   Web Crypto (encrypt/decrypt JSON + bytes, key wrap/unwrap)
 web/static/shell.js    chat page host: sidebar, thread list, WebSocket, keys, uploads

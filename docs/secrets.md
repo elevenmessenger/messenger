@@ -211,7 +211,7 @@ private — is `docs/secrets-vault.md`.
   instance. *Rotate*: same shapes as the cloud pair above.
 - **Enterprise Edition checkout key** (`LCHAT_STRIPE_ENTERPRISE_KEY`) — the
   cloud env's *separate* Stripe key for the elevenmessenger.com/enterprise/
-  page (enterprise.go). Deliberately independent of
+  page (internal/cloud/enterprise.go). Deliberately independent of
   `LCHAT_STRIPE_SECRET_KEY` with no fallback: it holds the **sandbox** key
   while real billing stays live, and the live flip is swapping this one
   value. *Blast radius*: whatever account the key belongs to — sandbox ≈
@@ -220,7 +220,7 @@ private — is `docs/secrets-vault.md`.
 - 🤖 **Carloku plan-push credential** (`LCHAT_CARLOKU_TOKEN`) — cloud's
   Carloku service credential "cloud-plan-push", role `operate`, bound to app
   `eleven`: cloud writes each moved space's plan (entitlement, storage cap,
-  paid seats) into that space's settings bundle (cloud_carloku.go,
+  paid seats) into that space's settings bundle (internal/cloud/carloku.go,
   `docs/cloud-on-carloku.md`). Unset → the push is off and moved spaces keep
   whatever plan they last had. *Blast radius*: read and write the `eleven`
   app's settings bundles (so any space's env, including its admin-token hash

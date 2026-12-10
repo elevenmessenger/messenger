@@ -33,6 +33,7 @@ import (
 	"lchat/internal/aasa"
 	"lchat/internal/apns"
 	"lchat/internal/buildinfo"
+	"lchat/internal/cloud"
 	"lchat/internal/envvar"
 	"lchat/internal/fetch"
 	"lchat/internal/httpjson"
@@ -300,7 +301,7 @@ func main() {
 			runControld(os.Args[2:])
 			return
 		case "cloud":
-			runCloud(os.Args[2:])
+			cloud.RunCmd(os.Args[2:])
 			return
 		case "try":
 			runTryCmd(os.Args[2:])
@@ -3549,9 +3550,8 @@ func (s *Server) getAdminBotConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 // setAdminBotConfig updates a bot's config in place. The sidecar re-pulls its
-// config on every reconnect (~a minute), so edits take effect without a
-// redeploy; catalog changes (description/availability) show in rosters
-// immediately.
+// config on every reconnect (~a minute), so edits apply without a redeploy;
+// catalog changes (description/availability) show in rosters immediately.
 func (s *Server) setAdminBotConfig(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
