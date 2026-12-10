@@ -54,11 +54,11 @@ func (s *Server) runUpdateChecker() {
 }
 
 // checkForUpdate fetches and verifies the release manifest (the same fetch
-// the box updater runs — fetchReleaseManifest, updater.go), keeping the whole
+// the box updater runs — release.Fetch), keeping the whole
 // channel map — so an admin switching channels sees that channel's version
 // immediately, without waiting for the next fetch.
 func (s *Server) checkForUpdate() error {
-	m, err := fetchReleaseManifest(release.ManifestURL)
+	m, err := release.Fetch(release.ManifestURL, time.Time{})
 	if err != nil {
 		return err
 	}

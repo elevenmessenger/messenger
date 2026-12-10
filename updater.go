@@ -60,73 +60,10 @@ func writeManifestStamp(t time.Time) error {
 	return os.WriteFile(manifestStampPath(), []byte(t.Format(time.RFC3339)+"\n"), 0o644)
 }
 
-// fetchReleaseManifestFrom downloads and signature-verifies the channel feed
-// from one URL.
-func fetchReleaseManifestFrom(url string) (*release.Manifest, error) {
-	pub, err := release.PubKey()
-	if err != nil {
-		return nil, err
-	}
-	client := &http.Client{Timeout: 2 * time.Minute}
-	resp, err := client.Get(url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch manifest: %s", resp.Status)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-	return release.Verify(pub, raw)
-}
-
-// fetchReleaseManifest reads the channel feed, falling back to the S3 mirror
-// (LCHAT_RELEASE_MIRROR_URL) when the primary fetch fails — or when it
-// verifies but is STALE: GitHub's CDN has served a pre-publish manifest for
-// minutes after a clobber, which errors nowhere. Stale here means a
-// generated_at strictly older than the newest feed this box ever accepted
-// (the anti-replay stamp); a feed equal to the stamp is indistinguishable
-// from "no new release", so it never consults the mirror — the hourly pass
-// stays a single request in the steady state. Signature verification is
-// identical on both paths (the mirror adds availability, never trust), and
-// every fallback logs loudly. Shared with the instance-side availability
-// checker (updatecheck.go), where no stamp file exists and so only outright
-// primary failure falls back.
+// fetchReleaseManifest reads the channel feed (release.Fetch), judging
+// staleness against the newest feed this box ever accepted.
 func fetchReleaseManifest(url string) (*release.Manifest, error) {
-	m, err := fetchReleaseManifestFrom(url)
-	base := release.MirrorURL
-	if base == "" {
-		return m, err
-	}
-	stamp := readManifestStamp()
-	stale := err == nil && m.GeneratedAt.Before(stamp)
-	if err == nil && !stale {
-		return m, nil
-	}
-	murl := release.MirrorManifestURL(base)
-	mm, merr := fetchReleaseManifestFrom(murl)
-	switch {
-	case err != nil && merr != nil:
-		log.Printf("update: primary feed failed (%v); mirror %s failed too (%v)", err, murl, merr)
-		return nil, err
-	case err != nil:
-		log.Printf("update: primary feed failed (%v) — using mirror %s (signature verified)", err, murl)
-		return mm, nil
-	case merr != nil:
-		log.Printf("update: primary feed is stale (generated_at %s < last accepted %s) and mirror %s failed (%v) — keeping the primary result",
-			m.GeneratedAt.Format(time.RFC3339), stamp.Format(time.RFC3339), murl, merr)
-		return m, nil
-	case mm.GeneratedAt.After(m.GeneratedAt):
-		log.Printf("update: primary feed is stale (generated_at %s < last accepted %s) — using fresher mirror %s (generated_at %s)",
-			m.GeneratedAt.Format(time.RFC3339), stamp.Format(time.RFC3339), murl, mm.GeneratedAt.Format(time.RFC3339))
-		return mm, nil
-	}
-	// The mirror is no fresher: the stale primary stands, and updatePass's
-	// replay check refuses it — the mirror never masks a replayed feed.
-	return m, nil
+	return release.Fetch(url, readManifestStamp())
 }
 
 // updatePrefs is what an instance's admin chose (GET /api/update-prefs).

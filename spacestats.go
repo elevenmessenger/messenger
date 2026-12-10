@@ -4,7 +4,7 @@ package main
 // § Usage in). Cloud's meter and reaper used to read these facts from
 // controld, which reads the database on the router box; a space on Carloku
 // isn't there, so it sends them itself. Same four facts, counted by the same
-// code (spaceStatusFrom), plus storage.
+// code (controlapi.ReadStatus), plus storage.
 
 import (
 	"bytes"
@@ -53,7 +53,7 @@ func spaceStatsURL(meterURL string) string {
 func (s *Server) spaceStatsNow() (controlapi.Stats, error) {
 	var st controlapi.Stats
 	var err error
-	st.Members, st.People, st.SetupComplete, st.HasContent, err = spaceStatusFrom(s.db.sql)
+	st.Members, st.People, st.SetupComplete, st.HasContent, err = controlapi.ReadStatus(s.db.sql)
 	if err != nil {
 		return st, err
 	}
