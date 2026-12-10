@@ -222,7 +222,7 @@ func (db *DB) hasKeyGrantingBot() bool {
 }
 
 // peopleCount is the member head count, bots excluded: what a per-seat plan
-// pays for (the same count spaceStatusFrom reports to cloud).
+// pays for (the same count controlapi.ReadStatus reports to cloud).
 func (db *DB) peopleCount() int {
 	var n int
 	db.sql.QueryRow("SELECT COUNT(*) FROM users WHERE COALESCE(is_agent, 0) = 0").Scan(&n)

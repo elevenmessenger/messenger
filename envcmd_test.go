@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,4 +57,29 @@ func TestEnvSetOnePreservesExistingKeys(t *testing.T) {
 		t.Fatal("envSetOne must not create an env file for a typo'd host")
 	}
 	_ = strings.TrimSpace("")
+}
+
+// env export carries the env file plus the keyfile, sorted, one line each.
+func TestEnvExport(t *testing.T) {
+	dir := t.TempDir()
+	host := "space.example.com"
+	os.WriteFile(filepath.Join(dir, host+".env"), []byte("# kept\nLCHAT_ADMIN_TOKEN=tok\nLCHAT_ENTITLEMENT=paid\n"), 0o600)
+	k, _ := json.Marshal(struct{ Public, Private string }{"P", "S"})
+	os.WriteFile(filepath.Join(dir, host+".vapid"), k, 0o600)
+
+	lines, err := envExport(dir, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"LCHAT_ADMIN_TOKEN=tok", "LCHAT_ENTITLEMENT=paid", "LCHAT_VAPID_KEYS=P:S"}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	os.WriteFile(filepath.Join(dir, "quoted.example.com.env"), []byte("LCHAT_GROUP_NAME=Paul's space\n"), 0o600)
+	if _, err := envExport(dir, "quoted.example.com"); err == nil {
+		t.Error("a value Carloku would refuse exported anyway")
+	}
+	if _, err := envExport(dir, "missing.example.com"); err == nil {
+		t.Error("a host with no env file exported nothing silently")
+	}
 }
