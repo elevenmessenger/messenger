@@ -23,6 +23,7 @@
 // which push addresses belong to which account. A registration dies with its
 // link token (sign-out, a device removal's revocation) and expires if not
 // refreshed within pushRegTTL.
+
 package main
 
 import (

@@ -11,6 +11,7 @@
 // output derives the KEK — see web/static/crypto.js). The server never asks
 // for it and never receives its output; it merely tolerates whatever
 // clientExtensionResults arrive (the library parses them as an opaque map).
+
 package main
 
 import (

@@ -12,6 +12,7 @@
 // and a forged "done" could only quiet an instance's own backup nudge. Marks
 // live in memory only: enrolments are short-lived (the poll spans minutes),
 // and losing them on a restart just falls back to the redirect path.
+
 package main
 
 import (
