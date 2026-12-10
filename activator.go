@@ -33,7 +33,7 @@ package main
 // index below wakes for it like any scheduled delivery — no activator changes.
 // The hardened dedicated-sidecar tier (bot keys off-box) stays a non-goal here.
 //
-// Opt-in is PER HOST (routes.hibernate, registry.go): with the bucket env set,
+// Opt-in is PER HOST (routes.hibernate, internal/registry): with the bucket env set,
 // only flagged instances are activator-managed; the rest stay on their systemd
 // units and are proxied straight. That's what makes a production canary safe —
 // the env ships fleet-wide as a no-op, then `lchat hibernate <host> --on`
@@ -76,6 +76,7 @@ import (
 
 	"lchat/internal/activator"
 	"lchat/internal/bot"
+	"lchat/internal/registry"
 )
 
 // hibernateConfig is the router-process opt-in, read from env. Nil (bucket
@@ -141,32 +142,32 @@ type actBackend interface {
 	// spawn), so the sweep can later spot a repoint under a still-running child
 	// and converge it. Empty when unknown — the sweep treats that as "don't
 	// cycle" (fail-safe).
-	start(ctx context.Context, rt Route) (actProc, string, error)
+	start(ctx context.Context, rt registry.Route) (actProc, string, error)
 	// nextDue asks a running instance for its earliest pending scheduled
 	// delivery (unix seconds; 0 = nothing scheduled). Queried at sleep time,
 	// while the socket still answers, to feed the due-time index.
-	nextDue(ctx context.Context, rt Route) (int64, error)
+	nextDue(ctx context.Context, rt registry.Route) (int64, error)
 	// hasSidecar reports whether host has a bot sidecar staged on this box.
 	hasSidecar(host string) bool
 	// startSidecar spawns the host's bot sidecar. Fire-and-forget: a sidecar
 	// is a pure outbound client with no socket, so there's nothing to
 	// health-check — its own connect/backoff loop recovers from a slow start.
-	startSidecar(ctx context.Context, rt Route) (actProc, error)
+	startSidecar(ctx context.Context, rt registry.Route) (actProc, error)
 }
 
 // actDueStore persists the due-time index — the registry in production
 // (routes.next_due), so a sleeping host's timer survives router restarts
 // instead of dying with the process.
 type actDueStore interface {
-	setNextDue(host string, due int64) error
-	dueInstances(now int64) ([]Route, error)
+	SetNextDue(host string, due int64) error
+	DueInstances(now int64) ([]registry.Route, error)
 }
 
 // actLease is a held-but-not-yet-replicating lease (wake in progress).
 type actLease interface {
 	// replicate trades the lease for running replication of the (now present)
 	// local DB; the lease handle is spent on success. syncInterval is the
-	// route's replication-class tick (replicationSyncInterval; 0 = stream).
+	// route's replication-class tick (registry.SyncInterval; 0 = stream).
 	replicate(ctx context.Context, dbPath string, syncInterval time.Duration) (actRep, error)
 	// release gives the lease up — the bail-out when a wake fails partway.
 	release(ctx context.Context) error
@@ -211,7 +212,7 @@ const (
 
 type actEntry struct {
 	host  string
-	route Route
+	route registry.Route
 	state actState
 
 	ready   chan struct{} // waking: closed when the wake resolves; then check err
@@ -360,7 +361,7 @@ func newActivator(cfg hibernateConfig, backend actBackend, due actDueStore) *act
 // beginRequest ensures the host's instance is awake and registers one in-flight
 // request against it. The returned release must be called when the request
 // finishes (it stamps last-activity, which starts the idle clock).
-func (a *activatorSvc) beginRequest(ctx context.Context, rt Route) (release func(), err error) {
+func (a *activatorSvc) beginRequest(ctx context.Context, rt registry.Route) (release func(), err error) {
 	deadline := time.NewTimer(wakeWaitBound)
 	defer deadline.Stop()
 	for {
@@ -382,8 +383,7 @@ func (a *activatorSvc) beginRequest(ctx context.Context, rt Route) (release func
 		case actAwake:
 			// Stand down synchronously-detected failure: a dead child or a
 			// lost lease found at request time turns into a stop, and the
-			// request waits for it then re-wakes — recovery is the routine
-			// wake path.
+			// request waits for it then re-wakes (the routine wake path).
 			if repErr := e.rep.Err(); repErr != nil || e.proc.exited() {
 				if repErr != nil {
 					log.Printf("activator: LEASE LOST for %s (%v) — standing down", e.host, repErr)
@@ -444,7 +444,7 @@ var errSidecarAsleep = errors.New("instance asleep; sidecar requests do not wake
 // hold its instance awake; that non-count is the whole reason the pair can
 // sleep) — and refuse, rather than wake, when the instance is asleep or
 // stopping.
-func (a *activatorSvc) beginSidecarRequest(ctx context.Context, rt Route) error {
+func (a *activatorSvc) beginSidecarRequest(ctx context.Context, rt registry.Route) error {
 	deadline := time.NewTimer(wakeWaitBound)
 	defer deadline.Stop()
 	for {
@@ -587,7 +587,7 @@ type wokenInstance struct {
 	spawnVersion  string // live/<host> target read at exec — for build convergence
 }
 
-func (a *activatorSvc) doWake(ctx context.Context, rt Route) (*wokenInstance, error) {
+func (a *activatorSvc) doWake(ctx context.Context, rt registry.Route) (*wokenInstance, error) {
 	host := rt.Host
 	dbPath := rt.DBPath
 	if dbPath == "" {
@@ -628,7 +628,7 @@ func (a *activatorSvc) doWake(ctx context.Context, rt Route) (*wokenInstance, er
 
 	// 4. Trade the held lease for running replication, at the route's
 	// replication-class sync interval (the per-plan durability ladder).
-	rep, err := lease.replicate(ctx, dbPath, replicationSyncInterval(rt.Replication))
+	rep, err := lease.replicate(ctx, dbPath, registry.SyncInterval(rt.Replication))
 	if err != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), actStopTimeout)
 		defer cancel()
@@ -704,7 +704,7 @@ func (a *activatorSvc) stop(e *actEntry) {
 		log.Printf("activator: next-due probe %s: %v — recording none (it sleeps until a request)", e.host, err)
 		due = 0
 	}
-	if err := a.due.setNextDue(e.host, due); err != nil {
+	if err := a.due.SetNextDue(e.host, due); err != nil {
 		log.Printf("activator: record next-due %s: %v", e.host, err)
 	} else if due > 0 {
 		log.Printf("activator: %s next scheduled delivery at %s — will wake for it", e.host, time.Unix(due, 0).UTC().Format(time.RFC3339))
@@ -770,7 +770,7 @@ func (a *activatorSvc) sweepOnce() {
 	now := a.now()
 	// The due query runs before the lock — it's a registry read, and nothing
 	// under a.mu should wait on SQLite.
-	dueRoutes, err := a.due.dueInstances(now.Unix())
+	dueRoutes, err := a.due.DueInstances(now.Unix())
 	if err != nil {
 		log.Printf("activator: due-time sweep: %v", err)
 	}
@@ -990,7 +990,7 @@ func (a *activatorSvc) shutdown(ctx context.Context) {
 // serveHTTP answers one proxied request for a hibernating instance: wake (or
 // join a wake), proxy, stamp activity. Lease contention and wake timeouts are
 // 503s — "sleeping spaces are slow to wake", never a 5xx cascade of retries.
-func (a *activatorSvc) serveHTTP(w http.ResponseWriter, r *http.Request, rt Route, proxy http.Handler) {
+func (a *activatorSvc) serveHTTP(w http.ResponseWriter, r *http.Request, rt registry.Route, proxy http.Handler) {
 	// Sidecar-marked traffic (bot.SidecarHeader — the Go sidecar stamps every
 	// REST call and its WebSocket dial) is activity-invisible: proxied while
 	// the instance is awake, refused while it isn't, never a wake. The
@@ -1131,7 +1131,7 @@ func (b *s3Backend) restore(ctx context.Context, host, dbPath string) error {
 // delivery over its socket. The endpoint is admin-gated like every instance
 // data endpoint, so present the instance's own admin token — read from the same
 // env file the spawn path hands the child (the activator holds it either way).
-func (b *s3Backend) nextDue(ctx context.Context, rt Route) (int64, error) {
+func (b *s3Backend) nextDue(ctx context.Context, rt registry.Route) (int64, error) {
 	fileEnv, err := readEnvFile(filepath.Join(instanceDataDir, rt.Host+".env"))
 	if err != nil {
 		return 0, fmt.Errorf("read env file: %w", err)
@@ -1199,7 +1199,7 @@ func ensureLiveLink(ctx context.Context, host string, materialize func(ctx conte
 	return nil
 }
 
-func (b *s3Backend) start(ctx context.Context, rt Route) (actProc, string, error) {
+func (b *s3Backend) start(ctx context.Context, rt registry.Route) (actProc, string, error) {
 	host := rt.Host
 	dbPath := rt.DBPath
 	if dbPath == "" {
@@ -1291,7 +1291,7 @@ func (b *s3Backend) hasSidecar(host string) bool {
 // socket to probe; its own connect/backoff loop absorbs a slow instance. The
 // live symlink exists by now: the instance spawn staged it. The ctx is unused
 // (an exec doesn't block); it's here for the backend seam's symmetry.
-func (b *s3Backend) startSidecar(_ context.Context, rt Route) (actProc, error) {
+func (b *s3Backend) startSidecar(_ context.Context, rt registry.Route) (actProc, error) {
 	fileEnv, err := readEnvFile(botEnvPath(rt.Host))
 	if err != nil {
 		return nil, fmt.Errorf("read bot env: %w", err)

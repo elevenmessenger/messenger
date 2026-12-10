@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/registry"
 )
 
 // runCmd runs a command and returns its stdout (trimmed by callers). Used to read a
@@ -250,11 +251,11 @@ func runInitVersions(args []string) {
 	}
 	fmt.Printf("seeded %s -> %s\n", ver, versionBinPath(ver))
 
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("init-versions: open registry: %v", err)
 	}
-	routes, err := reg.list()
+	routes, err := reg.List()
 	if err != nil {
 		die("init-versions: %v", err)
 	}
@@ -274,7 +275,7 @@ func runInitVersions(args []string) {
 			die("init-versions: %s: %v", rt.Host, err)
 		}
 		rt.Version = ver
-		if err := reg.upsert(rt); err != nil {
+		if err := reg.Upsert(rt); err != nil {
 			die("init-versions: %s: record version: %v", rt.Host, err)
 		}
 		fmt.Printf("  %s -> %s\n", rt.Host, ver)
@@ -298,7 +299,7 @@ func runRollback(args []string) {
 	}
 	defer unlock()
 
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("rollback: open registry: %v", err)
 	}
@@ -307,7 +308,7 @@ func runRollback(args []string) {
 		die("%v", err)
 	}
 	for _, host := range hosts {
-		rt, err := reg.get(host)
+		rt, err := reg.Get(host)
 		if err != nil || rt == nil {
 			die("rollback %s: unknown host (run add-instance first)", host)
 		}
@@ -329,7 +330,7 @@ func runRollback(args []string) {
 			if err := pointLive(host, prev); err != nil {
 				die("rollback %s: %v", host, err)
 			}
-			if err := reg.setVersions(host, prev, cur); err != nil {
+			if err := reg.SetVersions(host, prev, cur); err != nil {
 				die("rollback %s: record: %v", host, err)
 			}
 			fmt.Printf("rolled back %s to %s (hibernating — runs it on next wake)\n", host, prev)
@@ -344,7 +345,7 @@ func runRollback(args []string) {
 		if err := waitHealthy(rt.Socket, 20*time.Second); err != nil {
 			die("rollback %s: %v", host, err)
 		}
-		if err := reg.setVersions(host, prev, cur); err != nil {
+		if err := reg.SetVersions(host, prev, cur); err != nil {
 			die("rollback %s: record: %v", host, err)
 		}
 		restartBotSidecar(host)
@@ -354,9 +355,9 @@ func runRollback(args []string) {
 
 // deployTargets resolves the host list shared by deploy/rollback: every instance
 // (--all) or the one validated positional host.
-func deployTargets(reg *Registry, all bool, arg, cmd string) ([]string, error) {
+func deployTargets(reg *registry.Registry, all bool, arg, cmd string) ([]string, error) {
 	if all {
-		routes, err := reg.list()
+		routes, err := reg.List()
 		if err != nil {
 			return nil, fmt.Errorf("%s: %v", cmd, err)
 		}

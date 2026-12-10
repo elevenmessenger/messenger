@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/registry"
 	"lchat/internal/tunnel"
 )
 
@@ -261,18 +262,18 @@ func runTunnelCmd(args []string) {
 // attachRegistryRoutes is the router-box mode: each live tunnel's hostname
 // is published as a registry service row pointing back at this gateway's
 // socket, and retracted when the tunnel goes.
-func attachRegistryRoutes(gw *tunnel.Gateway, registry, socket string) {
-	reg, err := openRegistry(registry)
+func attachRegistryRoutes(gw *tunnel.Gateway, regPath, socket string) {
+	reg, err := registry.Open(regPath)
 	if err != nil {
 		die("tunnel serve: open registry: %v", err)
 	}
 	// Any try- routes pointing at our socket are leftovers from a previous
 	// gateway process — their tunnels died with it.
-	if err := reg.deleteTunnelRoutes(socket); err != nil {
+	if err := reg.DeleteTunnelRoutes(socket); err != nil {
 		die("tunnel serve: clean stale routes: %v", err)
 	}
 	gw.OnRegister = func(h string) error {
-		if existing, err := reg.get(h); err != nil {
+		if existing, err := reg.Get(h); err != nil {
 			return err
 		} else if existing != nil && existing.Socket != socket {
 			// Never steal a hostname something else answers for. Our own
@@ -282,10 +283,10 @@ func attachRegistryRoutes(gw *tunnel.Gateway, registry, socket string) {
 		}
 		// The router's registry watcher (router.go) notices the write and
 		// reloads within a couple of seconds — no signal needed from here.
-		return reg.upsert(Route{Host: h, Kind: "service", Socket: socket, Status: "ready"})
+		return reg.Upsert(registry.Route{Host: h, Kind: "service", Socket: socket, Status: "ready"})
 	}
 	gw.OnClose = func(h string) {
-		if err := reg.delete(h); err != nil {
+		if err := reg.Delete(h); err != nil {
 			fmt.Fprintf(os.Stderr, "tunnel serve: remove route %s: %v\n", h, err)
 		}
 	}
@@ -298,7 +299,7 @@ func attachRegistryRoutes(gw *tunnel.Gateway, registry, socket string) {
 // the pool and the keypair that held it starts fresh next time it connects.
 func runTunnelKill(args []string) {
 	fs := flag.NewFlagSet("tunnel kill", flag.ExitOnError)
-	registry := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry")
+	regPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry")
 	claimsPath := fs.String("claims", envOr("LCHAT_TUNNEL_CLAIMS", "/data/tunnel-claims.db"), "relay claim store")
 	forget := fs.Bool("forget", false, "also delete the relay claim (frees the hostname permanently)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
@@ -306,11 +307,11 @@ func runTunnelKill(args []string) {
 	if !strings.HasPrefix(host, "try-") && !strings.HasPrefix(host, "r-") {
 		die("tunnel kill: %q isn't a tunnel host (try-… or r-…)", host)
 	}
-	reg, err := openRegistry(*registry)
+	reg, err := registry.Open(*regPath)
 	if err != nil {
 		die("tunnel kill: %v", err)
 	}
-	if err := reg.delete(host); err != nil {
+	if err := reg.Delete(host); err != nil {
 		die("tunnel kill: %v", err)
 	}
 	fmt.Printf("removed %s — the router drops it within a couple of seconds.\n", host)
@@ -357,15 +358,4 @@ func randSlugToken() (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%x", b), nil
-}
-
-// deleteTunnelRoutes removes every try- service route pointing at socket —
-// the gateway's own rows from a previous life. Scoped tightly so a registry
-// with a real host that merely starts with "try-" but lives elsewhere is
-// never touched.
-func (r *Registry) deleteTunnelRoutes(socket string) error {
-	_, err := r.sql.Exec(
-		`DELETE FROM routes WHERE kind = 'service' AND socket = ?
-		   AND (host LIKE 'try-%' OR host LIKE 'r-%')`, socket)
-	return err
 }

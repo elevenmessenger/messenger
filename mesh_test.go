@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"lchat/internal/activator"
+	"lchat/internal/registry"
 )
 
 // --- fakes ---------------------------------------------------------------------
@@ -139,7 +140,7 @@ type meshTestBox struct {
 	name  string
 	act   *activatorSvc
 	b     *fakeBackend
-	reg   *Registry
+	reg   *registry.Registry
 	rt    *router
 	front *httptest.Server
 	mesh  *meshSvc
@@ -155,7 +156,7 @@ func newMeshTestBox(t *testing.T, name string, store meshStore, clk *fakeClock, 
 	t.Helper()
 	box := &meshTestBox{name: name, b: &fakeBackend{}}
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -196,7 +197,7 @@ func newMeshTestBox(t *testing.T, name string, store meshStore, clk *fakeClock, 
 // stand-in instance socket) and reloads the router.
 func (box *meshTestBox) addHost(t *testing.T, host string) {
 	t.Helper()
-	if err := box.reg.upsert(Route{Host: host, Kind: "instance", Socket: box.sock, Hibernate: true}); err != nil {
+	if err := box.reg.Upsert(registry.Route{Host: host, Kind: "instance", Socket: box.sock, Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := box.rt.reload(); err != nil {
@@ -456,15 +457,16 @@ func TestMeshDomainScopingBypassesHRW(t *testing.T) {
 // candidatesFor scopes HRW to the live boxes whose region matches a space's
 // home_region, with an all-boxes fallback that keeps pre-region behaviour
 // byte-identical. One setup, four rules the task pins:
-//   (a) a space pinned to a region routes to that region's box;
-//   (b) a space with empty home_region falls back to all-boxes HRW (== today);
-//   (c) a home_region no live box advertises falls back to all-boxes;
-//   (d) a peer that advertises no region is treated as agnostic (only ever a
-//       fallback candidate, never a region match).
+//
+//	(a) a space pinned to a region routes to that region's box;
+//	(b) a space with empty home_region falls back to all-boxes HRW (== today);
+//	(c) a home_region no live box advertises falls back to all-boxes;
+//	(d) a peer that advertises no region is treated as agnostic (only ever a
+//	    fallback candidate, never a region match).
 func TestMeshRegionPlacement(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 	store := newFakeMeshStore(clk.now)
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -487,7 +489,7 @@ func TestMeshRegionPlacement(t *testing.T) {
 
 	// A helper to register an in-scope space with a given home_region.
 	pin := func(host, region string) {
-		if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: "/x.sock", Hibernate: true, HomeRegion: region}); err != nil {
+		if err := reg.Upsert(registry.Route{Host: host, Kind: "instance", Socket: "/x.sock", Hibernate: true, HomeRegion: region}); err != nil {
 			t.Fatalf("upsert %s: %v", host, err)
 		}
 	}
@@ -943,10 +945,10 @@ func TestMeshDueSweepOnlyOwner(t *testing.T) {
 
 	host := hostOwnedBy([]string{"http://box-a", "http://box-b"}, "http://box-b")
 	route := testRoute(host)
-	if err := reg.upsert(route); err != nil {
+	if err := reg.Upsert(route); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.setNextDue(host, clk.now().Add(-time.Second).Unix()); err != nil {
+	if err := reg.SetNextDue(host, clk.now().Add(-time.Second).Unix()); err != nil {
 		t.Fatal(err)
 	}
 

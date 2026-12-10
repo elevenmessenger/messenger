@@ -74,6 +74,7 @@ import (
 	"time"
 
 	"lchat/internal/activator"
+	"lchat/internal/registry"
 )
 
 // meshForwardedHeader marks a request one box already proxied to another:
@@ -121,10 +122,10 @@ type meshStore interface {
 type meshSvc struct {
 	self       string // this box's peer base URL — its mesh identity
 	store      meshStore
-	domains    []string  // LCHAT_MESH_DOMAINS, lowercased — see inScope. Empty = unrestricted (test convenience only; meshFromEnv always supplies a non-empty list)
-	token      string    // LCHAT_MESH_TOKEN — shared secret authenticating box-to-box route replication (meshreplicate.go); empty = unrestricted (test convenience only)
-	region     string    // LCHAT_MESH_REGION — this box's placement region (e.g. "ie"); "" = region-agnostic (today's behaviour). Advertised in the heartbeat body; peers read it via Regions. See candidatesFor.
-	reg        *Registry // local registry handle, for reading a host's replicated home_region (candidatesFor). nil = no lookup (direct-newMesh unit tests) = every space region-agnostic.
+	domains    []string           // LCHAT_MESH_DOMAINS, lowercased — see inScope. Empty = unrestricted (test convenience only; meshFromEnv always supplies a non-empty list)
+	token      string             // LCHAT_MESH_TOKEN — shared secret authenticating box-to-box route replication (meshreplicate.go); empty = unrestricted (test convenience only)
+	region     string             // LCHAT_MESH_REGION — this box's placement region (e.g. "ie"); "" = region-agnostic (today's behaviour). Advertised in the heartbeat body; peers read it via Regions. See candidatesFor.
+	reg        *registry.Registry // local registry handle, for reading a host's replicated home_region (candidatesFor). nil = no lookup (direct-newMesh unit tests) = every space region-agnostic.
 	interval   time.Duration
 	staleAfter time.Duration
 	now        func() time.Time // a seam for the unit tests' clock
@@ -331,7 +332,7 @@ func (m *meshSvc) liveBoxes() []string {
 }
 
 // candidatesFor returns the live boxes eligible to own host — the member set
-// hrwOwner picks from. Placement keys on the space's home_region (registry.go,
+// hrwOwner picks from. Placement keys on the space's home_region (internal/registry,
 // replicated to every in-scope box by meshreplicate.go), so a space pinned to a
 // region is owned by a live box IN that region; relocation is a home_region flip
 // and the hash re-homes it onto the destination box (docs/multi-edge.md).
@@ -377,7 +378,7 @@ func (m *meshSvc) homeRegionOf(host string) string {
 	if m.reg == nil {
 		return ""
 	}
-	r, err := m.reg.get(host)
+	r, err := m.reg.Get(host)
 	if err != nil || r == nil {
 		return ""
 	}

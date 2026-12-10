@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"lchat/internal/registry"
 )
 
 // TestEmbeddedUnits guards the embedded systemd units against drift — the
@@ -213,15 +215,15 @@ func TestSyncLinksSurvivesFailure(t *testing.T) {
 // route, so a later plain `bootstrap` sees routed and leaves short links up,
 // instead of silently switching them off the way a flag-keyed design would.
 func TestLinksRouted(t *testing.T) {
-	newRegistry := func(t *testing.T, routes ...Route) string {
+	newRegistry := func(t *testing.T, routes ...registry.Route) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "registry.db")
-		reg, err := openRegistry(path)
+		reg, err := registry.Open(path)
 		if err != nil {
 			t.Fatalf("open registry: %v", err)
 		}
 		for _, rt := range routes {
-			if err := reg.upsert(rt); err != nil {
+			if err := reg.Upsert(rt); err != nil {
 				t.Fatalf("seed %s: %v", rt.Host, err)
 			}
 		}
@@ -236,8 +238,8 @@ func TestLinksRouted(t *testing.T) {
 
 	t.Run("instances only", func(t *testing.T) {
 		path := newRegistry(t,
-			Route{Host: "a.example.com", Kind: "instance", Socket: "/run/lchat/a.example.com.sock", Status: "ready"},
-			Route{Host: "home.example.com", Kind: "service", Socket: "/run/lchat/home.sock", Status: "ready"},
+			registry.Route{Host: "a.example.com", Kind: "instance", Socket: "/run/lchat/a.example.com.sock", Status: "ready"},
+			registry.Route{Host: "home.example.com", Kind: "service", Socket: "/run/lchat/home.sock", Status: "ready"},
 		)
 		if linksRouted(path) {
 			t.Error("a box with instances and other services must not read as the apex")
@@ -246,8 +248,8 @@ func TestLinksRouted(t *testing.T) {
 
 	t.Run("production apex", func(t *testing.T) {
 		path := newRegistry(t,
-			Route{Host: "a.example.com", Kind: "instance", Socket: "/run/lchat/a.example.com.sock", Status: "ready"},
-			Route{Host: "11ch.at", Kind: "service", Socket: linksSocket, Status: "ready"},
+			registry.Route{Host: "a.example.com", Kind: "instance", Socket: "/run/lchat/a.example.com.sock", Status: "ready"},
+			registry.Route{Host: "11ch.at", Kind: "service", Socket: linksSocket, Status: "ready"},
 		)
 		if !linksRouted(path) {
 			t.Error("a route pointing at the links socket means this box IS the apex")
@@ -255,7 +257,7 @@ func TestLinksRouted(t *testing.T) {
 	})
 
 	t.Run("dev apex — recognised without being named", func(t *testing.T) {
-		path := newRegistry(t, Route{Host: "dev.11ch.at", Kind: "service", Socket: linksSocket, Status: "ready"})
+		path := newRegistry(t, registry.Route{Host: "dev.11ch.at", Kind: "service", Socket: linksSocket, Status: "ready"})
 		if !linksRouted(path) {
 			t.Error("the apex is identified by socket, so any hostname must work")
 		}
@@ -269,7 +271,7 @@ func TestLinksRouted(t *testing.T) {
 	})
 
 	// The fresh-box case, and the one that actually guards a footgun: /data
-	// exists but the registry does not yet. openRegistry CREATES the database,
+	// exists but the registry does not yet. registry.Open CREATES the database,
 	// and this read runs as root on every plain bootstrap (including every
 	// self-hoster's install.sh) — while the router, running as the lchat user,
 	// creates the registry itself moments earlier. If this read won that race

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"lchat/internal/registry"
 )
 
 // controlTestEnv redirects every path the creation core touches into temp dirs
@@ -18,7 +20,7 @@ import (
 // (serving the health check and the setup-invite mint), so addInstance runs its
 // real state machine — env files, registry, symlinks, health checks — with no
 // systemd and no /data.
-func controlTestEnv(t *testing.T) *Registry {
+func controlTestEnv(t *testing.T) *registry.Registry {
 	t.Helper()
 
 	oldData, oldSock, oldOpt, oldSelf, oldSysctl, oldDisk, oldReady := instanceDataDir, instanceSocketDir, optDir, selfPath, systemctl, freeDiskBytes, confirmPublicReady
@@ -68,14 +70,14 @@ func controlTestEnv(t *testing.T) *Registry {
 		return nil
 	}
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return reg
 }
 
-func newTestControld(t *testing.T, reg *Registry, maxInstances int) (*httptest.Server, string) {
+func newTestControld(t *testing.T, reg *registry.Registry, maxInstances int) (*httptest.Server, string) {
 	t.Helper()
 	token := "test-control-token"
 	c := &controld{reg: reg, tokenHash: hashToken(token), maxInstances: maxInstances, minFreeGB: 5}
@@ -161,10 +163,10 @@ func socketTripwire(t *testing.T, host string) *atomic.Int32 {
 // classes / unknown hosts never touch anything.
 func TestControldReplicationEndpoint(t *testing.T) {
 	reg := controlTestEnv(t)
-	if err := reg.upsert(Route{Host: "space.11ch.at", Kind: "instance", Socket: "/run/s.sock", Hibernate: true}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "space.11ch.at", Kind: "instance", Socket: "/run/s.sock", Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.upsert(Route{Host: "svc.11ch.at", Kind: "service", Socket: "/run/v.sock"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "svc.11ch.at", Kind: "service", Socket: "/run/v.sock"}); err != nil {
 		t.Fatal(err)
 	}
 	srv, token := newTestControld(t, reg, 40)
@@ -204,7 +206,7 @@ func TestControldReplicationEndpoint(t *testing.T) {
 	if resp := post("svc.11ch.at", "daily", token); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("service route: status = %d, want 404", resp.StatusCode)
 	}
-	if rt, _ := reg.get("space.11ch.at"); rt.Replication != "" || reloads != 0 {
+	if rt, _ := reg.Get("space.11ch.at"); rt.Replication != "" || reloads != 0 {
 		t.Fatalf("rejected requests left marks: class=%q reloads=%d", rt.Replication, reloads)
 	}
 
@@ -215,7 +217,7 @@ func TestControldReplicationEndpoint(t *testing.T) {
 	if body := decodeBody(t, resp); body["changed"] != true {
 		t.Errorf("set: changed = %v, want true", body["changed"])
 	}
-	if rt, _ := reg.get("space.11ch.at"); rt.Replication != "daily" {
+	if rt, _ := reg.Get("space.11ch.at"); rt.Replication != "daily" {
 		t.Fatalf("class not recorded: %q", rt.Replication)
 	}
 	if reloads != 1 {
@@ -252,7 +254,7 @@ func TestControldCreateBornClassed(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create: status = %d, want 201", resp.StatusCode)
 	}
-	rt, err := reg.get("born.11ch.at")
+	rt, err := reg.Get("born.11ch.at")
 	if err != nil || rt == nil {
 		t.Fatalf("route: %+v, %v", rt, err)
 	}
@@ -289,12 +291,12 @@ func TestControldCreateStampsHomeRegion(t *testing.T) {
 	}
 
 	create("ie-space.11ch.at", "  ie  ") // trimmed crossing the boundary
-	if rt, _ := reg.get("ie-space.11ch.at"); rt == nil || rt.HomeRegion != "ie" {
+	if rt, _ := reg.Get("ie-space.11ch.at"); rt == nil || rt.HomeRegion != "ie" {
 		t.Fatalf("route = %+v, want home_region=ie", rt)
 	}
 	// Omitted ⇒ region-agnostic, exactly today's behaviour (home_region "").
 	create("agnostic.11ch.at", "")
-	if rt, _ := reg.get("agnostic.11ch.at"); rt == nil || rt.HomeRegion != "" {
+	if rt, _ := reg.Get("agnostic.11ch.at"); rt == nil || rt.HomeRegion != "" {
 		t.Fatalf("route = %+v, want empty home_region", rt)
 	}
 }
@@ -333,7 +335,7 @@ func TestControldCreatesInstance(t *testing.T) {
 	}
 
 	// The route is registered ready and the env file holds the same token.
-	rt, err := reg.get("new.example.com")
+	rt, err := reg.Get("new.example.com")
 	if err != nil || rt == nil || rt.Status != "ready" || rt.Kind != "instance" {
 		t.Fatalf("route = %+v, err %v", rt, err)
 	}
@@ -366,7 +368,7 @@ func TestControldAtCapacity(t *testing.T) {
 	reg := controlTestEnv(t)
 	srv, token := newTestControld(t, reg, 1)
 
-	if err := reg.upsert(Route{Host: "full.example.com", Kind: "instance", Socket: "/x.sock", Status: "ready"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "full.example.com", Kind: "instance", Socket: "/x.sock", Status: "ready"}); err != nil {
 		t.Fatal(err)
 	}
 	resp := controlCreate(t, srv, token, "new.example.com")
@@ -383,7 +385,7 @@ func TestControldServiceRoutesDontCountTowardCapacity(t *testing.T) {
 	srv, token := newTestControld(t, reg, 1)
 
 	// A 'service' route (home, push, cloud) must not eat instance capacity.
-	if err := reg.upsert(Route{Host: "home.example.com", Kind: "service", Socket: "/h.sock", Status: "ready"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "home.example.com", Kind: "service", Socket: "/h.sock", Status: "ready"}); err != nil {
 		t.Fatal(err)
 	}
 	if resp := controlCreate(t, srv, token, "new.example.com"); resp.StatusCode != http.StatusCreated {
@@ -409,7 +411,7 @@ func TestControldHostExists(t *testing.T) {
 	reg := controlTestEnv(t)
 	srv, token := newTestControld(t, reg, 40)
 
-	if err := reg.upsert(Route{Host: "taken.example.com", Kind: "instance", Socket: "/x.sock", Status: "ready"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "taken.example.com", Kind: "instance", Socket: "/x.sock", Status: "ready"}); err != nil {
 		t.Fatal(err)
 	}
 	resp := controlCreate(t, srv, token, "taken.example.com")
@@ -467,7 +469,7 @@ func TestControldDeleteInstance(t *testing.T) {
 	}
 
 	// The route is gone…
-	if rt, _ := reg.get("gone.example.com"); rt != nil {
+	if rt, _ := reg.Get("gone.example.com"); rt != nil {
 		t.Errorf("route still present after delete: %+v", rt)
 	}
 	// …the live data files are gone from /data…
@@ -512,7 +514,7 @@ func TestControldHibernateCreates(t *testing.T) {
 		t.Errorf("setup_link = %q — the probe-woken instance should have minted it", setup)
 	}
 
-	rt, err := reg.get("hib.11ch.at")
+	rt, err := reg.Get("hib.11ch.at")
 	if err != nil || rt == nil || rt.Status != "ready" || !rt.Hibernate {
 		t.Fatalf("route = %+v, err %v; want a ready hibernating instance", rt, err)
 	}
@@ -539,7 +541,7 @@ func TestControldHibernateCreatesDefaultOff(t *testing.T) {
 	if resp := controlCreate(t, srv, token, "plain.11ch.at"); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("status = %d, want 201", resp.StatusCode)
 	}
-	rt, _ := reg.get("plain.11ch.at")
+	rt, _ := reg.Get("plain.11ch.at")
 	if rt == nil || rt.Hibernate {
 		t.Fatalf("route = %+v; the default create must stay systemd-managed", rt)
 	}
@@ -560,7 +562,7 @@ func TestControldStatsNeverWokenHibernating(t *testing.T) {
 
 	const host = "dormant.11ch.at"
 	sock := filepath.Join(instanceSocketDir, host+".sock")
-	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Status: "ready", Hibernate: true}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: host, Kind: "instance", Socket: sock, Status: "ready", Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
 	dials := socketTripwire(t, host)
@@ -613,7 +615,7 @@ func TestControldStatsAsleepHibernatingAnswersFromFile(t *testing.T) {
 	db.sql.Close()
 
 	sock := filepath.Join(instanceSocketDir, host+".sock")
-	if err := reg.upsert(Route{Host: host, Kind: "instance", Socket: sock, Status: "ready", Hibernate: true}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: host, Kind: "instance", Socket: sock, Status: "ready", Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
 	dials := socketTripwire(t, host)
@@ -666,7 +668,7 @@ func TestControldStatsMissingStays404(t *testing.T) {
 	if code := stat("never-was.11ch.at"); code != http.StatusNotFound {
 		t.Errorf("unregistered host: %d, want 404", code)
 	}
-	if err := reg.upsert(Route{Host: "broken.11ch.at", Kind: "instance", Socket: "/x.sock", Status: "failed"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "broken.11ch.at", Kind: "instance", Socket: "/x.sock", Status: "failed"}); err != nil {
 		t.Fatal(err)
 	}
 	if code := stat("broken.11ch.at"); code != http.StatusNotFound {
@@ -683,7 +685,7 @@ func TestControldCapCountsMaterializedOnlyWhenHibernateCreates(t *testing.T) {
 	// Three hibernating rows against maxInstances=1: with the flag on they
 	// don't count, so a (hibernating) create still succeeds…
 	for _, h := range []string{"h1.11ch.at", "h2.11ch.at", "h3.11ch.at"} {
-		if err := reg.upsert(Route{Host: h, Kind: "instance", Socket: "/run/" + h + ".sock", Status: "ready", Hibernate: true}); err != nil {
+		if err := reg.Upsert(registry.Route{Host: h, Kind: "instance", Socket: "/run/" + h + ".sock", Status: "ready", Hibernate: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -696,7 +698,7 @@ func TestControldCapCountsMaterializedOnlyWhenHibernateCreates(t *testing.T) {
 	}
 
 	// …a materialized row DOES hold the maxInstances cap…
-	if err := reg.upsert(Route{Host: "always-on.11ch.at", Kind: "instance", Socket: "/run/a.sock", Status: "ready"}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "always-on.11ch.at", Kind: "instance", Socket: "/run/a.sock", Status: "ready"}); err != nil {
 		t.Fatal(err)
 	}
 	resp := controlCreate(t, srv, token, "new2.11ch.at")
@@ -763,7 +765,7 @@ func TestControldMaterializeUnknownHost(t *testing.T) {
 // — after one call, ready for s3Backend.start to exec.
 func TestControldMaterializeStagesAndPointsLive(t *testing.T) {
 	reg := controlTestEnv(t)
-	if err := reg.upsert(Route{Host: "seeded.11ch.at", Kind: "instance", Socket: "/run/seeded.sock", Hibernate: true}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "seeded.11ch.at", Kind: "instance", Socket: "/run/seeded.sock", Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(liveLink("seeded.11ch.at")); err == nil {
@@ -793,7 +795,7 @@ func TestControldMaterializeStagesAndPointsLive(t *testing.T) {
 // symlink already exists — pointLive happily repoints at the same version.
 func TestControldMaterializeIdempotent(t *testing.T) {
 	reg := controlTestEnv(t)
-	if err := reg.upsert(Route{Host: "seeded2.11ch.at", Kind: "instance", Socket: "/run/seeded2.sock", Hibernate: true}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "seeded2.11ch.at", Kind: "instance", Socket: "/run/seeded2.sock", Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
 	srv, token := newTestControld(t, reg, 40)

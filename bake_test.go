@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"lchat/internal/registry"
 )
 
 // The supply-chain bake window (bake.go). These tests run with the real
@@ -26,7 +28,7 @@ func TestUpdatePassBakeHoldsNewStableHead(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"new1234": "held-binary"})
 	setChannels(map[string]string{"stable": "new1234"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +105,7 @@ func TestUpdatePassBakePullBackIsImmediate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +143,7 @@ func TestUpdatePassIgnoreBakeOverrides(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"new1234": "content"})
 	setChannels(map[string]string{"stable": "new1234"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +170,7 @@ func TestUpdatePassEdgeHasNoBake(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"edge777": "edge-binary"})
 	setChannels(map[string]string{"edge": "edge777"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +199,7 @@ func TestUpdatePassBakeHoldsHibernating(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"new1234": "content"})
 	setChannels(map[string]string{"stable": "new1234"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +211,7 @@ func TestUpdatePassBakeHoldsHibernating(t *testing.T) {
 	if err := pointLive("h1.hib", "old1111"); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.upsert(Route{Host: "h1.hib", Kind: "instance", Status: "ready",
+	if err := reg.Upsert(registry.Route{Host: "h1.hib", Kind: "instance", Status: "ready",
 		Socket: filepath.Join(t.TempDir(), "no.sock"), Hibernate: true, Version: "old1111"}); err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +257,7 @@ func TestUpdatePassBakeDryRunPersistsNothing(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"new1234": "content"})
 	setChannels(map[string]string{"stable": "new1234"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

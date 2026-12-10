@@ -19,6 +19,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"lchat/internal/registry"
 )
 
 var envKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
@@ -80,11 +82,11 @@ func runEnvSet(args []string) {
 
 	var hosts []string
 	if *all {
-		reg, err := openRegistry(*registryPath)
+		reg, err := registry.Open(*registryPath)
 		if err != nil {
 			die("env set: open registry: %v", err)
 		}
-		routes, err := reg.list()
+		routes, err := reg.List()
 		if err != nil {
 			die("env set: %v", err)
 		}

@@ -33,7 +33,7 @@ func TestParseReplicationClasses(t *testing.T) {
 	if _, err := parseReplicationClasses("free"); err == nil {
 		t.Error("entry without = accepted")
 	}
-	// An EMPTY class value is rejected too — "" is valid to validReplication
+	// An EMPTY class value is rejected too — "" is valid to registry.ValidReplication
 	// (it's the unset registry default) but meaningless as config.
 	if _, err := parseReplicationClasses("free="); err == nil {
 		t.Error("empty class value accepted")

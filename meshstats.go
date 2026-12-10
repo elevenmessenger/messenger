@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"lchat/internal/activator"
+	"lchat/internal/registry"
 )
 
 // meshStatsInterval paces the stats PutStats — far slower than the
@@ -171,8 +172,8 @@ func boxLabel() string {
 // the fleet: an out-of-scope route (mesh.owns always true for those, since
 // only one box was ever going to have its row anyway) still counts locally,
 // exactly as before mesh placement existed.
-func computeBoxStats(reg *Registry, act *activatorSvc, mesh *meshSvc) activator.BoxStats {
-	routes, err := reg.list()
+func computeBoxStats(reg *registry.Registry, act *activatorSvc, mesh *meshSvc) activator.BoxStats {
+	routes, err := reg.List()
 	if err != nil {
 		log.Printf("mesh: stats: list routes: %v", err)
 		return activator.BoxStats{}
@@ -199,7 +200,7 @@ func computeBoxStats(reg *Registry, act *activatorSvc, mesh *meshSvc) activator.
 // for as long as the process runs — like the router's other background
 // loops (e.g. its registry-watcher poll), it has no graceful stop; the
 // process exiting is what stops it.
-func startStatsReporter(store *activator.HeartbeatStore, self string, reg *Registry, act *activatorSvc, mesh *meshSvc) {
+func startStatsReporter(store *activator.HeartbeatStore, self string, reg *registry.Registry, act *activatorSvc, mesh *meshSvc) {
 	report := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

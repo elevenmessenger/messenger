@@ -1,10 +1,15 @@
-package main
+// Package registry is the router box's route table: which hosts it serves,
+// how to reach each, and the per-instance settings the control plane keeps
+// (versions, hibernation, replication class). Never message data.
+package registry
 
 import (
 	"database/sql"
 	"fmt"
 	"strings"
 	"time"
+
+	_ "modernc.org/sqlite" // the registry is a SQLite file
 )
 
 // Registry is the router's control DB — the set of hosts it serves and how to
@@ -76,36 +81,36 @@ type Route struct {
 // graceful sleep/deploy/shutdown; the sync interval below only bounds the
 // hard-crash loss window (and its S3 Tier-1 request bill) while awake.
 const (
-	replicationStream  = "stream"  // change-driven ~1s sync — loss window seconds
-	replicationBatched = "batched" // sync at most every 5m — loss window minutes
-	replicationDaily   = "daily"   // sync at wake + every 24h — loss window up to a day
+	ReplicationStream  = "stream"  // change-driven ~1s sync — loss window seconds
+	ReplicationBatched = "batched" // sync at most every 5m — loss window minutes
+	ReplicationDaily   = "daily"   // sync at wake + every 24h — loss window up to a day
 )
 
-// validReplication reports whether s names a replication class ("" counts:
+// ValidReplication reports whether s names a replication class ("" counts:
 // it's the unset default, stream).
-func validReplication(s string) bool {
+func ValidReplication(s string) bool {
 	switch s {
-	case "", replicationStream, replicationBatched, replicationDaily:
+	case "", ReplicationStream, ReplicationBatched, ReplicationDaily:
 		return true
 	}
 	return false
 }
 
-// replicationSyncInterval maps a class to the litestream replica sync
+// SyncInterval maps a class to the litestream replica sync
 // interval it buys. 0 means "keep litestream's default" (1s, change-driven —
 // idle ticks make zero S3 calls), which is what stream and the unset ""
 // deliberately share so pre-ladder registries keep today's behavior exactly.
-func replicationSyncInterval(class string) time.Duration {
+func SyncInterval(class string) time.Duration {
 	switch class {
-	case replicationBatched:
+	case ReplicationBatched:
 		return 5 * time.Minute
-	case replicationDaily:
+	case ReplicationDaily:
 		return 24 * time.Hour
 	}
 	return 0
 }
 
-func openRegistry(path string) (*Registry, error) {
+func Open(path string) (*Registry, error) {
 	d, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
@@ -134,6 +139,9 @@ func openRegistry(path string) (*Registry, error) {
 
 // migrate is additive (CREATE TABLE IF NOT EXISTS), like the instance schema, so
 // deploying new code over an existing registry is safe.
+// Close releases the registry's database.
+func (r *Registry) Close() error { return r.sql.Close() }
+
 func (r *Registry) migrate() error {
 	if _, err := r.sql.Exec(`
 CREATE TABLE IF NOT EXISTS routes (
@@ -179,7 +187,7 @@ CREATE TABLE IF NOT EXISTS routes (
 }
 
 // list returns every route, ordered by host.
-func (r *Registry) list() ([]Route, error) {
+func (r *Registry) List() ([]Route, error) {
 	rows, err := r.sql.Query(`
 SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
        app_store_url, home_origin, push_relay_url, push_relay_token,
@@ -203,7 +211,7 @@ FROM routes ORDER BY host`)
 }
 
 // get returns the route for host, or (nil, nil) if there is none.
-func (r *Registry) get(host string) (*Route, error) {
+func (r *Registry) Get(host string) (*Route, error) {
 	var t Route
 	err := r.sql.QueryRow(`
 SELECT host, kind, socket, status, last_error, db_path, version, prev_version,
@@ -223,7 +231,7 @@ FROM routes WHERE host = ?`, host).Scan(&t.Host, &t.Kind, &t.Socket, &t.Status,
 
 // delete removes a route by host (data-safe: it stops routing the host but never
 // touches its DB or env file).
-func (r *Registry) delete(host string) error {
+func (r *Registry) Delete(host string) error {
 	_, err := r.sql.Exec(`DELETE FROM routes WHERE host = ?`, host)
 	return err
 }
@@ -231,7 +239,7 @@ func (r *Registry) delete(host string) error {
 // upsert inserts or updates a route by host. (add-instance / register will drive
 // this in a later step; it's here now so the router and its tests can seed
 // routes.)
-func (r *Registry) upsert(t Route) error {
+func (r *Registry) Upsert(t Route) error {
 	if t.CreatedAt == 0 {
 		t.CreatedAt = time.Now().Unix()
 	}
@@ -264,7 +272,7 @@ ON CONFLICT(host) DO UPDATE SET
 // the route — a narrow UPDATE (like setNextDue) so the flip can never clobber a
 // concurrent next_due write or a deploy's read-modify-write, and vice versa. An
 // unknown host is a quiet no-op, matching setNextDue.
-func (r *Registry) setHibernate(host string, on bool) error {
+func (r *Registry) SetHibernate(host string, on bool) error {
 	_, err := r.sql.Exec(`UPDATE routes SET hibernate = ? WHERE host = ?`, on, host)
 	return err
 }
@@ -274,20 +282,20 @@ func (r *Registry) setHibernate(host string, on bool) error {
 // — operator, controld, or a future billing push — can typo a class the wake
 // path would silently treat as stream. upsert deliberately does NOT validate:
 // a mesh peer on a newer build may replicate a class this build doesn't know,
-// and storing it verbatim (replicationSyncInterval fail-safes unknowns to
+// and storing it verbatim (SyncInterval fail-safes unknowns to
 // stream) keeps the space's failover working through the skew, converging when
 // this box updates. An unknown host is a quiet no-op.
 // setCanary flips host's throwaway-instance marker — a narrow UPDATE like
 // setHibernate, no other field touched. An unknown host is a quiet no-op.
-func (r *Registry) setCanary(host string, on bool) error {
+func (r *Registry) SetCanary(host string, on bool) error {
 	_, err := r.sql.Exec(`UPDATE routes SET canary = ? WHERE host = ?`, on, host)
 	return err
 }
 
-func (r *Registry) setReplication(host, class string) error {
-	if !validReplication(class) {
+func (r *Registry) SetReplication(host, class string) error {
+	if !ValidReplication(class) {
 		return fmt.Errorf("unknown replication class %q (want %s, %s or %s)",
-			class, replicationStream, replicationBatched, replicationDaily)
+			class, ReplicationStream, ReplicationBatched, ReplicationDaily)
 	}
 	_, err := r.sql.Exec(`UPDATE routes SET replication = ? WHERE host = ?`, class, host)
 	return err
@@ -303,7 +311,7 @@ func (r *Registry) setReplication(host, class string) error {
 // and the single-writer lease still guarantees one writer through the move. An
 // unknown host is a quiet no-op, matching setHibernate; region "" means
 // region-agnostic (today's default, hashed across the whole fleet).
-func (r *Registry) setHomeRegion(host, region string) error {
+func (r *Registry) SetHomeRegion(host, region string) error {
 	_, err := r.sql.Exec(`UPDATE routes SET home_region = ? WHERE host = ?`, region, host)
 	return err
 }
@@ -314,7 +322,7 @@ func (r *Registry) setHomeRegion(host, region string) error {
 // would write back next_due/hibernate as they were at READ time, clobbering
 // the activator's mid-pass setNextDue (a silently missed scheduled wake) or
 // an operator's hibernate flip.
-func (r *Registry) setVersions(host, ver, prev string) error {
+func (r *Registry) SetVersions(host, ver, prev string) error {
 	_, err := r.sql.Exec(`UPDATE routes SET version = ?, prev_version = ? WHERE host = ?`, ver, prev, host)
 	return err
 }
@@ -328,7 +336,7 @@ func (r *Registry) setVersions(host, ver, prev string) error {
 // setNextDue records host's next scheduled-delivery time (unix seconds; 0 =
 // nothing scheduled) without touching the rest of the route. A host not in the
 // registry is a quiet no-op — it can't be woken anyway.
-func (r *Registry) setNextDue(host string, due int64) error {
+func (r *Registry) SetNextDue(host string, due int64) error {
 	_, err := r.sql.Exec(`UPDATE routes SET next_due = ? WHERE host = ?`, due, host)
 	return err
 }
@@ -338,8 +346,8 @@ func (r *Registry) setNextDue(host string, due int64) error {
 // registry (not activator memory) each sweep is what makes the index survive
 // router restarts and track route removals for free; the fleet is tens of
 // routes, so a filtered list per tick is nothing.
-func (r *Registry) dueInstances(now int64) ([]Route, error) {
-	routes, err := r.list()
+func (r *Registry) DueInstances(now int64) ([]Route, error) {
+	routes, err := r.List()
 	if err != nil {
 		return nil, err
 	}
@@ -355,4 +363,15 @@ func (r *Registry) dueInstances(now int64) ([]Route, error) {
 		}
 	}
 	return due, nil
+}
+
+// deleteTunnelRoutes removes every try- service route pointing at socket —
+// the gateway's own rows from a previous life. Scoped tightly so a registry
+// with a real host that merely starts with "try-" but lives elsewhere is
+// never touched.
+func (r *Registry) DeleteTunnelRoutes(socket string) error {
+	_, err := r.sql.Exec(
+		`DELETE FROM routes WHERE kind = 'service' AND socket = ?
+		   AND (host LIKE 'try-%' OR host LIKE 'r-%')`, socket)
+	return err
 }

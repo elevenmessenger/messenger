@@ -20,6 +20,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"lchat/internal/registry"
 )
 
 // --- relocationStorePlan (pure) ------------------------------------------------
@@ -128,13 +130,13 @@ func TestCopyS3Prefix(t *testing.T) {
 
 // relocTestReg seeds an in-memory registry with one hibernating, ready,
 // in-scope instance route homed to fromRegion.
-func relocTestReg(t *testing.T, host, fromRegion string, hibernate bool, kind string) *Registry {
+func relocTestReg(t *testing.T, host, fromRegion string, hibernate bool, kind string) *registry.Registry {
 	t.Helper()
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	if err := reg.upsert(Route{
+	if err := reg.Upsert(registry.Route{
 		Host: host, Kind: kind, Status: "ready",
 		Hibernate: hibernate, HomeRegion: fromRegion,
 	}); err != nil {
@@ -146,7 +148,7 @@ func relocTestReg(t *testing.T, host, fromRegion string, hibernate bool, kind st
 // relocTestMesh builds a mesh over a fake heartbeat store: this box is
 // selfRegion, and each peer in peers advertises its region. relocate.beat()
 // refreshes membership + regions off this store.
-func relocTestMesh(reg *Registry, self, selfRegion string, peers map[string]string) *meshSvc {
+func relocTestMesh(reg *registry.Registry, self, selfRegion string, peers map[string]string) *meshSvc {
 	now := time.Now()
 	store := newFakeMeshStore(func() time.Time { return now })
 	for peer, region := range peers {
@@ -177,7 +179,7 @@ func TestRelocateFlipAndIdempotency(t *testing.T) {
 	if !res.Plan.Skip || res.Copied != 0 {
 		t.Fatalf("shared bucket should skip the copy, got plan=%+v copied=%d", res.Plan, res.Copied)
 	}
-	if rt, _ := reg.get(host); rt == nil || rt.HomeRegion != "fi" {
+	if rt, _ := reg.Get(host); rt == nil || rt.HomeRegion != "fi" {
 		t.Fatalf("home_region not flipped to fi: %+v", rt)
 	}
 
@@ -198,7 +200,7 @@ func TestRelocateFlipAndIdempotency(t *testing.T) {
 	if res2.Copied != 0 || !res2.Plan.Skip {
 		t.Fatalf("already-home re-run must NOT copy (copy-clobber guard), got copied=%d plan=%+v", res2.Copied, res2.Plan)
 	}
-	if rt, _ := reg.get(host); rt.HomeRegion != "fi" {
+	if rt, _ := reg.Get(host); rt.HomeRegion != "fi" {
 		t.Fatalf("home_region changed on idempotent re-run: %q", rt.HomeRegion)
 	}
 }
@@ -210,7 +212,7 @@ func TestRelocateValidation(t *testing.T) {
 
 	cases := []struct {
 		name    string
-		reg     *Registry
+		reg     *registry.Registry
 		mesh    *meshSvc
 		hc      *hibernateConfig
 		opts    relocateOpts

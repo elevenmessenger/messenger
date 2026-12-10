@@ -67,6 +67,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"lchat/internal/registry"
 )
 
 // meshRoutePayload is the wire shape for one replicated route — deliberately
@@ -95,7 +97,7 @@ type meshRoutePayload struct {
 	EnvGroupName   string
 }
 
-func routeToPayload(r Route) meshRoutePayload {
+func routeToPayload(r registry.Route) meshRoutePayload {
 	return meshRoutePayload{
 		Host: r.Host, Kind: r.Kind, Hibernate: r.Hibernate, Replication: r.Replication,
 		AppStoreURL: r.AppStoreURL, HomeOrigin: r.HomeOrigin,
@@ -108,7 +110,7 @@ func routeToPayload(r Route) meshRoutePayload {
 // receiving box must reproduce (see the meshRoutePayload doc). env is the
 // same map materializeInstance writes to /data/<host>.env (or a readEnvFile
 // of it, for the seed).
-func payloadFromRouteEnv(r Route, env map[string]string) meshRoutePayload {
+func payloadFromRouteEnv(r registry.Route, env map[string]string) meshRoutePayload {
 	p := routeToPayload(r)
 	p.EnvAdminToken = env["LCHAT_ADMIN_TOKEN"]
 	p.EnvEntitlement = env["LCHAT_ENTITLEMENT"]
@@ -119,16 +121,16 @@ func payloadFromRouteEnv(r Route, env map[string]string) meshRoutePayload {
 // toLocalRoute rebuilds a full Route from a peer's payload, deriving the
 // box-local Socket/DBPath itself — never trusting a peer's filesystem layout
 // — exactly as registerInstance does for a route created locally.
-func (p meshRoutePayload) toLocalRoute() (Route, error) {
+func (p meshRoutePayload) toLocalRoute() (registry.Route, error) {
 	host := strings.ToLower(strings.TrimSpace(p.Host))
 	if !validHost(host) {
-		return Route{}, fmt.Errorf("%w: %q", errInvalidHost, host)
+		return registry.Route{}, fmt.Errorf("%w: %q", errInvalidHost, host)
 	}
 	socket := filepath.Join(instanceSocketDir, host+".sock")
 	if err := checkSocketLen(socket); err != nil {
-		return Route{}, err
+		return registry.Route{}, err
 	}
-	return Route{
+	return registry.Route{
 		Host: host, Kind: p.Kind, Socket: socket,
 		DBPath:         filepath.Join(instanceDataDir, host+".db"),
 		AppStoreURL:    p.AppStoreURL,
@@ -193,7 +195,7 @@ func meshReplicateRoute(ctx context.Context, peer, token string, payload meshRou
 // regions; m.regions is empty otherwise) and only for a route carrying a
 // home_region, so with no LCHAT_MESH_REGION and no home_region anywhere this is
 // exactly the domain-scoped set — byte-identical to pre-region replication.
-func (m *meshSvc) replicationTargets(route Route) []string {
+func (m *meshSvc) replicationTargets(route registry.Route) []string {
 	seen := map[string]bool{m.self: true} // never replicate to ourselves
 	var targets []string
 	add := func(boxes []string) {
@@ -249,7 +251,7 @@ func (m *meshSvc) boxesInRegion(region string) []string {
 // (no LCHAT_MESH_REGION, or the route carries no home_region), so self-hosters,
 // non-mesh boxes, and every region-agnostic box are untouched. Called right
 // after registerInstance's local reg.upsert.
-func fanOutMeshRoute(hc *hibernateConfig, route Route, env map[string]string) {
+func fanOutMeshRoute(hc *hibernateConfig, route registry.Route, env map[string]string) {
 	mesh, err := meshFromEnv(hc)
 	if err != nil || mesh == nil {
 		return
@@ -383,7 +385,7 @@ func fanOutMeshRouteDelete(hc *hibernateConfig, host string) {
 // runRouter only when the mesh is on. Bearer-authenticated with the same
 // shared token every mesh member is configured with — without this, any
 // caller could hand this box arbitrary routes.
-func meshRouteHandler(reg *Registry, rt *router, token string) http.HandlerFunc {
+func meshRouteHandler(reg *registry.Registry, rt *router, token string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		const prefix = "Bearer "
 		auth := r.Header.Get("Authorization")
@@ -402,7 +404,7 @@ func meshRouteHandler(reg *Registry, rt *router, token string) http.HandlerFunc 
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := reg.upsert(route); err != nil {
+		if err := reg.Upsert(route); err != nil {
 			log.Printf("mesh: route replication upsert %s failed: %v", route.Host, err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
@@ -450,19 +452,19 @@ func meshAuthed(token string, next http.HandlerFunc) http.HandlerFunc {
 // arrived via replication, so it's ours to take back; the db/blob files are
 // member-data-shaped and stay, exactly like every other delete path (the
 // data-safety rule). The reload's retire pass stops any live activator child.
-func meshRouteDeleteHandler(reg *Registry, rt *router, token string) http.HandlerFunc {
+func meshRouteDeleteHandler(reg *registry.Registry, rt *router, token string) http.HandlerFunc {
 	return meshAuthed(token, func(w http.ResponseWriter, r *http.Request) {
 		host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 		if !validHost(host) {
 			http.Error(w, "bad host", http.StatusBadRequest)
 			return
 		}
-		if err := reg.delete(host); err != nil {
+		if err := reg.Delete(host); err != nil {
 			log.Printf("mesh: tombstone delete %s failed: %v", host, err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		if err := reg.delete("in." + host); err != nil {
+		if err := reg.Delete("in." + host); err != nil {
 			log.Printf("mesh: tombstone delete in.%s failed: %v", host, err)
 		}
 		if err := os.Remove(filepath.Join(instanceDataDir, host+".env")); err != nil && !os.IsNotExist(err) {
@@ -480,9 +482,9 @@ func meshRouteDeleteHandler(reg *Registry, rt *router, token string) http.Handle
 // instance hosts, the set a peer's mesh-seed --prune may reconcile. Routing
 // metadata only (hostnames), gated by the same shared token as everything
 // else on this surface.
-func meshRouteListHandler(reg *Registry, rt *router, token string, domains []string) http.HandlerFunc {
+func meshRouteListHandler(reg *registry.Registry, rt *router, token string, domains []string) http.HandlerFunc {
 	return meshAuthed(token, func(w http.ResponseWriter, r *http.Request) {
-		routes, err := reg.list()
+		routes, err := reg.List()
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
@@ -570,11 +572,11 @@ func runMeshSeed(args []string) {
 	}
 	region := strings.TrimSpace(*peerRegion)
 
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("mesh-seed: open registry: %v", err)
 	}
-	routes, err := reg.list()
+	routes, err := reg.List()
 	if err != nil {
 		die("mesh-seed: list routes: %v", err)
 	}

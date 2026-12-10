@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"lchat/internal/registry"
 )
 
 func TestPctBandThresholds(t *testing.T) {
@@ -96,17 +98,17 @@ func TestBoxLabelMatchesBash(t *testing.T) {
 // probe them independently, and count only actAwake (not a mid-wake/mid-stop
 // transient) as "awake".
 func TestComputeBoxStats(t *testing.T) {
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
 	for _, h := range []string{"a.11ch.at", "b.11ch.at", "c.11ch.at"} {
-		if err := reg.upsert(Route{Host: h, Kind: "instance", Socket: "/tmp/" + h + ".sock", Hibernate: true}); err != nil {
+		if err := reg.Upsert(registry.Route{Host: h, Kind: "instance", Socket: "/tmp/" + h + ".sock", Hibernate: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// A non-hibernating route must not count toward the hibernating total.
-	if err := reg.upsert(Route{Host: "systemd.11ch.at", Kind: "instance", Socket: "/tmp/x.sock", Hibernate: false}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: "systemd.11ch.at", Kind: "instance", Socket: "/tmp/x.sock", Hibernate: false}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,7 +145,7 @@ func TestBoxRegionExplicitOverride(t *testing.T) {
 		t.Fatalf("boxRegion() = %q, want %q", got, want)
 	}
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
@@ -189,25 +191,25 @@ func TestComputeBoxStatsPartitionsOwnershipAcrossBoxes(t *testing.T) {
 		}
 	}
 
-	regA, err := openRegistry(filepath.Join(t.TempDir(), "a.db"))
+	regA, err := registry.Open(filepath.Join(t.TempDir(), "a.db"))
 	if err != nil {
 		t.Fatalf("open registry A: %v", err)
 	}
-	regB, err := openRegistry(filepath.Join(t.TempDir(), "b.db"))
+	regB, err := registry.Open(filepath.Join(t.TempDir(), "b.db"))
 	if err != nil {
 		t.Fatalf("open registry B: %v", err)
 	}
 	// Full replication: both boxes know about all 4 in-scope routes, exactly
 	// like mesh-seed/fanOutMeshRoute leave them today. Plus one out-of-scope
 	// route that only box A ever knew about (never replicated anywhere).
-	for _, reg := range []*Registry{regA, regB} {
+	for _, reg := range []*registry.Registry{regA, regB} {
 		for _, h := range append(append([]string{}, ownedByA...), ownedByB...) {
-			if err := reg.upsert(Route{Host: h, Kind: "instance", Socket: "/tmp/" + h + ".sock", Hibernate: true}); err != nil {
+			if err := reg.Upsert(registry.Route{Host: h, Kind: "instance", Socket: "/tmp/" + h + ".sock", Hibernate: true}); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	if err := regA.upsert(Route{Host: "local-only.example", Kind: "instance", Socket: "/tmp/local.sock", Hibernate: true}); err != nil {
+	if err := regA.Upsert(registry.Route{Host: "local-only.example", Kind: "instance", Socket: "/tmp/local.sock", Hibernate: true}); err != nil {
 		t.Fatal(err)
 	}
 

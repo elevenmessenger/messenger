@@ -21,6 +21,7 @@ import (
 
 	"lchat/internal/activator"
 	"lchat/internal/bot"
+	"lchat/internal/registry"
 )
 
 // router is the multi-instance front door: it terminates TLS (autocert) and
@@ -28,7 +29,7 @@ import (
 // host→backend map is swapped atomically, so reloads and zero-downtime deploys
 // never drop a live connection. See docs/instance-router.md.
 type router struct {
-	reg       *Registry
+	reg       *registry.Registry
 	upstreams atomic.Pointer[map[string]upstream]
 	// act, when non-nil, is the hibernation activator (activator.go):
 	// hibernate-flagged instance routes stop being always-on systemd backends
@@ -50,14 +51,14 @@ type router struct {
 // activator manages it — the route itself, so a request can trigger the wake.
 type upstream struct {
 	proxy *httputil.ReverseProxy
-	route Route
+	route registry.Route
 	// hibernating marks an activator-managed instance: the router itself
 	// knows whether its process is live (it's the router's child), so "dead
 	// backend" detection is the activator's state table, not a failed dial.
 	hibernating bool
 }
 
-func newRouter(reg *Registry, act *activatorSvc) (*router, error) {
+func newRouter(reg *registry.Registry, act *activatorSvc) (*router, error) {
 	rt := &router{reg: reg, act: act}
 	if err := rt.reload(); err != nil {
 		return nil, err
@@ -68,7 +69,7 @@ func newRouter(reg *Registry, act *activatorSvc) (*router, error) {
 // reload rebuilds the host→backend map from the registry and swaps it in
 // atomically. Safe to call while serving.
 func (rt *router) reload() error {
-	routes, err := rt.reg.list()
+	routes, err := rt.reg.List()
 	if err != nil {
 		return err
 	}
@@ -227,7 +228,7 @@ func runRouter(args []string) {
 		"comma-separated base domains to serve a *.domain wildcard cert for, obtained via ACME DNS-01 (env: LCHAT_WILDCARD_DOMAINS; DNS-01 provider via LCHAT_DNS_PROVIDER — dnsimple (default, needs LCHAT_DNSIMPLE_TOKEN) or route53 (AWS credential chain))")
 	_ = fs.Parse(args)
 
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		log.Fatalf("router: open registry %s: %v", *registryPath, err)
 	}

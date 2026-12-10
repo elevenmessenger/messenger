@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"lchat/internal/activator"
+	"lchat/internal/registry"
 )
 
 // liveMeshBox is one box of the pair: its own activator (real s3Backend, real
@@ -51,8 +52,8 @@ type liveMeshBox struct {
 	act   *activatorSvc
 	mesh  *meshSvc
 	front *httptest.Server
-	reg   *Registry
-	route Route
+	reg   *registry.Registry
+	route registry.Route
 
 	shutdownOnce sync.Once
 }
@@ -118,7 +119,7 @@ func setupMeshLive(t *testing.T, host string) (boxA, boxB *liveMeshBox, adminTok
 	newBox := func(name string) *liveMeshBox {
 		box := &liveMeshBox{name: name}
 		var err error
-		box.reg, err = openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+		box.reg, err = registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 		if err != nil {
 			t.Fatalf("open registry: %v", err)
 		}
@@ -126,11 +127,11 @@ func setupMeshLive(t *testing.T, host string) (boxA, boxB *liveMeshBox, adminTok
 		if err := os.MkdirAll(dbDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		box.route = Route{Host: host, Kind: "instance",
+		box.route = registry.Route{Host: host, Kind: "instance",
 			Socket:    filepath.Join(sockDir, name+".sock"),
 			DBPath:    filepath.Join(dbDir, host+".db"),
 			Hibernate: true}
-		if err := box.reg.upsert(box.route); err != nil {
+		if err := box.reg.Upsert(box.route); err != nil {
 			t.Fatalf("upsert: %v", err)
 		}
 		box.act = newActivator(cfg, &s3Backend{cfg: cfg}, box.reg)

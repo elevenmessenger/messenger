@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"lchat/internal/registry"
 )
 
 // startFakeInstance serves /api/update-prefs + /api/version on a real unix
@@ -176,7 +178,7 @@ func stubSystemctl(t *testing.T) *[]string {
 	return &calls
 }
 
-func seedInstance(t *testing.T, reg *Registry, host, socket, ver string) {
+func seedInstance(t *testing.T, reg *registry.Registry, host, socket, ver string) {
 	t.Helper()
 	src := filepath.Join(t.TempDir(), "old")
 	writeFakeBinary(t, src, "old-binary-"+ver)
@@ -186,7 +188,7 @@ func seedInstance(t *testing.T, reg *Registry, host, socket, ver string) {
 	if err := pointLive(host, ver); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.upsert(Route{Host: host, Kind: "instance", Status: "ready", Socket: socket, Version: ver}); err != nil {
+	if err := reg.Upsert(registry.Route{Host: host, Kind: "instance", Status: "ready", Socket: socket, Version: ver}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -214,7 +216,7 @@ func TestUpdatePassAppliesPerPrefs(t *testing.T) {
 	})
 	setChannels(map[string]string{"stable": "new1234", "beta": "beta5555", defaultChannel: "new1234"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,11 +259,11 @@ func TestUpdatePassAppliesPerPrefs(t *testing.T) {
 	}
 
 	// Registry recorded the moves (and only the moves).
-	rt, _ := reg.get("h1.example.com")
+	rt, _ := reg.Get("h1.example.com")
 	if rt.Version != "new1234" || rt.PrevVersion != "old1111" {
 		t.Fatalf("h1 registry = %s/%s", rt.Version, rt.PrevVersion)
 	}
-	rt, _ = reg.get("h2.example.com")
+	rt, _ = reg.Get("h2.example.com")
 	if rt.Version != "old1111" {
 		t.Fatalf("h2 registry = %s", rt.Version)
 	}
@@ -300,7 +302,7 @@ func TestUpdatePassRollsBackAndPoisons(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"bad9999": "does-not-boot"})
 	setChannels(map[string]string{defaultChannel: "bad9999"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +321,7 @@ func TestUpdatePassRollsBackAndPoisons(t *testing.T) {
 		if v, _ := liveVersion(host); v != "old1111" {
 			t.Errorf("%s live version = %q, want rollback to old1111", host, v)
 		}
-		rt, _ := reg.get(host)
+		rt, _ := reg.Get(host)
 		if rt.Version != "old1111" {
 			t.Errorf("%s registry version = %q", host, rt.Version)
 		}
@@ -341,7 +343,7 @@ func TestUpdatePassRefusesReplayedManifest(t *testing.T) {
 	if err := writeManifestStamp(time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +360,7 @@ func TestUpdatePassDryRunTouchesNothing(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"new1234": "content"})
 	setChannels(map[string]string{defaultChannel: "new1234"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +394,7 @@ func TestUpdatePassStagesTheRightArch(t *testing.T) {
 	// After startFeed (which pins amd64): this box is arm64.
 	updaterArch = "arm64"
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +436,7 @@ func TestUpdatePassSkipsArchlessRelease(t *testing.T) {
 	releaseManifestURL = feed.URL
 	t.Cleanup(func() { releasePubKeyB64, releaseManifestURL = oldKey, oldURL })
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +464,7 @@ func TestUpdatePassSkipsPinnedInstance(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"new1234": "channel-head"})
 	setChannels(map[string]string{"stable": "new1234"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +503,7 @@ func TestUpdatePassSkipsPinnedInstance(t *testing.T) {
 func TestGCVersionsKeepsEverythingReferenced(t *testing.T) {
 	withTempOpt(t)
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +514,7 @@ func TestGCVersionsKeepsEverythingReferenced(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	reg.upsert(Route{Host: "a.example.com", Kind: "instance", Status: "ready", Version: "cur1", PrevVersion: "prev1"})
+	reg.Upsert(registry.Route{Host: "a.example.com", Kind: "instance", Status: "ready", Version: "cur1", PrevVersion: "prev1"})
 	// A live symlink nothing in the registry mentions must still survive.
 	if err := pointLive("b.example.com", "linked1"); err != nil {
 		t.Fatal(err)
@@ -581,7 +583,7 @@ func TestPinHostWritesViaAdminAPI(t *testing.T) {
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 
-	rt := &Route{Host: "h1.example.com", Kind: "instance", Socket: socket}
+	rt := &registry.Route{Host: "h1.example.com", Kind: "instance", Socket: socket}
 	if err := pinHost(rt, "pin7777"); err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +635,7 @@ func TestPinHostRefusesSilentlyIgnoredWrite(t *testing.T) {
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 
-	rt := &Route{Host: "h1.example.com", Kind: "instance", Socket: socket}
+	rt := &registry.Route{Host: "h1.example.com", Kind: "instance", Socket: socket}
 	if err := pinHost(rt, "pin7777"); err == nil || !strings.Contains(err.Error(), "predates") {
 		t.Fatalf("silently ignored pin write reported success (err=%v)", err)
 	}
@@ -787,7 +789,7 @@ func TestFetchManifestKeepsStalePrimaryWhenMirrorNoFresher(t *testing.T) {
 	if !m.GeneratedAt.Before(readManifestStamp()) {
 		t.Fatal("expected the stale primary manifest back (for the replay check to refuse)")
 	}
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,7 +849,7 @@ func TestUpdatePassFallsBackToMirrorBinary(t *testing.T) {
 	content := "mirrored-binary-content"
 	mirrorBinaryFeed(t, content, content)
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -875,7 +877,7 @@ func TestUpdatePassRejectsBadMirrorBinary(t *testing.T) {
 	// tampered (or stale) mirror must cause a refusal, never an install.
 	mirrorBinaryFeed(t, "the-real-binary", "tampered-bytes")
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -931,7 +933,7 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 	})
 	setChannels(map[string]string{"stable": "new1234", "edge": "edge777"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -945,7 +947,7 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 		if err := pointLive(host, "old1111"); err != nil {
 			t.Fatal(err)
 		}
-		if err := reg.upsert(Route{Host: host, Kind: "instance", Status: "ready",
+		if err := reg.Upsert(registry.Route{Host: host, Kind: "instance", Status: "ready",
 			Socket: filepath.Join(t.TempDir(), "no.sock"), Hibernate: true, Version: "old1111"}); err != nil {
 			t.Fatal(err)
 		}
@@ -994,7 +996,7 @@ func TestUpdatePassRepointsHibernating(t *testing.T) {
 	assertLive("h5.hib", "old1111")
 
 	// The registry records the move (and the previous version, for rollback).
-	rt, _ := reg.get("h1.hib")
+	rt, _ := reg.Get("h1.hib")
 	if rt.Version != "edge777" || rt.PrevVersion != "old1111" {
 		t.Errorf("h1 registry = %q prev %q", rt.Version, rt.PrevVersion)
 	}
@@ -1031,7 +1033,7 @@ func TestStatusPrefsReadsParkedDB(t *testing.T) {
 	}
 	db.sql.Close()
 
-	p, err := statusPrefs(Route{Host: "h1.hib", Hibernate: true, Socket: deadSocket})
+	p, err := statusPrefs(registry.Route{Host: "h1.hib", Hibernate: true, Socket: deadSocket})
 	if err != nil {
 		t.Fatalf("statusPrefs: %v", err)
 	}
@@ -1041,10 +1043,10 @@ func TestStatusPrefsReadsParkedDB(t *testing.T) {
 
 	// Fail-closed both ways: a sleeping host with no local DB stays an honest
 	// "?", and a unit-managed host's dead socket never falls back to a DB read.
-	if _, err := statusPrefs(Route{Host: "h2.hib", Hibernate: true, Socket: deadSocket}); err == nil {
+	if _, err := statusPrefs(registry.Route{Host: "h2.hib", Hibernate: true, Socket: deadSocket}); err == nil {
 		t.Fatal("expected an error for an absent parked DB")
 	}
-	if _, err := statusPrefs(Route{Host: "h1.hib", Hibernate: false, Socket: deadSocket}); err == nil {
+	if _, err := statusPrefs(registry.Route{Host: "h1.hib", Hibernate: false, Socket: deadSocket}); err == nil {
 		t.Fatal("expected an error for a dead socket on a unit-managed host")
 	}
 }

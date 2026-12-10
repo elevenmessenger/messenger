@@ -489,7 +489,7 @@ awake instance keeps its current sync tick until it next sleeps. An unknown
 durability, never away from what the member paid for. Unset = no pushes,
 every space streams (the pre-ladder status quo). What the classes mean —
 sync cadence, loss windows, and the graceful-flush guarantee — lives with
-the mechanism in `registry.go` and the ops guide.
+the mechanism in `internal/registry` and the ops guide.
 
 ## The free-pool gauge (docs/free-pool.md slice 1)
 

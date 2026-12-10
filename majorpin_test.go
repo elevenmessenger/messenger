@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"lchat/internal/registry"
 )
 
 // Major version pinning (update_major + releaseEntry.Semver): minors and
@@ -93,7 +95,7 @@ func TestUpdatePassMajorPinHoldsCrossing(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"v2head99": "v2-binary"})
 	setChannels(map[string]string{"stable": "v2head99"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +129,7 @@ func TestUpdatePassMajorPinFollowsWithinMajor(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"v1patch7": "patch-binary"})
 	setChannels(map[string]string{"stable": "v1patch7"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +154,7 @@ func TestUpdatePassMajorPinHoldsSemverlessHead(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"nolabel1": "content"})
 	setChannels(map[string]string{"stable": "nolabel1"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +183,7 @@ func TestUpdatePassMajorPinHoldsHibernating(t *testing.T) {
 	_, setChannels := startFeed(t, map[string]string{"v2head99": "v2-binary"})
 	setChannels(map[string]string{"stable": "v2head99"})
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +195,7 @@ func TestUpdatePassMajorPinHoldsHibernating(t *testing.T) {
 	if err := pointLive("h1.hib", "old1111"); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.upsert(Route{Host: "h1.hib", Kind: "instance", Status: "ready",
+	if err := reg.Upsert(registry.Route{Host: "h1.hib", Kind: "instance", Status: "ready",
 		Socket: filepath.Join(t.TempDir(), "no.sock"), Hibernate: true, Version: "old1111"}); err != nil {
 		t.Fatal(err)
 	}

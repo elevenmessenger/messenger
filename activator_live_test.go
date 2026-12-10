@@ -36,6 +36,7 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"lchat/internal/activator"
+	"lchat/internal/registry"
 )
 
 func TestActivatorLiveHibernation(t *testing.T) {
@@ -89,16 +90,16 @@ func TestActivatorLiveHibernation(t *testing.T) {
 		t.Fatalf("env file: %v", err)
 	}
 
-	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	reg, err := registry.Open(filepath.Join(t.TempDir(), "registry.db"))
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	route := Route{Host: host, Kind: "instance",
+	route := registry.Route{Host: host, Kind: "instance",
 		Socket: filepath.Join(sockDir, host+".sock"),
 		DBPath: filepath.Join(dataDir, host+".db"),
 		// Per-host opt-in: only hibernate-flagged routes are activator-managed.
 		Hibernate: true}
-	if err := reg.upsert(route); err != nil {
+	if err := reg.Upsert(route); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 
@@ -175,7 +176,7 @@ func TestActivatorLiveHibernation(t *testing.T) {
 	// --- Act 2: idle out. Final checkpoint to S3, lease released, process gone. ---
 	waitForLive(t, "hibernation after idle", 90*time.Second, func() bool { return act.entryCount() == 0 })
 	// The sleep recorded the (empty) due-time index in the registry.
-	if rt, err := reg.get(host); err != nil || rt == nil || rt.NextDue != 0 {
+	if rt, err := reg.Get(host); err != nil || rt == nil || rt.NextDue != 0 {
 		t.Fatalf("registry next_due after sleep = %+v, %v; want 0", rt, err)
 	}
 	if _, err := net.DialTimeout("unix", route.Socket, 300*time.Millisecond); err == nil {

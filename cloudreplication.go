@@ -1,7 +1,7 @@
 package main
 
 // Billing → replication class (the policy half of the durability ladder;
-// registry.go has the mechanism). The cloud provisioner maps each space's
+// internal/registry has the mechanism). The cloud provisioner maps each space's
 // billing state to a replication class and pushes it to controld, which
 // records it on the registry route — the same event-driven-plus-sweep shape
 // as storage caps (meter.go): pushed at creation (born classed), on every
@@ -17,6 +17,8 @@ import (
 	"log"
 	"net/http"
 	"strings"
+
+	"lchat/internal/registry"
 )
 
 // parseReplicationClasses reads LCHAT_CLOUD_REPLICATION_CLASSES:
@@ -34,9 +36,9 @@ func parseReplicationClasses(v string) (map[string]string, error) {
 			return nil, fmt.Errorf("bad entry %q (want key=class)", pair)
 		}
 		class := strings.ToLower(strings.TrimSpace(val))
-		if class == "" || !validReplication(class) {
+		if class == "" || !registry.ValidReplication(class) {
 			return nil, fmt.Errorf("class %q: want %s, %s or %s", val,
-				replicationStream, replicationBatched, replicationDaily)
+				registry.ReplicationStream, registry.ReplicationBatched, registry.ReplicationDaily)
 		}
 		classes[strings.TrimSpace(k)] = class
 	}
@@ -60,7 +62,7 @@ func (s *cloudServer) replicationFor(entitlement, tier string) string {
 		if class, ok := s.replicationClasses[tier]; ok {
 			return class
 		}
-		return replicationStream
+		return registry.ReplicationStream
 	}
 	return s.replicationClasses["free"]
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"lchat/internal/e2ee"
+	"lchat/internal/registry"
 )
 
 // botEnvPath / botSessionDir: the per-instance sidecar convention — the
@@ -131,11 +132,11 @@ func runAddBot(args []string) {
 
 	// The instance must exist (the bot connects to it), and we need its admin token
 	// (from the instance's EnvironmentFile) to mint agent invites.
-	reg, err := openRegistry(*registryPath)
+	reg, err := registry.Open(*registryPath)
 	if err != nil {
 		die("add-bot: open registry: %v", err)
 	}
-	rt, err := reg.get(host)
+	rt, err := reg.Get(host)
 	if err != nil {
 		die("add-bot: %v", err)
 	}
