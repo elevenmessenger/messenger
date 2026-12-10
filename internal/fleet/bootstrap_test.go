@@ -6,29 +6,29 @@ import (
 	"strings"
 	"testing"
 
-	"lchat/deploy"
+	"lchat"
 	"lchat/internal/registry"
 )
 
 // TestEmbeddedUnits guards the embedded systemd units against drift — the
 // instance template must carry the EnvironmentFile add-instance relies on.
 func TestEmbeddedUnits(t *testing.T) {
-	if !strings.Contains(deploy.UnitRouter, "ExecStart=/opt/lchat/lchat router") {
+	if !strings.Contains(lchat.UnitRouter, "ExecStart=/opt/lchat/lchat router") {
 		t.Error("router unit missing its ExecStart line")
 	}
-	if !strings.Contains(deploy.UnitInstance, "EnvironmentFile=-/data/%i.env") {
+	if !strings.Contains(lchat.UnitInstance, "EnvironmentFile=-/data/%i.env") {
 		t.Error("instance unit missing EnvironmentFile directive")
 	}
 	// Execs the per-instance live symlink (versioned deploys), not one shared binary.
-	if !strings.Contains(deploy.UnitInstance, "ExecStart=/opt/lchat/live/%i --socket /run/lchat/%i.sock --db /data/%i.db") {
+	if !strings.Contains(lchat.UnitInstance, "ExecStart=/opt/lchat/live/%i --socket /run/lchat/%i.sock --db /data/%i.db") {
 		t.Error("instance unit missing its versioned ExecStart line")
 	}
 	// The bot execs the SAME per-instance live symlink as its instance, so its
 	// binary tracks the app version (deployHostVersion restarts it on a move).
-	if !strings.Contains(deploy.UnitBot, "ExecStart=/opt/lchat/live/%i bot run") {
+	if !strings.Contains(lchat.UnitBot, "ExecStart=/opt/lchat/live/%i bot run") {
 		t.Error("bot unit missing its versioned `bot run` ExecStart line")
 	}
-	if !strings.Contains(deploy.UnitBot, "EnvironmentFile=-/data/%i-bot.env") {
+	if !strings.Contains(lchat.UnitBot, "EnvironmentFile=-/data/%i-bot.env") {
 		t.Error("bot unit missing its EnvironmentFile")
 	}
 }
@@ -40,32 +40,32 @@ func TestEmbeddedCollectors(t *testing.T) {
 	// A sentinel line from each source script — proves we embedded the real file,
 	// not an empty/placeholder string, and pins the /opt/lchat ExecStart path the
 	// units depend on.
-	if !strings.Contains(deploy.ScriptSSHLedger, "Installed on the box at exactly /opt/lchat/ssh-ledger-collect.sh") {
-		t.Error("deploy.ScriptSSHLedger missing its source sentinel line")
+	if !strings.Contains(lchat.ScriptSSHLedger, "Installed on the box at exactly /opt/lchat/ssh-ledger-collect.sh") {
+		t.Error("lchat.ScriptSSHLedger missing its source sentinel line")
 	}
-	if !strings.Contains(deploy.ScriptHardening, "Public fleet hardening posture — the box-side collector") {
-		t.Error("deploy.ScriptHardening missing its source sentinel line")
+	if !strings.Contains(lchat.ScriptHardening, "Public fleet hardening posture — the box-side collector") {
+		t.Error("lchat.ScriptHardening missing its source sentinel line")
 	}
 	// Both scripts are bash — the shebang must survive the embed so systemd can
 	// exec them.
-	for name, s := range map[string]string{"ssh-ledger": deploy.ScriptSSHLedger, "hardening": deploy.ScriptHardening} {
+	for name, s := range map[string]string{"ssh-ledger": lchat.ScriptSSHLedger, "hardening": lchat.ScriptHardening} {
 		if !strings.HasPrefix(s, "#!/usr/bin/env bash") {
 			t.Errorf("%s script missing its shebang", name)
 		}
 	}
 	// The four units + their ExecStart / timer markers.
 	for name, u := range map[string]string{
-		"ssh-ledger.service": deploy.UnitSSHLedger, "ssh-ledger.timer": deploy.UnitSSHLedgerTimer,
-		"hardening.service": deploy.UnitHardening, "hardening.timer": deploy.UnitHardeningTimer,
+		"ssh-ledger.service": lchat.UnitSSHLedger, "ssh-ledger.timer": lchat.UnitSSHLedgerTimer,
+		"hardening.service": lchat.UnitHardening, "hardening.timer": lchat.UnitHardeningTimer,
 	} {
 		if strings.TrimSpace(u) == "" {
 			t.Errorf("unit %s embedded empty", name)
 		}
 	}
-	if !strings.Contains(deploy.UnitSSHLedger, "ExecStart=/opt/lchat/ssh-ledger-collect.sh") {
+	if !strings.Contains(lchat.UnitSSHLedger, "ExecStart=/opt/lchat/ssh-ledger-collect.sh") {
 		t.Error("ssh-ledger unit missing its ExecStart line")
 	}
-	if !strings.Contains(deploy.UnitHardening, "ExecStart=/opt/lchat/hardening-posture.sh") {
+	if !strings.Contains(lchat.UnitHardening, "ExecStart=/opt/lchat/hardening-posture.sh") {
 		t.Error("hardening unit missing its ExecStart line")
 	}
 }
@@ -96,8 +96,8 @@ func TestWriteCollectorFiles(t *testing.T) {
 		name string
 		want string
 	}{
-		{"ssh-ledger-collect.sh", deploy.ScriptSSHLedger},
-		{"hardening-posture.sh", deploy.ScriptHardening},
+		{"ssh-ledger-collect.sh", lchat.ScriptSSHLedger},
+		{"hardening-posture.sh", lchat.ScriptHardening},
 	} {
 		p := filepath.Join(appDir, tc.name)
 		assertFileMode(t, p, 0o755)
@@ -364,10 +364,10 @@ func TestSetUpdateTimer(t *testing.T) {
 // must NOT carry an EnvironmentFile (it holds no secrets — the reason enabling
 // it everywhere is safe).
 func TestLinksUnitShape(t *testing.T) {
-	if !strings.Contains(deploy.UnitLinks, "ExecStart=/opt/lchat/lchat links run --socket /run/lchat/links.sock") {
+	if !strings.Contains(lchat.UnitLinks, "ExecStart=/opt/lchat/lchat links run --socket /run/lchat/links.sock") {
 		t.Error("links unit missing its ExecStart line (socket path is the route contract)")
 	}
-	if strings.Contains(deploy.UnitLinks, "EnvironmentFile") {
+	if strings.Contains(lchat.UnitLinks, "EnvironmentFile") {
 		t.Error("links unit should carry no EnvironmentFile — it holds no secrets")
 	}
 }
@@ -638,7 +638,7 @@ func TestWriteUnits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != deploy.UnitRouter {
+	if string(got) != lchat.UnitRouter {
 		t.Error("lchat-router.service differs from the embedded unit")
 	}
 	entries, _ := os.ReadDir(dir)
