@@ -35,7 +35,7 @@ releases repo, and the per-build wall made its page unreadable):
 
   The service binaries are how connect/push/home deploy at all now that the
   box has no root SSH: their sha256s ride *inside* the signed manifest entry
-  (`services`), and the box's root update pass (`updaterservices.go`)
+  (`services`), and the box's root update pass (`internal/fleet/updaterservices.go`)
   sha-compares each loose `/opt/lchat/<name>` against the channel head and
   swaps + bounces any that drifted — same signature, same bake window, same
   rollback-and-quarantine shape as the control binary's own self-update. A box

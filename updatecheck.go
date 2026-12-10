@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/httpjson"
 	"lchat/internal/release"
 )
 
@@ -32,7 +33,7 @@ type updateState struct {
 
 // getUpdatePrefs reports the admin's update settings to the box updater.
 func (s *Server) getUpdatePrefs(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	httpjson.Write(w, http.StatusOK, map[string]any{
 		"auto_update":   s.db.updateAuto(),
 		"auto_download": s.db.updateDownload(),
 		"channel":       s.db.updateChannel(),

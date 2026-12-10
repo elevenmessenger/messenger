@@ -29,6 +29,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"lchat/internal/httpjson"
 )
 
 // memberAppID is the deploy slug: client-minted, random, and meaningless by
@@ -57,15 +59,15 @@ const (
 // members may fetch them, exactly like messages.
 func (s *Server) listMemberAppsHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
-		httpError(w, http.StatusForbidden, "invalid token")
+		httpjson.Error(w, http.StatusForbidden, "invalid token")
 		return
 	}
 	apps, err := s.db.listMemberApps()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+	httpjson.Write(w, http.StatusOK, map[string]any{"apps": apps})
 }
 
 // putMemberAppHandler deploys (or updates) a member app. Any member may deploy a
@@ -82,7 +84,7 @@ func (s *Server) listMemberAppsHandler(w http.ResponseWriter, r *http.Request) {
 func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !memberAppID.MatchString(id) {
-		httpError(w, http.StatusBadRequest, "app id must be 6-48 lowercase letters, digits, and dashes")
+		httpjson.Error(w, http.StatusBadRequest, "app id must be 6-48 lowercase letters, digits, and dashes")
 		return
 	}
 	var body struct {
@@ -92,12 +94,12 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 		BasedOn int    `json:"based_on"` // on a revert: the version this code came from
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMemberAppBytes+4096)).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "invalid token")
+		httpjson.Error(w, http.StatusForbidden, "invalid token")
 		return
 	}
 	// The apps gates stop new deploys (and edits); already-deployed apps keep
@@ -105,15 +107,15 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 	// member_apps_enabled is the narrower switch: the admin keeps built-in apps
 	// but turns off members building/installing their own.
 	if !s.db.appsEnabled() {
-		httpError(w, http.StatusForbidden, "apps are turned off for this space")
+		httpjson.Error(w, http.StatusForbidden, "apps are turned off for this space")
 		return
 	}
 	if !s.db.memberAppsEnabled() {
-		httpError(w, http.StatusForbidden, "making your own apps is turned off for this space")
+		httpjson.Error(w, http.StatusForbidden, "making your own apps is turned off for this space")
 		return
 	}
 	if strings.TrimSpace(body.Blob) == "" || len(body.Blob) > maxMemberAppBytes {
-		httpError(w, http.StatusBadRequest, "blob missing or too large")
+		httpjson.Error(w, http.StatusBadRequest, "blob missing or too large")
 		return
 	}
 	// Resolve the owner: a member owns what they deploy; only an agent may deploy
@@ -126,7 +128,7 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, exists, err := s.db.getMemberApp(id)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	version := 1
@@ -142,11 +144,11 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 		// stay closed to agents.
 		agentForOwner := existing.OwnerID != "" && owner == existing.OwnerID && s.db.isAgent(uid)
 		if existing.AuthorID != uid && existing.OwnerID != uid && !agentForOwner {
-			httpError(w, http.StatusForbidden, "only the app's author or owner may update it")
+			httpjson.Error(w, http.StatusForbidden, "only the app's author or owner may update it")
 			return
 		}
 		if version, err = s.db.putMemberApp(id, body.Blob, uid, body.BasedOn); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	} else {
@@ -154,13 +156,13 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 		// concurrent deploys can't race past the bounds.
 		switch err := s.db.createMemberApp(id, body.Blob, uid, owner, maxMemberApps, maxMemberAppsPerAuthor); {
 		case err == ErrMemberAppLimit:
-			httpError(w, http.StatusForbidden, "member app limit reached")
+			httpjson.Error(w, http.StatusForbidden, "member app limit reached")
 			return
 		case err == ErrMemberAppAuthorLimit:
-			httpError(w, http.StatusForbidden, "you've reached your member app limit — retire one first")
+			httpjson.Error(w, http.StatusForbidden, "you've reached your member app limit — retire one first")
 			return
 		case err != nil:
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
@@ -174,7 +176,7 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 	// The version lets the deployer verify (and tell the member) exactly which
 	// version this deploy produced — the bot sidecar reads it back before it
 	// announces a build as done.
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "version": version})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "id": id, "version": version})
 }
 
 // deleteMemberAppHandler removes a member app: its author or owner retiring their
@@ -185,25 +187,25 @@ func (s *Server) deleteMemberAppHandler(w http.ResponseWriter, r *http.Request) 
 	id := r.PathValue("id")
 	app, exists, err := s.db.getMemberApp(id)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	uid, member := s.db.deviceTokenUser(r.URL.Query().Get("token"))
 	authorised := member && exists && (app.AuthorID == uid || app.OwnerID == uid)
 	if !authorised && !s.adminBearer(r) {
-		httpError(w, http.StatusForbidden, "author or admin required")
+		httpjson.Error(w, http.StatusForbidden, "author or admin required")
 		return
 	}
 	if !exists {
-		httpError(w, http.StatusNotFound, "no such app")
+		httpjson.Error(w, http.StatusNotFound, "no such app")
 		return
 	}
 	if _, err := s.db.deleteMemberApp(id); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	s.broadcastAppsChanged("removed")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // memberAppVersionsHandler lists an app's version history (blobs included — only
@@ -215,24 +217,24 @@ func (s *Server) memberAppVersionsHandler(w http.ResponseWriter, r *http.Request
 	id := r.PathValue("id")
 	app, exists, err := s.db.getMemberApp(id)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !exists {
-		httpError(w, http.StatusNotFound, "no such app")
+		httpjson.Error(w, http.StatusNotFound, "no such app")
 		return
 	}
 	uid, member := s.db.deviceTokenUser(r.URL.Query().Get("token"))
 	if !member || (app.AuthorID != uid && app.OwnerID != uid) {
-		httpError(w, http.StatusForbidden, "author or owner required")
+		httpjson.Error(w, http.StatusForbidden, "author or owner required")
 		return
 	}
 	versions, err := s.db.listMemberAppVersions(id)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"current": app.Version, "versions": versions})
+	httpjson.Write(w, http.StatusOK, map[string]any{"current": app.Version, "versions": versions})
 }
 
 // serveAppSandbox serves the sandbox frame document — the cage member-app
@@ -265,7 +267,7 @@ func (s *Server) memberAppVersionsHandler(w http.ResponseWriter, r *http.Request
 func (s *Server) serveAppSandbox(w http.ResponseWriter, r *http.Request) {
 	runtime, err := sandboxBundle()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "sandbox runtime missing")
+		httpjson.Error(w, http.StatusInternalServerError, "sandbox runtime missing")
 		return
 	}
 	// The CSP hash is over the exact inline script CONTENT (the bytes between

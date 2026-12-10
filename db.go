@@ -799,7 +799,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 		return err
 	}
 	// Additive column migrations (older DBs created `messages` without these).
-	// author_hash is hashToken(senderToken) — lets the server enforce that only
+	// author_hash is tokens.Hash(senderToken) — lets the server enforce that only
 	// the original author may edit, without ever seeing the (encrypted) author
 	// name. edited_at is set when a message is edited in place.
 	for _, c := range []string{
@@ -829,7 +829,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 		// User invites: the pending DM thread an invite bootstraps the joiner into
 		// (null for admin auth-only / add-device invites). See createUserInvite.
 		"ALTER TABLE key_invites ADD COLUMN thread_id TEXT",
-		// Proof-of-secret for claiming: hashToken of a value derived from the invite
+		// Proof-of-secret for claiming: tokens.Hash of a value derived from the invite
 		// secret T (which never reaches the server). Claiming requires presenting the
 		// preimage, so reading the DB (which stores only the id + this hash) is not
 		// enough to claim a pending invite. See deriveInvite in crypto.js.
@@ -1097,7 +1097,7 @@ func (db *DB) backfillTokenHash(table, keyCol string) error {
 	for _, r := range pending {
 		if _, err := db.sql.Exec(
 			"UPDATE "+table+" SET token_hash = ?, token = '' WHERE "+keyCol+" = ?",
-			hashToken(r.token), r.key,
+			tokens.Hash(r.token), r.key,
 		); err != nil {
 			return err
 		}
@@ -1117,7 +1117,7 @@ func (db *DB) backfillTokenHash(table, keyCol string) error {
 // previewSalt returns the instance's preview-cache salt, minting it on first
 // use (INSERT OR IGNORE + read-back keeps concurrent first calls agreeing).
 func (db *DB) previewSalt() (string, error) {
-	salt, err := randToken()
+	salt, err := tokens.New()
 	if err != nil {
 		return "", err
 	}
@@ -1217,8 +1217,6 @@ func setConfigTx(tx *sql.Tx, key, value string) error {
 // The admin token only authorises invite management. It is NOT an encryption
 // key — even with it, an attacker cannot read messages. We store only its hash.
 
-func hashToken(t string) string { return tokens.Hash(t) }
-
 // validClaimSecret reports whether claimSecret is the preimage of the stored
 // invite claim_hash, compared in constant time. An invite with no claim_hash
 // (created before this migration) is unclaimable — we deliberately do not fall
@@ -1227,34 +1225,32 @@ func validClaimSecret(claimHash, claimSecret string) bool {
 	if claimHash == "" || claimSecret == "" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(claimHash), []byte(hashToken(claimSecret))) == 1
+	return subtle.ConstantTimeCompare([]byte(claimHash), []byte(tokens.Hash(claimSecret))) == 1
 }
-
-func randToken() (string, error) { return tokens.New() }
 
 // ensureAdminToken sets up the admin token. If env is non-empty it is used.
 // Otherwise, if none exists yet, a fresh one is generated. Returns the
 // plaintext token only when a new one was generated (so it can be printed once).
 func (db *DB) ensureAdminToken(env string) (string, error) {
 	if env != "" {
-		return "", db.setConfig("admin_token_hash", hashToken(env))
+		return "", db.setConfig("admin_token_hash", tokens.Hash(env))
 	}
 	if _, ok, err := db.getConfig("admin_token_hash"); err != nil || ok {
 		return "", err
 	}
-	tok, err := randToken()
+	tok, err := tokens.New()
 	if err != nil {
 		return "", err
 	}
-	return tok, db.setConfig("admin_token_hash", hashToken(tok))
+	return tok, db.setConfig("admin_token_hash", tokens.Hash(tok))
 }
 
 func (db *DB) resetAdminToken() (string, error) {
-	tok, err := randToken()
+	tok, err := tokens.New()
 	if err != nil {
 		return "", err
 	}
-	return tok, db.setConfig("admin_token_hash", hashToken(tok))
+	return tok, db.setConfig("admin_token_hash", tokens.Hash(tok))
 }
 
 func (db *DB) checkAdmin(token string) bool {
@@ -1262,7 +1258,7 @@ func (db *DB) checkAdmin(token string) bool {
 	if err != nil || !ok {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(want)) == 1
+	return subtle.ConstantTimeCompare([]byte(tokens.Hash(token)), []byte(want)) == 1
 }
 
 // ---- users, key-invites, device tokens (invite redesign) ----------------
@@ -1294,7 +1290,7 @@ type User struct {
 }
 
 func (db *DB) createUser(label string) (string, error) {
-	id, err := randToken()
+	id, err := tokens.New()
 	if err != nil {
 		return "", err
 	}
@@ -1307,13 +1303,13 @@ func (db *DB) createUser(label string) (string, error) {
 // receives the token once and seals it into the sidecar's definition blob.
 // Same storage discipline as claimKeyInvite: only the hash is kept.
 func (db *DB) createDeviceToken(userID, label string) (string, error) {
-	tok, err := randToken()
+	tok, err := tokens.New()
 	if err != nil {
 		return "", err
 	}
 	_, err = db.sql.Exec(
 		"INSERT INTO device_tokens(token_hash, user_id, label, created_at) VALUES(?, ?, ?, ?)",
-		hashToken(tok), userID, label, time.Now().Unix())
+		tokens.Hash(tok), userID, label, time.Now().Unix())
 	if err != nil {
 		return "", err
 	}
@@ -1510,11 +1506,11 @@ func (db *DB) createKeyInviteWithThread(id, userID, wrapped, threadID, claimHash
 // (so the joiner can recover it). The server sees only blobs it can't open.
 // Returns the new thread id and the placeholder user id.
 func (db *DB) createUserInvite(inviterID, inviteID, labelBlob, bootstrapWrapped, inviterWrapped, claimHash string, expiresAt int64) (string, string, error) {
-	inviteeID, err := randToken()
+	inviteeID, err := tokens.New()
 	if err != nil {
 		return "", "", err
 	}
-	threadID, err := randToken()
+	threadID, err := tokens.New()
 	if err != nil {
 		return "", "", err
 	}
@@ -1557,7 +1553,7 @@ type KeyInvite struct {
 	UserID      string
 	Wrapped     string
 	ThreadID    string // the pending DM this invite drops the joiner into ("" if none)
-	ClaimHash   string // hashToken of the claim secret; "" for pre-migration invites
+	ClaimHash   string // tokens.Hash of the claim secret; "" for pre-migration invites
 	GrantsAdmin bool   // a setup invite: claiming makes the user the (first) admin
 	TierID      string // cohort invite: the access level its claimer joins ("" = none)
 	Used        bool
@@ -1665,13 +1661,13 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 	// First device = this person is entering the space (an add-device claim
 	// has devices already). Checked before the token insert below creates one.
 	firstDevice := db.deviceCount(ki.UserID) == 0
-	tok, err := randToken()
+	tok, err := tokens.New()
 	if err != nil {
 		return "", false, err
 	}
 	_, err = db.sql.Exec(
 		"INSERT INTO device_tokens(token_hash, user_id, label, created_at) VALUES(?, ?, ?, ?)",
-		hashToken(tok), ki.UserID, deviceLabel, time.Now().Unix(),
+		tokens.Hash(tok), ki.UserID, deviceLabel, time.Now().Unix(),
 	)
 	if err != nil {
 		return "", false, err
@@ -1769,19 +1765,19 @@ func (db *DB) deviceCount(userID string) int {
 
 // deleteDeviceToken revokes a single device token (signing out on that device).
 func (db *DB) deleteDeviceToken(token string) error {
-	_, err := db.sql.Exec("DELETE FROM device_tokens WHERE token_hash = ?", hashToken(token))
+	_, err := db.sql.Exec("DELETE FROM device_tokens WHERE token_hash = ?", tokens.Hash(token))
 	return err
 }
 
 func (db *DB) deviceTokenValid(token string) bool {
 	var x int
-	return db.sql.QueryRow("SELECT 1 FROM device_tokens WHERE token_hash = ?", hashToken(token)).Scan(&x) == nil
+	return db.sql.QueryRow("SELECT 1 FROM device_tokens WHERE token_hash = ?", tokens.Hash(token)).Scan(&x) == nil
 }
 
 // deviceTokenUser returns the user a device token belongs to (for self-service
 // "add a device"). ok=false for unknown or legacy (non-device) tokens.
 func (db *DB) deviceTokenUser(token string) (string, bool) {
-	return db.deviceTokenUserByHash(hashToken(token))
+	return db.deviceTokenUserByHash(tokens.Hash(token))
 }
 
 // deviceTokenUserByHash resolves the owning user from a token hash, so callers
@@ -2527,7 +2523,7 @@ type Tier struct {
 }
 
 func (db *DB) createTier(name string) (string, error) {
-	id, err := randToken()
+	id, err := tokens.New()
 	if err != nil {
 		return "", err
 	}
@@ -3105,7 +3101,7 @@ func (db *DB) createThread(kind, nameBlob string, members []ThreadMemberKey) (st
 // empty Wrapped get no thread_keys row — an open group's key reaches them via
 // open_key instead.
 func (db *DB) createThreadVis(kind, nameBlob string, members []ThreadMemberKey, visibility, openKey, openTier string) (string, error) {
-	id, err := randToken()
+	id, err := tokens.New()
 	if err != nil {
 		return "", err
 	}
@@ -3482,7 +3478,7 @@ func (db *DB) createSpaceThread(openKey string) (id, storedKey string, created b
 	if id, storedKey, ok, err := db.spaceThread(); err != nil || ok {
 		return id, storedKey, false, err
 	}
-	id, err = randToken()
+	id, err = tokens.New()
 	if err != nil {
 		return "", "", false, err
 	}
@@ -3606,7 +3602,7 @@ type Report struct {
 // createReport stores the queue row + the per-admin sealed content blobs in
 // one transaction.
 func (db *DB) createReport(reporterID, reportedID, threadID string, blobs map[string]string) (string, error) {
-	id, err := randToken()
+	id, err := tokens.New()
 	if err != nil {
 		return "", err
 	}
@@ -4441,7 +4437,7 @@ type ScheduledMessage struct {
 }
 
 func (db *DB) createScheduledMessage(threadID, blob, authorID string, deliverAt int64) (string, error) {
-	id, err := randToken()
+	id, err := tokens.New()
 	if err != nil {
 		return "", err
 	}
@@ -5209,7 +5205,7 @@ type JournalRow struct {
 // ciphertextHash is the journal's commitment to a message blob: sha256 hex of
 // the stored ciphertext text. Hashing the base64url string as stored (rather
 // than decoded bytes) keeps verification a straight string comparison against
-// what /api/messages serves. It happens to match hashToken today but is
+// what /api/messages serves. It happens to match tokens.Hash today but is
 // deliberately NOT shared with it: this is journal wire format — recorded
 // hashes must stay verifiable forever — and must never follow a change to how
 // tokens are hashed.
@@ -5506,7 +5502,7 @@ func scanJoinLink(sc interface{ Scan(...any) error }) (JoinLink, error) {
 }
 
 func (db *DB) createJoinLink(label, createdBy string, expiresAt int64, maxJoins int, approval string) (string, error) {
-	id, err := randToken()
+	id, err := tokens.New()
 	if err != nil {
 		return "", err
 	}
@@ -5568,7 +5564,7 @@ func (db *DB) revokeJoinLink(id string) (bool, error) {
 // revokes the old link, in one transaction so there's never a moment with
 // both or neither live.
 func (db *DB) rotateJoinLink(id, actor string) (string, bool, error) {
-	newID, err := randToken()
+	newID, err := tokens.New()
 	if err != nil {
 		return "", false, err
 	}
@@ -5641,11 +5637,11 @@ func (db *DB) pendingJoinRequests(linkID string) int {
 // returns the request id plus the joiner's pending token (only its hash is
 // stored).
 func (db *DB) createJoinRequest(linkID, publicKey string, blobs map[string]string) (string, string, error) {
-	id, err := randToken()
+	id, err := tokens.New()
 	if err != nil {
 		return "", "", err
 	}
-	tok, err := randToken()
+	tok, err := tokens.New()
 	if err != nil {
 		return "", "", err
 	}
@@ -5656,7 +5652,7 @@ func (db *DB) createJoinRequest(linkID, publicKey string, blobs map[string]strin
 	defer tx.Rollback()
 	if _, err := tx.Exec(
 		"INSERT INTO join_requests(id, link_id, public_key, token_hash, created_at) VALUES(?, ?, ?, ?, ?)",
-		id, linkID, publicKey, hashToken(tok), time.Now().Unix()); err != nil {
+		id, linkID, publicKey, tokens.Hash(tok), time.Now().Unix()); err != nil {
 		return "", "", err
 	}
 	for adminID, blob := range blobs {
@@ -5706,7 +5702,7 @@ func (db *DB) listJoinRequests(forAdminID string) ([]JoinRequest, error) {
 
 // joinRequestStatus answers the joiner's poll, keyed by their pending token.
 func (db *DB) joinRequestStatus(token string) (status, userID string, ok bool) {
-	err := db.sql.QueryRow("SELECT status, user_id FROM join_requests WHERE token_hash = ?", hashToken(token)).
+	err := db.sql.QueryRow("SELECT status, user_id FROM join_requests WHERE token_hash = ?", tokens.Hash(token)).
 		Scan(&status, &userID)
 	return status, userID, err == nil
 }
@@ -5748,7 +5744,7 @@ func (db *DB) approveJoinRequest(id, actor string) (userID, publicKey string, er
 	if tx.QueryRow("SELECT 1 FROM users WHERE public_key = ?", publicKey).Scan(&x) == nil {
 		return "", "", errJoinKeyTaken
 	}
-	userID, err = randToken()
+	userID, err = tokens.New()
 	if err != nil {
 		return "", "", err
 	}

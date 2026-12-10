@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # 🤖 ops mesh — mesh-membership maintenance for the activator mesh
-# (docs/planet-scale.md; meshreplicate.go).
+# (docs/planet-scale.md; internal/fleet/meshreplicate.go).
 #
 #   ./deploy/ops mesh seed <peer-base-url> [box]   # replicate every in-scope
 #                                                  # hibernating route (+ its

@@ -25,6 +25,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"lchat/internal/httpjson"
 )
 
 const (
@@ -43,15 +45,15 @@ const (
 // with the instance key).
 func (s *Server) listMemberBotsHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
-		httpError(w, http.StatusForbidden, "invalid token")
+		httpjson.Error(w, http.StatusForbidden, "invalid token")
 		return
 	}
 	bots, err := s.db.listMemberBots()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bots": bots})
+	httpjson.Write(w, http.StatusOK, map[string]any{"bots": bots})
 }
 
 // putMemberBotHandler stores (or updates) a charter. Same id rules and
@@ -59,7 +61,7 @@ func (s *Server) listMemberBotsHandler(w http.ResponseWriter, r *http.Request) {
 func (s *Server) putMemberBotHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !memberAppID.MatchString(id) { // same slug shape as app ids ("bot-…")
-		httpError(w, http.StatusBadRequest, "bot id must be 6-48 lowercase letters, digits, and dashes")
+		httpjson.Error(w, http.StatusBadRequest, "bot id must be 6-48 lowercase letters, digits, and dashes")
 		return
 	}
 	var body struct {
@@ -68,22 +70,22 @@ func (s *Server) putMemberBotHandler(w http.ResponseWriter, r *http.Request) {
 		OwnerID string `json:"owner_id"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMemberBotBytes+4096)).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "invalid token")
+		httpjson.Error(w, http.StatusForbidden, "invalid token")
 		return
 	}
 	// The bots gate stops new charters (and edits); already-stored charters
 	// keep running in the sidecar — the admin retires those by deletion.
 	if !s.db.botsEnabled() {
-		httpError(w, http.StatusForbidden, "bots are turned off for this space")
+		httpjson.Error(w, http.StatusForbidden, "bots are turned off for this space")
 		return
 	}
 	if strings.TrimSpace(body.Blob) == "" || len(body.Blob) > maxMemberBotBytes {
-		httpError(w, http.StatusBadRequest, "blob missing or too large")
+		httpjson.Error(w, http.StatusBadRequest, "blob missing or too large")
 		return
 	}
 	// Resolve the owner: a member owns what they store; only an agent may
@@ -96,38 +98,38 @@ func (s *Server) putMemberBotHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, exists, err := s.db.getMemberBot(id)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if exists {
 		if existing.AuthorID != uid && existing.OwnerID != uid {
-			httpError(w, http.StatusForbidden, "only the bot's author or owner may update it")
+			httpjson.Error(w, http.StatusForbidden, "only the bot's author or owner may update it")
 			return
 		}
 		if err := s.db.putMemberBot(id, body.Blob); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	} else {
 		switch err := s.db.createMemberBot(id, body.Blob, uid, owner, maxMemberBots, maxMemberBotsPerOwner); {
 		case err == ErrMemberBotLimit:
-			httpError(w, http.StatusForbidden, "member bot limit reached")
+			httpjson.Error(w, http.StatusForbidden, "member bot limit reached")
 			return
 		case err == ErrMemberBotOwnerLimit:
-			httpError(w, http.StatusForbidden, "you've reached your bot limit — retire one first")
+			httpjson.Error(w, http.StatusForbidden, "you've reached your bot limit — retire one first")
 			return
 		case err != nil:
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
 // postCharterNextDue receives the charter host's wake-time report: the
 // EARLIEST next run across every member-bot charter the sidecar hosts for this
 // instance ({token, due} — unix seconds; 0 = no live charters). The activator's
-// due-time index (activator.go) reads it back through GET /api/next-due, so a
+// due-time index (internal/fleet/activator.go) reads it back through GET /api/next-due, so a
 // hibernating instance is woken in time for schedules only the sidecar can see.
 //
 // Privacy: this makes one charter wake-time server-visible metadata. That is
@@ -150,23 +152,23 @@ func (s *Server) postCharterNextDue(w http.ResponseWriter, r *http.Request) {
 		Due   int64  `json:"due"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok || !s.db.isAgent(uid) {
-		httpError(w, http.StatusForbidden, "bot token required")
+		httpjson.Error(w, http.StatusForbidden, "bot token required")
 		return
 	}
 	if body.Due < 0 {
-		httpError(w, http.StatusBadRequest, "bad due time")
+		httpjson.Error(w, http.StatusBadRequest, "bad due time")
 		return
 	}
 	if err := s.db.setCharterNextDue(body.Due); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // deleteMemberBotHandler removes a charter: its author or owner retiring their
@@ -175,22 +177,22 @@ func (s *Server) deleteMemberBotHandler(w http.ResponseWriter, r *http.Request) 
 	id := r.PathValue("id")
 	bot, exists, err := s.db.getMemberBot(id)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	uid, member := s.db.deviceTokenUser(r.URL.Query().Get("token"))
 	authorised := member && exists && (bot.AuthorID == uid || bot.OwnerID == uid)
 	if !authorised && !s.adminBearer(r) {
-		httpError(w, http.StatusForbidden, "author or admin required")
+		httpjson.Error(w, http.StatusForbidden, "author or admin required")
 		return
 	}
 	if !exists {
-		httpError(w, http.StatusNotFound, "no such bot")
+		httpjson.Error(w, http.StatusNotFound, "no such bot")
 		return
 	}
 	if _, err := s.db.deleteMemberBot(id); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }

@@ -152,7 +152,7 @@ type Entry struct {
 	// Services are the sibling-service binaries (connect broker, push relay,
 	// home server) published beside this build. Their shas ride the SIGNED
 	// manifest — never the loose .sha256 assets — so the box's service
-	// converge (updaterservices.go) trusts nothing the signature doesn't
+	// converge (internal/fleet/updaterservices.go) trusts nothing the signature doesn't
 	// cover. Additive: absent on pre-feature releases, ignored by old
 	// updaters, and a rebuilt promote entry (release-server.sh's asset-rebuild
 	// path) carries none — the converge then simply skips.

@@ -24,6 +24,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // sealedAvatarMime marks instance_avatar bytes as branding-key ciphertext
@@ -56,14 +58,14 @@ func (s *Server) sealBranding(w http.ResponseWriter, r *http.Request) {
 		AvatarSealed string `json:"avatar_sealed"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if body.BrandingBlob == "" || len(body.BrandingBlob) > 16*1024 ||
 		body.BrandingSalt == "" || len(body.BrandingSalt) > 128 ||
 		body.BrandingKeySealed == "" || len(body.BrandingKeySealed) > 1024 ||
 		len(body.AvatarSealed) > 2*maxServerAvatarBytes {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	// The avatar first: a sealed instance must never keep serving plaintext
@@ -74,12 +76,12 @@ func (s *Server) sealBranding(w http.ResponseWriter, r *http.Request) {
 	// kept (re-seals that only change text omit it).
 	if body.AvatarSealed != "" {
 		if err := s.db.setInstanceAvatar([]byte(body.AvatarSealed), sealedAvatarMime, time.Now().Unix()); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	} else if _, mime, _, ok := s.db.getInstanceAvatar(); ok && mime != sealedAvatarMime {
 		if err := s.db.clearInstanceAvatar(); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
@@ -101,11 +103,11 @@ func (s *Server) sealBranding(w http.ResponseWriter, r *http.Request) {
 		{"branding_sealed", "1"},
 	} {
 		if err := s.db.setConfig(kv[0], kv[1]); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // unsealBranding restores plaintext mode. The server cannot decrypt, so the
@@ -117,7 +119,7 @@ func (s *Server) unsealBranding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.db.brandingSealed() {
-		httpError(w, http.StatusConflict, "branding is not sealed")
+		httpjson.Error(w, http.StatusConflict, "branding is not sealed")
 		return
 	}
 	var body struct {
@@ -128,11 +130,11 @@ func (s *Server) unsealBranding(w http.ResponseWriter, r *http.Request) {
 		AvatarAlt   string `json:"avatar_alt"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if body.Name == "" || len(body.Name) > 60 {
-		httpError(w, http.StatusBadRequest, "name must be 1–60 characters")
+		httpjson.Error(w, http.StatusBadRequest, "name must be 1–60 characters")
 		return
 	}
 	// Ordered, sealed flag LAST (mirror of sealBranding): restore the
@@ -150,17 +152,17 @@ func (s *Server) unsealBranding(w http.ResponseWriter, r *http.Request) {
 		{"branding_sealed", ""},
 	} {
 		if err := s.db.setConfig(kv[0], kv[1]); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if _, mime, _, ok := s.db.getInstanceAvatar(); ok && mime == sealedAvatarMime {
 		if err := s.db.clearInstanceAvatar(); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // requireUnsealed guards the plaintext branding setters: while sealed, a
@@ -168,7 +170,7 @@ func (s *Server) unsealBranding(w http.ResponseWriter, r *http.Request) {
 // Renames and new photos go through sealBranding again (the client re-seals).
 func (s *Server) requireUnsealed(w http.ResponseWriter) bool {
 	if s.db.brandingSealed() {
-		httpError(w, http.StatusConflict, "branding is sealed — update it via the sealed-branding flow")
+		httpjson.Error(w, http.StatusConflict, "branding is sealed — update it via the sealed-branding flow")
 		return false
 	}
 	return true

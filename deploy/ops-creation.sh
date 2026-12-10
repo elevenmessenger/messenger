@@ -29,7 +29,7 @@
 # book, home sign-in and backups, every existing space, `ops canary`
 # (canaries use `lchat add-instance` directly). The hourly updater's control
 # self-update checks the new binary by running it when controld is down
-# (updater.go controlBinaryReports) and leaves a stopped unit stopped.
+# (internal/fleet/updater.go controlBinaryReports) and leaves a stopped unit stopped.
 #
 # Members who try to create a space get cloud's "space creation failed"
 # answer and can try later.

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"lchat/internal/httpjson"
 )
 
 var errInvalidPinnedOrder = errors.New("order contains duplicate, unpinned, or inaccessible chats")
@@ -75,26 +77,26 @@ func (s *Server) postPinnedOrder(w http.ResponseWriter, r *http.Request) {
 		IDs   []string `json:"thread_ids"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10)).Decode(&body) != nil || len(body.IDs) < 2 || len(body.IDs) > 1000 {
-		httpError(w, http.StatusBadRequest, "provide 2 to 1000 pinned chats")
+		httpjson.Error(w, http.StatusBadRequest, "provide 2 to 1000 pinned chats")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	if err := s.db.setPinnedOrder(uid, body.IDs); err != nil {
 		if errors.Is(err, errInvalidPinnedOrder) {
-			httpError(w, http.StatusConflict, "pinned chats changed; refresh and try again")
+			httpjson.Error(w, http.StatusConflict, "pinned chats changed; refresh and try again")
 		} else {
-			httpError(w, http.StatusInternalServerError, "couldn't save pinned order")
+			httpjson.Error(w, http.StatusInternalServerError, "couldn't save pinned order")
 		}
 		return
 	}
 	s.broadcastPinnedChanged(uid)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }

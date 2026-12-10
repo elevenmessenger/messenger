@@ -4,7 +4,7 @@ import "net/http"
 
 // SidecarHeader marks every request the live sidecar makes to its instance —
 // the WebSocket dial and all REST calls — so a hibernation-aware router
-// (activator.go) can tell sidecar traffic from member traffic. A co-spawned
+// (internal/fleet/activator.go) can tell sidecar traffic from member traffic. A co-spawned
 // sidecar's connections flow through its own instance's router (the box pins
 // its hosted names to loopback), and without the marker its keepalives would
 // read as member activity: the instance could never idle, and after a sleep

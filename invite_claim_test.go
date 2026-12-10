@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+
+	"lchat/internal/tokens"
 )
 
 // A pre-existing DB with the old plaintext invites table has it dropped on open,
@@ -62,18 +64,18 @@ func mintDeviceToken(t *testing.T, db *DB, label string) string {
 // stores testClaimHash; claiming presents testClaimSecret.
 const testClaimSecret = "test-claim-secret-vector"
 
-var testClaimHash = hashToken(testClaimSecret)
+var testClaimHash = tokens.Hash(testClaimSecret)
 
 // Cross-implementation vector: the browser's deriveInvite("AAAAAAAAAAAAAAAAAAAAAA")
 // (T = 16 zero bytes, base64url) produces this claim secret + hash. The server must
 // accept that secret against that hash — i.e. the client's sha256hex and the
-// server's hashToken agree, so real browser claims verify. (Regenerate via:
+// server's tokens.Hash agree, so real browser claims verify. (Regenerate via:
 // node --input-type=module -e "import('./web/static/crypto.js').then(...)")
 func TestClaimHashCrossImpl(t *testing.T) {
 	const jsClaimSecret = "zgoEhtdOkw8sCcWC7LhWHMItVCulazloEuXRG7hz_Zw"
 	const jsClaimHash = "a4553e1d5770adf87427741af0fbcf6e42a223a82403edd6752c0c39fa43a7e3"
-	if got := hashToken(jsClaimSecret); got != jsClaimHash {
-		t.Fatalf("hashToken(jsClaimSecret) = %q, want %q — JS and Go hashing disagree", got, jsClaimHash)
+	if got := tokens.Hash(jsClaimSecret); got != jsClaimHash {
+		t.Fatalf("tokens.Hash(jsClaimSecret) = %q, want %q — JS and Go hashing disagree", got, jsClaimHash)
 	}
 	if !validClaimSecret(jsClaimHash, jsClaimSecret) {
 		t.Fatal("server would reject a browser-derived claim secret")
@@ -81,10 +83,10 @@ func TestClaimHashCrossImpl(t *testing.T) {
 }
 
 func TestValidClaimSecret(t *testing.T) {
-	if !validClaimSecret(hashToken("s"), "s") {
+	if !validClaimSecret(tokens.Hash("s"), "s") {
 		t.Error("valid preimage rejected")
 	}
-	for _, bad := range [][2]string{{"", ""}, {"", "s"}, {hashToken("s"), ""}, {hashToken("s"), "wrong"}} {
+	for _, bad := range [][2]string{{"", ""}, {"", "s"}, {tokens.Hash("s"), ""}, {tokens.Hash("s"), "wrong"}} {
 		if validClaimSecret(bad[0], bad[1]) {
 			t.Errorf("validClaimSecret(%q, %q) = true, want false", bad[0], bad[1])
 		}

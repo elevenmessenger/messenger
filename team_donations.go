@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"lchat/internal/httpjson"
 	"lchat/internal/ratelimit"
 	"lchat/internal/stripe"
 )
@@ -60,11 +61,11 @@ func (s *Server) getDonations(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := s.donationSettings()
 	if err != nil {
-		httpError(w, 500, "couldn't load donations")
+		httpjson.Error(w, 500, "couldn't load donations")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"settings": c, "available": s.donationsAvailable()})
+	httpjson.Write(w, 200, map[string]any{"settings": c, "available": s.donationsAvailable()})
 }
 func (s *Server) postDonationSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -72,7 +73,7 @@ func (s *Server) postDonationSettings(w http.ResponseWriter, r *http.Request) {
 		donationSettings
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 32<<10)).Decode(&req) != nil {
-		httpError(w, 400, "invalid settings")
+		httpjson.Error(w, 400, "invalid settings")
 		return
 	}
 	if _, ok := s.tierAdmin(w, req.Token); !ok {
@@ -81,19 +82,19 @@ func (s *Server) postDonationSettings(w http.ResponseWriter, r *http.Request) {
 	c := req.donationSettings
 	c.Currency = strings.ToLower(strings.TrimSpace(c.Currency))
 	if !supportedCurrency(c.Currency) || c.MinimumMinor < 100 || c.DefaultMinor < c.MinimumMinor || c.DefaultMinor > stripe.MaxChargeMinor || len(c.PresentationBlob) > 24<<10 {
-		httpError(w, 400, "choose EUR, USD or GBP, a minimum of at least 1.00, and a default at or above the minimum")
+		httpjson.Error(w, 400, "choose EUR, USD or GBP, a minimum of at least 1.00, and a default at or above the minimum")
 		return
 	}
 	if c.Enabled && !s.donationsAvailable() {
-		httpError(w, 409, "connect Stripe and configure its publishable key and payment origin before enabling donations")
+		httpjson.Error(w, 409, "connect Stripe and configure its publishable key and payment origin before enabling donations")
 		return
 	}
 	raw, _ := json.Marshal(c)
 	if s.db.setConfig("team_donations", string(raw)) != nil {
-		httpError(w, 500, "couldn't save donations")
+		httpjson.Error(w, 500, "couldn't save donations")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	httpjson.Write(w, 200, map[string]any{"ok": true})
 }
 
 var donationRequestID = regexp.MustCompile(`^[A-Za-z0-9_-]{16,80}$`)
@@ -106,7 +107,7 @@ func (s *Server) postDonationIntent(w http.ResponseWriter, r *http.Request) {
 		RequestID string `json:"request_id"`
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req) != nil {
-		httpError(w, 400, "invalid payment request")
+		httpjson.Error(w, 400, "invalid payment request")
 		return
 	}
 	uid, ok := s.memberFor(w, req.Token)
@@ -115,19 +116,19 @@ func (s *Server) postDonationIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := s.donationSettings()
 	if err != nil {
-		httpError(w, 500, "couldn't load donations")
+		httpjson.Error(w, 500, "couldn't load donations")
 		return
 	}
 	if !c.Enabled || !s.donationsAvailable() {
-		httpError(w, 409, "donations aren't available right now")
+		httpjson.Error(w, 409, "donations aren't available right now")
 		return
 	}
 	if req.Amount < c.MinimumMinor || req.Amount > stripe.MaxChargeMinor || !donationRequestID.MatchString(req.RequestID) {
-		httpError(w, 400, "invalid amount or payment request id")
+		httpjson.Error(w, 400, "invalid amount or payment request id")
 		return
 	}
 	if !teamDonationMints.Allow(time.Now()) {
-		httpError(w, 429, "please try again in a minute")
+		httpjson.Error(w, 429, "please try again in a minute")
 		return
 	}
 	form := url.Values{"amount": {strconv.Itoa(req.Amount)}, "currency": {c.Currency}, "payment_method_types[]": {"card"}, "metadata[donation]": {"1"}, "metadata[user_ref]": {uid}}
@@ -143,13 +144,13 @@ func (s *Server) postDonationIntent(w http.ResponseWriter, r *http.Request) {
 		form.Set("transfer_data[destination]", space)
 		form.Set("transfer_data[amount]", strconv.Itoa(p.onceTransferMinor(req.Amount)))
 	default:
-		httpError(w, 409, "donations aren't available")
+		httpjson.Error(w, 409, "donations aren't available")
 		return
 	}
 	form.Set("metadata[space_ref]", space)
 	upstream, err := http.NewRequestWithContext(r.Context(), "POST", base+"/v1/payment_intents", strings.NewReader(form.Encode()))
 	if err != nil {
-		httpError(w, 502, "couldn't start payment")
+		httpjson.Error(w, 502, "couldn't start payment")
 		return
 	}
 	upstream.Header.Set("Authorization", "Bearer "+key)
@@ -162,7 +163,7 @@ func (s *Server) postDonationIntent(w http.ResponseWriter, r *http.Request) {
 	upstream.Header.Set("Idempotency-Key", fmt.Sprintf("donation-%x", sha256.Sum256([]byte(space+":"+uid+":"+req.RequestID))))
 	resp, err := client.Do(upstream)
 	if err != nil {
-		httpError(w, 502, "couldn't start payment; retry this request")
+		httpjson.Error(w, 502, "couldn't start payment; retry this request")
 		return
 	}
 	defer resp.Body.Close()
@@ -170,11 +171,11 @@ func (s *Server) postDonationIntent(w http.ResponseWriter, r *http.Request) {
 		ClientSecret string `json:"client_secret"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body) != nil || resp.StatusCode != 200 || body.ClientSecret == "" {
-		httpError(w, 502, "couldn't start payment; retry this request")
+		httpjson.Error(w, 502, "couldn't start payment; retry this request")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"client_secret": body.ClientSecret, "publishable_key": s.donationKey(), "account": account, "amount_minor": req.Amount, "currency": c.Currency, "payment_url": donationPaymentOrigin() + "/donations/pay"})
+	httpjson.Write(w, 200, map[string]any{"client_secret": body.ClientSecret, "publishable_key": s.donationKey(), "account": account, "amount_minor": req.Amount, "currency": c.Currency, "payment_url": donationPaymentOrigin() + "/donations/pay"})
 }
 
 // Checkout must have its own origin: a path on the chat origin would still
@@ -227,7 +228,7 @@ func (s *Server) donationPaymentPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	b, err := webFS.ReadFile("web/pages/donation.html")
 	if err != nil {
-		httpError(w, 500, "payment page unavailable")
+		httpjson.Error(w, 500, "payment page unavailable")
 		return
 	}
 	_, _ = w.Write(b)

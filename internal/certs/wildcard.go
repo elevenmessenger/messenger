@@ -80,7 +80,7 @@ func NewWildcard(domains []string, cache autocert.Cache, dns dnsprovider.Provide
 		directory: envvar.Or("LCHAT_ACME_DIRECTORY", letsEncryptDirectory),
 		certs:     map[string]*atomic.Pointer[tls.Certificate]{},
 	}
-	// The startup load is synchronous (runRouter wires certFor into the TLS
+	// The startup load is synchronous (fleet.RunRouter wires certFor into the TLS
 	// config right after this), so bound it: a dir read is instant, but a
 	// remote cache backend must degrade to "re-obtain" rather than hang boot.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

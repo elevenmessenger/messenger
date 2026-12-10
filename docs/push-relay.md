@@ -148,7 +148,7 @@ boot silently disabled. An empty token table is fine (mint after first deploy).
 The relay runs as the `lchat-push` systemd service on the router box (unix
 socket, fronted by the router). 🤖 Its binary is no longer copied up by
 hand: like home and the connect broker it converges from the signed release
-feed's control channel (`updaterservices.go` — `ops publish`, then
+feed's control channel (`internal/fleet/updaterservices.go` — `ops publish`, then
 `ops ship` to converge now) — data-safe; the DB and the `.p8` + admin token
 env (`/data/push.env`) are never touched by a redeploy. DNS needs an explicit
 `push.elevenmessenger.com` A record (no wildcard on that zone, like `home`).

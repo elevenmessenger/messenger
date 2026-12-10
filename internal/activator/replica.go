@@ -6,7 +6,7 @@
 // *litestream.LeaseExistsError (the CLI, by contrast, silently absorbs a
 // second replicator — proven on #550), and a failed renewal means leadership
 // is lost and the caller must stand down. The Phase 2 activator (wake/sleep,
-// activator.go in the main package) builds on these primitives.
+// internal/fleet/activator.go) builds on these primitives.
 package activator
 
 import (

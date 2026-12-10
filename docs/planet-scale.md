@@ -134,7 +134,7 @@ the window prices only real crashes. Restores run
 *under* the held lease (restoring outside it could resurrect a stale copy that
 shadows the true holder's newer state).
 
-**The activator** (`activator.go`, PR #641). With `LCHAT_HIBERNATE_BUCKET`
+**The activator** (`internal/fleet/activator.go`, PR #641). With `LCHAT_HIBERNATE_BUCKET`
 set, the router stops relying on systemd to keep flagged instances alive and
 runs them as its **own children, on demand** — "units are for the router,
 instances are its children", exactly as the issue put it. The per-host state
@@ -305,7 +305,7 @@ Small PRs that exist so later phases are config, not surgery:
   stores (identity lives in Stripe, where the operator can see it). Dormant
   until the Stripe env is set.
 - **The release-feed mirror** (PR #662, `deploy/release-server.sh` +
-  `updater.go`): the fleet self-updates from GitHub, whose CDN has served
+  `internal/fleet/updater.go`): the fleet self-updates from GitHub, whose CDN has served
   stale manifests — the Part 9 SPOF. Publishing now mirrors the signed feed
   and binaries to S3 (`LCHAT_RELEASE_MIRROR_BUCKET`), and updaters fall back
   (`LCHAT_RELEASE_MIRROR_URL`) when the primary fails *or verifies but is

@@ -111,7 +111,7 @@ func (r *Route53) Present(ctx context.Context, zone, name, value string) (func(c
 	return cleanup, nil
 }
 
-// upsertA satisfies AUpserter (relocate.go): point host's A record at
+// upsertA satisfies AUpserter (internal/fleet/relocate.go): point host's A record at
 // ipv4. It is the OPTIONAL, off-by-default half of relocation — moving the A
 // record to the destination box avoids the mesh's proxy hop, but relocation is
 // correct without it (the *.dev wildcard + proxy-to-owner already route any

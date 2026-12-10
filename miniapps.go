@@ -22,6 +22,8 @@ import (
 	"log"
 	"net/http"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // maxStateBytes caps a state snapshot blob. Larger than a message (a snapshot
@@ -62,34 +64,34 @@ func (s *Server) postSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBlobBytes+4096)
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
-		httpError(w, http.StatusBadRequest, "bad json")
+		httpjson.Error(w, http.StatusBadRequest, "bad json")
 		return
 	}
 	userID, ok := s.memberOfThread(in.Token, in.ThreadID)
 	if !ok {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	if in.Blob == "" || len(in.Blob) > maxBlobBytes {
-		httpError(w, http.StatusBadRequest, "bad blob")
+		httpjson.Error(w, http.StatusBadRequest, "bad blob")
 		return
 	}
 	now := time.Now()
 	// A small grace behind now absorbs clock skew; the sweep delivers it at once.
 	if in.DeliverAt < now.Add(-time.Minute).Unix() || in.DeliverAt > now.Add(scheduleHorizon).Unix() {
-		httpError(w, http.StatusBadRequest, "deliver_at out of range")
+		httpjson.Error(w, http.StatusBadRequest, "deliver_at out of range")
 		return
 	}
 	if s.db.countScheduledMessages(in.ThreadID) >= maxPendingSchedules {
-		httpError(w, http.StatusTooManyRequests, "too many pending schedules")
+		httpjson.Error(w, http.StatusTooManyRequests, "too many pending schedules")
 		return
 	}
 	id, err := s.db.createScheduledMessage(in.ThreadID, in.Blob, userID, in.DeliverAt)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "deliver_at": in.DeliverAt})
+	httpjson.Write(w, http.StatusOK, map[string]any{"id": id, "deliver_at": in.DeliverAt})
 }
 
 // getSchedules lists a thread's pending schedules ({id, deliver_at, blob}) so a
@@ -97,15 +99,15 @@ func (s *Server) postSchedule(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getSchedules(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if _, ok := s.memberOfThread(q.Get("token"), q.Get("thread")); !ok {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	list, err := s.db.listScheduledMessages(q.Get("thread"))
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"schedules": list})
+	httpjson.Write(w, http.StatusOK, map[string]any{"schedules": list})
 }
 
 // deleteSchedule cancels a pending schedule. Any member of the schedule's thread
@@ -119,31 +121,31 @@ func (s *Server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// A real DB failure must not masquerade as "already cancelled": a false
 		// 200 would let the client drop the reminder while it still fires.
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if found {
 		if _, ok := s.memberOfThread(token, tid); !ok {
-			httpError(w, http.StatusForbidden, "not a thread member")
+			httpjson.Error(w, http.StatusForbidden, "not a thread member")
 			return
 		}
 		if err := s.db.deleteScheduledMessage(id); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	} else if !s.tokenOK(token) {
 		// Unknown id still requires a valid token — don't leak queue existence
 		// to strangers.
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // getNextDue reports the instance's earliest pending scheduled delivery:
 // {due: <unix seconds>}, 0 when nothing is scheduled. It exists for the
 // router's activator: at sleep time it records this so a hibernating instance
-// is woken when the delivery comes due (activator.go's due-time index).
+// is woken when the delivery comes due (internal/fleet/activator.go's due-time index).
 // Admin-gated — the payload is a single timestamp the server already stores in
 // the clear (the schedule's (thread, time) metadata), but every data endpoint
 // carries auth, and the activator already holds the instance's admin token via
@@ -158,10 +160,10 @@ func (s *Server) getNextDue(w http.ResponseWriter, r *http.Request) {
 	}
 	due, err := s.db.nextScheduledDeliverAt()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	httpjson.Write(w, http.StatusOK, map[string]any{
 		"due": combineNextDue(due, s.db.charterNextDue(), time.Now().Unix()),
 	})
 }
@@ -202,20 +204,20 @@ func (s *Server) getThreadStateHandler(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	threadID := r.PathValue("id")
 	if _, ok := s.memberOfThread(q.Get("token"), threadID); !ok {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	slot := q.Get("slot")
 	if slot == "" {
-		httpError(w, http.StatusBadRequest, "missing slot")
+		httpjson.Error(w, http.StatusBadRequest, "missing slot")
 		return
 	}
 	blob, version, _, err := s.db.getThreadState(threadID, slot)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"blob": blob, "version": version})
+	httpjson.Write(w, http.StatusOK, map[string]any{"blob": blob, "version": version})
 }
 
 // putThreadStateHandler writes a slot's snapshot with optimistic concurrency:
@@ -231,28 +233,28 @@ func (s *Server) putThreadStateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxStateBytes+4096)
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
-		httpError(w, http.StatusBadRequest, "bad json")
+		httpjson.Error(w, http.StatusBadRequest, "bad json")
 		return
 	}
 	threadID := r.PathValue("id")
 	if _, ok := s.memberOfThread(in.Token, threadID); !ok {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	if in.Slot == "" || in.Blob == "" || len(in.Blob) > maxStateBytes {
-		httpError(w, http.StatusBadRequest, "bad slot or blob")
+		httpjson.Error(w, http.StatusBadRequest, "bad slot or blob")
 		return
 	}
 	version, ok, err := s.db.putThreadState(threadID, in.Slot, in.Blob, in.Version)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !ok {
-		httpError(w, http.StatusConflict, "version conflict")
+		httpjson.Error(w, http.StatusConflict, "version conflict")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"version": version})
+	httpjson.Write(w, http.StatusOK, map[string]any{"version": version})
 }
 
 // ---- delivery ------------------------------------------------------------

@@ -101,7 +101,7 @@ INSERT INTO routes (host, kind, socket, created_at) VALUES ('old.example.com', '
 	}
 }
 
-// The due-time index's registry half (activator.go's actDueStore): setNextDue
+// The due-time index's registry half (internal/fleet/activator.go's actDueStore): setNextDue
 // is a narrow write, dueInstances returns exactly the ready instances whose
 // time has arrived, and a route rewrite (deploy's read-modify-write upsert)
 // must not clobber a sleeping host's due time.

@@ -101,7 +101,7 @@ func (s *HeartbeatStore) statsKey(peer string) string {
 // critical) or "" when unknown — never a raw memory ratio.
 type BoxStats struct {
 	// Label is this box's own whimsical, hash-derived name ("ada-stargazing",
-	// meshstats.go's boxLabel — the exact same algorithm and word lists as
+	// internal/fleet/meshstats.go's boxLabel — the exact same algorithm and word lists as
 	// deploy/status-publish.sh's box_label, kept in sync by hand: neither
 	// side can compute the OTHER box's label, since it hashes a machine id
 	// only that box has, so each box must self-report the label, never the
@@ -112,14 +112,14 @@ type BoxStats struct {
 	Load   string `json:"load,omitempty"`
 	// Region is this box's own coarse continent+country string ("EU ·
 	// Finland" — see status.md's PRIVACY rule), set only via the operator's
-	// explicit LCHAT_BOX_REGION env (meshstats.go's boxRegion) — unlike the
+	// explicit LCHAT_BOX_REGION env (internal/fleet/meshstats.go's boxRegion) — unlike the
 	// local box's own status-publish.sh reading, a peer has no cloud-metadata
 	// auto-detect here, so absent env means omitted, never guessed.
 	Region string `json:"region,omitempty"`
 }
 
 // PutStats writes this box's stats snapshot. Called on its own slower cadence
-// (meshstats.go), independent of the membership beat.
+// (internal/fleet/meshstats.go), independent of the membership beat.
 func (s *HeartbeatStore) PutStats(ctx context.Context, peer string, stats BoxStats) error {
 	body, err := json.Marshal(stats)
 	if err != nil {
@@ -136,7 +136,7 @@ func (s *HeartbeatStore) PutStats(ctx context.Context, peer string, stats BoxSta
 // Put writes (or refreshes) this box's heartbeat. The write itself is the
 // timestamp — LastModified advances on every beat. The body also carries the
 // box's placement region (LCHAT_MESH_REGION), so peers can learn it via Regions
-// and scope placement to a region (mesh.go's candidatesFor). region is omitted
+// and scope placement to a region (internal/fleet/mesh.go's candidatesFor). region is omitted
 // when empty, so a region-agnostic box's body stays byte-identical to before
 // regions existed. The KEY is unchanged either way (base64url(peer)), so
 // membership/List and every operator tool that decodes the key

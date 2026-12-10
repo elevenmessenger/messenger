@@ -68,7 +68,7 @@ The mechanism reuses parts that already exist:
    country has its own store, so this is a prefix-to-prefix copy — done while the
    space sleeps, per `docs/planet-scale.md`.)
 2. **Flip** `home_region`, which replicates to every box the same way routing
-   rows already do (`meshreplicate.go`).
+   rows already do (`internal/fleet/meshreplicate.go`).
 3. **Update DNS** — the space's A record now points at the destination box (see
    [Dynamic DNS](#dynamic-dns-and-the-propagation-window)).
 
@@ -95,7 +95,7 @@ stable-address promise.
 ### The `lchat relocate` command
 
 The relocate action is a subcommand of the one binary — `lchat relocate <host>
---to <region>` (`relocate.go`, a reusable `relocate()` core a future controld
+--to <region>` (`internal/fleet/relocate.go`, a reusable `relocate()` core a future controld
 RPC or member-facing "change region" button can call). It runs the three steps
 above in order:
 
@@ -111,7 +111,7 @@ above in order:
    must take its own fresh lease.
 2. **Flip `home_region` + re-fan-out.** `setHomeRegion` writes the replicated
    routes column and `fanOutMeshRoute` pushes the updated route to peers, so every
-   box's `candidatesFor` (`mesh.go`) re-homes the space onto a box in the
+   box's `candidatesFor` (`internal/fleet/mesh.go`) re-homes the space onto a box in the
    destination region. Route *edits* aren't auto-replicated by the normal path, so
    this is the deliberate targeted re-fan-out of the single updated route. The
    local router needs **no reload** — its mesh reads `home_region` live from the
@@ -228,7 +228,7 @@ one copy lives" in the residency/single-edge case.
 
 The dev mesh trialled **country in the hostname** (`<sqid>.<cc>.dev.11ch.at`,
 per-country wildcards, placement scoped by the host's country label — the
-domain-scoped mesh in `mesh.go`/`heartbeat.go`/`meshreplicate.go`). That made
+domain-scoped mesh in `internal/fleet/mesh.go`/`heartbeat.go`/`internal/fleet/meshreplicate.go`). That made
 region an *immutable identity*, which is precisely what the stable-address
 requirement rules out. It was a useful stepping stone; this model replaces it:
 
@@ -237,7 +237,7 @@ requirement rules out. It was a useful stepping stone; this model replaces it:
 - **Placement keys on `home_region`, not the host label.** Each box advertises
   its region in its mesh heartbeat body; every box learns its peers' regions and
   scopes placement to the box(es) whose region matches a space's `home_region`
-  (`mesh.go` `candidatesFor`, keying on the `home_region` the registry already
+  (`internal/fleet/mesh.go` `candidatesFor`, keying on the `home_region` the registry already
   replicates onto every box). The country-in-host trial's domain-scoping lived
   in an unmerged branch, so there was no prior per-box advertisement to reuse —
   the region rides the heartbeat every box already reads for membership, and the

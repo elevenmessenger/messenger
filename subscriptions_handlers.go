@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // stripeAccountIDRe accepts both Stripe account id shapes: classic "acct_…"
@@ -57,7 +59,7 @@ func (s *Server) postBillingAccount(w http.ResponseWriter, r *http.Request) {
 		Account string `json:"account"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if _, ok := s.tierAdmin(w, body.Token); !ok {
@@ -67,14 +69,14 @@ func (s *Server) postBillingAccount(w http.ResponseWriter, r *http.Request) {
 	// The id comes from Stripe via the broker (the paste box is gone), so the
 	// only job here is rejecting something that plainly isn't an account id.
 	if acct != "" && !stripeAccountIDRe.MatchString(acct) {
-		httpError(w, http.StatusBadRequest, "that doesn't look like a Stripe account id")
+		httpjson.Error(w, http.StatusBadRequest, "that doesn't look like a Stripe account id")
 		return
 	}
 	if err := s.db.setConfig("stripe_connect_account", acct); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // getBillingStatus (admin) reports whether paid levels can be sold here: is a
@@ -85,7 +87,7 @@ func (s *Server) getBillingStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	acct, _, _ := s.db.getConfig("stripe_connect_account")
 	_, platform := s.pay.(*stripeConnect) // a real provider is wired at the platform level
-	writeJSON(w, http.StatusOK, map[string]any{
+	httpjson.Write(w, http.StatusOK, map[string]any{
 		"platform":   platform,                           // Stripe keys present on this box
 		"available":  s.pay != nil && s.pay.Configured(), // AND this space linked an account
 		"account":    acct != "",
@@ -106,7 +108,7 @@ func (s *Server) postTierPrice(w http.ResponseWriter, r *http.Request) {
 		ProviderRef string `json:"provider_ref"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if _, ok := s.tierAdmin(w, body.Token); !ok {
@@ -114,15 +116,15 @@ func (s *Server) postTierPrice(w http.ResponseWriter, r *http.Request) {
 	}
 	tierID := r.PathValue("id")
 	if !s.db.tierExists(tierID) {
-		httpError(w, http.StatusBadRequest, "no such level")
+		httpjson.Error(w, http.StatusBadRequest, "no such level")
 		return
 	}
 	if body.Cents == 0 { // clear the price → not sellable
 		if err := s.db.setTierPrice(tierID, 0, "", "", ""); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	// Only 2-decimal currencies we render — cents are minor units everywhere
@@ -132,7 +134,7 @@ func (s *Server) postTierPrice(w http.ResponseWriter, r *http.Request) {
 	if body.Cents < 0 || body.Cents > 100_000_00 ||
 		(body.Interval != "month" && body.Interval != "year" && body.Interval != "once") ||
 		!supportedCurrency(body.Currency) {
-		httpError(w, http.StatusBadRequest, "bad price")
+		httpjson.Error(w, http.StatusBadRequest, "bad price")
 		return
 	}
 	// Lifetime levels floor at 11.00 (docs/managed-payments.md § Lifetime):
@@ -140,23 +142,23 @@ func (s *Server) postTierPrice(w http.ResponseWriter, r *http.Request) {
 	// too low it's a fee sink and a support burden. Subscriptions' floors
 	// arrive with the phase-3 repricing.
 	if body.Interval == "once" && body.Cents < 1100 {
-		httpError(w, http.StatusBadRequest, "lifetime access starts at 11.00")
+		httpjson.Error(w, http.StatusBadRequest, "lifetime access starts at 11.00")
 		return
 	}
 	ref := strings.TrimSpace(body.ProviderRef)
 	if ref == "" && s.pay != nil && s.pay.Configured() {
 		created, err := s.pay.CreatePrice(r.Context(), s.db.tierName(tierID), body.Cents, body.Currency, body.Interval)
 		if err != nil {
-			httpError(w, http.StatusBadGateway, "couldn't set up the price with the payment provider")
+			httpjson.Error(w, http.StatusBadGateway, "couldn't set up the price with the payment provider")
 			return
 		}
 		ref = created
 	}
 	if err := s.db.setTierPrice(tierID, body.Cents, strings.ToLower(body.Currency), body.Interval, ref); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postTierSubscribe (member) starts a checkout for a sellable level. Returns a
@@ -167,7 +169,7 @@ func (s *Server) postTierSubscribe(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	uid, ok := s.memberFor(w, body.Token)
@@ -175,13 +177,13 @@ func (s *Server) postTierSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pay == nil || !s.pay.Configured() {
-		httpError(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
+		httpjson.Error(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
 		return
 	}
 	tierID := r.PathValue("id")
 	cents, _, interval, ref, sellable := s.db.tierPrice(tierID)
 	if !sellable || ref == "" {
-		httpError(w, http.StatusBadRequest, "this level isn't for sale")
+		httpjson.Error(w, http.StatusBadRequest, "this level isn't for sale")
 		return
 	}
 	// Never open a second checkout for a member who already has a subscription
@@ -189,13 +191,13 @@ func (s *Server) postTierSubscribe(w http.ResponseWriter, r *http.Request) {
 	// double-charge. An 'ending' (cancel-at-period-end) sub resumes; an active
 	// one is already theirs.
 	if ent, ok := s.db.memberEntitlement(tierID, uid); ok && ent.ExtSub != "" {
-		httpError(w, http.StatusConflict, "you already have a subscription to this level")
+		httpjson.Error(w, http.StatusConflict, "you already have a subscription to this level")
 		return
 	}
 	// They must hold a keypair so they can be granted the level key on
 	// activation — otherwise they'd pay and see nothing until they publish one.
 	if s.db.userPublicKey(uid) == "" {
-		httpError(w, http.StatusConflict, "your account is still setting up — try again in a moment")
+		httpjson.Error(w, http.StatusConflict, "your account is still setting up — try again in a moment")
 		return
 	}
 	origin := s.origin(r)
@@ -206,10 +208,10 @@ func (s *Server) postTierSubscribe(w http.ResponseWriter, r *http.Request) {
 		CancelURL:  origin + "/",
 	})
 	if err != nil {
-		httpError(w, http.StatusBadGateway, "couldn't start checkout — try again")
+		httpjson.Error(w, http.StatusBadGateway, "couldn't start checkout — try again")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"url": u})
+	httpjson.Write(w, http.StatusOK, map[string]any{"url": u})
 }
 
 // postTierChange (member) switches an existing subscription to a different
@@ -220,7 +222,7 @@ func (s *Server) postTierChange(w http.ResponseWriter, r *http.Request) {
 		ToTier string `json:"to_tier"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	uid, ok := s.memberFor(w, body.Token)
@@ -228,35 +230,35 @@ func (s *Server) postTierChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pay == nil || !s.pay.Configured() {
-		httpError(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
+		httpjson.Error(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
 		return
 	}
 	fromTier := r.PathValue("id")
 	ent, have := s.db.memberEntitlement(fromTier, uid)
 	if !have || ent.ExtSub == "" {
-		httpError(w, http.StatusBadRequest, "you don't have a subscription to change")
+		httpjson.Error(w, http.StatusBadRequest, "you don't have a subscription to change")
 		return
 	}
 	if ent.Lifetime {
-		httpError(w, http.StatusBadRequest, "this is a one-time purchase — buy the other level outright instead of switching")
+		httpjson.Error(w, http.StatusBadRequest, "this is a one-time purchase — buy the other level outright instead of switching")
 		return
 	}
 	_, _, toInterval, ref, sellable := s.db.tierPrice(body.ToTier)
 	if !sellable || ref == "" {
-		httpError(w, http.StatusBadRequest, "that level isn't for sale")
+		httpjson.Error(w, http.StatusBadRequest, "that level isn't for sale")
 		return
 	}
 	// A subscription can't be switched ONTO a one-time price (SwitchLevel
 	// updates the sub's item; a non-recurring price can't be a sub item).
 	if toInterval == "once" {
-		httpError(w, http.StatusBadRequest, "that level is a one-time purchase — buy it outright instead of switching")
+		httpjson.Error(w, http.StatusBadRequest, "that level is a one-time purchase — buy it outright instead of switching")
 		return
 	}
 	if err := s.pay.SwitchLevel(r.Context(), ent.ExtSub, ref, body.ToTier); err != nil {
-		httpError(w, http.StatusBadGateway, "couldn't change your plan — try again")
+		httpjson.Error(w, http.StatusBadGateway, "couldn't change your plan — try again")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postTierCancelSub (member) cancels their subscription at period end — access
@@ -266,7 +268,7 @@ func (s *Server) postTierCancelSub(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	uid, ok := s.memberFor(w, body.Token)
@@ -274,23 +276,23 @@ func (s *Server) postTierCancelSub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pay == nil || !s.pay.Configured() {
-		httpError(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
+		httpjson.Error(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
 		return
 	}
 	ent, have := s.db.memberEntitlement(r.PathValue("id"), uid)
 	if !have || ent.ExtSub == "" {
-		httpError(w, http.StatusBadRequest, "no subscription to cancel")
+		httpjson.Error(w, http.StatusBadRequest, "no subscription to cancel")
 		return
 	}
 	if ent.Lifetime {
-		httpError(w, http.StatusBadRequest, "this is a one-time purchase — nothing renews, nothing to cancel")
+		httpjson.Error(w, http.StatusBadRequest, "this is a one-time purchase — nothing renews, nothing to cancel")
 		return
 	}
 	if err := s.pay.Cancel(r.Context(), ent.ExtSub); err != nil {
-		httpError(w, http.StatusBadGateway, "couldn't cancel — try again")
+		httpjson.Error(w, http.StatusBadGateway, "couldn't cancel — try again")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postTierResume (member) un-cancels a subscription still in its paid period —
@@ -302,7 +304,7 @@ func (s *Server) postTierResume(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	uid, ok := s.memberFor(w, body.Token)
@@ -310,23 +312,23 @@ func (s *Server) postTierResume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pay == nil || !s.pay.Configured() {
-		httpError(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
+		httpjson.Error(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
 		return
 	}
 	ent, have := s.db.memberEntitlement(r.PathValue("id"), uid)
 	if !have || ent.ExtSub == "" {
-		httpError(w, http.StatusBadRequest, "no subscription to resume")
+		httpjson.Error(w, http.StatusBadRequest, "no subscription to resume")
 		return
 	}
 	if ent.Lifetime {
-		httpError(w, http.StatusBadRequest, "this is a one-time purchase — it never ends, so there's nothing to resume")
+		httpjson.Error(w, http.StatusBadRequest, "this is a one-time purchase — it never ends, so there's nothing to resume")
 		return
 	}
 	if err := s.pay.Resume(r.Context(), ent.ExtSub); err != nil {
-		httpError(w, http.StatusBadGateway, "couldn't resume — try again")
+		httpjson.Error(w, http.StatusBadGateway, "couldn't resume — try again")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postTierPortal (member) returns a Stripe Billing Portal URL for managing the
@@ -336,7 +338,7 @@ func (s *Server) postTierPortal(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	uid, ok := s.memberFor(w, body.Token)
@@ -344,24 +346,24 @@ func (s *Server) postTierPortal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pay == nil || !s.pay.Configured() {
-		httpError(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
+		httpjson.Error(w, http.StatusServiceUnavailable, "subscriptions aren't available on this space")
 		return
 	}
 	ent, have := s.db.memberEntitlement(r.PathValue("id"), uid)
 	if !have || ent.ExtCustomer == "" {
-		httpError(w, http.StatusBadRequest, "no subscription to manage")
+		httpjson.Error(w, http.StatusBadRequest, "no subscription to manage")
 		return
 	}
 	if ent.Lifetime {
-		httpError(w, http.StatusBadRequest, "this is a one-time purchase — there's no ongoing billing to manage")
+		httpjson.Error(w, http.StatusBadRequest, "this is a one-time purchase — there's no ongoing billing to manage")
 		return
 	}
 	u, err := s.pay.PortalURL(r.Context(), ent.ExtCustomer, s.origin(r)+"/")
 	if err != nil || u == "" {
-		httpError(w, http.StatusBadGateway, "couldn't open billing — try again")
+		httpjson.Error(w, http.StatusBadGateway, "couldn't open billing — try again")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"url": u})
+	httpjson.Write(w, http.StatusOK, map[string]any{"url": u})
 }
 
 // stripeConnectWebhook (public — the signature is the auth) drives entitlement
@@ -369,17 +371,17 @@ func (s *Server) postTierPortal(w http.ResponseWriter, r *http.Request) {
 // on active, assignTier + a key prod; on lapse/cancel past grace, unassignTier.
 func (s *Server) stripeConnectWebhook(w http.ResponseWriter, r *http.Request) {
 	if s.pay == nil || !s.pay.Configured() {
-		httpError(w, http.StatusNotImplemented, "billing not configured")
+		httpjson.Error(w, http.StatusNotImplemented, "billing not configured")
 		return
 	}
 	payload, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
-		httpError(w, http.StatusBadRequest, "unreadable body")
+		httpjson.Error(w, http.StatusBadRequest, "unreadable body")
 		return
 	}
 	events, err := s.pay.ParseWebhook(r.Header.Get("Stripe-Signature"), payload)
 	if err != nil {
-		httpError(w, http.StatusBadRequest, "bad signature")
+		httpjson.Error(w, http.StatusBadRequest, "bad signature")
 		return
 	}
 	now := time.Now().Unix()
@@ -398,10 +400,10 @@ func (s *Server) stripeConnectWebhook(w http.ResponseWriter, r *http.Request) {
 	if failed {
 		// A member may have paid but not been activated — 500 so Stripe retries
 		// (a swallowed error under a 200 would strand the payment).
-		httpError(w, http.StatusInternalServerError, "event processing failed")
+		httpjson.Error(w, http.StatusInternalServerError, "event processing failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"received": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"received": true})
 }
 
 // applyWebhookEvent resolves the event to (tier, member) and folds it in,
@@ -526,12 +528,12 @@ func (s *Server) foldAndSettle(ev SubEvent, tierID, userID string, now int64) er
 // memberFor resolves a token to a member user id, writing the error otherwise.
 func (s *Server) memberFor(w http.ResponseWriter, token string) (string, bool) {
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return "", false
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return "", false
 	}
 	return uid, true

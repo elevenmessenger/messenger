@@ -134,7 +134,7 @@ data "aws_iam_policy_document" "status_publisher" {
   # Read-only access to the mesh's stats side-channel in the hibernation
   # bucket (hibernate.tf's prod_instances) — deploy/status-publish.sh's
   # mesh_peer_boxes reads every live mesh peer's self-published capacity
-  # snapshot (band words + counts only — never raw ratios, meshstats.go) to
+  # snapshot (band words + counts only — never raw ratios, internal/fleet/meshstats.go) to
   # build fleet.json's multi-host hosts.boxes array. Scoped to the "*-stats/"
   # sibling prefix internal/activator/heartbeat.go's PutStats writes to, not
   # the whole bucket: the publisher must never be able to read or restore

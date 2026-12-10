@@ -34,6 +34,8 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+
+	"lchat/internal/httpjson"
 )
 
 // getSpaceThread returns the instance's space thread — {id, open_key} — or an
@@ -48,12 +50,12 @@ import (
 func (s *Server) getSpaceThread(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	id, openKey, ok, err := s.db.spaceThread()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	uid, _ := s.db.deviceTokenUser(token)
@@ -61,10 +63,10 @@ func (s *Server) getSpaceThread(w http.ResponseWriter, r *http.Request) {
 		ok = false
 	}
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{})
+		httpjson.Write(w, http.StatusOK, map[string]any{})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "open_key": openKey})
+	httpjson.Write(w, http.StatusOK, map[string]any{"id": id, "open_key": openKey})
 }
 
 // resetSpaceThreadHandler is the scoped admin lever for a wedged space
@@ -79,10 +81,10 @@ func (s *Server) resetSpaceThreadHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.db.resetSpaceThread(); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postSpaceThread creates the space thread on first use: the caller's client
@@ -97,32 +99,32 @@ func (s *Server) postSpaceThread(w http.ResponseWriter, r *http.Request) {
 		OpenKey string `json:"open_key"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	// Agents can't mint the space thread either (mirror of getSpaceThread's
 	// gate): the creator wraps — and therefore knows — the space key, which is
 	// exactly what a sidecar must not hold without a deliberate opt-in.
 	if s.db.isAgent(uid) {
-		httpError(w, http.StatusForbidden, "bots don't create the space thread")
+		httpjson.Error(w, http.StatusForbidden, "bots don't create the space thread")
 		return
 	}
 	if body.OpenKey == "" || len(body.OpenKey) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad open key")
+		httpjson.Error(w, http.StatusBadRequest, "bad open key")
 		return
 	}
 	id, openKey, created, err := s.db.createSpaceThread(body.OpenKey)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if created {
@@ -131,5 +133,5 @@ func (s *Server) postSpaceThread(w http.ResponseWriter, r *http.Request) {
 		out, _ := json.Marshal(map[string]any{"type": "space_thread"})
 		s.hub.broadcast <- outbound{data: out} // members:nil → everyone
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "open_key": openKey, "created": created})
+	httpjson.Write(w, http.StatusOK, map[string]any{"id": id, "open_key": openKey, "created": created})
 }

@@ -18,6 +18,7 @@ import (
 
 	"lchat/internal/aasa"
 	"lchat/internal/blobstore"
+	"lchat/internal/tokens"
 )
 
 func newTestServer(t *testing.T) (*httptest.Server, *Server) {
@@ -143,9 +144,9 @@ func TestMessagesThreadScoping(t *testing.T) {
 func TestMessagesTombstoneOnWire(t *testing.T) {
 	ts, srv := newTestServer(t)
 	tok, _, tid := joinedMember(t, srv, "Member")
-	m1, _ := srv.db.insertMessage(tid, "blob1", hashToken(tok))
-	m2, _ := srv.db.insertMessage(tid, "blob2", hashToken(tok))
-	if ok, err := srv.db.deleteMessage(m1.ID, hashToken(tok)); err != nil || !ok {
+	m1, _ := srv.db.insertMessage(tid, "blob1", tokens.Hash(tok))
+	m2, _ := srv.db.insertMessage(tid, "blob2", tokens.Hash(tok))
+	if ok, err := srv.db.deleteMessage(m1.ID, tokens.Hash(tok)); err != nil || !ok {
 		t.Fatalf("deleteMessage: ok=%v err=%v", ok, err)
 	}
 
@@ -1252,7 +1253,7 @@ func TestAPNsSubscribe(t *testing.T) {
 	rows, err := s.db.listAPNsTokens()
 	// The session token is stored hashed, never in clear (it's a live credential).
 	if err != nil || len(rows) != 1 || rows[0].APNsToken != "abc" || !rows[0].Sandbox ||
-		rows[0].Token != "" || rows[0].TokenHash != hashToken(claim.Token) {
+		rows[0].Token != "" || rows[0].TokenHash != tokens.Hash(claim.Token) {
 		t.Fatalf("stored: %v %v", rows, err)
 	}
 

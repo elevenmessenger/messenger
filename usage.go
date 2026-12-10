@@ -27,6 +27,7 @@ import (
 
 	"lchat/internal/bot"
 	"lchat/internal/e2ee"
+	"lchat/internal/httpjson"
 	"lchat/internal/usage"
 )
 
@@ -39,33 +40,33 @@ func (s *Server) postBotUsage(w http.ResponseWriter, r *http.Request) {
 		Rows     []usage.Row `json:"rows"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok || !s.db.isAgent(uid) {
-		httpError(w, http.StatusForbidden, "bot token required")
+		httpjson.Error(w, http.StatusForbidden, "bot token required")
 		return
 	}
 	if err := usage.ValidateReport(body.ReportID, body.Rows); err != nil {
-		httpError(w, http.StatusBadRequest, err.Error())
+		httpjson.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if s.meterURL == "" || s.meterToken == "" {
 		// No meter configured: accept and drop, and say so — "unmetered" is
 		// what lets a BYO-key or self-hosted sidecar tell "nothing counts
 		// here" from "the meter is down".
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "budget": map[string]any{"state": "unmetered"}})
+		httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "budget": map[string]any{"state": "unmetered"}})
 		return
 	}
 	budget, err := relayUsage(s.meterURL, s.meterToken, body.ReportID, body.Rows)
 	if err != nil {
 		// The sidecar restores its counters and retries next tick — nothing
 		// is lost to a cloud blip, so a plain 502 is the whole story.
-		httpError(w, http.StatusBadGateway, "usage relay failed")
+		httpjson.Error(w, http.StatusBadGateway, "usage relay failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "budget": budget})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "budget": budget})
 }
 
 // meterSibling swaps the last path segment of the meter URL for a sibling

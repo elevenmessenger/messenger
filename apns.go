@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"lchat/internal/apns"
+	"lchat/internal/tokens"
 )
 
 // APNs support for the native iOS app ("Eleven"). Mirrors the Web Push path:
@@ -47,7 +48,7 @@ import (
 type APNsToken struct {
 	APNsToken string
 	Token     string // raw session token — input to addAPNsToken only, never stored
-	TokenHash string // hashToken(Token); the persisted, matched-on value
+	TokenHash string // tokens.Hash(Token); the persisted, matched-on value
 	Sandbox   bool
 }
 
@@ -61,7 +62,7 @@ func (db *DB) addAPNsToken(t APNsToken) error {
 		`INSERT INTO apns_tokens(apns_token, token, token_hash, sandbox, created_at)
 		 VALUES(?, '', ?, ?, ?)
 		 ON CONFLICT(apns_token) DO UPDATE SET token='', token_hash=excluded.token_hash, sandbox=excluded.sandbox`,
-		t.APNsToken, hashToken(t.Token), sandbox, time.Now().Unix(),
+		t.APNsToken, tokens.Hash(t.Token), sandbox, time.Now().Unix(),
 	)
 	return err
 }
@@ -91,7 +92,7 @@ func (db *DB) deleteAPNsToken(apnsToken string) error {
 }
 
 func (db *DB) deleteAPNsTokensForToken(token string) error {
-	_, err := db.sql.Exec("DELETE FROM apns_tokens WHERE token_hash = ?", hashToken(token))
+	_, err := db.sql.Exec("DELETE FROM apns_tokens WHERE token_hash = ?", tokens.Hash(token))
 	return err
 }
 
@@ -256,11 +257,11 @@ func (s *Server) apnsAnnounce(title, body string, recipients map[string]bool) in
 // apnsSendSelected applies the selectRecipients rules to APNs tokens (keep the
 // filter in lockstep with push.go's selectRecipients) and sends concurrently,
 // pruning tokens Apple reports gone.
-func (s *Server) apnsSendSelected(kind string, tokens []APNsToken, exceptToken string, skipActive bool, recipients map[string]bool, sendOne func(APNsToken) error) int {
+func (s *Server) apnsSendSelected(kind string, toks []APNsToken, exceptToken string, skipActive bool, recipients map[string]bool, sendOne func(APNsToken) error) int {
 	senderUser := ""
 	exceptHash := ""
 	if exceptToken != "" {
-		exceptHash = hashToken(exceptToken)
+		exceptHash = tokens.Hash(exceptToken)
 		senderUser, _ = s.db.deviceTokenUser(exceptToken)
 	}
 	sem := make(chan struct{}, maxPushConcurrency)
@@ -268,7 +269,7 @@ func (s *Server) apnsSendSelected(kind string, tokens []APNsToken, exceptToken s
 	sent := 0
 	selected := 0
 	var mu sync.Mutex
-	for _, t := range tokens {
+	for _, t := range toks {
 		if exceptHash != "" && t.TokenHash == exceptHash {
 			continue
 		}
@@ -304,6 +305,6 @@ func (s *Server) apnsSendSelected(kind string, tokens []APNsToken, exceptToken s
 	wg.Wait()
 	// Mirror push.go's summary line — silence here is indistinguishable from
 	// "no registered iPhones", which makes push failures undebuggable.
-	log.Printf("apns[%s]: %d token(s), %d after exclusions, %d sent", kind, len(tokens), selected, sent)
+	log.Printf("apns[%s]: %d token(s), %d after exclusions, %d sent", kind, len(toks), selected, sent)
 	return sent
 }

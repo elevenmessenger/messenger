@@ -78,7 +78,7 @@ the machine the operator chose. Where that machine lives is the single biggest
 security decision the operator makes about bots.
 
 One wrinkle of being a persistent outbound client: on a **hibernating**
-instance (the activator, `activator.go`), an always-on sidecar would either
+instance (the activator, `internal/fleet/activator.go`), an always-on sidecar would either
 hold the instance awake forever or wake it right back on every reconnect. So
 there the sidecar is **co-spawned** — started by the activator when its
 instance wakes, stopped first when it sleeps — and every request the Go

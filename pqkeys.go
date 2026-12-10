@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"lchat/internal/e2ee"
+	"lchat/internal/httpjson"
 )
 
 // keyRoutes registers the identity-key endpoints. /api/pubkey's handler is
@@ -118,33 +119,33 @@ func (s *Server) setPQKey(w http.ResponseWriter, r *http.Request) {
 		PQPublicKey string `json:"pq_public_key"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	if s.db.userPublicKey(uid) == "" {
-		httpError(w, http.StatusConflict, "publish a public key first")
+		httpjson.Error(w, http.StatusConflict, "publish a public key first")
 		return
 	}
 	if !validPQPublicKey(body.PQPublicKey) {
-		httpError(w, http.StatusBadRequest, "bad post-quantum key")
+		httpjson.Error(w, http.StatusBadRequest, "bad post-quantum key")
 		return
 	}
 	switch err := s.db.setUserPQKey(uid, body.PQPublicKey); {
 	case errors.Is(err, errPQKeyConflict):
-		httpError(w, http.StatusConflict, err.Error())
+		httpjson.Error(w, http.StatusConflict, err.Error())
 	case err != nil:
-		httpError(w, http.StatusInternalServerError, "could not save key")
+		httpjson.Error(w, http.StatusInternalServerError, "could not save key")
 	default:
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		httpjson.Write(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }
 
@@ -155,12 +156,12 @@ func (s *Server) setPQKey(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getPQKeys(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"keys": map[string]string{}})
+		httpjson.Write(w, http.StatusOK, map[string]any{"keys": map[string]string{}})
 		return
 	}
 	var visible []RosterEntry
@@ -171,12 +172,12 @@ func (s *Server) getPQKeys(w http.ResponseWriter, r *http.Request) {
 		visible, err = s.db.connections(uid)
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "could not load keys")
+		httpjson.Error(w, http.StatusInternalServerError, "could not load keys")
 		return
 	}
 	all, err := s.db.pqPublicKeys()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "could not load keys")
+		httpjson.Error(w, http.StatusInternalServerError, "could not load keys")
 		return
 	}
 	keys := map[string]string{}
@@ -188,5 +189,5 @@ func (s *Server) getPQKeys(w http.ResponseWriter, r *http.Request) {
 			keys[e.UserID] = k
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
+	httpjson.Write(w, http.StatusOK, map[string]any{"keys": keys})
 }

@@ -286,7 +286,7 @@ func attachRegistryRoutes(gw *Gateway, regPath, socket string) {
 			// grace window re-registers a route that never went away.
 			return fmt.Errorf("host %s already routed elsewhere", h)
 		}
-		// The router's registry watcher (router.go) notices the write and
+		// The router's registry watcher (internal/fleet/router.go) notices the write and
 		// reloads within a couple of seconds — no signal needed from here.
 		return reg.Upsert(registry.Route{Host: h, Kind: "service", Socket: socket, Status: "ready"})
 	}

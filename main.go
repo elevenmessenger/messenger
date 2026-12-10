@@ -17,7 +17,6 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -36,13 +35,16 @@ import (
 	"lchat/internal/bot"
 	"lchat/internal/buildinfo"
 	"lchat/internal/cloud"
+	"lchat/internal/dnsname"
 	"lchat/internal/envvar"
 	"lchat/internal/fetch"
+	"lchat/internal/fleet"
 	"lchat/internal/hooks"
 	"lchat/internal/httpjson"
 	"lchat/internal/links"
 	"lchat/internal/listener"
 	"lchat/internal/release"
+	"lchat/internal/tokens"
 	"lchat/internal/tunnel"
 	"lchat/internal/unfurl"
 )
@@ -191,28 +193,28 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "router":
-			runRouter(os.Args[2:])
+			fleet.RunRouter(os.Args[2:])
 			return
 		case "bootstrap":
-			runBootstrap(os.Args[2:])
+			fleet.RunBootstrap(os.Args[2:])
 			return
 		case "readopt":
-			runReadopt(os.Args[2:])
+			fleet.RunReadopt(os.Args[2:])
 			return
 		case "add-instance":
-			runAddInstance(os.Args[2:])
+			fleet.RunAddInstance(os.Args[2:])
 			return
 		case "mesh-seed":
-			runMeshSeed(os.Args[2:])
+			fleet.RunMeshSeed(os.Args[2:])
 			return
 		case "deploy":
-			runDeploy(os.Args[2:])
+			fleet.RunDeploy(os.Args[2:])
 			return
 		case "add-service":
-			runAddService(os.Args[2:])
+			fleet.RunAddService(os.Args[2:])
 			return
 		case "add-bot":
-			runAddBot(os.Args[2:])
+			fleet.RunAddBot(os.Args[2:])
 			return
 		case "bot":
 			bot.RunCmd(os.Args[2:])
@@ -230,7 +232,7 @@ func main() {
 			bot.RunCmd(os.Args[2:])
 			return
 		case "add-hooks":
-			runAddHooks(os.Args[2:])
+			fleet.RunAddHooks(os.Args[2:])
 			return
 		case "hooks":
 			hooks.RunCmd(os.Args[2:])
@@ -242,40 +244,40 @@ func main() {
 			fetch.RunCmd(os.Args[2:])
 			return
 		case "remove":
-			runRemove(os.Args[2:])
+			fleet.RunRemove(os.Args[2:])
 			return
 		case "instances":
-			runInstances(os.Args[2:])
+			fleet.RunInstances(os.Args[2:])
 			return
 		case "env":
-			runEnvCmd(os.Args[2:])
+			fleet.RunEnv(os.Args[2:])
 			return
 		case "hosts":
-			runHostsCmd(os.Args[2:])
+			fleet.RunHosts(os.Args[2:])
 			return
 		case "service":
-			runServiceCmd(os.Args[2:])
+			fleet.RunService(os.Args[2:])
 			return
 		case "hibernate":
-			runHibernate(os.Args[2:])
+			fleet.RunHibernate(os.Args[2:])
 			return
 		case "canary":
-			runCanary(os.Args[2:])
+			fleet.RunCanary(os.Args[2:])
 			return
 		case "reset":
-			runReset(os.Args[2:])
+			fleet.RunReset(os.Args[2:])
 			return
 		case "replication":
-			runReplication(os.Args[2:])
+			fleet.RunReplication(os.Args[2:])
 			return
 		case "relocate":
-			runRelocate(os.Args[2:])
+			fleet.RunRelocate(os.Args[2:])
 			return
 		case "admin-link":
-			runAdminLink(os.Args[2:])
+			fleet.RunAdminLink(os.Args[2:])
 			return
 		case "setup-invite":
-			runSetupInvite(os.Args[2:])
+			fleet.RunSetupInvite(os.Args[2:])
 			return
 		case "version":
 			// The build id compiled in via -ldflags "-X lchat/internal/buildinfo.Version=<id>".
@@ -284,25 +286,25 @@ func main() {
 			fmt.Println(buildinfo.Version)
 			return
 		case "stage":
-			runStage(os.Args[2:])
+			fleet.RunStage(os.Args[2:])
 			return
 		case "install":
-			runInstall(os.Args[2:])
+			fleet.RunInstall(os.Args[2:])
 			return
 		case "rollback":
-			runRollback(os.Args[2:])
+			fleet.RunRollback(os.Args[2:])
 			return
 		case "init-versions":
-			runInitVersions(os.Args[2:])
+			fleet.RunInitVersions(os.Args[2:])
 			return
 		case "release":
 			release.RunCmd(os.Args[2:])
 			return
 		case "update":
-			runUpdate(os.Args[2:])
+			fleet.RunUpdate(os.Args[2:])
 			return
 		case "controld":
-			runControld(os.Args[2:])
+			fleet.RunControld(os.Args[2:])
 			return
 		case "cloud":
 			cloud.RunCmd(os.Args[2:])
@@ -324,9 +326,9 @@ func main() {
 		checkSubcommand(os.Args[1])
 	}
 
-	addr := flag.String("addr", envOr("ADDR", ":1747"), "listen address (env: ADDR)")
-	socket := flag.String("socket", envOr("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr (env: LCHAT_SOCKET); how the router fronts an instance")
-	dbPath := flag.String("db", envOr("LCHAT_DB", "lchat.db"), "path to SQLite database file (env: LCHAT_DB)")
+	addr := flag.String("addr", envvar.Or("ADDR", ":1747"), "listen address (env: ADDR)")
+	socket := flag.String("socket", envvar.Or("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr (env: LCHAT_SOCKET); how the router fronts an instance")
+	dbPath := flag.String("db", envvar.Or("LCHAT_DB", "lchat.db"), "path to SQLite database file (env: LCHAT_DB)")
 	resetAdmin := flag.Bool("reset-admin", false, "generate a new admin token and print its link")
 	resetDB := flag.Bool("reset-db", false, "delete and recreate the database")
 	flag.Parse()
@@ -379,7 +381,7 @@ func main() {
 		blobQuota:   envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
 		meterURL:    strings.TrimSpace(os.Getenv("LCHAT_METER_URL")),
 		meterToken:  strings.TrimSpace(os.Getenv("LCHAT_METER_TOKEN")),
-		paidSeats:   envInt("LCHAT_PAID_SEATS", 0),
+		paidSeats:   envvar.Int("LCHAT_PAID_SEATS", 0),
 		dbPath:      *dbPath,
 		hooksBase:   strings.TrimRight(strings.TrimSpace(os.Getenv("LCHAT_HOOKS_BASE")), "/"),
 		appsDir:     strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
@@ -424,7 +426,7 @@ func main() {
 	// meter credential (self-hosted, local dev).
 	go s.runSpaceStatsReporter()
 
-	ln, where, err := listen(*addr, *socket)
+	ln, where, err := listener.Open(*addr, *socket)
 	if err != nil {
 		log.Fatalf("listen: %v", err)
 	}
@@ -455,11 +457,6 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(ctx)
 	hub.shutdown()
-}
-
-// listen opens the instance's TCP or unix-socket listener (internal/listener).
-func listen(addr, socketPath string) (net.Listener, string, error) {
-	return listener.Open(addr, socketPath)
 }
 
 // handler wires up all routes. It's a method so tests can exercise the full
@@ -783,7 +780,7 @@ func loadPages() (map[string][]byte, error) {
 
 // requestBase reconstructs the external scheme+host (e.g. "https://chat.paulca.com")
 // as the browser reached us. The router terminates TLS and proxies over a unix
-// socket, so the real scheme rides in X-Forwarded-Proto (SetXForwarded, router.go);
+// socket, so the real scheme rides in X-Forwarded-Proto (SetXForwarded, internal/fleet/router.go);
 // prod is always TLS, so default to https when unproxied.
 func requestBase(r *http.Request) string {
 	scheme := "https"
@@ -968,7 +965,7 @@ func frontendVersion() string {
 // `build` is the compiled-in id `lchat deploy --version` health-checks against, so
 // a deploy can confirm the intended binary is actually the one now serving.
 func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"version": s.version, "build": buildinfo.Version})
+	httpjson.Write(w, http.StatusOK, map[string]any{"version": s.version, "build": buildinfo.Version})
 }
 
 // getHealthz is the platform liveness probe: 200 and nothing else. The CARLOS
@@ -1015,10 +1012,10 @@ func loadChangelog() []ChangelogEntry {
 // endpoint; the announcer bot reads it with its own device token.
 func (s *Server) getChangelog(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": s.changelog})
+	httpjson.Write(w, http.StatusOK, map[string]any{"entries": s.changelog})
 }
 
 // getAppGuide serves the embedded mini-app authoring guide as markdown. See the
@@ -1026,7 +1023,7 @@ func (s *Server) getChangelog(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getAppGuide(w http.ResponseWriter, r *http.Request) {
 	b, err := appGuideFS.ReadFile("docs/building-apps.md")
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "guide unavailable")
+		httpjson.Error(w, http.StatusInternalServerError, "guide unavailable")
 		return
 	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
@@ -1047,7 +1044,7 @@ func (s *Server) getMemberAppGuide(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := appGuideFS.ReadFile("docs/building-member-apps.md")
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "guide unavailable")
+		httpjson.Error(w, http.StatusInternalServerError, "guide unavailable")
 		return
 	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
@@ -1060,7 +1057,7 @@ func (s *Server) getMemberAppGuide(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getAppChecker(w http.ResponseWriter, r *http.Request) {
 	b, err := appGuideFS.ReadFile("tools/check-app.mjs")
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "checker unavailable")
+		httpjson.Error(w, http.StatusInternalServerError, "checker unavailable")
 		return
 	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
@@ -1072,7 +1069,7 @@ func (s *Server) getAppChecker(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	q := r.URL.Query()
@@ -1080,7 +1077,7 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	threadID := q.Get("thread")
 	userID, _ := s.db.deviceTokenUser(token)
 	if threadID == "" || !s.db.threadMember(threadID, userID) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	limit := 100
@@ -1102,10 +1099,10 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 		msgs, err = s.db.messagesAfter(threadID, after, limit)
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+	httpjson.Write(w, http.StatusOK, map[string]any{"messages": msgs})
 }
 
 // postMessage is a non-WebSocket doorway to the exact same path as the "msg"
@@ -1120,7 +1117,7 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	// Cap the body before decoding so a valid-token holder can't force a huge
@@ -1132,12 +1129,12 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		Blob     string `json:"blob"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	// Same guards as the WebSocket "msg" case: non-empty, within the blob cap.
 	if body.Blob == "" || len(body.Blob) > maxBlobBytes {
-		httpError(w, http.StatusBadRequest, "missing or oversized blob")
+		httpjson.Error(w, http.StatusBadRequest, "missing or oversized blob")
 		return
 	}
 	// Thread-scoped like every other write: the poster must be a member of the
@@ -1145,30 +1142,30 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	// WebSocket "msg" case.
 	userID, _ := s.db.deviceTokenUser(token)
 	if body.ThreadID == "" || !s.db.threadMember(body.ThreadID, userID) {
-		httpError(w, http.StatusForbidden, "not a member of that thread")
+		httpjson.Error(w, http.StatusForbidden, "not a member of that thread")
 		return
 	}
 	// Same closed-DM gate as the WebSocket "msg" case (issue #578).
 	if closed, _ := s.db.dmClosed(body.ThreadID); closed {
-		httpError(w, http.StatusForbidden, "conversation closed")
+		httpjson.Error(w, http.StatusForbidden, "conversation closed")
 		return
 	}
 	// Same content-blind message brake as the WebSocket case (issue #578).
 	if s.db.userRole(userID) != "admin" && !s.brake().messages.Allow(userID) {
-		httpError(w, http.StatusTooManyRequests, "sending too fast — give it a moment")
+		httpjson.Error(w, http.StatusTooManyRequests, "sending too fast — give it a moment")
 		return
 	}
 	m, err := s.db.insertMessage(body.ThreadID, body.Blob, userID)
 	if err != nil {
 		log.Println("insert message:", err)
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: body.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 	s.broadcastToThread(body.ThreadID, out)
 	// Notify the thread's other members (not the poster), best-effort, async.
 	go s.pushNewMessage(m.Blob, body.ThreadID, token, m.ID, m.CreatedAt)
-	writeJSON(w, http.StatusOK, m)
+	httpjson.Write(w, http.StatusOK, m)
 }
 
 // brake returns the rate-limit set, creating it on first use — test servers
@@ -1203,24 +1200,24 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 		BindMac string `json:"bind_mac"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	if len(body.BindMac) > 200 {
-		httpError(w, http.StatusBadRequest, "bad bind mac")
+		httpjson.Error(w, http.StatusBadRequest, "bad bind mac")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	if body.PublicKey == "" || len(body.PublicKey) > 500 {
-		httpError(w, http.StatusBadRequest, "bad public key")
+		httpjson.Error(w, http.StatusBadRequest, "bad public key")
 		return
 	}
 	// A user's public key is set once, on first join. Refuse to overwrite it with a
@@ -1230,16 +1227,16 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	// A banned key can't re-register (issue #578) — this one gate covers every
 	// invite path, because a member only becomes real once their key does.
 	if s.db.keyBanned(body.PublicKey) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	firstKey := s.db.userPublicKey(uid) == ""
 	if cur := s.db.userPublicKey(uid); cur != "" && cur != body.PublicKey {
-		httpError(w, http.StatusConflict, "public key already registered")
+		httpjson.Error(w, http.StatusConflict, "public key already registered")
 		return
 	}
 	if err := s.db.setUserPublicKey(uid, body.PublicKey, body.BindMac); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// A fresh joiner is only NOW a keyed member — tell open tabs so the inviter's
@@ -1255,7 +1252,7 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 			s.prodTierHolders(tid, uid)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // getRoster returns the caller's connections — themselves plus everyone they
@@ -1265,12 +1262,12 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"roster": []RosterEntry{}})
+		httpjson.Write(w, http.StatusOK, map[string]any{"roster": []RosterEntry{}})
 		return
 	}
 	// Admin-vetted bots (agents in the Helpers catalog) see the full joined
@@ -1285,11 +1282,11 @@ func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 		entries, err = s.db.connections(uid)
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	s.stampPresence(entries)
-	writeJSON(w, http.StatusOK, map[string]any{"roster": entries})
+	httpjson.Write(w, http.StatusOK, map[string]any{"roster": entries})
 }
 
 // getMe reports facts about the caller's own account — how many devices they
@@ -1308,12 +1305,12 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 	}
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"device_count": 0})
+		httpjson.Write(w, http.StatusOK, map[string]any{"device_count": 0})
 		return
 	}
 	pinned, _ := s.db.userPresenceInfo(uid)
@@ -1334,7 +1331,7 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 	}
 	// DM privacy (issue #578): what the caller's own settings toggle reflects.
 	me["dm_privacy"] = s.db.userDMPrivacy(uid)
-	writeJSON(w, http.StatusOK, me)
+	httpjson.Write(w, http.StatusOK, me)
 }
 
 // signout revokes the caller's own device token (sign out on this device) and drops
@@ -1344,39 +1341,39 @@ func (s *Server) signout(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	// Token-gate like every data endpoint; an unknown token has nothing to revoke, so
 	// treat it as already signed out (idempotent) rather than acting on it.
 	if !s.tokenOK(body.Token) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	_ = s.db.deleteDeviceToken(body.Token)
 	_ = s.db.deleteSubscriptionsForToken(body.Token)
 	_ = s.db.deleteAPNsTokensForToken(body.Token)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // getThreads returns the caller's threads, each with their wrapped key + members.
 func (s *Server) getThreads(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"threads": []Thread{}})
+		httpjson.Write(w, http.StatusOK, map[string]any{"threads": []Thread{}})
 		return
 	}
 	ts, err := s.db.threadsForUser(uid)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"threads": ts})
+	httpjson.Write(w, http.StatusOK, map[string]any{"threads": ts})
 }
 
 // postThread creates a DM, group, or self thread. The browser generates the
@@ -1394,49 +1391,49 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		OpenTier   string            `json:"open_tier"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	if body.Kind != "self" && body.Kind != "dm" && body.Kind != "group" {
-		httpError(w, http.StatusBadRequest, "bad kind")
+		httpjson.Error(w, http.StatusBadRequest, "bad kind")
 		return
 	}
 	if (body.Kind == "self" && len(body.Members) != 1) ||
 		(body.Kind == "dm" && len(body.Members) != 2) ||
 		(body.Kind == "group" && len(body.Members) < 1) {
-		httpError(w, http.StatusBadRequest, "bad member count")
+		httpjson.Error(w, http.StatusBadRequest, "bad member count")
 		return
 	}
 	// Open community groups: group-only, and the client must supply open_key —
 	// the thread key encrypted under the instance key (opaque to the server) —
 	// so any member can later discover, decrypt, and self-join.
 	if body.Visibility != "" && body.Visibility != "invite" && body.Visibility != "open" {
-		httpError(w, http.StatusBadRequest, "bad visibility")
+		httpjson.Error(w, http.StatusBadRequest, "bad visibility")
 		return
 	}
 	open := body.Visibility == "open"
 	if open && body.Kind != "group" {
-		httpError(w, http.StatusBadRequest, "only groups can be open")
+		httpjson.Error(w, http.StatusBadRequest, "only groups can be open")
 		return
 	}
 	if (open && (body.OpenKey == "" || len(body.OpenKey) > 4096)) || (!open && body.OpenKey != "") {
-		httpError(w, http.StatusBadRequest, "bad open key")
+		httpjson.Error(w, http.StatusBadRequest, "bad open key")
 		return
 	}
 	// A level gate rides only on open groups, and only a member of that level
 	// can set it — they wrapped open_key under the level's key, which only
 	// members hold (the server can verify membership, not the wrap itself).
 	if body.OpenTier != "" && (!open || !s.db.tierExists(body.OpenTier) || !s.db.tierMember(body.OpenTier, uid)) {
-		httpError(w, http.StatusBadRequest, "bad access level")
+		httpjson.Error(w, http.StatusBadRequest, "bad access level")
 		return
 	}
 	inSet := false
@@ -1444,7 +1441,7 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		// An open group's members may omit their per-member wrap — the key
 		// reaches everyone via open_key instead.
 		if (m.Wrapped == "" && !open) || len(m.Wrapped) > 4096 || !s.db.userExists(m.UserID) {
-			httpError(w, http.StatusBadRequest, "bad member")
+			httpjson.Error(w, http.StatusBadRequest, "bad member")
 			return
 		}
 		if m.UserID == uid {
@@ -1452,7 +1449,7 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !inSet {
-		httpError(w, http.StatusForbidden, "must include yourself")
+		httpjson.Error(w, http.StatusForbidden, "must include yourself")
 		return
 	}
 	// DM dedupe: one thread per pair.
@@ -1462,26 +1459,26 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 			other = body.Members[1].UserID
 		}
 		if existing, found, _ := s.db.dmThreadFor(uid, other); found {
-			writeJSON(w, http.StatusOK, map[string]any{"thread_id": existing, "existing": true})
+			httpjson.Write(w, http.StatusOK, map[string]any{"thread_id": existing, "existing": true})
 			return
 		}
 		// DM privacy (issue #578): a NEW DM respects the other person's door.
 		// An existing conversation (above) is untouched — the setting governs
 		// opening contact, not history.
 		if !s.dmAllowed(uid, other) {
-			httpError(w, http.StatusForbidden, "dms closed")
+			httpjson.Error(w, http.StatusForbidden, "dms closed")
 			return
 		}
 		// The mass-DM brake (issue #578): fresh members get the tighter
 		// first-day bucket — the classic spam-join opens DMs immediately.
 		if s.db.userRole(uid) != "admin" && !s.db.isAgent(uid) && !s.allowDM(uid, s.db.userCreatedAt(uid)) {
-			httpError(w, http.StatusTooManyRequests, "opening chats too fast — give it a moment")
+			httpjson.Error(w, http.StatusTooManyRequests, "opening chats too fast — give it a moment")
 			return
 		}
 	}
 	id, err := s.db.createThreadVis(body.Kind, body.NameBlob, body.Members, body.Visibility, body.OpenKey, body.OpenTier)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if body.Kind == "dm" {
@@ -1495,14 +1492,14 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.recordDMPair(uid, other, id); err != nil {
 			if existing, found, _ := s.db.dmThreadFor(uid, other); found {
 				_ = s.db.deleteThread(id)
-				writeJSON(w, http.StatusOK, map[string]any{"thread_id": existing, "existing": true})
+				httpjson.Write(w, http.StatusOK, map[string]any{"thread_id": existing, "existing": true})
 				return
 			}
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"thread_id": id})
+	httpjson.Write(w, http.StatusOK, map[string]any{"thread_id": id})
 }
 
 // getOpenThreads lists the community directory: every open group, joined or
@@ -1512,20 +1509,20 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getOpenThreads(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"threads": []OpenThread{}})
+		httpjson.Write(w, http.StatusOK, map[string]any{"threads": []OpenThread{}})
 		return
 	}
 	ts, err := s.db.openThreads(uid)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"threads": ts})
+	httpjson.Write(w, http.StatusOK, map[string]any{"threads": ts})
 }
 
 // postThreadJoin self-serve-joins the caller to an open group. No key material
@@ -1536,27 +1533,27 @@ func (s *Server) postThreadJoin(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	if err := s.db.joinOpenThread(r.PathValue("id"), uid); err != nil {
 		if errors.Is(err, errNotOpen) {
-			httpError(w, http.StatusForbidden, "not an open group")
+			httpjson.Error(w, http.StatusForbidden, "not an open group")
 			return
 		}
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadVisibility opens or closes a group for discovery. Any member may
@@ -1573,30 +1570,30 @@ func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
 		OpenTier   string `json:"open_tier"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	if s.db.threadKind(threadID) != "group" {
-		httpError(w, http.StatusBadRequest, "only groups can be open")
+		httpjson.Error(w, http.StatusBadRequest, "only groups can be open")
 		return
 	}
 	open := body.Visibility == "open"
 	if body.Visibility != "invite" && !open {
-		httpError(w, http.StatusBadRequest, "bad visibility")
+		httpjson.Error(w, http.StatusBadRequest, "bad visibility")
 		return
 	}
 	hasKey, curTier := s.db.threadOpenInfo(threadID)
@@ -1605,7 +1602,7 @@ func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
 	// wrap-key holders could reopen, while any member could close.
 	if (open && !hasKey && (body.OpenKey == "" || len(body.OpenKey) > 4096)) ||
 		len(body.OpenKey) > 4096 || (!open && body.OpenKey != "") {
-		httpError(w, http.StatusBadRequest, "bad open key")
+		httpjson.Error(w, http.StatusBadRequest, "bad open key")
 		return
 	}
 	// A NEW gate needs its setter to be in the level (they wrapped open_key
@@ -1613,21 +1610,21 @@ func (s *Server) postThreadVisibility(w http.ResponseWriter, r *http.Request) {
 	// gate on reopen moves no key material, so it needs no such check.
 	if body.OpenTier != "" && body.OpenTier != curTier &&
 		(!open || !s.db.tierExists(body.OpenTier) || !s.db.tierMember(body.OpenTier, uid)) {
-		httpError(w, http.StatusBadRequest, "bad access level")
+		httpjson.Error(w, http.StatusBadRequest, "bad access level")
 		return
 	}
 	// The gate is fixed once an open_key exists (changing it would need the
 	// rekey the never-overwrite rule forbids) — refuse loudly rather than
 	// letting a caller believe the gate moved.
 	if open && hasKey && body.OpenTier != curTier {
-		httpError(w, http.StatusBadRequest, "access level is fixed once a group has opened")
+		httpjson.Error(w, http.StatusBadRequest, "access level is fixed once a group has opened")
 		return
 	}
 	if err := s.db.setThreadVisibility(threadID, body.Visibility, body.OpenKey, body.OpenTier); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadDefault flags an open group as joined-by-default for new members
@@ -1641,38 +1638,38 @@ func (s *Server) postThreadDefault(w http.ResponseWriter, r *http.Request) {
 		Default bool   `json:"default"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok || s.db.userRole(uid) != "admin" {
-		httpError(w, http.StatusForbidden, "admins only")
+		httpjson.Error(w, http.StatusForbidden, "admins only")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	if body.Default && !s.db.threadIsOpen(threadID) {
-		httpError(w, http.StatusBadRequest, "only open groups can be default")
+		httpjson.Error(w, http.StatusBadRequest, "only open groups can be default")
 		return
 	}
 	// The default sweep deliberately skips level-gated groups (a newcomer
 	// holds no level yet) — refuse the flag rather than save-and-ignore it.
 	if _, gate := s.db.threadOpenInfo(threadID); body.Default && gate != "" {
-		httpError(w, http.StatusBadRequest, "limited groups can't be default")
+		httpjson.Error(w, http.StatusBadRequest, "limited groups can't be default")
 		return
 	}
 	if err := s.db.setThreadDefault(threadID, body.Default); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadMember adds an existing instance member to a thread the caller is in.
@@ -1684,38 +1681,38 @@ func (s *Server) postThreadMember(w http.ResponseWriter, r *http.Request) {
 		Wrapped string `json:"wrapped"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	// Only groups grow. Adding to a DM/self thread would break the one-thread-per-
 	// pair invariant (dm_pairs) and silently turn a 2-person DM into a 3-way thread.
 	if s.db.threadKind(threadID) != "group" {
-		httpError(w, http.StatusBadRequest, "can only add people to a group")
+		httpjson.Error(w, http.StatusBadRequest, "can only add people to a group")
 		return
 	}
 	if body.UserID == "" || !s.db.userExists(body.UserID) || body.Wrapped == "" || len(body.Wrapped) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad member")
+		httpjson.Error(w, http.StatusBadRequest, "bad member")
 		return
 	}
 	// A block cuts indirect contact too (issue #578): neither side can pull
 	// the other into a group. Same generic refusal as elsewhere — the add just
 	// doesn't work, with no hint of which mechanism said no.
 	if s.db.blockedEither(uid, body.UserID) {
-		httpError(w, http.StatusForbidden, "can't add this member")
+		httpjson.Error(w, http.StatusForbidden, "can't add this member")
 		return
 	}
 	// Adding an existing member is a no-op, checked here on purpose: a
@@ -1725,14 +1722,14 @@ func (s *Server) postThreadMember(w http.ResponseWriter, r *http.Request) {
 	// already exist). The one sanctioned fill-an-existing-member's-slot path
 	// is invite claiming, which writes the joiner's OWN wrap (claimKeyInvite).
 	if s.db.threadMember(threadID, body.UserID) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	if err := s.db.addThreadMember(threadID, body.UserID, body.Wrapped); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadName renames a thread (the group name is client-encrypted, so the
@@ -1743,35 +1740,35 @@ func (s *Server) postThreadName(w http.ResponseWriter, r *http.Request) {
 		NameBlob string `json:"name_blob"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok || len(body.NameBlob) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	// The space thread has no name to set (no sidebar row, no chat view) —
 	// with implicit membership every member would pass the gate above, so
 	// fence the write off rather than leave a pointless scribble surface.
 	if s.db.threadKind(threadID) == "space" {
-		httpError(w, http.StatusBadRequest, "the space thread has no name")
+		httpjson.Error(w, http.StatusBadRequest, "the space thread has no name")
 		return
 	}
 	if err := s.db.setThreadName(threadID, body.NameBlob); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // getInstanceKey returns the caller's wrapped instance key (if granted) plus the
@@ -1779,22 +1776,22 @@ func (s *Server) postThreadName(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getInstanceKey(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"wrapped": "", "have": []string{}})
+		httpjson.Write(w, http.StatusOK, map[string]any{"wrapped": "", "have": []string{}})
 		return
 	}
 	wrapped, _, err := s.db.instanceKeyFor(uid)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	have, err := s.db.instanceKeyHolders()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	out := map[string]any{"wrapped": wrapped, "have": have}
@@ -1814,13 +1811,13 @@ func (s *Server) getInstanceKey(w http.ResponseWriter, r *http.Request) {
 		}
 		lastActive, err := s.db.lastReadActivity(have)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 		out["holders_online"] = online
 		out["holders_last_active"] = lastActive
 	}
-	writeJSON(w, http.StatusOK, out)
+	httpjson.Write(w, http.StatusOK, out)
 }
 
 // resetInstanceKeyHandler is the break-glass for an orphaned instance key
@@ -1832,10 +1829,10 @@ func (s *Server) resetInstanceKeyHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.db.resetInstanceKey(); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postInstanceKey stores the (server-blind) instance key wrapped to one or more
@@ -1846,15 +1843,15 @@ func (s *Server) postInstanceKey(w http.ResponseWriter, r *http.Request) {
 		Grants []ThreadMemberKey `json:"grants"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	if _, ok := s.db.deviceTokenUser(body.Token); !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	granted := map[string]bool{}
@@ -1863,7 +1860,7 @@ func (s *Server) postInstanceKey(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := s.db.grantInstanceKey(g.UserID, g.Wrapped); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 		granted[g.UserID] = true
@@ -1875,7 +1872,7 @@ func (s *Server) postInstanceKey(w http.ResponseWriter, r *http.Request) {
 		out, _ := json.Marshal(map[string]any{"type": "instance_key_granted"})
 		s.hub.broadcast <- outbound{members: granted, data: out}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // nudgeInstanceKey is called by a member who holds no copy of the instance key. It
@@ -1886,7 +1883,7 @@ func (s *Server) postInstanceKey(w http.ResponseWriter, r *http.Request) {
 func (s *Server) nudgeInstanceKey(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	// Carry who's asking and their public key: a holder's own roster view
@@ -1901,7 +1898,7 @@ func (s *Server) nudgeInstanceKey(w http.ResponseWriter, r *http.Request) {
 	}
 	out, _ := json.Marshal(msg)
 	s.hub.broadcast <- outbound{data: out} // members:nil → everyone
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // adminTiers lists the access levels for the admin console's cohort picker
@@ -1913,10 +1910,10 @@ func (s *Server) adminTiers(w http.ResponseWriter, r *http.Request) {
 	}
 	ts, err := s.db.listTiers("", true)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tiers": ts})
+	httpjson.Write(w, http.StatusOK, map[string]any{"tiers": ts})
 }
 
 // ---- tiers ----------------------------------------------------------------
@@ -1930,12 +1927,12 @@ func (s *Server) adminTiers(w http.ResponseWriter, r *http.Request) {
 // false) after writing the error when the gate fails.
 func (s *Server) tierAdmin(w http.ResponseWriter, token string) (string, bool) {
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return "", false
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok || s.db.userRole(uid) != "admin" {
-		httpError(w, http.StatusForbidden, "admins only")
+		httpjson.Error(w, http.StatusForbidden, "admins only")
 		return "", false
 	}
 	return uid, true
@@ -1946,20 +1943,20 @@ func (s *Server) tierAdmin(w http.ResponseWriter, token string) (string, bool) {
 func (s *Server) getTiers(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"tiers": []Tier{}})
+		httpjson.Write(w, http.StatusOK, map[string]any{"tiers": []Tier{}})
 		return
 	}
 	ts, err := s.db.listTiers(uid, s.db.userRole(uid) == "admin")
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tiers": ts})
+	httpjson.Write(w, http.StatusOK, map[string]any{"tiers": ts})
 }
 
 func (s *Server) postTier(w http.ResponseWriter, r *http.Request) {
@@ -1968,7 +1965,7 @@ func (s *Server) postTier(w http.ResponseWriter, r *http.Request) {
 		Name  string `json:"name"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if _, ok := s.tierAdmin(w, body.Token); !ok {
@@ -1976,15 +1973,15 @@ func (s *Server) postTier(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimSpace(body.Name)
 	if name == "" || utf8.RuneCountInString(name) > 60 {
-		httpError(w, http.StatusBadRequest, "bad name")
+		httpjson.Error(w, http.StatusBadRequest, "bad name")
 		return
 	}
 	id, err := s.db.createTier(name)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+	httpjson.Write(w, http.StatusOK, map[string]any{"id": id})
 }
 
 func (s *Server) deleteTierHandler(w http.ResponseWriter, r *http.Request) {
@@ -1992,7 +1989,7 @@ func (s *Server) deleteTierHandler(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if _, ok := s.tierAdmin(w, body.Token); !ok {
@@ -2003,14 +2000,14 @@ func (s *Server) deleteTierHandler(w http.ResponseWriter, r *http.Request) {
 	// are wrapped under it forever, and for self-serve joiners that wrap is
 	// their only key source (see deleteTier's comment).
 	if n := s.db.tierGatesThreads(id); n > 0 {
-		httpError(w, http.StatusConflict, "this level still limits groups")
+		httpjson.Error(w, http.StatusConflict, "this level still limits groups")
 		return
 	}
 	if err := s.db.deleteTier(id); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postTierMember assigns a member to a tier ('admin' source). The prod fans
@@ -2023,7 +2020,7 @@ func (s *Server) postTierMember(w http.ResponseWriter, r *http.Request) {
 		UserID string `json:"user_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if _, ok := s.tierAdmin(w, body.Token); !ok {
@@ -2031,16 +2028,16 @@ func (s *Server) postTierMember(w http.ResponseWriter, r *http.Request) {
 	}
 	tierID := r.PathValue("id")
 	if !s.db.tierExists(tierID) || !s.db.userExists(body.UserID) {
-		httpError(w, http.StatusBadRequest, "bad tier or member")
+		httpjson.Error(w, http.StatusBadRequest, "bad tier or member")
 		return
 	}
 	if err := s.db.assignTier(tierID, body.UserID, "admin"); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	s.prodTierHolders(tierID, body.UserID)
 	s.prodTiersChanged(body.UserID)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) postTierRemove(w http.ResponseWriter, r *http.Request) {
@@ -2049,7 +2046,7 @@ func (s *Server) postTierRemove(w http.ResponseWriter, r *http.Request) {
 		UserID string `json:"user_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	uid, ok := s.tierAdmin(w, body.Token)
@@ -2057,14 +2054,14 @@ func (s *Server) postTierRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.unassignTier(r.PathValue("id"), body.UserID); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Taking an access level away is a moderation-grade action (the "demote"
 	// rung on the ladder, issue #578) — record it.
 	s.db.addAudit(uid, "level.removed", body.UserID, "", "", r.PathValue("id"))
 	s.prodTiersChanged(body.UserID)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postTierKeys stores wrapped tier-key copies. Two callers are legitimate:
@@ -2078,21 +2075,21 @@ func (s *Server) postTierKeys(w http.ResponseWriter, r *http.Request) {
 		Grants []ThreadMemberKey `json:"grants"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	tierID := r.PathValue("id")
 	if !s.db.tierExists(tierID) {
-		httpError(w, http.StatusBadRequest, "no such tier")
+		httpjson.Error(w, http.StatusBadRequest, "no such tier")
 		return
 	}
 	valid := []ThreadMemberKey{}
@@ -2109,15 +2106,15 @@ func (s *Server) postTierKeys(w http.ResponseWriter, r *http.Request) {
 		// minters serialize on key_minted, exactly one key ever enters a
 		// level. The loser gets 409 and must reload (never install its key).
 		if s.db.userRole(uid) != "admin" {
-			httpError(w, http.StatusForbidden, "admins only")
+			httpjson.Error(w, http.StatusForbidden, "admins only")
 			return
 		}
 		if err := s.db.mintTierKeys(tierID, valid); err != nil {
 			if errors.Is(err, errAlreadyMinted) {
-				httpError(w, http.StatusConflict, "already minted")
+				httpjson.Error(w, http.StatusConflict, "already minted")
 				return
 			}
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	} else if s.db.tierKeyCount(tierID) == 0 {
@@ -2125,16 +2122,16 @@ func (s *Server) postTierKeys(w http.ResponseWriter, r *http.Request) {
 		// Refuse loudly instead of silently minting a second key that would
 		// seal every group gated under the first: the honest path is to
 		// delete this level and create a fresh one.
-		httpError(w, http.StatusGone, "this level's key is lost — delete the level and create a new one")
+		httpjson.Error(w, http.StatusGone, "this level's key is lost — delete the level and create a new one")
 		return
 	} else {
 		if !s.db.tierHolder(tierID, uid) {
-			httpError(w, http.StatusForbidden, "not a key holder")
+			httpjson.Error(w, http.StatusForbidden, "not a key holder")
 			return
 		}
 		for _, g := range valid {
 			if err := s.db.grantTierKey(tierID, g.UserID, g.Wrapped); err != nil {
-				httpError(w, http.StatusInternalServerError, "db error")
+				httpjson.Error(w, http.StatusInternalServerError, "db error")
 				return
 			}
 		}
@@ -2143,7 +2140,7 @@ func (s *Server) postTierKeys(w http.ResponseWriter, r *http.Request) {
 		out, _ := json.Marshal(map[string]any{"type": "tier_key_granted", "tier_id": tierID})
 		s.hub.broadcast <- outbound{members: granted, data: out}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // nudgeTierKey: a tier member with no key copy asks for one. Unlike the
@@ -2154,25 +2151,25 @@ func (s *Server) nudgeTierKey(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	tierID := r.PathValue("id")
 	if !s.db.tierMember(tierID, uid) {
-		httpError(w, http.StatusForbidden, "not in this tier")
+		httpjson.Error(w, http.StatusForbidden, "not in this tier")
 		return
 	}
 	s.prodTierHolders(tierID, uid)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postTierPolicy sets a level's visibility policy — admin-gated (it's space
@@ -2183,25 +2180,25 @@ func (s *Server) postTierPolicy(w http.ResponseWriter, r *http.Request) {
 		Policy string `json:"policy"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if _, ok := s.tierAdmin(w, body.Token); !ok {
 		return
 	}
 	if body.Policy != "shown" && body.Policy != "hidden" && body.Policy != "user" {
-		httpError(w, http.StatusBadRequest, "bad policy")
+		httpjson.Error(w, http.StatusBadRequest, "bad policy")
 		return
 	}
 	if !s.db.tierExists(r.PathValue("id")) {
-		httpError(w, http.StatusBadRequest, "no such level")
+		httpjson.Error(w, http.StatusBadRequest, "no such level")
 		return
 	}
 	if err := s.db.setTierVisibility(r.PathValue("id"), body.Policy); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postTierShow is a member's own show/hide choice for a level they're in —
@@ -2213,27 +2210,27 @@ func (s *Server) postTierShow(w http.ResponseWriter, r *http.Request) {
 		Show  bool   `json:"show"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	if !s.db.tierMember(r.PathValue("id"), uid) {
-		httpError(w, http.StatusForbidden, "not in this level")
+		httpjson.Error(w, http.StatusForbidden, "not in this level")
 		return
 	}
 	if err := s.db.setUserTierVisible(r.PathValue("id"), uid, body.Show); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // prodTierHolders tells current key holders that userID needs the tier key
@@ -2278,25 +2275,25 @@ func (s *Server) postLabel(w http.ResponseWriter, r *http.Request) {
 		LabelBlob string `json:"label_blob"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok || body.LabelBlob == "" || len(body.LabelBlob) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if err := s.db.setUserLabelBlob(uid, body.LabelBlob); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	out, _ := json.Marshal(map[string]any{"type": "label", "user_id": uid, "label_blob": body.LabelBlob})
 	s.hub.broadcast <- outbound{data: out}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postLabelBackfill seals another member's LEGACY plaintext label under the
@@ -2318,27 +2315,27 @@ func (s *Server) postLabelBackfill(w http.ResponseWriter, r *http.Request) {
 		LabelBlob string `json:"label_blob"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	if body.UserID == "" || body.LabelBlob == "" || len(body.LabelBlob) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	filled, err := s.db.backfillUserLabelBlob(body.UserID, body.LabelBlob)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if filled {
 		out, _ := json.Marshal(map[string]any{"type": "label", "user_id": body.UserID, "label_blob": body.LabelBlob})
 		s.hub.broadcast <- outbound{data: out}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "filled": filled})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "filled": filled})
 }
 
 // postAvatar sets the caller's profile photo (an encrypted blob id, or "" to clear).
@@ -2351,27 +2348,27 @@ func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
 		AltBlob string `json:"alt_blob"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok || len(body.BlobID) > 200 || len(body.AltBlob) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if err := s.db.setAvatar(uid, body.BlobID, body.AltBlob); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Tell every connected client to refresh this user's avatar (profile photos
 	// are instance-wide). members:nil → broadcast to everyone.
 	out, _ := json.Marshal(map[string]any{"type": "avatar", "user_id": uid, "blob_id": body.BlobID, "alt_blob": body.AltBlob})
 	s.hub.broadcast <- outbound{data: out}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postDescription sets the caller's own "about me" text, encrypted under the
@@ -2382,25 +2379,25 @@ func (s *Server) postDescription(w http.ResponseWriter, r *http.Request) {
 		DescriptionBlob string `json:"description_blob"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok || len(body.DescriptionBlob) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if err := s.db.setUserDescriptionBlob(uid, body.DescriptionBlob); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	out, _ := json.Marshal(map[string]any{"type": "description", "user_id": uid, "description_blob": body.DescriptionBlob})
 	s.hub.broadcast <- outbound{data: out}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // The caller's per-viewer name overrides (issue #577): one blob holding every
@@ -2411,20 +2408,20 @@ func (s *Server) postDescription(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getNicknames(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	blob, version, err := s.db.userNicknamesBlob(uid)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nicknames_blob": blob, "version": version})
+	httpjson.Write(w, http.StatusOK, map[string]any{"nicknames_blob": blob, "version": version})
 }
 
 func (s *Server) postNicknames(w http.ResponseWriter, r *http.Request) {
@@ -2437,11 +2434,11 @@ func (s *Server) postNicknames(w http.ResponseWriter, r *http.Request) {
 		Version *int64 `json:"version"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
@@ -2449,7 +2446,7 @@ func (s *Server) postNicknames(w http.ResponseWriter, r *http.Request) {
 	// members with room to spare (the description's 4 KiB is one field, this
 	// blob is a whole map).
 	if !ok || len(body.NicknamesBlob) > 64*1024 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	base := int64(-1)
@@ -2458,16 +2455,16 @@ func (s *Server) postNicknames(w http.ResponseWriter, r *http.Request) {
 	}
 	version, wrote, err := s.db.setUserNicknamesBlob(uid, body.NicknamesBlob, base)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !wrote {
 		// Another device wrote since the caller's read — 409 with where the
 		// row is now, so it can re-read, replay its queued ops, and retry.
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "version conflict", "version": version})
+		httpjson.Write(w, http.StatusConflict, map[string]any{"error": "version conflict", "version": version})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "version": version})
 }
 
 // The caller's private moderation preferences (muted people, for now): one
@@ -2477,20 +2474,20 @@ func (s *Server) postNicknames(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getPrefs(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	blob, version, err := s.db.userPrefsBlob(uid)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"prefs_blob": blob, "version": version})
+	httpjson.Write(w, http.StatusOK, map[string]any{"prefs_blob": blob, "version": version})
 }
 
 func (s *Server) postPrefs(w http.ResponseWriter, r *http.Request) {
@@ -2502,18 +2499,18 @@ func (s *Server) postPrefs(w http.ResponseWriter, r *http.Request) {
 		Version *int64 `json:"version"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	// A muted-people set is one sealed entry per person (~100 bytes each);
 	// 64 KiB is the same generous ceiling the nicknames blob uses.
 	if !ok || len(body.PrefsBlob) > 64*1024 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	base := int64(-1)
@@ -2522,14 +2519,14 @@ func (s *Server) postPrefs(w http.ResponseWriter, r *http.Request) {
 	}
 	version, wrote, err := s.db.setUserPrefsBlob(uid, body.PrefsBlob, base)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !wrote {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "version conflict", "version": version})
+		httpjson.Write(w, http.StatusConflict, map[string]any{"error": "version conflict", "version": version})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "version": version})
 }
 
 // postGroupDescription sets the space's description (admin only — the space's
@@ -2547,19 +2544,19 @@ func (s *Server) postGroupDescription(w http.ResponseWriter, r *http.Request) {
 		Description string `json:"description"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	desc := strings.TrimSpace(body.Description)
 	if len(desc) > 1000 { // ~500 chars even in multi-byte scripts
-		httpError(w, http.StatusBadRequest, "too long")
+		httpjson.Error(w, http.StatusBadRequest, "too long")
 		return
 	}
 	if err := s.db.setGroupDescription(desc); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "description": desc})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "description": desc})
 }
 
 // postThreadAvatar sets a group's photo (an encrypted blob id). Any member may.
@@ -2569,37 +2566,37 @@ func (s *Server) postThreadAvatar(w http.ResponseWriter, r *http.Request) {
 		BlobID string `json:"blob_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok || len(body.BlobID) > 200 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	// Same fence as postThreadName: the space thread renders nowhere, so a
 	// photo on it is only a scribble surface implicit membership would open.
 	if s.db.threadKind(threadID) == "space" {
-		httpError(w, http.StatusBadRequest, "the space thread has no photo")
+		httpjson.Error(w, http.StatusBadRequest, "the space thread has no photo")
 		return
 	}
 	if err := s.db.setThreadAvatar(threadID, body.BlobID); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Refresh the group photo for the thread's members (only they can see it).
 	out, _ := json.Marshal(map[string]any{"type": "thread_avatar", "thread_id": threadID, "blob_id": body.BlobID})
 	s.broadcastToThread(threadID, out)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadLeave removes the caller from a thread.
@@ -2608,23 +2605,23 @@ func (s *Server) postThreadLeave(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	if err := s.db.removeThreadMember(r.PathValue("id"), uid); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadHidden closes (hidden=true) or reopens (hidden=false) a chat for the
@@ -2636,28 +2633,28 @@ func (s *Server) postThreadHidden(w http.ResponseWriter, r *http.Request) {
 		Hidden bool   `json:"hidden"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	if err := s.db.setThreadHidden(uid, threadID, body.Hidden); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadPinned pins (pinned=true) or unpins (pinned=false) a chat for the
@@ -2669,29 +2666,29 @@ func (s *Server) postThreadPinned(w http.ResponseWriter, r *http.Request) {
 		Pinned bool   `json:"pinned"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	if err := s.db.setThreadPinned(uid, threadID, body.Pinned); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	s.broadcastPinnedChanged(uid)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // dmAllowed says whether `from` may open a NEW DM with `to`. Admins and bots
@@ -2721,16 +2718,16 @@ func (s *Server) postDMPrivacy(w http.ResponseWriter, r *http.Request) {
 		DMPrivacy string `json:"dm_privacy"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	v := body.DMPrivacy
@@ -2738,34 +2735,34 @@ func (s *Server) postDMPrivacy(w http.ResponseWriter, r *http.Request) {
 		v = "" // the default, stored lean
 	}
 	if v != "" && v != "nobody" {
-		httpError(w, http.StatusBadRequest, "bad dm_privacy")
+		httpjson.Error(w, http.StatusBadRequest, "bad dm_privacy")
 		return
 	}
 	if err := s.db.setUserDMPrivacy(uid, v); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dm_privacy": v})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "dm_privacy": v})
 }
 
 // getBlocks lists who the caller has blocked — their own list only.
 func (s *Server) getBlocks(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	list, err := s.db.blocksOf(uid)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"blocked": list})
+	httpjson.Write(w, http.StatusOK, map[string]any{"blocked": list})
 }
 
 // postBlock blocks a member (issue #578): records the no-new-contact rule and
@@ -2778,24 +2775,24 @@ func (s *Server) postBlock(w http.ResponseWriter, r *http.Request) {
 		UserID string `json:"user_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	if body.UserID == "" || body.UserID == uid || !s.db.userExists(body.UserID) {
-		httpError(w, http.StatusBadRequest, "bad user_id")
+		httpjson.Error(w, http.StatusBadRequest, "bad user_id")
 		return
 	}
 	if err := s.db.setBlocked(uid, body.UserID, true); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Block implies the conversation ends now, not at the next refusal.
@@ -2812,7 +2809,7 @@ func (s *Server) postBlock(w http.ResponseWriter, r *http.Request) {
 			s.hub.broadcast <- outbound{members: set, data: out}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // deleteBlock unblocks. Deliberately narrow: the DM stays closed (reopen is
@@ -2823,23 +2820,23 @@ func (s *Server) deleteBlock(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	if err := s.db.setBlocked(uid, r.PathValue("id"), false); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postCloseDM ends a DM for both parties (issue #578): it drops off both
@@ -2851,29 +2848,29 @@ func (s *Server) postCloseDM(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	if s.db.threadKind(threadID) != "dm" {
-		httpError(w, http.StatusBadRequest, "not a dm")
+		httpjson.Error(w, http.StatusBadRequest, "not a dm")
 		return
 	}
 	if err := s.db.closeDM(threadID, uid); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Drop it from both lists (per-user hidden markers), and tell both sides'
@@ -2886,7 +2883,7 @@ func (s *Server) postCloseDM(w http.ResponseWriter, r *http.Request) {
 	}
 	out, _ := json.Marshal(map[string]any{"type": "dm_closed", "thread_id": threadID})
 	s.hub.broadcast <- outbound{members: set, data: out}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postReopenDM reopens a closed DM. Either side may — but through the other
@@ -2897,35 +2894,35 @@ func (s *Server) postReopenDM(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	closed, _ := s.db.dmClosed(threadID)
 	if !closed {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true}) // already open
+		httpjson.Write(w, http.StatusOK, map[string]any{"ok": true}) // already open
 		return
 	}
 	other, _ := s.db.otherThreadMember(threadID, uid)
 	if other != "" && !s.dmAllowed(uid, other) {
-		httpError(w, http.StatusForbidden, "dms closed")
+		httpjson.Error(w, http.StatusForbidden, "dms closed")
 		return
 	}
 	if err := s.db.reopenDM(threadID); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// The reopener sees it again now; the other side stays hidden until the
@@ -2938,7 +2935,7 @@ func (s *Server) postReopenDM(w http.ResponseWriter, r *http.Request) {
 	}
 	out, _ := json.Marshal(map[string]any{"type": "dm_reopened", "thread_id": threadID})
 	s.hub.broadcast <- outbound{members: set, data: out}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadMuted mutes (muted=true) or unmutes (muted=false) a chat for the
@@ -2952,28 +2949,28 @@ func (s *Server) postThreadMuted(w http.ResponseWriter, r *http.Request) {
 		Muted bool   `json:"muted"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	if err := s.db.setThreadMuted(uid, threadID, body.Muted); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadRead advances the caller's read watermark for a thread — "read
@@ -2988,33 +2985,33 @@ func (s *Server) postThreadRead(w http.ResponseWriter, r *http.Request) {
 		LastReadAt int64  `json:"last_read_at"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil || body.LastReadAt <= 0 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	advanced, err := s.db.setThreadRead(uid, threadID, body.LastReadAt)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if advanced {
 		out, _ := json.Marshal(wsReadOut{Type: "read", ThreadID: threadID, LastReadAt: body.LastReadAt})
 		s.hub.broadcast <- outbound{members: map[string]bool{uid: true}, data: out}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postThreadRemove removes another member from a group. Any member may remove
@@ -3026,34 +3023,34 @@ func (s *Server) postThreadRemove(w http.ResponseWriter, r *http.Request) {
 		UserID string `json:"user_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	// Only groups: removing from a DM would break the one-thread-per-pair model.
 	if s.db.threadKind(threadID) != "group" {
-		httpError(w, http.StatusBadRequest, "can only remove people from a group")
+		httpjson.Error(w, http.StatusBadRequest, "can only remove people from a group")
 		return
 	}
 	if body.UserID == "" || body.UserID == uid || !s.db.threadMember(threadID, body.UserID) {
-		httpError(w, http.StatusBadRequest, "not a member of this group") // self uses /leave
+		httpjson.Error(w, http.StatusBadRequest, "not a member of this group") // self uses /leave
 		return
 	}
 	if err := s.db.removeThreadMember(threadID, body.UserID); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Any member can remove in a flat group; only an ADMIN doing it is a
@@ -3062,12 +3059,12 @@ func (s *Server) postThreadRemove(w http.ResponseWriter, r *http.Request) {
 	if s.db.userRole(uid) == "admin" {
 		s.db.addAudit(uid, "thread.removed", body.UserID, threadID, "", "")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // ---- attachments --------------------------------------------------------
 
-// validBlobID guards path building for a disk-backed blob: ids are randToken
+// validBlobID guards path building for a disk-backed blob: ids are tokens.New
 // (base64url), so anything with a path separator, dot, or other character is
 // bogus and rejected before it can reach the filesystem.
 func validBlobID(id string) bool {
@@ -3084,19 +3081,19 @@ func validBlobID(id string) bool {
 
 func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	// Quota (disk backstop): refuse up front when the instance is already at its
 	// storage ceiling, so a full disk can't be nudged further.
 	if total, err := s.db.blobBytesTotal(); err == nil && total >= s.blobQuota {
-		httpError(w, http.StatusInsufficientStorage, "storage full")
+		httpjson.Error(w, http.StatusInsufficientStorage, "storage full")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, s.maxUpload)
-	id, err := randToken()
+	id, err := tokens.New()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "id error")
+		httpjson.Error(w, http.StatusInternalServerError, "id error")
 		return
 	}
 	// Stream into a staged store write (never buffer a whole video in RAM);
@@ -3106,7 +3103,7 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	blob, err := s.db.blobs.Create()
 	if err != nil {
 		log.Printf("upload: blob create: %v", err)
-		httpError(w, http.StatusInternalServerError, "storage error")
+		httpjson.Error(w, http.StatusInternalServerError, "storage error")
 		return
 	}
 	hasher := sha256.New()
@@ -3114,23 +3111,23 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		blob.Abort()
 		// MaxBytesReader trips here when the body exceeds the cap.
-		httpError(w, http.StatusRequestEntityTooLarge, "file too large")
+		httpjson.Error(w, http.StatusRequestEntityTooLarge, "file too large")
 		return
 	}
 	if size == 0 {
 		blob.Abort()
-		httpError(w, http.StatusBadRequest, "empty upload")
+		httpjson.Error(w, http.StatusBadRequest, "empty upload")
 		return
 	}
 	// Re-check the quota against the real size now we have it.
 	if total, err := s.db.blobBytesTotal(); err == nil && total+size > s.blobQuota {
 		blob.Abort()
-		httpError(w, http.StatusInsufficientStorage, "storage full")
+		httpjson.Error(w, http.StatusInsufficientStorage, "storage full")
 		return
 	}
 	if err := blob.Commit(id); err != nil {
 		log.Printf("upload: blob commit %s: %v", id, err)
-		httpError(w, http.StatusInternalServerError, "storage error")
+		httpjson.Error(w, http.StatusInternalServerError, "storage error")
 		return
 	}
 	// Tag with the (server-known, non-secret) thread id so the blob can be GC'd
@@ -3138,16 +3135,16 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	// uploads carry no thread.
 	if err := s.db.recordBlob(id, r.URL.Query().Get("thread"), size, hex.EncodeToString(hasher.Sum(nil))); err != nil {
 		_ = s.db.blobs.Remove(id)
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	s.kickBlobMirror() // a fresh blob mirrors promptly while the space is awake
-	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+	httpjson.Write(w, http.StatusOK, map[string]any{"id": id})
 }
 
 func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	id := r.PathValue("id")
@@ -3171,7 +3168,7 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 	// Legacy: bytes still in the DB column (photos uploaded before disk-backing).
 	data, err := s.db.legacyBlob(id)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if data == nil {
@@ -3185,13 +3182,13 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) unfurl(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	raw := strings.TrimSpace(r.URL.Query().Get("url"))
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || len(raw) > 2048 {
-		httpError(w, http.StatusBadRequest, "bad url")
+		httpjson.Error(w, http.StatusBadRequest, "bad url")
 		return
 	}
 	norm := u.String()
@@ -3201,7 +3198,7 @@ func (s *Server) unfurl(w http.ResponseWriter, r *http.Request) {
 
 	// Cache hit: serve it now; if it's stale, refresh in the background.
 	if pv, ok, _ := s.db.getLinkPreview(norm, lang); ok {
-		writeJSON(w, http.StatusOK, pv)
+		httpjson.Write(w, http.StatusOK, pv)
 		ttl := int64(unfurl.FreshTTL)
 		if !pv.OK {
 			ttl = unfurl.FailTTL
@@ -3212,7 +3209,7 @@ func (s *Server) unfurl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Miss: fetch synchronously (de-duped), cache, return.
-	writeJSON(w, http.StatusOK, s.fetchAndCachePreview(norm, lang))
+	httpjson.Write(w, http.StatusOK, s.fetchAndCachePreview(norm, lang))
 }
 
 // fetchAndCachePreview fetches and stores a preview, one fetch per
@@ -3229,21 +3226,21 @@ func (s *Server) fetchAndCachePreview(norm, lang string) unfurl.Preview {
 func (s *Server) getBotConfig(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(token)
 	if !ok {
-		writeJSON(w, http.StatusOK, BotConfig{AIEnabled: s.db.aiEnabled()})
+		httpjson.Write(w, http.StatusOK, BotConfig{AIEnabled: s.db.aiEnabled()})
 		return
 	}
 	c, _, err := s.db.botConfig(uid)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	c.AIEnabled = s.db.aiEnabled()
-	writeJSON(w, http.StatusOK, c)
+	httpjson.Write(w, http.StatusOK, c)
 }
 
 // declareBotKind lets a sidecar self-report its identity's kind — "ai" (LLM-backed:
@@ -3262,38 +3259,38 @@ func (s *Server) declareBotKind(w http.ResponseWriter, r *http.Request) {
 		Models *aiModelCatalog `json:"models"`
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok || !s.db.isAgent(uid) {
-		httpError(w, http.StatusBadRequest, "not a bot")
+		httpjson.Error(w, http.StatusBadRequest, "not a bot")
 		return
 	}
 	if body.Kind != "ai" && body.Kind != "bot" {
-		httpError(w, http.StatusBadRequest, "bad kind")
+		httpjson.Error(w, http.StatusBadRequest, "bad kind")
 		return
 	}
 	if err := s.db.setBotKind(uid, body.Kind); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// The badge follows the truth even when the catalog is refused.
 	if body.Models != nil && !body.Models.valid() {
-		httpError(w, http.StatusBadRequest, "bad models")
+		httpjson.Error(w, http.StatusBadRequest, "bad models")
 		return
 	}
 	if body.Models != nil {
 		if err := s.db.setAIModels(*body.Models); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // createKeyInvite stores a client-wrapped group key (the admin's browser did the
@@ -3337,7 +3334,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		TierID string `json:"tier_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	// Wrapped is optional now: a fresh-person invite carries no key (the joiner
@@ -3345,7 +3342,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	// user's private key. See docs/threads-and-dms.md.
 	if body.ID == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 || len(body.Description) > 300 ||
 		body.ClaimHash == "" || len(body.ClaimHash) > 128 {
-		httpError(w, http.StatusBadRequest, "missing id")
+		httpjson.Error(w, http.StatusBadRequest, "missing id")
 		return
 	}
 	// The bots gate stops NEW bot identities being minted (checked before the
@@ -3354,7 +3351,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	// hooks service identity is exempt: it's integration plumbing (no AI, no
 	// conversations), gated instead by webhooks being admin-only.
 	if body.Agent && !body.HooksService && !s.db.botsEnabled() {
-		httpError(w, http.StatusForbidden, "bots are turned off for this space")
+		httpjson.Error(w, http.StatusForbidden, "bots are turned off for this space")
 		return
 	}
 	userID := body.UserID
@@ -3368,25 +3365,25 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		}
 		id, err := s.db.createUser(newLabel)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 		userID = id
 	} else if !s.db.userExists(userID) {
-		httpError(w, http.StatusBadRequest, "unknown user")
+		httpjson.Error(w, http.StatusBadRequest, "unknown user")
 		return
 	}
 	if body.Agent {
 		if body.Listen != "" && body.Listen != "mention" && body.Listen != "name" {
-			httpError(w, http.StatusBadRequest, "bad listen")
+			httpjson.Error(w, http.StatusBadRequest, "bad listen")
 			return
 		}
 		if err := s.db.setUserAgent(userID); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 		if err := s.db.setBotConfig(userID, body.Model, body.SystemPrompt, body.Docs, body.Listen, strings.TrimSpace(body.Description), body.Available); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 		if body.HooksService {
@@ -3395,36 +3392,36 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 			// add-hooks after a lost session repoints creation at the fresh
 			// identity (stale defs sealed to the old key simply stop deploying).
 			if err := s.db.setConfig(hooksServiceUserKey, userID); err != nil {
-				httpError(w, http.StatusInternalServerError, "db error")
+				httpjson.Error(w, http.StatusInternalServerError, "db error")
 				return
 			}
 			if err := s.db.setBotKind(userID, "webhook"); err != nil {
-				httpError(w, http.StatusInternalServerError, "db error")
+				httpjson.Error(w, http.StatusInternalServerError, "db error")
 				return
 			}
 		}
 	}
 	if body.TierID != "" && !s.db.tierExists(body.TierID) {
-		httpError(w, http.StatusBadRequest, "bad access level")
+		httpjson.Error(w, http.StatusBadRequest, "bad access level")
 		return
 	}
 	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.ClaimHash, body.Expires); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if body.GrantsAdmin {
 		if err := s.db.setInviteGrantsAdmin(body.ID); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if body.TierID != "" {
 		if err := s.db.setInviteTier(body.ID, body.TierID); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user_id": userID})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "user_id": userID})
 }
 
 // getKeyInvite returns the wrapped key for an unused, unexpired invite. The id is
@@ -3432,7 +3429,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 	ki, found, err := s.db.getKeyInvite(r.PathValue("id"))
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	ok := found && !ki.Used && !ki.Expired
@@ -3458,7 +3455,7 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// The suggested pre-fill name is NOT returned here — it rides in the invite
 		// link's #fragment (never sent to the server), so the server never sees it.
 	}
-	writeJSON(w, http.StatusOK, resp)
+	httpjson.Write(w, http.StatusOK, resp)
 }
 
 // addInviteBranding adds the branding a link-holder may see before they hold
@@ -3494,7 +3491,7 @@ func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 	if len(body.Wrapped) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	id := r.PathValue("id")
@@ -3504,18 +3501,18 @@ func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
 	// server — they publish it encrypted (POST /api/label) after joining.
 	tok, ok, err := s.db.claimKeyInvite(id, "", body.Wrapped, body.ClaimSecret)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !ok {
-		httpError(w, http.StatusForbidden, "invite unavailable")
+		httpjson.Error(w, http.StatusForbidden, "invite unavailable")
 		return
 	}
 	resp := map[string]any{"ok": true, "token": tok}
 	if ki.ThreadID != "" {
 		resp["thread_id"] = ki.ThreadID
 	}
-	writeJSON(w, http.StatusOK, resp)
+	httpjson.Write(w, http.StatusOK, resp)
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
@@ -3524,10 +3521,10 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	users, err := s.db.listUsers()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+	httpjson.Write(w, http.StatusOK, map[string]any{"users": users})
 }
 
 // getAdminBotConfig returns a bot's full console-managed config (persona,
@@ -3539,15 +3536,15 @@ func (s *Server) getAdminBotConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if !s.db.isAgent(id) {
-		httpError(w, http.StatusBadRequest, "not a bot")
+		httpjson.Error(w, http.StatusBadRequest, "not a bot")
 		return
 	}
 	c, _, err := s.db.fullBotConfig(id) // ok=false → zero-value config, still editable
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, c)
+	httpjson.Write(w, http.StatusOK, c)
 }
 
 // setAdminBotConfig updates a bot's config in place. The sidecar re-pulls its
@@ -3559,37 +3556,37 @@ func (s *Server) setAdminBotConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if !s.db.isAgent(id) {
-		httpError(w, http.StatusBadRequest, "not a bot")
+		httpjson.Error(w, http.StatusBadRequest, "not a bot")
 		return
 	}
 	var body FullBotConfig
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if len(body.Description) > 300 {
-		httpError(w, http.StatusBadRequest, "description too long")
+		httpjson.Error(w, http.StatusBadRequest, "description too long")
 		return
 	}
 	if body.Listen != "" && body.Listen != "mention" && body.Listen != "name" {
-		httpError(w, http.StatusBadRequest, "bad listen")
+		httpjson.Error(w, http.StatusBadRequest, "bad listen")
 		return
 	}
 	if len(body.Welcome) > 2000 {
-		httpError(w, http.StatusBadRequest, "welcome too long")
+		httpjson.Error(w, http.StatusBadRequest, "welcome too long")
 		return
 	}
 	if err := s.db.setBotConfig(id, body.Model, body.SystemPrompt, body.Docs, body.Listen, strings.TrimSpace(body.Description), body.Available); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Welcome text is a narrow upsert (see setBotWelcome) so it composes with the
 	// config write above without widening setBotConfig's signature.
 	if err := s.db.setBotWelcome(id, strings.TrimSpace(body.Welcome)); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // renameUser changes a user's roster label (admin roster management — e.g.
@@ -3604,29 +3601,29 @@ func (s *Server) renameUser(w http.ResponseWriter, r *http.Request) {
 		Label string `json:"label"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	label := strings.TrimSpace(body.Label)
 	if label == "" || len(label) > 60 {
-		httpError(w, http.StatusBadRequest, "bad label")
+		httpjson.Error(w, http.StatusBadRequest, "bad label")
 		return
 	}
 	// Only bots have an admin-settable plaintext name. A person's name is encrypted
 	// under the instance key and set by the member themselves (POST /api/label), so
 	// the admin can't (and shouldn't) rename people.
 	if !s.db.isAgent(r.PathValue("id")) {
-		httpError(w, http.StatusBadRequest, "people set their own name")
+		httpjson.Error(w, http.StatusBadRequest, "people set their own name")
 		return
 	}
 	if err := s.db.setUserLabel(r.PathValue("id"), label); err == sql.ErrNoRows {
-		httpError(w, http.StatusBadRequest, "unknown user")
+		httpjson.Error(w, http.StatusBadRequest, "unknown user")
 		return
 	} else if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // removeUser deletes a person from the instance (admin roster management).
@@ -3635,12 +3632,12 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.removeUser(r.PathValue("id")); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Removal is a moderation action — it lands in the audit log (issue #578).
 	s.db.addAudit(s.adminActor(r), "member.removed", r.PathValue("id"), "", "", "")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // banUser removes a member AND remembers their public key (issue #578), so
@@ -3653,24 +3650,24 @@ func (s *Server) banUser(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := r.PathValue("id")
 	if !s.db.userExists(uid) {
-		httpError(w, http.StatusBadRequest, "no such user")
+		httpjson.Error(w, http.StatusBadRequest, "no such user")
 		return
 	}
 	// Capture the key BEFORE removal deletes the row; a keyless member (a
 	// pending invitee) has nothing durable to ban — removal alone covers them.
 	pub := s.db.userPublicKey(uid)
 	if err := s.db.removeUser(uid); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if pub != "" {
 		if err := s.db.addBan(pub, uid, s.adminActor(r)); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	s.db.addAudit(s.adminActor(r), "member.banned", uid, "", "", "")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // adminActor resolves who performed an admin action for the audit log: the
@@ -3702,56 +3699,56 @@ func (s *Server) postReport(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	if body.ReportedID == "" || body.ReportedID == uid || !s.db.userExists(body.ReportedID) {
-		httpError(w, http.StatusBadRequest, "bad reported_id")
+		httpjson.Error(w, http.StatusBadRequest, "bad reported_id")
 		return
 	}
 	if body.ThreadID != "" && !s.db.threadMember(body.ThreadID, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	// The report-abuse brake (content-blind): filing is cheap for a person,
 	// expensive as a flood. Repeat-filer counts also surface in the queue.
 	if s.db.reportsSince(uid, time.Now().Add(-time.Hour).Unix()) >= 5 {
-		httpError(w, http.StatusTooManyRequests, "too many reports — try again later")
+		httpjson.Error(w, http.StatusTooManyRequests, "too many reports — try again later")
 		return
 	}
 	// Every blob must be addressed to a current admin, and there must be at
 	// least one — a report nobody can read helps no one.
 	if len(body.Blobs) == 0 || len(body.Blobs) > 32 {
-		httpError(w, http.StatusBadRequest, "bad blobs")
+		httpjson.Error(w, http.StatusBadRequest, "bad blobs")
 		return
 	}
 	blobs := map[string]string{}
 	for _, b := range body.Blobs {
 		if b.Blob == "" || len(b.Blob) > 64*1024 || s.db.userRole(b.AdminID) != "admin" {
-			httpError(w, http.StatusBadRequest, "bad blobs")
+			httpjson.Error(w, http.StatusBadRequest, "bad blobs")
 			return
 		}
 		blobs[b.AdminID] = b.Blob
 	}
 	id, err := s.db.createReport(uid, body.ReportedID, body.ThreadID, blobs)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Nudge admins' live clients so the queue updates without a reload.
 	s.notifyAdmins(map[string]any{"type": "report_filed", "report_id": id})
 	// And their away devices, throttled — one push per burst, not one per report.
 	go s.pushReportNotice()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
 // adminReports lists the moderation queue. The metadata is admin-auth like the
@@ -3765,10 +3762,10 @@ func (s *Server) adminReports(w http.ResponseWriter, r *http.Request) {
 	actor := s.adminActor(r)
 	reports, err := s.db.listReports(actor)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"reports": reports})
+	httpjson.Write(w, http.StatusOK, map[string]any{"reports": reports})
 }
 
 // resolveReportHandler records a report's outcome (the action itself — remove,
@@ -3781,27 +3778,27 @@ func (s *Server) resolveReportHandler(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	switch body.Action {
 	case "dismissed", "warned", "removed_thread", "removed_space", "demoted", "banned":
 	default:
-		httpError(w, http.StatusBadRequest, "bad action")
+		httpjson.Error(w, http.StatusBadRequest, "bad action")
 		return
 	}
 	id := r.PathValue("id")
 	ok, err := s.db.resolveReport(id, body.Action, s.adminActor(r))
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !ok {
-		httpError(w, http.StatusConflict, "already resolved")
+		httpjson.Error(w, http.StatusConflict, "already resolved")
 		return
 	}
 	s.db.addAudit(s.adminActor(r), "report.resolved", "", "", id, body.Action)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // adminWarn records that a warning was issued (issue #578). The warning's
@@ -3816,15 +3813,15 @@ func (s *Server) adminWarn(w http.ResponseWriter, r *http.Request) {
 		ReportID string `json:"report_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil || body.UserID == "" {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.db.userExists(body.UserID) {
-		httpError(w, http.StatusBadRequest, "no such user")
+		httpjson.Error(w, http.StatusBadRequest, "no such user")
 		return
 	}
 	s.db.addAudit(s.adminActor(r), "member.warned", body.UserID, "", body.ReportID, "")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // reportPushCooldown is the report notification's quiet window: the first
@@ -3884,10 +3881,10 @@ func (s *Server) adminAudit(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	entries, err := s.db.listAudit(before, limit)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	httpjson.Write(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
 // createDeviceInvite lets a member mint a fresh invite for their OWN account (to
@@ -3902,16 +3899,16 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 		ClaimHash string `json:"claim_hash"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	if body.ID == "" || body.Wrapped == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 ||
 		body.ClaimHash == "" || len(body.ClaimHash) > 128 {
-		httpError(w, http.StatusBadRequest, "missing id/wrapped")
+		httpjson.Error(w, http.StatusBadRequest, "missing id/wrapped")
 		return
 	}
 	userID, ok := s.db.deviceTokenUser(body.Token)
@@ -3920,16 +3917,16 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 		// plaintext name: they republish it encrypted (POST /api/label) on next load.
 		id, err := s.db.createUser("")
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 		userID = id
 	}
 	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.ClaimHash, 0); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // postUserInvite lets a member invite a brand-new person straight into a DM.
@@ -3955,16 +3952,16 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		TierID string `json:"tier_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	// The "members can invite" toggle governs ordinary members; an admin can
@@ -3972,18 +3969,18 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 	// couldn't bring anyone in without flipping the toggle in the admin
 	// console — a path we're sunsetting.
 	if !s.db.usersCanInvite() && s.db.userRole(uid) != "admin" {
-		httpError(w, http.StatusForbidden, "inviting is turned off")
+		httpjson.Error(w, http.StatusForbidden, "inviting is turned off")
 		return
 	}
 	// The invite-minting brake (issue #578): content-blind, admin-exempt —
 	// nobody human mints twenty invites in a day by hand.
 	if s.db.userRole(uid) != "admin" && !s.brake().invites.Allow(uid) {
-		httpError(w, http.StatusTooManyRequests, "that's a lot of invites — try again tomorrow")
+		httpjson.Error(w, http.StatusTooManyRequests, "that's a lot of invites — try again tomorrow")
 		return
 	}
 	if body.ID == "" || len(body.ID) > 200 || body.Wrapped == "" || len(body.Wrapped) > 4096 ||
 		body.ClaimHash == "" || len(body.ClaimHash) > 128 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 
@@ -3991,31 +3988,31 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 	// inviter (a member of that pending DM) may, and only while it's still pending.
 	if body.ThreadID != "" {
 		if !s.db.threadMember(body.ThreadID, uid) || s.db.threadKind(body.ThreadID) != "dm" {
-			httpError(w, http.StatusForbidden, "not your pending chat")
+			httpjson.Error(w, http.StatusForbidden, "not your pending chat")
 			return
 		}
 		invitee, found := s.db.otherThreadMember(body.ThreadID, uid)
 		if !found {
-			httpError(w, http.StatusBadRequest, "no invitee")
+			httpjson.Error(w, http.StatusBadRequest, "no invitee")
 			return
 		}
 		// Only re-send while they're still a keyless placeholder. Once they've joined
 		// (registered a public key), a fresh claimable invite for them would be an
 		// account-takeover vector — and there's nothing to re-send anyway.
 		if s.db.userPublicKey(invitee) != "" {
-			httpError(w, http.StatusBadRequest, "they've already joined")
+			httpjson.Error(w, http.StatusBadRequest, "they've already joined")
 			return
 		}
 		if err := s.db.createKeyInviteWithThread(body.ID, invitee, body.Wrapped, body.ThreadID, body.ClaimHash, 0); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "thread_id": body.ThreadID, "user_id": invitee})
+		httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "thread_id": body.ThreadID, "user_id": invitee})
 		return
 	}
 
 	if body.LabelBlob == "" || len(body.LabelBlob) > 4096 || body.SelfWrapped == "" || len(body.SelfWrapped) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	// The flat-group rule applied to levels: membership is the power to
@@ -4023,25 +4020,25 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 	// (they hold its key already — the server can't pretend otherwise);
 	// admins may mint for any level. Nobody mints access they don't hold.
 	if body.TierID != "" && !s.db.tierExists(body.TierID) {
-		httpError(w, http.StatusBadRequest, "bad access level")
+		httpjson.Error(w, http.StatusBadRequest, "bad access level")
 		return
 	}
 	if body.TierID != "" && s.db.userRole(uid) != "admin" && !s.db.tierMember(body.TierID, uid) {
-		httpError(w, http.StatusForbidden, "not in that level")
+		httpjson.Error(w, http.StatusForbidden, "not in that level")
 		return
 	}
 	threadID, inviteeID, err := s.db.createUserInvite(uid, body.ID, body.LabelBlob, body.Wrapped, body.SelfWrapped, body.ClaimHash, 0)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if body.TierID != "" {
 		if err := s.db.setInviteTier(body.ID, body.TierID); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "thread_id": threadID, "user_id": inviteeID})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "thread_id": threadID, "user_id": inviteeID})
 }
 
 // adoptKeyInvite handles a user invite opened by someone who is ALREADY a member on
@@ -4055,32 +4052,32 @@ func (s *Server) adoptKeyInvite(w http.ResponseWriter, r *http.Request) {
 		ClaimSecret string `json:"claim_secret"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	// Check if this is an admin invite (no wrapped payload needed for admin invites).
 	id := r.PathValue("id")
 	ki, found, err := s.db.getKeyInvite(id)
 	if err != nil || !found {
-		httpError(w, http.StatusForbidden, "invite unavailable")
+		httpjson.Error(w, http.StatusForbidden, "invite unavailable")
 		return
 	}
 	if ki.GrantsAdmin {
 		// Admin invite: promote the existing user to admin.
 		if ok, err := s.db.adoptAdminInvite(id, uid, body.ClaimSecret); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		} else if !ok {
-			httpError(w, http.StatusForbidden, "invite unavailable")
+			httpjson.Error(w, http.StatusForbidden, "invite unavailable")
 			return
 		}
 		// Unlike a fresh joiner's first key (which fires "joined"), promoting an
@@ -4090,24 +4087,24 @@ func (s *Server) adoptKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// happened to trigger a reload. Tell open tabs now.
 		out, _ := json.Marshal(map[string]any{"type": "role_changed", "user_id": uid})
 		s.hub.broadcast <- outbound{data: out}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	// DM invite: wrapped key is required.
 	if body.Wrapped == "" || len(body.Wrapped) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	threadID, ok, err := s.db.adoptUserInvite(id, uid, body.Wrapped, body.ClaimSecret)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !ok {
-		httpError(w, http.StatusForbidden, "invite unavailable")
+		httpjson.Error(w, http.StatusForbidden, "invite unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "thread_id": threadID})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "thread_id": threadID})
 }
 
 // cancelInvite tears down a pending DM whose invitee never joined (thread, keys,
@@ -4117,28 +4114,28 @@ func (s *Server) cancelInvite(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusForbidden, "no user for token")
+		httpjson.Error(w, http.StatusForbidden, "no user for token")
 		return
 	}
 	done, err := s.db.cancelUserInvite(r.PathValue("id"), uid)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !done {
-		httpError(w, http.StatusBadRequest, "not a pending invite")
+		httpjson.Error(w, http.StatusBadRequest, "not a pending invite")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // ---- admin API ----------------------------------------------------------
@@ -4159,14 +4156,14 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 	}
-	httpError(w, http.StatusUnauthorized, "admin auth required")
+	httpjson.Error(w, http.StatusUnauthorized, "admin auth required")
 	return false
 }
 
 // ---- push notifications -------------------------------------------------
 
 func (s *Server) getVAPID(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"publicKey": s.vapidPub})
+	httpjson.Write(w, http.StatusOK, map[string]any{"publicKey": s.vapidPub})
 }
 
 func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
@@ -4181,23 +4178,23 @@ func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
 		} `json:"subscription"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	// Only valid participants (invite or device token) may register for push.
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	if body.Subscription.Endpoint == "" {
-		httpError(w, http.StatusBadRequest, "missing subscription")
+		httpjson.Error(w, http.StatusBadRequest, "missing subscription")
 		return
 	}
 	// The endpoint is attacker-controlled and the server POSTs to it; reject
 	// anything that isn't a plain https URL so it can't be aimed at our own
 	// network (SSRF). The pushClient dialer enforces the resolved-IP check.
 	if err := validatePushEndpoint(body.Subscription.Endpoint); err != nil {
-		httpError(w, http.StatusBadRequest, "bad subscription endpoint")
+		httpjson.Error(w, http.StatusBadRequest, "bad subscription endpoint")
 		return
 	}
 	uid, _ := s.db.deviceTokenUser(body.Token) // "" for a legacy (non-device) token
@@ -4208,10 +4205,10 @@ func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
 		Auth:     body.Subscription.Keys.Auth,
 		UserID:   uid,
 	}); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) unsubscribePush(w http.ResponseWriter, r *http.Request) {
@@ -4220,27 +4217,27 @@ func (s *Server) unsubscribePush(w http.ResponseWriter, r *http.Request) {
 		Endpoint string `json:"endpoint"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	// Require a valid participant token and only remove that token's own
 	// subscription — otherwise anyone who learned an endpoint could silently
 	// unsubscribe (deny notifications to) someone else's device.
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	if body.Endpoint != "" {
 		_ = s.db.deleteOwnSubscription(body.Endpoint, body.Token)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) testPush(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sent": s.sendTestPush()})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "sent": s.sendTestPush()})
 }
 
 // serveSW serves the service worker from the root path so its scope covers the app.
@@ -4347,7 +4344,7 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		out["entitlement"] = s.entitlement
 		out["home_origin"] = s.homeOrigin
 	}
-	writeJSON(w, http.StatusOK, out)
+	httpjson.Write(w, http.StatusOK, out)
 }
 
 // ---- server avatar (instance branding photo) ----------------------------
@@ -4392,11 +4389,11 @@ func (s *Server) setServerAvatar(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxServerAvatarBytes)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
-		httpError(w, http.StatusRequestEntityTooLarge, "image too large (max 1 MB)")
+		httpjson.Error(w, http.StatusRequestEntityTooLarge, "image too large (max 1 MB)")
 		return
 	}
 	if len(data) == 0 {
-		httpError(w, http.StatusBadRequest, "empty upload")
+		httpjson.Error(w, http.StatusBadRequest, "empty upload")
 		return
 	}
 	// Sniff the real type rather than trusting the client. Only raster images we
@@ -4405,21 +4402,21 @@ func (s *Server) setServerAvatar(w http.ResponseWriter, r *http.Request) {
 	switch mime {
 	case "image/png", "image/jpeg", "image/webp":
 	default:
-		httpError(w, http.StatusUnsupportedMediaType, "must be a PNG, JPEG, or WebP image")
+		httpjson.Error(w, http.StatusUnsupportedMediaType, "must be a PNG, JPEG, or WebP image")
 		return
 	}
 	if err := s.db.setInstanceAvatar(data, mime, time.Now().Unix()); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Optional alt text rides as a query param (the body is the raw image).
 	// Plaintext branding like the photo itself — it must be readable on keyless
 	// surfaces (the join card). A new photo always resets it (empty clears).
 	if err := s.db.setConfig("server_avatar_alt", trimAltText(r.URL.Query().Get("alt"))); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // deleteServerAvatar (admin) clears the branding photo (reverts to the app icon).
@@ -4428,11 +4425,11 @@ func (s *Server) deleteServerAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.clearInstanceAvatar(); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	_ = s.db.setConfig("server_avatar_alt", "") // the alt text goes with the photo
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
@@ -4450,40 +4447,40 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&body)
 	name := strings.TrimSpace(body.Name)
 	if name == "" || len(name) > 60 {
-		httpError(w, http.StatusBadRequest, "name must be 1–60 characters")
+		httpjson.Error(w, http.StatusBadRequest, "name must be 1–60 characters")
 		return
 	}
 	// The administrator name + contact email are optional (empty clears them).
 	adminName := strings.TrimSpace(body.AdminName)
 	adminEmail := strings.TrimSpace(body.AdminEmail)
 	if len(adminName) > 60 {
-		httpError(w, http.StatusBadRequest, "administrator name must be at most 60 characters")
+		httpjson.Error(w, http.StatusBadRequest, "administrator name must be at most 60 characters")
 		return
 	}
 	// A light sanity check, not full RFC validation: a contact email should look
 	// like one (an @ with something either side) and stay short.
 	if adminEmail != "" && (len(adminEmail) > 120 || !isRoughEmail(adminEmail)) {
-		httpError(w, http.StatusBadRequest, "contact email doesn't look valid")
+		httpjson.Error(w, http.StatusBadRequest, "contact email doesn't look valid")
 		return
 	}
 	if err := s.db.setGroupName(name); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if err := s.db.setAdminName(adminName); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if err := s.db.setAdminEmail(adminEmail); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "admin_name": adminName, "admin_email": adminEmail})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "name": name, "admin_name": adminName, "admin_email": adminEmail})
 }
 
 // applySeededName seeds the space's name from LCHAT_GROUP_NAME — the create
 // flow asks for the name up front now, and the provisioner delivers it via the
-// instance env (control.go writes it at add-instance). Seed-only, never an
+// instance env (internal/fleet/control.go writes it at add-instance). Seed-only, never an
 // override: a name the admin has since changed (or sealed) always wins, so
 // restarts can't clobber it. The setup conversation composes with this — it
 // offers "Keep "{name}"" when a name is already set rather than asking cold.
@@ -4568,7 +4565,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	httpjson.Write(w, http.StatusOK, map[string]any{
 		"user_invites":          s.db.usersCanInvite(),
 		"ai_enabled":            s.db.aiEnabled(),
 		"ai_models":             s.db.aiModels(),
@@ -4625,26 +4622,26 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		UpdateMajor *string `json:"update_major"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	// Validate all before writing any: the fields are separate config keys.
 	if body.UpdateChannel != nil && !release.ValidChannel(*body.UpdateChannel) {
-		httpError(w, http.StatusBadRequest, "unknown channel (edge, beta, or stable)")
+		httpjson.Error(w, http.StatusBadRequest, "unknown channel (edge, beta, or stable)")
 		return
 	}
 	if body.UpdatePin != nil && *body.UpdatePin != "" && !release.ValidVersion(*body.UpdatePin) {
-		httpError(w, http.StatusBadRequest, "invalid pin version")
+		httpjson.Error(w, http.StatusBadRequest, "invalid pin version")
 		return
 	}
 	if body.UpdateMajor != nil && !release.ValidMajor(*body.UpdateMajor) {
-		httpError(w, http.StatusBadRequest, "invalid major version (a number, or empty to follow everything)")
+		httpjson.Error(w, http.StatusBadRequest, "invalid major version (a number, or empty to follow everything)")
 		return
 	}
 	if body.UserInvites != nil {
 		was := s.db.usersCanInvite()
 		if err := s.db.setUsersCanInvite(*body.UserInvites); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 		// The invite pause is the moderation panic switch (issue #578) —
@@ -4670,7 +4667,7 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		// before the write is the one state that stays silent.
 		wasExplicitlyOn := s.db.aiEnabledExplicitly()
 		if err := s.db.setAIEnabled(*body.AIEnabled); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 		// An explicit enable asks the provisioner to make sure this space's
@@ -4684,31 +4681,31 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.BotsEnabled != nil {
 		if err := s.db.setBotsEnabled(*body.BotsEnabled); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if body.AppsEnabled != nil {
 		if err := s.db.setAppsEnabled(*body.AppsEnabled); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if body.MemberAppsEnabled != nil {
 		if err := s.db.setMemberAppsEnabled(*body.MemberAppsEnabled); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if body.SpaceInstallsAdmins != nil {
 		if err := s.db.setSpaceInstallsAdmins(*body.SpaceInstallsAdmins); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if body.SetupComplete != nil {
 		if err := s.db.setSetupComplete(*body.SetupComplete); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
@@ -4720,48 +4717,44 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.db.setConfig("server_avatar_alt", trimAltText(*body.AvatarAlt)); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if body.UpdateAuto != nil {
 		if err := s.db.setUpdateAuto(*body.UpdateAuto); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if body.UpdateDownload != nil {
 		if err := s.db.setUpdateDownload(*body.UpdateDownload); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if body.UpdateChannel != nil {
 		if err := s.db.setUpdateChannel(*body.UpdateChannel); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if body.UpdatePin != nil {
 		if err := s.db.setUpdatePin(*body.UpdatePin); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
 	if body.UpdateMajor != nil {
 		if err := s.db.setUpdateMajor(*body.UpdateMajor); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user_invites": s.db.usersCanInvite()})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "user_invites": s.db.usersCanInvite()})
 }
 
 // ---- helpers ------------------------------------------------------------
-
-func writeJSON(w http.ResponseWriter, status int, v any) { httpjson.Write(w, status, v) }
-
-func httpError(w http.ResponseWriter, status int, msg string) { httpjson.Error(w, status, msg) }
 
 func boolStr(b bool) string {
 	if b {
@@ -4769,8 +4762,6 @@ func boolStr(b bool) string {
 	}
 	return "0"
 }
-
-func envOr(key, fallback string) string { return envvar.Or(key, fallback) }
 
 // envBytes reads a byte-count env var (a plain integer number of bytes), falling
 // back to def when unset, unparseable, or non-positive.
@@ -4805,7 +4796,7 @@ func printAdminLink(addr, socket, dbPath, token string) {
 // /data/<host>.db, so the public host is the file's own name.
 func socketAdminNotice(dbPath string) string {
 	where := "this instance"
-	if host := strings.TrimSuffix(filepath.Base(dbPath), ".db"); validHost(host) {
+	if host := strings.TrimSuffix(filepath.Base(dbPath), ".db"); dnsname.Valid(host) {
 		where = "https://" + host
 	}
 	return fmt.Sprintf("admin token minted for %s and deliberately not logged — "+
@@ -4824,22 +4815,22 @@ func (s *Server) apnsSubscribe(w http.ResponseWriter, r *http.Request) {
 		Sandbox   bool   `json:"sandbox"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	if !apns.ValidDeviceToken(body.APNsToken) {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if err := s.db.addAPNsToken(APNsToken{APNsToken: body.APNsToken, Token: body.Token, Sandbox: body.Sandbox}); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": s.apns != nil})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "enabled": s.apns != nil})
 }
 
 func (s *Server) apnsUnsubscribe(w http.ResponseWriter, r *http.Request) {
@@ -4848,15 +4839,15 @@ func (s *Server) apnsUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		APNsToken string `json:"apns_token"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	_ = s.db.deleteAPNsToken(body.APNsToken)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // Reply types are group policy; only an admin who belongs to the group may edit them.
@@ -4866,36 +4857,36 @@ func (s *Server) postThreadReplyTypes(w http.ResponseWriter, r *http.Request) {
 		ReplyTypes string `json:"reply_types"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok || s.db.userRole(uid) != "admin" {
-		httpError(w, http.StatusForbidden, "admins only")
+		httpjson.Error(w, http.StatusForbidden, "admins only")
 		return
 	}
 	id := r.PathValue("id")
 	if !s.db.threadMember(id, uid) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	if s.db.threadKind(id) != "group" {
-		httpError(w, http.StatusBadRequest, "groups only")
+		httpjson.Error(w, http.StatusBadRequest, "groups only")
 		return
 	}
 	if body.ReplyTypes != "quote" && body.ReplyTypes != "thread" && body.ReplyTypes != "both" {
-		httpError(w, http.StatusBadRequest, "invalid reply types")
+		httpjson.Error(w, http.StatusBadRequest, "invalid reply types")
 		return
 	}
 	if err := s.db.setThreadReplyTypes(id, body.ReplyTypes); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	out, _ := json.Marshal(map[string]any{"type": "thread_settings", "thread_id": id})
 	s.broadcastToThread(id, out)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
