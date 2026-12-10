@@ -25,7 +25,7 @@ package main
 //     box avoids the proxy hop, but is NOT required for correctness: the
 //     *.<domain> wildcard + the mesh's proxy-to-owner already route any request
 //     to the new owner through the DNS-TTL window. Off by default; --move-dns
-//     opts in, and only Route53 implements it today (route53dns.go).
+//     opts in, and only Route53 implements it today (internal/dnsprovider/route53.go).
 //
 // WHY THIS IS DATA-SAFE — the single-writer lease. Relocation never
 // split-brains because the S3 lease (internal/activator: lock.json under the
@@ -70,6 +70,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"lchat/internal/dnsprovider"
 	"lchat/internal/registry"
 )
 
@@ -116,7 +117,7 @@ func relocationStorePlan(src, dst storeLocation) storePlan {
 
 // s3CopyAPI is the slice of the S3 client copyS3Prefix needs — an interface so
 // the copy is unit-tested against a fake without reaching AWS (the same shape
-// s3blobstore.go and route53dns.go use for their clients).
+// s3blobstore.go and internal/dnsprovider/route53.go use for their clients).
 type s3CopyAPI interface {
 	ListObjectsV2(ctx context.Context, in *awss3.ListObjectsV2Input, optFns ...func(*awss3.Options)) (*awss3.ListObjectsV2Output, error)
 	CopyObject(ctx context.Context, in *awss3.CopyObjectInput, optFns ...func(*awss3.Options)) (*awss3.CopyObjectOutput, error)
@@ -169,17 +170,6 @@ func copyS3Prefix(ctx context.Context, client s3CopyAPI, srcBucket, srcPrefix, d
 		}
 	}
 	return copied, nil
-}
-
-// aRecordUpserter is the OPTIONAL A-record half of relocation — a sibling to the
-// dnsProvider seam (wildcard.go), kept separate so the ACME-TXT path stays
-// untouched and a provider can support DNS-01 without supporting A moves.
-// route53DNS implements it (route53dns.go); DNSimple does not yet, so --move-dns
-// refuses on DNSimple with a clear message. Relocation is correct WITHOUT it
-// (the wildcard + proxy route to the new owner), so this is never on the MVP's
-// critical path.
-type aRecordUpserter interface {
-	upsertA(ctx context.Context, zone, host, ipv4 string) error
 }
 
 // relocateOpts parameterizes one relocation. Reusable so a future controld RPC
@@ -355,11 +345,11 @@ func moveARecord(ctx context.Context, mesh *meshSvc, host string, opts relocateO
 	if strings.TrimSpace(opts.DNSTarget) == "" {
 		return fmt.Errorf("--move-dns needs --dns-target <ipv4> (the destination box's address)")
 	}
-	prov, reason := dnsProviderFromEnv()
+	prov, reason := dnsprovider.FromEnv()
 	if prov == nil {
 		return fmt.Errorf("no DNS provider configured: %s", reason)
 	}
-	up, ok := prov.(aRecordUpserter)
+	up, ok := prov.(dnsprovider.AUpserter)
 	if !ok {
 		return fmt.Errorf("the configured DNS provider can't move A records yet (only LCHAT_DNS_PROVIDER=route53 does) — omit --move-dns: relocation is correct without it (the wildcard + proxy route to the new owner)")
 	}
@@ -370,7 +360,7 @@ func moveARecord(ctx context.Context, mesh *meshSvc, host string, opts relocateO
 	if zone == "" {
 		return fmt.Errorf("could not derive a hosted zone for %s from the mesh domains — pass --dns-zone", host)
 	}
-	return up.upsertA(ctx, zone, host, strings.TrimSpace(opts.DNSTarget))
+	return up.UpsertA(ctx, zone, host, strings.TrimSpace(opts.DNSTarget))
 }
 
 // zoneForHost picks the hosted zone for host from the configured domains: the

@@ -1,4 +1,4 @@
-package main
+package certs
 
 import (
 	"bytes"
@@ -10,11 +10,11 @@ import (
 	"golang.org/x/crypto/acme/autocert"
 )
 
-// testCertCacheConformance is the contract every cache backend (dir today, S3
+// testCacheConformance is the contract every cache backend (dir today, S3
 // later) must satisfy — autocert and the wildcard manager rely on all three:
 // Get/Put round-trip, ErrCacheMiss (not a bare error) for an absent key, and
 // idempotent Delete.
-func testCertCacheConformance(t *testing.T, cache autocert.Cache) {
+func testCacheConformance(t *testing.T, cache autocert.Cache) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -49,11 +49,11 @@ func testCertCacheConformance(t *testing.T, cache autocert.Cache) {
 func TestNewCertCacheDirBackend(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("LCHAT_CERT_CACHE", "") // unset = dir
-	cache, err := newCertCache(dir)
+	cache, err := NewCache(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	testCertCacheConformance(t, cache)
+	testCacheConformance(t, cache)
 
 	// The dir backend must be byte-identical to the pre-seam layout: a key is
 	// a plain file name inside the acme cache dir, 0600 (every entry may hold
@@ -81,17 +81,17 @@ func TestNewCertCacheDirBackend(t *testing.T) {
 
 func TestNewCertCacheEnvSelection(t *testing.T) {
 	t.Setenv("LCHAT_CERT_CACHE", "dir")
-	if _, err := newCertCache(t.TempDir()); err != nil {
+	if _, err := NewCache(t.TempDir()); err != nil {
 		t.Fatalf("explicit dir backend: %v", err)
 	}
 	// s3 is reserved: refusing to start beats a router silently minting certs
 	// into a local dir the rest of a pool can't see.
 	t.Setenv("LCHAT_CERT_CACHE", "s3")
-	if _, err := newCertCache(t.TempDir()); err == nil {
+	if _, err := NewCache(t.TempDir()); err == nil {
 		t.Fatal("s3 backend accepted before it exists")
 	}
 	t.Setenv("LCHAT_CERT_CACHE", "floppy")
-	if _, err := newCertCache(t.TempDir()); err == nil {
+	if _, err := NewCache(t.TempDir()); err == nil {
 		t.Fatal("unknown backend accepted")
 	}
 }

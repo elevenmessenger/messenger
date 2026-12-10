@@ -291,7 +291,7 @@ Small PRs that exist so later phases are config, not surgery:
   thread-tagged in SQLite, ciphertext in the store. Disk is implementation #1;
   the object-store implementation (R2 for zero-egress media, per the issue) is
   roadmap.
-- **The cert cache** is behind `autocert.Cache` (`certcache.go`, PR #661):
+- **The cert cache** is behind `autocert.Cache` (`internal/certs/cache.go`, PR #661):
   `LCHAT_CERT_CACHE` unset/`dir` is today's `/data/acme` layout; `s3` is
   reserved for the pooled-router future and **refuses to start** until it
   exists — failing loudly beats minting certs into a local dir the rest of a

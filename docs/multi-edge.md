@@ -121,7 +121,7 @@ above in order:
    `*.<domain>` wildcard + proxy-to-owner already route any request to the new
    owner through the DNS-TTL window, so relocation is correct with zero DNS write
    perms. Only the Route53 provider implements the A upsert today
-   (`route53dns.go`); DNSimple refuses `--move-dns` with a clear message.
+   (`internal/dnsprovider/route53.go`); DNSimple refuses `--move-dns` with a clear message.
 
 **Preconditions the command enforces:** the space must be an in-scope, `ready`,
 **hibernating** instance (a live systemd instance is box-pinned — the message

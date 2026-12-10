@@ -8,7 +8,7 @@
 # (both boxes must terminate TLS for any region-neutral host, since either may own
 # it by home_region or proxy to the box that does — mesh.go). A wildcard cert is
 # DNS-01 only, and Route53's per-zone IAM lets a box solve that challenge with its
-# AWS role/user — NO DNS token on disk (route53dns.go, LCHAT_DNS_PROVIDER=route53).
+# AWS role/user — NO DNS token on disk (internal/dnsprovider/route53.go, LCHAT_DNS_PROVIDER=route53).
 # DNSimple's account-scoped tokens can't be confined to one zone, which is the
 # friction this sidesteps. DNSimple remains a fully-supported provider everywhere
 # else — this is the AWS off-ramp, additive, never a replacement.
@@ -77,7 +77,7 @@ resource "aws_route53_record" "fi_wildcard" {
 
 # ---- DNS-01 permissions for the *.dev.11ch.at wildcard cert --------------------
 # The boxes publish then delete an _acme-challenge TXT in THIS zone
-# (route53dns.go). ListHostedZonesByName and GetChange take no resource-level
+# (internal/dnsprovider/route53.go). ListHostedZonesByName and GetChange take no resource-level
 # permissions in AWS (they're account-wide by design), so they're granted on "*";
 # the one MUTATING op — ChangeResourceRecordSets — is locked to this single zone.
 # A leaked box credential could therefore touch dev.11ch.at records and nothing

@@ -16,3 +16,12 @@ func TestValid(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitList(t *testing.T) {
+	if got := SplitList(" 11ch.at , Spaces.Example.COM ,"); len(got) != 2 || got[0] != "11ch.at" || got[1] != "spaces.example.com" {
+		t.Fatalf("SplitList = %v", got)
+	}
+	if got := SplitList(""); got != nil {
+		t.Fatalf("empty input = %v", got)
+	}
+}

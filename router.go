@@ -21,6 +21,9 @@ import (
 
 	"lchat/internal/activator"
 	"lchat/internal/bot"
+	"lchat/internal/certs"
+	"lchat/internal/dnsname"
+	"lchat/internal/dnsprovider"
 	"lchat/internal/registry"
 )
 
@@ -295,10 +298,10 @@ func runRouter(args []string) {
 	}
 	rt.fallbackURL = *fallbackURL
 
-	// One cert cache (certcache.go) backs every issuance artifact — autocert's
+	// One cert cache (internal/certs/cache.go) backs every issuance artifact — autocert's
 	// per-host certs here AND the wildcard manager's PEMs/account key below —
 	// so swapping the backend (LCHAT_CERT_CACHE) moves all of it at once.
-	certCache, err := newCertCache(*acmeCache)
+	certCache, err := certs.NewCache(*acmeCache)
 	if err != nil {
 		log.Fatalf("router: %v", err)
 	}
@@ -314,25 +317,25 @@ func runRouter(args []string) {
 		},
 	}
 
-	// Wildcard certs for the space base domain(s) (wildcard.go): any host one
+	// Wildcard certs for the space base domain(s) (internal/certs): any host one
 	// label under a configured domain is served the wildcard; everything else —
 	// and those hosts too, until the first wildcard issuance lands — takes the
 	// per-host autocert path above. Note the deliberate side effect: an unknown
 	// *.11ch.at host now completes the handshake and gets the fallback/404
 	// instead of a TLS error, since no per-host cert has to be minted first.
 	tlsCfg := m.TLSConfig()
-	if doms := splitDomains(*wildcardDomains); len(doms) > 0 {
+	if doms := dnsname.SplitList(*wildcardDomains); len(doms) > 0 {
 		// DNSimple by default (LCHAT_DNSIMPLE_TOKEN), Route53 as the additive
-		// off-ramp (LCHAT_DNS_PROVIDER=route53) — dnsProviderFromEnv decides. A
+		// off-ramp (LCHAT_DNS_PROVIDER=route53) — dnsprovider.FromEnv decides. A
 		// nil provider (missing token, bad selector) keeps per-host issuance.
-		if dns, reason := dnsProviderFromEnv(); dns == nil {
+		if dns, reason := dnsprovider.FromEnv(); dns == nil {
 			log.Printf("router: LCHAT_WILDCARD_DOMAINS set but no DNS-01 provider (%s) — wildcard certs stay off (per-host issuance continues)", reason)
 		} else {
-			wc := newWildcardManager(doms, certCache, dns)
-			go wc.run()
+			wc := certs.NewWildcard(doms, certCache, dns)
+			go wc.Run()
 			inner := tlsCfg.GetCertificate
 			tlsCfg.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-				if cert := wc.certFor(hello.ServerName); cert != nil {
+				if cert := wc.CertFor(hello.ServerName); cert != nil {
 					return cert, nil
 				}
 				return inner(hello)
