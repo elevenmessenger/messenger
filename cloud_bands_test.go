@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"lchat/internal/stripesig"
 )
 
 // withBands gives the harness book a band dimension: friends gains reduced,
@@ -82,9 +84,9 @@ func TestPriceBookBandValidation(t *testing.T) {
 	// Unknown band names, base-as-a-band, incomplete bands, and any duplicated
 	// price id are config mistakes that must refuse to boot.
 	for name, book := range map[string]string{
-		"unknown band": `[{"key":"f","name":"F","label":"l","price":"p1","bands":{"student":{"label":"l","price":"p2"}}}]`,
-		"base as band": `[{"key":"f","name":"F","label":"l","price":"p1","bands":{"base":{"label":"l","price":"p2"}}}]`,
-		"missing price": `[{"key":"f","name":"F","label":"l","price":"p1","bands":{"reduced":{"label":"l"}}}]`,
+		"unknown band":           `[{"key":"f","name":"F","label":"l","price":"p1","bands":{"student":{"label":"l","price":"p2"}}}]`,
+		"base as band":           `[{"key":"f","name":"F","label":"l","price":"p1","bands":{"base":{"label":"l","price":"p2"}}}]`,
+		"missing price":          `[{"key":"f","name":"F","label":"l","price":"p1","bands":{"reduced":{"label":"l"}}}]`,
 		"dup price across bands": `[{"key":"f","name":"F","label":"l","price":"p1","bands":{"reduced":{"label":"l","price":"p1"}}}]`,
 		"dup price across tiers": `[{"key":"f","name":"F","label":"l","price":"p1"},{"key":"g","name":"G","label":"l","price":"p1"}]`,
 	} {
@@ -184,7 +186,7 @@ func TestWebhookRecordsBand(t *testing.T) {
 	deliver := func(event string) {
 		t.Helper()
 		payload := []byte(event)
-		if r := postWebhook(t, srv, payload, stripeSign(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
+		if r := postWebhook(t, srv, payload, stripesig.Header(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
 			t.Fatalf("webhook: %d", r.StatusCode)
 		}
 	}

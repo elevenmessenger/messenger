@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"lchat/internal/usage"
 )
 
 func testRates() map[string]aiRates {
@@ -31,7 +33,7 @@ func TestParseAIRates(t *testing.T) {
 }
 
 func TestUsageCostEUR(t *testing.T) {
-	rows := []botUsageRow{
+	rows := []usage.Row{
 		{Model: "claude-sonnet-5", Dimension: "llm_input_tokens", Quantity: 1_000_000},      // €10
 		{Model: "claude-sonnet-5", Dimension: "llm_output_tokens", Quantity: 200_000},       // €10
 		{Model: "claude-sonnet-5", Dimension: "llm_cache_read_tokens", Quantity: 3_000_000}, // €3
@@ -61,7 +63,7 @@ func TestBudgetStateThroughIngest(t *testing.T) {
 
 	report := func(tok, reportID string, outTokens int64) map[string]any {
 		t.Helper()
-		code, body := ingestUsageReport(t, s, tok, reportID, []botUsageRow{
+		code, body := ingestUsageReport(t, s, tok, reportID, []usage.Row{
 			{Day: day, Model: "claude-sonnet-5", Dimension: "llm_output_tokens", Quantity: outTokens}})
 		if code != http.StatusOK {
 			t.Fatalf("ingest: %d %v", code, body)

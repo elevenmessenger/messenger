@@ -14,8 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/benbjohnson/litestream"
 
@@ -24,6 +22,7 @@ import (
 	"lchat/internal/envfile"
 	"lchat/internal/registry"
 	"lchat/internal/release"
+	"lchat/internal/setupinvite"
 )
 
 // The control subcommands automate what an operator would otherwise do by hand to
@@ -116,28 +115,6 @@ type addInstanceOpts struct {
 	Readopt bool
 }
 
-// sanitizeGroupName makes an untrusted display name safe to carry in the
-// KEY=value env file writeEnvFile emits: control characters (newlines would
-// inject env lines) are dropped, whitespace trimmed, and length capped at 60
-// bytes on a rune boundary — the same cap the instance's own rename enforces.
-func sanitizeGroupName(name string) string {
-	name = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, name)
-	name = strings.TrimSpace(name)
-	if len(name) > 60 {
-		cut := 60
-		for cut > 0 && !utf8.RuneStart(name[cut]) {
-			cut--
-		}
-		name = strings.TrimSpace(name[:cut])
-	}
-	return name
-}
-
 // addInstanceResult is what a successful creation yields. SetupLink may be empty
 // with SetupErr set: the invite mint is best-effort (the admin link still
 // bootstraps the instance), matching the CLI's long-standing behaviour.
@@ -157,7 +134,7 @@ type addInstanceResult struct {
 // blip). Today the two always run back to back and the caller's capacity cap
 // (controld.atCapacity) guards the pair, exactly as it did before the split.
 func addInstance(reg *registry.Registry, opts addInstanceOpts) (*addInstanceResult, error) {
-	opts.GroupName = sanitizeGroupName(opts.GroupName)
+	opts.GroupName = envfile.SafeName(opts.GroupName)
 	route, token, err := registerInstance(reg, opts)
 	if err != nil {
 		return nil, err
@@ -352,7 +329,7 @@ func materializeInstance(reg *registry.Registry, route registry.Route, token str
 	if opts.Readopt {
 		return res, nil // an existing space: no setup link
 	}
-	res.SetupLink, res.SetupErr = mintSetupInvite(socketClient(socket), "http://lchat", "https://"+host, token)
+	res.SetupLink, res.SetupErr = setupinvite.Mint(socketClient(socket), "http://lchat", "https://"+host, token)
 	if res.SetupErr != nil {
 		// A hibernating instance may live behind the local socket in name only:
 		// the mesh can place it on a peer box, where the readiness probe above
@@ -386,7 +363,7 @@ var mintPublicSetupInvite = func(host, adminToken string) (string, error) {
 			},
 		},
 	}
-	return mintSetupInvite(client, "https://"+host, "https://"+host, adminToken)
+	return setupinvite.Mint(client, "https://"+host, "https://"+host, adminToken)
 }
 
 // runAddInstance: `lchat add-instance <host>` — mint token + env file, start the
@@ -745,7 +722,7 @@ func runReset(args []string) {
 	socket := filepath.Join(instanceSocketDir, host+".sock")
 	var link string
 	for i := 0; i < 20; i++ {
-		if link, err = mintSetupInvite(socketClient(socket), "http://lchat", "https://"+host, env["LCHAT_ADMIN_TOKEN"]); err == nil {
+		if link, err = setupinvite.Mint(socketClient(socket), "http://lchat", "https://"+host, env["LCHAT_ADMIN_TOKEN"]); err == nil {
 			break
 		}
 		time.Sleep(300 * time.Millisecond)

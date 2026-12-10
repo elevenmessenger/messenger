@@ -15,20 +15,23 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+
+	"lchat/internal/tokens"
+	"lchat/internal/usage"
 )
 
 // usageHandler ingests one instance's report. Auth is the space's meter
 // token — minted by the sweep below, pushed into the instance env, and never
 // shown anywhere else — so an instance can only ever report as itself.
 func (s *cloudServer) usageHandler(w http.ResponseWriter, r *http.Request) {
-	spaceID, ok := s.db.spaceByMeterToken(bearerTokenHeader(r))
+	spaceID, ok := s.db.spaceByMeterToken(tokens.Bearer(r))
 	if !ok {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bad meter token"})
 		return
 	}
 	var body struct {
-		ReportID string        `json:"report_id"`
-		Rows     []botUsageRow `json:"rows"`
+		ReportID string      `json:"report_id"`
+		Rows     []usage.Row `json:"rows"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad request"})
@@ -36,7 +39,7 @@ func (s *cloudServer) usageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// Same validator as the instance relay, so a report the relay accepted is
 	// by construction one the ledger accepts.
-	if err := validateUsageReport(body.ReportID, body.Rows); err != nil {
+	if err := usage.ValidateReport(body.ReportID, body.Rows); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -62,7 +65,7 @@ func (s *cloudServer) usageHandler(w http.ResponseWriter, r *http.Request) {
 // on the controld path that invite is unused (controld mints its own), and
 // the answer's missing invite_used tells the space to drop it.
 func (s *cloudServer) aiOptInHandler(w http.ResponseWriter, r *http.Request) {
-	spaceID, ok := s.db.spaceByMeterToken(bearerTokenHeader(r))
+	spaceID, ok := s.db.spaceByMeterToken(tokens.Bearer(r))
 	if !ok {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bad meter token"})
 		return

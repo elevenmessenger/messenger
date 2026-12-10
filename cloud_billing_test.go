@@ -2,9 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"lchat/internal/httpjson"
+	"lchat/internal/stripesig"
 )
 
 // fakeStripe stands in for api.stripe.com: it captures the checkout-session
@@ -78,15 +78,6 @@ func postCheckout(t *testing.T, srv *httptest.Server, token, host, requester, ti
 	}
 	t.Cleanup(func() { resp.Body.Close() })
 	return resp
-}
-
-// stripeSign builds a valid Stripe-Signature header for payload at time now.
-func stripeSign(payload []byte, secret string, now time.Time) string {
-	ts := fmt.Sprintf("%d", now.Unix())
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(ts + "."))
-	mac.Write(payload)
-	return "t=" + ts + ",v1=" + hex.EncodeToString(mac.Sum(nil))
 }
 
 // postWebhook delivers an event payload with the given signature header.
@@ -201,15 +192,15 @@ func TestWebhookRejectsBadSignatures(t *testing.T) {
 	if r := postWebhook(t, srv, payload, "not-a-header"); r.StatusCode != http.StatusBadRequest {
 		t.Errorf("garbage header: %d, want 400", r.StatusCode)
 	}
-	if r := postWebhook(t, srv, payload, stripeSign(payload, "whsec_WRONG", time.Now())); r.StatusCode != http.StatusBadRequest {
+	if r := postWebhook(t, srv, payload, stripesig.Header(payload, "whsec_WRONG", time.Now())); r.StatusCode != http.StatusBadRequest {
 		t.Errorf("wrong secret: %d, want 400", r.StatusCode)
 	}
-	stale := stripeSign(payload, "whsec_test_secret", time.Now().Add(-time.Hour))
+	stale := stripesig.Header(payload, "whsec_test_secret", time.Now().Add(-time.Hour))
 	if r := postWebhook(t, srv, payload, stale); r.StatusCode != http.StatusBadRequest {
 		t.Errorf("stale timestamp: %d, want 400 (replay window)", r.StatusCode)
 	}
 	// And the real thing → 200.
-	if r := postWebhook(t, srv, payload, stripeSign(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
+	if r := postWebhook(t, srv, payload, stripesig.Header(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
 		t.Errorf("valid signature: %d, want 200", r.StatusCode)
 	}
 }
@@ -222,7 +213,7 @@ func TestWebhookEntitlementLifecycle(t *testing.T) {
 	deliver := func(event string) {
 		t.Helper()
 		payload := []byte(event)
-		if r := postWebhook(t, srv, payload, stripeSign(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
+		if r := postWebhook(t, srv, payload, stripesig.Header(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
 			t.Fatalf("webhook: %d, want 200", r.StatusCode)
 		}
 	}
@@ -309,44 +300,6 @@ func TestWebhookEntitlementLifecycle(t *testing.T) {
 	deliver(`{"type":"invoice.paid","data":{"object":{}}}`)
 
 	_ = host // exercised above via createSpace
-}
-
-func TestVerifyStripeSignature(t *testing.T) {
-	payload := []byte(`{"hello":"world"}`)
-	secret := "whsec_abc"
-	now := time.Unix(1_900_000_000, 0)
-
-	good := stripeSign(payload, secret, now)
-	if !verifyStripeSignature(payload, good, secret, now) {
-		t.Error("valid signature rejected")
-	}
-	// Tolerance: inside ±5m passes, outside fails (either direction).
-	if !verifyStripeSignature(payload, good, secret, now.Add(4*time.Minute)) {
-		t.Error("signature inside the window rejected")
-	}
-	if verifyStripeSignature(payload, good, secret, now.Add(6*time.Minute)) {
-		t.Error("stale signature accepted (replay window)")
-	}
-	if verifyStripeSignature(payload, good, secret, now.Add(-6*time.Minute)) {
-		t.Error("future-dated signature accepted")
-	}
-	// Tampered payload / wrong secret / v0-only fail.
-	if verifyStripeSignature([]byte(`{"hello":"tampered"}`), good, secret, now) {
-		t.Error("tampered payload accepted")
-	}
-	if verifyStripeSignature(payload, good, "whsec_other", now) {
-		t.Error("wrong secret accepted")
-	}
-	v0 := strings.Replace(good, "v1=", "v0=", 1)
-	if verifyStripeSignature(payload, v0, secret, now) {
-		t.Error("v0-only header accepted")
-	}
-	// An extra bogus v1 alongside the real one still passes (Stripe sends
-	// multiples during secret rolls).
-	multi := good + ",v1=" + strings.Repeat("00", 32)
-	if !verifyStripeSignature(payload, multi, secret, now) {
-		t.Error("multiple v1 signatures: the valid one should win")
-	}
 }
 
 // TestReaperNeverSeesPaidSpaces pins the strongest billing invariant: a paid
@@ -589,7 +542,7 @@ func payFirstRig(t *testing.T) (srv *httptest.Server, s *cloudServer, form *url.
 		*lastCreate = req
 		if *ctlFails > 0 {
 			*ctlFails--
-			writeControlErr(w, http.StatusInternalServerError, "create_failed", "boom")
+			httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", "boom")
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{

@@ -23,10 +23,7 @@ package main
 // verification, which isn't worth a dependency in a single-binary repo.
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,6 +34,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"lchat/internal/httpjson"
+	"lchat/internal/stripesig"
 )
 
 // billingTier is one purchasable upgrade. key routes (stored in the ledger,
@@ -258,7 +258,7 @@ func newStripeBilling(key, webhookSecret, pricesJSON, apiBase string) (*stripeBi
 func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 	callerID := r.Context().Value(callerKey{}).(string)
 	if s.billing == nil {
-		writeControlErr(w, http.StatusNotImplemented, "billing_unavailable", "this provisioner does not offer upgrades")
+		httpjson.ErrorCode(w, http.StatusNotImplemented, "billing_unavailable", "this provisioner does not offer upgrades")
 		return
 	}
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
@@ -270,17 +270,17 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 		CancelURL  string `json:"cancel_url"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 	req.Requester = strings.TrimSpace(req.Requester)
 	if req.Requester == "" || !validRedirectURL(req.SuccessURL) || !validRedirectURL(req.CancelURL) {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester, success_url and cancel_url required")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "requester, success_url and cancel_url required")
 		return
 	}
 	tier, ok := s.billing.tier(req.Tier)
 	if !ok {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown tier")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "unknown tier")
 		return
 	}
 	// The honor band (docs/pricing-bands.md): whatever band arrives is
@@ -293,23 +293,23 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	price, _, ok := bandPrice(tier, band)
 	if !ok {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown band for this tier")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "unknown band for this tier")
 		return
 	}
 	id, owned, err := s.db.spaceOwned(callerID, req.Requester, host)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "checkout_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "checkout_failed", "db error")
 		return
 	}
 	if !owned {
-		writeControlErr(w, http.StatusNotFound, "not_found", "no such space for this account")
+		httpjson.ErrorCode(w, http.StatusNotFound, "not_found", "no such space for this account")
 		return
 	}
 	if ent, err := s.db.spaceEntitlement(id); err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "checkout_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "checkout_failed", "db error")
 		return
 	} else if ent != entFree {
-		writeControlErr(w, http.StatusConflict, "already_upgraded", "this space is already upgraded")
+		httpjson.ErrorCode(w, http.StatusConflict, "already_upgraded", "this space is already upgraded")
 		return
 	}
 	// Per-seat tiers charge quantity = the space's live head count, counted
@@ -321,7 +321,7 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 		st, err := s.controlStats(host)
 		if err != nil {
 			log.Printf("cloud: checkout for %s (tier %s): seat count unavailable: %v", host, tier.Key, err)
-			writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't count the space's members — please try again")
+			httpjson.ErrorCode(w, http.StatusBadGateway, "checkout_failed", "couldn't count the space's members — please try again")
 			return
 		}
 		seats = max(st.People, tier.MinSeats, 1)
@@ -329,7 +329,7 @@ func (s *cloudServer) checkoutHandler(w http.ResponseWriter, r *http.Request) {
 	_, checkoutURL, err := s.billing.createCheckoutSession(id, tier, band, price, seats, req.SuccessURL, req.CancelURL)
 	if err != nil {
 		log.Printf("cloud: checkout for %s (id %d, tier %s, band %s): %v", host, id, tier.Key, band, err)
-		writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
+		httpjson.ErrorCode(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": checkoutURL})
@@ -386,7 +386,7 @@ func (s *cloudServer) takeClaimLink(session string) string {
 func (s *cloudServer) claimCreateHandler(w http.ResponseWriter, r *http.Request) {
 	callerID := r.Context().Value(callerKey{}).(string)
 	if s.billing == nil {
-		writeControlErr(w, http.StatusNotImplemented, "billing_unavailable", "this provisioner does not offer paid spaces")
+		httpjson.ErrorCode(w, http.StatusNotImplemented, "billing_unavailable", "this provisioner does not offer paid spaces")
 		return
 	}
 	var req struct {
@@ -394,19 +394,19 @@ func (s *cloudServer) claimCreateHandler(w http.ResponseWriter, r *http.Request)
 		SessionID string `json:"session_id"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 	req.Requester = strings.TrimSpace(req.Requester)
 	req.SessionID = strings.TrimSpace(req.SessionID)
 	if req.Requester == "" || req.SessionID == "" {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester and session_id required")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "requester and session_id required")
 		return
 	}
 	sess, err := s.billing.retrieveCheckoutSession(req.SessionID)
 	if err != nil {
 		log.Printf("cloud: claim-create retrieve %s: %v", req.SessionID, err)
-		writeControlErr(w, http.StatusBadGateway, "claim_failed", "couldn't confirm the payment — please try again")
+		httpjson.ErrorCode(w, http.StatusBadGateway, "claim_failed", "couldn't confirm the payment — please try again")
 		return
 	}
 	// Only a session WE minted for a pending create may provision: the marker
@@ -414,16 +414,16 @@ func (s *cloudServer) claimCreateHandler(w http.ResponseWriter, r *http.Request)
 	// second space.
 	id, perr := strconv.ParseInt(sess.ClientReferenceID, 10, 64)
 	if perr != nil || sess.Metadata["pending_create"] != "1" {
-		writeControlErr(w, http.StatusNotFound, "not_found", "no pending space for this checkout")
+		httpjson.ErrorCode(w, http.StatusNotFound, "not_found", "no pending space for this checkout")
 		return
 	}
 	row, ok, err := s.db.pendingSpaceByID(id)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "claim_failed", "db error")
 		return
 	}
 	if !ok || row.CallerID != callerID || row.Requester != req.Requester {
-		writeControlErr(w, http.StatusNotFound, "not_found", "no pending space for this checkout")
+		httpjson.ErrorCode(w, http.StatusNotFound, "not_found", "no pending space for this checkout")
 		return
 	}
 	if row.Host != "" {
@@ -437,14 +437,14 @@ func (s *cloudServer) claimCreateHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if sess.PaymentStatus != "paid" {
-		writeControlErr(w, http.StatusPaymentRequired, "not_paid", "the checkout hasn't completed — finish paying first")
+		httpjson.ErrorCode(w, http.StatusPaymentRequired, "not_paid", "the checkout hasn't completed — finish paying first")
 		return
 	}
 	// Record what the checkout bought. The webhook usually got here first
 	// (markSpacePaid is idempotent either way); doing it ourselves means the
 	// claim never waits on webhook delivery.
 	if err := s.db.markSpacePaid(id, sess.Customer, sess.Subscription, sess.Metadata["tier"], sess.Metadata["band"]); err != nil && err != sql.ErrNoRows {
-		writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "claim_failed", "db error")
 		return
 	}
 	// The normal provisioning tail — but no rollback on failure: the payment
@@ -453,20 +453,20 @@ func (s *cloudServer) claimCreateHandler(w http.ResponseWriter, r *http.Request)
 	hostID, err := s.spaceHostID(r.Context(), id)
 	if err != nil {
 		log.Printf("cloud: claim-create id ledger for %d: %v", id, err)
-		writeControlErr(w, http.StatusServiceUnavailable, "claim_failed", claimRetryMsg)
+		httpjson.ErrorCode(w, http.StatusServiceUnavailable, "claim_failed", claimRetryMsg)
 		return
 	}
 	slug, err := spaceSlug(hostID)
 	if err != nil {
 		log.Printf("cloud: claim-create slug for %d: %v", id, err)
-		writeControlErr(w, http.StatusInternalServerError, "claim_failed", claimRetryMsg)
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "claim_failed", claimRetryMsg)
 		return
 	}
 	host := slug + "." + s.baseDomain
 	status, body, err := s.provision(id, host, entPaid, row.PendingName)
 	if err != nil || status != http.StatusCreated {
 		log.Printf("cloud: claim-create control for %s (id %d): status %d, %v", host, id, status, err)
-		writeControlErr(w, http.StatusBadGateway, "claim_failed", claimRetryMsg)
+		httpjson.ErrorCode(w, http.StatusBadGateway, "claim_failed", claimRetryMsg)
 		return
 	}
 	if err := s.db.finalizeSpace(id, host); err != nil {
@@ -508,7 +508,7 @@ const claimRetryMsg = "your payment is confirmed but the space couldn't be set u
 func (s *cloudServer) portalHandler(w http.ResponseWriter, r *http.Request) {
 	callerID := r.Context().Value(callerKey{}).(string)
 	if s.billing == nil {
-		writeControlErr(w, http.StatusNotImplemented, "billing_unavailable", "this provisioner does not offer upgrades")
+		httpjson.ErrorCode(w, http.StatusNotImplemented, "billing_unavailable", "this provisioner does not offer upgrades")
 		return
 	}
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
@@ -517,36 +517,36 @@ func (s *cloudServer) portalHandler(w http.ResponseWriter, r *http.Request) {
 		ReturnURL string `json:"return_url"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 	req.Requester = strings.TrimSpace(req.Requester)
 	if req.Requester == "" || !validRedirectURL(req.ReturnURL) {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester and return_url required")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "requester and return_url required")
 		return
 	}
 	id, owned, err := s.db.spaceOwned(callerID, req.Requester, host)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "portal_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "portal_failed", "db error")
 		return
 	}
 	if !owned {
-		writeControlErr(w, http.StatusNotFound, "not_found", "no such space for this account")
+		httpjson.ErrorCode(w, http.StatusNotFound, "not_found", "no such space for this account")
 		return
 	}
 	customer, band, err := s.db.spaceCustomer(id)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "portal_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "portal_failed", "db error")
 		return
 	}
 	if customer == "" {
-		writeControlErr(w, http.StatusConflict, "not_subscribed", "this space has no subscription to manage")
+		httpjson.ErrorCode(w, http.StatusConflict, "not_subscribed", "this space has no subscription to manage")
 		return
 	}
 	portalURL, err := s.billing.createPortalSession(customer, band, req.ReturnURL)
 	if err != nil {
 		log.Printf("cloud: portal for %s (id %d): %v", host, id, err)
-		writeControlErr(w, http.StatusBadGateway, "portal_failed", "couldn't open the billing page — please try again")
+		httpjson.ErrorCode(w, http.StatusBadGateway, "portal_failed", "couldn't open the billing page — please try again")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": portalURL})
@@ -813,10 +813,6 @@ func (b *stripeBilling) trueUpSeats(subscriptionID string, seats int) (changed b
 
 // ---- webhook -------------------------------------------------------------------
 
-// stripeSigTolerance bounds how stale a webhook's signed timestamp may be —
-// Stripe's own recommended replay window.
-const stripeSigTolerance = 5 * time.Minute
-
 // stripeWebhookHandler: POST /api/stripe/webhook — the events that move a
 // space's entitlement. Public (Stripe's servers call it); the signature IS the
 // auth. Unknown event types 200 so the endpoint's Stripe-side config can list
@@ -824,16 +820,16 @@ const stripeSigTolerance = 5 * time.Minute
 // space we can't find 200s (retrying can never make it findable).
 func (s *cloudServer) stripeWebhookHandler(w http.ResponseWriter, r *http.Request) {
 	if s.billing == nil {
-		writeControlErr(w, http.StatusNotImplemented, "billing_unavailable", "billing is not configured")
+		httpjson.ErrorCode(w, http.StatusNotImplemented, "billing_unavailable", "billing is not configured")
 		return
 	}
 	payload, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "unreadable body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "unreadable body")
 		return
 	}
-	if !verifyStripeSignature(payload, r.Header.Get("Stripe-Signature"), s.billing.webhookSecret, time.Now()) {
-		writeControlErr(w, http.StatusBadRequest, "bad_signature", "webhook signature verification failed")
+	if !stripesig.Verify(payload, r.Header.Get("Stripe-Signature"), s.billing.webhookSecret, time.Now()) {
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_signature", "webhook signature verification failed")
 		return
 	}
 	var ev struct {
@@ -843,7 +839,7 @@ func (s *cloudServer) stripeWebhookHandler(w http.ResponseWriter, r *http.Reques
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(payload, &ev); err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid event JSON")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid event JSON")
 		return
 	}
 
@@ -857,7 +853,7 @@ func (s *cloudServer) stripeWebhookHandler(w http.ResponseWriter, r *http.Reques
 	}
 	if err != nil {
 		log.Printf("cloud: webhook %s: %v", ev.Type, err)
-		writeControlErr(w, http.StatusInternalServerError, "webhook_failed", "event processing failed")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "webhook_failed", "event processing failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"received": true})
@@ -981,45 +977,4 @@ func (s *cloudServer) handleSubscriptionEvent(evType string, raw json.RawMessage
 	default:
 		return err
 	}
-}
-
-// verifyStripeSignature checks a Stripe-Signature header against the raw
-// payload: HMAC-SHA256(secret, "<t>.<payload>") must match one of the v1
-// signatures, and t must be within the replay tolerance of now. Pure (now is a
-// parameter) so tests can pin time.
-func verifyStripeSignature(payload []byte, header, secret string, now time.Time) bool {
-	var ts string
-	var sigs [][]byte
-	for _, part := range strings.Split(header, ",") {
-		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if !ok {
-			continue
-		}
-		switch k {
-		case "t":
-			ts = v
-		case "v1":
-			if sig, err := hex.DecodeString(v); err == nil {
-				sigs = append(sigs, sig)
-			}
-		}
-	}
-	t, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil || len(sigs) == 0 {
-		return false
-	}
-	if d := now.Sub(time.Unix(t, 0)); d > stripeSigTolerance || d < -stripeSigTolerance {
-		return false
-	}
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(ts))
-	mac.Write([]byte("."))
-	mac.Write(payload)
-	want := mac.Sum(nil)
-	for _, sig := range sigs {
-		if hmac.Equal(sig, want) {
-			return true
-		}
-	}
-	return false
 }

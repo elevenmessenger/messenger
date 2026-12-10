@@ -6,14 +6,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"lchat/internal/usage"
 )
 
-func postUsage(t *testing.T, base, token string, rows []botUsageRow) (int, map[string]any) {
+func postUsage(t *testing.T, base, token string, rows []usage.Row) (int, map[string]any) {
 	t.Helper()
 	return postUsageReport(t, base, token, "aaaaaaaaaaaaaaaa", rows)
 }
 
-func postUsageReport(t *testing.T, base, token, reportID string, rows []botUsageRow) (int, map[string]any) {
+func postUsageReport(t *testing.T, base, token, reportID string, rows []usage.Row) (int, map[string]any) {
 	t.Helper()
 	raw, _ := json.Marshal(map[string]any{"token": token, "report_id": reportID, "rows": rows})
 	resp, err := http.Post(base+"/api/bot-usage", "application/json", bytes.NewReader(raw))
@@ -34,11 +36,11 @@ func TestBotUsageRelay(t *testing.T) {
 	agent := provisionNamed(t, ts.URL, "Eleven", true)
 
 	var gotAuth string
-	var gotRows []botUsageRow
+	var gotRows []usage.Row
 	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		var body struct {
-			Rows []botUsageRow `json:"rows"`
+			Rows []usage.Row `json:"rows"`
 		}
 		json.NewDecoder(r.Body).Decode(&body)
 		gotRows = body.Rows
@@ -47,7 +49,7 @@ func TestBotUsageRelay(t *testing.T) {
 	defer cloud.Close()
 	s.meterURL, s.meterToken = cloud.URL, "meter-tok"
 
-	rows := []botUsageRow{
+	rows := []usage.Row{
 		{Day: "2026-07-14", Model: "claude-sonnet-5", Dimension: "llm_input_tokens", Quantity: 150},
 		{Day: "2026-07-14", Dimension: "charter_runs", Quantity: 1},
 	}
@@ -70,7 +72,7 @@ func TestBotUsageRelay(t *testing.T) {
 func TestBotUsageUnmetered(t *testing.T) {
 	ts, _ := newTestServer(t)
 	agent := provisionNamed(t, ts.URL, "Eleven", true)
-	code, body := postUsage(t, ts.URL, agent.Token, []botUsageRow{
+	code, body := postUsage(t, ts.URL, agent.Token, []usage.Row{
 		{Day: "2026-07-14", Dimension: "llm_requests", Quantity: 1}})
 	if code != http.StatusOK {
 		t.Fatalf("unmetered: %d %v", code, body)
@@ -87,14 +89,14 @@ func TestBotUsageGateAndValidation(t *testing.T) {
 	agent := provisionNamed(t, ts.URL, "Eleven", true)
 	s.meterURL, s.meterToken = "http://cloud.invalid", "tok" // must never be dialed below
 
-	good := []botUsageRow{{Day: "2026-07-14", Dimension: "llm_requests", Quantity: 1}}
+	good := []usage.Row{{Day: "2026-07-14", Dimension: "llm_requests", Quantity: 1}}
 	if code, _ := postUsage(t, ts.URL, alice.Token, good); code != http.StatusForbidden {
 		t.Fatalf("member token: want 403, got %d", code)
 	}
 	if code, _ := postUsage(t, ts.URL, "nonsense", good); code != http.StatusForbidden {
 		t.Fatalf("stranger: want 403, got %d", code)
 	}
-	for name, rows := range map[string][]botUsageRow{
+	for name, rows := range map[string][]usage.Row{
 		"empty":         {},
 		"bad day":       {{Day: "yesterday", Dimension: "llm_requests", Quantity: 1}},
 		"bad dimension": {{Day: "2026-07-14", Dimension: "plaintext_words", Quantity: 1}},
@@ -118,7 +120,7 @@ func TestBotUsageCloudDown(t *testing.T) {
 	dead.Close() // connection refused from here on
 	s.meterURL, s.meterToken = dead.URL, "tok"
 
-	code, _ := postUsage(t, ts.URL, agent.Token, []botUsageRow{
+	code, _ := postUsage(t, ts.URL, agent.Token, []usage.Row{
 		{Day: "2026-07-14", Dimension: "llm_requests", Quantity: 1}})
 	if code != http.StatusBadGateway {
 		t.Fatalf("cloud down: want 502, got %d", code)

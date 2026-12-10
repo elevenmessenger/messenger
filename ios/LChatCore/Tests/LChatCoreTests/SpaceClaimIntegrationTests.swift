@@ -10,7 +10,7 @@ import XCTest
 //   LCHAT_ITEST_ORIGIN=http://127.0.0.1:8091 LCHAT_ITEST_ADMIN_TOKEN=itest-token \
 //     swift test --filter SpaceClaimIntegrationTests
 //
-// The test mints its own setup invite (the exact shape setup_invite.go mints),
+// The test mints its own setup invite (the exact shape internal/setupinvite mints),
 // claims it natively, and asserts the space is genuinely stood up: token valid,
 // user in the roster, instance key minted + unwrappable, label decryptable,
 // group named, setup marked complete.
@@ -22,7 +22,7 @@ final class SpaceClaimIntegrationTests: XCTestCase {
         }
         let base = URL(string: origin)!
 
-        // Mint a setup invite the way setup_invite.go does (admin-token API).
+        // Mint a setup invite the way internal/setupinvite does (admin-token API).
         let t = InviteCrypto.randomSecret()
         let derived = try InviteCrypto.derive(t)
         var mint = URLRequest(url: base.appending(path: "/api/admin/key-invites"))

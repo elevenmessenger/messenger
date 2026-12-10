@@ -23,73 +23,19 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"time"
 
 	"lchat/internal/e2ee"
+	"lchat/internal/usage"
 )
-
-// botUsageRow is the wire shape shared by both hops (sidecar → instance →
-// cloud) and the cloud ledger's cell: a (day, model, dimension) quantity.
-type botUsageRow struct {
-	Day       string `json:"day"`
-	Model     string `json:"model,omitempty"`
-	Dimension string `json:"dimension"`
-	Quantity  int64  `json:"quantity"`
-}
-
-var usageDayRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-
-// usageDimensions is the closed set a report may carry — additions are a
-// deliberate schema decision, not a sidecar deploy detail.
-var usageDimensions = map[string]bool{
-	"llm_requests":           true,
-	"llm_input_tokens":       true,
-	"llm_output_tokens":      true,
-	"llm_cache_write_tokens": true,
-	"llm_cache_read_tokens":  true,
-	"charter_runs":           true,
-}
-
-const maxUsageRows = 64
-
-// usageReportIDRe: the dedupe key a sidecar mints per flush — hex, bounded.
-// The ledger records it and drops replays, so an ack lost after a commit
-// can't double-count (the sidecar resends the same report verbatim).
-var usageReportIDRe = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
-
-// validateUsageReport is shared by the instance relay and the cloud
-// ingester, so a report the relay accepts is by construction one the ledger
-// accepts.
-func validateUsageReport(reportID string, rows []botUsageRow) error {
-	if !usageReportIDRe.MatchString(reportID) {
-		return fmt.Errorf("bad report id")
-	}
-	if len(rows) == 0 || len(rows) > maxUsageRows {
-		return fmt.Errorf("1..%d rows required", maxUsageRows)
-	}
-	for _, row := range rows {
-		switch {
-		case !usageDayRe.MatchString(row.Day):
-			return fmt.Errorf("bad day %q", row.Day)
-		case !usageDimensions[row.Dimension]:
-			return fmt.Errorf("unknown dimension %q", row.Dimension)
-		case len(row.Model) > 128:
-			return fmt.Errorf("model too long")
-		case row.Quantity <= 0 || row.Quantity > 1e12:
-			return fmt.Errorf("bad quantity %d", row.Quantity)
-		}
-	}
-	return nil
-}
 
 // postBotUsage ingests a sidecar's usage report. The right principal is a
 // bot's own device token, same gate as the charter wake-time report.
 func (s *Server) postBotUsage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Token    string        `json:"token"`
-		ReportID string        `json:"report_id"`
-		Rows     []botUsageRow `json:"rows"`
+		Token    string      `json:"token"`
+		ReportID string      `json:"report_id"`
+		Rows     []usage.Row `json:"rows"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -100,7 +46,7 @@ func (s *Server) postBotUsage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "bot token required")
 		return
 	}
-	if err := validateUsageReport(body.ReportID, body.Rows); err != nil {
+	if err := usage.ValidateReport(body.ReportID, body.Rows); err != nil {
 		httpError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -247,7 +193,7 @@ func (s *Server) elevenInviteForOptIn() (secret, uid string, err error) {
 
 // relayUsage forwards a validated report to the cloud ledger and returns the
 // budget object from its response.
-func relayUsage(meterURL, meterToken, reportID string, rows []botUsageRow) (map[string]any, error) {
+func relayUsage(meterURL, meterToken, reportID string, rows []usage.Row) (map[string]any, error) {
 	raw, err := json.Marshal(map[string]any{"report_id": reportID, "rows": rows})
 	if err != nil {
 		return nil, err

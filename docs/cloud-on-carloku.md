@@ -151,7 +151,7 @@ bundle is named after the label. Then:
 5. **Readiness:** poll `https://<host>/api/version` over public DNS until it
    answers 200 with an `x-carlos-version` header (the first request is also
    the space's first wake), within 90 seconds. Then mint the setup invite
-   through the same public path (`mintSetupInvite`). As before, a failed
+   through the same public path (`setupinvite.Mint`). As before, a failed
    mint degrades to an empty `setup_link`. The create-to-ready time is
    logged (`cloud: carloku create <host> ready in …`).
 6. Finalize the ledger row and answer home `{host, url, setup_link}`,

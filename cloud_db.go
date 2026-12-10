@@ -3,6 +3,8 @@ package main
 import (
 	"database/sql"
 	"time"
+
+	"lchat/internal/usage"
 )
 
 // cloudDB is the provisioner's state: which callers (home servers) may
@@ -173,7 +175,7 @@ func (db *cloudDB) spaceByMeterToken(token string) (int64, bool) {
 // (space, report id): the report row and the quantity upserts share one
 // transaction, so a replay of an already-applied report (ack lost after
 // commit) is recognized and dropped whole.
-func (db *cloudDB) addUsage(spaceID int64, reportID string, rows []botUsageRow) error {
+func (db *cloudDB) addUsage(spaceID int64, reportID string, rows []usage.Row) error {
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return err
@@ -210,7 +212,7 @@ func (db *cloudDB) pruneUsageReports(cutoff int64) error {
 
 // usageForMonth reads one space's ledger rows for a UTC month ("2006-01") —
 // the budget's allowance window (cloud_budget.go).
-func (db *cloudDB) usageForMonth(spaceID int64, month string) ([]botUsageRow, error) {
+func (db *cloudDB) usageForMonth(spaceID int64, month string) ([]usage.Row, error) {
 	rows, err := db.sql.Query(
 		`SELECT day, model, dimension, quantity FROM usage WHERE space_id = ? AND day LIKE ?`,
 		spaceID, month+"-%")
@@ -221,7 +223,7 @@ func (db *cloudDB) usageForMonth(spaceID int64, month string) ([]botUsageRow, er
 }
 
 // fleetUsageForMonth sums every space's rows for a month — the pool's view.
-func (db *cloudDB) fleetUsageForMonth(month string) ([]botUsageRow, error) {
+func (db *cloudDB) fleetUsageForMonth(month string) ([]usage.Row, error) {
 	rows, err := db.sql.Query(
 		`SELECT day, model, dimension, SUM(quantity) FROM usage WHERE day LIKE ?
 		 GROUP BY day, model, dimension`, month+"-%")
@@ -232,7 +234,7 @@ func (db *cloudDB) fleetUsageForMonth(month string) ([]botUsageRow, error) {
 }
 
 // usageFor reads a space's ledger rows (tests + the future usage surface).
-func (db *cloudDB) usageFor(spaceID int64) ([]botUsageRow, error) {
+func (db *cloudDB) usageFor(spaceID int64) ([]usage.Row, error) {
 	rows, err := db.sql.Query(
 		`SELECT day, model, dimension, quantity FROM usage WHERE space_id = ? ORDER BY day, model, dimension`, spaceID)
 	if err != nil {
@@ -241,11 +243,11 @@ func (db *cloudDB) usageFor(spaceID int64) ([]botUsageRow, error) {
 	return scanUsageRows(rows)
 }
 
-func scanUsageRows(rows *sql.Rows) ([]botUsageRow, error) {
+func scanUsageRows(rows *sql.Rows) ([]usage.Row, error) {
 	defer rows.Close()
-	var out []botUsageRow
+	var out []usage.Row
 	for rows.Next() {
-		var r botUsageRow
+		var r usage.Row
 		if err := rows.Scan(&r.Day, &r.Model, &r.Dimension, &r.Quantity); err != nil {
 			return nil, err
 		}
@@ -447,8 +449,7 @@ func (db *cloudDB) recordSpaceReport(id int64, st instanceStats, at int64) error
 	return err
 }
 
-// spaceReport returns a space's last own report and when it was sent
-// (at = 0: never).
+// spaceReport returns a space's last own report and when it was sent (0: never).
 func (db *cloudDB) spaceReport(id int64) (st instanceStats, at int64, err error) {
 	err = db.sql.QueryRow(`SELECT reported_at, reported_members, reported_people, reported_setup,
 		reported_content, reported_storage FROM spaces WHERE id = ?`, id).
@@ -568,8 +569,7 @@ func (db *cloudDB) allocateSpace(callerID, requester string, quota int) (id int6
 // allocateDemoSpace reserves a demo row (docs/demo-spaces.md). Demos never
 // count against — and are never counted by — the free-space quota; their own
 // bounds are the live-demo cap (counted in cloud.go before this runs) and the
-// shared creates_log budget, which they do feed: a demo create is still a
-// create.
+// shared creates_log budget, which they do feed (a demo is still a create).
 func (db *cloudDB) allocateDemoSpace(callerID, requester string) (int64, error) {
 	tx, err := db.sql.Begin()
 	if err != nil {

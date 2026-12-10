@@ -29,6 +29,7 @@ import (
 
 	"lchat/internal/buildinfo"
 	"lchat/internal/registry"
+	"lchat/internal/setupinvite"
 	"lchat/internal/tunnel"
 )
 
@@ -115,7 +116,7 @@ func runTryCmd(args []string) {
 	if err := tunnel.WaitReachable(origin+"/api/version", 30*time.Second); err != nil {
 		die("try: %s %v", origin, err)
 	}
-	setupLink, err := mintSetupInvite(http.DefaultClient, "http://"+localAddr, origin, adminToken)
+	setupLink, err := setupinvite.Mint(http.DefaultClient, "http://"+localAddr, origin, adminToken)
 	if err != nil {
 		die("try: mint setup link: %v", err)
 	}

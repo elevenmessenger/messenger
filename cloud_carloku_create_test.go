@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"lchat/internal/tokens"
 )
 
 // 🤖 The Carloku create path end to end against fakes: the console
@@ -38,7 +40,7 @@ func newSpaceFake(t *testing.T) (*spaceFake, *httptest.Server) {
 	mux.HandleFunc("POST /api/admin/key-invites", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		f.bearers = append(f.bearers, bearerTokenHeader(r))
+		f.bearers = append(f.bearers, tokens.Bearer(r))
 		f.invites++
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})

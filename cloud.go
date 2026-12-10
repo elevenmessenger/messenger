@@ -29,7 +29,9 @@ import (
 	sqids "github.com/sqids/sqids-go"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/httpjson"
 	"lchat/internal/idalloc"
+	"lchat/internal/tokens"
 )
 
 // spaceUnavailableMsg is the member-facing "we're full" message, relayed
@@ -258,9 +260,9 @@ type callerKey struct{}
 
 func (s *cloudServer) callerAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := s.db.authCaller(bearerTokenHeader(r))
+		id, ok := s.db.authCaller(tokens.Bearer(r))
 		if !ok {
-			writeControlErr(w, http.StatusUnauthorized, "unauthorized", "bad or missing caller token")
+			httpjson.ErrorCode(w, http.StatusUnauthorized, "unauthorized", "bad or missing caller token")
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, id)))
@@ -269,8 +271,8 @@ func (s *cloudServer) callerAuth(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *cloudServer) admin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !tokenHashEqual(bearerTokenHeader(r), s.adminHash) {
-			writeControlErr(w, http.StatusUnauthorized, "unauthorized", "bad or missing admin token")
+		if !tokens.Equal(tokens.Bearer(r), s.adminHash) {
+			httpjson.ErrorCode(w, http.StatusUnauthorized, "unauthorized", "bad or missing admin token")
 			return
 		}
 		next(w, r)
@@ -313,21 +315,21 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 	req.Requester = strings.TrimSpace(req.Requester)
 	if req.Requester == "" || len(req.Requester) > 128 {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester required (opaque id, ≤128 chars)")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "requester required (opaque id, ≤128 chars)")
 		return
 	}
 	if req.Kind != "" && req.Kind != entDemo {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "unknown kind (want empty or \"demo\")")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "unknown kind (want empty or \"demo\")")
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if len(req.Name) > 60 {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "name must be at most 60 characters")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "name must be at most 60 characters")
 		return
 	}
 
@@ -337,7 +339,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	if s.createBudget > 0 {
 		if n, err := s.db.createsSince(time.Now().Add(-24 * time.Hour).Unix()); err == nil && n >= s.createBudget {
 			log.Printf("cloud: creation budget exhausted (%d/%d in 24h) — refusing create", n, s.createBudget)
-			writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
+			httpjson.ErrorCode(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
 			return
 		}
 	}
@@ -350,11 +352,10 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	// The free pool's admission gate (pool.go): new free creates pause while
-	// the last gauge reading shows red pressure. Fails open on any
-	// uncertainty, and existing spaces (and upgrades of them) are never
-	// touched.
+	// the last gauge reading shows red pressure. Fails open on uncertainty;
+	// existing spaces (and their upgrades) are never touched.
 	if !s.poolAdmitFree() {
-		writeControlErr(w, http.StatusServiceUnavailable, "free_pool_full", freePoolFullMsg)
+		httpjson.ErrorCode(w, http.StatusServiceUnavailable, "free_pool_full", freePoolFullMsg)
 		return
 	}
 
@@ -363,7 +364,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 	// failure below we delete it so it doesn't hold a quota slot.
 	id, overQuota, err := s.db.allocateSpace(callerID, req.Requester, s.quota)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", "db error")
 		return
 	}
 	if overQuota {
@@ -375,13 +376,13 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 		if s.reclaimOwnSpace(callerID, req.Requester) {
 			id, overQuota, err = s.db.allocateSpace(callerID, req.Requester, s.quota)
 			if err != nil {
-				writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
+				httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", "db error")
 				return
 			}
 		}
 	}
 	if overQuota {
-		writeControlErr(w, http.StatusConflict, "quota_exceeded", quotaExceededMsg(s.quota))
+		httpjson.ErrorCode(w, http.StatusConflict, "quota_exceeded", quotaExceededMsg(s.quota))
 		return
 	}
 
@@ -397,13 +398,13 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			s.db.deleteSpaceByID(id)
 			log.Printf("cloud: id ledger allocate for id %d: %v", id, err)
-			writeControlErr(w, http.StatusServiceUnavailable, "create_failed", "address allocation is unavailable")
+			httpjson.ErrorCode(w, http.StatusServiceUnavailable, "create_failed", "address allocation is unavailable")
 			return
 		}
 		slug, err := spaceSlug(hostID)
 		if err != nil {
 			s.db.deleteSpaceByID(id)
-			writeControlErr(w, http.StatusInternalServerError, "create_failed", "address generation failed")
+			httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", "address generation failed")
 			return
 		}
 		host := slug + "." + s.baseDomain
@@ -412,14 +413,14 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			s.db.deleteSpaceByID(id)
 			log.Printf("cloud: control call for %s: %v", host, err)
-			writeControlErr(w, http.StatusBadGateway, "create_failed", "the box's control daemon is unreachable")
+			httpjson.ErrorCode(w, http.StatusBadGateway, "create_failed", "the box's control daemon is unreachable")
 			return
 		}
 		if status == http.StatusConflict && body["error"] == "host_exists" && attempt == 0 && s.carlokuProv != nil {
 			s.db.deleteSpaceByID(id)
 			var over bool
 			if id, over, err = s.db.allocateSpace(callerID, req.Requester, s.quota); err != nil || over {
-				writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
+				httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", "db error")
 				return
 			}
 			continue
@@ -451,12 +452,12 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 		case status == http.StatusServiceUnavailable:
 			// The box is full: relay the stable code with the member-facing message.
 			s.db.deleteSpaceByID(id)
-			writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
+			httpjson.ErrorCode(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
 		default:
 			s.db.deleteSpaceByID(id)
 			msg, _ := body["message"].(string)
 			log.Printf("cloud: control create %s: HTTP %d %s", host, status, msg)
-			writeControlErr(w, http.StatusBadGateway, "create_failed", "space creation failed")
+			httpjson.ErrorCode(w, http.StatusBadGateway, "create_failed", "space creation failed")
 		}
 		return
 	}
@@ -506,16 +507,16 @@ func (s *cloudServer) deleteSpaceHandler(w http.ResponseWriter, r *http.Request)
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	requester := strings.TrimSpace(r.URL.Query().Get("requester"))
 	if requester == "" {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester query param required")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "requester query param required")
 		return
 	}
 	id, owned, err := s.db.spaceOwned(callerID, requester, host)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "delete_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "delete_failed", "db error")
 		return
 	}
 	if !owned {
-		writeControlErr(w, http.StatusNotFound, "not_found", "no such space for this account")
+		httpjson.ErrorCode(w, http.StatusNotFound, "not_found", "no such space for this account")
 		return
 	}
 	// A paid space's subscription dies with it — otherwise Stripe keeps
@@ -526,17 +527,17 @@ func (s *cloudServer) deleteSpaceHandler(w http.ResponseWriter, r *http.Request)
 	// space keeps its old subscription id, and re-cancelling a canceled
 	// subscription is a Stripe error, not a no-op.
 	if ent, subID, err := s.db.spaceSubscription(id); err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "delete_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "delete_failed", "db error")
 		return
 	} else if ent == entPaid && subID != "" {
 		if s.billing == nil {
-			writeControlErr(w, http.StatusConflict, "billing_unavailable",
+			httpjson.ErrorCode(w, http.StatusConflict, "billing_unavailable",
 				"this space has an active subscription but billing is not configured — cancel it in Stripe first")
 			return
 		}
 		if err := s.billing.cancelSubscription(subID); err != nil {
 			log.Printf("cloud: cancel subscription %s for %s (id %d): %v", subID, host, id, err)
-			writeControlErr(w, http.StatusBadGateway, "cancel_failed",
+			httpjson.ErrorCode(w, http.StatusBadGateway, "cancel_failed",
 				"couldn't cancel this space's subscription — nothing was deleted; please try again")
 			return
 		}
@@ -546,7 +547,7 @@ func (s *cloudServer) deleteSpaceHandler(w http.ResponseWriter, r *http.Request)
 	// removed by an operator) still clears the ledger row so the quota frees.
 	if _, err := s.deleteSpace(host, nil); err != nil {
 		log.Printf("cloud: delete %s: %v", host, err)
-		writeControlErr(w, http.StatusBadGateway, "delete_failed", "space deletion failed")
+		httpjson.ErrorCode(w, http.StatusBadGateway, "delete_failed", "space deletion failed")
 		return
 	}
 	if err := s.db.deleteSpaceByID(id); err != nil {
@@ -585,12 +586,12 @@ func (s *cloudServer) listSpacesHandler(w http.ResponseWriter, r *http.Request) 
 	callerID := r.Context().Value(callerKey{}).(string)
 	requester := strings.TrimSpace(r.URL.Query().Get("requester"))
 	if requester == "" {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester query param required")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "requester query param required")
 		return
 	}
 	spaces, err := s.db.listSpaces(callerID, requester)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "list_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "list_failed", "db error")
 		return
 	}
 	// billing carries the tier picker's price book (or false — no Upgrade UI).
@@ -640,12 +641,12 @@ func (s *cloudServer) mintTokenHandler(w http.ResponseWriter, r *http.Request) {
 		Label string `json:"label"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil || strings.TrimSpace(req.Label) == "" {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "label required")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "label required")
 		return
 	}
 	id, token, err := s.db.mintCallerToken(strings.TrimSpace(req.Label))
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "mint_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "mint_failed", "db error")
 		return
 	}
 	// The one time the plaintext token is ever visible.
@@ -655,7 +656,7 @@ func (s *cloudServer) mintTokenHandler(w http.ResponseWriter, r *http.Request) {
 func (s *cloudServer) listTokensHandler(w http.ResponseWriter, r *http.Request) {
 	tokens, err := s.db.listCallerTokens()
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "list_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "list_failed", "db error")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
@@ -664,11 +665,11 @@ func (s *cloudServer) listTokensHandler(w http.ResponseWriter, r *http.Request) 
 func (s *cloudServer) revokeTokenHandler(w http.ResponseWriter, r *http.Request) {
 	ok, err := s.db.revokeCallerToken(r.PathValue("id"))
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "revoke_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "revoke_failed", "db error")
 		return
 	}
 	if !ok {
-		writeControlErr(w, http.StatusNotFound, "not_found", "no such token")
+		httpjson.ErrorCode(w, http.StatusNotFound, "not_found", "no such token")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -680,7 +681,7 @@ func (s *cloudServer) revokeTokenHandler(w http.ResponseWriter, r *http.Request)
 func readControlToken() (string, error) {
 	if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
 		if b, err := os.ReadFile(filepath.Join(dir, "control-token")); err == nil {
-			return string(trimNL(b)), nil
+			return string(bytes.TrimRight(b, "\r\n")), nil
 		}
 	}
 	if p := os.Getenv("LCHAT_CONTROL_TOKEN_FILE"); p != "" {
@@ -688,7 +689,7 @@ func readControlToken() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return string(trimNL(b)), nil
+		return string(bytes.TrimRight(b, "\r\n")), nil
 	}
 	return "", fmt.Errorf("no control token: need systemd LoadCredential=control-token:… or LCHAT_CONTROL_TOKEN_FILE")
 }
@@ -1006,9 +1007,8 @@ func controlClient(socket string) *http.Client {
 //
 // Returns nil when the control token isn't available — no systemd
 // LoadCredential=control-token:… on this unit, the case for any box that
-// doesn't run controld (self-hosters, and any box before it's specifically
-// opted into this via the drop-in — see
-// deploy/systemd/lchat-router-control-token.conf). A nil hook means
+// doesn't run controld (self-hosters, and any box before it opts in via the
+// drop-in deploy/systemd/lchat-router-control-token.conf). A nil hook means
 // s3Backend.start falls back to the direct calls, today's behavior,
 // unchanged — so this is purely additive for boxes that don't opt in.
 func controldMaterializeFunc() func(ctx context.Context, host string) error {

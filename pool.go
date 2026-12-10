@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // poolCosts is the declared cost model (LCHAT_POOL_COSTS): euro rates and the
@@ -297,7 +299,7 @@ func (s *cloudServer) poolHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ts, reading, ok, err := s.db.latestPoolMeter()
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "pool_failed", "ledger error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "pool_failed", "ledger error")
 		return
 	}
 	if !ok {

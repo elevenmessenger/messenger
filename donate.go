@@ -21,12 +21,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 const (
 	// Minor units (cents/pence — identical numerals in every currency, like
 	// the Enterprise price list; we don't do exchange rates).
-	donateMinMinor = 110       // €1.10 — below this Stripe's fixed fee eats the gift
+	donateMinMinor = 110        // €1.10 — below this Stripe's fixed fee eats the gift
 	donateMaxMinor = 99_999_999 // Stripe's 8-digit single-payment cap
 )
 
@@ -84,12 +86,12 @@ func (s *cloudServer) donatePreflightHandler(w http.ResponseWriter, r *http.Requ
 // Checkout Session. Body: {"amount_minor": n, "currency": "eur"}.
 func (s *cloudServer) donateCheckoutHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.donateCORS(w) {
-		writeControlErr(w, http.StatusNotImplemented, "unavailable", "donations are not configured")
+		httpjson.ErrorCode(w, http.StatusNotImplemented, "unavailable", "donations are not configured")
 		return
 	}
 	d := s.donate
 	if !d.limiter.allow(time.Now()) {
-		writeControlErr(w, http.StatusTooManyRequests, "slow_down", "the till is busy — try again in a minute")
+		httpjson.ErrorCode(w, http.StatusTooManyRequests, "slow_down", "the till is busy — try again in a minute")
 		return
 	}
 	var req struct {
@@ -97,26 +99,26 @@ func (s *cloudServer) donateCheckoutHandler(w http.ResponseWriter, r *http.Reque
 		Currency    string `json:"currency"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 	cur := strings.ToLower(strings.TrimSpace(req.Currency))
 	if !donateCurrencies[cur] {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "currency must be eur, usd or gbp")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "currency must be eur, usd or gbp")
 		return
 	}
 	if req.AmountMinor < donateMinMinor {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "the smallest donation is 1.10 — below that the card fee eats the gift")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "the smallest donation is 1.10 — below that the card fee eats the gift")
 		return
 	}
 	if req.AmountMinor > donateMaxMinor {
-		writeControlErr(w, http.StatusBadRequest, "over_stripe_cap", "Stripe cannot carry this much money in one payment — split it, or talk to us")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "over_stripe_cap", "Stripe cannot carry this much money in one payment — split it, or talk to us")
 		return
 	}
 	checkoutURL, err := d.createSession(cur, req.AmountMinor)
 	if err != nil {
 		log.Printf("cloud: donate checkout (%s %d): %v", cur, req.AmountMinor, err)
-		writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
+		httpjson.ErrorCode(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": checkoutURL})

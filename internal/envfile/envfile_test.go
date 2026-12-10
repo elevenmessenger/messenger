@@ -3,6 +3,7 @@ package envfile
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,5 +40,21 @@ func TestReadSkipsCommentsAndBlanks(t *testing.T) {
 	}
 	if len(got) != 2 || got["A"] != "1" || got["B"] != "two=parts" {
 		t.Errorf("Read = %v", got)
+	}
+}
+
+func TestSafeName(t *testing.T) {
+	long := strings.Repeat("é", 40) // 80 bytes — the cap must cut on a rune boundary
+	cases := []struct{ in, want string }{
+		{"  The Campbells  ", "The Campbells"},
+		{"Line\nBREAK=1\ninjection", "LineBREAK=1injection"}, // env-line injection defused
+		{"tabs\tand\rreturns", "tabsandreturns"},
+		{long, strings.Repeat("é", 30)},
+		{"\n\t ", ""},
+	}
+	for _, c := range cases {
+		if got := SafeName(c.in); got != c.want {
+			t.Errorf("SafeName(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }

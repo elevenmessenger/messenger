@@ -211,8 +211,10 @@ in, so deploy is one file (no cgo).
   links), `internal/aasa` (the Apple app ids), `internal/registry` (the
   router's route table), `internal/release` (release channels, the
   signed manifest, the bake window), `internal/certs` (the DNS-01 wildcard
-  and the cert cache) and `internal/dnsprovider` (DNSimple and Route53
-  record writers).
+  and the cert cache), `internal/dnsprovider` (DNSimple and Route53
+  record writers), `internal/stripesig` (Stripe webhook signatures),
+  `internal/usage` (the AI-usage report format) and `internal/setupinvite`
+  (the first-admin invite minter).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as

@@ -15,7 +15,7 @@ package main
 // cloud unit alone receives via systemd LoadCredential.
 
 import (
-	"crypto/subtle"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -35,7 +35,9 @@ import (
 
 	"lchat/internal/buildinfo"
 	"lchat/internal/envvar"
+	"lchat/internal/httpjson"
 	"lchat/internal/registry"
+	"lchat/internal/tokens"
 )
 
 // controlTokenPath is root-owned (0600): readable by controld and loadable into
@@ -117,17 +119,6 @@ type controlCreateReq struct {
 	HomeRegion string `json:"home_region,omitempty"`
 }
 
-// controlErr is the wire error shape: a stable machine code plus a human
-// message, so callers never parse message strings.
-type controlErr struct {
-	Code    string `json:"error"`
-	Message string `json:"message"`
-}
-
-func writeControlErr(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, controlErr{Code: code, Message: msg})
-}
-
 func (c *controld) handler() http.Handler {
 	mux := http.NewServeMux()
 	// Unauthenticated, state-free liveness+build probe. The box's own control
@@ -168,30 +159,30 @@ func (c *controld) healthzHandler(w http.ResponseWriter, _ *http.Request) {
 func (c *controld) replicationHandler(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	if !validHost(host) {
-		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
 		return
 	}
 	var req struct {
 		Class string `json:"class"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 	class := strings.ToLower(strings.TrimSpace(req.Class))
 	if class == "" || !registry.ValidReplication(class) {
-		writeControlErr(w, http.StatusBadRequest, "bad_request",
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request",
 			fmt.Sprintf("class must be %s, %s or %s", registry.ReplicationStream, registry.ReplicationBatched, registry.ReplicationDaily))
 		return
 	}
 	rt, err := c.reg.Get(host)
 	if err != nil {
 		log.Printf("controld: replication %s: lookup: %v", host, err)
-		writeControlErr(w, http.StatusInternalServerError, "lookup_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "lookup_failed", "db error")
 		return
 	}
 	if rt == nil || rt.Kind != "instance" {
-		writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+		httpjson.ErrorCode(w, http.StatusNotFound, "unknown_host", "no such instance")
 		return
 	}
 	if rt.Replication == class {
@@ -200,7 +191,7 @@ func (c *controld) replicationHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := c.reg.SetReplication(host, class); err != nil {
 		log.Printf("controld: replication %s: %v", host, err)
-		writeControlErr(w, http.StatusInternalServerError, "replication_failed", err.Error())
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "replication_failed", err.Error())
 		return
 	}
 	// Best-effort: the registry write is durable either way, and the sweep's
@@ -232,30 +223,30 @@ func (c *controld) replicationHandler(w http.ResponseWriter, r *http.Request) {
 func (c *controld) materializeHandler(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	if !validHost(host) {
-		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
 		return
 	}
 	if c.reg != nil {
 		rt, err := c.reg.Get(host)
 		if err != nil {
 			log.Printf("controld: materialize %s: lookup: %v", host, err)
-			writeControlErr(w, http.StatusInternalServerError, "lookup_failed", "db error")
+			httpjson.ErrorCode(w, http.StatusInternalServerError, "lookup_failed", "db error")
 			return
 		}
 		if rt == nil {
-			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such route")
+			httpjson.ErrorCode(w, http.StatusNotFound, "unknown_host", "no such route")
 			return
 		}
 	}
 	ver, err := ensureSelfStaged()
 	if err != nil {
 		log.Printf("controld: materialize %s: stage: %v", host, err)
-		writeControlErr(w, http.StatusInternalServerError, "stage_failed", err.Error())
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "stage_failed", err.Error())
 		return
 	}
 	if err := pointLive(host, ver); err != nil {
 		log.Printf("controld: materialize %s: point live: %v", host, err)
-		writeControlErr(w, http.StatusInternalServerError, "point_live_failed", err.Error())
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "point_live_failed", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": ver})
@@ -270,7 +261,7 @@ func (c *controld) materializeHandler(w http.ResponseWriter, r *http.Request) {
 func (c *controld) quotaHandler(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	if !validHost(host) {
-		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
 		return
 	}
 	var req struct {
@@ -278,21 +269,21 @@ func (c *controld) quotaHandler(w http.ResponseWriter, r *http.Request) {
 		Entitlement string `json:"entitlement"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil || req.Bytes < 0 {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "bytes required (>= 0; 0 restores the default)")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "bytes required (>= 0; 0 restores the default)")
 		return
 	}
 	if req.Entitlement != "" && req.Entitlement != "free" && req.Entitlement != "paid" {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", `entitlement must be "free" or "paid" (or omitted)`)
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", `entitlement must be "free" or "paid" (or omitted)`)
 		return
 	}
 	envPath := filepath.Join(instanceDataDir, host+".env")
 	if err := setInstanceQuota(envPath, req.Bytes, req.Entitlement); err != nil {
 		if os.IsNotExist(err) {
-			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			httpjson.ErrorCode(w, http.StatusNotFound, "unknown_host", "no such instance")
 			return
 		}
 		log.Printf("controld: quota %s: %v", host, err)
-		writeControlErr(w, http.StatusInternalServerError, "quota_failed", err.Error())
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "quota_failed", err.Error())
 		return
 	}
 	// The router (service user) reads a hibernating instance's env at wake; the
@@ -326,7 +317,7 @@ func (c *controld) quotaHandler(w http.ResponseWriter, r *http.Request) {
 func (c *controld) meterHandler(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	if !validHost(host) {
-		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
 		return
 	}
 	var req struct {
@@ -335,17 +326,17 @@ func (c *controld) meterHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil ||
 		(req.URL == "") != (req.Token == "") {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "url and token required together (both empty clears)")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "url and token required together (both empty clears)")
 		return
 	}
 	envPath := filepath.Join(instanceDataDir, host+".env")
 	if err := setInstanceMeter(envPath, req.URL, req.Token); err != nil {
 		if os.IsNotExist(err) {
-			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			httpjson.ErrorCode(w, http.StatusNotFound, "unknown_host", "no such instance")
 			return
 		}
 		log.Printf("controld: meter %s: %v", host, err)
-		writeControlErr(w, http.StatusInternalServerError, "meter_failed", err.Error())
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "meter_failed", err.Error())
 		return
 	}
 	// Root just rewrote the env; the router (service user) reads it at wake.
@@ -384,14 +375,14 @@ func (c *controld) meterHandler(w http.ResponseWriter, r *http.Request) {
 func (c *controld) botHandler(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	if !validHost(host) {
-		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
 		return
 	}
 	hibernating := false
 	if c.reg != nil {
 		rt, err := c.reg.Get(host)
 		if err != nil || rt == nil || rt.Kind != "instance" {
-			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			httpjson.ErrorCode(w, http.StatusNotFound, "unknown_host", "no such instance")
 			return
 		}
 		hibernating = rt.Hibernate
@@ -401,11 +392,11 @@ func (c *controld) botHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// No instance env file: a registered-but-never-materialized host.
-			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			httpjson.ErrorCode(w, http.StatusNotFound, "unknown_host", "no such instance")
 			return
 		}
 		log.Printf("controld: attach-bot %s: %v", host, err)
-		writeControlErr(w, http.StatusInternalServerError, "attach_failed", err.Error())
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "attach_failed", err.Error())
 		return
 	}
 	log.Printf("controld: attach-bot %s — %s (ai=%v)", host, msg, apiKey != "")
@@ -419,7 +410,7 @@ func (c *controld) botHandler(w http.ResponseWriter, r *http.Request) {
 func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	if !validHost(host) {
-		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
 		return
 	}
 	members, people, setupComplete, hasContent, err := instanceStatus(host)
@@ -441,11 +432,11 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			httpjson.ErrorCode(w, http.StatusNotFound, "unknown_host", "no such instance")
 			return
 		}
 		log.Printf("controld: stats %s: %v", host, err)
-		writeControlErr(w, http.StatusInternalServerError, "stats_failed", err.Error())
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "stats_failed", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -469,14 +460,14 @@ func (c *controld) deleteHandler(w http.ResponseWriter, r *http.Request) {
 	err := deleteInstance(c.reg, host, discard)
 	switch {
 	case errors.Is(err, errInvalidHost):
-		writeControlErr(w, http.StatusBadRequest, "invalid_host", err.Error())
+		httpjson.ErrorCode(w, http.StatusBadRequest, "invalid_host", err.Error())
 		return
 	case errors.Is(err, errUnknownHost):
-		writeControlErr(w, http.StatusNotFound, "unknown_host", err.Error())
+		httpjson.ErrorCode(w, http.StatusNotFound, "unknown_host", err.Error())
 		return
 	case err != nil:
 		log.Printf("controld: delete %s: %v", host, err)
-		writeControlErr(w, http.StatusInternalServerError, "delete_failed", err.Error())
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "delete_failed", err.Error())
 		return
 	}
 	if discard {
@@ -491,8 +482,8 @@ func (c *controld) deleteHandler(w http.ResponseWriter, r *http.Request) {
 // same pattern as the push relay's admin gate).
 func (c *controld) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !tokenHashEqual(bearerTokenHeader(r), c.tokenHash) {
-			writeControlErr(w, http.StatusUnauthorized, "unauthorized", "bad or missing control token")
+		if !tokens.Equal(tokens.Bearer(r), c.tokenHash) {
+			httpjson.ErrorCode(w, http.StatusUnauthorized, "unauthorized", "bad or missing control token")
 			return
 		}
 		next(w, r)
@@ -549,7 +540,7 @@ func (c *controld) atCapacity() (string, error) {
 func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 	var req controlCreateReq
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 
@@ -560,12 +551,12 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 
 	reason, err := c.atCapacity()
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "create_failed", err.Error())
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", err.Error())
 		return
 	}
 	if reason != "" {
 		log.Printf("controld: refusing %s: %s", req.Host, reason)
-		writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", reason)
+		httpjson.ErrorCode(w, http.StatusServiceUnavailable, "at_capacity", reason)
 		return
 	}
 
@@ -608,14 +599,14 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case errors.Is(err, errInvalidHost):
-		writeControlErr(w, http.StatusBadRequest, "invalid_host", err.Error())
+		httpjson.ErrorCode(w, http.StatusBadRequest, "invalid_host", err.Error())
 		return
 	case errors.Is(err, errHostExists):
-		writeControlErr(w, http.StatusConflict, "host_exists", err.Error())
+		httpjson.ErrorCode(w, http.StatusConflict, "host_exists", err.Error())
 		return
 	case err != nil:
 		log.Printf("controld: create %s: %v", req.Host, err)
-		writeControlErr(w, http.StatusInternalServerError, "create_failed", err.Error())
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", err.Error())
 		return
 	}
 	log.Printf("controld: created %s", res.Host)
@@ -630,22 +621,6 @@ func (c *controld) createHandler(w http.ResponseWriter, r *http.Request) {
 		"setup_link": res.SetupLink, // "" if the mint failed; admin_link still bootstraps
 		"admin_link": "https://" + res.Host + "/admin#token=" + res.AdminToken,
 	})
-}
-
-// tokenHashEqual compares a presented token against a stored hash in constant
-// time (cf. the push relay's admin gate).
-func tokenHashEqual(token, wantHash string) bool {
-	return token != "" && subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(wantHash)) == 1
-}
-
-// bearerTokenHeader pulls the token out of "Authorization: Bearer <t>".
-func bearerTokenHeader(r *http.Request) string {
-	const p = "Bearer "
-	h := r.Header.Get("Authorization")
-	if len(h) > len(p) && h[:len(p)] == p {
-		return h[len(p):]
-	}
-	return ""
 }
 
 // runControld: `lchat controld` — serve the control API on a local unix socket.
@@ -674,7 +649,7 @@ func runControld(args []string) {
 	}
 	c := &controld{
 		reg:              reg,
-		tokenHash:        hashToken(string(trimNL(tok))),
+		tokenHash:        hashToken(string(bytes.TrimRight(tok, "\r\n"))),
 		maxInstances:     *maxInstances,
 		minFreeGB:        *minFreeGB,
 		hibernateCreates: *hibernateCreates,
@@ -729,14 +704,6 @@ func runControld(args []string) {
 	if err := srv.Serve(ln); err != nil {
 		log.Fatal(err)
 	}
-}
-
-// trimNL strips a single trailing newline a hand-edited token file may carry.
-func trimNL(b []byte) []byte {
-	for len(b) > 0 && (b[len(b)-1] == '\n' || b[len(b)-1] == '\r') {
-		b = b[:len(b)-1]
-	}
-	return b
 }
 
 // envInt reads an integer env var (internal/envvar).

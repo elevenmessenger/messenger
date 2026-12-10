@@ -12,6 +12,8 @@ import (
 	"log"
 	"net/http"
 	"time"
+
+	"lchat/internal/tokens"
 )
 
 // spaceReportFresh is how long a space's own report outranks controld. A
@@ -22,7 +24,7 @@ import (
 const spaceReportFresh = 36 * time.Hour
 
 func (s *cloudServer) spaceStatsHandler(w http.ResponseWriter, r *http.Request) {
-	spaceID, ok := s.db.spaceByMeterToken(bearerTokenHeader(r))
+	spaceID, ok := s.db.spaceByMeterToken(tokens.Bearer(r))
 	if !ok {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bad meter token"})
 		return
