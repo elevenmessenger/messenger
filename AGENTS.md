@@ -125,10 +125,10 @@ add-instance and friends, deploys and the auto-updater, controld, the
 activator, the mesh, relocation; each `lchat <verb>` is a `fleet.Run…`).
 Commands that belong to a package live with it (`lchat bot` in
 `internal/bot`, `lchat cloud` in `internal/cloud`, `lchat try` in
-`internal/tunnel`, …). The module root holds only `embed.go`, the files the
-binary carries (`lchat.Web`, `lchat.Changelog`, `lchat.AppGuide`); `go:embed`
-can't reach a parent directory, so `deploy/embed.go` and `web/status/embed.go`
-do the same beside their files. Every package has a doc comment, so
+`internal/tunnel`, …). The module root holds only `embed.go`: every file
+the binary carries (the web app, changelog and app guide, the systemd units
+and box scripts, the status pages), there because `go:embed` can't reach a
+parent directory. Every package has a doc comment, so
 `go list -f '{{.ImportPath}}: {{.Doc}}' ./...` is the map. Shared helpers
 (`envvar`, `httpjson`, `cli`, `tokens`, `dnsname`, `envfile`, `listener`)
 are called directly; don't reintroduce one-line wrappers.

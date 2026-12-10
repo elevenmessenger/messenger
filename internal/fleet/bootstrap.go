@@ -13,12 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"lchat/deploy"
+	"lchat"
 	"lchat/internal/cli"
 	"lchat/internal/dnsname"
 	"lchat/internal/registry"
 	"lchat/internal/tokens"
-	statusweb "lchat/web/status"
 )
 
 // serviceUser is the unprivileged account every unit runs as (see the hardened
@@ -91,20 +90,20 @@ func writeFile(path, content string, mode os.FileMode) {
 // keeps its process either way — callers decide what (if anything) restarts.
 func writeUnits(unitDir string) {
 	for name, content := range map[string]string{
-		"lchat-router.service":  deploy.UnitRouter,
-		"lchat@.service":        deploy.UnitInstance,
-		"lchat-bot@.service":    deploy.UnitBot,
-		"lchat-hooks@.service":  deploy.UnitHooks,
-		"lchat-push.service":    deploy.UnitPush,
-		"lchat-home.service":    deploy.UnitHome,
-		"lchat-connect.service": deploy.UnitConnect,
-		"lchat-links.service":   deploy.UnitLinks,
-		"lchat-control.service": deploy.UnitControl,
-		"lchat-cloud.service":   deploy.UnitCloud,
-		"lchat-tunnel.service":  deploy.UnitTunnel,
-		"lchat-fetch.service":   deploy.UnitFetch,
-		"lchat-update.service":  deploy.UnitUpdate,
-		"lchat-update.timer":    deploy.UnitUpdateTimer,
+		"lchat-router.service":  lchat.UnitRouter,
+		"lchat@.service":        lchat.UnitInstance,
+		"lchat-bot@.service":    lchat.UnitBot,
+		"lchat-hooks@.service":  lchat.UnitHooks,
+		"lchat-push.service":    lchat.UnitPush,
+		"lchat-home.service":    lchat.UnitHome,
+		"lchat-connect.service": lchat.UnitConnect,
+		"lchat-links.service":   lchat.UnitLinks,
+		"lchat-control.service": lchat.UnitControl,
+		"lchat-cloud.service":   lchat.UnitCloud,
+		"lchat-tunnel.service":  lchat.UnitTunnel,
+		"lchat-fetch.service":   lchat.UnitFetch,
+		"lchat-update.service":  lchat.UnitUpdate,
+		"lchat-update.timer":    lchat.UnitUpdateTimer,
 	} {
 		writeFile(filepath.Join(unitDir, name), content, 0o644)
 	}
@@ -114,7 +113,7 @@ func writeUnits(unitDir string) {
 // so the live-apply below can never drift from what the file says.
 func routerMemoryLimits() []string {
 	var props []string
-	for _, line := range strings.Split(deploy.UnitRouter, "\n") {
+	for _, line := range strings.Split(lchat.UnitRouter, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "MemoryHigh=") || strings.HasPrefix(line, "MemoryMax=") {
 			props = append(props, line)
@@ -166,31 +165,31 @@ func writeCollectorFiles(appDir, unitDir, dataDir string) {
 	}
 
 	// The scripts are executable — their units fire them via ExecStart.
-	writeFile(filepath.Join(appDir, "ssh-ledger-collect.sh"), deploy.ScriptSSHLedger, 0o755)
-	writeFile(filepath.Join(appDir, "hardening-posture.sh"), deploy.ScriptHardening, 0o755)
+	writeFile(filepath.Join(appDir, "ssh-ledger-collect.sh"), lchat.ScriptSSHLedger, 0o755)
+	writeFile(filepath.Join(appDir, "hardening-posture.sh"), lchat.ScriptHardening, 0o755)
 	// The main publish script rides the binary too so its upload set (the pages
 	// it names, one line each) stays current with main; its own timer, installed
 	// by `status-publish.sh install`, keeps firing this refreshed copy.
-	writeFile(filepath.Join(appDir, "status-publish.sh"), deploy.ScriptStatusPublish, 0o755)
+	writeFile(filepath.Join(appDir, "status-publish.sh"), lchat.ScriptStatusPublish, 0o755)
 
-	writeFile(filepath.Join(unitDir, "lchat-ssh-ledger.service"), deploy.UnitSSHLedger, 0o644)
-	writeFile(filepath.Join(unitDir, "lchat-ssh-ledger.timer"), deploy.UnitSSHLedgerTimer, 0o644)
-	writeFile(filepath.Join(unitDir, "lchat-hardening.service"), deploy.UnitHardening, 0o644)
-	writeFile(filepath.Join(unitDir, "lchat-hardening.timer"), deploy.UnitHardeningTimer, 0o644)
+	writeFile(filepath.Join(unitDir, "lchat-ssh-ledger.service"), lchat.UnitSSHLedger, 0o644)
+	writeFile(filepath.Join(unitDir, "lchat-ssh-ledger.timer"), lchat.UnitSSHLedgerTimer, 0o644)
+	writeFile(filepath.Join(unitDir, "lchat-hardening.service"), lchat.UnitHardening, 0o644)
+	writeFile(filepath.Join(unitDir, "lchat-hardening.timer"), lchat.UnitHardeningTimer, 0o644)
 
 	// The collectors upload the viewer pages from here. Only the embedded .html +
 	// .css land; the JSON the pages fetch is generated on the box (see
-	// statusweb.Pages) and must stay untouched.
+	// lchat.StatusPages) and must stay untouched.
 	pagesDir := filepath.Join(appDir, "status-pages")
 	if err := os.MkdirAll(pagesDir, 0o755); err != nil {
 		cli.Die("bootstrap: mkdir %s: %v", pagesDir, err)
 	}
-	entries, err := statusweb.Pages.ReadDir(".")
+	entries, err := lchat.StatusPages.ReadDir("web/status")
 	if err != nil {
 		cli.Die("bootstrap: read embedded status pages: %v", err)
 	}
 	for _, e := range entries {
-		content, err := statusweb.Pages.ReadFile(e.Name())
+		content, err := lchat.StatusPages.ReadFile("web/status/" + e.Name())
 		if err != nil {
 			cli.Die("bootstrap: read embedded %s: %v", e.Name(), err)
 		}
