@@ -23,7 +23,7 @@ genuine kill-switch the sidecar honors on every reconnect
 (`internal/bot/brain.go`, via `GET /api/bot-config`). But a freshly
 provisioned `<sqid>.11ch.at` space has **no sidecar and no model key**, so
 answering "yes, enable AI" produces nothing: Eleven never appears. The
-provisioner chain (`cloud.go` → `controld.go` → `addInstance`) contains zero
+provisioner chain (`internal/cloud/cloud.go` → `controld.go` → `addInstance`) contains zero
 bot hooks.
 
 Meanwhile most of the machinery already exists:
@@ -33,7 +33,7 @@ Meanwhile most of the machinery already exists:
 - The activator **co-spawns** sidecars with their instance and makes sidecar
   traffic activity-invisible (`internal/bot/sidecarmark.go`), so a managed
   sidecar can't hold a space awake or wake it.
-- The storage meter (`meter.go`) is a proven per-space measure → record →
+- The storage meter (`internal/cloud/meter.go`) is a proven per-space measure → record →
   enforce loop keyed on the cloud ledger.
 - Per-bot model choice already ships (`bot_configs.model`, admin UI menu,
   re-read on reconnect); charters carry a per-task override.
@@ -132,7 +132,7 @@ cloud→instance channel is needed for enforcement (phase 3).
 ## Phase 3 — usage accrues to the subscription
 
 - **Stripe Billing Meters** on the existing per-space subscription
-  (`billing.go` — the provisioner's Stripe integration, not the in-space
+  (`internal/cloud/billing.go` — the provisioner's Stripe integration, not the in-space
   Connect one). Metered price = provider cost × a published markup, recorded
   in `docs/tier-economics.md` like every other rate. AI becomes the first
   real marginal-cost line in the public books.

@@ -86,7 +86,7 @@ Why this split, in order of weight:
 - **Privacy centralization.** Today each admin's Stripe sees only their own
   members' payment identity; managed payments concentrates every paying
   member of every space into one Stripe dashboard. Our own stores still hold
-  only opaque ids (the billing.go rule), but the dashboard exposure is real
+  only opaque ids (the internal/cloud/billing.go rule), but the dashboard exposure is real
   and grows with the fleet. Named here deliberately; BYO remains the
   decentralized escape hatch, and that is part of why it stays.
 - **Merchant of record for content we cannot see.** E2EE means we underwrite

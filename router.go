@@ -252,7 +252,7 @@ func runRouter(args []string) {
 		log.Fatalf("router: %v", err)
 	}
 	if hc != nil {
-		// materialize (cloud.go's controldMaterializeFunc) routes a route's
+		// materialize (controld.go's controldMaterializeFunc) routes a route's
 		// first-wake staging through the control daemon instead of writing
 		// /opt/lchat directly, which this sandboxed process can't do (see
 		// s3Backend.materialize's doc comment). nil — the common case, no

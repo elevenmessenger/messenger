@@ -14,7 +14,7 @@
 // written `label` verbatim.
 
 // formatStorage: decimal units, matching how storage is priced and enforced
-// (parseByteSize in meter.go — 1 GB = 1e9 bytes). "" for nothing to say.
+// (parseByteSize in internal/cloud/meter.go — 1 GB = 1e9 bytes). "" for nothing to say.
 export function formatStorage(bytes, locale) {
   const b = Number(bytes) || 0;
   if (b <= 0) return "";

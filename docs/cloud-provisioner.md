@@ -165,7 +165,7 @@ POST /api/instances          bearer: caller token   {requester: <opaque id>}
                                        paid spaces never count). Its message
                                        never mentions upgrading.
   503 {error: at_capacity, message}    the box is full
-  503 {error: free_pool_full, message} the free pool is paused (pool.go)
+  503 {error: free_pool_full, message} the free pool is paused (internal/cloud/pool.go)
 GET  /api/instances?requester=…        this requester's spaces (+ entitlement/tier,
                                        and a top-level billing price book)
 POST /api/instances/{host}/checkout    bearer: caller token
@@ -280,7 +280,7 @@ by invite are invisible here, unchanged.
 Self-serve creation hands out a capacity slot the instant a space is made. A
 space whose admin never finishes setup — the setup invite expires after 7 days —
 would otherwise sit there forever: empty, but holding a slot and a disk. The
-**reaper** (in `cloud`, `reaper.go`) reclaims them:
+**reaper** (in `cloud`, `internal/cloud/reaper.go`) reclaims them:
 
 - Every `LCHAT_CLOUD_REAP_INTERVAL_HOURS` (default 6) it sweeps the ledger for
   finalized spaces older than `LCHAT_CLOUD_REAP_AFTER_DAYS` (**opt-in — 0/unset
@@ -530,7 +530,7 @@ days** of stored readings (one big churn shrinks the pool gradually); each
 
 ## Billing (Stripe) — tiers, upgrades of existing spaces, no metering
 
-Optional space upgrades (`billing.go`): a person who created a space can pay a
+Optional space upgrades (`internal/cloud/billing.go`): a person who created a space can pay a
 subscription to upgrade it at one of a small set of **tiers** (Family /
 Community & Friends / Business — config, not code). Per-tier powers (storage, member counts, bots) and
 metering are #561/#562 and layer on later; today a paid space of ANY tier gets

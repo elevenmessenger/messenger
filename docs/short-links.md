@@ -20,7 +20,7 @@ This page covers the format, the reasoning behind it, and how it rolls out.
   `dev.11ch.at` (the dev mesh). It's never configured and never comes from a
   server (see *Security*).
 - **`<label>`** is the space's subdomain label, the sqid the provisioner
-  mints (`cloud.go`): lowercase base36, 3–32 characters. Only spaces whose
+  mints (`internal/cloud/cloud.go`): lowercase base36, 3–32 characters. Only spaces whose
   host is exactly `<label>.<apex>` get a short form. Custom domains,
   hyphenated canaries (`test-foo.11ch.at`) and regional dev hosts keep their
   long links.

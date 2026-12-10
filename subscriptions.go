@@ -348,7 +348,7 @@ func (s *Server) startBillingSweep() {
 
 // stripeConnect charges on the space admin's connected account (Stripe-Account
 // header), with the platform's application fee on top. Hand-rolled like
-// billing.go — the surface is a few form-encoded POSTs plus the shared
+// internal/cloud/billing.go — the surface is a few form-encoded POSTs plus the shared
 // stripe.VerifySignature. The connected account id lives in the space's config
 // (set at onboarding); with none set, nothing sells.
 type stripeConnect struct {
@@ -524,7 +524,7 @@ func (p *stripeConnect) PortalURL(ctx context.Context, extCustomer, returnURL st
 	return u, nil
 }
 
-// ParseWebhook verifies the Connect webhook signature (shared with billing.go)
+// ParseWebhook verifies the Connect webhook signature (shared with internal/cloud/billing.go)
 // and normalizes checkout.session.completed + customer.subscription.* into
 // SubEvents. Unknown events → nil, nil (acknowledged, never retried).
 func (p *stripeConnect) ParseWebhook(sig string, body []byte) ([]SubEvent, error) {

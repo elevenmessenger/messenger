@@ -9,14 +9,14 @@ Carloku migration (`docs/carlos-deploy.md`); unblocks the seat cap for
 
 ## The gap
 
-Cloud (`cloud.go`) keeps each space's plan in `cloud.db` and has two
+Cloud (`internal/cloud/cloud.go`) keeps each space's plan in `cloud.db` and has two
 conversations with it, both through controld on the router box:
 
 - **Plan out.** When a space's plan changes (Stripe webhook), and again on
   the 6-hour meter sweep, cloud asks controld to write `LCHAT_ENTITLEMENT`
   and `LCHAT_BLOB_QUOTA_BYTES` into `/data/<host>.env` and restart the space
   (`pushQuota` → `controlSetQuota` → `setInstanceQuota`). Replication class
-  goes the same way (`cloudreplication.go`).
+  goes the same way (`internal/cloud/replication.go`).
 - **Usage in.** The sweep reads each space's members, storage, setup state
   and content flag from controld (`GET /instances/{host}/stats`), which reads
   the space's database on the box. The meter and the reaper decide from it.
@@ -130,7 +130,7 @@ bundle is named after the label. Then:
    `secrets_pubkey` and `secrets_account`. App `eleven` is on a fleet, so
    its envelopes are always v2 (bound to account and app) and must carry
    `sealed_to`, the key's fingerprint. The sealing is ECDH P-256 then
-   HKDF-SHA256 then AES-256-GCM, in `cloud_seal.go`, pinned to the
+   HKDF-SHA256 then AES-256-GCM, in `internal/cloud/seal.go`, pinned to the
    platform's own golden vectors.
 2. **Mint in memory:** the admin token, a VAPID pair (as
    `LCHAT_VAPID_KEYS=<pub>:<priv>`: a `.vapid` file beside the DB isn't one

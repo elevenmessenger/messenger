@@ -1066,7 +1066,7 @@ func (a *activatorSvc) serveHTTP(w http.ResponseWriter, r *http.Request, rt regi
 type s3Backend struct {
 	cfg hibernateConfig
 	// materialize, when non-nil, stages the running binary and points a
-	// host's live symlink at it via the control daemon (cloud.go's
+	// host's live symlink at it via the control daemon (controld.go's
 	// controldMaterializeFunc) instead of doing it directly — needed because
 	// this process runs sandboxed and can't write to /opt/lchat itself. nil
 	// falls back to the direct calls (start's else branch), today's

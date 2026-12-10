@@ -50,7 +50,7 @@ public enum PlanBook {
         public var freeStorage: String
     }
 
-    /// Decimal units, matching how storage is priced and enforced (meter.go's
+    /// Decimal units, matching how storage is priced and enforced (internal/cloud/meter.go's
     /// parseByteSize — 1 GB = 1e9 bytes). "" for nothing to say.
     public static func formatStorage(_ bytes: Double?, locale: Locale) -> String {
         guard let b = bytes, b > 0 else { return "" }

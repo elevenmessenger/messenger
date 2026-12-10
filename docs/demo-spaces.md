@@ -3,7 +3,7 @@
 Design doc, 2026-07-14. Status: **designed, not built.** Companion docs:
 `docs/free-pool.md` (the budget that subsidises demos and free spaces) and
 `docs/pricing-bands.md` (the pricing that funds the pool). Grounding:
-`cloud.go`, `controld.go`, `reaper.go`, `home/pow.go`,
+`internal/cloud/cloud.go`, `controld.go`, `internal/cloud/reaper.go`, `home/pow.go`,
 `docs/cloud-provisioner.md`.
 
 ## What a demo space is
