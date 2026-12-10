@@ -204,6 +204,8 @@ in, so deploy is one file (no cgo).
   The root's `envOr`, `writeJSON`, `httpError`, `die`, `hashToken` and the
   rest are now one-line wrappers over them. Code inside the root keeps using
   the short names; code in a package imports the packages directly.
+  Moved so far: `internal/blobstore` (attachment bytes on disk or S3, with
+  `blobstoretest.FakeS3` for tests).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as

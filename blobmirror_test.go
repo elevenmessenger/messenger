@@ -7,20 +7,19 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+
+	"lchat/internal/blobstore/blobstoretest"
 )
 
 // newMirroredTestDB builds a real DB whose store is primary+mirror over two
 // fake S3 servers — the exact construction openDB performs from env.
-func newMirroredTestDB(t *testing.T) (*DB, *fakeS3, *fakeS3) {
+func newMirroredTestDB(t *testing.T) (*DB, *blobstoretest.FakeS3, *blobstoretest.FakeS3) {
 	t.Helper()
-	primary := &fakeS3{objects: map[string][]byte{}}
-	mirror := &fakeS3{objects: map[string][]byte{}}
-	psrv := httptest.NewServer(http.HandlerFunc(primary.handler))
-	msrv := httptest.NewServer(http.HandlerFunc(mirror.handler))
+	primary, mirror := blobstoretest.NewFakeS3(), blobstoretest.NewFakeS3()
+	psrv, msrv := httptest.NewServer(primary), httptest.NewServer(mirror)
 	t.Cleanup(psrv.Close)
 	t.Cleanup(msrv.Close)
 
@@ -58,7 +57,7 @@ func TestBlobMirrorSweep(t *testing.T) {
 	if err := db.putBlob("blobA", "t1", payload); err != nil {
 		t.Fatalf("putBlob: %v", err)
 	}
-	if got := len(keysOf(mirror)); got != 0 {
+	if got := len(mirror.Keys()); got != 0 {
 		t.Fatalf("mirror has %d objects before the sweep", got)
 	}
 
@@ -66,24 +65,24 @@ func TestBlobMirrorSweep(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("mirrorOnce = (%d, %v), want (1, nil)", n, err)
 	}
-	mbytes, ok := mirror.objects["/mirr/space.example.com/blobA"]
+	mbytes, ok := mirror.Object("/mirr/space.example.com/blobA")
 	if !ok || !bytes.Equal(mbytes, payload) {
-		t.Fatalf("mirror copy wrong: ok=%v have %v", ok, keysOf(mirror))
+		t.Fatalf("mirror copy wrong: ok=%v have %v", ok, mirror.Keys())
 	}
 
 	// Idempotent: nothing pending → zero puts on a second pass.
-	basePuts := mirror.puts
+	basePuts := mirror.Puts()
 	if n, err := db.mirrorOnce(32); err != nil || n != 0 {
 		t.Fatalf("second mirrorOnce = (%d, %v), want (0, nil)", n, err)
 	}
-	if mirror.puts != basePuts {
-		t.Fatalf("idle sweep PUT %d times", mirror.puts-basePuts)
+	if mirror.Puts() != basePuts {
+		t.Fatalf("idle sweep PUT %d times", mirror.Puts()-basePuts)
 	}
 
 	// Redundancy pays out: primary object lost → the read serves from the
 	// mirror.
-	delete(primary.objects, "/prim/space.example.com/blobA")
-	r, _, _, err := db.blobs.open("blobA")
+	primary.DeleteObject("/prim/space.example.com/blobA")
+	r, _, _, err := db.blobs.Open("blobA")
 	if err != nil {
 		t.Fatalf("open after primary loss: %v", err)
 	}
@@ -97,8 +96,8 @@ func TestBlobMirrorSweep(t *testing.T) {
 	if err := db.deleteBlobs("t1", []string{"blobA"}); err != nil {
 		t.Fatalf("deleteBlobs: %v", err)
 	}
-	if len(keysOf(mirror)) != 0 {
-		t.Fatalf("mirror kept %v after delete", keysOf(mirror))
+	if len(mirror.Keys()) != 0 {
+		t.Fatalf("mirror kept %v after delete", mirror.Keys())
 	}
 }
 
@@ -134,14 +133,14 @@ func TestBlobMirrorRefusesCorruptPrimary(t *testing.T) {
 	if err := db.putBlob("blobC", "t1", []byte("genuine bytes")); err != nil {
 		t.Fatal(err)
 	}
-	primary.objects["/prim/space.example.com/blobC"] = []byte("tampered bytes")
+	primary.SetObject("/prim/space.example.com/blobC", []byte("tampered bytes"))
 
 	n, err := db.mirrorOnce(32)
 	if err != nil || n != 0 {
 		t.Fatalf("mirrorOnce = (%d, %v), want (0, nil) — corrupt blob must not count as mirrored", n, err)
 	}
-	if len(keysOf(mirror)) != 0 {
-		t.Fatalf("corruption reached the mirror: %v", keysOf(mirror))
+	if len(mirror.Keys()) != 0 {
+		t.Fatalf("corruption reached the mirror: %v", mirror.Keys())
 	}
 	var mirroredAt int64
 	if err := db.sql.QueryRow("SELECT mirrored_at FROM blobs WHERE id = 'blobC'").Scan(&mirroredAt); err != nil || mirroredAt != 0 {
@@ -160,8 +159,8 @@ func TestBlobMirrorSkipsLegacyRows(t *testing.T) {
 	if n, err := db.mirrorOnce(32); err != nil || n != 0 {
 		t.Fatalf("mirrorOnce = (%d, %v), want (0, nil)", n, err)
 	}
-	if len(keysOf(mirror)) != 0 {
-		t.Fatalf("legacy row reached the mirror: %v", keysOf(mirror))
+	if len(mirror.Keys()) != 0 {
+		t.Fatalf("legacy row reached the mirror: %v", mirror.Keys())
 	}
 }
 
@@ -183,8 +182,8 @@ func TestBlobAudit(t *testing.T) {
 	}
 
 	// Corrupt the mirror; lose the primary. Both verdicts land.
-	mirror.objects["/mirr/space.example.com/blobD"] = []byte("rot")
-	delete(primary.objects, "/prim/space.example.com/blobD")
+	mirror.SetObject("/mirr/space.example.com/blobD", []byte("rot"))
+	primary.DeleteObject("/prim/space.example.com/blobD")
 	res, err = db.auditBlobsOnce(5)
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +229,7 @@ func TestPutBlobRecordsHash(t *testing.T) {
 // identically through the mirrored store.
 func TestMirroredStoreNotExist(t *testing.T) {
 	db, _, _ := newMirroredTestDB(t)
-	if _, _, _, err := db.blobs.open("ghost"); !errors.Is(err, fs.ErrNotExist) {
+	if _, _, _, err := db.blobs.Open("ghost"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("open(ghost) = %v, want fs.ErrNotExist", err)
 	}
 }

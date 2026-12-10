@@ -1,6 +1,6 @@
-package main
+package blobstore
 
-// 🤖 s3BlobStore — blobStore implementation #2 (#550 Phase 1): attachment
+// 🤖 S3 — Store implementation #2 (#550 Phase 1): attachment
 // bytes in an S3-compatible object store (Cloudflare R2 is the intended
 // target — zero egress; see docs/tier-economics.md). Enabled per instance by
 // LCHAT_BLOB_S3_BUCKET in its env; unset keeps today's on-disk layout, so
@@ -69,25 +69,25 @@ import (
 // window, large enough that request count stays a rounding error on the bill.
 const s3ReadChunk = 512 << 10
 
-// s3BlobTimeout bounds each individual S3 call (not a whole serve — a member
+// S3Timeout bounds each individual S3 call (not a whole serve — a member
 // streaming a long video holds the reader open far longer than any one GET).
-const s3BlobTimeout = 60 * time.Second
+const S3Timeout = 60 * time.Second
 
-type s3BlobStore struct {
+type S3 struct {
 	client *awss3.Client
 	bucket string
 	prefix string
 	// fallback serves blobs the remote lacks (pre-flip disk blobs for the
 	// primary store). Nil for a mirror store — a miss there is just a miss.
-	fallback blobStore
+	fallback Store
 	// spoolDir stages in-flight uploads — the disk store's dir, so the
 	// temp-name convention ("." never appears in a valid blob id) keeps
 	// staged bytes unfetchable exactly as before.
 	spoolDir string
 }
 
-// s3BlobConfig reads the env switch. Nil config = feature off (disk store).
-type s3BlobConfig struct {
+// S3Config reads the env switch. Nil config = feature off (disk store).
+type S3Config struct {
 	Bucket   string
 	Prefix   string
 	Region   string
@@ -99,14 +99,14 @@ type s3BlobConfig struct {
 	SecretKey string
 }
 
-// s3BlobEnv reads one store's env quartet (+ key pair) under a prefix:
+// s3Env reads one store's env quartet (+ key pair) under a prefix:
 // LCHAT_BLOB_S3_* for the primary, LCHAT_BLOB_S3_MIRROR_* for the mirror.
-func s3BlobEnv(envPrefix string) *s3BlobConfig {
+func s3Env(envPrefix string) *S3Config {
 	bucket := strings.TrimSpace(os.Getenv(envPrefix + "BUCKET"))
 	if bucket == "" {
 		return nil
 	}
-	return &s3BlobConfig{
+	return &S3Config{
 		Bucket:    bucket,
 		Prefix:    strings.Trim(strings.TrimSpace(os.Getenv(envPrefix+"PREFIX")), "/"),
 		Region:    strings.TrimSpace(os.Getenv(envPrefix + "REGION")),
@@ -116,13 +116,13 @@ func s3BlobEnv(envPrefix string) *s3BlobConfig {
 	}
 }
 
-func s3BlobConfigFromEnv() *s3BlobConfig       { return s3BlobEnv("LCHAT_BLOB_S3_") }
-func s3BlobMirrorConfigFromEnv() *s3BlobConfig { return s3BlobEnv("LCHAT_BLOB_S3_MIRROR_") }
+func S3ConfigFromEnv() *S3Config       { return s3Env("LCHAT_BLOB_S3_") }
+func S3MirrorConfigFromEnv() *S3Config { return s3Env("LCHAT_BLOB_S3_MIRROR_") }
 
-// newS3BlobStore builds one remote store. fallback may be nil (a mirror);
+// NewS3 builds one remote store. fallback may be nil (a mirror);
 // spoolDir stages writes; defaultPrefix is the DB basename — used when the
 // env names none.
-func newS3BlobStore(cfg *s3BlobConfig, spoolDir string, fallback blobStore, defaultPrefix string) (*s3BlobStore, error) {
+func NewS3(cfg *S3Config, spoolDir string, fallback Store, defaultPrefix string) (*S3, error) {
 	var opts []func(*awsconfig.LoadOptions) error
 	if cfg.Region != "" {
 		opts = append(opts, awsconfig.WithRegion(cfg.Region))
@@ -153,11 +153,11 @@ func newS3BlobStore(cfg *s3BlobConfig, spoolDir string, fallback blobStore, defa
 	if prefix == "" {
 		prefix = defaultPrefix
 	}
-	return &s3BlobStore{client: client, bucket: cfg.Bucket, prefix: prefix,
+	return &S3{client: client, bucket: cfg.Bucket, prefix: prefix,
 		fallback: fallback, spoolDir: spoolDir}, nil
 }
 
-func (s *s3BlobStore) key(id string) string { return path.Join(s.prefix, id) }
+func (s *S3) key(id string) string { return path.Join(s.prefix, id) }
 
 // s3NotFound folds the three shapes a missing object answers with (NoSuchKey
 // on GET, NotFound on HEAD, and bare 404s from S3-compatibles) into one test.
@@ -172,16 +172,16 @@ func s3NotFound(err error) bool {
 	return false
 }
 
-func (s *s3BlobStore) create() (blobWriter, error) {
+func (s *S3) Create() (Writer, error) {
 	f, err := os.CreateTemp(s.spoolDir, "up.*.part")
 	if err != nil {
 		return nil, err
 	}
-	return &s3BlobWriter{f: f, store: s}, nil
+	return &s3Writer{f: f, store: s}, nil
 }
 
-func (s *s3BlobStore) open(id string) (io.ReadSeekCloser, int64, time.Time, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), s3BlobTimeout)
+func (s *S3) Open(id string) (io.ReadSeekCloser, int64, time.Time, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), S3Timeout)
 	defer cancel()
 	key := s.key(id)
 	head, err := s.client.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: &s.bucket, Key: &key})
@@ -190,7 +190,7 @@ func (s *s3BlobStore) open(id string) (io.ReadSeekCloser, int64, time.Time, erro
 			if s.fallback != nil {
 				// Pre-flip blob (or genuinely absent — the fallback answers
 				// with fs.ErrNotExist either way, which is the contract).
-				return s.fallback.open(id)
+				return s.fallback.Open(id)
 			}
 			return nil, 0, time.Time{}, fs.ErrNotExist
 		}
@@ -207,8 +207,8 @@ func (s *s3BlobStore) open(id string) (io.ReadSeekCloser, int64, time.Time, erro
 	return &s3Reader{store: s, key: key, size: size}, size, mod, nil
 }
 
-func (s *s3BlobStore) remove(id string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), s3BlobTimeout)
+func (s *S3) Remove(id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), S3Timeout)
 	defer cancel()
 	key := s.key(id)
 	if _, err := s.client.DeleteObject(ctx, &awss3.DeleteObjectInput{Bucket: &s.bucket, Key: &key}); err != nil && !s3NotFound(err) {
@@ -217,19 +217,19 @@ func (s *s3BlobStore) remove(id string) error {
 	// A pre-flip blob's bytes live on disk — GC must reap those too. The
 	// fallback treats a missing file as success, so this is free for S3-era ids.
 	if s.fallback != nil {
-		return s.fallback.remove(id)
+		return s.fallback.Remove(id)
 	}
 	return nil
 }
 
-type s3BlobWriter struct {
+type s3Writer struct {
 	f     *os.File
-	store *s3BlobStore
+	store *S3
 }
 
-func (w *s3BlobWriter) Write(p []byte) (int, error) { return w.f.Write(p) }
+func (w *s3Writer) Write(p []byte) (int, error) { return w.f.Write(p) }
 
-func (w *s3BlobWriter) commit(id string) error {
+func (w *s3Writer) Commit(id string) error {
 	defer os.Remove(w.f.Name())
 	size, err := w.f.Seek(0, io.SeekEnd)
 	if err != nil {
@@ -240,7 +240,7 @@ func (w *s3BlobWriter) commit(id string) error {
 		w.f.Close()
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s3BlobTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), S3Timeout)
 	defer cancel()
 	key := w.store.key(id)
 	_, err = w.store.client.PutObject(ctx, &awss3.PutObjectInput{
@@ -253,7 +253,7 @@ func (w *s3BlobWriter) commit(id string) error {
 	return err
 }
 
-func (w *s3BlobWriter) abort() {
+func (w *s3Writer) Abort() {
 	w.f.Close()
 	os.Remove(w.f.Name())
 }
@@ -262,7 +262,7 @@ func (w *s3BlobWriter) abort() {
 // math (http.ServeContent's size probe costs nothing), reads fetch aligned
 // s3ReadChunk windows on demand.
 type s3Reader struct {
-	store *s3BlobStore
+	store *S3
 	key   string
 	size  int64
 	pos   int64
@@ -282,7 +282,7 @@ func (r *s3Reader) Read(p []byte) (int, error) {
 		if end >= r.size {
 			end = r.size - 1
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), s3BlobTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), S3Timeout)
 		rng := fmt.Sprintf("bytes=%d-%d", start, end)
 		out, err := r.store.client.GetObject(ctx, &awss3.GetObjectInput{
 			Bucket: &r.store.bucket, Key: &r.key, Range: &rng,
@@ -332,3 +332,9 @@ func (r *s3Reader) Close() error {
 	r.buf = nil
 	return nil
 }
+
+// Location is the store's bucket and prefix as an s3:// URL, for logs.
+func (s *S3) Location() string { return "s3://" + s.bucket + "/" + s.prefix }
+
+// Prefix is the key prefix every blob id is stored under.
+func (s *S3) Prefix() string { return s.prefix }

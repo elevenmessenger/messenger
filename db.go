@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"lchat/internal/blobstore"
+
 	"lchat/internal/tokens"
 
 	_ "modernc.org/sqlite"
@@ -272,10 +274,10 @@ func (db *DB) setCharterNextDue(due int64) error {
 type DB struct {
 	sql *sql.DB
 	// blobs holds attachment/photo bytes (see putBlob / the upload handler).
-	// It's the blobStore seam: the default is on-disk files next to the DB
+	// It's the blob store seam (internal/blobstore): the default is on-disk files next to the DB
 	// (<db>-blobs/), but nothing outside blobstore.go may assume that — the
 	// blobs *table* keeps the metadata (size, thread tag) either way.
-	blobs blobStore
+	blobs blobstore.Store
 	// vapidPath is the sidecar keyfile (<db>.vapid) holding the Web Push VAPID
 	// pair — outside the DB so hibernation's S3 replica never carries a private
 	// key (see ensureVAPID in push.go).
@@ -299,34 +301,34 @@ func openDB(path string) (*DB, error) {
 			return nil, err
 		}
 	}
-	disk, err := newDiskBlobStore(strings.TrimSuffix(path, filepath.Ext(path)) + "-blobs")
+	disk, err := blobstore.NewDisk(strings.TrimSuffix(path, filepath.Ext(path)) + "-blobs")
 	if err != nil {
 		return nil, err
 	}
-	// The blobStore seam's switch (#550 Phase 1): LCHAT_BLOB_S3_BUCKET set
+	// The blob store seam (internal/blobstore)'s switch (#550 Phase 1): LCHAT_BLOB_S3_BUCKET set
 	// puts NEW attachment bytes in the object store, with the disk dir as the
 	// fallback for pre-flip blobs and the staging spool. Unset = today's
 	// on-disk layout, byte-identical behavior. LCHAT_BLOB_S3_MIRROR_* beside
 	// it adds the second copy on a second provider (federated blobs Phase A,
 	// #992 — the mirror sweep in blobmirror.go keeps it converged).
-	var blobs blobStore = disk
-	if cfg := s3BlobConfigFromEnv(); cfg != nil {
+	var blobs blobstore.Store = disk
+	if cfg := blobstore.S3ConfigFromEnv(); cfg != nil {
 		host := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		s3s, err := newS3BlobStore(cfg, disk.dir, disk, host)
+		s3s, err := blobstore.NewS3(cfg, disk.Dir(), disk, host)
 		if err != nil {
 			return nil, err
 		}
 		blobs = s3s
-		log.Printf("blobs: s3 store on (bucket %s, prefix %s)", cfg.Bucket, s3s.prefix)
-		if mcfg := s3BlobMirrorConfigFromEnv(); mcfg != nil {
-			mirror, err := newS3BlobStore(mcfg, disk.dir, nil, host)
+		log.Printf("blobs: s3 store on (bucket %s, prefix %s)", cfg.Bucket, s3s.Prefix())
+		if mcfg := blobstore.S3MirrorConfigFromEnv(); mcfg != nil {
+			mirror, err := blobstore.NewS3(mcfg, disk.Dir(), nil, host)
 			if err != nil {
 				return nil, err
 			}
 			blobs = &mirroredBlobStore{primary: s3s, mirror: mirror}
-			log.Printf("blobs: mirror store on (bucket %s, prefix %s)", mcfg.Bucket, mirror.prefix)
+			log.Printf("blobs: mirror store on (bucket %s, prefix %s)", mcfg.Bucket, mirror.Prefix())
 		}
-	} else if s3BlobMirrorConfigFromEnv() != nil {
+	} else if blobstore.S3MirrorConfigFromEnv() != nil {
 		// A mirror with no primary is a config mistake, not a mode — the
 		// disk layout's second copy is the fleet backup's job.
 		return nil, errors.New("LCHAT_BLOB_S3_MIRROR_* set without LCHAT_BLOB_S3_BUCKET")
@@ -4331,20 +4333,20 @@ func (db *DB) recordBlob(id, threadID string, size int64, sha256Hex string) erro
 // Kept for callers that already hold the bytes (tests, any non-streaming path);
 // the HTTP upload path streams through a staged write instead (see uploadBlob).
 func (db *DB) putBlob(id, threadID string, data []byte) error {
-	w, err := db.blobs.create()
+	w, err := db.blobs.Create()
 	if err != nil {
 		return err
 	}
 	if _, err := w.Write(data); err != nil {
-		w.abort()
+		w.Abort()
 		return err
 	}
-	if err := w.commit(id); err != nil {
+	if err := w.Commit(id); err != nil {
 		return err
 	}
 	sum := sha256.Sum256(data)
 	if err := db.recordBlob(id, threadID, int64(len(data)), hex.EncodeToString(sum[:])); err != nil {
-		_ = db.blobs.remove(id)
+		_ = db.blobs.Remove(id)
 		return err
 	}
 	return nil
@@ -4390,7 +4392,7 @@ func (db *DB) deleteBlobs(threadID string, ids []string) error {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			_ = db.blobs.remove(id)
+			_ = db.blobs.Remove(id)
 		}
 	}
 	return nil
@@ -4420,7 +4422,7 @@ func (db *DB) deleteThreadBlobs(threadID string) error {
 		return err
 	}
 	for _, id := range ids {
-		_ = db.blobs.remove(id)
+		_ = db.blobs.Remove(id)
 	}
 	return nil
 }

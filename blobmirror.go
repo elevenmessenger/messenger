@@ -25,20 +25,22 @@ import (
 	"io/fs"
 	"log"
 	"time"
+
+	"lchat/internal/blobstore"
 )
 
 // mirroredBlobStore composes the primary (which itself falls back to disk for
 // pre-flip blobs) with the mirror. The store interface stays the seam: the
 // sweep below copies through create/commit, so nothing here knows S3.
 type mirroredBlobStore struct {
-	primary blobStore
-	mirror  blobStore
+	primary blobstore.Store
+	mirror  blobstore.Store
 }
 
-func (m *mirroredBlobStore) create() (blobWriter, error) { return m.primary.create() }
+func (m *mirroredBlobStore) Create() (blobstore.Writer, error) { return m.primary.Create() }
 
-func (m *mirroredBlobStore) open(id string) (io.ReadSeekCloser, int64, time.Time, error) {
-	r, size, mod, err := m.primary.open(id)
+func (m *mirroredBlobStore) Open(id string) (io.ReadSeekCloser, int64, time.Time, error) {
+	r, size, mod, err := m.primary.Open(id)
 	if err == nil {
 		return r, size, mod, nil
 	}
@@ -46,7 +48,7 @@ func (m *mirroredBlobStore) open(id string) (io.ReadSeekCloser, int64, time.Time
 		// Primary outage looks like errors, not not-founds; a genuine miss
 		// (a lost primary object) served from the mirror is the redundancy
 		// paying out — loudly, because it means the primary needs healing.
-		if r2, s2, m2, err2 := m.mirror.open(id); err2 == nil {
+		if r2, s2, m2, err2 := m.mirror.Open(id); err2 == nil {
 			log.Printf("blobs: %s served from the MIRROR (primary miss — investigate)", id)
 			return r2, s2, m2, nil
 		}
@@ -54,9 +56,9 @@ func (m *mirroredBlobStore) open(id string) (io.ReadSeekCloser, int64, time.Time
 	return nil, 0, time.Time{}, err
 }
 
-func (m *mirroredBlobStore) remove(id string) error {
-	err := m.primary.remove(id)
-	if err2 := m.mirror.remove(id); err == nil {
+func (m *mirroredBlobStore) Remove(id string) error {
+	err := m.primary.Remove(id)
+	if err2 := m.mirror.Remove(id); err == nil {
 		err = err2
 	}
 	return err
@@ -110,7 +112,7 @@ func (db *DB) mirrorOnce(batch int) (int, error) {
 	}
 	done := 0
 	for _, row := range pending {
-		r, _, _, err := m.primary.open(row.ID)
+		r, _, _, err := m.primary.Open(row.ID)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				// Deleted since the query (GC won the race) — the row is gone
@@ -121,7 +123,7 @@ func (db *DB) mirrorOnce(batch int) (int, error) {
 			}
 			return done, err
 		}
-		w, err := m.mirror.create()
+		w, err := m.mirror.Create()
 		if err != nil {
 			r.Close()
 			return done, err
@@ -130,7 +132,7 @@ func (db *DB) mirrorOnce(batch int) (int, error) {
 		_, copyErr := io.Copy(io.MultiWriter(w, hasher), r)
 		r.Close()
 		if copyErr != nil {
-			w.abort()
+			w.Abort()
 			return done, copyErr
 		}
 		sum := hex.EncodeToString(hasher.Sum(nil))
@@ -138,11 +140,11 @@ func (db *DB) mirrorOnce(batch int) (int, error) {
 			// The PRIMARY's bytes don't match what was uploaded. Never mirror
 			// corruption — leave the row unmirrored and shout; the mirror may
 			// be about to become the only good copy there is.
-			w.abort()
+			w.Abort()
 			log.Printf("blobs: INTEGRITY: primary bytes for %s hash %.12s, recorded %.12s — not mirrored", row.ID, sum, row.SHA)
 			continue
 		}
-		if err := w.commit(row.ID); err != nil {
+		if err := w.Commit(row.ID); err != nil {
 			return done, err
 		}
 		if err := db.markMirrored(row.ID, sum); err != nil {
@@ -182,8 +184,8 @@ func (db *DB) sampleHashedBlobs(k int) (map[string]string, error) {
 	return out, rows.Err()
 }
 
-func hashFromStore(store blobStore, id string) (string, error) {
-	r, _, _, err := store.open(id)
+func hashFromStore(store blobstore.Store, id string) (string, error) {
+	r, _, _, err := store.Open(id)
 	if err != nil {
 		return "", err
 	}
@@ -210,7 +212,7 @@ func (db *DB) auditBlobsOnce(k int) (blobAuditResult, error) {
 	if err != nil {
 		return res, err
 	}
-	check := func(store blobStore, id, want string, bad, missing *int, name string) {
+	check := func(store blobstore.Store, id, want string, bad, missing *int, name string) {
 		got, err := hashFromStore(store, id)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):

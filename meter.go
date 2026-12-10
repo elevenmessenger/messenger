@@ -32,7 +32,7 @@ import (
 
 // storageBytesForDB sums the on-disk footprint of an instance rooted at its DB
 // path: the SQLite files (db, -wal, -shm) plus the attachment blob dir
-// (<db-sans-ext>-blobs/, the disk blobStore's layout — db.go). Pure but for
+// (<db-sans-ext>-blobs/, the disk blob store's layout — db.go). Pure but for
 // the filesystem, so it's directly testable.
 //
 // Slice-1 honesty: a hibernating space whose local copy has been cleaned away
