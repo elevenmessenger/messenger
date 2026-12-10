@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"lchat/internal/buildinfo"
 	"lchat/internal/tunnel"
 )
 
@@ -111,7 +112,7 @@ func runRelayCmd(args []string) {
 	printedBanner := false
 	attempt := 0
 	for {
-		cl := &tunnel.Client{Gateway: *gateway, LocalAddr: localAddr, Version: buildVersion, Identity: identity}
+		cl := &tunnel.Client{Gateway: *gateway, LocalAddr: localAddr, Version: buildinfo.Version, Identity: identity}
 		err := cl.Run(ctx, func(host string) {
 			attempt = 0
 			origin := "https://" + host

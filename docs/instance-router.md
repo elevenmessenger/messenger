@@ -464,7 +464,7 @@ independent of every other's:
 
 - **A content store**: built binaries live at `/opt/lchat/versions/<ver>/lchat`,
   keyed by build id (the git short sha, stamped in at build via
-  `-ldflags "-X main.buildVersion=<sha>"` — see `deploy/build-linux.sh`).
+  `-ldflags "-X lchat/internal/buildinfo.Version=<sha>"` — see `deploy/build-linux.sh`).
 - **A per-instance pointer**: each instance's unit execs `/opt/lchat/live/<host>`,
   a symlink into the store. The registry records each host's current + previous
   version (`lchat instances` shows it).

@@ -23,12 +23,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	sqids "github.com/sqids/sqids-go"
 
+	"lchat/internal/buildinfo"
 	"lchat/internal/idalloc"
-	"sync"
 )
 
 // spaceUnavailableMsg is the member-facing "we're full" message, relayed
@@ -236,8 +237,7 @@ func (s *cloudServer) handler() http.Handler {
 	// AI opt-in (#858): same meter-token gate — an instance whose admin
 	// switched AI on asks for its sidecar; idempotent all the way down.
 	mux.HandleFunc("POST /api/ai-optin", s.aiOptInHandler)
-	// Admin surface: mint / list / revoke caller tokens at runtime (mirrors the
-	// push relay's admin API).
+	// Admin surface: mint / list / revoke caller tokens, as the push relay does.
 	mux.HandleFunc("POST /api/admin/tokens", s.admin(s.mintTokenHandler))
 	mux.HandleFunc("GET /api/admin/tokens", s.admin(s.listTokensHandler))
 	mux.HandleFunc("DELETE /api/admin/tokens/{id}", s.admin(s.revokeTokenHandler))
@@ -248,7 +248,7 @@ func (s *cloudServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/drill/reap", s.admin(s.drillReapHandler))
 	// Scheduled sweeps (cloud_jobs.go): `carlos schedule` on Carloku.
 	mux.HandleFunc("POST /jobs/{name}", s.jobsHandler)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok", buildVersion) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok", buildinfo.Version) })
 	return mux
 }
 

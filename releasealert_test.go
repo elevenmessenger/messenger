@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"lchat/internal/buildinfo"
 )
 
 func TestReleaseAlertText(t *testing.T) {
@@ -71,8 +73,8 @@ func TestNoteReleaseSightings(t *testing.T) {
 		t.Fatal("alert replayed for the same head")
 	}
 	// A head we're already running (a ship landed, or a pull-back onto us) is
-	// not "on the way" — buildVersion is "dev" under test.
-	if alerted, _ := s.noteReleaseSightings(stable(buildVersion, "")); alerted {
+	// not "on the way" — buildinfo.Version is "dev" under test.
+	if alerted, _ := s.noteReleaseSightings(stable(buildinfo.Version, "")); alerted {
 		t.Fatal("alerted for the build we already run")
 	}
 	// A corrupt watermark re-baselines rather than announcing a backlog.

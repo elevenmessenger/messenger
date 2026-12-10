@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"lchat/internal/buildinfo"
 )
 
 // runCmd runs a command and returns its stdout (trimmed by callers). Used to read a
@@ -36,12 +38,6 @@ func runCmd(name string, args ...string) (string, error) {
 // promoted fleet-wide, and rolled back per instance. The registry records each
 // instance's current + previous version (source of truth for `lchat instances`
 // and `rollback`). See docs/instance-router.md § Versioned deploys.
-
-// buildVersion is the binary's build id, compiled in via
-// -ldflags "-X main.buildVersion=$(git rev-parse --short HEAD)" (see
-// deploy/build-linux.sh). "dev" means an un-stamped local build. `lchat version`
-// prints it; the running instance reports it at /api/version.
-var buildVersion = "dev"
 
 // optDir is the on-box install root: the version store and the per-instance
 // "live" symlinks live under it. A var with an env override so tests can point it
@@ -179,10 +175,10 @@ func ensureSelfStaged() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := stageVersion(self, buildVersion); err != nil {
+	if err := stageVersion(self, buildinfo.Version); err != nil {
 		return "", err
 	}
-	return buildVersion, nil
+	return buildinfo.Version, nil
 }
 
 // runStage: `lchat stage --file <binary>` — register a built binary in the store
@@ -200,12 +196,12 @@ func runStage(args []string) {
 	if ver == "" {
 		v, err := readBinaryVersion(*file)
 		if err != nil {
-			die("stage: can't read the build id from %s: %v\n  build it with -ldflags \"-X main.buildVersion=$(git rev-parse --short HEAD)\" (see deploy/build-linux.sh), or pass --version", *file, err)
+			die("stage: can't read the build id from %s: %v\n  build it with -ldflags \"-X lchat/internal/buildinfo.Version=$(git rev-parse --short HEAD)\" (see deploy/build-linux.sh), or pass --version", *file, err)
 		}
 		ver = v
 	}
 	if ver == "" || ver == "dev" {
-		die("stage: refusing to stage build id %q — build with -ldflags \"-X main.buildVersion=$(git rev-parse --short HEAD)\" or pass --version <id>", ver)
+		die("stage: refusing to stage build id %q — build with -ldflags \"-X lchat/internal/buildinfo.Version=$(git rev-parse --short HEAD)\" or pass --version <id>", ver)
 	}
 	if !validVersion(ver) {
 		die("stage: invalid version %q (allowed: letters, digits, . _ -)", ver)
@@ -237,7 +233,7 @@ func runInitVersions(args []string) {
 		}
 		src = self
 		if ver == "" {
-			ver = buildVersion
+			ver = buildinfo.Version
 		}
 	} else if ver == "" {
 		v, err := readBinaryVersion(src)

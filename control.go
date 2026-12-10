@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"flag"
@@ -12,15 +11,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/benbjohnson/litestream"
+	"lchat/internal/cli"
+	"lchat/internal/dnsname"
+	"lchat/internal/envfile"
+
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/benbjohnson/litestream"
 )
 
 // The control subcommands automate what an operator would otherwise do by hand to
@@ -42,13 +44,8 @@ var (
 // :443 on the same box); overridable if the router listens elsewhere.
 var routerHTTPSAddr = envOr("LCHAT_ROUTER_HTTPS_ADDR", "127.0.0.1:443")
 
-var hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
-
-// validHost reports whether h is a plausible DNS hostname. It's strict because
-// <host> becomes a filename, a systemd instance name, and a unix socket path.
-func validHost(h string) bool {
-	return len(h) > 0 && len(h) <= 253 && hostnameRe.MatchString(h)
-}
+// validHost reports whether h is a plausible DNS hostname (internal/dnsname).
+func validHost(h string) bool { return dnsname.Valid(h) }
 
 // checkSocketLen guards the unix sun_path limit (104 bytes on darwin/BSD, 108 on
 // Linux — stay under the smaller so a path is portable). A too-long path fails at
@@ -60,46 +57,11 @@ func checkSocketLen(path string) error {
 	return nil
 }
 
-func die(format string, a ...any) {
-	fmt.Fprintf(os.Stderr, format+"\n", a...)
-	os.Exit(1)
-}
+func die(format string, a ...any) { cli.Die(format, a...) }
 
-// reorderFlagsFirst moves positional args after all flags so the stdlib flag
-// parser (which stops at the first positional) still sees every flag — letting
-// `add-instance <host> --flag v` work as naturally as `--flag v <host>`.
+// reorderFlagsFirst lets `add-instance <host> --flag v` parse (internal/cli).
 func reorderFlagsFirst(fs *flag.FlagSet, args []string) []string {
-	var flags, positional []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			positional = append(positional, args[i+1:]...)
-			break
-		}
-		if len(a) > 1 && a[0] == '-' {
-			flags = append(flags, a)
-			name := strings.TrimLeft(a, "-")
-			if strings.IndexByte(name, '=') >= 0 {
-				continue // --flag=value carries its own value
-			}
-			f := fs.Lookup(name)
-			if f == nil {
-				continue // unknown flag; let Parse report it
-			}
-			if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
-				continue // bool flag takes no value
-			}
-			// Pull the value along, unless the next token is itself a flag (a
-			// missing value) — let Parse report that rather than silently eating it.
-			if i+1 < len(args) && !(len(args[i+1]) > 1 && args[i+1][0] == '-') {
-				i++
-				flags = append(flags, args[i])
-			}
-			continue
-		}
-		positional = append(positional, a)
-	}
-	return append(flags, positional...)
+	return cli.ReorderFlagsFirst(fs, args)
 }
 
 // Sentinel errors so callers (the CLI, controld) can map failures to stable
@@ -1668,40 +1630,10 @@ func instanceEnvMap(adminToken, appStoreURL, homeOrigin, pushRelayURL, pushRelay
 	return env
 }
 
-func writeEnvFile(path string, kv map[string]string) error {
-	keys := make([]string, 0, len(kv))
-	for k := range kv {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var b strings.Builder
-	for _, k := range keys {
-		fmt.Fprintf(&b, "%s=%s\n", k, kv[k])
-	}
-	return os.WriteFile(path, []byte(b.String()), 0o600)
-}
+func writeEnvFile(path string, kv map[string]string) error { return envfile.Write(path, kv) }
 
-// readEnvFile parses a KEY=value EnvironmentFile (blank lines and #comments
-// ignored).
-func readEnvFile(path string) (map[string]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	m := map[string]string{}
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if k, v, ok := strings.Cut(line, "="); ok {
-			m[strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
-	}
-	return m, sc.Err()
-}
+// readEnvFile parses a KEY=value EnvironmentFile (internal/envfile).
+func readEnvFile(path string) (map[string]string, error) { return envfile.Read(path) }
 
 // markInstanceFailed handles a partial add-instance: stop + disable the unit (so it
 // can't crash-loop) and record status=failed + last_error for `lchat instances`,

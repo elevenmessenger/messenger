@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+
+	"lchat/internal/buildinfo"
 )
 
 // releaseSeenKey is the per-channel last-sighted-head watermark, config-kept
@@ -78,7 +80,7 @@ func (s *Server) noteReleaseSightings(m *releaseManifest) (alerted bool, sent in
 	if last == "" {
 		return false, 0 // first sighting on this channel — baseline silently
 	}
-	if e.Version == buildVersion {
+	if e.Version == buildinfo.Version {
 		// The head is what we're already running (we just updated to it, or a
 		// pull-back landed on us) — nothing is "on the way".
 		return false, 0

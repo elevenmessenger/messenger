@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"lchat/internal/tokens"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -1215,10 +1217,7 @@ func setConfigTx(tx *sql.Tx, key, value string) error {
 // The admin token only authorises invite management. It is NOT an encryption
 // key — even with it, an attacker cannot read messages. We store only its hash.
 
-func hashToken(t string) string {
-	h := sha256.Sum256([]byte(t))
-	return hex.EncodeToString(h[:])
-}
+func hashToken(t string) string { return tokens.Hash(t) }
 
 // validClaimSecret reports whether claimSecret is the preimage of the stored
 // invite claim_hash, compared in constant time. An invite with no claim_hash
@@ -1231,13 +1230,7 @@ func validClaimSecret(claimHash, claimSecret string) bool {
 	return subtle.ConstantTimeCompare([]byte(claimHash), []byte(hashToken(claimSecret))) == 1
 }
 
-func randToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
+func randToken() (string, error) { return tokens.New() }
 
 // ensureAdminToken sets up the admin token. If env is non-empty it is used.
 // Otherwise, if none exists yet, a fresh one is generated. Returns the

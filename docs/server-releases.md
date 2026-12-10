@@ -26,7 +26,7 @@ releases repo, and the per-build wall made its page unreadable):
   so old pins and rollbacks keep working.
 
 - **One release per build**: tag `server-<ver>` (ver = the git short sha that
-  `deploy/build-linux.sh` stamps into the binary as `main.buildVersion`),
+  `deploy/build-linux.sh` stamps into the binary as `buildinfo.Version`),
   carrying **both linux architectures** — `lchat-linux-amd64` and
   `lchat-linux-arm64` — plus `lchat-darwin-{arm64,amd64}` (the website's
   `lchat try` download for Macs; never referenced by the manifest) and the

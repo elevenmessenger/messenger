@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"lchat/internal/buildinfo"
 )
 
 // Instance-side update awareness. The instance never applies updates itself —
@@ -71,7 +73,7 @@ func (s *Server) checkForUpdate() error {
 // updateInfo is the availability block getSettings serves the admin consoles:
 // what we run, what the tracked channel offers, and how fresh that knowledge is.
 func (s *Server) updateInfo() map[string]any {
-	info := map[string]any{"build": buildVersion}
+	info := map[string]any{"build": buildinfo.Version}
 	s.upd.mu.Lock()
 	m, checkedAt := s.upd.manifest, s.upd.checkedAt
 	s.upd.mu.Unlock()

@@ -32,6 +32,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"lchat/internal/buildinfo"
+	"lchat/internal/envvar"
 )
 
 // controlTokenPath is root-owned (0600): readable by controld and loadable into
@@ -151,7 +154,7 @@ func (c *controld) handler() http.Handler {
 // process that has only just bound its listener still answers — see the route
 // registration in handler() for the full why, including why it's unauthenticated.
 func (c *controld) healthzHandler(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"build": buildVersion})
+	writeJSON(w, http.StatusOK, map[string]any{"build": buildinfo.Version})
 }
 
 // replicationHandler records one instance's replication class on its registry
@@ -735,12 +738,5 @@ func trimNL(b []byte) []byte {
 	return b
 }
 
-// envInt reads an integer env var, falling back on absent or malformed values.
-func envInt(key string, def int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
-	}
-	return def
-}
+// envInt reads an integer env var (internal/envvar).
+func envInt(key string, def int) int { return envvar.Int(key, def) }
