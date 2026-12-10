@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/hkdf"
+
+	"lchat/internal/links"
 )
 
 // deriveInviteParts mirrors crypto.js deriveInvite: from the invite secret T
@@ -149,5 +151,5 @@ func runSetupInvite(args []string) {
 	// 🤖 A person copies this by hand, so print the short 11ch.at form when the
 	// apex serves it (docs/short-links.md). The provisioner's setup_link stays
 	// long: home and the native create-a-space flow consume it programmatically.
-	fmt.Println(shortenSetupLink(link, instanceShortLinks.enabled))
+	fmt.Println(links.ShortenSetupLink(link, links.InstanceGate.Enabled))
 }

@@ -1,5 +1,5 @@
 {
-  "comment": "🤖 Invite-link shapes (docs/short-links.md). One spec, three implementations: web/static/invite.js (test/invite.test.mjs), LChatCore InviteLink.swift (InviteLinkVectorTests), and Go — shortlinks.go + the links redirector (shortlinks_test.go) and internal/client ParseInviteLink (invite_test.go). Values are fake. If a test fails, fix the implementation that drifted; don't edit a vector to make it pass.",
+  "comment": "🤖 Invite-link shapes (docs/short-links.md). One spec, three implementations: web/static/invite.js (test/invite.test.mjs), LChatCore InviteLink.swift (InviteLinkVectorTests), and Go — internal/links/short.go + the links redirector (shortlinks_test.go) and internal/client ParseInviteLink (invite_test.go). Values are fake. If a test fails, fix the implementation that drifted; don't edit a vector to make it pass.",
   "apexes": ["11ch.at", "dev.11ch.at"],
   "short_base": [
     { "origin": "https://cnz.11ch.at", "base": "https://11ch.at/cnz", "note": "a production space" },

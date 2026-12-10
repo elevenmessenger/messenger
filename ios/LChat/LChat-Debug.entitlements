@@ -29,7 +29,7 @@
 		<!-- Message permalinks (issue #905): 11ch.at is the one shared short
 		     domain every instance's "Copy link" can route through, since a
 		     dynamically-created instance host can't be listed here ahead of
-		     time. Server side: linkscmd.go (lchat links run). -->
+		     time. Server side: internal/links/links.go (lchat links run). -->
 		<string>applinks:11ch.at</string>
 		<!-- Fleet spaces live at <sqid>.11ch.at — the wildcard covers them
 		     so a tapped /join link opens the app's confirm card (each

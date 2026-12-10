@@ -1,7 +1,7 @@
 // 🤖 Short invite links (docs/short-links.md): an invite to a space at
 // <label>.11ch.at is shared as https://11ch.at/<label>#e1.<T> instead of
 // https://<label>.11ch.at/join/join#e1.<T>~<name>~<branding key>. The links
-// redirector (linkscmd.go) turns the apex path back into the space's join
+// redirector (internal/links) turns the apex path back into the space's join
 // page; the #fragment — the invite secret — rides the redirect in the browser
 // and never reaches either server.
 //
@@ -11,7 +11,8 @@
 // actually serves them. Clients (invite.js, LChatCore InviteLink.swift,
 // internal/client) carry their own copy of the predicate and the apex list,
 // all pinned by test/invite-links.vectors.json.
-package main
+
+package links
 
 import (
 	"encoding/json"
@@ -41,7 +42,7 @@ var shortLinkApexes = []string{"11ch.at", "dev.11ch.at"}
 var shortLinkLabelRe = regexp.MustCompile(`^[0-9a-z]{3,32}$`)
 
 // shortLinkCapabilityPath is what an instance probes on the apex to learn the
-// links service there redirects invites (served by linkscmd.go). A links
+// links service there redirects invites (served by internal/links). A links
 // service from before short links answers it with its marketing redirect,
 // which reads as "not live" — so deploying this binary can't start minting
 // links the apex doesn't serve yet.
@@ -77,11 +78,11 @@ func shortInviteBase(origin string) string {
 	return "https://" + apex + "/" + label
 }
 
-// shortLinkGate answers "may clients on this host mint short links?" — yes
+// Gate answers "may clients on this host mint short links?" — yes
 // only when the host has a short form AND its apex's links service says it
 // redirects invites. The answer is cached per apex (there are two), so the
 // probe costs one outbound request per apex per TTL, not one per page load.
-type shortLinkGate struct {
+type Gate struct {
 	probe func(apex string) bool
 
 	mu      sync.Mutex
@@ -100,20 +101,20 @@ const (
 	shortLinkProbeMax = 2 * time.Second // the first-ever probe blocks a request, so keep it short
 )
 
-func newShortLinkGate(probe func(apex string) bool) *shortLinkGate {
-	return &shortLinkGate{probe: probe, entries: map[string]shortLinkGateEntry{}}
+func NewGate(probe func(apex string) bool) *Gate {
+	return &Gate{probe: probe, entries: map[string]shortLinkGateEntry{}}
 }
 
-// instanceShortLinks is the instance's gate. A package var (not a Server
+// InstanceGate is the instance's gate. A package var (not a Server
 // field) so the many Server{} literals in tests need no wiring, and tests can
 // swap the probe.
-var instanceShortLinks = newShortLinkGate(probeShortLinkApex)
+var InstanceGate = NewGate(probeShortLinkApex)
 
 // enabled reports whether clients reaching this instance at host should mint
 // short invite links. Only the very first check per apex blocks (bounded by
 // shortLinkProbeMax); after that a stale answer is served while one
 // background probe refreshes it.
-func (g *shortLinkGate) enabled(host string) bool {
+func (g *Gate) Enabled(host string) bool {
 	if _, _, err := net.SplitHostPort(host); err == nil {
 		return false // a port means a dev/test listener — never a short-link space
 	}
@@ -184,13 +185,13 @@ func probeShortLinkURL(u string) bool {
 	return v.Invites >= 1
 }
 
-// shortenSetupLink turns a minted https://<host>/join/setup#<T> into its short
+// ShortenSetupLink turns a minted https://<host>/join/setup#<T> into its short
 // form, https://<apex>/<label>#e1.<T>, when the host has one and live(host)
 // says its apex serves it — for `lchat setup-invite`, whose output a person
 // copies by hand. Anything else comes back unchanged. The short form lands on
 // /join/join, which treats a setup secret exactly like /join/setup does (the
 // invite's own grants_admin decides; the path is cosmetic).
-func shortenSetupLink(link string, live func(host string) bool) string {
+func ShortenSetupLink(link string, live func(host string) bool) string {
 	u, err := url.Parse(link)
 	if err != nil || u.Scheme != "https" || u.Path != "/join/setup" || u.Fragment == "" {
 		return link

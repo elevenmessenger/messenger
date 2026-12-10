@@ -1,4 +1,4 @@
-package main
+package links
 
 import (
 	"encoding/json"
@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"lchat/internal/aasa"
 	"lchat/internal/buildinfo"
 	"lchat/internal/unfurl"
 )
@@ -15,12 +16,12 @@ import (
 func newTestLinksServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	unfurl.AllowPrivateHosts = true // reuse the shared SSRF-guard test escape hatch
-	linksInsecureSkipVerifyCert = true
+	insecureSkipVerifyCert = true
 	t.Cleanup(func() {
 		unfurl.AllowPrivateHosts = false
-		linksInsecureSkipVerifyCert = false
+		insecureSkipVerifyCert = false
 	})
-	l := newLinksServer()
+	l := newServer()
 	ts := httptest.NewServer(l.handler())
 	t.Cleanup(ts.Close)
 	return ts
@@ -29,7 +30,7 @@ func newTestLinksServer(t *testing.T) *httptest.Server {
 // fakeLchatInstance stands up an httptest TLS server that answers
 // /api/version like a real instance (probeLchatInstance always fetches
 // https://), so its shape check can pass — self-signed, hence
-// linksInsecureSkipVerifyCert in tests.
+// insecureSkipVerifyCert in tests.
 func fakeLchatInstance(t *testing.T, build, version string) *httptest.Server {
 	t.Helper()
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +100,7 @@ func TestLinksServesAppleAppSiteAssociation(t *testing.T) {
 	// the iPhone app gets short invites + permalinks, the Mac short invites —
 	// matched on the "e1." fragment so the bare apex stays in the browser.
 	ios, mac := body.Applinks.Details[0], body.Applinks.Details[1]
-	if len(ios.AppIDs) != 1 || ios.AppIDs[0] != appleAppID || len(mac.AppIDs) != 1 || mac.AppIDs[0] != appleMacAppID {
+	if len(ios.AppIDs) != 1 || ios.AppIDs[0] != aasa.IOSAppID || len(mac.AppIDs) != 1 || mac.AppIDs[0] != aasa.MacAppID {
 		t.Fatalf("appIDs = %v / %v", ios.AppIDs, mac.AppIDs)
 	}
 	if len(ios.Components) != 2 || ios.Components[0].Path != "/*" || ios.Components[0].Fragment != "e1.*" || ios.Components[1].Path != "/l/*" {
@@ -143,7 +144,7 @@ func TestLinksRejectsUnverifiedHost(t *testing.T) {
 
 func TestLinksRejectsMalformedHostWithoutAnyNetworkAttempt(t *testing.T) {
 	unfurl.AllowPrivateHosts = false // deliberately NOT the test escape hatch: this must 404 on shape alone
-	l := newLinksServer()
+	l := newServer()
 	ts := httptest.NewServer(l.handler())
 	defer ts.Close()
 
@@ -164,10 +165,10 @@ func TestLinksRejectsMalformedHostWithoutAnyNetworkAttempt(t *testing.T) {
 
 func TestLinksVerifyCacheServesFreshHitsWithoutReprobing(t *testing.T) {
 	unfurl.AllowPrivateHosts = true
-	linksInsecureSkipVerifyCert = true
+	insecureSkipVerifyCert = true
 	defer func() {
 		unfurl.AllowPrivateHosts = false
-		linksInsecureSkipVerifyCert = false
+		insecureSkipVerifyCert = false
 	}()
 
 	calls := 0
@@ -178,7 +179,7 @@ func TestLinksVerifyCacheServesFreshHitsWithoutReprobing(t *testing.T) {
 	defer instance.Close()
 	u, _ := url.Parse(instance.URL)
 
-	c := newLinksVerifyCache()
+	c := newVerifyCache()
 	if !c.verify(u.Host) {
 		t.Fatal("first verify should succeed")
 	}
@@ -191,9 +192,9 @@ func TestLinksVerifyCacheServesFreshHitsWithoutReprobing(t *testing.T) {
 }
 
 func TestLinksVerifyCacheFailEntryRetriesSoonerThanFreshEntry(t *testing.T) {
-	c := newLinksVerifyCache()
-	c.entries["dead.example"] = linksCacheEntry{ok: false, checkedAt: time.Now().Add(-2 * time.Hour)}
-	c.entries["alive.example"] = linksCacheEntry{ok: true, checkedAt: time.Now().Add(-2 * time.Hour)}
+	c := newVerifyCache()
+	c.entries["dead.example"] = cacheEntry{ok: false, checkedAt: time.Now().Add(-2 * time.Hour)}
+	c.entries["alive.example"] = cacheEntry{ok: true, checkedAt: time.Now().Add(-2 * time.Hour)}
 
 	// Both entries are 2h stale: the fail TTL (1h) has elapsed so "dead" is due
 	// for a re-probe, but the fresh TTL (7d) hasn't for "alive" — it should
@@ -225,7 +226,7 @@ func TestLinksRateLimiterBlocksAFlood(t *testing.T) {
 // for a space label by the short-link route and redirected.
 func TestLinksHealthz(t *testing.T) {
 	rec := httptest.NewRecorder()
-	newLinksServer().handler().ServeHTTP(rec, httptest.NewRequest("GET", "https://11ch.at/healthz", nil))
+	newServer().handler().ServeHTTP(rec, httptest.NewRequest("GET", "https://11ch.at/healthz", nil))
 	if rec.Code != 200 || rec.Header().Get("Location") != "" {
 		t.Fatalf("GET /healthz = %d (Location %q), want 200 with no redirect", rec.Code, rec.Header().Get("Location"))
 	}

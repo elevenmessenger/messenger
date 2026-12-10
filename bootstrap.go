@@ -456,10 +456,10 @@ func syncLinks(apex bool) {
 // 502-shaped hole in the router rather than a pending setup step.
 //
 // KNOWN LIMITATION worth stating where an operator will meet it: the
-// redirector is really only OURS to serve. Two values in linkscmd.go are
+// redirector is really only OURS to serve. Two values in internal/links are
 // Eleven-specific and not configurable — the apex bounces to
 // linksMarketingURL (elevenmessenger.com), and the apple-app-site-association
-// advertises appleAppID (our iOS app). Pointing your own apex here therefore
+// advertises aasa.IOSAppID (our iOS app). Pointing your own apex here therefore
 // sends your visitors to our marketing site and publishes our app id under
 // your domain. Making those configurable is what self-hostable short links
 // would take; until then this flag is for our fleet.

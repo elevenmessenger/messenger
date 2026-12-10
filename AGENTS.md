@@ -178,7 +178,7 @@ in, so deploy is one file (no cgo).
   fetch/SSRF/sealed-cache machinery; sees URLs attached to nothing; member
   content categorically out of scope. Design + trust model + roadmap
   (client flip, resize, Giphy-with-our-key): `docs/fetch.md`.
-- `linkscmd.go` — `lchat links run`, the `11ch.at` short-link redirector for
+- `internal/links/links.go` — `lchat links run`, the `11ch.at` short-link redirector for
   message permalinks (issue #905): a bare apex request bounces to
   `elevenmessenger.com`; `/l/<host>` live-checks the target (SSRF-guarded fetch
   of its own `/api/version`, cached in memory, no database) before
@@ -205,7 +205,10 @@ in, so deploy is one file (no cgo).
   rest are now one-line wrappers over them. Code inside the root keeps using
   the short names; code in a package imports the packages directly.
   Moved so far: `internal/blobstore` (attachment bytes on disk or S3, with
-  `blobstoretest.FakeS3` for tests).
+  `blobstoretest.FakeS3` for tests), `internal/unfurl` (link previews),
+  `internal/fetch` (the fetch service), `internal/ratelimit` (the per-key
+  token bucket), `internal/links` (the links redirector and short invite
+  links) and `internal/aasa` (the Apple app ids).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as

@@ -14,7 +14,7 @@ const invitePrefix = "e1."
 
 // 🤖 Short invite links (docs/short-links.md): https://<apex>/<label>#e1.<T>
 // stands for https://<label>.<apex>/join/join#e1.<T>. The apex list and label
-// shape are the same compiled constants as invite.js / shortlinks.go /
+// shape are the same compiled constants as invite.js / internal/links/short.go /
 // LChatCore InviteLink.swift, all pinned by test/invite-links.vectors.json —
 // never configurable, so nothing can teach a client to send a secret
 // somewhere else.
