@@ -33,6 +33,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // The price list, in minor units (cents/pence — EUR, USD and GBP all ×100).
@@ -136,12 +138,12 @@ func (s *cloudServer) enterprisePreflightHandler(w http.ResponseWriter, r *http.
 // Checkout Session. Body: {"seats": n, "intern": bool, "currency": "eur"}.
 func (s *cloudServer) enterpriseCheckoutHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.enterpriseCORS(w) {
-		writeControlErr(w, http.StatusNotImplemented, "unavailable", "enterprise checkout is not configured")
+		httpjson.ErrorCode(w, http.StatusNotImplemented, "unavailable", "enterprise checkout is not configured")
 		return
 	}
 	e := s.enterprise
 	if !e.limiter.allow(time.Now()) {
-		writeControlErr(w, http.StatusTooManyRequests, "slow_down", "the till is busy — try again in a minute")
+		httpjson.ErrorCode(w, http.StatusTooManyRequests, "slow_down", "the till is busy — try again in a minute")
 		return
 	}
 	var req struct {
@@ -150,26 +152,26 @@ func (s *cloudServer) enterpriseCheckoutHandler(w http.ResponseWriter, r *http.R
 		Currency string `json:"currency"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 	cur := strings.ToLower(strings.TrimSpace(req.Currency))
 	if !enterpriseCurrencies[cur] {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "currency must be eur, usd or gbp")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "currency must be eur, usd or gbp")
 		return
 	}
 	if req.Seats < 1 {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "at least one employee required")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "at least one employee required")
 		return
 	}
 	// The intern is exactly the .09 of 1010.09 — any other fractional
 	// headcount was already rounded to a person by the page.
 	if req.Intern && req.Seats != enterpriseInternSeats {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "the intern only joins a 1,010-person team")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "the intern only joins a 1,010-person team")
 		return
 	}
 	if req.Seats > enterpriseMaxSeats {
-		writeControlErr(w, http.StatusBadRequest, "over_stripe_cap",
+		httpjson.ErrorCode(w, http.StatusBadRequest, "over_stripe_cap",
 			fmt.Sprintf("Stripe cannot carry this much money in one payment — %s employees is the most it can hold. Sales will call you.",
 				formatCount(enterpriseMaxSeats)))
 		return
@@ -177,7 +179,7 @@ func (s *cloudServer) enterpriseCheckoutHandler(w http.ResponseWriter, r *http.R
 	checkoutURL, err := e.createSession(cur, req.Seats, req.Intern)
 	if err != nil {
 		log.Printf("cloud: enterprise checkout (%s, %d seats, intern=%v): %v", cur, req.Seats, req.Intern, err)
-		writeControlErr(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
+		httpjson.ErrorCode(w, http.StatusBadGateway, "checkout_failed", "couldn't start the checkout — please try again")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": checkoutURL})

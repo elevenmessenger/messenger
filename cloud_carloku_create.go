@@ -29,6 +29,9 @@ import (
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
+
+	"lchat/internal/envfile"
+	"lchat/internal/setupinvite"
 )
 
 // newCarlokuProvisionFromEnv is the second credential: role `instance`,
@@ -87,7 +90,7 @@ func (s *cloudServer) provisionCarloku(id int64, host, entitlement, name string)
 		secrets["LCHAT_METER_TOKEN"] = meterToken
 	}
 	nameViaAPI := ""
-	if n := sanitizeGroupName(name); n != "" {
+	if n := envfile.SafeName(name); n != "" {
 		if carlokuValueOK(n) {
 			plain["LCHAT_GROUP_NAME"] = n
 		} else {
@@ -137,7 +140,7 @@ func (s *cloudServer) provisionCarloku(id int64, host, entitlement, name string)
 	// From here the space is up and stays up: a failed link or name degrades
 	// the first run (the admin link still bootstraps), as on the controld path.
 	base := s.spaceBase(host)
-	link, err := mintSetupInvite(s.spaceClient(), base, "https://"+host, adminToken)
+	link, err := setupinvite.Mint(s.spaceClient(), base, "https://"+host, adminToken)
 	if err != nil {
 		log.Printf("cloud: %s: setup link mint FAILED: %v", host, err)
 		link = ""

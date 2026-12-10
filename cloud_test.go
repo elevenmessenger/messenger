@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // fakeControl serves a stand-in control daemon on a unix socket, so the cloud
@@ -208,7 +210,7 @@ func TestCloudQuota(t *testing.T) {
 
 func TestCloudRelaysAtCapacity(t *testing.T) {
 	ctl := fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
-		writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", "instance limit reached (40/40)")
+		httpjson.ErrorCode(w, http.StatusServiceUnavailable, "at_capacity", "instance limit reached (40/40)")
 	})
 	srv, _ := newTestCloud(t, ctl)
 	tok := mintCaller(t, srv, "home")

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/setupinvite"
 	"lchat/internal/tunnel"
 )
 
@@ -128,7 +129,7 @@ func runRelayCmd(args []string) {
 			fmt.Println("    This hostname is yours: it belongs to your relay identity and")
 			fmt.Println("    survives restarts, reboots, and moving house.")
 			if freshDB && adminToken != "" {
-				if link, err := mintSetupInvite(http.DefaultClient, "http://"+localAddr, origin, adminToken); err == nil {
+				if link, err := setupinvite.Mint(http.DefaultClient, "http://"+localAddr, origin, adminToken); err == nil {
 					fmt.Printf("  ✔ Claim it (you become the admin):  %s\n", link)
 				}
 			}

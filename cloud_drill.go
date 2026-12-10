@@ -12,6 +12,8 @@ import (
 	"log"
 	"net/http"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 const drillRequester = "ops-drill"
@@ -21,24 +23,24 @@ const drillRequester = "ops-drill"
 // itself: the drill only proves the path, nobody claims the space.
 func (s *cloudServer) drillCreateHandler(w http.ResponseWriter, r *http.Request) {
 	if s.carlokuProv == nil {
-		writeControlErr(w, http.StatusConflict, "carloku_off", "the Carloku create path is off (no LCHAT_CARLOKU_PROVISION_TOKEN)")
+		httpjson.ErrorCode(w, http.StatusConflict, "carloku_off", "the Carloku create path is off (no LCHAT_CARLOKU_PROVISION_TOKEN)")
 		return
 	}
 	id, _, err := s.db.allocateSpace(drillRequester, drillRequester, 0)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", "db error")
 		return
 	}
 	hostID, err := s.spaceHostID(r.Context(), id)
 	if err != nil {
 		s.db.deleteSpaceByID(id)
-		writeControlErr(w, http.StatusServiceUnavailable, "create_failed", "address allocation is unavailable")
+		httpjson.ErrorCode(w, http.StatusServiceUnavailable, "create_failed", "address allocation is unavailable")
 		return
 	}
 	slug, err := spaceSlug(hostID)
 	if err != nil {
 		s.db.deleteSpaceByID(id)
-		writeControlErr(w, http.StatusInternalServerError, "create_failed", "address generation failed")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", "address generation failed")
 		return
 	}
 	host := slug + "." + s.baseDomain

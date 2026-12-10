@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"lchat/internal/stripesig"
 )
 
 // countingPay is a configured provider that counts SubState fetches — the
@@ -243,7 +245,7 @@ func TestLifetimeWebhookParsing(t *testing.T) {
 			"type": evType, "account": "acct_admin", "created": 1000,
 			"data": map[string]any{"object": object},
 		})
-		return raw, stripeSign(raw, "whsec_connect", time.Now())
+		return raw, stripesig.Header(raw, "whsec_connect", time.Now())
 	}
 	sess := map[string]any{
 		"mode": "payment", "customer": "cus1", "payment_intent": "pi_c1",

@@ -7,14 +7,16 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"lchat/internal/usage"
 )
 
-func ingestUsage(t *testing.T, s *cloudServer, token string, rows []botUsageRow) (int, map[string]any) {
+func ingestUsage(t *testing.T, s *cloudServer, token string, rows []usage.Row) (int, map[string]any) {
 	t.Helper()
 	return ingestUsageReport(t, s, token, "bbbbbbbbbbbbbbbb", rows)
 }
 
-func ingestUsageReport(t *testing.T, s *cloudServer, token, reportID string, rows []botUsageRow) (int, map[string]any) {
+func ingestUsageReport(t *testing.T, s *cloudServer, token, reportID string, rows []usage.Row) (int, map[string]any) {
 	t.Helper()
 	raw, _ := json.Marshal(map[string]any{"report_id": reportID, "rows": rows})
 	req := httptest.NewRequest("POST", "/api/usage", bytes.NewReader(raw))
@@ -38,7 +40,7 @@ func TestUsageIngest(t *testing.T) {
 	}
 	s := &cloudServer{db: db}
 
-	rows := []botUsageRow{
+	rows := []usage.Row{
 		{Day: "2026-07-14", Model: "claude-sonnet-5", Dimension: "llm_input_tokens", Quantity: 100},
 		{Day: "2026-07-14", Dimension: "charter_runs", Quantity: 2},
 	}
@@ -82,7 +84,7 @@ func TestUsageIngest(t *testing.T) {
 		t.Fatalf("empty token resolved to space %d", sid)
 	}
 	_ = other
-	if code, _ := ingestUsage(t, s, "meter-tok", []botUsageRow{{Day: "bad", Dimension: "llm_requests", Quantity: 1}}); code != http.StatusBadRequest {
+	if code, _ := ingestUsage(t, s, "meter-tok", []usage.Row{{Day: "bad", Dimension: "llm_requests", Quantity: 1}}); code != http.StatusBadRequest {
 		t.Fatal("invalid rows must be refused at the ledger too")
 	}
 }

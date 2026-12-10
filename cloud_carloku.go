@@ -47,7 +47,7 @@ func newCarlokuFromEnv() *carlokuClient {
 		return nil
 	}
 	return &carlokuClient{
-		base:    strings.TrimRight(envOr("LCHAT_CARLOKU_CONSOLE", "https://console.carloku.com"), "/"),
+		base: strings.TrimRight(envOr("LCHAT_CARLOKU_CONSOLE", "https://console.carloku.com"), "/"),
 		// The account's SQID, not its name: the console resolves a service
 		// credential's account segment by sqid only (apicli.go,
 		// PrincipalService: seg != acct.Sqid answers the same 404 as "no such

@@ -30,13 +30,15 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // createDemoSpace is createSpaceHandler's kind=demo branch: no quota, no
 // self-reclaim — a demo's bounds are its own cap and its TTL.
 func (s *cloudServer) createDemoSpace(ctx context.Context, w http.ResponseWriter, callerID, requester string) {
 	if s.demoTTL <= 0 {
-		writeControlErr(w, http.StatusNotImplemented, "demo_unavailable", "demo spaces aren't offered here")
+		httpjson.ErrorCode(w, http.StatusNotImplemented, "demo_unavailable", "demo spaces aren't offered here")
 		return
 	}
 	if s.carlokuProv != nil {
@@ -45,23 +47,23 @@ func (s *cloudServer) createDemoSpace(ctx context.Context, w http.ResponseWriter
 		// so "no backups, discarded on expiry" (docs/demo-spaces.md) can't
 		// hold. The same answer as a cloud with demos off.
 		log.Printf("cloud: demo refused: demos are off on the Carloku create path until platform #1465 (unreplicated instances) lands")
-		writeControlErr(w, http.StatusNotImplemented, "demo_unavailable", "demo spaces aren't offered here")
+		httpjson.ErrorCode(w, http.StatusNotImplemented, "demo_unavailable", "demo spaces aren't offered here")
 		return
 	}
 	n, err := s.db.countDemos()
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", "db error")
 		return
 	}
 	if n >= s.demoMaxLive {
-		writeControlErr(w, http.StatusServiceUnavailable, "demo_busy",
+		httpjson.ErrorCode(w, http.StatusServiceUnavailable, "demo_busy",
 			"every demo slot is taken right now — they free up quickly, try again in a few minutes")
 		return
 	}
 
 	id, err := s.db.allocateDemoSpace(callerID, requester)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", "db error")
 		return
 	}
 	// Same fork as the regular create path (cloud.go spaceHostID): the shared
@@ -72,13 +74,13 @@ func (s *cloudServer) createDemoSpace(ctx context.Context, w http.ResponseWriter
 	if err != nil {
 		s.db.deleteSpaceByID(id)
 		log.Printf("cloud: id ledger allocate for demo id %d: %v", id, err)
-		writeControlErr(w, http.StatusServiceUnavailable, "create_failed", "address allocation is unavailable")
+		httpjson.ErrorCode(w, http.StatusServiceUnavailable, "create_failed", "address allocation is unavailable")
 		return
 	}
 	slug, err := spaceSlug(hostID)
 	if err != nil {
 		s.db.deleteSpaceByID(id)
-		writeControlErr(w, http.StatusInternalServerError, "create_failed", "address generation failed")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "create_failed", "address generation failed")
 		return
 	}
 	host := slug + "." + s.baseDomain
@@ -87,7 +89,7 @@ func (s *cloudServer) createDemoSpace(ctx context.Context, w http.ResponseWriter
 	if err != nil {
 		s.db.deleteSpaceByID(id)
 		log.Printf("cloud: control call for demo %s: %v", host, err)
-		writeControlErr(w, http.StatusBadGateway, "create_failed", "the box's control daemon is unreachable")
+		httpjson.ErrorCode(w, http.StatusBadGateway, "create_failed", "the box's control daemon is unreachable")
 		return
 	}
 	switch {
@@ -106,12 +108,12 @@ func (s *cloudServer) createDemoSpace(ctx context.Context, w http.ResponseWriter
 		})
 	case status == http.StatusServiceUnavailable:
 		s.db.deleteSpaceByID(id)
-		writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
+		httpjson.ErrorCode(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
 	default:
 		s.db.deleteSpaceByID(id)
 		msg, _ := body["message"].(string)
 		log.Printf("cloud: control create demo %s: HTTP %d %s", host, status, msg)
-		writeControlErr(w, http.StatusBadGateway, "create_failed", "space creation failed")
+		httpjson.ErrorCode(w, http.StatusBadGateway, "create_failed", "space creation failed")
 	}
 }
 
@@ -195,32 +197,32 @@ func (s *cloudServer) claimDemoHandler(w http.ResponseWriter, r *http.Request) {
 		Requester string `json:"requester"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 	req.Requester = strings.TrimSpace(req.Requester)
 	if req.Requester == "" || len(req.Requester) > 128 {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester required (opaque id, ≤128 chars)")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "requester required (opaque id, ≤128 chars)")
 		return
 	}
 
 	id, entitlement, createdAt, ok, err := s.db.spaceByHost(host)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "claim_failed", "db error")
 		return
 	}
 	if !ok {
-		writeControlErr(w, http.StatusNotFound, "not_found", "no such space")
+		httpjson.ErrorCode(w, http.StatusNotFound, "not_found", "no such space")
 		return
 	}
 	if entitlement != entDemo {
-		writeControlErr(w, http.StatusConflict, "not_demo", "this space isn't a demo")
+		httpjson.ErrorCode(w, http.StatusConflict, "not_demo", "this space isn't a demo")
 		return
 	}
 	// Racing the reaper: a demo past its lifetime is already dead by
 	// contract, even if the sweep hasn't collected it yet.
 	if s.demoTTL > 0 && time.Now().Unix() > createdAt+int64(s.demoTTL/time.Second) {
-		writeControlErr(w, http.StatusGone, "demo_expired", "this demo's 24 hours are up — it can no longer be claimed")
+		httpjson.ErrorCode(w, http.StatusGone, "demo_expired", "this demo's 24 hours are up — it can no longer be claimed")
 		return
 	}
 	// The claim makes a free space, so it obeys the same operator quota as a
@@ -228,22 +230,22 @@ func (s *cloudServer) claimDemoHandler(w http.ResponseWriter, r *http.Request) {
 	// reclaim of the account's own dead weight.
 	if s.quota > 0 {
 		if n, err := s.db.countFreeSpaces(callerID, req.Requester); err != nil {
-			writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+			httpjson.ErrorCode(w, http.StatusInternalServerError, "claim_failed", "db error")
 			return
 		} else if n >= s.quota && !s.reclaimOwnSpace(callerID, req.Requester) {
-			writeControlErr(w, http.StatusConflict, "quota_exceeded", quotaExceededMsg(s.quota))
+			httpjson.ErrorCode(w, http.StatusConflict, "quota_exceeded", quotaExceededMsg(s.quota))
 			return
 		}
 	}
 
 	claimed, err := s.db.claimDemoSpace(id, callerID, req.Requester)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "claim_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "claim_failed", "db error")
 		return
 	}
 	if !claimed {
 		// Lost a race — another claim or the reaper got there first.
-		writeControlErr(w, http.StatusConflict, "not_demo", "this demo was just claimed or expired")
+		httpjson.ErrorCode(w, http.StatusConflict, "not_demo", "this demo was just claimed or expired")
 		return
 	}
 	log.Printf("cloud: demo %s (id %d) claimed by caller %.8s… — now a free space", host, id, callerID)
@@ -270,7 +272,7 @@ func (s *cloudServer) demoStatusHandler(w http.ResponseWriter, r *http.Request) 
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	_, entitlement, createdAt, ok, err := s.db.spaceByHost(host)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "status_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "status_failed", "db error")
 		return
 	}
 	if !ok || entitlement != entDemo {

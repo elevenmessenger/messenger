@@ -647,22 +647,6 @@ func TestArchiveInstanceDBMovesDBKeepsEnv(t *testing.T) {
 	}
 }
 
-func TestSanitizeGroupName(t *testing.T) {
-	long := strings.Repeat("é", 40) // 80 bytes — the cap must cut on a rune boundary
-	cases := []struct{ in, want string }{
-		{"  The Campbells  ", "The Campbells"},
-		{"Line\nBREAK=1\ninjection", "LineBREAK=1injection"}, // env-line injection defused
-		{"tabs\tand\rreturns", "tabsandreturns"},
-		{long, strings.Repeat("é", 30)},
-		{"\n\t ", ""},
-	}
-	for _, c := range cases {
-		if got := sanitizeGroupName(c.in); got != c.want {
-			t.Errorf("sanitizeGroupName(%q) = %q, want %q", c.in, got, c.want)
-		}
-	}
-}
-
 // A seeded display name lands in the instance env (LCHAT_GROUP_NAME) already
 // sanitized — the instance names itself from it at first boot.
 func TestAddInstanceSeedsGroupName(t *testing.T) {

@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"lchat/internal/stripesig"
 )
 
 // The platform's managed commission is pay-what-you-want within a range
@@ -297,7 +299,7 @@ func (p *stripePlatform) PortalURL(ctx context.Context, extCustomer, returnURL s
 // dropped (acknowledged, never retried) — same posture as the BYO provider's
 // connected-account binding, for the same forgery reason.
 func (p *stripePlatform) ParseWebhook(sig string, body []byte) ([]SubEvent, error) {
-	if !verifyStripeSignature(body, sig, p.webhookSecret, time.Now()) {
+	if !stripesig.Verify(body, sig, p.webhookSecret, time.Now()) {
 		return nil, errors.New("webhook signature verification failed")
 	}
 	var ev struct {

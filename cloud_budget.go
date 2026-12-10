@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"log"
 	"time"
+
+	"lchat/internal/usage"
 )
 
 // aiRates prices one model's tokens, EUR per million, one rate per counter —
@@ -64,7 +66,7 @@ func budgetMonth() string { return time.Now().UTC().Format("2006-01") }
 // non-token dimensions cost zero — activity counters (charter_runs) are
 // measurement, not money, and a model missing from the rate book is an
 // operator gap worth logging, not a reason to guess a price.
-func usageCostEUR(rows []botUsageRow, rates map[string]aiRates) float64 {
+func usageCostEUR(rows []usage.Row, rates map[string]aiRates) float64 {
 	var eur float64
 	for _, row := range rows {
 		r, ok := rates[row.Model]

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"lchat/internal/stripesig"
 )
 
 // perSeatTiers is a book with one flat and one per-seat tier.
@@ -154,7 +156,7 @@ func TestWebhookRecordsSeats(t *testing.T) {
 		"id":"sub_1","status":"active","metadata":{"space_id":"1"},
 		"items":{"data":[{"current_period_end":%d,"quantity":12,"price":{"id":"price_business_seat_y"}}]}}}}`,
 		time.Now().Add(365*24*time.Hour).Unix())
-	sig := stripeSign([]byte(ev), "whsec_test", time.Now())
+	sig := stripesig.Header([]byte(ev), "whsec_test", time.Now())
 	if resp := postWebhook(t, srv, []byte(ev), sig); resp.StatusCode != http.StatusOK {
 		t.Fatalf("webhook status = %d", resp.StatusCode)
 	}
@@ -173,7 +175,7 @@ func TestWebhookRecordsSeats(t *testing.T) {
 		"id":"sub_1","status":"active","metadata":{"space_id":"1"},
 		"items":{"data":[{"current_period_end":%d,"quantity":1,"price":{"id":"price_friends_m"}}]}}}}`,
 		time.Now().Add(30*24*time.Hour).Unix())
-	if resp := postWebhook(t, srv, []byte(ev), stripeSign([]byte(ev), "whsec_test", time.Now())); resp.StatusCode != http.StatusOK {
+	if resp := postWebhook(t, srv, []byte(ev), stripesig.Header([]byte(ev), "whsec_test", time.Now())); resp.StatusCode != http.StatusOK {
 		t.Fatalf("flat webhook status = %d", resp.StatusCode)
 	}
 	if err := s.db.sql.QueryRow(`SELECT seats, tier FROM spaces WHERE id = 1`).Scan(&seats, &tier); err != nil {

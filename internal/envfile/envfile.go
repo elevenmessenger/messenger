@@ -8,6 +8,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Write writes kv as sorted KEY=value lines, mode 0600 (the file holds secrets).
@@ -43,4 +45,26 @@ func Read(path string) (map[string]string, error) {
 		}
 	}
 	return m, sc.Err()
+}
+
+// SafeName makes an untrusted display name safe to carry in the
+// KEY=value file Write emits: control characters (newlines would
+// inject env lines) are dropped, whitespace trimmed, and length capped at 60
+// bytes on a rune boundary — the same cap the instance's own rename enforces.
+func SafeName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if len(name) > 60 {
+		cut := 60
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = strings.TrimSpace(name[:cut])
+	}
+	return name
 }

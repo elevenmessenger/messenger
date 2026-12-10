@@ -18,6 +18,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"lchat/internal/httpjson"
+	"lchat/internal/tokens"
 )
 
 // errNoControl: this cloud runs without a control daemon (no control token),
@@ -111,9 +114,9 @@ func (s *cloudServer) demoJob()  { runJob(&s.jobs.demo, func() { s.demoReapOnce(
 // platform's request open. A sweep that is off by config stays off: the job
 // checks the same knobs as its loop.
 func (s *cloudServer) jobsHandler(w http.ResponseWriter, r *http.Request) {
-	got := sha256.Sum256([]byte(bearerTokenHeader(r)))
+	got := sha256.Sum256([]byte(tokens.Bearer(r)))
 	if s.jobsTokenHash == ([32]byte{}) || subtle.ConstantTimeCompare(got[:], s.jobsTokenHash[:]) != 1 {
-		writeControlErr(w, http.StatusUnauthorized, "unauthorized", "bad or missing platform token")
+		httpjson.ErrorCode(w, http.StatusUnauthorized, "unauthorized", "bad or missing platform token")
 		return
 	}
 	var job func()
@@ -133,7 +136,7 @@ func (s *cloudServer) jobsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		job = s.demoJob
 	default:
-		writeControlErr(w, http.StatusNotFound, "not_found", "no such job")
+		httpjson.ErrorCode(w, http.StatusNotFound, "not_found", "no such job")
 		return
 	}
 	go job()

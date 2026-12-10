@@ -17,6 +17,8 @@ import (
 	"log"
 	"net/http"
 	"strings"
+
+	"lchat/internal/httpjson"
 )
 
 // deleteSpace deprovisions one space and reports whether it is gone (deleted
@@ -82,33 +84,33 @@ func (s *cloudServer) drillReapHandler(w http.ResponseWriter, r *http.Request) {
 		Host string `json:"host"`
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req) != nil {
-		writeControlErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		httpjson.ErrorCode(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
 	host := strings.ToLower(strings.TrimSpace(req.Host))
 	id, owned, err := s.db.spaceOwned(drillRequester, drillRequester, host)
 	if err != nil {
-		writeControlErr(w, http.StatusInternalServerError, "reap_failed", "db error")
+		httpjson.ErrorCode(w, http.StatusInternalServerError, "reap_failed", "db error")
 		return
 	}
 	if !owned {
-		writeControlErr(w, http.StatusNotFound, "not_found", "not a drill space")
+		httpjson.ErrorCode(w, http.StatusNotFound, "not_found", "not a drill space")
 		return
 	}
 	st, err := s.spaceStats(id, host)
 	if err != nil {
 		go s.wakeSpace(host)
-		writeControlErr(w, http.StatusConflict, "no_report", "the space hasn't reported yet — woken; try again in a minute")
+		httpjson.ErrorCode(w, http.StatusConflict, "no_report", "the space hasn't reported yet — woken; try again in a minute")
 		return
 	}
 	if st.SetupComplete || st.Members > 1 || st.HasContent {
-		writeControlErr(w, http.StatusConflict, "in_use", "the reaper's guards keep this space (set up, joined, or has content)")
+		httpjson.ErrorCode(w, http.StatusConflict, "in_use", "the reaper's guards keep this space (set up, joined, or has content)")
 		return
 	}
 	gone, err := s.deleteSpace(host, nil)
 	if err != nil || !gone {
 		log.Printf("cloud: drill reap %s: %v", host, err)
-		writeControlErr(w, http.StatusBadGateway, "reap_failed", "delete failed")
+		httpjson.ErrorCode(w, http.StatusBadGateway, "reap_failed", "delete failed")
 		return
 	}
 	if err := s.db.deleteSpaceByID(id); err != nil {
