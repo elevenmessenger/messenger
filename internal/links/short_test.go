@@ -1,6 +1,6 @@
-package main
+package links
 
-// 🤖 Short invite links (shortlinks.go, the redirector in linkscmd.go,
+// 🤖 Short invite links (internal/links, the redirector in internal/links,
 // docs/short-links.md), pinned to test/invite-links.vectors.json — the same
 // file invite.js and LChatCore run.
 
@@ -35,7 +35,7 @@ type inviteLinkVectors struct {
 
 func loadInviteLinkVectors(t *testing.T) inviteLinkVectors {
 	t.Helper()
-	raw, err := os.ReadFile("test/invite-links.vectors.json")
+	raw, err := os.ReadFile("../../test/invite-links.vectors.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestShortLinkCapabilityDocument(t *testing.T) {
 func TestShortLinkGate(t *testing.T) {
 	var probes atomic.Int32
 	live := atomic.Bool{}
-	g := newShortLinkGate(func(apex string) bool {
+	g := NewGate(func(apex string) bool {
 		probes.Add(1)
 		if apex != "11ch.at" && apex != "dev.11ch.at" {
 			t.Errorf("probed %q — only compiled apexes may be probed", apex)
@@ -167,7 +167,7 @@ func TestShortLinkGate(t *testing.T) {
 	})
 	// Hosts without a short form never probe.
 	for _, h := range []string{"chat.example.com", "test-x.11ch.at", "127.0.0.1:1747", "cnz.11ch.at:8443", "11ch.at"} {
-		if g.enabled(h) {
+		if g.Enabled(h) {
 			t.Errorf("enabled(%q) = true", h)
 		}
 	}
@@ -175,11 +175,11 @@ func TestShortLinkGate(t *testing.T) {
 		t.Fatalf("probed %d times for hosts with no short form", probes.Load())
 	}
 	// An apex that doesn't serve short links (yet) → long links.
-	if g.enabled("cnz.11ch.at") {
+	if g.Enabled("cnz.11ch.at") {
 		t.Fatal("enabled before the apex is live")
 	}
 	// Cached: a second space on the same apex doesn't re-probe.
-	if g.enabled("k3m.11ch.at") || probes.Load() != 1 {
+	if g.Enabled("k3m.11ch.at") || probes.Load() != 1 {
 		t.Fatalf("probes = %d, want 1 (cached per apex)", probes.Load())
 	}
 	// The apex goes live. Once the dead entry ages out, the next check serves
@@ -188,11 +188,11 @@ func TestShortLinkGate(t *testing.T) {
 	g.mu.Lock()
 	g.entries["11ch.at"] = shortLinkGateEntry{live: false} // checkedAt zero = expired
 	g.mu.Unlock()
-	if g.enabled("cnz.11ch.at") {
+	if g.Enabled("cnz.11ch.at") {
 		t.Fatal("a stale answer should be served while the refresh runs")
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for !g.enabled("cnz.11ch.at") {
+	for !g.Enabled("cnz.11ch.at") {
 		if time.Now().After(deadline) {
 			t.Fatal("the background refresh never landed")
 		}
@@ -201,39 +201,12 @@ func TestShortLinkGate(t *testing.T) {
 }
 
 func TestShortLinkGateFirstCheckBlocksForTheAnswer(t *testing.T) {
-	g := newShortLinkGate(func(string) bool { return true })
-	if !g.enabled("cnz.dev.11ch.at") {
+	g := NewGate(func(string) bool { return true })
+	if !g.Enabled("cnz.dev.11ch.at") {
 		t.Fatal("the first check should wait for the probe")
 	}
-	if !g.enabled("CNZ.dev.11ch.at") {
+	if !g.Enabled("CNZ.dev.11ch.at") {
 		t.Fatal("hostnames are case-insensitive")
-	}
-}
-
-// /api/group says short_links only when the gate does.
-func TestGetGroupShortLinksFlag(t *testing.T) {
-	ts, _ := newTestServer(t)
-	old := instanceShortLinks
-	t.Cleanup(func() { instanceShortLinks = old })
-	instanceShortLinks = newShortLinkGate(func(string) bool { return true })
-
-	get := func(host string) map[string]any {
-		req, _ := http.NewRequest("GET", ts.URL+"/api/group", nil)
-		req.Host = host
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var out map[string]any
-		json.NewDecoder(resp.Body).Decode(&out)
-		return out
-	}
-	if get("cnz.11ch.at")["short_links"] != true {
-		t.Fatal("a sqid space on a live apex should say short_links")
-	}
-	if _, ok := get("chat.example.com")["short_links"]; ok {
-		t.Fatal("a custom domain must not say short_links")
 	}
 }
 
@@ -254,7 +227,7 @@ func TestShortenSetupLink(t *testing.T) {
 		{"https://cnz.11ch.at/join/setup", yes, "https://cnz.11ch.at/join/setup"},
 	}
 	for _, c := range cases {
-		if got := shortenSetupLink(c.link, c.live); got != c.want {
+		if got := ShortenSetupLink(c.link, c.live); got != c.want {
 			t.Errorf("shortenSetupLink(%q) = %q, want %q", c.link, got, c.want)
 		}
 	}

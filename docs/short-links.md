@@ -31,7 +31,7 @@ This page covers the format, the reasoning behind it, and how it rolls out.
 
 The shape is pinned by `test/invite-links.vectors.json`. Four implementations
 read that file: `web/static/invite.js` (`test/invite.test.mjs`),
-`LChatCore/InviteLink.swift` (`InviteLinkVectorTests`), `shortlinks.go` plus
+`LChatCore/InviteLink.swift` (`InviteLinkVectorTests`), `internal/links/short.go` plus
 the redirector (`shortlinks_test.go`), and `internal/client` (the `eleven`
 CLI). If one of them drifts, its test fails.
 
@@ -94,7 +94,7 @@ What did **not** get shorter:
 ## How a short link resolves
 
 - **In a browser:** `GET https://11ch.at/cnz` returns
-  `302 Location: https://cnz.11ch.at/join/join` (`linkscmd.go
+  `302 Location: https://cnz.11ch.at/join/join` (`internal/links/links.go
   serveShortInviteRedirect`). `Location` carries no fragment, so the browser
   re-attaches the link's own fragment (RFC 9110 §10.2.2). This is the same
   mechanism `/l/<host>` permalinks rely on. The secret therefore never
@@ -142,7 +142,7 @@ What did **not** get shorter:
 ## Rollout: the apex decides
 
 Instances only tell clients to mint short links once the apex actually serves
-them. `shortlinks.go` probes `https://<apex>/.well-known/eleven-links` and
+them. `internal/links/short.go` probes `https://<apex>/.well-known/eleven-links` and
 gets back `{"invites":1}`, which only a links service carrying this code
 returns. Redirects aren't followed, so an older links service's marketing
 bounce reads as "not live". A live answer is cached for an hour, a dead one

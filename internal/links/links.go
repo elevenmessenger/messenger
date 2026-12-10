@@ -1,4 +1,5 @@
-// `lchat links run` — the 11ch.at short-link redirector (issue #905). Unlike
+// Package links is `lchat links run`, the 11ch.at short-link redirector
+// (issue #905), plus the short invite links every side shares (short.go). Unlike
 // push/home (separate Go modules, separate binaries), this is a subcommand of
 // the same lchat binary — there's nothing instance-specific to import, so a
 // second module would just be ceremony.
@@ -20,7 +21,7 @@
 // #l=<token> (the message-permalink fragment, links.go) survives the hop —
 // browsers reattach the original request's fragment when the redirect target
 // doesn't specify one, verified empirically for #905.
-package main
+package links
 
 import (
 	"crypto/tls"
@@ -37,7 +38,12 @@ import (
 	"sync"
 	"time"
 
+	"lchat/internal/aasa"
 	"lchat/internal/buildinfo"
+	"lchat/internal/cli"
+	"lchat/internal/envvar"
+	"lchat/internal/httpjson"
+	"lchat/internal/listener"
 	"lchat/internal/ratelimit"
 	"lchat/internal/unfurl"
 )
@@ -57,19 +63,19 @@ const (
 // running one behind a nonstandard port).
 var validLinkHost = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+(:\d{1,5})?$`)
 
-// linksInsecureSkipVerifyCert lets a test stand a self-signed httptest.NewTLSServer
+// insecureSkipVerifyCert lets a test stand a self-signed httptest.NewTLSServer
 // in for a real instance. Never set outside a test — production always
 // validates the candidate host's certificate.
-var linksInsecureSkipVerifyCert = false
+var insecureSkipVerifyCert = false
 
-// newLinksVerifyClient builds the client that fetches a candidate host's
+// newVerifyClient builds the client that fetches a candidate host's
 // /api/version. Same SSRF guard as internal/unfurl's ogClient (unfurl.GuardDialControl) —
 // a host named in a /l/ path is exactly as attacker-influenced as a
 // member-pasted URL. Redirects aren't followed: we only ever trust the exact
 // host we were asked to verify. Built fresh per call (verification is rare —
 // cached — so this isn't a hot path) so it picks up
-// linksInsecureSkipVerifyCert at call time rather than at package init.
-func newLinksVerifyClient() *http.Client {
+// insecureSkipVerifyCert at call time rather than at package init.
+func newVerifyClient() *http.Client {
 	return &http.Client{
 		Timeout: linksVerifyTimeout,
 		Transport: &http.Transport{
@@ -77,7 +83,7 @@ func newLinksVerifyClient() *http.Client {
 				Timeout: linksVerifyTimeout,
 				Control: unfurl.GuardDialControl,
 			}).DialContext,
-			TLSClientConfig:       &tls.Config{InsecureSkipVerify: linksInsecureSkipVerifyCert}, //nolint:gosec // test-only, see the var's doc
+			TLSClientConfig:       &tls.Config{InsecureSkipVerify: insecureSkipVerifyCert}, //nolint:gosec // test-only, see the var's doc
 			TLSHandshakeTimeout:   linksVerifyTimeout,
 			ResponseHeaderTimeout: linksVerifyTimeout,
 			DisableKeepAlives:     true,
@@ -88,26 +94,26 @@ func newLinksVerifyClient() *http.Client {
 	}
 }
 
-// linksVerifyCache remembers whether a host looked like a live lchat instance
+// verifyCache remembers whether a host looked like a live lchat instance
 // last time we checked, so a redirect is a fast local read on any cache hit —
 // bounding the live-check cost to roughly once per host per TTL window rather
 // than once per click (see the package doc: this is what makes the whole
 // design safe to run with no rate limiting beyond that).
-type linksVerifyCache struct {
+type verifyCache struct {
 	mu      sync.Mutex
-	entries map[string]linksCacheEntry
+	entries map[string]cacheEntry
 }
 
-type linksCacheEntry struct {
+type cacheEntry struct {
 	ok        bool
 	checkedAt time.Time
 }
 
-func newLinksVerifyCache() *linksVerifyCache {
-	return &linksVerifyCache{entries: map[string]linksCacheEntry{}}
+func newVerifyCache() *verifyCache {
+	return &verifyCache{entries: map[string]cacheEntry{}}
 }
 
-func (c *linksVerifyCache) verify(host string) bool {
+func (c *verifyCache) verify(host string) bool {
 	c.mu.Lock()
 	if e, ok := c.entries[host]; ok {
 		ttl := linksVerifyFailTTL
@@ -131,7 +137,7 @@ func (c *linksVerifyCache) verify(host string) bool {
 			}
 		}
 	}
-	c.entries[host] = linksCacheEntry{ok: ok, checkedAt: time.Now()}
+	c.entries[host] = cacheEntry{ok: ok, checkedAt: time.Now()}
 	c.mu.Unlock()
 	return ok
 }
@@ -146,7 +152,7 @@ func probeLchatInstance(host string) bool {
 		return false
 	}
 	req.Header.Set("User-Agent", "lchat-links/1.0 (+https://elevenmessenger.com)")
-	resp, err := newLinksVerifyClient().Do(req)
+	resp, err := newVerifyClient().Do(req)
 	if err != nil {
 		return false
 	}
@@ -164,19 +170,19 @@ func probeLchatInstance(host string) bool {
 	return v.Build != "" && v.Version != ""
 }
 
-// linksServer holds the redirector's one piece of state (the verify cache)
+// server holds the redirector's one piece of state (the verify cache)
 // plus a light per-IP rate limit on cache-miss attempts — generous for real
 // usage, a backstop against a script hammering unverified hosts.
-type linksServer struct {
-	cache   *linksVerifyCache
+type server struct {
+	cache   *verifyCache
 	limiter *ratelimit.Limiter
 }
 
-func newLinksServer() *linksServer {
-	return &linksServer{cache: newLinksVerifyCache(), limiter: ratelimit.New(20, 10.0/60)}
+func newServer() *server {
+	return &server{cache: newVerifyCache(), limiter: ratelimit.New(20, 10.0/60)}
 }
 
-func (l *linksServer) handler() http.Handler {
+func (l *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	// Lets a tap on an 11ch.at permalink open the app directly instead of
 	// Safari — mirrors serveAASA (main.go) for /join/*, scoped to /l/*.
@@ -189,7 +195,7 @@ func (l *linksServer) handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write([]byte("ok " + buildinfo.Version + "\n"))
 	})
-	// 🤖 Short invite links (shortlinks.go, docs/short-links.md): the apex's
+	// 🤖 Short invite links (internal/links, docs/short-links.md): the apex's
 	// single-segment paths are space labels. The capability document is how
 	// an instance learns this apex serves them before it lets clients mint.
 	mux.HandleFunc("GET "+shortLinkCapabilityPath, serveShortLinkCapability)
@@ -217,10 +223,10 @@ func serveLinkAASA(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	const invite = `{"/":"/*","#":"e1.*","comment":"short invite links"}`
 	fmt.Fprintf(w, `{"applinks":{"details":[{"appIDs":[%q],"components":[%s,{"/":"/l/*"}]},{"appIDs":[%q],"components":[%s]}]}}`,
-		appleAppID, invite, appleMacAppID, invite)
+		aasa.IOSAppID, invite, aasa.MacAppID, invite)
 }
 
-// serveShortLinkCapability tells instances (shortlinks.go probeShortLinkApex)
+// serveShortLinkCapability tells instances (internal/links probeShortLinkApex)
 // that this apex redirects short invite links. Versioned by its one field:
 // a future link shape bumps it, and instances keep minting the shape they
 // know until the apex serves it.
@@ -288,10 +294,10 @@ func serveShortLinkNotFound(w http.ResponseWriter) {
 	fmt.Fprint(w, shortLinkNotFoundPage)
 }
 
-func (l *linksServer) serveLinkRedirect(w http.ResponseWriter, r *http.Request) {
+func (l *server) serveLinkRedirect(w http.ResponseWriter, r *http.Request) {
 	host := r.PathValue("host")
 	if !validLinkHost.MatchString(host) {
-		httpError(w, http.StatusNotFound, "not found")
+		httpjson.Error(w, http.StatusNotFound, "not found")
 		return
 	}
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -299,11 +305,11 @@ func (l *linksServer) serveLinkRedirect(w http.ResponseWriter, r *http.Request) 
 		ip = r.RemoteAddr
 	}
 	if !l.limiter.Allow(ip) {
-		httpError(w, http.StatusTooManyRequests, "slow down")
+		httpjson.Error(w, http.StatusTooManyRequests, "slow down")
 		return
 	}
 	if !l.cache.verify(host) {
-		httpError(w, http.StatusNotFound, "not found")
+		httpjson.Error(w, http.StatusNotFound, "not found")
 		return
 	}
 	// No fragment here — the caller's own #l=<token> (if any) reattaches
@@ -311,10 +317,10 @@ func (l *linksServer) serveLinkRedirect(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, "https://"+host+"/", http.StatusFound)
 }
 
-// runLinksCmd dispatches `lchat links <command>`, mirroring runBotCmd's shape
+// RunCmd dispatches `lchat links <command>`, mirroring runBotCmd's shape
 // (botcmd.go) — room for a future diagnostic subcommand (e.g. `links check
 // <host>`) without a breaking rename of the one that matters today.
-func runLinksCmd(args []string) {
+func RunCmd(args []string) {
 	if len(args) < 1 {
 		fmt.Fprintln(os.Stderr, `usage: lchat links <command>
 
@@ -324,27 +330,27 @@ commands:
 	}
 	switch args[0] {
 	case "run":
-		runLinksRun(args[1:])
+		run(args[1:])
 	default:
-		die("links: unknown command %q", args[0])
+		cli.Die("links: unknown command %q", args[0])
 	}
 }
 
-// runLinksRun is `lchat links run`.
-func runLinksRun(args []string) {
+// run is `lchat links run`.
+func run(args []string) {
 	fs := flag.NewFlagSet("links", flag.ExitOnError)
-	addr := fs.String("addr", envOr("ADDR", ":1748"), "listen address (env: ADDR)")
-	socket := fs.String("socket", envOr("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr (env: LCHAT_SOCKET) — how the router fronts this service")
+	addr := fs.String("addr", envvar.Or("ADDR", ":1748"), "listen address (env: ADDR)")
+	socket := fs.String("socket", envvar.Or("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr (env: LCHAT_SOCKET) — how the router fronts this service")
 	// Carloku launches every app with -db; the redirector keeps no state, so
 	// it accepts the flag and ignores it rather than exiting on an unknown one.
 	_ = fs.String("db", "", "accepted and ignored — the redirector keeps no database (Carloku passes one to every app)")
 	_ = fs.Parse(args)
 
-	ln, addrDesc, err := listen(*addr, *socket)
+	ln, addrDesc, err := listener.Open(*addr, *socket)
 	if err != nil {
-		die("links: %v", err)
+		cli.Die("links: %v", err)
 	}
-	l := newLinksServer()
+	l := newServer()
 	log.Printf("links: serving on %s", addrDesc)
 	srv := &http.Server{Handler: l.handler(), ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {

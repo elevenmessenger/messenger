@@ -23,7 +23,7 @@ import (
 
 var envKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
-// runEnvCmd dispatches `lchat env <command>`, mirroring runLinksCmd's shape.
+// runEnvCmd dispatches `lchat env <command>`, mirroring links.RunCmd's shape.
 func runEnvCmd(args []string) {
 	if len(args) < 1 {
 		die(`usage: lchat env set <host>|--all KEY=VALUE [KEY=VALUE…]

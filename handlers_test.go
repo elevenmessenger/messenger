@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"lchat/internal/aasa"
 	"lchat/internal/blobstore"
 )
 
@@ -1300,11 +1301,11 @@ func TestAppleAppSiteAssociation(t *testing.T) {
 		t.Fatalf("aasa shape wrong: %s", b)
 	}
 	// iOS first, then the Mac app (universal links' server half — #1376).
-	if got := doc.Applinks.Details[0].AppIDs[0]; got != appleAppID {
-		t.Fatalf("aasa appID = %q, want %q", got, appleAppID)
+	if got := doc.Applinks.Details[0].AppIDs[0]; got != aasa.IOSAppID {
+		t.Fatalf("aasa appID = %q, want %q", got, aasa.IOSAppID)
 	}
-	if got := doc.Applinks.Details[0].AppIDs[1]; got != appleMacAppID {
-		t.Fatalf("aasa mac appID = %q, want %q", got, appleMacAppID)
+	if got := doc.Applinks.Details[0].AppIDs[1]; got != aasa.MacAppID {
+		t.Fatalf("aasa mac appID = %q, want %q", got, aasa.MacAppID)
 	}
 	if got := doc.Applinks.Details[0].Components[0]["/"]; got != "/join/*" {
 		t.Fatalf("aasa join pattern = %q", got)

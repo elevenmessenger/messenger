@@ -30,11 +30,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"lchat/internal/aasa"
 	"lchat/internal/apns"
 	"lchat/internal/buildinfo"
 	"lchat/internal/envvar"
 	"lchat/internal/fetch"
 	"lchat/internal/httpjson"
+	"lchat/internal/links"
 	"lchat/internal/listener"
 	"lchat/internal/unfurl"
 )
@@ -228,7 +230,7 @@ func main() {
 			runHooksCmd(os.Args[2:])
 			return
 		case "links":
-			runLinksCmd(os.Args[2:])
+			links.RunCmd(os.Args[2:])
 			return
 		case "fetch":
 			fetch.RunCmd(os.Args[2:])
@@ -925,22 +927,13 @@ func appStoreURLFromEnv(v string, set bool) string {
 	return strings.TrimSpace(v)
 }
 
-// The apps this deployment's instances associate with (team + bundle ids) —
-// public by definition (they ship in every AASA file and in the apps
-// themselves). The Mac id is the server half of Mac universal links
-// (docs/native-onboarding.md E.1/E.2, issue #1376): inert until the Mac app
-// ships its applinks entitlement (E.2), at which point /join links open the
-// app directly instead of riding the custom-scheme handoff.
-const appleAppID = "J5NDF5PCD8.com.elevenmessenger.messenger"
-const appleMacAppID = "J5NDF5PCD8.com.elevenmessenger.messenger.mac"
-
 // serveAASA answers Apple's app-site-association probe. Apple's CDN fetches it
 // when the app installs/updates; matching /join/* and /ask links then open in the app
 // instead of Safari, with the URL (fragment included) handed to the app. Public,
 // unauthenticated, and identical on every instance by design.
 func serveAASA(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, `{"applinks":{"details":[{"appIDs":[%q,%q],"components":[{"/":"/join/*"},{"/":"/ask"}]}]}}`, appleAppID, appleMacAppID)
+	fmt.Fprintf(w, `{"applinks":{"details":[{"appIDs":[%q,%q],"components":[{"/":"/join/*"},{"/":"/ask"}]}]}}`, aasa.IOSAppID, aasa.MacAppID)
 }
 
 // frontendVersion is a short hash of the embedded frontend (web/), computed once at
@@ -4308,11 +4301,11 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	if s.db.brandingSealed() {
 		out["sealed"] = true
 	}
-	// 🤖 Short invite links (shortlinks.go, docs/short-links.md): a yes/no
+	// 🤖 Short invite links (internal/links, docs/short-links.md): a yes/no
 	// only. Clients build the short form from their OWN origin and a compiled
 	// apex list, so all a lying server could do with this is pick between two
 	// links that both lead back to this space.
-	if instanceShortLinks.enabled(r.Host) {
+	if links.InstanceGate.Enabled(r.Host) {
 		out["short_links"] = true
 	}
 	// The administrator identity is member-only, not public branding: this

@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 # No env file: unlike home/push this holds no secrets and no database — just
-# an in-memory, TTL-bounded verification cache (see linkscmd.go).
+# an in-memory, TTL-bounded verification cache (see internal/links/links.go).
 ExecStart=/opt/lchat/lchat links run --socket /run/lchat/links.sock
 Restart=always
 RestartSec=1

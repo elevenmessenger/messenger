@@ -276,7 +276,7 @@ func (g *server) rateKey(r *http.Request) string {
 	return callerKey(r)
 }
 
-// callerKey is the rate-limit bucket key. Mirrors linkscmd.go — behind
+// callerKey is the rate-limit bucket key. Mirrors internal/links/links.go — behind
 // the router (unix socket, no forwarded IPs) this degrades to one shared
 // bucket, which is the accepted posture for now (package doc).
 func callerKey(r *http.Request) string {

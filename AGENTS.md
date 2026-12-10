@@ -178,7 +178,7 @@ in, so deploy is one file (no cgo).
   fetch/SSRF/sealed-cache machinery; sees URLs attached to nothing; member
   content categorically out of scope. Design + trust model + roadmap
   (client flip, resize, Giphy-with-our-key): `docs/fetch.md`.
-- `linkscmd.go` — `lchat links run`, the `11ch.at` short-link redirector for
+- `internal/links/links.go` — `lchat links run`, the `11ch.at` short-link redirector for
   message permalinks (issue #905): a bare apex request bounces to
   `elevenmessenger.com`; `/l/<host>` live-checks the target (SSRF-guarded fetch
   of its own `/api/version`, cached in memory, no database) before
