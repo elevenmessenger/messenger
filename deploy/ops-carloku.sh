@@ -136,7 +136,23 @@ deploy)
     for arch in arm64 amd64; do
       (cd "$root" && OUT="$TMP/linux-$arch" ARCH="$arch" PKG="$PKG" ./deploy/build-linux.sh "$VER" >/dev/null)
     done
-    carlos ship "${C[@]}" ${ASSETS[@]+"${ASSETS[@]}"} --version "$VER" --label "$LABEL" --message "$LABEL" --no-prompt "$TMP/linux-arm64" "$TMP/linux-amd64"
+    ship() { carlos ship "${C[@]}" ${ASSETS[@]+"${ASSETS[@]}"} --version "$VER" --label "$LABEL" --message "$LABEL" --no-prompt "$@" "$TMP/linux-arm64" "$TMP/linux-amd64"; }
+    # 🤖 CARLOS refuses a release whose Go main package differs from the
+    # app's last one. #1800 moved lchat's main from the module root to
+    # cmd/lchat, so each lchat app's first ship after it trips that guard
+    # once. Accept exactly that rename (old "lchat", new "lchat/cmd/lchat");
+    # any other program change still stops here.
+    if ship 2>"$TMP/ship.err"; then
+      cat "$TMP/ship.err" >&2
+    else
+      cat "$TMP/ship.err" >&2
+      if grep -q "this artifact is lchat/cmd/lchat; .*releases are lchat (" "$TMP/ship.err"; then
+        echo "ops carloku: $APP last shipped the pre-#1800 main package (lchat); accepting the move to lchat/cmd/lchat" >&2
+        ship --program-change
+      else
+        exit 1
+      fi
+    fi
   fi
   carlos promote "${C[@]}" --message "$LABEL" --no-prompt "$VER" edge
 
