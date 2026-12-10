@@ -27,6 +27,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"lchat/internal/httpjson"
 )
 
 // ensureLinkKey returns this instance's message-link sealing key, generating
@@ -111,41 +113,41 @@ func openLinkToken(key []byte, token string) (threadID string, messageID int64, 
 func (s *Server) mintMessageLink(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	messageID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || messageID <= 0 {
-		httpError(w, http.StatusBadRequest, "bad message id")
+		httpjson.Error(w, http.StatusBadRequest, "bad message id")
 		return
 	}
 	var body struct {
 		ThreadID string `json:"thread_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	userID, _ := s.db.deviceTokenUser(token)
 	if body.ThreadID == "" || !s.db.threadMember(body.ThreadID, userID) {
-		httpError(w, http.StatusForbidden, "not a thread member")
+		httpjson.Error(w, http.StatusForbidden, "not a thread member")
 		return
 	}
 	if !s.db.messageInThread(messageID, body.ThreadID) {
-		httpError(w, http.StatusNotFound, "message not found")
+		httpjson.Error(w, http.StatusNotFound, "message not found")
 		return
 	}
 	key, err := s.db.ensureLinkKey()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	tok, err := sealLinkToken(key, body.ThreadID, messageID)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "seal error")
+		httpjson.Error(w, http.StatusInternalServerError, "seal error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"token": tok})
+	httpjson.Write(w, http.StatusOK, map[string]string{"token": tok})
 }
 
 // resolveMessageLink turns an opened "Copy link" token back into
@@ -156,20 +158,20 @@ func (s *Server) mintMessageLink(w http.ResponseWriter, r *http.Request) {
 func (s *Server) resolveMessageLink(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	var body struct {
 		Token string `json:"token"`
 	}
-	notFound := func() { httpError(w, http.StatusNotFound, "link not found") }
+	notFound := func() { httpjson.Error(w, http.StatusNotFound, "link not found") }
 	if json.NewDecoder(r.Body).Decode(&body) != nil || body.Token == "" {
 		notFound()
 		return
 	}
 	key, err := s.db.ensureLinkKey()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	threadID, messageID, ok := openLinkToken(key, body.Token)
@@ -182,5 +184,5 @@ func (s *Server) resolveMessageLink(w http.ResponseWriter, r *http.Request) {
 		notFound()
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"thread_id": threadID, "message_id": messageID})
+	httpjson.Write(w, http.StatusOK, map[string]any{"thread_id": threadID, "message_id": messageID})
 }

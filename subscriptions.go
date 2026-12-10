@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"lchat/internal/envvar"
 	"lchat/internal/stripe"
 )
 
@@ -167,7 +168,7 @@ func newPayProvider(db *DB) PayProvider {
 			db:            db,
 			key:           mkey,
 			webhookSecret: mwh,
-			apiBase:       strings.TrimRight(envOr("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"), "/"),
+			apiBase:       strings.TrimRight(envvar.Or("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"), "/"),
 			client:        &http.Client{Timeout: 20 * time.Second},
 		}
 	}
@@ -184,7 +185,7 @@ func newPayProvider(db *DB) PayProvider {
 		db:            db,
 		key:           key,
 		webhookSecret: wh,
-		apiBase:       strings.TrimRight(envOr("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"), "/"),
+		apiBase:       strings.TrimRight(envvar.Or("LCHAT_STRIPE_API_BASE", "https://api.stripe.com"), "/"),
 		client:        &http.Client{Timeout: 20 * time.Second},
 	}
 }

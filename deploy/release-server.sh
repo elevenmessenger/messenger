@@ -273,7 +273,7 @@ publish)
   # Sibling-service binaries (connect broker, push relay, home server) ride the
   # release too, with their sha256s pinned INSIDE the signed manifest entry —
   # that's what lets the box's root update pass install them with no root SSH
-  # (updaterservices.go). name:builddir pairs; assets are lchat-<name>-linux-<arch>.
+  # (internal/fleet/updaterservices.go). name:builddir pairs; assets are lchat-<name>-linux-<arch>.
   SERVICES="connect:broker push:push home:home"
   SVC_JSON="{}"
   SVC_ASSETS=""

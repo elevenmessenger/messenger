@@ -140,8 +140,8 @@ STATUS_PUSH_URL=${STATUS_PUSH_URL:-https://push.elevenmessenger.com}
 STATUS_CLOUD_URL=${STATUS_CLOUD_URL:-https://cloud.elevenmessenger.com}
 STATUS_CONNECT_URL=${STATUS_CONNECT_URL:-https://connect.elevenmessenger.com}
 # Staleness cutoff for a peer's self-published stats object — three missed
-# beats, mirroring mesh.go's own meshStaleAfter convention, at the STATS
-# cadence (meshstats.go's meshStatsInterval, 60s) rather than the membership
+# beats, mirroring internal/fleet/mesh.go's own meshStaleAfter convention, at the STATS
+# cadence (internal/fleet/meshstats.go's meshStatsInterval, 60s) rather than the membership
 # heartbeat's faster one.
 MESH_STATS_STALE_SECONDS=${STATUS_MESH_STATS_STALE_SECONDS:-180}
 # Box-load + disk inputs (STATUS_ overrides exist for testability; the dry-run
@@ -292,7 +292,7 @@ replication_lag_json() {
 
 # env_int <file> <var> <default> — one integer from an env file (same grep/cut
 # shape as the Stripe key read). Missing file/var or a non-numeric value falls
-# back to the default — for the capacity caps the defaults mirror controld.go's
+# back to the default — for the capacity caps the defaults mirror internal/fleet/controld.go's
 # code defaults (#663), so an absent/unreadable control.env yields the same
 # numbers controld itself enforces.
 env_int() {
@@ -307,7 +307,7 @@ env_str() {
   grep -E "^$2=" "$1" 2>/dev/null | head -n1 | cut -d= -f2- || true
 }
 
-# b64url_decode reverses encodeHeartbeatKey (mesh.go): url-safe alphabet,
+# b64url_decode reverses encodeHeartbeatKey (internal/fleet/mesh.go): url-safe alphabet,
 # padding stripped — re-add it (len mod 4 tells you how much) before handing
 # off to the standard decoder. Used by mesh_peer_boxes to recognize (and
 # skip) THIS box's own entry in the stats prefix.
@@ -382,10 +382,10 @@ box_label() {
 # self-published stats object — {label, awake, asleep, load} — read from the
 # hibernation bucket's stats side-channel (internal/activator/heartbeat.go's
 # PutStats, a sibling object next to the membership heartbeat every mesh
-# member already writes; meshstats.go computes each box's own snapshot on its
+# member already writes; internal/fleet/meshstats.go computes each box's own snapshot on its
 # own slower cadence). Deliberately NOT a new box-to-box port: this rides the
 # same S3 substrate the mesh already uses for membership, exactly the seam
-# mesh.go's own doc comment anticipates ("a future AWS pool" that "may not
+# internal/fleet/mesh.go's own doc comment anticipates ("a future AWS pool" that "may not
 # even share a network"). Empty array — not an error — whenever this box
 # isn't mesh-configured, has no live peers, or any AWS call fails; a missing
 # peer here just means the Fleet page undercounts by one box, never a
@@ -393,7 +393,7 @@ box_label() {
 #
 # As a side effect (one listing, not two), also writes THIS box's own
 # self-published stats body to $TMP/mesh-self-stats-result.json (removed if
-# unpublished/stale/mesh off) — computeBoxStats (meshstats.go) already
+# unpublished/stale/mesh off) — computeBoxStats (internal/fleet/meshstats.go) already
 # ownership-partitions this box's own hib count the same way it does for a
 # peer, so build_fleet can prefer this over its own local `ss` sweep instead
 # of re-deriving an unfiltered view that double-counts against a peer's row.
@@ -423,7 +423,7 @@ mesh_peer_boxes() {
   # 2026-07-13, box A's flip: the Fleet page briefly showed hosts.count 3
   # (one real duplicate) instead of 2.
   self=$(env_str "$ROUTER_ENV" LCHAT_MESH_SELF)
-  # Must match hc.meshPrefix() (activator.go) exactly — the membership
+  # Must match hc.meshPrefix() (internal/fleet/activator.go) exactly — the membership
   # heartbeat lives at "<prefix>/mesh/members/<peer>", and statsKey
   # (internal/activator/heartbeat.go) appends "-stats" to that WHOLE path,
   # not to the bare hibernation prefix: "<prefix>/mesh/members-stats/<peer>".
@@ -449,7 +449,7 @@ mesh_peer_boxes() {
   # use the same "YYYY-MM-DD HH:MM:SS" shape (space-, not T-separated —
   # `aws s3 ls`'s own format) — no date-library parsing needed, and a box
   # whose clock is off only ever misjudges its OWN staleness, same tradeoff
-  # mesh.go's own reader-vs-S3-clock note accepts for membership.
+  # internal/fleet/mesh.go's own reader-vs-S3-clock note accepts for membership.
   local cutoff peers="[]" line date_part time_part key tmp body
   cutoff=$(date -u -d "-${MESH_STATS_STALE_SECONDS} seconds" '+%Y-%m-%d %H:%M:%S')
 
@@ -521,7 +521,7 @@ build_fleet() {
   lag=$(replication_lag_json)
 
   # ---- capacity: the abstract room-for-new-spaces band ------------------------
-  # Worst-of over every input controld's atCapacity() enforces (controld.go
+  # Worst-of over every input controld's atCapacity() enforces (internal/fleet/controld.go
   # #663) plus memory pressure, each folded through pct_band's 70/90 lines.
   # Only the resulting WORD is published; every number below dies in this
   # block. Caps come from the control daemon's env, defaulting to controld's
@@ -580,7 +580,7 @@ build_fleet() {
   # hostnames, or the machine id itself. Each box's awake/asleep entry here is
   # its OWN locally-verified split. mesh_peer_boxes must run FIRST: besides
   # every peer's own snapshot, it also writes THIS box's own self-published
-  # one to $TMP/mesh-self-stats-result.json — computeBoxStats (meshstats.go)
+  # one to $TMP/mesh-self-stats-result.json — computeBoxStats (internal/fleet/meshstats.go)
   # already filters that to routes this box currently HRW-owns, so preferring
   # it here
   # (over the raw local `ss` sweep above) keeps this box's row from
@@ -593,7 +593,7 @@ build_fleet() {
   # continent + country word pair (see PRIVACY) — absent env, absent key,
   # never guessed; escaped like the version strings so a quote can't break out
   # of the SQL literal. A peer's region (if its own LCHAT_BOX_REGION is set —
-  # meshstats.go's boxRegion) rides through automatically: mesh_peer_boxes
+  # internal/fleet/meshstats.go's boxRegion) rides through automatically: mesh_peer_boxes
   # inserts each peer's whole self-published object verbatim, so an extra key
   # needs no bash change here. `always_on` stays a genuinely local-box-only
   # concept, though — no peer publishes one.
@@ -1470,7 +1470,7 @@ EOF
   # abstract derivation is testable end-to-end at every level without touching
   # box state. hibernate-creates is on in all sets (the live posture the bands
   # mirror); the caps are otherwise left unset so the default set exercises
-  # controld.go's code defaults (40 / 5 GB floor / 10x registered).
+  # internal/fleet/controld.go's code defaults (40 / 5 GB floor / 10x registered).
   echo "LCHAT_CONTROL_HIBERNATE_CREATES=1" > "$FIXDIR/control.env"
   case "${STATUS_DRY_CAPACITY:-}" in
     getting-full)

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"lchat/internal/httpjson"
 	"lchat/internal/stripe"
 )
 
@@ -34,7 +35,7 @@ func fakePlatformStripe(t *testing.T) (*httptest.Server, *url.Values, *[]string)
 			return
 		}
 		*captured = r.PostForm
-		writeJSON(w, http.StatusOK, map[string]any{
+		httpjson.Write(w, http.StatusOK, map[string]any{
 			"id": "cs_test_1", "url": "https://checkout.stripe.com/c/pay/cs_test_1",
 		})
 	}))

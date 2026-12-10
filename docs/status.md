@@ -337,7 +337,7 @@ guesses.
 at the same lines (**plenty** below 70%, **getting-full** 70–90%,
 **at-capacity** above 90%): the materialized-instance ratio against
 `LCHAT_MAX_INSTANCES`, the registered-space ratio against
-`LCHAT_MAX_REGISTERED` (both mirror `controld.go`'s `atCapacity()`, including
+`LCHAT_MAX_REGISTERED` (both mirror `internal/fleet/controld.go`'s `atCapacity()`, including
 its hibernate-creates branch and code defaults — 40 / 5 GB floor / 10×), disk
 proximity to the `LCHAT_MIN_FREE_GB` floor (at or below the floor is
 at-capacity outright), and memory utilization (`/proc/meminfo`). The caps are

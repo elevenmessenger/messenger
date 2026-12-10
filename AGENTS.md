@@ -164,7 +164,7 @@ in, so deploy is one file (no cgo).
   illustration the Go tests pin against) — don't delete it or let it rot.
 - `hooks.go` — **incoming webhooks** (#610): the admin-managed registry of
   webhook definition blobs (opaque to the server) behind the webhook-ingest
-  sidecar — the bot sidecar's inverse. `lchat hooks run` (`hookscmd.go`,
+  sidecar — the bot sidecar's inverse. `lchat hooks run` (`internal/fleet/addhooks.go`,
   `internal/hooks/`) serves `in.<host>` behind the router and turns inbound
   HTTP into encrypted `webhooks.<ns>` events posted into one thread; it is
   strictly write-only (no websocket, no message reads, no instance key).
@@ -184,14 +184,14 @@ in, so deploy is one file (no cgo).
   of its own `/api/version`, cached in memory, no database) before
   redirecting. A subcommand of this binary, not a separate sibling service
   like push/home — see `links.go` for the message-permalink tokens it fronts.
-- `controld.go` / `internal/cloud` — self-serve space creation on a
+- `internal/fleet/controld.go` / `internal/cloud` — self-serve space creation on a
   router box: a root-only local control daemon that executes `add-instance` (with
   a capacity cap), and the public, unprivileged provisioner in front of it (caller
   tokens, per-user quotas, friendly slugs). The home server's `POST /api/spaces`
   forwards a signed-in user's request to it. The reaper reclaims never-claimed
   (zero-member) spaces so abandoned creates don't eat the cap, archiving to
   `/data/trash` (recoverable) + a trash purge. See `docs/cloud-provisioner.md`.
-- `activator.go` + `internal/activator/` — instance **hibernation** (opt-in,
+- `internal/fleet/activator.go` + `internal/activator/` — instance **hibernation** (opt-in,
   per-host): state parks in S3 (embedded Litestream + a single-writer lease)
   and the router wakes/sleeps instance processes on demand. The running half
   of the planet-scale design: `docs/planet-scale.md`.
@@ -201,9 +201,8 @@ in, so deploy is one file (no cgo).
   named for what they do, one PR per group. The shared helpers went first:
   `internal/buildinfo` (the build id, stamped by `deploy/build-linux.sh`),
   `envvar`, `httpjson`, `listener`, `cli`, `tokens`, `dnsname` and `envfile`.
-  The root's `envOr`, `writeJSON`, `httpError`, `die`, `hashToken` and the
-  rest are now one-line wrappers over them. Code inside the root keeps using
-  the short names; code in a package imports the packages directly.
+  Everything calls them directly (`envvar.Or`, `httpjson.Write`, `cli.Die`,
+  `tokens.Hash`); the root's old one-line wrappers are gone.
   Moved so far: `internal/blobstore` (attachment bytes on disk or S3, with
   `blobstoretest.FakeS3` for tests), `internal/unfurl` (link previews),
   `internal/fetch` (the fetch service), `internal/ratelimit` (the per-key
@@ -216,7 +215,11 @@ in, so deploy is one file (no cgo).
   `internal/usage` (the AI-usage report format), `internal/setupinvite`
   (the first-admin invite minter), `internal/controlapi` (the control
   daemon's wire contract) and `internal/cloud` (the cloud provisioner:
-  creation, billing, the meter, the reaper, demos and donations). The
+  creation, billing, the meter, the reaper, demos and donations) and
+  `internal/fleet` (everything that runs the boxes: bootstrap, the router,
+  add-instance and friends, deploys and the auto-updater, controld, the
+  activator, the mesh, relocation; each `lchat <verb>` is a `fleet.Run…`
+  that `main` dispatches to). The
   sidecar commands live with their packages: `lchat bot` in `internal/bot`,
   `lchat agents` in `internal/agents`, `lchat hooks run` in `internal/hooks`,
   `lchat try`, `lchat relay` and `lchat tunnel` in `internal/tunnel`.

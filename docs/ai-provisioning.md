@@ -23,12 +23,12 @@ genuine kill-switch the sidecar honors on every reconnect
 (`internal/bot/brain.go`, via `GET /api/bot-config`). But a freshly
 provisioned `<sqid>.11ch.at` space has **no sidecar and no model key**, so
 answering "yes, enable AI" produces nothing: Eleven never appears. The
-provisioner chain (`internal/cloud/cloud.go` → `controld.go` → `addInstance`) contains zero
+provisioner chain (`internal/cloud/cloud.go` → `internal/fleet/controld.go` → `addInstance`) contains zero
 bot hooks.
 
 Meanwhile most of the machinery already exists:
 
-- `lchat add-bot` (`bot.go`) automates invite minting, the `-bot.env` file,
+- `lchat add-bot` (`internal/fleet/addbot.go`) automates invite minting, the `-bot.env` file,
   ownership, and the unit — or defers to co-spawn on hibernating hosts.
 - The activator **co-spawns** sidecars with their instance and makes sidecar
   traffic activity-invisible (`internal/bot/sidecarmark.go`), so a managed

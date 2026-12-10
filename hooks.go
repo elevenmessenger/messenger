@@ -33,6 +33,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"lchat/internal/httpjson"
 )
 
 const (
@@ -54,16 +56,16 @@ const (
 // Member-token-gated like the roster: the pubkey is roster-public anyway.
 func (s *Server) getHooksService(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
-		httpError(w, http.StatusForbidden, "invalid token")
+		httpjson.Error(w, http.StatusForbidden, "invalid token")
 		return
 	}
 	uid, ok, err := s.db.getConfig(hooksServiceUserKey)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !ok || uid == "" || !s.db.userExists(uid) {
-		writeJSON(w, http.StatusOK, map[string]any{})
+		httpjson.Write(w, http.StatusOK, map[string]any{})
 		return
 	}
 	resp := map[string]any{"user_id": uid, "public_key": s.db.userPublicKey(uid)}
@@ -73,7 +75,7 @@ func (s *Server) getHooksService(w http.ResponseWriter, r *http.Request) {
 	if s.hooksBase != "" {
 		resp["ingest_base"] = s.hooksBase
 	}
-	writeJSON(w, http.StatusOK, resp)
+	httpjson.Write(w, http.StatusOK, resp)
 }
 
 // createWebhookHandler mints a webhook: the agent user row (plaintext label,
@@ -93,16 +95,16 @@ func (s *Server) createWebhookHandler(w http.ResponseWriter, r *http.Request) {
 		Wrapped   string `json:"wrapped"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	name := strings.TrimSpace(body.Name)
 	if name == "" || len(name) > 64 {
-		httpError(w, http.StatusBadRequest, "name must be 1-64 characters")
+		httpjson.Error(w, http.StatusBadRequest, "name must be 1-64 characters")
 		return
 	}
 	if body.PublicKey == "" || len(body.PublicKey) > 200 || body.Wrapped == "" || len(body.Wrapped) > 4096 {
-		httpError(w, http.StatusBadRequest, "bad key material")
+		httpjson.Error(w, http.StatusBadRequest, "bad key material")
 		return
 	}
 	switch s.db.threadKind(body.ThreadID) {
@@ -110,7 +112,7 @@ func (s *Server) createWebhookHandler(w http.ResponseWriter, r *http.Request) {
 	default:
 		// DM/self threads keep their one-thread-per-pair invariants; a webhook
 		// feeds a group or the space thread.
-		httpError(w, http.StatusBadRequest, "webhooks post into a group or the space thread")
+		httpjson.Error(w, http.StatusBadRequest, "webhooks post into a group or the space thread")
 		return
 	}
 	// When the caller is an admin MEMBER (not the break-glass console token),
@@ -118,15 +120,15 @@ func (s *Server) createWebhookHandler(w http.ResponseWriter, r *http.Request) {
 	// thread key, so it's also the only honest case.
 	if uid, ok := s.db.deviceTokenUser(strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))); ok {
 		if !s.db.threadMember(body.ThreadID, uid) {
-			httpError(w, http.StatusForbidden, "not a member of that thread")
+			httpjson.Error(w, http.StatusForbidden, "not a member of that thread")
 			return
 		}
 	}
 	if n, err := s.db.countWebhooks(); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	} else if n >= maxWebhooks {
-		httpError(w, http.StatusForbidden, "webhook limit reached")
+		httpjson.Error(w, http.StatusForbidden, "webhook limit reached")
 		return
 	}
 	// The webhook's identity: an agent user labelled with the webhook's name.
@@ -134,14 +136,14 @@ func (s *Server) createWebhookHandler(w http.ResponseWriter, r *http.Request) {
 	// their own admin-only gate, not AI bots.
 	userID, err := s.db.createUser(name)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Failures past this point best-effort sweep the half-made identity so a
 	// retry doesn't strand roster rows (removeUser clears tokens + memberships).
 	fail := func() {
 		_ = s.db.removeUser(userID)
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 	}
 	if err := s.db.setUserAgent(userID); err != nil {
 		fail()
@@ -179,7 +181,7 @@ func (s *Server) createWebhookHandler(w http.ResponseWriter, r *http.Request) {
 		fail()
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "user_id": userID, "token": tok})
+	httpjson.Write(w, http.StatusOK, map[string]any{"id": id, "user_id": userID, "token": tok})
 }
 
 // putWebhookBlobsHandler stores the two encrypted blobs — the create flow's
@@ -193,24 +195,24 @@ func (s *Server) putWebhookBlobsHandler(w http.ResponseWriter, r *http.Request) 
 		MetaBlob string `json:"meta_blob"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*maxWebhookBlobBytes+4096)).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if body.DefBlob == "" || len(body.DefBlob) > maxWebhookBlobBytes ||
 		body.MetaBlob == "" || len(body.MetaBlob) > maxWebhookBlobBytes {
-		httpError(w, http.StatusBadRequest, "blob missing or too large")
+		httpjson.Error(w, http.StatusBadRequest, "blob missing or too large")
 		return
 	}
 	ok, err := s.db.setWebhookBlobs(r.PathValue("id"), body.DefBlob, body.MetaBlob)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !ok {
-		httpError(w, http.StatusNotFound, "no such webhook")
+		httpjson.Error(w, http.StatusNotFound, "no such webhook")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // listWebhooksHandler is the admin app's list view: meta blobs (which only
@@ -221,10 +223,10 @@ func (s *Server) listWebhooksHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	hooks, err := s.db.listWebhooks()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"hooks": hooks})
+	httpjson.Write(w, http.StatusOK, map[string]any{"hooks": hooks})
 }
 
 // hooksServiceCaller reports whether tok belongs to the RECORDED hooks service
@@ -243,15 +245,15 @@ func (s *Server) hooksServiceCaller(tok string) bool {
 // listWebhookDefsHandler is the sidecar's poll: definition blobs only.
 func (s *Server) listWebhookDefsHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.hooksServiceCaller(r.URL.Query().Get("token")) {
-		httpError(w, http.StatusForbidden, "hooks service token required")
+		httpjson.Error(w, http.StatusForbidden, "hooks service token required")
 		return
 	}
 	hooks, err := s.db.listWebhookDefs()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"hooks": hooks})
+	httpjson.Write(w, http.StatusOK, map[string]any{"hooks": hooks})
 }
 
 // webhookDeployedHandler records the sidecar's "route is live" ack — plaintext
@@ -262,26 +264,26 @@ func (s *Server) webhookDeployedHandler(w http.ResponseWriter, r *http.Request) 
 		Token string `json:"token"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.hooksServiceCaller(body.Token) {
-		httpError(w, http.StatusForbidden, "hooks service token required")
+		httpjson.Error(w, http.StatusForbidden, "hooks service token required")
 		return
 	}
 	id := r.PathValue("id")
 	if _, exists, err := s.db.getWebhook(id); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	} else if !exists {
-		httpError(w, http.StatusNotFound, "no such webhook")
+		httpjson.Error(w, http.StatusNotFound, "no such webhook")
 		return
 	}
 	if err := s.db.setWebhookDeployed(id); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // deleteWebhookHandler retires a webhook: the row goes, and so does its whole
@@ -294,24 +296,24 @@ func (s *Server) deleteWebhookHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	wh, exists, err := s.db.getWebhook(id)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !exists {
-		httpError(w, http.StatusNotFound, "no such webhook")
+		httpjson.Error(w, http.StatusNotFound, "no such webhook")
 		return
 	}
 	if _, err := s.db.deleteWebhook(id); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Sweep the identity only if it really is an agent — a belt-and-braces
 	// guard so this cascade can never take a person's account with it.
 	if s.db.isAgent(wh.UserID) {
 		if err := s.db.removeUser(wh.UserID); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }

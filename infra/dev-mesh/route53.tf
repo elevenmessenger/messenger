@@ -6,7 +6,7 @@
 #
 # Why a Route53 zone at all: the dev boxes need a *.dev.11ch.at WILDCARD cert
 # (both boxes must terminate TLS for any region-neutral host, since either may own
-# it by home_region or proxy to the box that does — mesh.go). A wildcard cert is
+# it by home_region or proxy to the box that does — internal/fleet/mesh.go). A wildcard cert is
 # DNS-01 only, and Route53's per-zone IAM lets a box solve that challenge with its
 # AWS role/user — NO DNS token on disk (internal/dnsprovider/route53.go, LCHAT_DNS_PROVIDER=route53).
 # DNSimple's account-scoped tokens can't be confined to one zone, which is the
@@ -22,7 +22,7 @@ resource "aws_route53_zone" "dev" {
 # namespace, no country label (the global id ledger keeps ids fleet-unique,
 # idalloc). Points at the Dublin (ie) box, the mesh front door: it receives any
 # region-neutral host and either serves it (home_region == ie) or reverse-proxies
-# to the box whose region owns it (mesh.go proxyTo). A single-label wildcard, so
+# to the box whose region owns it (internal/fleet/mesh.go proxyTo). A single-label wildcard, so
 # it never shadows the deeper two-label *.ie.dev / *.fi.dev records below.
 resource "aws_route53_record" "dev_wildcard" {
   zone_id = aws_route53_zone.dev.zone_id

@@ -31,6 +31,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"lchat/internal/httpjson"
 )
 
 // customAppName accepts only lowercase letters, digits, and dashes — the app
@@ -86,7 +88,7 @@ func (s *Server) getCustomApps(w http.ResponseWriter, r *http.Request) {
 			"url":  "/static/apps-custom/" + name + ".js",
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+	httpjson.Write(w, http.StatusOK, map[string]any{"apps": apps})
 }
 
 // serveCustomApp serves one custom module: the DB copy when installed (the
@@ -101,7 +103,7 @@ func (s *Server) serveCustomApp(w http.ResponseWriter, r *http.Request) {
 	}
 	src, ok, err := s.db.getCustomApp(strings.TrimSuffix(name, ".js"))
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !ok {
@@ -144,7 +146,7 @@ func (s *Server) listCustomAppsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	apps, err := s.db.listCustomApps()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	inDB := map[string]bool{}
@@ -170,7 +172,7 @@ func (s *Server) listCustomAppsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.Slice(apps, func(i, j int) bool { return apps[i].Name < apps[j].Name })
-	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+	httpjson.Write(w, http.StatusOK, map[string]any{"apps": apps})
 }
 
 // putCustomAppHandler installs or updates an app from raw JS source.
@@ -180,27 +182,27 @@ func (s *Server) putCustomAppHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	if !customAppName.MatchString(name) {
-		httpError(w, http.StatusBadRequest, "app name must be lowercase letters, digits, and dashes")
+		httpjson.Error(w, http.StatusBadRequest, "app name must be lowercase letters, digits, and dashes")
 		return
 	}
 	var body struct {
 		Source string `json:"source"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCustomAppBytes)).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if strings.TrimSpace(body.Source) == "" {
-		httpError(w, http.StatusBadRequest, "missing source")
+		httpjson.Error(w, http.StatusBadRequest, "missing source")
 		return
 	}
 	_, existed, err := s.db.getCustomApp(name)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if err := s.db.putCustomApp(name, body.Source); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	kind := "created"
@@ -208,7 +210,7 @@ func (s *Server) putCustomAppHandler(w http.ResponseWriter, r *http.Request) {
 		kind = "updated"
 	}
 	s.broadcastAppsChanged(kind)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": "/static/apps-custom/" + name + ".js"})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "url": "/static/apps-custom/" + name + ".js"})
 }
 
 // deleteCustomAppHandler uninstalls an app.
@@ -219,13 +221,13 @@ func (s *Server) deleteCustomAppHandler(w http.ResponseWriter, r *http.Request) 
 	name := r.PathValue("name")
 	done, err := s.db.deleteCustomApp(name)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !done {
-		httpError(w, http.StatusNotFound, "no such app")
+		httpjson.Error(w, http.StatusNotFound, "no such app")
 		return
 	}
 	s.broadcastAppsChanged("removed")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }

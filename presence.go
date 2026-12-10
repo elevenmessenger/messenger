@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 const (
@@ -195,16 +197,16 @@ func (s *Server) postPresence(w http.ResponseWriter, r *http.Request) {
 		Away  bool   `json:"away"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if !s.tokenOK(body.Token) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	pinned := ""
@@ -212,9 +214,9 @@ func (s *Server) postPresence(w http.ResponseWriter, r *http.Request) {
 		pinned = presenceAway
 	}
 	if err := s.db.setUserPresence(uid, pinned); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	s.presenceChanged(uid)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "away": body.Away})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "away": body.Away})
 }

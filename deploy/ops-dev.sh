@@ -321,7 +321,7 @@ swap_box() {
 }
 
 # swap_home <ie|fi> <ver>: the home service rides its own binary (releases
-# ship it as lchat-home-linux-* via updaterservices.go; the dev mesh swaps it
+# ship it as lchat-home-linux-* via internal/fleet/updaterservices.go; the dev mesh swaps it
 # directly, same as the control binary). A box that doesn't RUN home (Helsinki
 # today — home runs on the dev apex box only) is skipped, never failed.
 #
@@ -736,7 +736,7 @@ EOF
   ssh_ie "ubuntu@$ip" 'sudo systemctl restart lchat-router lchat-cloud lchat-control'
 
   # A fresh registry knows no routes: the surviving peer bulk-seeds every
-  # in-scope route into it (meshreplicate.go — mesh-seed exists exactly for a
+  # in-scope route into it (internal/fleet/meshreplicate.go — mesh-seed exists exactly for a
   # freshly joined box). sudo strips env, so the peer's mesh config is
   # sourced explicitly (the old runbook's hardest-won gotcha).
   if [ -n "$mesh_token" ]; then

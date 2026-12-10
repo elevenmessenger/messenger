@@ -89,7 +89,7 @@ func TestWrappedGetCertificateFallsThrough(t *testing.T) {
 
 	fallthroughCert, _ := selfSigned(t, "other.example", time.Now().Add(time.Hour))
 	inner := func(h *tls.ClientHelloInfo) (*tls.Certificate, error) { return fallthroughCert, nil }
-	// The exact wrapper runRouter installs.
+	// The exact wrapper fleet.RunRouter installs.
 	get := func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		if c := w.CertFor(h.ServerName); c != nil {
 			return c, nil

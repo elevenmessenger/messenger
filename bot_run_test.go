@@ -495,7 +495,7 @@ func TestBotEngineChangelogBadge(t *testing.T) {
 // The live sidecar marks EVERY request it makes to its instance — the
 // WebSocket dial and all REST calls — with bot.SidecarHeader, so a hibernating
 // instance's router can exclude bot traffic from its idle clock and refuse to
-// be woken by a sidecar reconnect loop (activator.go). Pinned at the wire: a
+// be woken by a sidecar reconnect loop (internal/fleet/activator.go). Pinned at the wire: a
 // recording front door in the engine's path fails the test on any unmarked
 // request. (Provisioning happens against the unwrapped server on purpose —
 // claiming an invite is an operator action and stays unmarked.)

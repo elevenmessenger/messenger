@@ -89,7 +89,7 @@ STATUS_ENV=${STATUS_ENV_FILE:-/data/status.env}
 # then shows this one box, byte-consistent with a single-box fleet.
 ROUTER_ENV=${HARDENING_ROUTER_ENV:-/data/router.env}
 # Staleness cutoff for a membership object — three missed beats, mirroring
-# mesh.go's meshStaleAfter (3 × meshHeartbeatInterval, 60s). A box whose
+# internal/fleet/mesh.go's meshStaleAfter (3 × meshHeartbeatInterval, 60s). A box whose
 # heartbeat has aged past this is presumed dead and dropped, so the page never
 # lists a long-gone box (its S3 membership key lingers until lifecycle prunes
 # it, but its LastModified stops advancing).
@@ -161,7 +161,7 @@ host_of() {
 }
 
 # box_label — this box's stable, whimsical, anonymous name ("hypatia-whistling"),
-# an exact port of deploy/status-publish.sh's box_label (and meshstats.go's Go
+# an exact port of deploy/status-publish.sh's box_label (and internal/fleet/meshstats.go's Go
 # twin): sha256 of /etc/machine-id, first 16 hex chars split into two 8-char
 # slices indexing the names/actions lists. The lists MUST stay identical to
 # those two — same hash, same label, whichever side computes it — so a peer's
@@ -279,7 +279,7 @@ enumerate_members() {
   prefix=$(env_str "$ROUTER_ENV" LCHAT_HIBERNATE_PREFIX)
   [ -n "$bucket" ] && [ -n "$prefix" ] || return   # mesh off -> no peers, just self
   region=$(env_str "$ROUTER_ENV" LCHAT_HIBERNATE_REGION); region=${region:-eu-west-1}
-  # Layout per hc.meshPrefix() (activator.go): membership at
+  # Layout per hc.meshPrefix() (internal/fleet/activator.go): membership at
   # "<prefix>/mesh/members/<peer>", stats at "<prefix>/mesh/members-stats/<peer>".
   mesh_prefix="${prefix}/mesh/members"
 

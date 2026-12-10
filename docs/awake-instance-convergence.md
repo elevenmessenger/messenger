@@ -3,7 +3,7 @@
 **Status: IMPLEMENTED (sweep-driven).** This documents a production gap — awake
 hibernate-managed instances kept serving their old binary after a release ships
 — and the fix that closed it. The fix landed as a fourth staleness case in the
-activator's existing idle sweep (`activator.go`, `sweepOnce`); it needed **no
+activator's existing idle sweep (`internal/fleet/activator.go`, `sweepOnce`); it needed **no
 new router control channel**, no updater changes, and no change to the deploy
 path. The sections below keep the original diagnosis, then describe what was
 built and why it differs from the first proposal.
@@ -26,16 +26,16 @@ isn't. (Confirmed live 2026-07-13: after promoting a release, `family`,
 ## Why — the exact mechanism
 
 An awake hibernate-flagged instance is a **child process of the router**, not a
-`systemd` unit (`activator.go`: `activatorSvc.entries[host].proc`, an
+`systemd` unit (`internal/fleet/activator.go`: `activatorSvc.entries[host].proc`, an
 `*exec.Cmd` via `childProc`). It's spawned once by `s3Backend.start`, which
 execs `liveLink(host)` = `/opt/lchat/live/<host>` → `versions/<ver>/lchat`. **A
 running child never re-reads the symlink** — that's the root of the gap.
 
-The update path (`updater.go updatePass`) has two branches:
+The update path (`internal/fleet/updater.go updatePass`) has two branches:
 
 - **Unit-managed hosts** repoint the symlink *and* `systemctl restart` the unit
-  (`deployHostVersion` in `control.go`) — so they converge immediately.
-- **Hibernating hosts** (`updater.go` phase 2) do **only** `pointLive` — a pure
+  (`deployHostVersion` in `internal/fleet/control.go`) — so they converge immediately.
+- **Hibernating hosts** (`internal/fleet/updater.go` phase 2) do **only** `pointLive` — a pure
   symlink repoint, no signal to the running process. The code comment is
   explicit: *"a currently-AWAKE child keeps its old binary until it next
   sleeps (a running process doesn't follow the symlink)."*
@@ -50,12 +50,12 @@ child's `/api/version` — hence the false "converged" reading.
   (parked-DB read), WAL-ownership repair, and the narrow `setVersions`.
 - **#774** added parked-DB pref reads to `update status`.
 - The "compare symlinks, never restart awake children" behaviour is
-  `updater.go`'s symlink comparison + `deploy`'s hibernating branch — not a
+  `internal/fleet/updater.go`'s symlink comparison + `deploy`'s hibernating branch — not a
   separate function.
 
 **What does NOT exist anywhere:** a primitive that cycles an *awake* activator
 child onto the new symlink. `lchat deploy <host> --version` also only repoints
-for hibernating hosts (`control.go`, the `if rt.Hibernate` branch is a pure
+for hibernating hosts (`internal/fleet/control.go`, the `if rt.Hibernate` branch is a pure
 `pointLive`). The only graceful cycle today is the heavyweight manual
 `hibernateOff` → update → `hibernateOn` flip documented in
 `docs/server-releases.md`.
@@ -66,7 +66,7 @@ This is deliberate, for two real reasons:
 
 1. **Dropped connections.** An instance is kept awake *by* in-flight work,
    including open WebSockets (idle = zero in-flight AND elapsed idle window,
-   `activator.go`). Cycling an awake child cuts live WS/requests.
+   `internal/fleet/activator.go`). Cycling an awake child cuts live WS/requests.
 2. **The single-writer S3 lease.** Each wake acquires a per-host Litestream
    lease; a naive external `pkill` races the lease and can 502 within the
    router's dial-retry window (the sweep only reaps every `Idle/4`, ≤30s).

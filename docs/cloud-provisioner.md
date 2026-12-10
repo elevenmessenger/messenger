@@ -40,7 +40,7 @@ under a strict systemd sandbox. So provisioning is two processes:
 - **`lchat controld`** (`lchat-control.service`, **root**) — the god surface
   `instance-router.md` reserved: `POST /instances` on a local unix socket,
   never routed publicly. It executes the same creation core as
-  `lchat add-instance` (`addInstance` in `control.go`), serialized, and is the
+  `lchat add-instance` (`addInstance` in `internal/fleet/control.go`), serialized, and is the
   single authority on **capacity** (below).
 - **`lchat cloud`** (`lchat-cloud.service`, `lchat` user, sandboxed) — the
   public policy layer: caller tokens, per-user quotas, friendly slug

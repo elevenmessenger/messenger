@@ -40,6 +40,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // Domain separators: leaves, interior nodes, and the checkpoint chain must
@@ -386,13 +388,13 @@ func (s *Server) sweepCheckpoint() int {
 func (s *Server) getCheckpoints(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	cps, err := s.db.checkpointsAfter(after, 100)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	pub := ""
@@ -401,7 +403,7 @@ func (s *Server) getCheckpoints(w http.ResponseWriter, r *http.Request) {
 	} else {
 		pub = base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	httpjson.Write(w, http.StatusOK, map[string]any{
 		"checkpoints": cps,
 		"public_key":  pub,
 	})
@@ -437,22 +439,22 @@ type inclusionProof struct {
 func (s *Server) getCheckpointProof(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	msgID, err := strconv.ParseInt(r.URL.Query().Get("msg"), 10, 64)
 	if err != nil || msgID <= 0 {
-		httpError(w, http.StatusBadRequest, "bad msg id")
+		httpjson.Error(w, http.StatusBadRequest, "bad msg id")
 		return
 	}
 	journalRows, err := s.db.journalRowsForMsg(msgID)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	head, hasHead, err := s.db.latestCheckpoint()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	committedTo := int64(0)
@@ -463,7 +465,7 @@ func (s *Server) getCheckpointProof(w http.ResponseWriter, r *http.Request) {
 	for _, jr := range journalRows {
 		cp, covered, err := s.db.checkpointCovering(jr.Seq)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 		if !covered {
@@ -471,14 +473,14 @@ func (s *Server) getCheckpointProof(w http.ResponseWriter, r *http.Request) {
 		}
 		proof, ok, err := s.buildInclusionProof(jr, cp)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
+			httpjson.Error(w, http.StatusInternalServerError, "db error")
 			return
 		}
 		if ok {
 			proofs = append(proofs, proof)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	httpjson.Write(w, http.StatusOK, map[string]any{
 		"proofs":       proofs,
 		"committed_to": committedTo,
 	})

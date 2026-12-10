@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // Connected third-party services (docs/connected-services.md).
@@ -28,40 +30,40 @@ var serviceRE = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 func (s *Server) listConnected(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	userID, _ := s.db.deviceTokenUser(token)
 	services, err := s.db.listConnectedServices(userID)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if services == nil {
 		services = []string{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"services": services})
+	httpjson.Write(w, http.StatusOK, map[string]any{"services": services})
 }
 
 // GET /api/connected/{service}?token=  ->  {"service","blob","connected"}
 func (s *Server) getConnected(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	service := r.PathValue("service")
 	if !serviceRE.MatchString(service) {
-		httpError(w, http.StatusBadRequest, "bad service")
+		httpjson.Error(w, http.StatusBadRequest, "bad service")
 		return
 	}
 	userID, _ := s.db.deviceTokenUser(token)
 	blob, ok, err := s.db.getConnectedService(userID, service)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"service": service, "blob": blob, "connected": ok})
+	httpjson.Write(w, http.StatusOK, map[string]any{"service": service, "blob": blob, "connected": ok})
 }
 
 // PUT /api/connected/{service}  body {"token","blob"}  ->  {"ok":true}
@@ -72,48 +74,48 @@ func (s *Server) putConnected(w http.ResponseWriter, r *http.Request) {
 		Blob  string `json:"blob"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
-		httpError(w, http.StatusBadRequest, "bad json")
+		httpjson.Error(w, http.StatusBadRequest, "bad json")
 		return
 	}
 	if !s.tokenOK(in.Token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	service := r.PathValue("service")
 	if !serviceRE.MatchString(service) {
-		httpError(w, http.StatusBadRequest, "bad service")
+		httpjson.Error(w, http.StatusBadRequest, "bad service")
 		return
 	}
 	if in.Blob == "" || len(in.Blob) > maxConnectedBytes {
-		httpError(w, http.StatusBadRequest, "bad blob")
+		httpjson.Error(w, http.StatusBadRequest, "bad blob")
 		return
 	}
 	userID, _ := s.db.deviceTokenUser(in.Token)
 	if err := s.db.putConnectedService(userID, service, in.Blob); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // DELETE /api/connected/{service}?token=  ->  {"ok":true}  (disconnect)
 func (s *Server) deleteConnected(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	service := r.PathValue("service")
 	if !serviceRE.MatchString(service) {
-		httpError(w, http.StatusBadRequest, "bad service")
+		httpjson.Error(w, http.StatusBadRequest, "bad service")
 		return
 	}
 	userID, _ := s.db.deviceTokenUser(token)
 	if err := s.db.deleteConnectedService(userID, service); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // brokerURL is the connect broker (docs/connected-services.md) that instances
@@ -177,19 +179,19 @@ func brokerOAuthConfig(service string) map[string]any {
 // paste-a-token. No secret is ever involved.
 func (s *Server) oauthConfig(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
-		httpError(w, http.StatusForbidden, "invalid invite")
+		httpjson.Error(w, http.StatusForbidden, "invalid invite")
 		return
 	}
 	service := r.URL.Query().Get("service")
 	if !serviceRE.MatchString(service) {
-		writeJSON(w, http.StatusOK, map[string]any{})
+		httpjson.Write(w, http.StatusOK, map[string]any{})
 		return
 	}
 	cfg := brokerOAuthConfig(service)
 	if cfg == nil {
 		cfg = map[string]any{}
 	}
-	writeJSON(w, http.StatusOK, cfg)
+	httpjson.Write(w, http.StatusOK, cfg)
 }
 
 // GET /oauth/{service}/callback — the registered OAuth redirect target. It runs a

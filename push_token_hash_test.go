@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"lchat/internal/tokens"
+)
 
 // The push/APNs tables must never retain a usable session token — only its hash.
 func TestPushTokensHashedAtRest(t *testing.T) {
@@ -24,7 +28,7 @@ func TestPushTokensHashedAtRest(t *testing.T) {
 		if storedTok != "" {
 			t.Errorf("%s retains plaintext token %q, want empty", table, storedTok)
 		}
-		if th != hashToken(tok) {
+		if th != tokens.Hash(tok) {
 			t.Errorf("%s token_hash = %q, want hash of the token", table, th)
 		}
 	}
@@ -72,7 +76,7 @@ func TestBackfillScrubsPlaintextPushTokens(t *testing.T) {
 		if tok != "" {
 			t.Errorf("%s: backfill left plaintext %q", tc.table, tok)
 		}
-		if th != hashToken("rawtok") {
+		if th != tokens.Hash("rawtok") {
 			t.Errorf("%s: backfill token_hash = %q, want hash of rawtok", tc.table, th)
 		}
 	}

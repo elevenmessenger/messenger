@@ -24,6 +24,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // pushThrottle is one "at most once per window" clock for an admin push.
@@ -297,7 +299,7 @@ func (s *Server) autoAllowed(w http.ResponseWriter, approval string) bool {
 		return true
 	}
 	if why := s.autoJoinBlocked(); why != "" {
-		httpError(w, http.StatusConflict, why)
+		httpjson.Error(w, http.StatusConflict, why)
 		return false
 	}
 	return true

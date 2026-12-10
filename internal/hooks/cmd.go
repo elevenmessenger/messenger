@@ -1,7 +1,7 @@
 // `lchat hooks run` IS the webhook-ingest sidecar (issue #610,
 // docs/webhooks.md) — run on the router box behind an `in.<host>` registry
 // route, or anywhere for dev with -addr. Standing it up for an instance is
-// the root's `lchat add-hooks` (hookscmd.go).
+// `lchat add-hooks` (internal/fleet/addhooks.go).
 
 package hooks
 

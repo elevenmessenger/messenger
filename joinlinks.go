@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"lchat/internal/httpjson"
 )
 
 // Queue ceilings: past these a link (or the space) stops taking knocks until
@@ -83,31 +85,31 @@ func (s *Server) joinLinkAdmins() ([]map[string]string, error) {
 func (s *Server) getJoinLinkHandler(w http.ResponseWriter, r *http.Request) {
 	l, found, err := s.db.getJoinLink(r.PathValue("id"))
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !found {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": "closed"})
+		httpjson.Write(w, http.StatusOK, map[string]any{"ok": false, "reason": "closed"})
 		return
 	}
 	if why := l.closedReason(time.Now().Unix()); why != "" {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": why})
+		httpjson.Write(w, http.StatusOK, map[string]any{"ok": false, "reason": why})
 		return
 	}
 	admins, err := s.joinLinkAdmins()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if len(admins) == 0 {
 		// Nobody could read the intro, so nobody could approve it.
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": "closed"})
+		httpjson.Write(w, http.StatusOK, map[string]any{"ok": false, "reason": "closed"})
 		return
 	}
 	mode, seatsFull := s.effectiveApproval(l)
 	resp := map[string]any{"ok": true, "admins": admins, "approval": mode, "seats_full": seatsFull}
 	s.addInviteBranding(resp)
-	writeJSON(w, http.StatusOK, resp)
+	httpjson.Write(w, http.StatusOK, resp)
 }
 
 // knockJoinLink records a request to join. The body is the joiner's public key
@@ -123,65 +125,65 @@ func (s *Server) knockJoinLink(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	linkID := r.PathValue("id")
 	l, found, err := s.db.getJoinLink(linkID)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !found || l.closedReason(time.Now().Unix()) != "" {
-		httpError(w, http.StatusGone, "this link isn't taking requests")
+		httpjson.Error(w, http.StatusGone, "this link isn't taking requests")
 		return
 	}
 	// Brakes before any write: per IP, then per link.
 	if !s.brake().knocksIP.Allow(knockBucket(r)) || !s.brake().knocksLink.Allow(linkID) {
-		httpError(w, http.StatusTooManyRequests, "too many requests — try again later")
+		httpjson.Error(w, http.StatusTooManyRequests, "too many requests — try again later")
 		return
 	}
 	if body.PublicKey == "" || len(body.PublicKey) > 500 {
-		httpError(w, http.StatusBadRequest, "bad public key")
+		httpjson.Error(w, http.StatusBadRequest, "bad public key")
 		return
 	}
 	// A banned key never reaches the queue (setPubkey would refuse it later
 	// anyway; refusing here keeps it out of admins' sight entirely).
 	if s.db.keyBanned(body.PublicKey) {
-		httpError(w, http.StatusForbidden, "not a member")
+		httpjson.Error(w, http.StatusForbidden, "not a member")
 		return
 	}
 	if s.db.joinKeyInUse(body.PublicKey) {
-		httpError(w, http.StatusConflict, "already requested")
+		httpjson.Error(w, http.StatusConflict, "already requested")
 		return
 	}
 	// Every intro must be addressed to a current admin, and there must be at
 	// least one — a request nobody can read helps no one.
 	if len(body.Blobs) == 0 || len(body.Blobs) > 32 {
-		httpError(w, http.StatusBadRequest, "bad blobs")
+		httpjson.Error(w, http.StatusBadRequest, "bad blobs")
 		return
 	}
 	blobs := map[string]string{}
 	for _, b := range body.Blobs {
 		if b.Blob == "" || len(b.Blob) > 16*1024 || s.db.userRole(b.AdminID) != "admin" {
-			httpError(w, http.StatusBadRequest, "bad blobs")
+			httpjson.Error(w, http.StatusBadRequest, "bad blobs")
 			return
 		}
 		blobs[b.AdminID] = b.Blob
 	}
 	s.db.purgeJoinRequests()
 	if s.db.pendingJoinRequests(linkID) >= maxPendingPerLink || s.db.pendingJoinRequests("") >= maxPendingPerSpace {
-		httpError(w, http.StatusTooManyRequests, "this space has too many pending requests — try again later")
+		httpjson.Error(w, http.StatusTooManyRequests, "this space has too many pending requests — try again later")
 		return
 	}
 	id, tok, err := s.db.createJoinRequest(linkID, body.PublicKey, blobs)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		// Lost a race with an identical knock (join_requests_pending_key).
-		httpError(w, http.StatusConflict, "already requested")
+		httpjson.Error(w, http.StatusConflict, "already requested")
 		return
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// An "anyone with the link" link lets them straight in (joinauto.go); the
@@ -189,14 +191,14 @@ func (s *Server) knockJoinLink(w http.ResponseWriter, r *http.Request) {
 	// seats are full or no bot can hand over the key, it's an ordinary request.
 	if l.Approval == "auto" {
 		if uid, ok := s.autoApprove(l, id); ok {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "token": tok, "status": "approved", "user_id": uid})
+			httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "id": id, "token": tok, "status": "approved", "user_id": uid})
 			return
 		}
 	}
 	s.notifyAdmins(map[string]any{"type": "join_requested", "request_id": id})
 	// …and admins who aren't in the app right now (push), throttled.
 	go s.pushJoinNotice()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "token": tok, "status": "pending"})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "id": id, "token": tok, "status": "pending"})
 }
 
 // joinRequestStatusHandler answers the joiner's poll. Once approved, the same
@@ -206,19 +208,19 @@ func (s *Server) knockJoinLink(w http.ResponseWriter, r *http.Request) {
 func (s *Server) joinRequestStatusHandler(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if token == "" {
-		httpError(w, http.StatusBadRequest, "missing token")
+		httpjson.Error(w, http.StatusBadRequest, "missing token")
 		return
 	}
 	status, uid, ok := s.db.joinRequestStatus(token)
 	if !ok {
-		httpError(w, http.StatusNotFound, "no such request")
+		httpjson.Error(w, http.StatusNotFound, "no such request")
 		return
 	}
 	resp := map[string]any{"status": status}
 	if status == "approved" {
 		resp["user_id"] = uid
 	}
-	writeJSON(w, http.StatusOK, resp)
+	httpjson.Write(w, http.StatusOK, resp)
 }
 
 // notifyAdmins nudges admins' live clients so the queue updates without a
@@ -244,19 +246,19 @@ func (s *Server) adminJoinLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	links, err := s.db.listJoinLinks()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	recent, err := s.db.recentLinkJoins(time.Now().Add(-7 * 24 * time.Hour).Unix())
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	resp := map[string]any{"links": links, "recent": recent, "auto_blocked": s.autoJoinBlocked()}
 	if paid, used := s.seatUse(); paid > 0 {
 		resp["seats"] = map[string]int{"paid": paid, "used": used}
 	}
-	writeJSON(w, http.StatusOK, resp)
+	httpjson.Write(w, http.StatusOK, resp)
 }
 
 // joinLinkPolicy is the editable part of a link. Pointers so an update can
@@ -310,16 +312,16 @@ func (s *Server) adminCreateJoinLink(w http.ResponseWriter, r *http.Request) {
 	}
 	var body joinLinkPolicy
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	if body.Label == nil {
-		httpError(w, http.StatusBadRequest, "label must be 1–80 characters")
+		httpjson.Error(w, http.StatusBadRequest, "label must be 1–80 characters")
 		return
 	}
 	l := JoinLink{Approval: "manual"}
 	if msg := body.apply(&l); msg != "" {
-		httpError(w, http.StatusBadRequest, msg)
+		httpjson.Error(w, http.StatusBadRequest, msg)
 		return
 	}
 	if !s.autoAllowed(w, l.Approval) {
@@ -328,11 +330,11 @@ func (s *Server) adminCreateJoinLink(w http.ResponseWriter, r *http.Request) {
 	actor := s.adminActor(r)
 	id, err := s.db.createJoinLink(l.Label, actor, l.ExpiresAt, l.MaxJoins, l.Approval)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	s.db.addAudit(actor, "joinlink.created", "", "", "", id)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
 func (s *Server) adminUpdateJoinLink(w http.ResponseWriter, r *http.Request) {
@@ -341,28 +343,28 @@ func (s *Server) adminUpdateJoinLink(w http.ResponseWriter, r *http.Request) {
 	}
 	var body joinLinkPolicy
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpError(w, http.StatusBadRequest, "bad request")
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
 	l, found, err := s.db.getJoinLink(r.PathValue("id"))
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !found || l.RevokedAt != 0 {
-		httpError(w, http.StatusNotFound, "no such link")
+		httpjson.Error(w, http.StatusNotFound, "no such link")
 		return
 	}
 	was, wasMode := l.Paused, l.Approval
 	if msg := body.apply(&l); msg != "" {
-		httpError(w, http.StatusBadRequest, msg)
+		httpjson.Error(w, http.StatusBadRequest, msg)
 		return
 	}
 	if l.Approval != wasMode && !s.autoAllowed(w, l.Approval) {
 		return
 	}
 	if err := s.db.updateJoinLink(l); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Pausing a link is the per-source panic lever during a spam wave, so its
@@ -377,7 +379,7 @@ func (s *Server) adminUpdateJoinLink(w http.ResponseWriter, r *http.Request) {
 	if l.Approval != wasMode {
 		s.db.addAudit(s.adminActor(r), "joinlink.approval."+l.Approval, "", "", "", l.ID)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) adminRevokeJoinLink(w http.ResponseWriter, r *http.Request) {
@@ -387,15 +389,15 @@ func (s *Server) adminRevokeJoinLink(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ok, err := s.db.revokeJoinLink(id)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !ok {
-		httpError(w, http.StatusNotFound, "no such link")
+		httpjson.Error(w, http.StatusNotFound, "no such link")
 		return
 	}
 	s.db.addAudit(s.adminActor(r), "joinlink.revoked", "", "", "", id)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) adminRotateJoinLink(w http.ResponseWriter, r *http.Request) {
@@ -406,15 +408,15 @@ func (s *Server) adminRotateJoinLink(w http.ResponseWriter, r *http.Request) {
 	actor := s.adminActor(r)
 	newID, ok, err := s.db.rotateJoinLink(id, actor)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if !ok {
-		httpError(w, http.StatusNotFound, "no such link")
+		httpjson.Error(w, http.StatusNotFound, "no such link")
 		return
 	}
 	s.db.addAudit(actor, "joinlink.rotated", "", "", "", id+" → "+newID)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": newID})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "id": newID})
 }
 
 // adminJoinRequests lists the pending queue. Like the reports queue, each row
@@ -427,10 +429,10 @@ func (s *Server) adminJoinRequests(w http.ResponseWriter, r *http.Request) {
 	s.db.purgeJoinRequests()
 	reqs, err := s.db.listJoinRequests(s.adminActor(r))
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"requests": reqs})
+	httpjson.Write(w, http.StatusOK, map[string]any{"requests": reqs})
 }
 
 // adminApproveJoinRequest lets a knocker in. Manual approval overrides the
@@ -445,19 +447,19 @@ func (s *Server) adminApproveJoinRequest(w http.ResponseWriter, r *http.Request)
 	uid, pub, err := s.db.approveJoinRequest(id, actor)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		httpError(w, http.StatusNotFound, "no such request")
+		httpjson.Error(w, http.StatusNotFound, "no such request")
 		return
 	case errors.Is(err, errJoinDecided):
-		httpError(w, http.StatusConflict, "already decided")
+		httpjson.Error(w, http.StatusConflict, "already decided")
 		return
 	case errors.Is(err, errJoinBanned):
-		httpError(w, http.StatusConflict, "this person is banned")
+		httpjson.Error(w, http.StatusConflict, "this person is banned")
 		return
 	case errors.Is(err, errJoinKeyTaken):
-		httpError(w, http.StatusConflict, "this key already belongs to a member")
+		httpjson.Error(w, http.StatusConflict, "this key already belongs to a member")
 		return
 	case err != nil:
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	s.afterJoinApproved(id, uid, pub, actor)
@@ -465,7 +467,7 @@ func (s *Server) adminApproveJoinRequest(w http.ResponseWriter, r *http.Request)
 	// which wraps the instance key to it straight away. Holders only grant to
 	// people in their own roster (connections), and a link joiner may share no
 	// thread with anyone yet — the approver is the one device sure to act.
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user_id": uid, "public_key": pub})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true, "user_id": uid, "public_key": pub})
 }
 
 func (s *Server) adminDeclineJoinRequest(w http.ResponseWriter, r *http.Request) {
@@ -476,18 +478,18 @@ func (s *Server) adminDeclineJoinRequest(w http.ResponseWriter, r *http.Request)
 	err := s.db.declineJoinRequest(id, s.adminActor(r))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		httpError(w, http.StatusNotFound, "no such request")
+		httpjson.Error(w, http.StatusNotFound, "no such request")
 		return
 	case errors.Is(err, errJoinDecided):
-		httpError(w, http.StatusConflict, "already decided")
+		httpjson.Error(w, http.StatusConflict, "already decided")
 		return
 	case err != nil:
-		httpError(w, http.StatusInternalServerError, "db error")
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	s.db.addAudit(s.adminActor(r), "join.declined", "", "", "", id)
 	s.notifyAdmins(map[string]any{"type": "join_request_decided", "request_id": id})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // joinPushCooldown: one push per quiet window however many people knock — a

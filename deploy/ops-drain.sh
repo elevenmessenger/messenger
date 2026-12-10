@@ -5,7 +5,7 @@
 #
 # For retiring a box from Eleven's own mesh (first use: kepler, before its
 # reinstall as a Carloku fleet box). A graceful router stop IS the drain
-# (mesh.go: activatorSvc.shutdown deletes the box's heartbeat FIRST, then
+# (internal/fleet/mesh.go: activatorSvc.shutdown deletes the box's heartbeat FIRST, then
 # checkpoints every awake space to S3 and releases its lease), so the
 # surviving boxes own every space at once and the next request wakes it there
 # from the same S3 copy — nothing is copied. Members of a space that was awake

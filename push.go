@@ -17,6 +17,7 @@ import (
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
+	"lchat/internal/tokens"
 	"lchat/internal/unfurl"
 )
 
@@ -75,7 +76,7 @@ func validatePushEndpoint(endpoint string) error {
 type PushSub struct {
 	Endpoint  string
 	Token     string // raw session token — input to addSubscription only, never stored
-	TokenHash string // hashToken(Token); the persisted, matched-on value
+	TokenHash string // tokens.Hash(Token); the persisted, matched-on value
 	P256dh    string
 	Auth      string
 	UserID    string // who this belongs to (so removing a user drops their subs)
@@ -92,7 +93,7 @@ func (db *DB) addSubscription(s PushSub) error {
 		 VALUES(?, '', ?, ?, ?, ?, ?)
 		 ON CONFLICT(endpoint) DO UPDATE SET
 		   token='', token_hash=excluded.token_hash, p256dh=excluded.p256dh, auth=excluded.auth, user_id=excluded.user_id`,
-		s.Endpoint, hashToken(s.Token), s.P256dh, s.Auth, uid, time.Now().Unix(),
+		s.Endpoint, tokens.Hash(s.Token), s.P256dh, s.Auth, uid, time.Now().Unix(),
 	)
 	return err
 }
@@ -124,13 +125,13 @@ func (db *DB) deleteSubscription(endpoint string) error {
 func (db *DB) deleteOwnSubscription(endpoint, token string) error {
 	_, err := db.sql.Exec(
 		"DELETE FROM push_subscriptions WHERE endpoint = ? AND token_hash = ?",
-		endpoint, hashToken(token),
+		endpoint, tokens.Hash(token),
 	)
 	return err
 }
 
 func (db *DB) deleteSubscriptionsForToken(token string) error {
-	_, err := db.sql.Exec("DELETE FROM push_subscriptions WHERE token_hash = ?", hashToken(token))
+	_, err := db.sql.Exec("DELETE FROM push_subscriptions WHERE token_hash = ?", tokens.Hash(token))
 	return err
 }
 
@@ -329,7 +330,7 @@ func (s *Server) selectRecipients(subs []PushSub, exceptToken string, skipActive
 	senderUser := ""
 	exceptHash := ""
 	if exceptToken != "" {
-		exceptHash = hashToken(exceptToken)
+		exceptHash = tokens.Hash(exceptToken)
 		senderUser, _ = s.db.deviceTokenUser(exceptToken)
 	}
 	out := make([]PushSub, 0, len(subs))

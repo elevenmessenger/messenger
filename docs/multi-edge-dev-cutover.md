@@ -26,7 +26,7 @@ untouched except for one scoped `dev` NS delegation record.
   collide.
 - **Both** boxes serve the single mesh domain `dev.11ch.at`, hold the shared
   `*.dev.11ch.at` wildcard cert, and place every space by its replicated
-  `home_region` (mesh.go). Either box can receive any region-neutral host and
+  `home_region` (internal/fleet/mesh.go). Either box can receive any region-neutral host and
   either serve it (its region owns it) or reverse-proxy to the box that does.
 - Cross-region serve returns 200: a `home_region=fi` host hit at Dublin is
   proxied to Helsinki, which terminates TLS with the shared wildcard, finds the
@@ -226,7 +226,7 @@ real minted space to exercise the full ledger path.
 
 1. **The cross-region host MUST be `--hibernate`.** Route replication (the
    fan-out that gives the *other* box a row to proxy to) is gated by
-   `route.Hibernate` in `control.go` — a plain `add-instance` makes a live
+   `route.Hibernate` in `internal/fleet/control.go` — a plain `add-instance` makes a live
    systemd instance pinned to one box, which deliberately does NOT replicate,
    so the receiving box 404s ("no route"). Cross-region serving is inherently
    hibernation-backed: the state lives in S3 so the owning box restores it, and

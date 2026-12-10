@@ -595,3 +595,24 @@ func TestReactionsTableDropped(t *testing.T) {
 		t.Fatal("migrate left the legacy reactions table (and its raw tokens) in place")
 	}
 }
+
+// applySeededName consumes LCHAT_GROUP_NAME exactly once: it names a fresh
+// space and never overrides a name an admin has since chosen.
+func TestApplySeededName(t *testing.T) {
+	db := newTestDB(t)
+	t.Setenv("LCHAT_GROUP_NAME", "Book Club")
+	if err := applySeededName(db); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.getGroupName(); got != "Book Club" {
+		t.Errorf("seeded name = %q, want Book Club", got)
+	}
+	// A later boot with a different env value must not clobber the set name.
+	t.Setenv("LCHAT_GROUP_NAME", "Usurper")
+	if err := applySeededName(db); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.getGroupName(); got != "Book Club" {
+		t.Errorf("after re-seed, name = %q, want Book Club (seed-only)", got)
+	}
+}

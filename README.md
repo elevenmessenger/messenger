@@ -351,9 +351,9 @@ hub.go             WebSocket fan-out hub + message ingest
 miniapps.go        mini-apps: scheduled messages + per-thread encrypted state
 push.go            Web Push (self-hosted VAPID); apns.go = central APNs relay client
 internal/unfurl    OpenGraph link previews (SSRF-guarded fetch + cache)
-bootstrap.go, control.go, router.go, versions.go, bot.go
-                   self-hosted router: provision a box, add-instance / deploy /
-                   rollback, TLS front door, versioned deploys
+internal/fleet     running the boxes: bootstrap, the router, add-instance /
+                   deploy / rollback, versioned deploys, the auto-updater,
+                   controld, hibernation, the mesh
 internal/registry  the router's route table (hosts, sockets, versions, flags)
 internal/release   release channels, signed manifest, supply-chain bake window
 internal/certs     DNS-01 wildcard certs + the shared certificate cache

@@ -45,7 +45,7 @@ echo "Building branch '$BRANCH' ($VER) for linux/amd64..."
 OUT="$OUT" ./deploy/build-linux.sh "$VER"
 
 # /opt/lchat/incoming is a DIRECTORY now (the auto-updater downloads into it
-# too — see updater.go); upload as a file inside it, staged then removed.
+# too — see internal/fleet/updater.go); upload as a file inside it, staged then removed.
 echo "Uploading to $BOX:/opt/lchat/incoming/lchat-upload..."
 # No sudo: the dir exists group-writable (lchat-operators) after operator
 # setup, and mkdir -p on an existing dir succeeds without write access.

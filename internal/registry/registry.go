@@ -306,7 +306,7 @@ func (r *Registry) SetReplication(host, class string) error {
 // setHibernate/setReplication, so `lchat relocate` can re-home a space onto a
 // new region without clobbering a concurrent next_due write or a deploy's
 // read-modify-write (and vice versa). The mesh reads this replicated column to
-// place the space on a box in the matching region (mesh.go's candidatesFor), so
+// place the space on a box in the matching region (internal/fleet/mesh.go's candidatesFor), so
 // flipping it IS the whole mechanic of relocation — the hash re-homes the space
 // and the single-writer lease still guarantees one writer through the move. An
 // unknown host is a quiet no-op, matching setHibernate; region "" means
@@ -331,7 +331,7 @@ func (r *Registry) SetVersions(host, ver, prev string) error {
 //
 // The activator's persistence for scheduled deliveries on hibernating hosts:
 // setNextDue records at sleep time, dueInstances answers the sweeper's "who
-// needs waking". Together they implement actDueStore (activator.go).
+// needs waking". Together they implement actDueStore (internal/fleet/activator.go).
 
 // setNextDue records host's next scheduled-delivery time (unix seconds; 0 =
 // nothing scheduled) without touching the rest of the route. A host not in the

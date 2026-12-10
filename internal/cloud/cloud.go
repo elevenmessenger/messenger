@@ -2,8 +2,8 @@
 // of instance creation (→ cloud.elevenmessenger.com). Callers are home servers
 // holding a minted bearer token; each request names an opaque requester (the
 // home server's random user id) so a per-user quota can hold. The actual
-// creation happens in the control daemon (the root's controld.go) over its
-// local socket — this service is deliberately unprivileged and sandboxed,
+// creation happens in the control daemon (internal/fleet/controld.go) over
+// its local socket — this service is deliberately unprivileged and sandboxed,
 // holding policy (tokens, quotas, sqid addressing) and no root powers. Any box
 // running the lchat router can enable it. See docs/cloud-provisioner.md.
 package cloud
