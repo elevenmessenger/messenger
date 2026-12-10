@@ -103,7 +103,7 @@ HTTP-01 issues one cert per host on first hit — simple, needs no DNS credentia
 but rides the Let's Encrypt per-registered-domain rate limit (~50 new certs/week,
 a hard ceiling on space creation) and can't cover a host before it's requested.
 So the router can also hold a **wildcard** (`*.example.com`) obtained over ACME
-**DNS-01** (`wildcard.go`): set `LCHAT_WILDCARD_DOMAINS=example.com` (comma list)
+**DNS-01** (`internal/certs`): set `LCHAT_WILDCARD_DOMAINS=example.com` (comma list)
 and a DNS-01 provider (below) in `/data/router.env` and restart. The two coexist
 — the wildcard serves any host exactly one label under a configured domain;
 everything else (other domains, the apex, deeper levels) takes the per-host
@@ -112,7 +112,7 @@ issuance lands, so a DNS-provider/ACME outage degrades to today's behaviour
 rather than a dead router.
 
 **DNS-01 provider (pluggable; `LCHAT_DNS_PROVIDER`).** The solver that publishes
-the challenge TXT is a seam (`dnsProvider`), so the wildcard works against more
+the challenge TXT is a seam (`dnsprovider.Provider`), so the wildcard works against more
 than one DNS API without changing anything else:
 
 - **DNSimple — the default.** Leave `LCHAT_DNS_PROVIDER` unset (or set it to

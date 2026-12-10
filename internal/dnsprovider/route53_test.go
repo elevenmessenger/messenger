@@ -1,4 +1,4 @@
-package main
+package dnsprovider
 
 import (
 	"context"
@@ -36,9 +36,9 @@ func TestRoute53Present(t *testing.T) {
 	fake := &fakeRoute53{hostedZones: []r53types.HostedZone{
 		{Name: aws.String("11ch.at."), Id: aws.String("/hostedzone/ZONEID")},
 	}}
-	r := &route53DNS{client: fake, zoneIDs: map[string]string{}}
+	r := &Route53{client: fake, zoneIDs: map[string]string{}}
 
-	cleanup, err := r.present(context.Background(), "11ch.at", "_acme-challenge", "tok-value")
+	cleanup, err := r.Present(context.Background(), "11ch.at", "_acme-challenge", "tok-value")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,9 +96,9 @@ func TestRoute53UpsertA(t *testing.T) {
 	fake := &fakeRoute53{hostedZones: []r53types.HostedZone{
 		{Name: aws.String("dev.11ch.at."), Id: aws.String("/hostedzone/DEV")},
 	}}
-	r := &route53DNS{client: fake, zoneIDs: map[string]string{}}
+	r := &Route53{client: fake, zoneIDs: map[string]string{}}
 
-	if err := r.upsertA(context.Background(), "dev.11ch.at", "8oe.dev.11ch.at", "157.180.123.183"); err != nil {
+	if err := r.UpsertA(context.Background(), "dev.11ch.at", "8oe.dev.11ch.at", "157.180.123.183"); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.changes) != 1 {
@@ -133,7 +133,7 @@ func TestRoute53HostedZoneMatch(t *testing.T) {
 		{Name: aws.String("11ch.at."), Id: aws.String("/hostedzone/PARENT")},
 		{Name: aws.String("dev.11ch.at."), Id: aws.String("/hostedzone/DEV")},
 	}}
-	r := &route53DNS{client: fake, zoneIDs: map[string]string{}}
+	r := &Route53{client: fake, zoneIDs: map[string]string{}}
 	id, err := r.hostedZoneID(context.Background(), "dev.11ch.at")
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestRoute53HostedZoneMatch(t *testing.T) {
 	}
 
 	// No authoritative zone for the name → a surfaced error, not a silent miss.
-	none := &route53DNS{client: &fakeRoute53{hostedZones: []r53types.HostedZone{
+	none := &Route53{client: &fakeRoute53{hostedZones: []r53types.HostedZone{
 		{Name: aws.String("other.example."), Id: aws.String("/hostedzone/X")},
 	}}, zoneIDs: map[string]string{}}
 	if _, err := none.hostedZoneID(context.Background(), "11ch.at"); err == nil {

@@ -1,4 +1,4 @@
-package main
+package certs
 
 import (
 	"fmt"
@@ -17,14 +17,14 @@ import (
 // is no parallel abstraction: an S3 backend is a drop-in behind this
 // constructor.
 
-// newCertCache returns the certificate cache selected by LCHAT_CERT_CACHE.
+// NewCache returns the certificate cache selected by LCHAT_CERT_CACHE.
 // Unset (or "dir") is today's on-disk layout — autocert.DirCache over dir,
 // cache keys as plain file names — byte-identical to what a box already has
 // at /data/acme, so an existing cache keeps working over a restart with no
 // migration. "s3" is reserved for the pooled-router backend; until it exists
 // it refuses to start, because failing loudly beats silently minting certs
 // into a local dir the rest of the pool can't see.
-func newCertCache(dir string) (autocert.Cache, error) {
+func NewCache(dir string) (autocert.Cache, error) {
 	switch backend := strings.TrimSpace(os.Getenv("LCHAT_CERT_CACHE")); backend {
 	case "", "dir":
 		return autocert.DirCache(dir), nil

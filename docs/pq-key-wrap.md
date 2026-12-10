@@ -210,7 +210,7 @@ matters "only at forgery time". If the advisory means 256-bit curves are
 weak *classically*, forgery time may be now. In order of urgency:
 
 - **TLS certificate keys.** The router's wildcard certificates use ECDSA
-  P-256 keys (`wildcard.go:234`, `:339`). A forged certificate serves
+  P-256 keys (`internal/certs/wildcard.go`). A forged certificate serves
   malicious JavaScript, which is total loss for web clients. Move the leaf
   keys to RSA-3072; the rest of the web PKI is outside our control.
 - **TLS key exchange.** TLS does not "only carry ciphertext", as this doc

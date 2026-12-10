@@ -68,6 +68,7 @@ import (
 	"strings"
 	"time"
 
+	"lchat/internal/dnsname"
 	"lchat/internal/registry"
 )
 
@@ -156,7 +157,7 @@ func (p meshRoutePayload) toLocalRoute() (registry.Route, error) {
 // address but performs TLS (and sends Host) as route.Host: a wildcard-covered
 // hostname the receiving box's wildcard manager hands back a valid cert for
 // regardless of whether that host is registered THERE yet (the "unknown
-// subdomain still completes TLS" property wildcard.go relies on). For a
+// subdomain still completes TLS" property internal/certs relies on). For a
 // DOMAIN-covered target that cert is the box's own wildcard, so TLS completes
 // exactly as before. Region replication (fanOutMeshRoute's union with the
 // route's home_region owners) can now also target a box whose per-country
@@ -562,7 +563,7 @@ func runMeshSeed(args []string) {
 	if peer == "" {
 		die("mesh-seed: usage: lchat mesh-seed [--env-file /data/router.env] [--region <cc>] [--prune] <peer-base-url>")
 	}
-	domains := splitDomains(os.Getenv("LCHAT_MESH_DOMAINS"))
+	domains := dnsname.SplitList(os.Getenv("LCHAT_MESH_DOMAINS"))
 	if len(domains) == 0 {
 		die("mesh-seed: LCHAT_MESH_DOMAINS must be set to the domains this seed covers")
 	}

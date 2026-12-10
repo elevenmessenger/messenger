@@ -74,6 +74,7 @@ import (
 	"time"
 
 	"lchat/internal/activator"
+	"lchat/internal/dnsname"
 	"lchat/internal/registry"
 )
 
@@ -162,7 +163,7 @@ func newMesh(self string, store meshStore, domains []string) *meshSvc {
 // codepaths. The mesh rides on the hibernation bucket, so it requires
 // LCHAT_HIBERNATE_BUCKET. It also requires LCHAT_MESH_DOMAINS (same
 // comma-list shape as LCHAT_WILDCARD_DOMAINS, parsed by the same
-// splitDomains): failing loudly here beats silently letting HRW "place" a
+// dnsname.SplitList): failing loudly here beats silently letting HRW "place" a
 // host onto a box that has no registry row for it (a 404, not a graceful
 // wake) or that could never get it a matching cert — see inScope. And
 // LCHAT_MESH_TOKEN, the shared secret every mesh member authenticates
@@ -180,7 +181,7 @@ func meshFromEnv(hc *hibernateConfig) (*meshSvc, error) {
 	if hc == nil {
 		return nil, errors.New("LCHAT_MESH_SELF set but LCHAT_HIBERNATE_BUCKET missing — the mesh rides on the hibernation bucket and only places hibernating instances")
 	}
-	domains := splitDomains(os.Getenv("LCHAT_MESH_DOMAINS"))
+	domains := dnsname.SplitList(os.Getenv("LCHAT_MESH_DOMAINS"))
 	if len(domains) == 0 {
 		return nil, errors.New("LCHAT_MESH_SELF set but LCHAT_MESH_DOMAINS missing — mesh placement needs an explicit domain allowlist so HRW never assigns a host to a box that has no registry row for it or can't obtain it a matching cert; set it to the domains every mesh member can serve (typically the same value as LCHAT_WILDCARD_DOMAINS)")
 	}

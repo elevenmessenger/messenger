@@ -209,8 +209,10 @@ in, so deploy is one file (no cgo).
   `internal/fetch` (the fetch service), `internal/ratelimit` (the per-key
   token bucket), `internal/links` (the links redirector and short invite
   links), `internal/aasa` (the Apple app ids), `internal/registry` (the
-  router's route table) and `internal/release` (release channels, the
-  signed manifest, the bake window).
+  router's route table), `internal/release` (release channels, the
+  signed manifest, the bake window), `internal/certs` (the DNS-01 wildcard
+  and the cert cache) and `internal/dnsprovider` (DNSimple and Route53
+  record writers).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as

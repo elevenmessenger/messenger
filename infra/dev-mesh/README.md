@@ -17,7 +17,7 @@ zone in the dev AWS account, NS-delegated from DNSimple (`dns.tf`). That is the
 region-neutral base domain for multi-edge Phase 1 — new spaces mint as
 `<sqid>.dev.11ch.at` and both boxes obtain the `*.dev.11ch.at` wildcard cert
 over Route53 DNS-01 with their AWS role/user, no DNS token on a box
-(`route53dns.go`, `LCHAT_DNS_PROVIDER=route53`). The per-country
+(`internal/dnsprovider/route53.go`, `LCHAT_DNS_PROVIDER=route53`). The per-country
 `*.ie.dev` / `*.fi.dev` wildcards moved into this zone too (the delegation makes
 DNSimple non-authoritative below `dev.11ch.at`). DNSimple keeps only the `dev`
 NS delegation and the `home.dev.elevenmessenger.com` A record. Cutover +
