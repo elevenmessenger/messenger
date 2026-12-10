@@ -170,7 +170,7 @@ bots)
   # (AGENTS.md, bots: "the server process never holds a bot key"). One
   # sidecar per space, named for the space's first label; each bot derives
   # its space URL, session paths (its own replicated DB) and invite keys from
-  # that name (botsidecar.go). Needs the space's admin token in
+  # that name (internal/bot/sidecar_carlos.go). Needs the space's admin token in
   # LCHAT_ADMIN_TOKEN (it mints the invites); ANTHROPIC_API_KEY, if set,
   # lands in the bots app's bundle.
   #

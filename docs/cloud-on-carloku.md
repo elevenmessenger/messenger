@@ -228,7 +228,7 @@ space on Carloku has no controld, so the work splits differently:
    happens on the router-box path, where controld mints its own).
 2. **Cloud seals it into the bots app's default bundle** as
    `LCHAT_ELEVEN_INVITE_<LABEL>`: the name a sidecar of that app reads for
-   its own space (`botsidecar.go`). That bundle is read by bot sidecars
+   its own space (`internal/bot/sidecar_carlos.go`). That bundle is read by bot sidecars
    only, and holds the `ANTHROPIC_API_KEY`, which cloud never reads, writes
    or holds. Every write to it restarts the app's sidecars (the same as
    `ops carloku bots`).

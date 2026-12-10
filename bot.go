@@ -1,19 +1,13 @@
 package main
 
 import (
-	"bytes"
-	"crypto/rand"
-	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
-	"lchat/internal/e2ee"
+	"lchat/internal/bot"
 	"lchat/internal/registry"
 )
 
@@ -25,21 +19,6 @@ import (
 // do it, never a registry column that could drift from what's staged.
 func botEnvPath(host string) string    { return filepath.Join(instanceDataDir, host+"-bot.env") }
 func botSessionDir(host string) string { return filepath.Join(instanceDataDir, host+"-bot") }
-
-// botIdentitySpec is one identity a sidecar hosts: which env vars carry its
-// invite + session path, and the catalog metadata its agent invite is minted
-// with. The stock identity is catalog-available so Eleven's roster baseline
-// sees the joined members (docs/bots.md). Eleven is the only one now: the
-// Announcer is retired (the server announces its own release notes,
-// announce.go), and so is Claude (Eleven answers general questions too).
-type botIdentitySpec struct {
-	inviteVar, sessionVar, sessionFile, label, desc string
-}
-
-var elevenIdentity = botIdentitySpec{
-	"LCHAT_ELEVEN_INVITE", "LCHAT_ELEVEN_SESSION", "eleven-session.json",
-	"Eleven", "Your guide to the app — I welcome new members.",
-}
 
 // botMintBase resolves the URL invites are minted against — a var so tests
 // can point a fake host at an httptest instance.
@@ -54,7 +33,7 @@ var botMintBase = func(host string) string { return "https://" + host }
 // seconds). Idempotent by env-file existence: a host with a staged bot env is
 // left exactly as it is. Shared by `lchat add-bot` and controld's attach-bot
 // endpoint (#858 — the AI opt-in's provisioner).
-func attachBot(host string, hibernating bool, identities []botIdentitySpec, apiKey, model, unitPrefix string) (string, error) {
+func attachBot(host string, hibernating bool, identities []bot.IdentitySpec, apiKey, model, unitPrefix string) (string, error) {
 	envPath := botEnvPath(host)
 	if _, err := os.Stat(envPath); err == nil {
 		return "already staged", nil
@@ -78,12 +57,12 @@ func attachBot(host string, hibernating bool, identities []botIdentitySpec, apiK
 		botEnv["LCHAT_MODEL"] = model
 	}
 	for _, id := range identities {
-		t, err := mintAgentInvite(base, admin, id.label, id.desc, model)
+		t, err := bot.MintAgentInvite(base, admin, id.Label, id.Desc, model)
 		if err != nil {
-			return "", fmt.Errorf("mint %s invite: %w", id.label, err)
+			return "", fmt.Errorf("mint %s invite: %w", id.Label, err)
 		}
-		botEnv[id.inviteVar] = t
-		botEnv[id.sessionVar] = filepath.Join(sessionDir, id.sessionFile)
+		botEnv[id.InviteVar] = t
+		botEnv[id.SessionVar] = filepath.Join(sessionDir, id.SessionFile)
 	}
 
 	// Persistent per-instance session dir + the sidecar's EnvironmentFile (0600 —
@@ -144,7 +123,7 @@ func runAddBot(args []string) {
 		die("add-bot: %q is not a messenger instance (run add-instance first)", host)
 	}
 
-	msg, err := attachBot(host, rt.Hibernate, []botIdentitySpec{elevenIdentity}, apiKey, *model, *botUnit)
+	msg, err := attachBot(host, rt.Hibernate, []bot.IdentitySpec{bot.ElevenIdentity}, apiKey, *model, *botUnit)
 	if err != nil {
 		die("add-bot: %v", err)
 	}
@@ -155,54 +134,4 @@ func runAddBot(args []string) {
 			"        slash commands); add ANTHROPIC_API_KEY to %s and restart %s for AI replies\n", botEnvPath(host), unit)
 	}
 	fmt.Printf("  logs: journalctl -u %s -f\n", unit)
-}
-
-// mintAgentInvite mints one agent invite via the instance's admin API and
-// returns the bare invite secret T (the sidecar's LCHAT_*_INVITE). The secret
-// never reaches the server — only the id + claim hash derived from it do,
-// via the same HKDF walk (e2ee.DeriveInvite) the claiming sidecar runs, which
-// is what keeps the two sides' crypto from diverging now that no shared
-// crypto.js sits between them.
-func mintAgentInvite(base, admin, label, desc, model string) (string, error) {
-	raw := make([]byte, 16) // matches web/static/crypto.js randomSecret()
-	if _, err := rand.Read(raw); err != nil {
-		return "", err
-	}
-	t := e2ee.B64uEncode(raw)
-	inv, err := e2ee.DeriveInvite(t)
-	if err != nil {
-		return "", err
-	}
-	body, err := json.Marshal(map[string]any{
-		"label":      label,
-		"id":         inv.ID,
-		"wrapped":    "", // fresh-identity invite: the sidecar generates its own keypair
-		"claim_hash": inv.ClaimHash,
-		"agent":      true,
-		// In the Helpers catalog, so Eleven's roster baseline sees members.
-		"available_to_members": true,
-		"description":          desc,
-		"model":                model,
-		"listen":               "mention",
-	})
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequest("POST", base+"/api/admin/key-invites", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+admin)
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", fmt.Errorf("POST /api/admin/key-invites: HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(detail)))
-	}
-	return t, nil
 }

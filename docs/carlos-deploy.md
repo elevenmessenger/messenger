@@ -60,7 +60,7 @@ ships stdout to the console) — take a space over by seeding
 token in `LCHAT_ADMIN_TOKEN`). The bots app's config bundle is read only by
 bot sidecars, so the `ANTHROPIC_API_KEY` and the one-time invites never reach
 a chat server. Each sidecar is named for its space's first label and works
-out the rest itself (`botsidecar.go`): its space URL from `LCHAT_SPACE_DOMAIN`,
+out the rest itself (`internal/bot/sidecar_carlos.go`): its space URL from `LCHAT_SPACE_DOMAIN`,
 its session in its own replicated database (`<db>#Eleven`), and its invite from
 `LCHAT_ELEVEN_INVITE_<LABEL>` (unset once claimed). 🤖 A `#Claude` session in
 that database, from before the Claude bot was retired, is no longer opened

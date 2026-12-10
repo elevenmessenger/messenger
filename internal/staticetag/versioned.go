@@ -24,6 +24,7 @@
 //     such a file: index.html loads it directly and shell.js imports it.
 //   - A browser without import maps resolves every "/static/…" specifier
 //     to /static/, exactly as before, so it just keeps today's behaviour.
+
 package staticetag
 
 import (

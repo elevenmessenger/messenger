@@ -52,7 +52,7 @@ delete is author-or-owner-or-admin (moderation without readability).
 ## Who runs it: the charter host
 
 One identity in the existing sidecar — **Eleven** when present, elected in
-`botcmd.go` — is the **charter host** (`Runtime.Charters`). It:
+`internal/bot/cmd.go` — is the **charter host** (`Runtime.Charters`). It:
 
 - decrypts and validates every stored charter (`internal/bot/charter.go`;
   fail closed per charter — a corrupt row never kills the rest);

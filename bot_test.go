@@ -9,19 +9,19 @@ import (
 )
 
 // The zero-touch provisioning chain end-to-end against the real router:
-// mintAgentInvite (the Go port of agent/mint-invite.mjs, #856) mints an agent
+// bot.MintAgentInvite (the Go port of agent/mint-invite.mjs, #856) mints an agent
 // invite via the admin API, and bot.EnsureSession (#806) redeems it and
 // persists a session — the exact pair add-bot and the activator co-spawn rely
 // on. If either side's HKDF walk drifted, the claim would fail here.
 func TestMintAgentInviteThenSelfProvision(t *testing.T) {
 	ts, s := newTestServer(t)
 
-	secret, err := mintAgentInvite(ts.URL, "admintok", "Eleven", "Your guide to the app.", "")
+	secret, err := bot.MintAgentInvite(ts.URL, "admintok", "Eleven", "Your guide to the app.", "")
 	if err != nil {
-		t.Fatalf("mintAgentInvite: %v", err)
+		t.Fatalf("MintAgentInvite: %v", err)
 	}
 	if secret == "" {
-		t.Fatal("mintAgentInvite returned an empty secret")
+		t.Fatal("MintAgentInvite returned an empty secret")
 	}
 	// The server must hold only the derived id, never the secret itself.
 	inv, err := e2ee.DeriveInvite(secret)
@@ -55,7 +55,7 @@ func TestMintAgentInviteRespectsBotsGate(t *testing.T) {
 	if err := s.db.setBotsEnabled(false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mintAgentInvite(ts.URL, "admintok", "Eleven", "", ""); err == nil {
+	if _, err := bot.MintAgentInvite(ts.URL, "admintok", "Eleven", "", ""); err == nil {
 		t.Fatal("expected the bots-off gate to reject the mint")
 	}
 }

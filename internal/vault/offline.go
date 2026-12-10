@@ -6,6 +6,7 @@
 // crypto was client-side to begin with: the DB holds only ciphertext rows plus
 // the member's WRAPPED thread key, and this reader supplies the member's
 // private key from their local session file.
+
 package vault
 
 import (

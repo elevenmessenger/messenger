@@ -31,11 +31,14 @@ import (
 	"unicode/utf8"
 
 	"lchat/internal/aasa"
+	"lchat/internal/agents"
 	"lchat/internal/apns"
+	"lchat/internal/bot"
 	"lchat/internal/buildinfo"
 	"lchat/internal/cloud"
 	"lchat/internal/envvar"
 	"lchat/internal/fetch"
+	"lchat/internal/hooks"
 	"lchat/internal/httpjson"
 	"lchat/internal/links"
 	"lchat/internal/listener"
@@ -211,10 +214,10 @@ func main() {
 			runAddBot(os.Args[2:])
 			return
 		case "bot":
-			runBotCmd(os.Args[2:])
+			bot.RunCmd(os.Args[2:])
 			return
 		case "agents":
-			runAgentsCmd(os.Args[2:])
+			agents.RunCmd(os.Args[2:])
 			return
 		// `sidecar` is `bot` under the platform-neutral name. A CARLOS box
 		// spawns a host's sidecar as `<binary> sidecar run` unless the sidecar
@@ -223,13 +226,13 @@ func main() {
 		// path can strand a space without its bots. `bot` stays the name in
 		// our own docs, units and activator.
 		case "sidecar":
-			runBotCmd(os.Args[2:])
+			bot.RunCmd(os.Args[2:])
 			return
 		case "add-hooks":
 			runAddHooks(os.Args[2:])
 			return
 		case "hooks":
-			runHooksCmd(os.Args[2:])
+			hooks.RunCmd(os.Args[2:])
 			return
 		case "links":
 			links.RunCmd(os.Args[2:])
@@ -1109,11 +1112,10 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 // AES-GCM-encrypted ciphertext blob, and we store + broadcast + push it. It lets
 // bots, cron jobs and webhooks post without holding a WebSocket open.
 //
-// The end-to-end property is preserved precisely because the caller encrypts:
-// the group key never reaches the server, and (as everywhere else) we store only
-// the opaque blob and the author's hashed token — never plaintext. The companion
-// `lchat-post` helper turns plaintext into the blob in the *caller's* trust
-// domain.
+// The end-to-end property holds precisely because the caller encrypts: the
+// group key never reaches the server, and (as everywhere else) we store only
+// the opaque blob and the author's hashed token — never plaintext. The
+// `lchat-post` helper makes the blob in the *caller's* trust domain.
 func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
@@ -2769,8 +2771,7 @@ func (s *Server) getBlocks(w http.ResponseWriter, r *http.Request) {
 // postBlock blocks a member (issue #578): records the no-new-contact rule and
 // ends any existing DM with them (the closed-DM machinery, so message/edit/
 // typing refusals and the closed banner all follow). The blocked party is
-// never told — they see the same silence and generic refusals a closed DM
-// door produces.
+// never told: they see the silence and generic refusals a closed DM gives.
 func (s *Server) postBlock(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token  string `json:"token"`
@@ -4674,10 +4675,9 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		// An explicit enable asks the provisioner to make sure this space's
 		// sidecar exists (#858) — from ANY admin surface (setup flow, admin
-		// console, Admin app), so the toggle and the provisioning can't
-		// drift. Async and best-effort: idempotent end to end, no-op on
-		// self-hosted instances (no meter env), and a lost signal is
-		// re-sent by the next flip.
+		// console, Admin app), so toggle and provisioning can't drift. Async
+		// and best-effort: idempotent, a no-op on self-hosted instances (no
+		// meter env), and a lost signal is re-sent by the next flip.
 		if *body.AIEnabled && !wasExplicitlyOn {
 			go s.signalAIOptIn()
 		}
