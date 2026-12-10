@@ -75,7 +75,7 @@ ordinary thread machinery, gated by the (now implicit) membership check.
 `POST /api/threads` refuses `kind:"space"`, and the rename/avatar endpoints
 refuse the space thread (it renders nowhere — implicit membership must not
 open a scribble surface). The one space thread is minted only through the
-endpoint above. Server code: `spacethread.go`; tests: `spacethread_test.go`.
+endpoint above. Server code: `internal/messenger/spacethread.go`; tests: `internal/messenger/spacethread_test.go`.
 
 ## Client model
 

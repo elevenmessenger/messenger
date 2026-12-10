@@ -5,7 +5,7 @@
 //
 // The welcome loop needs to see members it shares no thread with, which is why
 // vetted bots (agent + available_to_members) read the full joined roster — see
-// getRoster in main.go. First run baselines silently: existing members are
+// getRoster in internal/messenger/server.go. First run baselines silently: existing members are
 // marked welcomed without being messaged, so rolling Eleven out to a lived-in
 // instance doesn't spam everyone. State lives next to its session on /data.
 //

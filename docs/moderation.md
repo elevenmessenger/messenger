@@ -160,5 +160,5 @@ profile and should be scheduled together.
   blobs to moderators too, letting them warn/remove-from-thread but not
   remove-from-space/ban, and deciding whether members can see who moderates.
   Its own issue when wanted.
-- **Brake ceilings are constants** (ratelimit.go), far above human pace. Make
+- **Brake ceilings are constants** (internal/messenger/ratelimit.go), far above human pace. Make
   them per-space config only if a real space actually needs different ones.

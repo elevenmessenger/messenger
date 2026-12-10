@@ -6,7 +6,7 @@ repo; everything is provisioned over the real protocol).
 ## Build + run
 
 ```sh
-go build -o /tmp/lchat .
+go build -o /tmp/lchat ./cmd/lchat
 LCHAT_ADMIN_TOKEN=verifytok LCHAT_DB=/tmp/verify.db ADDR=127.0.0.1:18711 /tmp/lchat &
 ```
 

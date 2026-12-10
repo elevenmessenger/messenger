@@ -25,7 +25,7 @@ keep. Two halves, one store:
 
 ## Where it lives (the trust model)
 
-The `"memory"` slot of the **DM thread's state store** (`miniapps.go` —
+The `"memory"` slot of the **DM thread's state store** (`internal/messenger/miniapps.go` —
 `GET/PUT /api/threads/{id}/state`, optimistic versioning), encrypted under
 the **DM's thread key**. That one choice does the heavy lifting:
 

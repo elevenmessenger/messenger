@@ -61,7 +61,7 @@ validate_go() {
   if ! command -v go >/dev/null 2>&1; then skip "go not installed"; return; fi
   run "build (all packages)" go build ./...
   # vet is advisory here: the tree carries a pre-existing finding in
-  # checkpoint_test.go, so a failure must not mask a real regression elsewhere.
+  # internal/messenger/checkpoint_test.go, so a failure must not mask a real regression elsewhere.
   # Shown, not counted.
   if go vet ./... >/dev/null 2>&1; then
     ok "vet"

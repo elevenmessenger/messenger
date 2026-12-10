@@ -5,7 +5,7 @@ the design note; the code is the source of truth.
 
 ## The problem
 
-Native iOS push (`apns.go`) needs Apple's `.p8` signing key. Every lchat
+Native iOS push (`internal/messenger/apns.go`) needs Apple's `.p8` signing key. Every lchat
 instance pushes to the **same** Apple app (`com.elevenmessenger.messenger`) via
 the **same** team's key, so `deploy/miren.sh` used to copy that `.p8` into
 **every** instance's env. Two consequences:
@@ -29,7 +29,7 @@ instance ──(Bearer instance-token)──▶ push.elevenmessenger.com ──(
                thread, blob=ciphertext}       signs per request)                  ciphertext)
 ```
 
-The messenger picks its transport from env (`newAPNsClient`, `apns.go`), relay
+The messenger picks its transport from env (`newAPNsClient`, `internal/messenger/apns.go`), relay
 first: `LCHAT_PUSH_RELAY_URL` + `LCHAT_PUSH_RELAY_TOKEN` → relay mode;
 `LCHAT_APNS_*` → direct mode (legacy, `.p8` on the box); neither → disabled.
 Relay-wins lets an instance migrate in two steps — add the relay vars, then drop

@@ -55,7 +55,7 @@
 	     domain set as iOS (LChat.entitlements — Apple's rule: every domain
 	     named in the shipped binary, so custom domains keep the web join page
 	     + its "Open in the app" button). Inert until the server half deploys:
-	     the AASA names the Mac app id since PR #1383 (main.go serveAASA). -->
+	     the AASA names the Mac app id since PR #1383 (internal/messenger/server.go serveAASA). -->
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:*.elevenmessenger.com</string>

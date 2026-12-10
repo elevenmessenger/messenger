@@ -115,7 +115,7 @@ async function main() {
   const workDir = mkdtempSync(path.join(tmpdir(), "lchat-dev-bot-"));
   const binPath = path.join(workDir, "lchat");
   log("building lchat from this checkout...");
-  execFileSync("go", ["build", "-o", binPath, "."], { cwd: REPO_ROOT, stdio: "inherit" });
+  execFileSync("go", ["build", "-o", binPath, "./cmd/lchat"], { cwd: REPO_ROOT, stdio: "inherit" });
 
   let cleaned = false;
   let bot;

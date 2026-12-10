@@ -44,7 +44,7 @@ variables in that bundle:
 
 | Variable | From `cloud.db` | Read by |
 |---|---|---|
-| `LCHAT_ENTITLEMENT` | `entitlement` | the space at start (`main.go`) |
+| `LCHAT_ENTITLEMENT` | `entitlement` | the space at start (`internal/messenger/server.go`) |
 | `LCHAT_BLOB_QUOTA_BYTES` | the storage cap (`capFor`) | the space at start |
 | `LCHAT_PAID_SEATS` | `seats` (0 or absent on a flat tier) | the space at start; join links cap instant joins at it |
 
@@ -217,7 +217,7 @@ its meter token (`POST /api/ai-optin`, #858). On the router box cloud asked
 controld, which minted the bot's invite with the space's admin token. A
 space on Carloku has no controld, so the work splits differently:
 
-1. **The space mints its own Eleven invite** (`usage.go`
+1. **The space mints its own Eleven invite** (`internal/messenger/usage.go`
    `signalAIOptIn`): an agent member labelled Eleven with Eleven's catalog
    entry and a fresh-identity invite (nothing wrapped in it; the bot makes
    its own keypair when it claims). It sends the invite's secret in the

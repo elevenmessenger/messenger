@@ -177,7 +177,7 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 				return
 			}
 			// An op result rides inside ONE encrypted message (64 KB blob cap,
-			// hub.go), so cap what one op can push into a thread. Truncating
+			// internal/messenger/hub.go), so cap what one op can push into a thread. Truncating
 			// would hand the app broken JSON — refuse honestly instead; ops
 			// bound their responses with the manifest's `pick` projection.
 			if len(data) > maxOpResultBytes {

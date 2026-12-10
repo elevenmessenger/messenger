@@ -30,7 +30,7 @@ commerce config.
 ## Roles are not tiers
 
 The roster already has `users.role` (`member`/`admin`), and its migration
-carries a deliberate invariant (`db.go`): *"Authorisation only — a role
+carries a deliberate invariant (`internal/messenger/db.go`): *"Authorisation only — a role
 grants no key material."* Keep that.
 
 | | **Roles** (exist today) | **Tiers** (new) |
@@ -83,7 +83,7 @@ A **tier** generalises the instance key: a named key, wrapped to each
   (member ↔ tier, plus how they got it and until when — see grace, below).
 - **Tier keys** reuse the instance-key machinery verbatim: one wrapped blob
   per entitled member, granted by an online key-holder's client when the
-  server prods it (the `instance_key_granted` pattern in `main.go`). Same
+  server prods it (the `instance_key_granted` pattern in `internal/messenger/server.go`). Same
   "waiting for your key" UX when no holder is online; the bot sidecar can
   act as an always-on key steward where the admin has one (same scoped,
   disclosed trust choice as adding a bot to a thread — `docs/bots.md`).
@@ -243,7 +243,7 @@ the hub; a self-hosted instance simply doesn't offer it.
 > **Status (2026-07): 1–5 SHIPPED.** Open groups, default groups, tiers
 > ("access levels"), level-gated groups, cohort invites, and the visibility
 > policy are on main and in production. **Stripe Connect member subscriptions
-> (5) are built** (`subscriptions.go`): the entitlement engine on `user_tiers`,
+> (5) are built** (`internal/messenger/subscriptions.go`): the entitlement engine on `user_tiers`,
 > the `PayProvider` seam + `stripeConnect` (10% application fee, hand-rolled
 > like `internal/cloud/billing.go`), member subscribe/change/cancel/portal + the Membership
 > UI, admin price + account linking, the webhook, and the 30-day grace→revoke

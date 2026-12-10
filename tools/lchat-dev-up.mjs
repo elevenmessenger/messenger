@@ -405,7 +405,7 @@ async function main() {
   process.on("exit", cleanup);
 
   log("building lchat from this checkout...");
-  execFileSync("go", ["build", "-o", binPath, "."], { cwd: REPO_ROOT, stdio: "inherit" });
+  execFileSync("go", ["build", "-o", binPath, "./cmd/lchat"], { cwd: REPO_ROOT, stdio: "inherit" });
 
   log(`starting server on ${base} (db ${path.basename(dbPath)})...`);
   server = spawn(binPath, [], {

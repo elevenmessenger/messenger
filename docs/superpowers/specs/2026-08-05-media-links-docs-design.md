@@ -11,7 +11,7 @@ Status: approved design (Paul, 2026-08-05). Implementation plan to follow.
 
 The server has **zero** metadata distinguishing a message with attachments or
 links — message rows are `{id, created_at, blob}` and the blob is AES-GCM
-ciphertext (`db.go` `Message`). `blobs.thread_id` exists only for GC and can't
+ciphertext (`internal/messenger/db.go` `Message`). `blobs.thread_id` exists only for GC and can't
 be joined back to a message. So this feature is **fully client-side over
 decrypted payloads**, and requires **no server changes at all**:
 

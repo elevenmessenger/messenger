@@ -20,7 +20,7 @@ in a bucket).
 
 ## Inventory: what an instance stores in plaintext today
 
-Four buckets, audited against `db.go`'s schema + every `config` key (2026-07-11).
+Four buckets, audited against `internal/messenger/db.go`'s schema + every `config` key (2026-07-11).
 
 ### 1. Genuine leftovers (fix outright)
 
@@ -138,7 +138,7 @@ support has shipped) — so the fleet is safe at every intermediate point.
 
 ### Server changes (verified narrow)
 
-- `__GROUP_NAME__` page substitution (`main.go:609`) falls back to the
+- `__GROUP_NAME__` page substitution (`internal/messenger/server.go:609`) falls back to the
   generic product name when sealed; the client fills after decrypting.
 - The public meta endpoint and `GET /api/key-invite/{id}` serve
   `branding_blob`/`branding_salt` instead of plaintext fields when sealed.

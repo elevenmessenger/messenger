@@ -30,7 +30,7 @@ var botMintBase = func(host string) string { return "https://" + host }
 
 // mintAgentInvite is bot.MintAgentInvite behind a seam, so attachBot's tests
 // can count mints without a live instance. The mint itself is tested against
-// a real instance in the root package (bot_test.go).
+// a real instance in internal/messenger (bot_test.go).
 var mintAgentInvite = bot.MintAgentInvite
 
 // attachBot stands a sidecar up for an instance: mint one agent invite per

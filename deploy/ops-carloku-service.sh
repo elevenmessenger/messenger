@@ -158,16 +158,16 @@ done
 #   LOSES      what a freeze-style rollback leaves behind on Carloku
 DBFILE="$SVC.db" WILD="" CONF="" RECORD_ONLY="" SCHED="" SINGLETON="" REQUIRE="" LOSES=""
 case "$SVC" in
-  links)   APP=eleven-links;   PKG=.;        MODE=links; NAMES="11ch.at";                     UNIT=lchat-links;   NOTE="";               SEED="";    STYLE=overlap ;;
-  fetch)   APP=eleven-fetch;   PKG=.;        MODE=fetch; NAMES="fetch.11ch.at";               UNIT=lchat-fetch;   NOTE="$BW_ITEM_FETCH_ENV"; SEED=yes;   STYLE=overlap ;;
-  push)    APP=eleven-push;    PKG=./push;   MODE="";    NAMES="push.elevenmessenger.com";    UNIT=lchat-push;    NOTE="$BW_ITEM_PUSH_ENV"; SEED=yes; STYLE=overlap ;;
-  connect) APP=eleven-connect; PKG=./broker; MODE="";    NAMES="connect.elevenmessenger.com"; UNIT=lchat-connect; NOTE="$BW_ITEM_CONNECT_ENV"; SEED=yes;   STYLE=overlap ;;
-  home)    APP=eleven-home;    PKG=./home;   MODE="";    NAMES="home.elevenmessenger.com";    UNIT=lchat-home;    NOTE="$BW_ITEM_HOME_ENV"; SEED=yes; STYLE=freeze
+  links)   APP=eleven-links;   PKG=./cmd/lchat; MODE=links; NAMES="11ch.at";                     UNIT=lchat-links;   NOTE="";               SEED="";    STYLE=overlap ;;
+  fetch)   APP=eleven-fetch;   PKG=./cmd/lchat; MODE=fetch; NAMES="fetch.11ch.at";               UNIT=lchat-fetch;   NOTE="$BW_ITEM_FETCH_ENV"; SEED=yes;   STYLE=overlap ;;
+  push)    APP=eleven-push;    PKG=./push;      MODE="";    NAMES="push.elevenmessenger.com";    UNIT=lchat-push;    NOTE="$BW_ITEM_PUSH_ENV"; SEED=yes; STYLE=overlap ;;
+  connect) APP=eleven-connect; PKG=./broker;    MODE="";    NAMES="connect.elevenmessenger.com"; UNIT=lchat-connect; NOTE="$BW_ITEM_CONNECT_ENV"; SEED=yes;   STYLE=overlap ;;
+  home)    APP=eleven-home;    PKG=./home;      MODE="";    NAMES="home.elevenmessenger.com";    UNIT=lchat-home;    NOTE="$BW_ITEM_HOME_ENV"; SEED=yes; STYLE=freeze
            LOSES="accounts, passkeys, backups" ;;
   # The relay domain goes first, so a tunnel minted on the new gateway is
   # reachable before clients are sent there; elevenbox's --max-relays 20
   # beta cap (a unit drop-in there) rides along as env.
-  tunnel)  APP=eleven-tunnel;  PKG=.;        MODE=tunnel; NAMES="11relay.com tunnel.11ch.at"; UNIT=lchat-tunnel; NOTE="";             SEED=yes;   STYLE=overlap
+  tunnel)  APP=eleven-tunnel;  PKG=./cmd/lchat; MODE=tunnel; NAMES="11relay.com tunnel.11ch.at"; UNIT=lchat-tunnel; NOTE="";             SEED=yes;   STYLE=overlap
            DBFILE=tunnel-claims.db; WILD="11relay.com"; RECORD_ONLY=yes
            CONF="LCHAT_TUNNEL_ROUTES=catchall LCHAT_TUNNEL_HOST=tunnel.11ch.at LCHAT_TUNNEL_DOMAIN=11relay.com LCHAT_TUNNEL_RELAY_DOMAIN=11relay.com LCHAT_TUNNEL_MAX_RELAYS=20" ;;
   # Freeze: the ledger and Stripe's webhook writes must not split; Stripe
@@ -177,7 +177,7 @@ case "$SVC" in
   # webhooks, the checkout pages' CORS fetches), so a challenge page could
   # only ever break a caller; cloud's own tokens, signatures and proof-of-work
   # are its gate.
-  cloud)   APP=eleven-cloud;   PKG=.;        MODE=cloud; NAMES="cloud.elevenmessenger.com";   UNIT=lchat-cloud;   NOTE="$BW_ITEM_CLOUD_ENV"; SEED=yes; STYLE=freeze
+  cloud)   APP=eleven-cloud;   PKG=./cmd/lchat; MODE=cloud; NAMES="cloud.elevenmessenger.com";   UNIT=lchat-cloud;   NOTE="$BW_ITEM_CLOUD_ENV"; SEED=yes; STYLE=freeze
            SCHED="reap:6h meter:6h demo:1h"; SINGLETON=yes; RECORD_ONLY=yes
            REQUIRE="LCHAT_ADMIN_TOKEN LCHAT_CARLOKU_TOKEN LCHAT_CARLOKU_PROVISION_TOKEN"
            LOSES="spaces created or reaped, plan changes, Stripe webhook updates, caller tokens; a space created since keeps running on Carloku with no ledger row on $BOX" ;;

@@ -26,7 +26,7 @@ instance key — reads it and is never asked.
 
 ### Why not the connected-services store?
 
-Because it solves a different problem. `connected.go` holds one blob per
+Because it solves a different problem. `internal/messenger/connected.go` holds one blob per
 `(member, service)`, sealed to **that member's own public key**, and exists for
 exactly one reason: to keep a credential secret *from other members* — "my
 GitHub token is mine." Remove that requirement and the store's reason for
@@ -74,7 +74,7 @@ This is the half with real difficulty, and it is unchanged by the above.
 A member app **cannot fetch**. Not "shouldn't" — cannot, walled twice:
 
 - its own document is `default-src 'none'; … connect-src 'none'`
-  (`memberapps.go:263`), with a **hash-pinned** `script-src` (a nonce would be
+  (`internal/messenger/memberapps.go:263`), with a **hash-pinned** `script-src` (a nonce would be
   readable by same-document JS and could bypass the host allowlist);
 - the frame's `ctx` is built from scratch and has **no `host`**
   (`sandbox-frame.js:468`); the init message carries only
@@ -116,10 +116,10 @@ anything).
 
 The space thread's key rides `open_key`, wrapped under that same instance key. So
 a sidecar is **cryptographically capable** of reading the space fold. It is
-excluded by *policy*, not by a wall: `spacethread.go:60` gates on
+excluded by *policy*, not by a wall: `internal/messenger/spacethread.go:60` gates on
 `isAgent(uid) && !threadMember(id, uid)` — an agent with an explicit membership
 row **passes today**, and gets `open_key` from the existing endpoint with no new
-server code. (Agents still can't *mint* the thread — `spacethread.go:115` — since
+server code. (Agents still can't *mint* the thread — `internal/messenger/spacethread.go:115` — since
 the creator necessarily knows the key it wraps.)
 
 That is the path `docs/space-apps.md` already anticipated:
@@ -183,7 +183,7 @@ host — that remains impossible by construction, which is the point.
 
 Worth saying plainly, because it motivated this and then turns out to be
 atypical: gif's fetch is **client-side** (browser → `*.giphy.com`, CSP-pinned at
-`main.go:710`), not sidecar-side. It needs no grant, no sidecar, and no op
+`internal/messenger/server.go:710`), not sidecar-side. It needs no grant, no sidecar, and no op
 manifest. It is a compiled-in trusted app reading a public client id.
 
 So gif was fixed by the fold alone, and that half is **built**: `places:
@@ -260,7 +260,7 @@ filter on an app-level `render`, and gif has none (its `render` is the *panel's*
    acceptable? It is the crux of the use-path and the one genuinely new trust
    claim here.
 3. **The bot-in-the-space-thread opt-in (Path B).** The server already permits it
-   (`spacethread.go:60`); what's missing is the disclosure flow and its blast
+   (`internal/messenger/spacethread.go:60`); what's missing is the disclosure flow and its blast
    radius, since a bot in the space thread reads *every* space app's data, not
    just the credential that motivated it. This — not key delivery — is what
    autonomous scheduled apps actually wait on.

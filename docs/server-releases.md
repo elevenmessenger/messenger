@@ -203,7 +203,7 @@ The mechanics (`internal/release/bake.go`):
   "auto-installs after a N-hour safety hold".
 - **Detection inside the window** is what makes the hold worth anything: each
   instance's own 6-hourly feed check pushes the space's admins when its
-  channel head *changes* (`releasealert.go`) — the alert fires on observation
+  channel head *changes* (`internal/messenger/releasealert.go`) — the alert fires on observation
   of the feed, out-of-band from the signing key, so a rogue publish can't be
   quiet. edge sightings stay silent (its riders are the operators doing the
   publishing; the post-install changelog banner covers arrival).

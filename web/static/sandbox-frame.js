@@ -1,6 +1,6 @@
 // sandbox-frame.js — the runtime INSIDE the member-app sandbox frame.
 //
-// This file is served inlined into GET /app-sandbox (memberapps.go), the page
+// This file is served inlined into GET /app-sandbox (internal/messenger/memberapps.go), the page
 // the chat shell embeds as <iframe sandbox="allow-scripts"> to run a
 // member-built app. Everything in this document is untrusted-by-construction:
 // the frame has an OPAQUE origin (no cookies, storage, or parent DOM) and a
@@ -52,7 +52,7 @@
 // (tests) this import resolves normally; in the browser the /app-sandbox
 // handler BUNDLES format.js ahead of this file (stripping this line), so the
 // names below resolve to format.js's own top-level definitions in the one
-// inlined module. See memberapps.go serveAppSandbox + sandboxBundle.
+// inlined module. See internal/messenger/memberapps.go serveAppSandbox + sandboxBundle.
 import {
   tokenizeText,
   richTokens,

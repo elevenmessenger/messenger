@@ -5,7 +5,7 @@ import XCTest
 // (wire formats are exactly where a re-implementation lies). Skipped unless the
 // env points at one — run locally with:
 //
-//   go build -o /tmp/lchat-itest . && LCHAT_ADMIN_TOKEN=itest-token \
+//   go build -o /tmp/lchat-itest ./cmd/lchat && LCHAT_ADMIN_TOKEN=itest-token \
 //     LCHAT_DB=/tmp/lchat-itest.db ADDR=127.0.0.1:8091 /tmp/lchat-itest &
 //   LCHAT_ITEST_ORIGIN=http://127.0.0.1:8091 LCHAT_ITEST_ADMIN_TOKEN=itest-token \
 //     swift test --filter SpaceClaimIntegrationTests

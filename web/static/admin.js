@@ -343,7 +343,7 @@ async function downscaleImage(file, maxDim) {
 
 // ---- custom apps ---------------------------------------------------------
 
-// Install / remove custom mini-apps (customapps.go). The DB copy this console
+// Install / remove custom mini-apps (internal/messenger/customapps.go). The DB copy this console
 // manages shadows any same-named LCHAT_APPS_DIR file — the console is
 // authoritative; the disk dir is a dev tool. Feedback is inline (appsStatus),
 // never a floating toast, and every server-provided string renders via
@@ -362,7 +362,7 @@ function wireCustomApps() {
     status.style.color = isError ? "#c0392b" : "";
   };
 
-  // Mirrors the server's rule (customAppName in customapps.go) so a bad name
+  // Mirrors the server's rule (customAppName in internal/messenger/customapps.go) so a bad name
   // gets a helpful message instead of a bare 400.
   const NAME_RE = /^[a-z0-9-]+$/;
 

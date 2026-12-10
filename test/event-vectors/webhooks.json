@@ -9,7 +9,7 @@
     "req.headers carries only the sidecar's allowlisted subset (Content-Type, User-Agent, provider event/signature headers); Authorization and other sender credentials never enter the log.",
     "req.body is the raw body string; body_b64: true marks a non-UTF-8 body carried base64url-encoded. req.path is the sub-path AFTER the secret segment — the secret itself never rides inside an event.",
     "CONTRACT — unclaimed types are ignored: until some app registers the exact type string in its events map, web's foldEvent returns null / isAppType is false (the message renders nothing, notifies nothing), and native's MessagePayload.isRenderableChat is false (no bubble, no notification). Old clients degrade to exactly this behaviour.",
-    "Space-thread deliveries additionally never push (push.go skips kind='space' entirely)."
+    "Space-thread deliveries additionally never push (internal/messenger/push.go skips kind='space' entirely)."
   ],
   "vectors": [
     {

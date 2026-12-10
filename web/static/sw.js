@@ -151,7 +151,7 @@ async function handlePush(event) {
     title = "✅ Test notification";
     body = "Push notifications are working!";
   } else if (data.changelog) {
-    // Release notes for an admin (announce.go). Uniquely, the words arrive in
+    // Release notes for an admin (internal/messenger/announce.go). Uniquely, the words arrive in
     // clear — the changelog is branding-class plaintext baked into the binary,
     // never user content — so there's nothing to decrypt. Shown even when the
     // app is active: the deploy just restarted the server, and this banner is
@@ -181,7 +181,7 @@ async function handlePush(event) {
     });
     return;
   } else if (data.joinreq) {
-    // 🤖 Someone asked to join through an open join link (joinlinks.go
+    // 🤖 Someone asked to join through an open join link (internal/messenger/joinlinks.go
     // pushJoinNotice): server-composed and content-free (the joiner's name and
     // note are sealed to the admins), the report banner's class and handling.
     await self.registration.showNotification(String(data.title || "Someone asked to join"), {
@@ -195,7 +195,7 @@ async function handlePush(event) {
     return;
   } else if (data.release) {
     // A new server release sighted on this space's update channel
-    // (releasealert.go) — the heads-up that makes the supply-chain safety
+    // (internal/messenger/releasealert.go) — the heads-up that makes the supply-chain safety
     // hold useful. Server-composed public feed data (channel/version/hold),
     // the changelog banner's class: in the clear, shown even while the app
     // is open, its own tag so a fresh sighting replaces the old banner.

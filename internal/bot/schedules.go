@@ -1,6 +1,6 @@
 package bot
 
-// 🤖 The mini-app "future message" primitive as the bot uses it (miniapps.go
+// 🤖 The mini-app "future message" primitive as the bot uses it (internal/messenger/miniapps.go
 // on the server): schedule, cancel and list. Moved verbatim out of runtime.go.
 
 import (
@@ -19,7 +19,7 @@ type ScheduleEntry struct {
 
 // schedule encrypts payload under the thread key NOW and asks the server to
 // deliver it into the thread at deliverAt — the mini-app "future message"
-// primitive (miniapps.go). The server learns only (thread, time).
+// primitive (internal/messenger/miniapps.go). The server learns only (thread, time).
 func (r *Runtime) schedule(threadID string, key []byte, payload map[string]any, deliverAt time.Time) (string, error) {
 	blob, err := e2ee.EncryptJSON(key, payload)
 	if err != nil {

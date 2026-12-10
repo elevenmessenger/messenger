@@ -212,7 +212,7 @@ contract visible without enforcing it.
 no email — verify nothing downstream assumes one): notices land in-product —
 (1) an inline row on the home page where Upgrade/Manage live ("Renews 12 Aug
 at €5.75 — review / change / cancel"), (2) the space's Admin-app update
-stream + admin push (the announce.go channel), (3) Eleven can explain any
+stream + admin push (the internal/messenger/announce.go channel), (3) Eleven can explain any
 price from the public band table. "Explicit opt-in" = an authenticated
 affirmative act on the home page (same ownership gate as checkout), recorded
 in the ledger, then executed as a Stripe subscription update (never

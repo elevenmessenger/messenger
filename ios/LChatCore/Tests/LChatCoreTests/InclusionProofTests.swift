@@ -3,7 +3,7 @@ import CryptoKit
 @testable import LChatCore
 
 // Native half of the inclusion-proof + bind-MAC wire format (#573). The leaf,
-// root, and audit-path vectors here are the SAME frozen values checkpoint.go
+// root, and audit-path vectors here are the SAME frozen values internal/messenger/checkpoint.go
 // (TestGenVectors) and integrity.test.mjs pin: if any of the three platforms
 // drifts, they disagree about a valid proof. Fix the code, not the vector.
 final class InclusionProofTests: XCTestCase {
@@ -16,7 +16,7 @@ final class InclusionProofTests: XCTestCase {
         XCTAssertEqual(got, "e88f7b9ea2a1fdec4ce59c21467efcef2c1b7227b9618d5581c0923328143b15")
     }
 
-    // The real 3-leaf tree from checkpoint.go's vector generator; proof for index 1.
+    // The real 3-leaf tree from internal/messenger/checkpoint.go's vector generator; proof for index 1.
     private let ROOT = "2d87c04aa784c70ba78cfae713e3434cbd4bea6da2644246b81e5e89240f02dd"
     private let AUDIT = [
         "9da3202f6b64da0ed851e92377b58188b5928facc765337938adb1bb32639e3e",
@@ -66,7 +66,7 @@ final class InclusionProofTests: XCTestCase {
     }
 
     // Local reference Merkle (RFC 6962) to cross-check rootFromAuditPath — mirrors
-    // checkpoint.go merkleRoot/merkleAuditPath, independent of the code under test.
+    // internal/messenger/checkpoint.go merkleRoot/merkleAuditPath, independent of the code under test.
     private func nodeHex(_ l: String, _ r: String) -> String {
         var d = Data("lchat-ckpt-node\n".utf8)
         d.append(Data(hexBytes(l))); d.append(Data(hexBytes(r)))

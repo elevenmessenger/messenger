@@ -257,7 +257,7 @@ svc_up() {
 # music_sockets — the kernel's list of LISTENING unix sockets. This is the
 # awake test for hibernating hosts, and the choice matters:
 #   - Socket-file EXISTENCE is NOT sound: an instance unlinks a stale socket
-#     file on start (main.go listen()) but never unlinks on exit, so a slept
+#     file on start (internal/messenger/server.go listen()) but never unlinks on exit, so a slept
 #     instance leaves the file behind. Existence would count every host that
 #     has ever woken as awake forever.
 #   - Dialing the socket (curl --unix-socket) IS sound but touches the
@@ -1043,7 +1043,7 @@ build_books() {
   #     → gross collected this month (positive charge/payment amounts).
   #   GET /v1/application_fees?created[gte]=<month start>&expand[]=data.charge
   #     → spaces selling to their own members via Stripe Connect
-  #       (subscriptions.go's stripeConnect: direct charges on the space
+  #       (internal/messenger/subscriptions.go's stripeConnect: direct charges on the space
   #       admin's connected account, an application fee to the platform).
   #       Those charges live on the CONNECTED accounts, so the two reads
   #       above never see them; the fee list is the platform's one honest

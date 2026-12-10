@@ -306,7 +306,7 @@ func testRoute(host string) registry.Route {
 		DBPath: filepath.Join("/tmp", host+".db"), Hibernate: true}
 }
 
-// (waitFor — poll until a condition holds — is shared from bot_run_test.go;
+// (waitFor — poll until a condition holds — is shared from internal/messenger/bot_run_test.go;
 // the stop path runs on its own goroutine, so tests observe its completion
 // rather than assuming it.)
 

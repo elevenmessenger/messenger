@@ -182,7 +182,7 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 		// delivery timing. Optional — older instances omit them.
 		ID int64 `json:"id"`
 		At int64 `json:"at"`
-		// A changelog announcement (announce.go in the messenger): a PLAINTEXT
+		// A changelog announcement (internal/messenger/announce.go): a PLAINTEXT
 		// banner instead of a ciphertext blob. The one non-blind payload the
 		// relay carries, and deliberately so — release notes are branding-class
 		// text baked into every binary, never user content. Mutually exclusive

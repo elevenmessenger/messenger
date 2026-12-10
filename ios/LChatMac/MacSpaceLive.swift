@@ -90,7 +90,7 @@ final class MacSpaceLive {
             return
         }
         // The space thread was just created somewhere (content-free prod,
-        // spacethread.go) — fetch it and fold its installs.
+        // internal/messenger/spacethread.go) — fetch it and fold its installs.
         if frame.type == "space_thread" {
             Task { await store.reloadSpaceApps() }
             return

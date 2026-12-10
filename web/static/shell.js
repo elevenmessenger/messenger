@@ -868,9 +868,9 @@ async function unsealBrandingNow() {
 // Tiers — "access levels" in every UI surface: admin-curated member sets,
 // each with its own key on the instance-key pattern (docs/community-and-tiers.md).
 
-// The fixed reaction set (mirrors allowedReactions in hub.go).
+// The fixed reaction set (mirrors allowedReactions in internal/messenger/hub.go).
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
-const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server enforces it
+const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (internal/messenger/hub.go); server enforces it
 
 // Open a burst with a centered time separator when consecutive messages are more
 // than this far apart (or land on a different day), rather than stamping each one.
@@ -2036,7 +2036,7 @@ async function decryptRosterLabels() {
 // it for them; the server's gate is strictly fill-once (people only, plaintext
 // still present, no existing blob), so this client only re-encodes the name
 // the server already stored. (The server can't verify blob content — the
-// honest-member assumption here is stated at postLabelBackfill in main.go.)
+// honest-member assumption here is stated at postLabelBackfill in internal/messenger/server.go.)
 // Fire-and-forget.
 const labelBackfillSent = new Set();
 function backfillLegacyLabels() {
@@ -3267,7 +3267,7 @@ function initialMessageLinkToken() {
 
 // Consumes a pending #l= permalink fragment, if any: resolves the token via
 // this instance's own server (the only place that holds the key to open it —
-// links.go) and jumps to the message. The resolve call itself enforces CURRENT
+// internal/messenger/links.go) and jumps to the message. The resolve call itself enforces CURRENT
 // thread membership, so a stale link a since-removed member held onto simply
 // stops working — nothing here trusts the fragment's contents on faith.
 async function openInitialMessageLink() {
@@ -5629,7 +5629,7 @@ setChatAppHost({
   // the roster and the keys that seal the report to each admin.
   reportMessage: (threadId, m) => openReportSheet({ uid: m.uid, threadId, message: m }),
   // Message permalinks ("Copy link", issue #893): mints an opaque, server-
-  // sealed token (links.go — never a thread/instance key, so decoding a link
+  // sealed token (internal/messenger/links.go — never a thread/instance key, so decoding a link
   // always re-checks CURRENT thread membership) and returns a shareable URL,
   // or null on failure. The app writes it to the clipboard and toasts, same
   // as the plain-text Copy action.
@@ -6924,7 +6924,7 @@ async function sendChatText(threadId, text) {
 
 // Blobs we've sent over the socket and are waiting to see echoed back, keyed by
 // the exact blob string → a resolver. The server stores a message before it
-// broadcasts (hub.go), so the echo is proof of a durable write; announceLeave uses
+// broadcasts (internal/messenger/hub.go), so the echo is proof of a durable write; announceLeave uses
 // this to land the "X left" line before /leave drops our membership.
 const pendingSends = new Map();
 
@@ -7707,7 +7707,7 @@ function connectWS() {
     setChatAppConnected(true); // and the mini-app composer's send button
     if (pingTimer) clearInterval(pingTimer);
     // Idle proxies drop WebSockets after ~60s; a tiny ping every 25s keeps it open.
-    // The server ignores unknown frame types (see hub.go).
+    // The server ignores unknown frame types (see internal/messenger/hub.go).
     pingTimer = setInterval(() => {
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
     }, 25000);
@@ -8093,7 +8093,7 @@ function connectWS() {
       storePutMessages(tid, [{ id: msg.id, created_at: msg.created_at, blob: msg.blob }]).catch(() => {});
     }
     // New activity normally reopens a closed chat — the server clears its hidden
-    // flag on every message insert (db.go's insertMessage), unconditionally,
+    // flag on every message insert (internal/messenger/db.go's insertMessage), unconditionally,
     // because it never learns which app owns a thread (see AGENTS.md) and so
     // can't tell a quiet app's activity from anything else. A quiet app's
     // thread must stay exactly as the user left it, so when activity lands in

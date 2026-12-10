@@ -174,7 +174,7 @@ func BuildPayload(threadID, blob string, id, at int64) []byte {
 }
 
 // BuildAlertPayload builds the aps envelope for a PLAINTEXT banner — the
-// changelog announcement to admins (announce.go in the messenger). Unlike
+// changelog announcement to admins (internal/messenger/announce.go). Unlike
 // BuildPayload there is no mutable-content and no ciphertext: the words are
 // branding-class plaintext (the changelog ships in the binary and is announced
 // publicly, never user content), so the system shows title/body as-is and the

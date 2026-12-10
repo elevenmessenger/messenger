@@ -20,7 +20,7 @@ package fleet
 // Gated on LCHAT_TEST_S3_BUCKET like the other live tests. Run with:
 //
 //	eval "$(aws configure export-credentials --profile eleven-dev --format env)"
-//	LCHAT_TEST_S3_BUCKET=<bucket> go test -run TestMeshLive -v .
+//	LCHAT_TEST_S3_BUCKET=<bucket> go test -run TestMeshLive -v ./internal/fleet
 
 import (
 	"bytes"

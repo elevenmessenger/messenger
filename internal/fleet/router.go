@@ -191,7 +191,7 @@ func unixProxy(socketPath string) *httputil.ReverseProxy {
 // process has exited and the new one hasn't rebound the socket, dials fail with
 // ENOENT/ECONNREFUSED. Retry those for a short window so no in-flight request is
 // dropped; any other error fails fast. The window must exceed a deploy's
-// socket-absent gap — the instance drain (10s in main.go) plus rebind — so an
+// socket-absent gap — the instance drain (10s in internal/messenger/server.go) plus rebind — so an
 // in-flight request is never 502'd mid-deploy; a sustained-down backend hangs this
 // long before 502 (rare: systemd Restart=always makes "down" transient). True
 // blue/green would remove the gap entirely (see docs/instance-router.md).

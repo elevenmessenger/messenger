@@ -112,9 +112,9 @@ public struct RosterEntry: Codable, Equatable {
     public var is_agent: Bool? // an agent/bot helper, not a person (BOT badge in pickers)
     public var kind: String? = nil // "ai" = LLM-backed (AI badge); anything else = deterministic bot
     // "online" | "away" | "offline" — the effective state the server stamps on
-    // the roster (presence.go); kept live between refreshes by "presence" frames.
+    // the roster (internal/messenger/presence.go); kept live between refreshes by "presence" frames.
     public var presence: String? = nil
-    // "admin" | "moderator" | "member" — who runs the space (db.go RosterEntry).
+    // "admin" | "moderator" | "member" — who runs the space (internal/messenger/db.go RosterEntry).
     // Optional so payloads from older servers still decode; gates UI only (the
     // server re-checks the role on every admin API call).
     public var role: String? = nil

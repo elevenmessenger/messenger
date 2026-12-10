@@ -24,7 +24,7 @@ pure Go.
   `CGO_ENABLED=0` deploy that the whole per-instance architecture rests on.
   Turso's ground-up Rust rewrite (ex-"limbo") is not production-ready and also
   not Go-native.
-- **Pure-Go KV stores** (bbolt, Badger, Pebble) — no SQL; every query in `db.go`
+- **Pure-Go KV stores** (bbolt, Badger, Pebble) — no SQL; every query in `internal/messenger/db.go`
   becomes hand-rolled index management.
 - **Pure-Go SQL engines** (chai/genji) — nowhere near SQLite's testing pedigree;
   unacceptable as the sole datastore of an E2EE messenger.

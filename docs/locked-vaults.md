@@ -201,8 +201,8 @@ messages, fold the vault reducer, unseal values via the keychain KEK (Touch
 ID still required — offline doesn't skip the lock; deliberately read-only —
 writes belong on the live thread). Zero network, zero server processes. All
 the crypto is client-side already; this is plumbing, not new trust. The
-crypto-complete version of this drill runs in CI (`vault_offline_test.go`
-seeds a real DB through db.go and reads it back with server code out of the
+crypto-complete version of this drill runs in CI (`internal/messenger/vault_offline_test.go`
+seeds a real DB through internal/messenger/db.go and reads it back with server code out of the
 loop).
 
 **Gate:** the live drill — S3 fetch (litestream restore / a copied DB) →
@@ -213,7 +213,7 @@ the vault of record and this runs in parallel.
 ## What this does not do
 
 - **No rekey-on-leave, no retroactive revocation.** The thread key isn't
-  rotated on removal (deliberate, `db.go`), and an ex-member *saw* the
+  rotated on removal (deliberate, `internal/messenger/db.go`), and an ex-member *saw* the
   values. Removing an operator still means rotating the real secrets —
   identical to sops membership today. `vault.revoke` is hygiene, not crypto.
 - **No protection from a hostile *unlocked* member** — same as any shared

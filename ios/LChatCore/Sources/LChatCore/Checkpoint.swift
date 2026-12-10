@@ -3,7 +3,7 @@
 // traffic (docs/tamper-evidence.md, #573 slices 1+2). The Swift twin of
 // web/static/integrity.js — the pure verification core is nonisolated static
 // so it can be unit-tested with `swift test` and pinned to the SAME wire
-// vectors the Go and web sides pin (CheckpointTests + checkpoint_test.go +
+// vectors the Go and web sides pin (CheckpointTests + internal/messenger/checkpoint_test.go +
 // integrity.test.mjs must agree, or the platforms disagree about what a valid
 // chain is).
 //
@@ -17,7 +17,7 @@
 import Foundation
 import CryptoKit
 
-// MARK: - Wire types (match /api/checkpoints and checkpoint.go)
+// MARK: - Wire types (match /api/checkpoints and internal/messenger/checkpoint.go)
 
 /// One checkpoint row as served by GET /api/checkpoints.
 public struct CheckpointRow: Codable, Sendable, Equatable {
@@ -99,7 +99,7 @@ public struct CkptPageResult: Sendable {
 
 /// One journal event proven to be in a committed checkpoint's Merkle tree
 /// (docs/tamper-evidence.md client sampling). The wire shape from
-/// GET /api/checkpoint-proof (checkpoint.go inclusionProof). The client
+/// GET /api/checkpoint-proof (internal/messenger/checkpoint.go inclusionProof). The client
 /// recomputes the leaf from the row fields, walks the audit path, and checks
 /// the root against a checkpoint it already trusts via the signed chain.
 public struct InclusionProof: Codable, Sendable {
@@ -126,7 +126,7 @@ public struct CheckpointProofResponse: Codable, Sendable {
 public enum Checkpoint {
     static let chainDomain = "lchat-ckpt-chain\n"
 
-    /// chainHashHex mirrors checkpoint.go's chainHash and integrity.js's
+    /// chainHashHex mirrors internal/messenger/checkpoint.go's chainHash and integrity.js's
     /// chainHashHex — a checkpoint's commitment to its predecessor. `prev` is
     /// "" for the genesis checkpoint. This is wire format: it MUST match the Go
     /// and web sides byte for byte (pinned by CheckpointTests).
@@ -206,7 +206,7 @@ public enum Checkpoint {
         return CkptPageResult(head: head, hist: hist, roots: roots, alerts: alerts, fatal: fatal)
     }
 
-    // MARK: - Inclusion proofs (mirror checkpoint.go / integrity.js)
+    // MARK: - Inclusion proofs (mirror internal/messenger/checkpoint.go / integrity.js)
 
     static let leafDomain = "lchat-ckpt-leaf\n"
     static let nodeDomain = "lchat-ckpt-node\n"
@@ -225,7 +225,7 @@ public enum Checkpoint {
     }
 
     /// leafHashHex mirrors journalLeafHash — the domain-separated hash of a
-    /// journal row (the tree's leaf). Field order is wire format (checkpoint.go).
+    /// journal row (the tree's leaf). Field order is wire format (internal/messenger/checkpoint.go).
     public static func leafHashHex(seq: Int64, ts: Int64, kind: String, msgID: Int64, blobHash: String, threadID: String) -> String {
         let enc = leafDomain + String(seq) + "\n" + String(ts) + "\n" + kind + "\n"
             + String(msgID) + "\n" + blobHash + "\n" + threadID
@@ -239,7 +239,7 @@ public enum Checkpoint {
 
     /// rootFromAuditPath recomputes the Merkle root from a leaf (hex), its index
     /// m in a tree of n leaves, and its audit path (hex siblings, bottom-up) —
-    /// the exact mirror of checkpoint.go's rootFromAuditPath. Returns the root
+    /// the exact mirror of internal/messenger/checkpoint.go's rootFromAuditPath. Returns the root
     /// hex, or nil on a malformed proof.
     public static func rootFromAuditPath(leafHex: String, m: Int, n: Int, pathHex: [String]) -> String? {
         guard m >= 0, m < n, let leaf = fromHex(leafHex) else { return nil }

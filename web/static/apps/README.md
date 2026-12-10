@@ -1010,7 +1010,7 @@ blob is encrypted client-side under the thread key; the server can never open it
 | Push fan-out   | (server-initiated)                       | who is subscribed |
 
 All endpoints are token-gated and thread-membership-gated. Server code lives in
-`miniapps.go` (scheduling + state), `hub.go` (fan-out), `push.go` (Web Push).
+`internal/messenger/miniapps.go` (scheduling + state), `internal/messenger/hub.go` (fan-out), `internal/messenger/push.go` (Web Push).
 
 The app UI itself is client-side ES modules under `web/static/` (this folder),
 embedded in the binary via `go:embed` — as are the HTML pages in `web/pages/`

@@ -46,7 +46,7 @@ native app-thread opener.
 
 ## Validation
 
-`go test . -run TestContribute` checks ownership, admin boundaries, enablement,
+`go test ./internal/messenger -run TestContribute` checks ownership, admin boundaries, enablement,
 retry replacement and preservation of organiser follow-up.
 `node --test test/contribute.test.mjs` checks actual recipient encryption, Other,
 retired choices and successful-save-before-chat ordering. It runs in `npm test`.

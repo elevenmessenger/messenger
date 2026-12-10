@@ -127,6 +127,6 @@ transport; moving it onto `internal/client` is the planned follow-up, so the
 two can't drift. Session files are byte-compatible across the CLI, the Go bot,
 and the Node sidecar.
 
-E2E coverage lives in `eleven_client_test.go` (root package, against the real
+E2E coverage lives in `internal/messenger/eleven_client_test.go` (against the real
 router): all three join paths, name decryption, live delivery, and both-ways
 sends.

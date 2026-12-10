@@ -2,7 +2,7 @@ import XCTest
 @testable import LChatCore
 
 // Presence wire contract: the "presence" hub frame and the roster's stamped
-// presence field decode as the server sends them (presence.go / PR #413), so
+// presence field decode as the server sends them (internal/messenger/presence.go / PR #413), so
 // the native dots read the same states the web does.
 final class PresenceTests: XCTestCase {
   func testPresenceFrameDecodes() throws {

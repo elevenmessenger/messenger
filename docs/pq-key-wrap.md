@@ -3,7 +3,7 @@
 Status: **step 1 shipped** (#1726, #1727): readers and writers on web, Go
 and native (Swift, with the apps' minimum raised to iOS 26 / macOS 26),
 moved to ML-KEM-1024 before any blob was written (#1748). **Step 2: server
-side built** (`pqkeys.go`, #1733). **Step 3: web and Go carry the seed**
+side built** (`internal/messenger/pqkeys.go`, #1733). **Step 3: web and Go carry the seed**
 (#1739), and native does too (#1752). Nothing mints a seed or writes a
 hybrid blob yet.
 The rollout was revised twice on 2026-12-03 after independent reviews (Fable
@@ -114,13 +114,13 @@ after the seed is established, and re-wrapping history is clean-up.
 
 1. **Readers everywhere** — shipped (#1726, #1727, #1748). Native must be
    minted *and installed* before anything writes hybrid blobs.
-2. **Server: one ML-KEM public key per member** (`pqkeys.go`, #1733). Stored
+2. **Server: one ML-KEM public key per member** (`internal/messenger/pqkeys.go`, #1733). Stored
    in its own table, `user_pq_keys`, published with
    `POST /api/pqkey {token, pq_public_key}` and read with `GET /api/pqkeys`
    → `{keys: {user_id: key}}`, scoped to exactly the people the caller's
    roster shows (connections plus self; all members for a vetted bot). A
    separate table and endpoint so the roster wire format natives decode stays
-   untouched, and so `db.go`/`main.go` don't grow. Set once like the P-256
+   untouched, and so `internal/messenger/db.go`/`internal/messenger/server.go` don't grow. Set once like the P-256
    key (same key again is a no-op, a different one is a 409; a P-256 key must
    exist first); the first publish is journalled as a `pqkey`
    key-transparency event.
@@ -222,7 +222,7 @@ weak *classically*, forgery time may be now. In order of urgency:
 - **Tunnel claims** (`internal/tunnel/claims.go`, Ed25519): forgery steals
   a relay hostname, which is an origin. **Phrase sign-in** (`home/phrase.go`,
   Ed25519). Both medium.
-- **Key-transparency checkpoints** (`checkpoint.go`, Ed25519). Low: the
+- **Key-transparency checkpoints** (`internal/messenger/checkpoint.go`, Ed25519). Low: the
   signer is the party the checkpoints watch.
 - **Fixed by the platform:** passkeys (P-256 WebAuthn), Sparkle's EdDSA,
   APNs. Keep passkey public keys private, and make sure a passkey assertion

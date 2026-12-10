@@ -118,7 +118,7 @@ can fire off several messages without clicking back in.
 
 ### Testing against a local server
 
-`NSAllowsLocalNetworking` is enabled so you can point the app at a `go run .`
+`NSAllowsLocalNetworking` is enabled so you can point the app at a `go run ./cmd/lchat`
 instance over plain HTTP on the LAN/loopback. In production, instances are HTTPS
 and no ATS exception is needed. Mint a key-invite from the admin console, then paste
 that new-format `…/join/<slug>#<T>` link into "Add workspace".
@@ -138,7 +138,7 @@ that new-format `…/join/<slug>#<T>` link into "Add workspace".
 | `LChatApp.swift` | `AppState` (instances) + `NavModel` + the three-pane shell | — |
 | `Views/ChatView.swift` | the embed `WKWebView` + native composer + `WebBridge` | embed hooks in `chat.js` |
 | `Views/JoinView.swift` | add-workspace; delegates join to a webview, captures keypair | `join.js` |
-| `Models.swift` | `SavedInstance`, server JSON, sidebar `Thread`, `previewText` | `db.go` JSON, `chat.js` |
+| `Models.swift` | `SavedInstance`, server JSON, sidebar `Thread`, `previewText` | `internal/messenger/db.go` JSON, `chat.js` |
 
 The wire format is byte-identical to the web client (CryptoKit's `SealedBox.combined`
 is exactly `iv‖ciphertext‖tag`; the ECIES wrap is `ephPub(65)‖iv(12)‖ct`, HKDF-SHA256
@@ -155,7 +155,7 @@ cd ios && swiftc -parse-as-library LChat/Crypto.swift \
 ## Push notifications (APNs) — built, gated on paid signing
 
 The pipeline is E2EE-preserving end to end: the server pushes only the
-ciphertext blob + thread id (`apns.go`); the app parks each thread's key in the
+ciphertext blob + thread id (`internal/messenger/apns.go`); the app parks each thread's key in the
 shared keychain (`SharedThreadKeys`); the notification extension (`LChatNSE`)
 decrypts on-device and rewrites the banner. Registration + routing live in
 `PushManager.swift`.

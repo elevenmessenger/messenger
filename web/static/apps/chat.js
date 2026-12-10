@@ -64,8 +64,8 @@ export function setHost(h) {
   host = h;
 }
 
-const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"]; // mirrors allowedReactions (hub.go)
-const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server enforces it
+const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"]; // mirrors allowedReactions (internal/messenger/hub.go)
+const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (internal/messenger/hub.go); server enforces it
 const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000; // mirrors the original feed's separator rule
 // Typing beats, mirroring the original composer: while you're typing we re-emit a
 // beat every TYPING_INTERVAL_MS so the receiver's indicator survives a pause, and
@@ -3566,7 +3566,7 @@ function buildComposerBlock(ctx, host, cfg) {
     compose.requestSubmit();
   };
 
-  // Matches maxUploadBytes (main.go) / the original composer's MAX_UPLOAD — used
+  // Matches maxUploadBytes (internal/messenger/server.go) / the original composer's MAX_UPLOAD — used
   // only to word the "too big" message; the host bridge does the real limiting.
   const MAX_UPLOAD = 25 * 1024 * 1024;
   const MAX_VIDEO_UPLOAD = 50 * 1024 * 1024; // clips get a larger cap (see shell.js)

@@ -135,7 +135,7 @@ re-ingesting.
   (`Authorization`, cookies) that must never enter the log — even encrypted,
   every thread member could read them. `req.path` is the sub-path *after* the
   secret segment, so the capability never rides inside an event.
-- **Notifications:** space-thread deliveries never push at all (push.go skips
+- **Notifications:** space-thread deliveries never push at all (internal/messenger/push.go skips
   `kind='space'`); group deliveries push ciphertext but render nothing (typed,
   unclaimed) — so a webhook can't buzz a phone until a consumer app decides
   events are worth words.

@@ -1,7 +1,7 @@
 import Foundation
 
 // The live half of the transport: a WebSocket to /ws?token=…, receiving the
-// hub's fan-out frames (hub.go wsOut and friends) and sending "msg" frames
+// hub's fan-out frames (internal/messenger/hub.go wsOut and friends) and sending "msg" frames
 // back. Everything on the wire is ciphertext blobs + routing metadata —
 // encryption/decryption happens in whoever uses the socket (ChatFeedModel),
 // never here.
@@ -43,7 +43,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
     /// applicationState, Mac: NSApp.isActive). While true, every open socket
     /// heartbeats an "active" frame (the same beat the web sends every 30s
     /// while visible): the server uses it to suppress push to a person who's
-    /// reading, and to resolve online-vs-idle presence (presence.go). Read on
+    /// reading, and to resolve online-vs-idle presence (internal/messenger/presence.go). Read on
     /// the main thread (the ping timer's), like everything else here.
     public static var appIsActive: () -> Bool = { true }
 
@@ -217,7 +217,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
             self?.task?.sendPing { _ in }
             // No beat needed on connect itself — the server counts connecting
-            // as activity (hub.go handleWS).
+            // as activity (internal/messenger/hub.go handleWS).
             if Self.appIsActive() { self?.send(#"{"type":"active"}"#) }
         }
     }

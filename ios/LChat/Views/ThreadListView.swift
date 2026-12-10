@@ -469,7 +469,7 @@ struct ThreadListView: View {
                 return
             }
             // The space thread was just created somewhere (content-free prod,
-            // spacethread.go) — fetch it and fold its installs.
+            // internal/messenger/spacethread.go) — fetch it and fold its installs.
             if frame.type == "space_thread" {
                 Task { await store.reloadSpaceApps() }
                 return
@@ -508,7 +508,7 @@ struct ThreadListView: View {
                 return
             }
             // role_changed rides the same debounced refresh: an admin
-            // promotion (main.go adoptKeyInvite) is server-synthesized, not a
+            // promotion (internal/messenger/server.go adoptKeyInvite) is server-synthesized, not a
             // stored-message mutation, but the roster it invalidates is the
             // same one reportableAdmins and isAdmin-gated UI read — a stale
             // copy would otherwise persist until the next msg/edit/delete.

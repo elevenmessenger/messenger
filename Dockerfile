@@ -6,7 +6,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 # Pure-Go SQLite (modernc) means we can build a fully static binary with no cgo.
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /lchat .
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /lchat ./cmd/lchat
 # Staged here so the runtime image (which has no shell to mkdir with) can copy
 # in a /data already owned by nonroot — a named volume then inherits writable
 # ownership on first use. A bind mount still needs a host-side chown to 65532.

@@ -2,7 +2,7 @@ import LChatCore
 import SwiftUI
 import UserNotifications
 
-// APNs plumbing for the shell. The server relays only ciphertext (see apns.go);
+// APNs plumbing for the shell. The server relays only ciphertext (see internal/messenger/apns.go);
 // the notification extension (LChatNSE) decrypts locally, so this file is just
 // registration + routing:
 //   - ask permission and register once the user has a chat
@@ -45,7 +45,7 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     // on that message even if the parked feed had been scrolled up into history.
     static var forceScrollThreadID: String?
 
-    // A tapped changelog banner ("What's new in …", announce.go) awaiting routing.
+    // A tapped changelog banner ("What's new in …", internal/messenger/announce.go) awaiting routing.
     // The payload carries no thread id — the server can't know the Admin thread's
     // id (its name rides encrypted) — so RootView resolves it locally: the current
     // space's Admin app-thread if there is one, else just the app. Published for

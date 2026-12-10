@@ -22,7 +22,7 @@
 //
 // Pure functions up top (unit-tested in Node, test/integrity.test.mjs); the
 // stateful monitor below takes storage/fetch as plain objects so tests can
-// inject fakes. Wire-format constants mirror checkpoint.go — the Go test
+// inject fakes. Wire-format constants mirror internal/messenger/checkpoint.go — the Go test
 // vectors pin them on both sides.
 
 const CHAIN_DOMAIN = "lchat-ckpt-chain\n";
@@ -43,14 +43,14 @@ async function sha256hex(str) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// chainHashHex mirrors checkpoint.go's chainHash — a checkpoint's commitment
+// chainHashHex mirrors internal/messenger/checkpoint.go's chainHash — a checkpoint's commitment
 // to its predecessor. prev is "" for the genesis checkpoint.
 export function chainHashHex(prev, root, seqTo) {
   return sha256hex(CHAIN_DOMAIN + prev + "\n" + root + "\n" + String(seqTo));
 }
 
 // ---- inclusion proofs (docs/tamper-evidence.md client sampling) -----------
-// Mirror of checkpoint.go's journalLeafHash / merkleNode / rootFromAuditPath,
+// Mirror of internal/messenger/checkpoint.go's journalLeafHash / merkleNode / rootFromAuditPath,
 // so a client can prove a message it holds is committed to a checkpoint root
 // it already trusts. The Go test pins these byte-for-byte against the same
 // leaves — if either drifts, the platforms disagree about a valid proof.
@@ -68,7 +68,7 @@ function bytesToHex(bytes) {
 }
 
 // leafHashHex mirrors journalLeafHash — the domain-separated hash of a journal
-// row, the tree's leaf. Field order is wire format (checkpoint.go).
+// row, the tree's leaf. Field order is wire format (internal/messenger/checkpoint.go).
 export async function leafHashHex(row) {
   const enc = LEAF_DOMAIN + row.seq + "\n" + row.ts + "\n" + row.kind + "\n" +
     row.msg_id + "\n" + row.blob_hash + "\n" + row.thread_id;
@@ -85,7 +85,7 @@ async function nodeHashBytes(l, r) {
 
 // rootFromAuditPath recomputes the Merkle root from a leaf (hex), its index m
 // in a tree of n leaves, and its audit path (hex sibling hashes, bottom-up) —
-// the exact mirror of checkpoint.go's rootFromAuditPath. Returns the root hex,
+// the exact mirror of internal/messenger/checkpoint.go's rootFromAuditPath. Returns the root hex,
 // or null on a malformed proof (wrong path length, out-of-range index).
 export async function rootFromAuditPath(leafHex, m, n, pathHex) {
   if (m < 0 || m >= n) return null;

@@ -43,11 +43,11 @@ test("tighten lowers budgets, drops files under the limit, never raises", () => 
 });
 
 test("vendored code, tests and test data are not budgeted", () => {
-  for (const p of ["web/static/shell.js", "db.go", "ios/LChatMac/NativeFeedView.swift", "tools/dev.mjs"]) {
+  for (const p of ["web/static/shell.js", "internal/messenger/db.go", "ios/LChatMac/NativeFeedView.swift", "tools/dev.mjs"]) {
     assert.ok(isBudgeted(p), p);
   }
   for (const p of [
-    "web/static/vendor/prosemirror.js", "db_test.go", "test/ui.test.mjs", "home/test/fx.test.mjs",
+    "web/static/vendor/prosemirror.js", "internal/messenger/db_test.go", "test/ui.test.mjs", "home/test/fx.test.mjs",
     "crypto/testdata/x.go", "ios/LChatCore/Tests/LChatCoreTests/A.swift", "ios/LChatUITests/B.swift",
     "README.md", "web/static/style.css",
   ]) {

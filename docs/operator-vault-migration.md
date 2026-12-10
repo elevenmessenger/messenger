@@ -143,7 +143,7 @@ genuinely enclave-bound item without changing the wrap format (#950).
 ### 4. Ex-operator / revocation — **[gap, = sops] ratchet unchanged**
 
 Removal does **not** retroactively protect anything an ex-operator saw: no
-rekey-on-leave (`db.go`), and they *read* the values while enrolled.
+rekey-on-leave (`internal/messenger/db.go`), and they *read* the values while enrolled.
 `vault.revoke` drops their keyring wrap (hygiene), but removal means **rotating
 the real secrets** — identical to sops's `.sops.yaml` recipient ratchet. Do not
 mistake revoke for containment. (See §9 for the *offensive* use of revoke.)
@@ -152,7 +152,7 @@ mistake revoke for containment. (See §9 for the *offensive* use of revoke.)
 
 This is the finding that reshaped the plan. `eleven vault get -db <replica>`
 reads a vault from a raw DB replica with **no server** (CI-proven,
-`vault_offline_test.go`; the offline reader imports only `database/sql` +
+`internal/messenger/vault_offline_test.go`; the offline reader imports only `database/sql` +
 `internal/e2ee` — genuinely network-free). The *crypto* loop is broken. But the
 red-team showed the *operational* loop is **not** closed by the first draft:
 offline restore requires three inputs that, as designed, have **no fresh-machine
@@ -243,7 +243,7 @@ Three real limits the first draft rounded off, all confirmed against the code:
 - **Audit attribution is self-asserted and unverifiable.** The actor
   (`uid`/`name`) is written by the sender *inside* the encrypted event; the
   server's authoritative `messages.user_id` is never exposed to any reader
-  (`hub.go`, `GET /api/messages`). Any member can post a `vault.*` event
+  (`internal/messenger/hub.go`, `GET /api/messages`). Any member can post a `vault.*` event
   attributed to another operator, and no shipped surface (web Access panel,
   `eleven vault list`, offline `-db`) can detect or repair it. So the change log
   records **what changed, with an *unauthenticated* actor hint** — it is **not**

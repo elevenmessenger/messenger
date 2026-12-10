@@ -58,7 +58,7 @@ serve it: a `claude-*` id on TensorX, or a TensorX id back on Anthropic.
 admin can choose (`models` in `aiProviders`; a custom provider offers its
 `LCHAT_MODEL`). The sidecar reports that catalog to its space when it declares
 itself "ai" (`POST /api/bot-config`), the space keeps the latest in its config
-(`aimodels.go`), and the console reads it from `/api/admin/settings`
+(`internal/messenger/aimodels.go`), and the console reads it from `/api/admin/settings`
 (`web/static/aimodels.js`). Until a sidecar has reported one, the picker offers
 only the default. A bot's saved model the catalog doesn't list stays selectable,
 marked as not offered, so opening and saving the editor never changes it.
