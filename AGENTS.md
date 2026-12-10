@@ -218,7 +218,8 @@ in, so deploy is one file (no cgo).
   daemon's wire contract) and `internal/cloud` (the cloud provisioner:
   creation, billing, the meter, the reaper, demos and donations). The
   sidecar commands live with their packages: `lchat bot` in `internal/bot`,
-  `lchat agents` in `internal/agents`, `lchat hooks run` in `internal/hooks`.
+  `lchat agents` in `internal/agents`, `lchat hooks run` in `internal/hooks`,
+  `lchat try`, `lchat relay` and `lchat tunnel` in `internal/tunnel`.
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as

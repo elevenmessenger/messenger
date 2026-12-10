@@ -1,4 +1,4 @@
-package main
+package tunnel
 
 // `lchat relay` — self-hosting with zero routing (docs/relay-mode.md,
 // issue #738 Phase 1). Like `lchat try`, but permanent: the client holds an
@@ -28,17 +28,19 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/cli"
+	"lchat/internal/envvar"
 	"lchat/internal/setupinvite"
-	"lchat/internal/tunnel"
 )
 
-func runRelayCmd(args []string) {
+// RunRelay is `lchat relay`: a local instance behind a permanent relay hostname.
+func RunRelay(args []string) {
 	fs := flag.NewFlagSet("relay", flag.ExitOnError)
-	gateway := fs.String("gateway", envOr("LCHAT_TUNNEL_GATEWAY", defaultTunnelGateway), "tunnel gateway origin")
+	gateway := fs.String("gateway", envvar.Or("LCHAT_TUNNEL_GATEWAY", defaultGateway), "tunnel gateway origin")
 	dbPath := fs.String("db", "lchat-relay.db", "where the space's data lives")
 	local := fs.String("local", "", "relay an ALREADY-RUNNING local instance at this addr instead of starting one")
 	idPath := fs.String("identity", "", "relay identity file (default: <db>.relay-id, or lchat-relay.id with --local)")
-	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	_ = fs.Parse(cli.ReorderFlagsFirst(fs, args))
 
 	keyFile := *idPath
 	if keyFile == "" {
@@ -50,7 +52,7 @@ func runRelayCmd(args []string) {
 	}
 	identity, freshIdentity, err := loadOrCreateRelayIdentity(keyFile)
 	if err != nil {
-		die("relay: %v", err)
+		cli.Die("relay: %v", err)
 	}
 	if freshIdentity {
 		fmt.Printf("  New relay identity saved to %s — it IS your hostname; back it up.\n", keyFile)
@@ -67,7 +69,7 @@ func runRelayCmd(args []string) {
 	if localAddr == "" {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
-			die("relay: %v", err)
+			cli.Die("relay: %v", err)
 		}
 		localAddr = l.Addr().String()
 		l.Close()
@@ -77,7 +79,7 @@ func runRelayCmd(args []string) {
 		freshDB = !fileExists(*dbPath)
 		if adminToken == "" {
 			if adminToken, err = randSlugToken(); err != nil {
-				die("relay: %v", err)
+				cli.Die("relay: %v", err)
 			}
 		}
 		fmt.Println("  Starting your space…")
@@ -85,26 +87,26 @@ func runRelayCmd(args []string) {
 		child.Env = append(os.Environ(), "LCHAT_ADMIN_TOKEN="+adminToken)
 		logFile, err := os.OpenFile(*dbPath+".log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
-			die("relay: %v", err)
+			cli.Die("relay: %v", err)
 		}
 		child.Stdout, child.Stderr = logFile, logFile
 		if err := child.Start(); err != nil {
-			die("relay: start local instance: %v", err)
+			cli.Die("relay: start local instance: %v", err)
 		}
 		defer func() {
 			_ = child.Process.Signal(syscall.SIGTERM)
 			_, _ = child.Process.Wait()
 		}()
-		if err := tunnel.WaitReachable("http://"+localAddr+"/api/version", 15*time.Second); err != nil {
-			die("relay: the local instance didn't come up (%v) — see %s.log", err, *dbPath)
+		if err := WaitReachable("http://"+localAddr+"/api/version", 15*time.Second); err != nil {
+			cli.Die("relay: the local instance didn't come up (%v) — see %s.log", err, *dbPath)
 		}
 		if freshDB {
 			if err := os.WriteFile(tokenFile, []byte(adminToken+"\n"), 0o600); err != nil {
-				die("relay: %v", err)
+				cli.Die("relay: %v", err)
 			}
 		}
-	} else if err := tunnel.WaitReachable("http://"+localAddr+"/api/version", 5*time.Second); err != nil {
-		die("relay --local: nothing answering at %s (%v)", localAddr, err)
+	} else if err := WaitReachable("http://"+localAddr+"/api/version", 5*time.Second); err != nil {
+		cli.Die("relay --local: nothing answering at %s (%v)", localAddr, err)
 	}
 
 	// Connect, and keep connecting: relay mode's contract is that a dropped
@@ -113,7 +115,7 @@ func runRelayCmd(args []string) {
 	printedBanner := false
 	attempt := 0
 	for {
-		cl := &tunnel.Client{Gateway: *gateway, LocalAddr: localAddr, Version: buildinfo.Version, Identity: identity}
+		cl := &Client{Gateway: *gateway, LocalAddr: localAddr, Version: buildinfo.Version, Identity: identity}
 		err := cl.Run(ctx, func(host string) {
 			attempt = 0
 			origin := "https://" + host
@@ -122,7 +124,7 @@ func runRelayCmd(args []string) {
 				return
 			}
 			printedBanner = true
-			if err := tunnel.WaitReachable(origin+"/api/version", 30*time.Second); err != nil {
+			if err := WaitReachable(origin+"/api/version", 30*time.Second); err != nil {
 				fmt.Printf("  ! %s isn't answering yet (%v) — it usually settles in seconds\n", origin, err)
 			}
 			fmt.Printf("\n  ✔ Your space is live:  %s\n", origin)

@@ -30,7 +30,7 @@ func withServiceMode(args []string, service string) []string {
 
 // serviceModes maps LCHAT_SERVICE to the subcommand argv it stands for.
 // 🤖 The tunnel gateway also needs LCHAT_TUNNEL_ROUTES=catchall on Carloku,
-// so it publishes no router-registry rows (trycmd.go).
+// so it publishes no router-registry rows (internal/tunnel/cmd.go).
 var serviceModes = map[string][]string{
 	"cloud":  {"cloud"},
 	"fetch":  {"fetch", "run"},

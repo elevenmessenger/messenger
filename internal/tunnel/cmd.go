@@ -1,4 +1,4 @@
-package main
+package tunnel
 
 // `lchat try` — try Eleven in one command, from any machine, with nothing to
 // configure: it starts a full local instance (a subprocess of this same
@@ -11,7 +11,7 @@ package main
 // box it runs behind the ordinary router, publishing each live tunnel as a
 // registry route (--routes registry); as a Carloku app a wildcard catch-all
 // claim routes every name to it and it publishes nothing (--routes
-// catchall). See internal/tunnel and docs/tunnel-try.md.
+// catchall). See tunnel.go and docs/tunnel-try.md.
 
 import (
 	"context"
@@ -28,19 +28,22 @@ import (
 	"time"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/cli"
+	"lchat/internal/envvar"
 	"lchat/internal/registry"
 	"lchat/internal/setupinvite"
-	"lchat/internal/tunnel"
 )
 
-const defaultTunnelGateway = "https://tunnel.11ch.at"
+// defaultGateway is the fleet gateway `lchat try` dials when -gateway is unset.
+const defaultGateway = "https://tunnel.11ch.at"
 
-func runTryCmd(args []string) {
+// RunTry is `lchat try`: a local instance behind a trial tunnel.
+func RunTry(args []string) {
 	fs := flag.NewFlagSet("try", flag.ExitOnError)
-	gateway := fs.String("gateway", envOr("LCHAT_TUNNEL_GATEWAY", defaultTunnelGateway), "tunnel gateway origin")
+	gateway := fs.String("gateway", envvar.Or("LCHAT_TUNNEL_GATEWAY", defaultGateway), "tunnel gateway origin")
 	dbPath := fs.String("db", "lchat-try.db", "where the trial space's data lives (kept across runs)")
 	local := fs.String("local", "", "tunnel an ALREADY-RUNNING local instance at this addr (e.g. 127.0.0.1:1747) instead of starting one")
-	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	_ = fs.Parse(cli.ReorderFlagsFirst(fs, args))
 
 	if *local != "" {
 		runTryLocal(*gateway, *local)
@@ -50,7 +53,7 @@ func runTryCmd(args []string) {
 	// A local port for the instance subprocess.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		die("try: %v", err)
+		cli.Die("try: %v", err)
 	}
 	localAddr := l.Addr().String()
 	l.Close()
@@ -65,7 +68,7 @@ func runTryCmd(args []string) {
 	fresh := !fileExists(*dbPath)
 	if adminToken == "" {
 		if adminToken, err = randSlugToken(); err != nil {
-			die("try: %v", err)
+			cli.Die("try: %v", err)
 		}
 	}
 
@@ -75,29 +78,29 @@ func runTryCmd(args []string) {
 	logPath := *dbPath + ".log"
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		die("try: %v", err)
+		cli.Die("try: %v", err)
 	}
 	child.Stdout, child.Stderr = logFile, logFile
 	if err := child.Start(); err != nil {
-		die("try: start local instance: %v", err)
+		cli.Die("try: start local instance: %v", err)
 	}
 	defer func() {
 		_ = child.Process.Signal(syscall.SIGTERM)
 		_, _ = child.Process.Wait()
 	}()
-	if err := tunnel.WaitReachable("http://"+localAddr+"/api/version", 15*time.Second); err != nil {
-		die("try: the local instance didn't come up (%v) — see %s", err, logPath)
+	if err := WaitReachable("http://"+localAddr+"/api/version", 15*time.Second); err != nil {
+		cli.Die("try: the local instance didn't come up (%v) — see %s", err, logPath)
 	}
 	if fresh {
 		if err := os.WriteFile(tokenFile, []byte(adminToken+"\n"), 0o600); err != nil {
-			die("try: %v", err)
+			cli.Die("try: %v", err)
 		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cl := &tunnel.Client{Gateway: *gateway, LocalAddr: localAddr, Version: buildinfo.Version}
+	cl := &Client{Gateway: *gateway, LocalAddr: localAddr, Version: buildinfo.Version}
 	errCh := make(chan error, 1)
 	hostCh := make(chan string, 1)
 	go func() { errCh <- cl.Run(ctx, func(h string) { hostCh <- h }) }()
@@ -106,19 +109,19 @@ func runTryCmd(args []string) {
 	select {
 	case host = <-hostCh:
 	case err := <-errCh:
-		die("try: %v", err)
+		cli.Die("try: %v", err)
 	case <-time.After(45 * time.Second):
-		die("try: the tunnel gateway didn't answer")
+		cli.Die("try: the tunnel gateway didn't answer")
 	}
 
 	origin := "https://" + host
 	fmt.Println("  Address assigned, waiting for it to go live…")
-	if err := tunnel.WaitReachable(origin+"/api/version", 30*time.Second); err != nil {
-		die("try: %s %v", origin, err)
+	if err := WaitReachable(origin+"/api/version", 30*time.Second); err != nil {
+		cli.Die("try: %s %v", origin, err)
 	}
 	setupLink, err := setupinvite.Mint(http.DefaultClient, "http://"+localAddr, origin, adminToken)
 	if err != nil {
-		die("try: mint setup link: %v", err)
+		cli.Die("try: mint setup link: %v", err)
 	}
 
 	fmt.Printf(`
@@ -142,7 +145,7 @@ func runTryCmd(args []string) {
 	select {
 	case err := <-errCh:
 		if err != nil {
-			die("try: %v", err)
+			cli.Die("try: %v", err)
 		}
 	case <-ctx.Done():
 		fmt.Println("  Stopping — thanks for trying Eleven.")
@@ -154,12 +157,12 @@ func runTryCmd(args []string) {
 // subprocess, no setup link; the instance's own links keep working because it
 // sees the public hostname in every proxied request's Host header.
 func runTryLocal(gateway, localAddr string) {
-	if err := tunnel.WaitReachable("http://"+localAddr+"/api/version", 5*time.Second); err != nil {
-		die("try --local: nothing answering at %s (%v)", localAddr, err)
+	if err := WaitReachable("http://"+localAddr+"/api/version", 5*time.Second); err != nil {
+		cli.Die("try --local: nothing answering at %s (%v)", localAddr, err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cl := &tunnel.Client{Gateway: gateway, LocalAddr: localAddr, Version: buildinfo.Version}
+	cl := &Client{Gateway: gateway, LocalAddr: localAddr, Version: buildinfo.Version}
 	errCh := make(chan error, 1)
 	hostCh := make(chan string, 1)
 	go func() { errCh <- cl.Run(ctx, func(h string) { hostCh <- h }) }()
@@ -167,42 +170,43 @@ func runTryLocal(gateway, localAddr string) {
 	select {
 	case host = <-hostCh:
 	case err := <-errCh:
-		die("try --local: %v", err)
+		cli.Die("try --local: %v", err)
 	case <-time.After(45 * time.Second):
-		die("try --local: the tunnel gateway didn't answer")
+		cli.Die("try --local: the tunnel gateway didn't answer")
 	}
 	origin := "https://" + host
-	if err := tunnel.WaitReachable(origin+"/api/version", 30*time.Second); err != nil {
-		die("try --local: %s %v", origin, err)
+	if err := WaitReachable(origin+"/api/version", 30*time.Second); err != nil {
+		cli.Die("try --local: %s %v", origin, err)
 	}
 	fmt.Printf("\n  ✔ %s → %s\n  The address retires when you stop this (Ctrl-C) or after 24 hours.\n\n", localAddr, origin)
 	select {
 	case err := <-errCh:
 		if err != nil {
-			die("try --local: %v", err)
+			cli.Die("try --local: %v", err)
 		}
 	case <-ctx.Done():
 		fmt.Println("  Stopped.")
 	}
 }
 
-func runTunnelCmd(args []string) {
+// RunCmd is `lchat tunnel`: `serve` runs the gateway, `kill` drops one host.
+func RunCmd(args []string) {
 	if len(args) >= 1 && args[0] == "kill" {
-		runTunnelKill(args[1:])
+		runKill(args[1:])
 		return
 	}
 	if len(args) < 1 || args[0] != "serve" {
-		die("usage: lchat tunnel serve [--socket P] [--routes registry|catchall] [--registry P] [--host H] [--domain D]\n       lchat tunnel kill <host> [--registry P] [--forget]")
+		cli.Die("usage: lchat tunnel serve [--socket P] [--routes registry|catchall] [--registry P] [--host H] [--domain D]\n       lchat tunnel kill <host> [--registry P] [--forget]")
 	}
 	fs := flag.NewFlagSet("tunnel serve", flag.ExitOnError)
-	socket := fs.String("socket", envOr("LCHAT_TUNNEL_SOCKET", "/run/lchat/tunnel.sock"), "unix socket to serve on (the router, or Carloku's edge, fronts it)")
-	routes := fs.String("routes", envOr("LCHAT_TUNNEL_ROUTES", "registry"), "how a tunnel's hostname becomes reachable: registry (publish a router-registry row per tunnel; the router box) or catchall (a wildcard catch-all already sends every name here; Carloku) (env: LCHAT_TUNNEL_ROUTES)")
-	registry := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry to publish tunnel routes in (--routes registry)")
-	host := fs.String("host", envOr("LCHAT_TUNNEL_HOST", "tunnel.11ch.at"), "the gateway's own control hostname")
-	domain := fs.String("domain", envOr("LCHAT_TUNNEL_DOMAIN", "11ch.at"), "domain trial hosts are minted under (needs the wildcard cert)")
-	maxTunnels := fs.Int("max", envInt("LCHAT_TUNNEL_MAX", 50), "maximum concurrent trial tunnels (env: LCHAT_TUNNEL_MAX)")
-	relayDomain := fs.String("relay-domain", envOr("LCHAT_TUNNEL_RELAY_DOMAIN", ""), "offer stable relay hostnames under this domain (empty = relays off; docs/relay-mode.md)")
-	claimsPath := fs.String("claims", envOr("LCHAT_TUNNEL_CLAIMS", "/data/tunnel-claims.db"), "relay claim store (with --relay-domain)")
+	socket := fs.String("socket", envvar.Or("LCHAT_TUNNEL_SOCKET", "/run/lchat/tunnel.sock"), "unix socket to serve on (the router, or Carloku's edge, fronts it)")
+	routes := fs.String("routes", envvar.Or("LCHAT_TUNNEL_ROUTES", "registry"), "how a tunnel's hostname becomes reachable: registry (publish a router-registry row per tunnel; the router box) or catchall (a wildcard catch-all already sends every name here; Carloku) (env: LCHAT_TUNNEL_ROUTES)")
+	registry := fs.String("registry", envvar.Or("LCHAT_REGISTRY", "/data/registry.db"), "router registry to publish tunnel routes in (--routes registry)")
+	host := fs.String("host", envvar.Or("LCHAT_TUNNEL_HOST", "tunnel.11ch.at"), "the gateway's own control hostname")
+	domain := fs.String("domain", envvar.Or("LCHAT_TUNNEL_DOMAIN", "11ch.at"), "domain trial hosts are minted under (needs the wildcard cert)")
+	maxTunnels := fs.Int("max", envvar.Int("LCHAT_TUNNEL_MAX", 50), "maximum concurrent trial tunnels (env: LCHAT_TUNNEL_MAX)")
+	relayDomain := fs.String("relay-domain", envvar.Or("LCHAT_TUNNEL_RELAY_DOMAIN", ""), "offer stable relay hostnames under this domain (empty = relays off; docs/relay-mode.md)")
+	claimsPath := fs.String("claims", envvar.Or("LCHAT_TUNNEL_CLAIMS", "/data/tunnel-claims.db"), "relay claim store (with --relay-domain)")
 	// 🤖 Carloku starts every app as `<binary> --socket P --db P` and passes
 	// nothing else, so the instance's own (replicated, seedable) database
 	// path arrives as --db. For this service that database IS the claim
@@ -210,14 +214,14 @@ func runTunnelCmd(args []string) {
 	dbPath := fs.String("db", "", "the gateway's database — the relay claim store; overrides --claims (Carloku passes it to every app)")
 	// Carloku can't pass flags either, so the caps also read env (the router
 	// box's beta cap is still a --max-relays drop-in; both work).
-	maxRelays := fs.Int("max-relays", envInt("LCHAT_TUNNEL_MAX_RELAYS", 200), "maximum claimed relay hostnames (env: LCHAT_TUNNEL_MAX_RELAYS)")
-	claimIdleDays := fs.Int("claim-idle-days", envInt("LCHAT_TUNNEL_CLAIM_IDLE_DAYS", 45), "free a relay hostname whose owner hasn't connected for this many days (env: LCHAT_TUNNEL_CLAIM_IDLE_DAYS)")
-	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	maxRelays := fs.Int("max-relays", envvar.Int("LCHAT_TUNNEL_MAX_RELAYS", 200), "maximum claimed relay hostnames (env: LCHAT_TUNNEL_MAX_RELAYS)")
+	claimIdleDays := fs.Int("claim-idle-days", envvar.Int("LCHAT_TUNNEL_CLAIM_IDLE_DAYS", 45), "free a relay hostname whose owner hasn't connected for this many days (env: LCHAT_TUNNEL_CLAIM_IDLE_DAYS)")
+	_ = fs.Parse(cli.ReorderFlagsFirst(fs, args))
 	if *dbPath != "" {
 		*claimsPath = *dbPath
 	}
 
-	gw := &tunnel.Gateway{
+	gw := &Gateway{
 		ControlHost: *host,
 		Domain:      *domain,
 		MaxTunnels:  *maxTunnels,
@@ -233,13 +237,13 @@ func runTunnelCmd(args []string) {
 	case "registry":
 		attachRegistryRoutes(gw, *registry, *socket)
 	default:
-		die("tunnel serve: --routes %q: want registry or catchall", *routes)
+		cli.Die("tunnel serve: --routes %q: want registry or catchall", *routes)
 	}
 
 	if *relayDomain != "" {
-		claims, err := tunnel.OpenClaims(*claimsPath)
+		claims, err := OpenClaims(*claimsPath)
 		if err != nil {
-			die("tunnel serve: open claims: %v", err)
+			cli.Die("tunnel serve: open claims: %v", err)
 		}
 		gw.RelayDomain = *relayDomain
 		gw.ClaimsDB = claims
@@ -250,28 +254,28 @@ func runTunnelCmd(args []string) {
 	_ = os.Remove(*socket)
 	ln, err := net.Listen("unix", *socket)
 	if err != nil {
-		die("tunnel serve: %v", err)
+		cli.Die("tunnel serve: %v", err)
 	}
 	_ = os.Chmod(*socket, 0o660)
 	fmt.Printf("tunnel gateway: %s (control %s, minting try-*.%s, routes %s)\n", *socket, *host, *domain, *routes)
 	srv := &http.Server{Handler: gw, ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
-		die("tunnel serve: %v", err)
+		cli.Die("tunnel serve: %v", err)
 	}
 }
 
 // attachRegistryRoutes is the router-box mode: each live tunnel's hostname
 // is published as a registry service row pointing back at this gateway's
 // socket, and retracted when the tunnel goes.
-func attachRegistryRoutes(gw *tunnel.Gateway, regPath, socket string) {
+func attachRegistryRoutes(gw *Gateway, regPath, socket string) {
 	reg, err := registry.Open(regPath)
 	if err != nil {
-		die("tunnel serve: open registry: %v", err)
+		cli.Die("tunnel serve: open registry: %v", err)
 	}
 	// Any try- routes pointing at our socket are leftovers from a previous
 	// gateway process — their tunnels died with it.
 	if err := reg.DeleteTunnelRoutes(socket); err != nil {
-		die("tunnel serve: clean stale routes: %v", err)
+		cli.Die("tunnel serve: clean stale routes: %v", err)
 	}
 	gw.OnRegister = func(h string) error {
 		if existing, err := reg.Get(h); err != nil {
@@ -293,36 +297,36 @@ func attachRegistryRoutes(gw *tunnel.Gateway, regPath, socket string) {
 	}
 }
 
-// runTunnelKill is the operator kill-switch for one tunnel host: removing its
+// runKill is the operator kill-switch for one tunnel host: removing its
 // registry row makes the router stop serving it within a couple of seconds.
 // (Restarting lchat-tunnel additionally drops every live tunnel connection.)
 // --forget additionally deletes a relay's claim, so the hostname returns to
 // the pool and the keypair that held it starts fresh next time it connects.
-func runTunnelKill(args []string) {
+func runKill(args []string) {
 	fs := flag.NewFlagSet("tunnel kill", flag.ExitOnError)
-	regPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry")
-	claimsPath := fs.String("claims", envOr("LCHAT_TUNNEL_CLAIMS", "/data/tunnel-claims.db"), "relay claim store")
+	regPath := fs.String("registry", envvar.Or("LCHAT_REGISTRY", "/data/registry.db"), "router registry")
+	claimsPath := fs.String("claims", envvar.Or("LCHAT_TUNNEL_CLAIMS", "/data/tunnel-claims.db"), "relay claim store")
 	forget := fs.Bool("forget", false, "also delete the relay claim (frees the hostname permanently)")
-	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	_ = fs.Parse(cli.ReorderFlagsFirst(fs, args))
 	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
 	if !strings.HasPrefix(host, "try-") && !strings.HasPrefix(host, "r-") {
-		die("tunnel kill: %q isn't a tunnel host (try-… or r-…)", host)
+		cli.Die("tunnel kill: %q isn't a tunnel host (try-… or r-…)", host)
 	}
 	reg, err := registry.Open(*regPath)
 	if err != nil {
-		die("tunnel kill: %v", err)
+		cli.Die("tunnel kill: %v", err)
 	}
 	if err := reg.Delete(host); err != nil {
-		die("tunnel kill: %v", err)
+		cli.Die("tunnel kill: %v", err)
 	}
 	fmt.Printf("removed %s — the router drops it within a couple of seconds.\n", host)
 	if *forget {
-		claims, err := tunnel.OpenClaims(*claimsPath)
+		claims, err := OpenClaims(*claimsPath)
 		if err != nil {
-			die("tunnel kill: open claims: %v", err)
+			cli.Die("tunnel kill: open claims: %v", err)
 		}
 		if err := claims.DeleteByHost(host); err != nil {
-			die("tunnel kill: forget claim: %v", err)
+			cli.Die("tunnel kill: forget claim: %v", err)
 		}
 		fmt.Printf("forgot the claim on %s — the hostname is back in the pool.\n", host)
 	}
@@ -334,7 +338,7 @@ func runTunnelKill(args []string) {
 func mustExecutable() string {
 	exe, err := os.Executable()
 	if err != nil {
-		die("try: %v", err)
+		cli.Die("try: %v", err)
 	}
 	return exe
 }
