@@ -20,51 +20,12 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
-// ---- measuring (controld-side, root) -------------------------------------------
-
-// storageBytesForDB sums the on-disk footprint of an instance rooted at its DB
-// path: the SQLite files (db, -wal, -shm) plus the attachment blob dir
-// (<db-sans-ext>-blobs/, the disk blob store's layout — db.go). Pure but for
-// the filesystem, so it's directly testable.
-//
-// Slice-1 honesty: a hibernating space whose local copy has been cleaned away
-// measures as only what remains on disk; measuring the S3 prefix instead is
-// follow-up work in #668. Today the activator keeps local copies, so this is
-// the fleet's truth in practice.
-func storageBytesForDB(dbPath string) int64 {
-	var total int64
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		if info, err := os.Stat(dbPath + suffix); err == nil {
-			total += info.Size()
-		}
-	}
-	blobDir := strings.TrimSuffix(dbPath, filepath.Ext(dbPath)) + "-blobs"
-	_ = filepath.WalkDir(blobDir, func(_ string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil // unreadable entries just don't count; never fail a sweep
-		}
-		if info, err := d.Info(); err == nil {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
-}
-
-// instanceStorageBytes measures one hosted instance.
-func instanceStorageBytes(host string) int64 {
-	return storageBytesForDB(filepath.Join(instanceDataDir, host+".db"))
-}
-
-// ---- sweeping (cloud-side) ------------------------------------------------------
+// ---- sweeping ----------------------------------------------------------------------
 
 // meterLoop refreshes every ledger space's storage_bytes on an interval.
 // Enabled by default (interval <= 0 disables): the meter is harmless metadata
@@ -274,63 +235,7 @@ func entitlementLabel(entitlement, tier string) string {
 	return "free"
 }
 
-// ---- quota apply (controld-side, root) -------------------------------------------
-
-// instanceEnvMu serializes every read-modify-write of instance env files.
-// controld's quota and meter pushes arrive on separate request goroutines
-// (a Stripe webhook and the sweep can land together) and write DIFFERENT
-// keys to the SAME file — unserialized, the loser's read-before-write
-// snapshot would silently drop the winner's keys, and because both callers
-// record success in the ledger, nothing would ever retry. One process-wide
-// mutex is plenty at this scale; per-host granularity would buy nothing.
-var instanceEnvMu sync.Mutex
-
-// updateInstanceEnv applies one mutation to an env file under the lock —
-// the only correct way to touch an instance env after the daemon is up.
-func updateInstanceEnv(envPath string, mutate func(env map[string]string)) error {
-	instanceEnvMu.Lock()
-	defer instanceEnvMu.Unlock()
-	env, err := readEnvFile(envPath)
-	if err != nil {
-		return err
-	}
-	mutate(env)
-	return writeEnvFile(envPath, env)
-}
-
-// setInstanceQuota upserts LCHAT_BLOB_QUOTA_BYTES in an instance's env file
-// (0 removes it — back to the compiled default) and, when entitlement is
-// non-empty, mirrors LCHAT_ENTITLEMENT ("free"/"paid"/"demo" — the UI's
-// billing-affordance / demo-band gate) in the same write, preserving every
-// other var.
-func setInstanceQuota(envPath string, quota int64, entitlement string) error {
-	return updateInstanceEnv(envPath, func(env map[string]string) {
-		if quota <= 0 {
-			delete(env, "LCHAT_BLOB_QUOTA_BYTES")
-		} else {
-			env["LCHAT_BLOB_QUOTA_BYTES"] = strconv.FormatInt(quota, 10)
-		}
-		if entitlement != "" {
-			env["LCHAT_ENTITLEMENT"] = entitlement
-		}
-	})
-}
-
-// setInstanceMeter upserts LCHAT_METER_URL + LCHAT_METER_TOKEN in an
-// instance's env file (both empty removes the pair — metering off),
-// preserving every other var. The controld half of the meter-token push,
-// next to its quota sibling.
-func setInstanceMeter(envPath, url, token string) error {
-	return updateInstanceEnv(envPath, func(env map[string]string) {
-		if url == "" {
-			delete(env, "LCHAT_METER_URL")
-			delete(env, "LCHAT_METER_TOKEN")
-		} else {
-			env["LCHAT_METER_URL"] = url
-			env["LCHAT_METER_TOKEN"] = token
-		}
-	})
-}
+// ---- quota apply -------------------------------------------------------------------
 
 // pushQuotaByID looks a space's billing state up and applies its cap —
 // the webhook-side entry point (events carry ids, not rows).

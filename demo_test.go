@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"lchat/internal/controlapi"
 )
 
 // createKind posts a create with an explicit kind.
@@ -155,7 +157,7 @@ func TestDemoReapUnconditionalWithDiscard(t *testing.T) {
 
 	deleted := map[string]string{}
 	var mu sync.Mutex
-	s := &cloudServer{db: db, control: controlClient(demoControl(t, deleted, &mu)), controlToken: "t", demoTTL: 24 * time.Hour}
+	s := &cloudServer{db: db, control: controlapi.Client(demoControl(t, deleted, &mu)), controlToken: "t", demoTTL: 24 * time.Hour}
 
 	if reaped := s.demoReapOnce(now); reaped != 1 {
 		t.Fatalf("reaped = %d, want 1", reaped)
@@ -184,7 +186,7 @@ func TestDemoReapDryRun(t *testing.T) {
 
 	deleted := map[string]string{}
 	var mu sync.Mutex
-	s := &cloudServer{db: db, control: controlClient(demoControl(t, deleted, &mu)), controlToken: "t",
+	s := &cloudServer{db: db, control: controlapi.Client(demoControl(t, deleted, &mu)), controlToken: "t",
 		demoTTL: 24 * time.Hour, reapDryRun: true}
 	if reaped := s.demoReapOnce(now); reaped != 0 {
 		t.Fatalf("dry-run reaped %d", reaped)

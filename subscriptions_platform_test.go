@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"lchat/internal/stripesig"
+	"lchat/internal/stripe"
 )
 
 // fakePlatformStripe captures the last form posted to any path and answers
@@ -127,7 +127,7 @@ func platformEvent(t *testing.T, evType string, object map[string]any) (body []b
 		"type": evType, "created": 1000,
 		"data": map[string]any{"object": object},
 	})
-	return raw, stripesig.Header(raw, "whsec_platform", time.Now())
+	return raw, stripe.SignatureHeader(raw, "whsec_platform", time.Now())
 }
 
 func TestManagedWebhookBindsToSpace(t *testing.T) {

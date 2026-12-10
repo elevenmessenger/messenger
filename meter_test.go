@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"lchat/internal/controlapi"
 )
 
 func TestStorageBytesForDB(t *testing.T) {
@@ -58,7 +60,7 @@ func TestMeterOnceRecordsReadings(t *testing.T) {
 		writeJSON(w, http.StatusOK, map[string]any{"storage_bytes": bytesByHost[h], "setup_complete": true, "members": 3})
 	})
 	sock := fakeControl(t, mux.ServeHTTP)
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t"}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t"}
 
 	if metered := s.meterOnce(); metered != 1 {
 		t.Fatalf("metered = %d, want 1 (a recorded, b skipped)", metered)
@@ -189,7 +191,7 @@ func TestQuotaPushOnUpgradeAndSweep(t *testing.T) {
 	pushed := map[string]int64{}
 	sock := quotaControl(t, map[string]int64{"paid.11ch.at": 1, "free.11ch.at": 1}, pushed)
 	s := &cloudServer{
-		db: db, control: controlClient(sock), controlToken: "t",
+		db: db, control: controlapi.Client(sock), controlToken: "t",
 		storageCaps: map[string]int64{"free": 10e9, "family": 25e9},
 	}
 
@@ -225,7 +227,7 @@ func TestQuotaPushOnUpgradeAndSweep(t *testing.T) {
 	// No caps configured → nothing pushes anywhere.
 	pushed2 := map[string]int64{}
 	sock2 := quotaControl(t, map[string]int64{"paid.11ch.at": 1, "free.11ch.at": 1}, pushed2)
-	s2 := &cloudServer{db: db, control: controlClient(sock2), controlToken: "t"}
+	s2 := &cloudServer{db: db, control: controlapi.Client(sock2), controlToken: "t"}
 	s2.meterOnce()
 	s2.pushQuotaByID(paidID)
 	if len(pushed2) != 0 {

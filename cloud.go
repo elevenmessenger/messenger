@@ -18,10 +18,8 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +27,7 @@ import (
 	sqids "github.com/sqids/sqids-go"
 
 	"lchat/internal/buildinfo"
+	"lchat/internal/controlapi"
 	"lchat/internal/httpjson"
 	"lchat/internal/idalloc"
 	"lchat/internal/tokens"
@@ -471,7 +470,7 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 // a demo's class is always empty — controld keeps demos off the activator
 // entirely, so they never replicate (docs/demo-spaces.md: no backups).
 func (s *cloudServer) controlCreate(host, entitlement, name string) (int, map[string]any, error) {
-	payload, _ := json.Marshal(controlCreateReq{Host: host, Entitlement: entitlement, Name: name,
+	payload, _ := json.Marshal(controlapi.CreateRequest{Host: host, Entitlement: entitlement, Name: name,
 		Replication: s.replicationFor(entitlement, ""),
 		// Stamp this box's region as the new space's home_region (multi-edge
 		// Phase 1) — the same on every create, regular or demo, since both reach
@@ -675,25 +674,6 @@ func (s *cloudServer) revokeTokenHandler(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// readControlToken finds the control bearer token: systemd LoadCredential first
-// (how the lchat-cloud unit receives it without the file being readable by the
-// lchat user), then an explicit file path (dev).
-func readControlToken() (string, error) {
-	if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
-		if b, err := os.ReadFile(filepath.Join(dir, "control-token")); err == nil {
-			return string(bytes.TrimRight(b, "\r\n")), nil
-		}
-	}
-	if p := os.Getenv("LCHAT_CONTROL_TOKEN_FILE"); p != "" {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return "", err
-		}
-		return string(bytes.TrimRight(b, "\r\n")), nil
-	}
-	return "", fmt.Errorf("no control token: need systemd LoadCredential=control-token:… or LCHAT_CONTROL_TOKEN_FILE")
-}
-
 // newCloudLedger builds the global id allocator (internal/idalloc) behind
 // region-neutral minting — but ONLY on the deliberate LCHAT_CLOUD_ID_LEDGER
 // opt-in (truthy 1/true). It must never activate merely because
@@ -764,12 +744,12 @@ func runCloud(args []string) {
 	// controld is optional (docs/cloud-on-carloku.md): without its token this
 	// cloud can't create or delete on a router box, and every controld call
 	// answers errNoControl, which callers treat as "skip / try later".
-	controlToken, err := readControlToken()
+	controlToken, err := controlapi.ReadToken()
 	var control *http.Client
 	if err != nil {
 		log.Printf("cloud: no control daemon (%v) — router-box creates, deletes and pushes are off", err)
 	} else {
-		control = controlClient(*controlSocket)
+		control = controlapi.Client(*controlSocket)
 	}
 	db, err := openCloudDB(*dbPath)
 	if err != nil {
@@ -982,57 +962,5 @@ func runCloud(args []string) {
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		log.Fatal(err)
-	}
-}
-
-// controlClient dials the control daemon's unix socket. Creation waits on a
-// real instance start + health check, so the timeout is generous.
-func controlClient(socket string) *http.Client {
-	return &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-			},
-		},
-	}
-}
-
-// controldMaterializeFunc builds the router's s3Backend.materialize hook
-// (activator.go): a POST to controld's privileged /instances/{host}/
-// materialize endpoint over its local socket, instead of staging the binary
-// and pointing the live symlink directly — the router runs sandboxed
-// (ProtectSystem=strict, no write access outside /data and /run/lchat) and
-// can't do that write itself; controld always runs unsandboxed as root.
-//
-// Returns nil when the control token isn't available — no systemd
-// LoadCredential=control-token:… on this unit, the case for any box that
-// doesn't run controld (self-hosters, and any box before it opts in via the
-// drop-in deploy/systemd/lchat-router-control-token.conf). A nil hook means
-// s3Backend.start falls back to the direct calls, today's behavior,
-// unchanged — so this is purely additive for boxes that don't opt in.
-func controldMaterializeFunc() func(ctx context.Context, host string) error {
-	token, err := readControlToken()
-	if err != nil {
-		return nil
-	}
-	socket := envOr("LCHAT_CONTROL_SOCKET", "/run/lchat/control.sock")
-	client := controlClient(socket)
-	return func(ctx context.Context, host string) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://control/instances/"+host+"/materialize", nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<12))
-			return fmt.Errorf("controld materialize %s: HTTP %d %s", host, resp.StatusCode, body)
-		}
-		return nil
 	}
 }

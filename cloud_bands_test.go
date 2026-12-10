@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"lchat/internal/stripesig"
+	"lchat/internal/stripe"
 )
 
 // withBands gives the harness book a band dimension: friends gains reduced,
@@ -186,7 +186,7 @@ func TestWebhookRecordsBand(t *testing.T) {
 	deliver := func(event string) {
 		t.Helper()
 		payload := []byte(event)
-		if r := postWebhook(t, srv, payload, stripesig.Header(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
+		if r := postWebhook(t, srv, payload, stripe.SignatureHeader(payload, "whsec_test_secret", time.Now())); r.StatusCode != http.StatusOK {
 			t.Fatalf("webhook: %d", r.StatusCode)
 		}
 	}

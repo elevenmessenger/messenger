@@ -212,9 +212,10 @@ in, so deploy is one file (no cgo).
   router's route table), `internal/release` (release channels, the
   signed manifest, the bake window), `internal/certs` (the DNS-01 wildcard
   and the cert cache), `internal/dnsprovider` (DNSimple and Route53
-  record writers), `internal/stripesig` (Stripe webhook signatures),
-  `internal/usage` (the AI-usage report format) and `internal/setupinvite`
-  (the first-admin invite minter).
+  record writers), `internal/stripe` (Stripe signatures and limits),
+  `internal/usage` (the AI-usage report format), `internal/setupinvite`
+  (the first-admin invite minter) and `internal/controlapi` (the control
+  daemon's wire contract).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
   🤖 The same files are also served under `/s/<frontend version>/` as

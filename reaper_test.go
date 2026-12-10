@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"lchat/internal/controlapi"
 	"lchat/internal/registry"
 )
 
@@ -108,7 +109,7 @@ func TestReapOnceReclaimsOnlyOldEmpties(t *testing.T) {
 		map[string]bool{"used.11ch.at": true}, // only used.* completed setup
 		nil,                                   // neither has content
 		deleted, nil)
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
 
 	reaped, kept := s.reapOnce(now)
 	if reaped != 1 || kept != 1 {
@@ -141,7 +142,7 @@ func TestReapOnceKeepsSpaceWithContent(t *testing.T) {
 		nil, // never set up
 		map[string]bool{"hascontent.11ch.at": true}, // ...but has a message/thread
 		deleted, nil)
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
 
 	reaped, kept := s.reapOnce(now)
 	if reaped != 0 || kept != 1 {
@@ -168,7 +169,7 @@ func TestReapOnceCapsPerSweep(t *testing.T) {
 
 	deleted := map[string]bool{}
 	sock := reapControl(t, members, nil, nil, deleted, nil)
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour, reapMax: 2}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour, reapMax: 2}
 
 	reaped, _ := s.reapOnce(now)
 	if reaped != 2 || len(deleted) != 2 {
@@ -188,7 +189,7 @@ func TestReapOnceDryRunDeletesNothing(t *testing.T) {
 
 	deleted := map[string]bool{}
 	sock := reapControl(t, map[string]int{"unclaimed.11ch.at": 1}, nil, nil, deleted, nil)
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour, reapDryRun: true}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour, reapDryRun: true}
 
 	reaped, _ := s.reapOnce(now)
 	if reaped != 0 {
@@ -208,7 +209,7 @@ func TestReapOnceSkipsWhenStatsUnavailable(t *testing.T) {
 	deleted := map[string]bool{}
 	// stats endpoint errors for this host → the reaper must skip, never delete.
 	sock := reapControl(t, map[string]int{}, nil, nil, deleted, map[string]bool{"flaky.11ch.at": true})
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
 
 	reaped, kept := s.reapOnce(now)
 	if reaped != 0 || kept != 0 {
@@ -259,7 +260,7 @@ func TestReapNeverWokenHibernatingSpace(t *testing.T) {
 	db := openTestCloudDB(t)
 	now := time.Unix(2_000_000_000, 0)
 	id := insertSpaceRow(t, db, host, now.Add(-20*24*time.Hour).Unix())
-	s := &cloudServer{db: db, control: controlClient(sock), controlToken: token, reapAfter: 14 * 24 * time.Hour}
+	s := &cloudServer{db: db, control: controlapi.Client(sock), controlToken: token, reapAfter: 14 * 24 * time.Hour}
 
 	reaped, kept := s.reapOnce(now)
 	if reaped != 1 || kept != 0 {

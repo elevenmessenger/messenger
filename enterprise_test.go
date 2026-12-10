@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 )
 
 // enterpriseTestCloud is newTestCloud plus an enterpriseCheckout pointed at
@@ -155,19 +154,5 @@ func TestEnterprisePreflight(t *testing.T) {
 		!strings.Contains(h.Get("Access-Control-Allow-Methods"), "POST") ||
 		!strings.Contains(strings.ToLower(h.Get("Access-Control-Allow-Headers")), "content-type") {
 		t.Errorf("preflight headers: %v", h)
-	}
-}
-
-func TestEnterpriseMintLimiter(t *testing.T) {
-	l := mintLimiter{max: 2, window: time.Minute}
-	now := time.Now()
-	if !l.allow(now) || !l.allow(now) {
-		t.Fatal("first two mints should pass")
-	}
-	if l.allow(now) {
-		t.Error("third mint inside the window should be refused")
-	}
-	if !l.allow(now.Add(2 * time.Minute)) {
-		t.Error("a fresh window should allow again")
 	}
 }

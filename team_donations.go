@@ -15,6 +15,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"lchat/internal/ratelimit"
+	"lchat/internal/stripe"
 )
 
 type donationSettings struct {
@@ -77,7 +80,7 @@ func (s *Server) postDonationSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	c := req.donationSettings
 	c.Currency = strings.ToLower(strings.TrimSpace(c.Currency))
-	if !supportedCurrency(c.Currency) || c.MinimumMinor < 100 || c.DefaultMinor < c.MinimumMinor || c.DefaultMinor > donateMaxMinor || len(c.PresentationBlob) > 24<<10 {
+	if !supportedCurrency(c.Currency) || c.MinimumMinor < 100 || c.DefaultMinor < c.MinimumMinor || c.DefaultMinor > stripe.MaxChargeMinor || len(c.PresentationBlob) > 24<<10 {
 		httpError(w, 400, "choose EUR, USD or GBP, a minimum of at least 1.00, and a default at or above the minimum")
 		return
 	}
@@ -94,7 +97,7 @@ func (s *Server) postDonationSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 var donationRequestID = regexp.MustCompile(`^[A-Za-z0-9_-]{16,80}$`)
-var teamDonationMints = mintLimiter{max: 60, window: time.Minute}
+var teamDonationMints = ratelimit.Window{Max: 60, Per: time.Minute}
 
 func (s *Server) postDonationIntent(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -119,11 +122,11 @@ func (s *Server) postDonationIntent(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 409, "donations aren't available right now")
 		return
 	}
-	if req.Amount < c.MinimumMinor || req.Amount > donateMaxMinor || !donationRequestID.MatchString(req.RequestID) {
+	if req.Amount < c.MinimumMinor || req.Amount > stripe.MaxChargeMinor || !donationRequestID.MatchString(req.RequestID) {
 		httpError(w, 400, "invalid amount or payment request id")
 		return
 	}
-	if !teamDonationMints.allow(time.Now()) {
+	if !teamDonationMints.Allow(time.Now()) {
 		httpError(w, 429, "please try again in a minute")
 		return
 	}

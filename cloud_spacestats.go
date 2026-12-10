@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"lchat/internal/controlapi"
 	"lchat/internal/tokens"
 )
 
@@ -29,7 +30,7 @@ func (s *cloudServer) spaceStatsHandler(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bad meter token"})
 		return
 	}
-	var st instanceStats
+	var st controlapi.Stats
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&st) != nil ||
 		st.Members < 0 || st.People < 0 || st.People > st.Members || st.StorageBytes < 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad request"})
@@ -46,7 +47,7 @@ func (s *cloudServer) spaceStatsHandler(w http.ResponseWriter, r *http.Request) 
 // spaceStats is what the meter and the reaper decide from: the space's own
 // report when it's fresh, else controld's read (a space still on the router
 // box that hasn't reported yet).
-func (s *cloudServer) spaceStats(id int64, host string) (instanceStats, error) {
+func (s *cloudServer) spaceStats(id int64, host string) (controlapi.Stats, error) {
 	if st, at, err := s.db.spaceReport(id); err == nil && at > 0 &&
 		time.Since(time.Unix(at, 0)) < spaceReportFresh {
 		return st, nil
@@ -54,7 +55,7 @@ func (s *cloudServer) spaceStats(id int64, host string) (instanceStats, error) {
 	if s.control == nil {
 		// No control daemon (cloud off the router box): the report is the
 		// only source, and without a fresh one there's nothing to decide on.
-		return instanceStats{}, errors.New("no fresh report from the space")
+		return controlapi.Stats{}, errors.New("no fresh report from the space")
 	}
 	return s.controlStats(host)
 }

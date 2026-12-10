@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"lchat/internal/controlapi"
 )
 
 // 🤖 Deletes on Carloku, against the same fakes as the create tests.
@@ -53,11 +55,11 @@ func TestCarlokuReaper(t *testing.T) {
 	r.s.reapAfter = 14 * 24 * time.Hour
 	now := time.Now().Unix()
 	idle := seedCarlokuSpace(t, r, "idl.11ch.at", 20*24*time.Hour)
-	r.s.db.recordSpaceReport(idle, instanceStats{Members: 1, People: 1}, now)
+	r.s.db.recordSpaceReport(idle, controlapi.Stats{Members: 1, People: 1}, now)
 	used := seedCarlokuSpace(t, r, "use.11ch.at", 20*24*time.Hour)
-	r.s.db.recordSpaceReport(used, instanceStats{Members: 1, People: 1, HasContent: true}, now)
+	r.s.db.recordSpaceReport(used, controlapi.Stats{Members: 1, People: 1, HasContent: true}, now)
 	stale := seedCarlokuSpace(t, r, "slp.11ch.at", 20*24*time.Hour)
-	r.s.db.recordSpaceReport(stale, instanceStats{Members: 1, People: 1}, now-3*24*3600)
+	r.s.db.recordSpaceReport(stale, controlapi.Stats{Members: 1, People: 1}, now-3*24*3600)
 	woken := make(chan string, 4)
 	r.s.spaceBaseFor = func(host string) string { woken <- host; return "http://127.0.0.1:1" }
 
@@ -103,7 +105,7 @@ func TestCarlokuDrillReap(t *testing.T) {
 	if code, _ := post(`{"host":"drl.11ch.at"}`); code != http.StatusConflict {
 		t.Fatalf("no report yet: %d", code)
 	}
-	r.s.db.recordSpaceReport(id, instanceStats{Members: 1, People: 1}, time.Now().Unix())
+	r.s.db.recordSpaceReport(id, controlapi.Stats{Members: 1, People: 1}, time.Now().Unix())
 	if code, body := post(`{"host":"drl.11ch.at"}`); code != http.StatusOK {
 		t.Fatalf("drill reap: %d %s", code, body)
 	}
