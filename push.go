@@ -16,6 +16,8 @@ import (
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
+
+	"lchat/internal/unfurl"
 )
 
 // pushClient sends Web Push POSTs. The endpoint is attacker-controlled data (any
@@ -28,7 +30,7 @@ var pushClient = &http.Client{
 	Transport: &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout: 10 * time.Second,
-			Control: guardDialControl,
+			Control: unfurl.GuardDialControl,
 		}).DialContext,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,

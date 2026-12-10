@@ -137,7 +137,7 @@ func (s *Server) knockJoinLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Brakes before any write: per IP, then per link.
-	if !s.brake().knocksIP.allow(knockBucket(r)) || !s.brake().knocksLink.allow(linkID) {
+	if !s.brake().knocksIP.Allow(knockBucket(r)) || !s.brake().knocksLink.Allow(linkID) {
 		httpError(w, http.StatusTooManyRequests, "too many requests — try again later")
 		return
 	}

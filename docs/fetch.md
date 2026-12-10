@@ -2,7 +2,7 @@
 
 A shared, identity-free service that fronts **public web content** for
 clients: OpenGraph unfurls and a camo-style signed image proxy for the cards'
-images. One binary subcommand (`fetch.go`), one sqlite file, fronted by the
+images. One binary subcommand (`internal/fetch`), one sqlite file, fronted by the
 instance router like links/push/home. Born in the unfurl-through-Finland
 discussion (PRs #1237/#1240 → this): if a service is going to see posted
 URLs at all, it should be a service that knows *nothing else*.
@@ -35,7 +35,7 @@ instance. Moving the fetch to the shared service buys, in rough order of value:
   nothing — no token, no instance id, no member id. Behind the router it
   doesn't even see client IPs (nothing forwards them, deliberately).
 - **Stores:** the sealed preview cache — same convergent-encryption scheme as
-  the instance's (`unfurl.go`): row key = salted hash of language+URL, blob
+  the instance's (`internal/unfurl`): row key = salted hash of language+URL, blob
   opens only with a key derived from language+URL, service-wide salt (minted
   on first boot, lives only in the service's DB) defeats precomputed
   dictionaries. The cache at rest reveals nothing a reader doesn't already

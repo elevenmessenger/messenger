@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"lchat/internal/unfurl"
 )
 
 // validatePushEndpoint is the ingest guard: only plain https URLs with a host.
@@ -35,13 +37,13 @@ func TestValidatePushEndpoint(t *testing.T) {
 	}
 }
 
-// guardDialControl is the enforcement layer: it blocks the resolved IP at dial
+// unfurl.GuardDialControl is the enforcement layer: it blocks the resolved IP at dial
 // time, so even a stored endpoint (and any redirect hop) can't reach the
 // server's own network. This is what actually stops the SSRF.
 func TestGuardDialControlBlocksNonPublic(t *testing.T) {
-	saved := allowPrivatePreviewHosts
-	allowPrivatePreviewHosts = false
-	defer func() { allowPrivatePreviewHosts = saved }()
+	saved := unfurl.AllowPrivateHosts
+	unfurl.AllowPrivateHosts = false
+	defer func() { unfurl.AllowPrivateHosts = saved }()
 
 	blocked := []string{
 		"127.0.0.1:443",       // loopback
@@ -53,11 +55,11 @@ func TestGuardDialControlBlocksNonPublic(t *testing.T) {
 		"0.0.0.0:443",         // unspecified
 	}
 	for _, a := range blocked {
-		if err := guardDialControl("tcp", a, nil); err == nil {
+		if err := unfurl.GuardDialControl("tcp", a, nil); err == nil {
 			t.Errorf("guardDialControl(%q) = nil, want blocked", a)
 		}
 	}
-	if err := guardDialControl("tcp", "8.8.8.8:443", nil); err != nil {
+	if err := unfurl.GuardDialControl("tcp", "8.8.8.8:443", nil); err != nil {
 		t.Errorf("guardDialControl(public) = %v, want nil", err)
 	}
 }

@@ -1,4 +1,4 @@
-package main
+package fetch
 
 import (
 	"bytes"
@@ -11,13 +11,15 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"lchat/internal/unfurl"
 )
 
-func newTestFetch(t *testing.T) (*httptest.Server, *fetchServer) {
+func newTestFetch(t *testing.T) (*httptest.Server, *server) {
 	t.Helper()
-	g, err := newFetchServer(t.TempDir() + "/fetch.db")
+	g, err := newServer(t.TempDir() + "/fetch.db")
 	if err != nil {
-		t.Fatalf("newFetchServer: %v", err)
+		t.Fatalf("newServer: %v", err)
 	}
 	ts := httptest.NewServer(g.handler())
 	t.Cleanup(ts.Close)
@@ -31,8 +33,8 @@ func newTestFetch(t *testing.T) (*httptest.Server, *fetchServer) {
 func TestFetchUnfurlAndImageProxy(t *testing.T) {
 	ts, g := newTestFetch(t)
 
-	allowPrivatePreviewHosts = true
-	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+	unfurl.AllowPrivateHosts = true
+	t.Cleanup(func() { unfurl.AllowPrivateHosts = false })
 
 	imgBytes := []byte("not-really-a-png-but-served-as-one")
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +59,7 @@ func TestFetchUnfurlAndImageProxy(t *testing.T) {
 	if r.Header.Get("Access-Control-Allow-Origin") != "*" {
 		t.Fatal("missing Access-Control-Allow-Origin — cross-origin clients can't read the service")
 	}
-	var pv LinkPreview
+	var pv unfurl.Preview
 	json.NewDecoder(r.Body).Decode(&pv)
 	r.Body.Close()
 	if !pv.OK || pv.Title != "Fetched" {
@@ -115,8 +117,8 @@ func TestFetchImageProxyRejectsUnsigned(t *testing.T) {
 	}
 
 	// And a signed URL to a non-image is refused after the fetch.
-	allowPrivatePreviewHosts = true
-	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+	unfurl.AllowPrivateHosts = true
+	t.Cleanup(func() { unfurl.AllowPrivateHosts = false })
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		w.Write([]byte("<html>not an image</html>"))
@@ -139,8 +141,8 @@ func TestFetchImageProxyRejectsUnsigned(t *testing.T) {
 func TestFetchUnfurlLanguageVariants(t *testing.T) {
 	ts, g := newTestFetch(t)
 
-	allowPrivatePreviewHosts = true
-	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+	unfurl.AllowPrivateHosts = true
+	t.Cleanup(func() { unfurl.AllowPrivateHosts = false })
 
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -160,7 +162,7 @@ func TestFetchUnfurlLanguageVariants(t *testing.T) {
 			t.Fatalf("unfurl(%q): %v", lang, err)
 		}
 		defer r.Body.Close()
-		var pv LinkPreview
+		var pv unfurl.Preview
 		json.NewDecoder(r.Body).Decode(&pv)
 		return pv.Title
 	}
@@ -175,42 +177,6 @@ func TestFetchUnfurlLanguageVariants(t *testing.T) {
 	g.db.QueryRow("SELECT COUNT(*) FROM fetch_previews").Scan(&rows)
 	if rows != 2 {
 		t.Fatalf("cache rows = %d, want 2", rows)
-	}
-}
-
-// The client flip is env-gated: with LCHAT_FETCH_URL set, the chat page names
-// the fetch service in connect-src and hands the origin to shell.js; unset, the page
-// is byte-identical to today's (self-host default = local unfurl).
-func TestFetchClientFlipInjection(t *testing.T) {
-	ts, srv := newTestServer(t)
-
-	get := func() (csp, body string) {
-		t.Helper()
-		r, err := http.Get(ts.URL + "/")
-		if err != nil {
-			t.Fatalf("GET /: %v", err)
-		}
-		defer r.Body.Close()
-		b, _ := io.ReadAll(r.Body)
-		return r.Header.Get("Content-Security-Policy"), string(b)
-	}
-
-	csp, body := get()
-	if strings.Contains(csp, "fetch.example") {
-		t.Fatalf("CSP names a fetch service with none configured: %s", csp)
-	}
-	if !strings.Contains(body, `window.__fetchURL = ""`) {
-		t.Fatal("page should inject an empty fetch URL when unconfigured")
-	}
-
-	srv.fetchURL = "https://fetch.example"
-	csp, body = get()
-	if !strings.Contains(csp, "connect-src 'self' https://*.giphy.com") ||
-		!strings.Contains(csp, " https://fetch.example; ") {
-		t.Fatalf("CSP missing the fetch service origin: %s", csp)
-	}
-	if !strings.Contains(body, `window.__fetchURL = "https://fetch.example"`) {
-		t.Fatal("page missing the injected fetch URL")
 	}
 }
 
@@ -233,8 +199,8 @@ func TestFetchGifSearch(t *testing.T) {
 		t.Fatalf("gif keyless: want 404, got %d", r.StatusCode)
 	}
 
-	allowPrivatePreviewHosts = true
-	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+	unfurl.AllowPrivateHosts = true
+	t.Cleanup(func() { unfurl.AllowPrivateHosts = false })
 
 	gifBytes := []byte("GIF89a-not-really")
 	var upstreamQuery url.Values
@@ -269,7 +235,9 @@ func TestFetchGifSearch(t *testing.T) {
 	}
 	var page struct {
 		Data []struct {
-			Images map[string]struct{ URL string `json:"url"` } `json:"images"`
+			Images map[string]struct {
+				URL string `json:"url"`
+			} `json:"images"`
 		} `json:"data"`
 	}
 	json.NewDecoder(r.Body).Decode(&page)
@@ -298,13 +266,13 @@ func TestFetchGifSearch(t *testing.T) {
 
 func TestFetchSecretsPersist(t *testing.T) {
 	dir := t.TempDir()
-	g1, err := newFetchServer(dir + "/fetch.db")
+	g1, err := newServer(dir + "/fetch.db")
 	if err != nil {
 		t.Fatalf("first open: %v", err)
 	}
 	salt, key := g1.salt, g1.signKey
 	g1.db.Close()
-	g2, err := newFetchServer(dir + "/fetch.db")
+	g2, err := newServer(dir + "/fetch.db")
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -322,8 +290,8 @@ func TestFetchSecretsPersist(t *testing.T) {
 func TestFetchImageProxyShrinks(t *testing.T) {
 	ts, g := newTestFetch(t)
 
-	allowPrivatePreviewHosts = true
-	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+	unfurl.AllowPrivateHosts = true
+	t.Cleanup(func() { unfurl.AllowPrivateHosts = false })
 
 	// A 2400×1200 PNG (well over fetchImgResizeOver) and a small one.
 	big := image.NewRGBA(image.Rect(0, 0, 2400, 1200))
@@ -379,8 +347,8 @@ func TestFetchPowGate(t *testing.T) {
 		t.Fatalf("armPow: %v", err)
 	}
 
-	allowPrivatePreviewHosts = true
-	t.Cleanup(func() { allowPrivatePreviewHosts = false })
+	unfurl.AllowPrivateHosts = true
+	t.Cleanup(func() { unfurl.AllowPrivateHosts = false })
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		w.Write([]byte(`<head><meta property="og:title" content="Gated"></head>`))
@@ -406,13 +374,13 @@ func TestFetchPowGate(t *testing.T) {
 	}
 
 	// Solve → the request itself is served AND a ticket comes back.
-	nonce := fetchSolvePow(gate.Pow.Challenge, gate.Pow.Bits)
+	nonce := solvePow(gate.Pow.Challenge, gate.Pow.Bits)
 	r, err = http.Get(ts.URL + target + "&pow=" + url.QueryEscape(gate.Pow.Challenge) + "&nonce=" + nonce)
 	if err != nil {
 		t.Fatalf("solved: %v", err)
 	}
 	ticket := r.Header.Get("X-Fetch-Ticket")
-	var pv LinkPreview
+	var pv unfurl.Preview
 	json.NewDecoder(r.Body).Decode(&pv)
 	r.Body.Close()
 	if r.StatusCode != http.StatusOK || !pv.OK || pv.Title != "Gated" || ticket == "" {

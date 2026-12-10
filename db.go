@@ -15,11 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"lchat/internal/blobstore"
-
-	"lchat/internal/tokens"
-
 	_ "modernc.org/sqlite"
+
+	"lchat/internal/blobstore"
+	"lchat/internal/tokens"
+	"lchat/internal/unfurl"
 )
 
 // defaultGroupName is used until an admin sets one. "lchat" is the
@@ -273,10 +273,8 @@ func (db *DB) setCharterNextDue(due int64) error {
 // ciphertext blobs produced by the browser.
 type DB struct {
 	sql *sql.DB
-	// blobs holds attachment/photo bytes (see putBlob / the upload handler).
-	// It's the blob store seam (internal/blobstore): the default is on-disk files next to the DB
-	// (<db>-blobs/), but nothing outside blobstore.go may assume that — the
-	// blobs *table* keeps the metadata (size, thread tag) either way.
+	// blobs holds attachment/photo bytes (internal/blobstore): on-disk files
+	// in <db>-blobs/ by default, or S3; the blobs *table* keeps the metadata.
 	blobs blobstore.Store
 	// vapidPath is the sidecar keyfile (<db>.vapid) holding the Web Push VAPID
 	// pair — outside the DB so hibernation's S3 replica never carries a private
@@ -1110,7 +1108,7 @@ func (db *DB) backfillTokenHash(table, keyCol string) error {
 // ---- link previews (cache, sealed at rest) -------------------------------
 //
 // Rows are found by a salted hash of the URL and opened with a key derived
-// from the URL (see sealPreview/openPreview in unfurl.go). The per-instance
+// from the URL (see unfurl.Seal/unfurl.Unseal in internal/unfurl). The per-instance
 // random salt only defeats precomputation across instances — it is not a
 // secret; the protection at rest is the URL's own entropy, which is exactly
 // the honest claim: bulk reading of the cache is gone, guessable URLs are
@@ -1131,54 +1129,54 @@ func (db *DB) previewSalt() (string, error) {
 	return v, err
 }
 
-func (db *DB) getLinkPreview(u, lang string) (LinkPreview, bool, error) {
+func (db *DB) getLinkPreview(u, lang string) (unfurl.Preview, bool, error) {
 	salt, err := db.previewSalt()
 	if err != nil {
-		return LinkPreview{}, false, err
+		return unfurl.Preview{}, false, err
 	}
-	key := previewCacheKey(lang, u)
+	key := unfurl.CacheKey(lang, u)
 	var blob string
 	var fetchedAt int64
 	err = db.sql.QueryRow(
-		"SELECT blob, fetched_at FROM link_previews_sealed WHERE url_hash = ?", previewURLHash(salt, key),
+		"SELECT blob, fetched_at FROM link_previews_sealed WHERE url_hash = ?", unfurl.URLHash(salt, key),
 	).Scan(&blob, &fetchedAt)
 	if err == sql.ErrNoRows {
-		return LinkPreview{}, false, nil
+		return unfurl.Preview{}, false, nil
 	}
 	if err != nil {
-		return LinkPreview{}, false, err
+		return unfurl.Preview{}, false, err
 	}
-	pv, ok := openPreview(salt, key, blob)
+	pv, ok := unfurl.Unseal(salt, key, blob)
 	if !ok {
 		// Undecryptable row (corruption): treat as a miss; the next put
 		// overwrites it under the same hash.
-		return LinkPreview{}, false, nil
+		return unfurl.Preview{}, false, nil
 	}
 	pv.URL = u
 	pv.FetchedAt = fetchedAt
 	return pv, true, nil
 }
 
-func (db *DB) putLinkPreview(pv LinkPreview, lang string) error {
+func (db *DB) putLinkPreview(pv unfurl.Preview, lang string) error {
 	salt, err := db.previewSalt()
 	if err != nil {
 		return err
 	}
-	key := previewCacheKey(lang, pv.URL)
-	blob, err := sealPreview(salt, key, pv)
+	key := unfurl.CacheKey(lang, pv.URL)
+	blob, err := unfurl.Seal(salt, key, pv)
 	if err != nil {
 		return err
 	}
 	// Put-time TTL sweep: the cache self-prunes with activity, so previews of
 	// long-forgotten URLs don't sit at rest (or in hibernation replicas) forever.
 	db.sql.Exec("DELETE FROM link_previews_sealed WHERE fetched_at < ?",
-		time.Now().Unix()-previewMaxAge)
+		time.Now().Unix()-unfurl.MaxAge)
 	_, err = db.sql.Exec(
 		`INSERT INTO link_previews_sealed(url_hash, blob, fetched_at)
 		 VALUES(?, ?, ?)
 		 ON CONFLICT(url_hash) DO UPDATE SET
 		   blob=excluded.blob, fetched_at=excluded.fetched_at`,
-		previewURLHash(salt, key), blob, pv.FetchedAt,
+		unfurl.URLHash(salt, key), blob, pv.FetchedAt,
 	)
 	return err
 }
