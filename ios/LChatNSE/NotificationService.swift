@@ -58,26 +58,33 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
-        // Muted (#578): a muted THREAD (flag parked with the key — belt and
-        // braces, the server already skips these pushes) or a muted PERSON
-        // (the shared muted-people set; their uid rides inside the ciphertext,
-        // so only this post-decrypt point can know) never buzzes. Without the
-        // filtering entitlement the extension must ship *something*, so muted
-        // pushes take the same passive, silent shape the non-author reaction
-        // path uses — no sound, no banner, no lit screen.
-        let mutedPeople = SharedMutedPeople.lookup(origin: entry.origin)
-        let quiet = (entry.muted ?? false)
-            || (payload.uid.map { mutedPeople.contains($0) } ?? false)
+        // The row this push is about: needed by the store ingest on both paths
+        // and by the tap's landing stamp. Older servers/relays send no id,
+        // which simply means no target and nothing to file.
+        let rowID = (info["id"] as? NSNumber)?.int64Value ?? 0
+        let rowAt = (info["at"] as? NSNumber)?.int64Value ?? 0
 
-        // Reaction events notify only the reacted-to message's author. The
-        // author's uid (targetUid) rides inside the ciphertext — stamped by the
-        // reacting client, invisible to the server — so the decision can only
-        // happen here, after decryption. Without Apple's notification-filtering
-        // entitlement (com.apple.developer.usernotifications.filtering) the
-        // extension must ship *something*, so non-authors (and un-reacts, and
-        // reactions to legacy uid-less messages) get a passive, silent entry —
-        // no sound, no banner, no lit screen; it only lands in the notification
-        // list. The author gets the real banner.
+        // Muted chats and people, reactions to someone else's message, thread
+        // conversions: drop the push entirely. An empty content is how an
+        // extension holding Apple's filtering entitlement
+        // (com.apple.developer.usernotifications.filtering) says "show
+        // nothing"; WITHOUT it iOS shows the original "New message" instead,
+        // so the two must ship together. bestEffort goes empty too, or running
+        // out of time while filing would resurrect the placeholder.
+        guard PushFilter.shouldNotify(payload, threadMuted: entry.muted ?? false,
+                                      mutedPeople: SharedMutedPeople.lookup(origin: entry.origin),
+                                      myUid: entry.myUid) else {
+            let nothing = UNNotificationContent()
+            bestEffort = nothing
+            // Dropped is not lost: still file what the feed folds, so a muted
+            // chat opens caught up and a converted chain opens already tucked
+            // into its thread.
+            let row = payload.isThreadConvertEvent ? payload
+                : rowID > 0 ? ChatFeedModel.renderable(blob, key: key, group: entry.group) : nil
+            file(row, id: rowID, at: rowAt, entry: entry, thread: thread, thenShip: nothing)
+            return
+        }
+
         // Senders resolve through the parked member-name map — the name THIS
         // member shows for them (per-viewer names, #577) — falling back to
         // the payload's snapshot for older entries.
@@ -91,52 +98,12 @@ final class NotificationService: UNNotificationServiceExtension {
             let emoji = payload.emoji ?? ""
             content.title = entry.title
             content.threadIdentifier = thread
-            let toMine = payload.on == true && payload.targetUid != nil && payload.targetUid == entry.myUid
-            if toMine && !quiet {
-                // In a DM the title already names the reactor; groups prefix them.
-                content.body = entry.group
-                    ? "\(sender) reacted \(emoji) to your message"
-                    : "Reacted \(emoji) to your message"
-            } else {
-                content.body = payload.on == true
-                    ? (entry.group ? "\(sender) reacted \(emoji)" : "Reacted \(emoji)")
-                    : (entry.group ? "\(sender) removed a reaction" : "Removed a reaction")
-                content.sound = nil
-                content.interruptionLevel = .passive
-            }
+            // Only the reacted-to message's author gets this far (PushFilter).
+            // In a DM the title already names the reactor; groups prefix them.
+            content.body = entry.group
+                ? "\(sender) reacted \(emoji) to your message"
+                : "Reacted \(emoji) to your message"
             ship(content)
-            return
-        }
-
-        // "Convert to thread": nobody said anything — an inline reply chain
-        // moved into a thread. There is nothing to announce, but without
-        // Apple's notification-filtering entitlement the extension must ship
-        // SOMETHING, so it takes the same passive, silent shape a non-author
-        // reaction does: no sound, no banner, no lit screen, only a list entry.
-        // It is still ingested, so the app opens with the chain already tucked
-        // into its thread rather than inline until the next history pull.
-        if payload.isThreadConvertEvent {
-            content.title = entry.title
-            content.threadIdentifier = thread
-            content.body = convertLine(senderName(payload.uid, payload.name) ?? "Someone",
-                                       payload.ids?.count ?? 0)
-            content.sound = nil
-            content.interruptionLevel = .passive
-            let id = (info["id"] as? NSNumber)?.int64Value ?? 0
-            let at = (info["at"] as? NSNumber)?.int64Value ?? 0
-            guard id > 0, at > 0 else {
-                ship(content)
-                return
-            }
-            let final: UNNotificationContent = content
-            Task {
-                await MessageStore.shared.resume()
-                await MessageStore.shared.upsert(
-                    instance: entry.origin, thread: thread,
-                    [.init(id: id, at: at, edited: false, reactions: [], payload: payload)])
-                await MessageStore.shared.suspend()
-                ship(final)
-            }
             return
         }
 
@@ -153,21 +120,10 @@ final class NotificationService: UNNotificationServiceExtension {
         // In a DM the title already names the sender; groups prefix them.
         content.body = entry.group ? "\(sender): \(text)" : text
         content.threadIdentifier = thread
-        if quiet {
-            // Muted thread or muted sender: full content (it's the member's
-            // own device — nothing to hide), but silent and passive; it only
-            // lands in the notification list.
-            content.sound = nil
-            content.interruptionLevel = .passive
-        }
 
-        // The row this banner is about, resolved BEFORE the restyle below
-        // because two things need it: the store ingest at the bottom, and the
-        // tap's landing stamp — which has to ride the content the restyle
-        // copies from. Older servers/relays send no id (`renderable` also
-        // rules out state-only app events); both simply mean no target.
-        let rowID = (info["id"] as? NSNumber)?.int64Value ?? 0
-        let rowAt = (info["at"] as? NSNumber)?.int64Value ?? 0
+        // Resolved BEFORE the restyle below because the tap's landing stamp has
+        // to ride the content the restyle copies from. `renderable` also rules
+        // out state-only app events; nil means no row to land on or file.
         let stored = rowID > 0 ? ChatFeedModel.renderable(blob, key: key, group: entry.group) : nil
         // Stamp the message beside the origin, for the same delivery-time-truth
         // reason: only here is the banner known to be about a real feed row, so
@@ -182,10 +138,9 @@ final class NotificationService: UNNotificationServiceExtension {
         // badged on its corner. Only a real person-to-person message (named
         // sender) qualifies; app/system events keep the plain banner, as does
         // anything the restyle can't handle (no entitlement, no cached photo →
-        // monogram is still applied by the system). Muted pushes skip the
-        // dress-up — a passive list entry doesn't want a contact banner.
+        // monogram is still applied by the system).
         var deliver: UNNotificationContent = content
-        if !quiet, let name = senderName(payload.uid, payload.name), !name.isEmpty,
+        if let name = senderName(payload.uid, payload.name), !name.isEmpty,
            let styled = CommunicationNotification.decorate(
                content, senderName: name, senderUID: payload.uid,
                origin: entry.origin, conversationID: thread,
@@ -198,25 +153,32 @@ final class NotificationService: UNNotificationServiceExtension {
         // server id (older servers/relays don't — the banner still works, the
         // app just fetches on open as before). Stored via the same projection
         // the feed folds (renderable), so app events land as their chat lines.
-        guard let stored, rowAt > 0 else {
-            ship(deliver)
+        file(stored, id: rowID, at: rowAt, entry: entry, thread: thread, thenShip: deliver)
+    }
+
+    /// File a row into the shared store, then hand over `content`. Ships
+    /// straight away when there is nothing to file.
+    private func file(_ row: MessagePayload?, id: Int64, at: Int64,
+                      entry: SharedThreadKeys.Entry, thread: String,
+                      thenShip content: UNNotificationContent) {
+        guard let row, id > 0, at > 0 else {
+            ship(content)
             return
         }
-        let final = deliver
         Task {
             // A reused NSE process is still gated from the previous push's
             // close (MessageStore.suspend) — every ingest opens its own bracket.
             await MessageStore.shared.resume()
             await MessageStore.shared.upsert(
                 instance: entry.origin, thread: thread,
-                [.init(id: rowID, at: rowAt, edited: false, reactions: [], payload: stored)])
+                [.init(id: id, at: at, edited: false, reactions: [], payload: row)])
             // Drop the connection before shipping: this process suspends the
             // moment the banner is handed over, and an app-group sqlite lock
             // held across suspension is the 0xdead10cc kill — for the NSE
             // itself, and (via the 3s busy_timeout the app then waits out)
             // for the suspending app blocked behind it.
             await MessageStore.shared.suspend()
-            ship(final)
+            ship(content)
         }
     }
 

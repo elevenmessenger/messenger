@@ -21,15 +21,15 @@ public enum SharedThreadKeys {
         // This user's uid on the owning instance: the NSE compares it to a
         // reaction event's targetUid to show "X reacted" only to the reacted-to
         // message's author. Optional so entries parked by older builds still
-        // decode (they fall back to the quiet non-author path).
+        // decode (their reaction pushes are dropped, as a non-author's are).
         public var myUid: String?
         // This thread's members, uid → the name THIS member shows for them
         // (per-viewer names resolved, #577) — the NSE names senders with it
         // instead of the payload's snapshot. Optional: older entries decode
         // and fall back to the snapshot.
         public var names: [String: String]?
-        // This user muted the chat (#578): the NSE delivers its pushes as
-        // passive, silent entries. Belt-and-braces — the server already skips
+        // This user muted the chat (#578): the NSE drops its pushes
+        // (PushFilter). Belt-and-braces — the server already skips
         // pushes for muted threads; this covers entries parked before an
         // unmute raced a stale park, and older servers. Optional so entries
         // parked by older builds decode as unmuted.
@@ -108,8 +108,8 @@ public enum SharedThreadKeys {
 // The muted-people set (#578), parked for the notification extension the way
 // SharedThreadKeys parks thread keys: the NSE decides AFTER decrypting whether
 // the sender is muted (the uid rides inside the ciphertext, so the server —
-// which never learns who's muted — can't skip these pushes for us), and goes
-// passive when they are. One entry per instance origin; plaintext uids are
+// which never learns who's muted — can't skip these pushes for us), and drops
+// the push when they are. One entry per instance origin; plaintext uids are
 // fine here — the shared keychain is the same trust domain as the parked
 // thread keys beside them. Refreshed whenever the prefs blob loads or saves.
 public enum SharedMutedPeople {
