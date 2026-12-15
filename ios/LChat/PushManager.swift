@@ -174,9 +174,9 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
 
     /// Tear this device's subscription down on every instance — the sign-out
     /// path. Without it a signed-out phone keeps getting pushed sealed
-    /// payloads forever: the wipe removed the keys, so the NSE can neither
-    /// decrypt them nor drop them (dropping needs the filtering entitlement
-    /// we don't hold yet). Must run BEFORE the wipe — these calls authenticate
+    /// payloads forever: the wipe removed the keys, so the NSE can't decrypt
+    /// them, and it only drops what it has read (a missing key can also mean a
+    /// brand-new chat, which should still buzz). Must run BEFORE the wipe — these calls authenticate
     /// with the very instance tokens the wipe erases — and is awaited so the
     /// wipe can't race it; a dead instance only costs its own short timeout.
     func unsubscribeAll() async {

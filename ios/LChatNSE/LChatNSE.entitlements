@@ -22,5 +22,12 @@
 	     ships the plain banner (bare app icon, no sender face/monogram). -->
 	<key>com.apple.developer.usernotifications.communication</key>
 	<true/>
+	<!-- Notification filtering: lets the extension show NOTHING for a push
+	     (PushFilter: muted chats/people, other people's reactions, thread
+	     conversions). Apple grants this one per App ID on request; ours is
+	     46RSB635WR, for the .nse App ID only. A provisioning profile minted
+	     before the capability was enabled there fails to sign. -->
+	<key>com.apple.developer.usernotifications.filtering</key>
+	<true/>
 </dict>
 </plist>
