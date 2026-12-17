@@ -36,18 +36,23 @@ function urlB64ToUint8Array(b64) {
   return out;
 }
 
-const isiOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-const isStandalone =
-  window.matchMedia("(display-mode: standalone)").matches ||
-  window.navigator.standalone === true;
-
 // iOS Safari can't do web push until the app is added to the Home Screen.
+// Read lazily (not at import) so the module loads in Node for its tests.
 export function needsHomeScreen() {
+  const isiOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const isStandalone =
+    window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
   return isiOS && !isStandalone;
 }
 
 export function pushSupported() {
-  return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  return (
+    typeof navigator !== "undefined" &&
+    "serviceWorker" in navigator &&
+    typeof window !== "undefined" &&
+    "PushManager" in window &&
+    "Notification" in window
+  );
 }
 
 // Push is usable here and now (not "iOS, but needs install first").
@@ -60,7 +65,7 @@ export function pushEnabled() {
 }
 
 export function pushDenied() {
-  return "Notification" in window && Notification.permission === "denied";
+  return typeof window !== "undefined" && "Notification" in window && Notification.permission === "denied";
 }
 
 let swReg = null;
@@ -68,9 +73,10 @@ let swReg = null;
 // The member turned notifications off from the ⋮ menu. Browser permission
 // stays "granted" after that (a page can't revoke it), so without this flag
 // registerSW would quietly re-subscribe on the next load and the toggle would
-// never stick. Per-origin, so it's per space. Cleared by subscribePush.
-const PUSH_OFF_KEY = "lchat_push_off";
-function pushOptedOut() {
+// never stick. Per-origin, so it's per space. Cleared only by an explicit
+// turn-on that actually lands.
+export const PUSH_OFF_KEY = "lchat_push_off";
+export function pushOptedOut() {
   try {
     return localStorage.getItem(PUSH_OFF_KEY) === "1";
   } catch {
@@ -98,12 +104,16 @@ export async function registerSW(session) {
   if (pushEnabled() && !pushOptedOut()) {
     // Re-validate the subscription against the current VAPID key (it changes if
     // the server DB was reset) and recreate it if stale — self-heals on load.
-    await subscribePush(session);
+    await subscribePush(session, { refresh: true });
   }
 }
 
-// Request permission (if needed) and subscribe. Returns "on" | "denied" | "error".
-export async function subscribePush(session) {
+// Request permission (if needed) and subscribe. Returns "on" | "denied" |
+// "error" | "off". `refresh` marks registerSW's silent self-heal: it must never
+// override the member's turn-off, so it bails ("off") if one lands while it's
+// suspended on the network, and it never clears the opt-out flag.
+export async function subscribePush(session, { refresh = false } = {}) {
+  const turnedOff = () => refresh && pushOptedOut();
   if (!pushAvailable()) return "error";
   if (Notification.permission === "default") {
     let perm;
@@ -115,8 +125,6 @@ export async function subscribePush(session) {
     if (perm !== "granted") return "denied";
   }
   if (Notification.permission !== "granted") return "denied";
-  // An explicit turn-on (menu or offer chip) overrides an earlier turn-off.
-  setPushOptedOut(false);
   try {
     // Ensure the worker is registered AND active before subscribing. Right after
     // first registration the worker is still "installing"; subscribing then fails
@@ -128,6 +136,7 @@ export async function subscribePush(session) {
     swReg = reg;
     const { publicKey } = await (await fetch("/api/push/vapid")).json();
     const appKey = urlB64ToUint8Array(publicKey);
+    if (turnedOff()) return "off";
     let sub = await reg.pushManager.getSubscription();
     // If an existing subscription was made with a different (old) VAPID key, the
     // push service will reject sends — recreate it against the current key.
@@ -138,12 +147,22 @@ export async function subscribePush(session) {
       sub = null;
     }
     if (!sub) {
+      if (turnedOff()) return "off";
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: appKey,
       });
     }
+    if (turnedOff()) {
+      // Turned off while we were subscribing: undo it rather than register it.
+      await sub.unsubscribe().catch(() => {});
+      return "off";
+    }
     await sendSubscription(session.token, sub);
+    // An explicit turn-on (menu or offer chip) overrides an earlier turn-off —
+    // only once it has landed, so a failed turn-on leaves notifications off
+    // after a reload too, matching what the menu shows.
+    if (!refresh) setPushOptedOut(false);
     return "on";
   } catch (e) {
     console.warn("push subscribe failed", e);
@@ -193,6 +212,8 @@ export async function unsubscribePush(session) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: session.token, endpoint: sub.endpoint }),
+        // A stalled server mustn't hold up the local unsubscribe below.
+        signal: AbortSignal.timeout(5000),
       });
     } catch (e) {
       console.warn("server unsubscribe failed", e);
