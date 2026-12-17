@@ -65,6 +65,25 @@ export function pushDenied() {
 
 let swReg = null;
 
+// The member turned notifications off from the ⋮ menu. Browser permission
+// stays "granted" after that (a page can't revoke it), so without this flag
+// registerSW would quietly re-subscribe on the next load and the toggle would
+// never stick. Per-origin, so it's per space. Cleared by subscribePush.
+const PUSH_OFF_KEY = "lchat_push_off";
+function pushOptedOut() {
+  try {
+    return localStorage.getItem(PUSH_OFF_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function setPushOptedOut(off) {
+  try {
+    if (off) localStorage.setItem(PUSH_OFF_KEY, "1");
+    else localStorage.removeItem(PUSH_OFF_KEY);
+  } catch {}
+}
+
 // Register the service worker. The per-thread keys it needs to decrypt push
 // payloads are written to IndexedDB separately by shell.js (idbSet "threadKeys").
 // Best-effort; keeps any existing subscription in sync.
@@ -76,7 +95,7 @@ export async function registerSW(session) {
     console.warn("service worker registration failed", e);
     return;
   }
-  if (pushEnabled()) {
+  if (pushEnabled() && !pushOptedOut()) {
     // Re-validate the subscription against the current VAPID key (it changes if
     // the server DB was reset) and recreate it if stale — self-heals on load.
     await subscribePush(session);
@@ -96,6 +115,8 @@ export async function subscribePush(session) {
     if (perm !== "granted") return "denied";
   }
   if (Notification.permission !== "granted") return "denied";
+  // An explicit turn-on (menu or offer chip) overrides an earlier turn-off.
+  setPushOptedOut(false);
   try {
     // Ensure the worker is registered AND active before subscribing. Right after
     // first registration the worker is still "installing"; subscribing then fails
@@ -156,18 +177,26 @@ export async function isSubscribed() {
   }
 }
 
-// Turn push off: remove the subscription from the server, then the browser.
-export async function unsubscribePush() {
+// Turn push off: remember the choice, tell the server, then drop the
+// browser's subscription. The browser unsubscribe is what actually stops
+// notifications, so it runs even if the server call fails (offline etc.) —
+// the server prunes the dead endpoint on its next send (404/410).
+export async function unsubscribePush(session) {
+  setPushOptedOut(true);
   try {
     const reg = swReg || (await navigator.serviceWorker.getRegistration());
     if (!reg) return;
     const sub = await reg.pushManager.getSubscription();
     if (!sub) return;
-    await fetch("/api/push/unsubscribe", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, endpoint: sub.endpoint }),
-    });
+    try {
+      await fetch("/api/push/unsubscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, endpoint: sub.endpoint }),
+      });
+    } catch (e) {
+      console.warn("server unsubscribe failed", e);
+    }
     await sub.unsubscribe();
   } catch (e) {
     console.warn("unsubscribe failed", e);
