@@ -3073,7 +3073,7 @@ function renderApp() {
       alert("Notifications are blocked for this site in your browser settings.");
       return;
     }
-    if (pushEnabled() && (await isSubscribed())) await unsubscribePush();
+    if (pushEnabled() && (await isSubscribed())) await unsubscribePush(session);
     else await subscribePush(session);
     refreshNotif();
   };
