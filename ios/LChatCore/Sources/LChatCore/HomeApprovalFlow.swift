@@ -209,8 +209,8 @@ public enum HomeApprovalCopy {
     /// on a phone; a Mac points at the phone instead.
     static func otherDevices(deviceNoun: String) -> String {
         deviceNoun == "Mac"
-            ? "Your iPhone, iPad or a browser where you're signed in."
-            : "Your Mac, iPad or a browser where you're signed in."
+            ? "Your iPhone, iPad or a browser where you're signed in and your spaces open."
+            : "Your Mac, iPad or a browser where you're signed in and your spaces open."
     }
 
     /// The new device's heading per phase ("" = none).
@@ -231,13 +231,13 @@ public enum HomeApprovalCopy {
         case .idle: return ""
         case .cancelled: return stopped ? "Stopped. Nothing was shared." : ""
         case .waiting:
-            return "\(otherDevices(deviceNoun: deviceNoun)) It'll ask about this \(deviceNoun)."
+            return "\(otherDevices(deviceNoun: deviceNoun)) Keep Eleven open there, and it'll ask about this \(deviceNoun)."
         case .comparing:
             return s.confirmed ? "" : "Your other device is showing a code too. Check they match."
         case .claiming: return ""
         case .done: return "Unlocked. This \(deviceNoun) can open your spaces now."
         case .declined: return "Your other device said no. You can ask again."
-        case .expired: return "That request timed out. You can ask again."
+        case .expired: return "That request ran out. Open Eleven on your other device, then ask again."
         case .failed:
             return busy ? "Too many tries just now. Wait a minute, then ask again."
                         : "Something went wrong. You can ask again."

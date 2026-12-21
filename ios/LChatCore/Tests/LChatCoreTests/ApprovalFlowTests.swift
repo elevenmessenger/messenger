@@ -90,9 +90,9 @@ final class ApprovalFlowTests: XCTestCase {
         s = s.step(.opened(id: "r"))
         XCTAssertEqual(HomeApprovalCopy.requesterTitle(s), "Open Eleven on your other device")
         XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "iPhone"),
-                       "Your Mac, iPad or a browser where you're signed in. It'll ask about this iPhone.")
+                       "Your Mac, iPad or a browser where you're signed in and your spaces open. Keep Eleven open there, and it'll ask about this iPhone.")
         XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "Mac"),
-                       "Your iPhone, iPad or a browser where you're signed in. It'll ask about this Mac.")
+                       "Your iPhone, iPad or a browser where you're signed in and your spaces open. Keep Eleven open there, and it'll ask about this Mac.")
         s = s.step(.contributed(pubA: "A", nonceA: "n", code: "123456"))
         XCTAssertEqual(HomeApprovalCopy.requesterTitle(s), "Same code on both?")
         XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "Mac"),
