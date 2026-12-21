@@ -54,7 +54,10 @@ struct UnlockDoors<PasskeyDoor: View>: View {
     /// Offer the passkey row unless the vault is known to hold no passkey
     /// wrap — an unanswered read must never hide a way in.
     private var offersPasskey: Bool { !model.sealedOptionsKnown || model.sealedPasskey }
-    private var hasOthers: Bool { retryLeads || passkeyLeads || model.sealedPhrase || offersPasskey }
+    /// 🤖 A phrase never folds behind "Other ways to unlock": it works
+    /// anywhere, so it stays in the open (David, 2026-12: with no other device
+    /// in reach, "Unlock from another device" read as the only way in).
+    private var hasOthers: Bool { retryLeads || offersPasskey }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -70,15 +73,15 @@ struct UnlockDoors<PasskeyDoor: View>: View {
                 ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
                                      primaryStyle: DoorButtonStyle(prominent: true),
                                      secondaryStyle: DoorButtonStyle(prominent: false))
+                if model.sealedPhrase {
+                    Button(action: openPhrase) {
+                        Label(PhraseCopy.t("sealed.phrase"), systemImage: "character.textbox")
+                    }
+                    .buttonStyle(DoorButtonStyle(prominent: false))
+                    .disabled(model.phase.busy)
+                }
                 if showOthers {
                     if passkeyLeads || retryLeads { deviceButton(prominent: false) }
-                    if model.sealedPhrase {
-                        Button(action: openPhrase) {
-                            Label(PhraseCopy.t("sealed.phrase"), systemImage: "character.textbox")
-                        }
-                        .buttonStyle(DoorButtonStyle(prominent: false))
-                        .disabled(model.phase.busy)
-                    }
                     if !passkeyLeads && offersPasskey { passkey(false) }
                 } else if hasOthers {
                     Button(HomeApprovalCopy.otherWays) { showOthers = true }

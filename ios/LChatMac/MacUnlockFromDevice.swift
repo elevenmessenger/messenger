@@ -60,11 +60,13 @@ struct MacUnlockDoors: View {
                     deviceButton(prominent: true)
                 }
                 panel // the last attempt's closing line, if any
+                // 🤖 The phrase stays in the open; it never folds
+                // (iOS UnlockDoors says why).
+                MacSealedPhraseDoor(model: model) // only when the account has one
                 if showOthers {
                     if passkeyLeads || retryLeads { deviceButton(prominent: false) }
-                    MacSealedPhraseDoor(model: model) // only when the account has one
                     if !passkeyLeads && offersPasskey { passkeyButton(prominent: false) }
-                } else if retryLeads || passkeyLeads || model.sealedPhrase || offersPasskey {
+                } else if retryLeads || offersPasskey {
                     Button(HomeApprovalCopy.otherWays) { showOthers = true }
                         .buttonStyle(.link)
                 }
