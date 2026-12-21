@@ -388,12 +388,16 @@ export function paintNewDevice({ fresh = false } = {}) {
   const webauthn = !!window.PublicKeyCredential;
   const passkeyLeads = webauthn && sealedInfo.passkey === true;
   const offersPasskey = webauthn && sealedInfo.passkey !== false;
-  const hasOthers = passkeyLeads || sealedInfo.phrase || offersPasskey;
+  // 🤖 Only the passkey can fold behind "Other ways to unlock" now: the
+  // phrase never does. #1783 tucked it away, and a member with no other
+  // device in reach then saw "Unlock from another device" as the only way
+  // in (David, 2026-12). A phrase works anywhere, so it sits in the open.
+  const hasOthers = offersPasskey;
   const start = $("approve-start");
   $("unlock-passkey-lead").classList.toggle("hidden", !(doors && passkeyLeads));
   start.classList.toggle("hidden", !doors || (passkeyLeads && !othersOpen));
   start.classList.toggle("secondary", passkeyLeads);
-  $("sealed-phrase").classList.toggle("hidden", !doors || !othersOpen || !sealedInfo.phrase);
+  $("sealed-phrase").classList.toggle("hidden", !doors || !sealedInfo.phrase);
   $("unlock-passkey").classList.toggle("hidden", !doors || !othersOpen || passkeyLeads || !offersPasskey);
   $("sealed-others").classList.toggle("hidden", !doors || othersOpen || !hasOthers);
   title.textContent = words.title;
