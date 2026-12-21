@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   DEVICE_PREFIX, MAX_DEVICE_WRAPS, validDeviceId, deviceKeyName, keyEntryKind, deviceIdOf, newDeviceId,
-  deviceLabel, unlockCount, strandsVault, deviceWrapCount, listUnlockDevices, pruneDeviceMeta, mergeDeviceMeta,
+  deviceLabel, unlockCount, hasWayInBeyondDevices, strandsVault, deviceWrapCount, listUnlockDevices, pruneDeviceMeta, mergeDeviceMeta,
   withDeviceWrap, withoutDevice, wrapDEKForDevice, unwrapDEKForDevice, dekCheck, withCheck, MAX_CHECKS,
   generateDeviceKeypair, deviceEntryOf, unlockWithDevice, trustsDEK,
 } from "../web/static/devicekey.js";
@@ -150,6 +150,17 @@ await test("unlockCount ignores a removed passkey's leftover wrap once the live 
   assert.equal(unlockCount(keys, ["cred-1"]), 3, "the removed passkey's wrap opens nothing");
   assert.equal(unlockCount(keys, []), 2, "devices and unknown kinds always count");
   assert.equal(unlockCount({ "cred-gone": "p" }, []), 0, "a list held only by a removed passkey is stranded");
+});
+
+await test("hasWayInBeyondDevices: only a phrase, a live passkey or an unknown kind counts", () => {
+  const a = DEVICE_PREFIX + newDeviceId(), b = DEVICE_PREFIX + newDeviceId();
+  assert.equal(hasWayInBeyondDevices({}), false, "empty");
+  assert.equal(hasWayInBeyondDevices({ [a]: "w1", [b]: "w2" }), false, "two devices are still devices only");
+  assert.equal(hasWayInBeyondDevices({ [a]: "w1", "phrase/v1": "x" }), true, "a phrase");
+  assert.equal(hasWayInBeyondDevices({ [a]: "w1", "cred-1": "p" }), true, "a passkey, live list unknown");
+  assert.equal(hasWayInBeyondDevices({ [a]: "w1", "cred-1": "p" }, ["cred-1"]), true, "a live passkey");
+  assert.equal(hasWayInBeyondDevices({ [a]: "w1", "cred-gone": "p" }, []), false, "a removed passkey's leftover");
+  assert.equal(hasWayInBeyondDevices({ [a]: "w1", "future/x": "y" }, []), true, "a newer build's way in");
 });
 
 await test("strandsVault: removing the last thing that can unlock is refused", () => {
