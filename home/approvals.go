@@ -96,6 +96,20 @@ func newApprovals() *approvals {
 		limiter: newRateLimiter(5, 1.0/120)}
 }
 
+// liveFor counts uid's unexpired requests (the operator support lookup).
+func (a *approvals) liveFor(uid string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.purgeLocked()
+	n := 0
+	for _, r := range a.byID {
+		if r.uid == uid {
+			n++
+		}
+	}
+	return n
+}
+
 // purgeLocked drops expired requests and stale auth cache rows; callers hold mu.
 func (a *approvals) purgeLocked() {
 	now := a.now()

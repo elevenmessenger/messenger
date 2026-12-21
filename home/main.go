@@ -93,6 +93,9 @@ type Server struct {
 	// spaceInvites verifies operator-minted space invites (spaceinvite.go);
 	// nil = LCHAT_HOME_SPACE_INVITE_KEY unset, every invite invalid.
 	spaceInvites *spaceInviteSigner
+	// 🤖 supportKeyHash: SHA-256 of the operator's support key; nil = the
+	// support lookup is off (supportlookup.go).
+	supportKeyHash []byte
 	// demo is the account-free demo-space surface and its abuse gates
 	// (demo.go); nil = demos not offered here (LCHAT_HOME_DEMO unset).
 	demo *demoGate
@@ -284,6 +287,9 @@ func main() {
 	} else if signer != nil {
 		s.spaceInvites = signer
 		log.Printf("space invites accepted")
+	}
+	if s.supportKeyHash = parseSupportKeyHash(os.Getenv(supportKeyEnv)); s.supportKeyHash != nil {
+		log.Printf("support lookup on")
 	}
 	// 🤖 Request an invite (requestinvite.go): the website's form proposes
 	// addresses to a correomona list. URL + key both-or-neither.
@@ -609,6 +615,7 @@ func (s *Server) handler() http.Handler {
 	// surface (#1098) builds on these.
 	mux.HandleFunc("GET /api/anchors", s.listAnchorsHandler)
 	mux.HandleFunc("DELETE /api/anchors/{kind}/{id}", s.deleteAnchorHandler)
+	mux.HandleFunc("GET /api/support/account/{code}", s.supportLookupHandler)
 
 	// 🤖 Approve from a device you already use (approvals.go, rung 3): a
 	// link-token-authenticated relay between two browsers of one account.

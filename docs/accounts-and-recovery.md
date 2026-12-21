@@ -809,6 +809,25 @@ device removal). Removing a phrase follows the devices rule: only while
 something else can still open the spaces, and never the account's last way
 in.
 
+## 🤖 Support lookup (when someone can't get back in)
+
+When a member writes in locked out, the first question is which ways in
+their account actually has. `GET /api/support/account/{code}`
+(`home/supportlookup.go`) answers it for an operator, as counts and kinds
+only: wraps in the vault header by kind (device, passkey, and how many of
+those passkeys still exist, the phrase, newer kinds), sign-in methods by
+kind, signed-in browsers and apps, and open approval requests. It also flags
+the two dangerous shapes: **devices only** (no phrase, no live passkey) and
+**nothing unlocks**. It never returns a wrap, an anchor id, an email, a
+token or a device label. The vault header's key names are already plaintext
+to home, so counting them gives the operator nothing home didn't hold.
+
+The code is the member's account id, which their own `GET /api/anchors`
+returns as `account`. The lookup is off unless home's env carries
+`LCHAT_HOME_SUPPORT_KEY_SHA256`. Home keeps only the hash, and the key sits
+in its own Bitwarden note. Operators use `./deploy/ops homesupport
+configure|account <code>`, both own-terminal verbs.
+
 ## Control-plane recovery (why the owner can always re-admit)
 
 The admin token is authorisation, not decryption — its hash lives in the

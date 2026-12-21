@@ -47,6 +47,20 @@ func (s *Server) listAnchorsHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	anchors, err := s.accountAnchors(uid)
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	// 🤖 "account" is the support code the member can read out to an
+	// operator (supportlookup.go). It's their own account's id, shown only
+	// to a token that already holds that account, and opens nothing.
+	writeJSON(w, http.StatusOK, map[string]any{"anchors": anchors, "account": uid})
+}
+
+// accountAnchors lists every way to sign in to uid, every kind in one list
+// (the anchors listing and the operator support lookup both read it).
+func (s *Server) accountAnchors(uid string) ([]anchorEntry, error) {
 	type anchorSource struct {
 		kind string
 		list func(string) ([]Anchor, error)
@@ -81,14 +95,13 @@ func (s *Server) listAnchorsHandler(w http.ResponseWriter, r *http.Request) {
 	for _, part := range parts {
 		rows, err := part.list(uid)
 		if err != nil {
-			http.Error(w, "db error", http.StatusInternalServerError)
-			return
+			return nil, err
 		}
 		for _, a := range rows {
 			anchors = append(anchors, anchorEntry{Kind: part.kind, ID: a.ID, CreatedAt: a.CreatedAt})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"anchors": anchors})
+	return anchors, nil
 }
 
 // deleteAnchorHandler is DELETE /api/anchors/{kind}/{id} — ceremony-gated

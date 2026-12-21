@@ -61,3 +61,7 @@ BW_ITEM_FETCH_ENV="fetch.env"
 #   cloud.env — the cloud provisioner's env; `ops cloud carloku configure`
 #              adds its LCHAT_CARLOKU_TOKEN line (docs/cloud-on-carloku.md).
 BW_ITEM_CLOUD_ENV="cloud.env"
+#   🤖 home-support.key — the operator's support-lookup key (ops
+#              homesupport; home/supportlookup.go). The note's NOTES are the
+#              key alone. Home's env (home.env) carries only its SHA-256.
+BW_ITEM_HOME_SUPPORT_KEY="home-support.key"
