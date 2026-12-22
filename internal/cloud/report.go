@@ -57,7 +57,8 @@ func (s *server) report(now time.Time) (cloudreport.Report, error) {
 		return rep, err
 	}
 	rep.Costs.AIEURThisMonth = usageCostEUR(use, s.aiRates)
-	return rep, nil
+	rep.Days, err = s.db.dailyTotals(now.AddDate(0, 0, -reportDays))
+	return rep, err
 }
 
 // reportRow is a space plus what its plan's price is looked up by.
@@ -94,6 +95,11 @@ func (db *store) reportRows() ([]reportRow, error) {
 }
 
 func (db *store) migrateReport() error {
+	if _, err := db.sql.Exec(`CREATE TABLE IF NOT EXISTS daily_totals (
+		day TEXT PRIMARY KEY, teams INTEGER NOT NULL, people INTEGER NOT NULL,
+		paying INTEGER NOT NULL, net_eur_month REAL NOT NULL)`); err != nil {
+		return err
+	}
 	if has, err := db.spacesHasColumn("payment_failed_at"); err != nil || has {
 		return err
 	}

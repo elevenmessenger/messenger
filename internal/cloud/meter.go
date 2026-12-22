@@ -105,6 +105,7 @@ func (s *server) meterOnce() (metered int) {
 	if s.pool.enabled() {
 		s.poolSweep(time.Now())
 	}
+	s.recordDailyTotals(time.Now())
 	return metered
 }
 

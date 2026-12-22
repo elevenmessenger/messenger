@@ -521,6 +521,8 @@ address, plan, people, storage, last check-in and what it brings in, plus the
 cost estimates. It has its own token, `LCHAT_CLOUD_REPORT_TOKEN`, which opens
 that one route; the admin token would also open space creation and deletion.
 Unset, the route refuses everyone. It never says who owns a space.
+The meter's sweep also keeps one row of totals per day (teams, people, paying,
+income), and the report carries the last 100 days of them for the trend chart.
 
 **Slice 2 — admission control.** At `pressure ≥ 1` on the latest reading,
 new FREE creates answer `503 free_pool_full` with the honest member-facing

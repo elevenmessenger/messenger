@@ -15,6 +15,49 @@ type Report struct {
 	At     int64   `json:"at"` // when it was made, unix seconds
 	Spaces []Space `json:"spaces"`
 	Costs  Costs   `json:"costs"`
+	// Days is the last few months of totals, oldest first, one row for each
+	// UTC day the cloud was awake to count: a day can be missing.
+	Days []Day `json:"days"`
+}
+
+// Totals is the business in four numbers.
+type Totals struct {
+	Teams       int     `json:"teams"`  // spaces somebody finished setting up, demos left out
+	People      int     `json:"people"` // in those teams
+	Paying      int     `json:"paying"`
+	NetEURMonth float64 `json:"net_eur_month"`
+}
+
+// Day is the totals as they last stood on one UTC day.
+type Day struct {
+	Day string `json:"day"` // 2006-01-02
+	Totals
+}
+
+// Total adds the spaces up. The cloud's daily rows and the admin's headline
+// numbers both come from here, so a chart's last point matches its tile.
+func Total(spaces []Space) Totals {
+	var t Totals
+	var year float64
+	for _, sp := range spaces {
+		if !sp.IsTeam() {
+			continue
+		}
+		t.Teams++
+		t.People += sp.People
+		if sp.Plan == "paid" {
+			t.Paying++
+			year += sp.NetEURYear
+		}
+	}
+	t.NetEURMonth = year / 12
+	return t
+}
+
+// IsTeam is false for a demo and for a space nobody finished setting up. A
+// space somebody pays for counts either way.
+func (sp Space) IsTeam() bool {
+	return sp.Plan == "paid" || (sp.SetUp && sp.Plan != "demo")
 }
 
 // Space is one space, as its own last report and its billing record describe it.
