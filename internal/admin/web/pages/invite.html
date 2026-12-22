@@ -1,0 +1,12 @@
+{{template "top" .}}<header rst-page-header><div rst-page-header-titles><h1>Invite someone</h1><p rst-page-header-sub>They start a space of their own.</p></div></header>
+<div class="invite"><form class="form" id="form" data-from="{{.Operator.FirstName}}">
+<label>Their first name<input id="i-name" maxlength="{{.Data.MaxName}}" required autocomplete="off"></label>
+<label>Their email<input id="i-mail" type="email" autocomplete="off" aria-describedby="i-mail-help"><small id="i-mail-help">Forgotten once the invitation is sent.</small></label>
+<label>Your note<textarea id="i-note" maxlength="{{.Data.MaxNote}}">I think you’d love this. It’s a private place to talk, and it takes about two minutes to set up.</textarea></label>
+<label>Works for<select id="i-days"><option value="7">7 days</option><option value="14" selected>14 days</option><option value="30">30 days</option></select></label>
+<div class="acts"><button rst-btn="primary" type="submit" id="send">Send invitation</button><button rst-btn type="button" id="link">Get a link instead</button></div>
+<p id="said" role="status"></p>
+<div id="made" hidden><label>Their link<input id="made-link" readonly></label><button rst-btn type="button" id="copy">Copy link</button></div></form>
+<section class="mail" aria-label="Preview of the email"><div class="letter"><div class="band"><img src="/static/icon.png" alt="Eleven"><p id="p-title"></p></div>
+<div class="in"><p class="note" id="p-note"></p><p class="from">{{.Operator.FirstName}}, from Eleven</p><span class="go">Start your space</span><p class="fine" id="p-fine"></p></div></div></section></div>
+<script type="module" src="/static/invite.js"></script>{{template "bottom" .}}

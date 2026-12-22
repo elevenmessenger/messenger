@@ -35,3 +35,20 @@ small { display: block; color: var(--rst-text-muted); font-weight: 400; font-siz
 .tip { position: absolute; pointer-events: none; background: var(--rst-text); color: var(--rst-bg); border-radius: 8px; padding: 4px 9px; font-size: 12.5px; transform: translate(-50%, -130%); white-space: nowrap; }
 .astable { margin-top: 10px; } .astable summary { cursor: pointer; }
 @media (max-width: 1000px) { .two { grid-template-columns: minmax(0, 1fr); } }
+
+/* Invitations */
+.pill { display: inline-block; font-size: .82rem; padding: 2px 9px; border-radius: 999px; background: var(--rst-surface-2); white-space: nowrap; }
+.pill.ok { background: var(--rst-tone-positive-bg); color: var(--rst-tone-positive-fg); } .pill.bad { background: var(--rst-tone-warning-bg); color: var(--rst-tone-warning-fg); }
+.invite { display: grid; grid-template-columns: 1fr 1.15fr; gap: 24px; align-items: start; } .invite > * { min-width: 0; }
+.form label { display: block; font-weight: 600; margin-bottom: 14px; }
+.form :is(input, select, textarea) { display: block; width: 100%; margin-top: 5px; font: inherit; font-size: 1rem; font-weight: 400; color: inherit; background: var(--rst-surface); border: 1px solid var(--rst-line-strong); border-radius: 9px; padding: 9px 12px; box-sizing: border-box; }
+.form textarea { min-height: 110px; } .form label small { margin-top: 4px; } .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.form #said { min-height: 1.5em; }
+/* The email, in the fixed light colours it's sent in. */
+.mail { background: #e9eafa; border-radius: 16px; padding: 24px 18px; color: #1c2333; }
+.letter { background: #fff; border-radius: 20px; max-width: 430px; margin: 0 auto; overflow: hidden; }
+.band { background: #5060ea; padding: 28px 26px 24px; color: #fff; } .band img { width: 50px; height: 50px; border-radius: 13px; display: block; }
+.band p { font-size: 26px; line-height: 1.2; font-weight: 700; margin: 18px 0 0; overflow-wrap: anywhere; }
+.in { padding: 22px 26px 26px; } .in p { margin: 0; } .in .note { white-space: pre-wrap; line-height: 1.55; overflow-wrap: anywhere; } .in .from { margin: 14px 0 20px; font-weight: 600; }
+.in .go { display: block; background: #5060ea; color: #fff; text-align: center; border-radius: 13px; padding: 13px; font-weight: 700; } .in .fine { font-size: 13px; color: #5a6170; margin-top: 14px; }
+@media (max-width: 1000px) { .invite { grid-template-columns: minmax(0, 1fr); } }

@@ -16,7 +16,7 @@ sign-in, and a break-in at the admin finds only what the admin can see.
 
 ## What it can see, and what it can't
 
-It gets one thing: cloud's `GET /api/report` (`internal/cloudreport` has the
+For its figures it gets one thing: cloud's `GET /api/report` (`internal/cloudreport` has the
 exact shape).
 
 | It sees | It never sees |
@@ -32,6 +32,25 @@ admin site must never be given it.
 
 "Last check-in" is not activity. A space that's awake reports every day whether
 or not anyone is there.
+
+## Inviting someone
+
+An operator fills in a first name, an email address and a note, and home sends
+a designed email with a link that lets that one person start one space. Or they
+get the link to pass on themselves.
+
+Home does the sensitive part (`home/invitesend.go`). It holds the key that
+signs invites and the mail account, and it keeps the daily limit. The admin
+holds a key that can only ask. If the admin were broken into, the most it could
+do is use up that day's invitations, and home's log would show it.
+
+Every invitation is written down before it's asked for: the person's first
+name, who sent it, when, and what became of it. The email address passes
+through to home and isn't stored in either place. The link is shown once and
+isn't stored either.
+
+"Started a space" comes from home, which knows that an invitation was used. It
+doesn't say by whom.
 
 ## Signing in
 
@@ -74,6 +93,8 @@ that everyone shares would let a stranger lock the operators out.
 | `LCHAT_ADMIN_LINK_PUBLIC_KEY` | Checks operator links. Not a secret |
 | `LCHAT_ADMIN_CLOUD_URL` | Cloud's address |
 | `LCHAT_ADMIN_CLOUD_TOKEN` | **Secret.** The same value as cloud's `LCHAT_CLOUD_REPORT_TOKEN` |
+| `LCHAT_ADMIN_HOME_URL` | Home's address. Leave this and the next one out for an admin with no invitations |
+| `LCHAT_ADMIN_INVITE_KEY` | **Secret.** The key whose SHA-256 is home's `LCHAT_HOME_INVITE_SEND_KEY_SHA256` |
 
 On Carloku, `LCHAT_SERVICE=admin` picks this service from the `lchat` binary.
 `GET /healthz` answers without a token or the database.

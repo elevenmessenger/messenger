@@ -76,6 +76,7 @@ $("go").onclick = async () => {
     dead = say(err) === "link";
   }
   $("go").disabled = dead;
+  $("go").focus(); // a disabled button drops the keyboard's place
 };
 
 // Say who the link is for before asking for anything, and say at once if the

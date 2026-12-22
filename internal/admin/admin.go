@@ -50,6 +50,7 @@ type server struct {
 	wa        *webauthn.WebAuthn
 	pages     *template.Template
 	source    *source
+	inviter   *inviter // nil = no invitations here
 	now       func() time.Time
 }
 
@@ -64,8 +65,14 @@ func (o operator) Initial() string {
 	return ""
 }
 
+// FirstName is what an invitation is signed with.
+func (o operator) FirstName() string {
+	first, _, _ := strings.Cut(o.Name, " ")
+	return first
+}
+
 // config is the service's settings, straight from the environment.
-type config struct{ origin, operators, linkKey, cloudURL, cloudToken, dbPath string }
+type config struct{ origin, operators, linkKey, cloudURL, cloudToken, homeURL, inviteKey, dbPath string }
 
 func newServer(c config) (*server, error) {
 	u, err := url.Parse(strings.TrimRight(c.origin, "/"))
@@ -97,6 +104,9 @@ func newServer(c config) (*server, error) {
 		return nil, err
 	}
 	if s.db, err = openStore(c.dbPath); err != nil {
+		return nil, err
+	}
+	if s.inviter, err = newInviter(c.homeURL, c.inviteKey); err != nil {
 		return nil, err
 	}
 	if s.source, err = newSource(c.cloudURL, c.cloudToken, s.db); err != nil {
@@ -137,11 +147,16 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /api/join/finish", s.joinFinish)
 	mux.HandleFunc("POST /signout", s.signout)
 
-	mux.HandleFunc("GET /{$}", s.figures("overview", drawOverview))
-	mux.HandleFunc("GET /overview", s.figures("overview", drawOverview))
+	mux.HandleFunc("GET /{$}", s.figures("overview", s.drawOverview))
+	mux.HandleFunc("GET /overview", s.figures("overview", s.drawOverview))
 	mux.HandleFunc("GET /teams", s.figures("teams", drawTeams))
 	mux.HandleFunc("GET /teams/{host}", s.figures("teams", drawTeam))
 	mux.HandleFunc("GET /business", s.figures("business", drawBusiness))
+	if s.inviter != nil {
+		mux.HandleFunc("GET /invitations", s.page(s.invitationsPage))
+		mux.HandleFunc("GET /invitations/new", s.page(s.invitePage))
+		mux.HandleFunc("POST /api/invitations", s.page(s.inviteSend))
+	}
 
 	// Refuses a POST another site's page sent (Sec-Fetch-Site and Origin), so
 	// the session cookie alone is never enough to change something.
@@ -201,6 +216,8 @@ func run(args []string) {
 		linkKey:    os.Getenv("LCHAT_ADMIN_LINK_PUBLIC_KEY"),
 		cloudURL:   os.Getenv("LCHAT_ADMIN_CLOUD_URL"),
 		cloudToken: os.Getenv("LCHAT_ADMIN_CLOUD_TOKEN"),
+		homeURL:    os.Getenv("LCHAT_ADMIN_HOME_URL"),
+		inviteKey:  os.Getenv("LCHAT_ADMIN_INVITE_KEY"),
 		dbPath:     *dbPath,
 	})
 	if err != nil {

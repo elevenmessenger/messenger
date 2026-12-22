@@ -1,0 +1,4 @@
+{{template "top" .}}<header rst-page-header><div rst-page-header-titles><h1>Invitations</h1><p rst-page-header-sub>Each one lets one new person start one space.</p></div><a rst-btn="primary" href="/invitations/new">Invite someone</a></header>
+{{if .Data.Unchecked}}<p class="warn" role="status">Couldn’t check which have been used. This is how they last stood.</p>{{end}}
+{{if .Data.List}}<div rst-card rst-table-scroll tabindex="0" role="region" aria-label="Invitations"><table rst-table><thead><tr><th scope="col">For</th><th scope="col">Sent</th><th scope="col">Status</th><th scope="col" class="rst-m-hide">By</th></tr></thead>
+<tbody>{{range .Data.List}}<tr><th scope="row">{{.Name}}{{if eq .How "link"}}<small>By link</small>{{end}}</th><td>{{.Sent}}</td><td><span class="pill {{.Tone}}">{{.Status}}</span></td><td class="rst-m-hide">{{.By}}</td></tr>{{end}}</tbody></table></div>{{else}}<p class="quiet">Nobody has been invited yet.</p>{{end}}{{template "bottom" .}}

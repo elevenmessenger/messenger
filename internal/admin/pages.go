@@ -36,6 +36,8 @@ type view struct {
 	Operator operator
 	Stale    string // set when cloud is unreachable: when these figures are from
 	Data     any
+
+	CanInvite bool
 }
 
 func (s *server) render(w http.ResponseWriter, status int, name string, data any) {
@@ -53,6 +55,9 @@ func (s *server) render(w http.ResponseWriter, status int, name string, data any
 // show renders a page inside the shell.
 func (s *server) show(w http.ResponseWriter, status int, name string, v view) {
 	v.Nav = nav
+	if v.CanInvite = s.inviter != nil; v.CanInvite {
+		v.Nav = append(slices.Clone(nav), navItem{"invitations", "/invitations", "Invitations"})
+	}
 	if v.UpPath == "" {
 		v.UpPath, v.UpName = "/", "Sections"
 	}
@@ -147,7 +152,7 @@ type week struct {
 
 type look struct{ Path, What, More string }
 
-func drawOverview(_ *http.Request, rep cloudreport.Report, now time.Time, v *view) string {
+func (s *server) drawOverview(_ *http.Request, rep cloudreport.Report, now time.Time, v *view) string {
 	t := cloudreport.Total(rep.Spaces)
 	fresh := 0
 	for _, sp := range rep.Spaces {
@@ -162,11 +167,19 @@ func drawOverview(_ *http.Request, rep cloudreport.Report, now time.Time, v *vie
 		people.Detail = change(float64(t.People), float64(before.People), func(f float64) string { return num(int(f)) })
 		income.Detail = change(t.NetEURMonth, before.NetEURMonth, euro)
 	}
+	looks := worthALook(rep.Spaces, now)
+	if s.inviter != nil {
+		if n, err := s.db.expiringInvites(now); err != nil {
+			log.Printf("admin: expiring invitations: %v", err)
+		} else if n > 0 {
+			looks = append(looks, look{"/invitations", count(n, "invitation expires", "invitations expire") + " this week", "Not used yet"})
+		}
+	}
 	v.Data = map[string]any{
 		"Tiles": []tile{{"Teams", num(t.Teams), num(fresh) + " new this month"}, people, income,
 			{"Paying teams", num(t.Paying), num(t.Teams-t.Paying) + " on the free plan"}},
 		"Weeks": weeks(rep.Days, now),
-		"Look":  worthALook(rep.Spaces, now),
+		"Look":  looks,
 	}
 	return "overview.html"
 }
