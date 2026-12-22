@@ -278,6 +278,31 @@ work this way (the keychain-held DEK).
   rung 3 (approve from another device) is the other route: signing in on a
   second browser and approving it from this one makes two ways in.
 
+## 🤖 A second way in, at sign-up
+
+An Apple, Google or email sign-in makes the account's first key silently and
+keeps it on one browser or phone. If that device loses it, nothing opens the
+list again. So a save that adds a space and leaves **only device keys** owes the
+person a key that isn't tied to a device: "Make sure you can always get back in".
+
+- **Web.** `/enroll` is where every join and every new space writes the list.
+  After the save it parks the trip (`wayin.js`) and sends the tab to the home
+  page, which shows the step (`homewayin.js`) and then goes on to the space. The
+  first row names who keeps the key: iCloud Keychain in Safari and on iPhone and
+  iPad, "your password manager" elsewhere. A manager that can sign in but can't
+  hold a key (no PRF) leads to the phrase.
+- **iPhone, iPad and Mac.** `WayIn` (LChatCore) shows the step over the app once
+  a push has added a space. It offers the phrase. When iCloud Keychain carries
+  the key (`DEKSync`, still off), an Apple sign-in needs no step.
+- **It comes after the save.** Home refuses a phrase on an account's first
+  write, and an empty list is never written (having one is what lets an account
+  create spaces). Keep both rules.
+- **Read from the keys, never from "we showed it".** `hasWayInBeyondDevices`
+  decides. The owed mark only says when to look, so closing the tab or the app
+  half-way brings the step back.
+- **Skipping takes two warnings and a tick.** The words are one table
+  (`lockoutcopy.js`, `LockoutCopy.swift`), pinned together by a test.
+
 ## 🤖 Approve from another device (rung 3)
 
 Built for the web in PR `approve-from-device` (`home/approvals.go` — the

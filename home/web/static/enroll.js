@@ -35,6 +35,7 @@ import { clearTombstone, spaceLabel, spaceName } from "/static/serverlist.js";
 import { joinWhereLine } from "/static/joinreturn.js";
 import { keepSavedSeed, seedConflict } from "/static/pqcarry.js";
 import { afterReuse, bootShowsCard, NO_WEBAUTHN_LINE } from "/static/enrollgate.js";
+import { OWED_KEY, owesWayIn, TRIP_KEY, tripRecord } from "/static/wayin.js";
 
 const $ = (id) => document.getElementById(id);
 // 🤖 Whether this browser can run a ceremony at all — gates only the ceremony
@@ -363,7 +364,7 @@ async function startVaultHere(token, tabDEK) {
     return trySessionReuse();
   }
   await rememberSession(token, dek);
-  succeed();
+  succeed(vault.keys);
   return true;
 }
 
@@ -381,7 +382,7 @@ async function createBlobFor({ token, credId, prf }) {
   const sealed = await sealBlob(vault.obj, dek, vault.keys);
   const v = await putBlob(token, sealed, "0");
   if (v === null) throw new Error("That's already set up — sign in instead.");
-  succeed();
+  succeed(vault.keys);
 }
 
 // createAndAdd: register a brand-new sign-in, then save this chat under it.
@@ -470,7 +471,7 @@ async function applyEntry({ token, dek, got, opened, explicit = false }) {
     obj = withDev.obj;
     const sealed = await sealBlob(obj, dek, withDev.keys);
     const v = await putBlob(token, sealed, cur.version);
-    if (v !== null) return succeed();
+    if (v !== null) return succeed(withDev.keys);
     cur = await fetchBlob(token);
     if (!cur) throw new Error("backup disappeared");
     opened = await openBlob(cur.bytes, dek);
@@ -561,7 +562,23 @@ function confirmReplace(existing) {
   });
 }
 
-function succeed() {
+// 🤖 parkWayIn: only device keys open the list this save just wrote, so the
+// person owes themselves a second one (wayin.js). Home asks for it, in this
+// tab, then sends them on to the space. False = go straight back: another key
+// already opens the list, the apps ask in their own screens, or this browser
+// keeps no storage for home to pick the trip up from.
+function parkWayIn(keys) {
+  if (!payload || payload.native || !returnOrigin || !owesWayIn(keys)) return false;
+  const back = returnOrigin + "/" + (payload.nonce ? "#lchat_backup=" + encodeURIComponent(payload.nonce) : "");
+  try {
+    if (!sessionStorage.getItem("home_dek")) return false;
+    sessionStorage.setItem(TRIP_KEY, tripRecord(back, spaceName(payload.entry), Date.now()));
+    localStorage.setItem(OWED_KEY, "1");
+    return true;
+  } catch { return false; }
+}
+
+function succeed(keys) {
   $("actions").classList.add("hidden");
   // Seal the tile's key badge (→ green check) and hold a short beat before
   // leaving, so success is legible instead of a flash before the redirect.
@@ -580,6 +597,12 @@ function succeed() {
         keepalive: true,
       }).catch(() => {});
     } catch {}
+  }
+  if (parkWayIn(keys)) {
+    setStatus("Saved. One more step…", "ok");
+    $("enroll-wait-msg").textContent = "Saved. One more step…";
+    setTimeout(() => location.replace("/"), 700);
+    return;
   }
   setStatus("Saved. Taking you back to your chat…", "ok");
   // A silent save never showed the card — say it on the face that's up.
