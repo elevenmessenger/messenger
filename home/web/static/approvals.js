@@ -249,18 +249,20 @@ export function approverView(s) {
 }
 
 // requesterCopy: the new browser's heading and line per phase. `stopped`:
-// the person said the codes didn't match.
-export function requesterCopy(s, { busy = false, stopped = false } = {}) {
+// the person said the codes didn't match. 🤖 `home`: this page's host. The
+// waiting line names it, because only the list of spaces here (or the app)
+// ever sees a request; a space's own chat page never does.
+export function requesterCopy(s, { busy = false, stopped = false, home = "home.elevenmessenger.com" } = {}) {
   switch (s.phase) {
     case "waiting":
       return { title: "Open Eleven on your other device",
-        line: "A phone, computer or browser where you’re signed in and your spaces open. Keep Eleven open there, and it’ll ask about this browser." };
+        line: "Open the Eleven app, or go to " + home + " in a browser that already opens your spaces. Keep your list of spaces on screen there, not a chat, and it’ll ask about this browser." };
     case "comparing":
       return s.confirmed ? { title: "Now tap Allow on your other device", line: "" }
         : { title: "Same code on both?", line: "Your other device is showing a code too. Check they match." };
     case "claiming": return { title: "Unlocking your spaces…", line: "" };
     case "declined": return { title: "", line: "Your other device said no. You can ask again." };
-    case "expired": return { title: "", line: "That request ran out. Open Eleven on your other device, then ask again." };
+    case "expired": return { title: "", line: "That request ran out. Open your list of spaces on your other device, then ask again." };
     case "failed": return { title: "", line: busy ? "Too many tries just now. Wait a minute, then ask again."
       : "Something went wrong. You can ask again." };
     case "cancelled": return { title: "", line: stopped ? "Stopped. Nothing was shared." : "" };

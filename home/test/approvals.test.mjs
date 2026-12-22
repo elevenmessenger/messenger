@@ -50,6 +50,9 @@ await test("copy: Allow exists only while comparing; no Review step", () => {
 
 await test("copy: the new browser's heading and line follow the phase", () => {
   assert.equal(requesterCopy({ phase: "waiting" }).title, "Open Eleven on your other device");
+  // Where approving happens: the app, or home's list of spaces (never a chat page).
+  assert.equal(requesterCopy({ phase: "waiting" }, { home: "home.example" }).line,
+    "Open the Eleven app, or go to home.example in a browser that already opens your spaces. Keep your list of spaces on screen there, not a chat, and it’ll ask about this browser.");
   assert.equal(requesterCopy({ phase: "comparing", confirmed: false }).title, "Same code on both?");
   assert.equal(requesterCopy({ phase: "comparing", confirmed: true }).title, "Now tap Allow on your other device");
   assert.equal(requesterCopy({ phase: "cancelled" }, { stopped: true }).line, "Stopped. Nothing was shared.");

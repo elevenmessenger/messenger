@@ -89,10 +89,10 @@ final class ApprovalFlowTests: XCTestCase {
         XCTAssertEqual(HomeApprovalCopy.requesterTitle(s), "")
         s = s.step(.opened(id: "r"))
         XCTAssertEqual(HomeApprovalCopy.requesterTitle(s), "Open Eleven on your other device")
-        XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "iPhone"),
-                       "Your Mac, iPad or a browser where you're signed in and your spaces open. Keep Eleven open there, and it'll ask about this iPhone.")
-        XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "Mac"),
-                       "Your iPhone, iPad or a browser where you're signed in and your spaces open. Keep Eleven open there, and it'll ask about this Mac.")
+        XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "iPhone", home: "home.example"),
+                       "Open the Eleven app on your Mac or iPad, or go to home.example in a browser that already opens your spaces. Keep your list of spaces on screen there, not a chat, and it'll ask about this iPhone.")
+        XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "Mac", home: "home.example"),
+                       "Open the Eleven app on your iPhone or iPad, or go to home.example in a browser that already opens your spaces. Keep your list of spaces on screen there, not a chat, and it'll ask about this Mac.")
         s = s.step(.contributed(pubA: "A", nonceA: "n", code: "123456"))
         XCTAssertEqual(HomeApprovalCopy.requesterTitle(s), "Same code on both?")
         XCTAssertEqual(HomeApprovalCopy.requesterLine(s, busy: false, deviceNoun: "Mac"),
