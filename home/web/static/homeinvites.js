@@ -28,6 +28,7 @@ import { verbs } from "/static/homeverbs.js";
 import { resetEmailDoor, resetOtherWays, showSealedVault, signIn } from "/static/homedoors.js";
 import { freshProof, noteProof } from "/static/homemethods.js";
 import { ndSet, startApproval } from "/static/homedevices.js";
+import { openSealedPhrase, paintSealedOptions, sealedInfo } from "/static/homephrase.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -316,7 +317,9 @@ export function ensureVaultKeyForJoin(mode) {
       ". Approve it from a device you already use, or confirm it’s you here.";
     $("join-key-go").textContent = "Unlock";
     if (!loginBegin) verbs.prefetchLogin();
+    paintJoinUnlockOptions(name, ceremonyOK);
   }
+  $("join-key-phrase").classList.add("hidden");
   // 🤖 Rung 3 for the join: a device where the list already opens can
   // approve this browser (approvals.js). The approval lands in showVault,
   // which heads back to the space like any unlock (consumeJoinReturn).
@@ -491,6 +494,23 @@ async function createJoinKey() {
 
 // unlockForJoin: the "unlock" half — the ordinary sign-in ceremony, which on
 // success renders the vault and so heads back (showVault → consumeJoinReturn).
+// 🤖 paintJoinUnlockOptions: the join's unlock offers what this account
+// actually has, like the sealed card (paintSealedOptions). "Unlock" runs a
+// passkey prompt, so an account with no passkey wrap mustn't see it as the
+// lead; a phrase, when there is one, is offered right here. Until the
+// listing lands, the step shows as it always did.
+async function paintJoinUnlockOptions(name, ceremonyOK) {
+  await paintSealedOptions();
+  if ($("join-key-step").classList.contains("hidden") || $("join-key-approve").classList.contains("hidden")) return;
+  const passkey = ceremonyOK && sealedInfo.passkey !== false;
+  $("join-key-go").classList.toggle("hidden", !passkey);
+  $("join-key-phrase").classList.toggle("hidden", !sealedInfo.phrase);
+  $("join-key-note").textContent = "Unlock your spaces on this device to finish joining " + name + ". " +
+    (passkey ? "Approve it from a device you already use, or confirm it’s you here."
+      : sealedInfo.phrase ? "Approve it from a device you already use, or use your phrase."
+        : "Approve it from a device you already use.");
+}
+
 async function unlockForJoin() {
   $("join-key-go").disabled = true;
   try {
@@ -571,6 +591,11 @@ export function wire() {
   });
   // From the join's key step: the sealed view's approve flow, in place of the
   // step; an approval lands in showVault → back to the space.
+  // forApproval keeps showSealedVault from bouncing back to this step.
+  $("join-key-phrase").addEventListener("click", () => {
+    showSealedVault({ forApproval: true });
+    openSealedPhrase();
+  });
   $("join-key-approve").addEventListener("click", () => {
     showSealedVault({ forApproval: true });
     startApproval().catch(() => ndSet({ type: "failed" }));
