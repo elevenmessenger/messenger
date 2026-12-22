@@ -28,6 +28,35 @@ extension SealedRecheck {
     }
 }
 
+/// iOS's SignInExpiredGate: home no longer knows this keyless sign-in, so
+/// `expired` stands in for what a locked session shows.
+struct MacSignInExpiredGate<Current: View, Expired: View>: View {
+    @ObservedObject var model: MacHomeSignIn
+    @ObservedObject private var recheck = SealedRecheck.shared
+    @ViewBuilder var current: () -> Current
+    @ViewBuilder var expired: () -> Expired
+
+    init(model: MacHomeSignIn, @ViewBuilder current: @escaping () -> Current,
+         @ViewBuilder expired: @escaping () -> Expired) {
+        self.model = model
+        self.current = current
+        self.expired = expired
+    }
+
+    var body: some View {
+        if model.sessionSealed && recheck.state == .expired { expired() } else { current() }
+    }
+}
+
+struct MacSignInExpiredLine: View {
+    var body: some View {
+        Text(SealedRecheck.expiredLine(deviceNoun: "Mac"))
+            .font(.callout).foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// The sealed ways in, wherever a locked Mac offers them (first-run card,
 /// Settings, a locked space's pane). While a request is live the exchange has
 /// the space to itself.
@@ -55,6 +84,8 @@ struct MacUnlockDoors: View {
                 panel
             } else if recheck.state == .checking || recheck.state == .unknown {
                 ProgressView(SealedRecheck.checkingLine).controlSize(.small).font(.callout)
+            } else if recheck.state == .expired {
+                signInAgain
             } else {
                 if retryLeads { retry } else if passkeyLeads { passkeyButton(prominent: true) } else {
                     deviceButton(prominent: true)
@@ -86,6 +117,18 @@ struct MacUnlockDoors: View {
             .fixedSize(horizontal: false, vertical: true)
         Button(SealedRecheck.tryAgain) { Task { await recheck.run(into: app) } }
             .buttonStyle(MacDoorButtonStyle(prominent: true))
+            .disabled(model.phase.busy)
+    }
+
+    /// A locked space's pane has no doors of its own: the same two ways in it
+    /// offers someone who is signed out.
+    @ViewBuilder private var signInAgain: some View {
+        MacSignInExpiredLine()
+        Button("Sign In with Eleven…") { Task { await model.signIn(into: app) } }
+            .buttonStyle(MacDoorButtonStyle(prominent: true))
+            .disabled(model.phase.busy)
+        Button("Use your browser to sign in") { model.signInViaBrowser() }
+            .buttonStyle(.link)
             .disabled(model.phase.busy)
     }
 

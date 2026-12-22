@@ -26,6 +26,37 @@ extension HomeSignInModel {
     }
 }
 
+/// Signed in with no key, but home no longer knows the sign-in: nothing that
+/// needs it can work, so `expired` stands in for what a locked session shows.
+/// Its own view so only this follows SealedRecheck.
+struct SignInExpiredGate<Current: View, Expired: View>: View {
+    @ObservedObject var model: HomeSignInModel
+    @ObservedObject private var recheck = SealedRecheck.shared
+    @ViewBuilder var current: () -> Current
+    @ViewBuilder var expired: () -> Expired
+
+    init(model: HomeSignInModel, @ViewBuilder current: @escaping () -> Current,
+         @ViewBuilder expired: @escaping () -> Expired) {
+        self.model = model
+        self.current = current
+        self.expired = expired
+    }
+
+    var body: some View {
+        if model.sessionSealed && recheck.state == .expired { expired() } else { current() }
+    }
+}
+
+struct SignInExpiredLine: View {
+    var body: some View {
+        Text(SealedRecheck.expiredLine())
+            .font(.callout).foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 24)
+    }
+}
+
 /// The sealed landing's ways in. A passkey leads when the vault holds a
 /// passkey wrap (one Face ID glance beats fetching another device);
 /// otherwise another device leads. While a request is live the exchange has
@@ -136,12 +167,14 @@ struct UnlockSpacesSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    Text("Your spaces are locked on this \(DeviceName.current). Unlock them once and it'll remember.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                        .padding(.top, 8)
+                    SignInExpiredGate(model: model) {
+                        Text("Your spaces are locked on this \(DeviceName.current). Unlock them once and it'll remember.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 8)
+                    } expired: { EmptyView() } // the doors say why
                     if case .failed(let msg) = model.phase {
                         Label(msg, systemImage: "exclamationmark.triangle")
                             .font(.footnote).foregroundStyle(.secondary)
