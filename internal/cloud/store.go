@@ -6,7 +6,6 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"lchat/internal/controlapi"
 	"lchat/internal/tokens"
 	"lchat/internal/usage"
 )
@@ -84,6 +83,9 @@ CREATE TABLE IF NOT EXISTS creates_log (
 		return err
 	}
 	if err := db.migratePool(); err != nil {
+		return err
+	}
+	if err := db.migrateReport(); err != nil {
 		return err
 	}
 	// 🤖 When cloud last sealed an Eleven invite into the bots app's bundle
@@ -440,22 +442,6 @@ ALTER TABLE spaces ADD COLUMN reported_setup INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE spaces ADD COLUMN reported_content INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE spaces ADD COLUMN reported_storage INTEGER NOT NULL DEFAULT 0;`)
 	return err
-}
-
-// recordSpaceReport stores a space's own stats report.
-func (db *store) recordSpaceReport(id int64, st controlapi.Stats, at int64) error {
-	_, err := db.sql.Exec(`UPDATE spaces SET reported_at = ?, reported_members = ?, reported_people = ?,
-		reported_setup = ?, reported_content = ?, reported_storage = ? WHERE id = ?`,
-		at, st.Members, st.People, st.SetupComplete, st.HasContent, st.StorageBytes, id)
-	return err
-}
-
-// spaceReport returns a space's last own report and when it was sent (0: never).
-func (db *store) spaceReport(id int64) (st controlapi.Stats, at int64, err error) {
-	err = db.sql.QueryRow(`SELECT reported_at, reported_members, reported_people, reported_setup,
-		reported_content, reported_storage FROM spaces WHERE id = ?`, id).
-		Scan(&at, &st.Members, &st.People, &st.SetupComplete, &st.HasContent, &st.StorageBytes)
-	return st, at, err
 }
 
 // mintCallerToken creates a caller token, stores only its hash, and returns

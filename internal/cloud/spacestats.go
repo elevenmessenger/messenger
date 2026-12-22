@@ -60,3 +60,19 @@ func (s *server) spaceStats(id int64, host string) (controlapi.Stats, error) {
 	}
 	return s.controlStats(host)
 }
+
+// recordSpaceReport stores a space's own stats report.
+func (db *store) recordSpaceReport(id int64, st controlapi.Stats, at int64) error {
+	_, err := db.sql.Exec(`UPDATE spaces SET reported_at = ?, reported_members = ?, reported_people = ?,
+		reported_setup = ?, reported_content = ?, reported_storage = ? WHERE id = ?`,
+		at, st.Members, st.People, st.SetupComplete, st.HasContent, st.StorageBytes, id)
+	return err
+}
+
+// spaceReport returns a space's last own report and when it was sent (0: never).
+func (db *store) spaceReport(id int64) (st controlapi.Stats, at int64, err error) {
+	err = db.sql.QueryRow(`SELECT reported_at, reported_members, reported_people, reported_setup,
+		reported_content, reported_storage FROM spaces WHERE id = ?`, id).
+		Scan(&at, &st.Members, &st.People, &st.SetupComplete, &st.HasContent, &st.StorageBytes)
+	return st, at, err
+}

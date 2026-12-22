@@ -967,6 +967,10 @@ func (s *server) handleSubscriptionEvent(evType string, raw json.RawMessage) err
 
 	switch err := s.db.setEntitlementTier(id, ent, tier, band, seats, paidUntil, obj.CancelAtPeriodEnd); err {
 	case nil:
+		// Noted for the admin's report only; the space keeps its plan.
+		if err := s.db.setPaymentFailed(id, ent == entPaid && obj.Status == "past_due", time.Now().Unix()); err != nil {
+			log.Printf("cloud: space id %d payment state: %v", id, err)
+		}
 		log.Printf("cloud: space id %d entitlement → %s (tier %s, band %s, seats %d, subscription %s, cancelling=%v)", id, ent, tier, band, seats, obj.Status, obj.CancelAtPeriodEnd)
 		s.pushQuotaByID(id)       // entitlement/tier moved — re-apply the matching cap
 		s.pushReplicationByID(id) // and the matching durability rung (lapse = back to free's)

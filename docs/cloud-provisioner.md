@@ -515,6 +515,13 @@ startup warning). `GET /api/pool` (admin token) serves the latest reading —
 labelled an estimate, because it is one: derived from declared constants,
 not metered.
 
+`GET /api/report` is the read-only view Eleven's admin draws its pages from
+(`internal/cloud/report.go`, shape in `internal/cloudreport`): each space's
+address, plan, people, storage, last check-in and what it brings in, plus the
+cost estimates. It has its own token, `LCHAT_CLOUD_REPORT_TOKEN`, which opens
+that one route; the admin token would also open space creation and deletion.
+Unset, the route refuses everyone. It never says who owns a space.
+
 **Slice 2 — admission control.** At `pressure ≥ 1` on the latest reading,
 new FREE creates answer `503 free_pool_full` with the honest member-facing
 message (home's 503 passthrough relays it verbatim). The gate **fails
