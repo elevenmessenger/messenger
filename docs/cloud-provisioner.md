@@ -669,6 +669,14 @@ one new account create one space. Design in `home/spaceinvite.go`:
   `home.env` note, then the box, restarts home, confirms; rolls both back
   if home doesn't come up) and then `./deploy/ops spaceinvite mint Maya`
   per invite. Both run in the operator's own terminal.
+- 🤖 **Sent by the admin** (`home/invitesend.go`): Eleven's admin site asks
+  home to make an invite and email it. Its key opens only that route, the
+  signing key stays in home, and home itself keeps the daily limit
+  (`LCHAT_HOME_INVITE_DAILY`, 20 unless set), so the limit holds even if the
+  admin is broken into. Home stores the key's hash
+  (`LCHAT_HOME_INVITE_SEND_KEY_SHA256`); unset, the route doesn't exist. The
+  recipient's address is used for the one email and kept nowhere. Answers go
+  to `LCHAT_HOME_INVITE_REPLY_TO`, or to the sending address if that's unset.
 - **Shared invites ("side doors")**: `./deploy/ops spaceinvite mint --uses N`
   (2–50) signs a use count into the code (version 2). Up to N new accounts
   can each make one space with the same link: a meetup, a class, a

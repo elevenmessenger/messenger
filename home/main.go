@@ -25,6 +25,8 @@ import (
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
+
+	"lchat/internal/homeinvite"
 )
 
 // maxBlobBytes caps a blob upload. The client pads the plaintext to a fixed
@@ -95,6 +97,7 @@ type Server struct {
 	// spaceInvites verifies operator-minted space invites (spaceinvite.go);
 	// nil = LCHAT_HOME_SPACE_INVITE_KEY unset, every invite invalid.
 	spaceInvites *spaceInviteSigner
+	inviteSend   *inviteSender // 🤖 the admin's door to them (invitesend.go); nil = off
 	// 🤖 supportKeyHash: SHA-256 of the operator's support key; nil = the
 	// support lookup is off (supportlookup.go).
 	supportKeyHash []byte
@@ -289,6 +292,11 @@ func main() {
 	} else if signer != nil {
 		s.spaceInvites = signer
 		log.Printf("space invites accepted")
+	}
+	if s.inviteSend, err = newInviteSender(); err != nil {
+		log.Fatalf("invite send: %v", err)
+	} else if s.inviteSend != nil {
+		log.Printf("invites can be sent by the admin, %d a day", s.inviteSend.daily)
 	}
 	if s.supportKeyHash = parseSupportKeyHash(os.Getenv(supportKeyEnv)); s.supportKeyHash != nil {
 		log.Printf("support lookup on")
@@ -623,6 +631,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/anchors", s.listAnchorsHandler)
 	mux.HandleFunc("DELETE /api/anchors/{kind}/{id}", s.deleteAnchorHandler)
 	mux.HandleFunc("GET /api/support/account/{code}", s.supportLookupHandler)
+	mux.HandleFunc("POST "+homeinvite.Path, s.inviteSendGate(s.inviteSendHandler))
+	mux.HandleFunc("GET "+homeinvite.Path, s.inviteSendGate(s.inviteUsedHandler))
 
 	// 🤖 Approve from a device you already use (approvals.go, rung 3): a
 	// link-token-authenticated relay between two browsers of one account.

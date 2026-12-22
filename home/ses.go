@@ -42,18 +42,30 @@ func newSESMailer(region, from string) (*sesMailer, error) {
 // send delivers one plain-text email. The recipient address is used for this
 // send and then dropped — nothing here persists it (the blind-index rule).
 func (m *sesMailer) send(to, subject, text string) error {
-	body, err := json.Marshal(map[string]any{
+	return m.sendHTML(to, subject, text, "", "")
+}
+
+// sendHTML delivers an email with a designed version beside the plain text
+// ("" = plain text only). replyTo is where answers go; "" = the sender.
+func (m *sesMailer) sendHTML(to, subject, text, html, replyTo string) error {
+	parts := map[string]any{"Text": map[string]any{"Data": text, "Charset": "UTF-8"}}
+	if html != "" {
+		parts["Html"] = map[string]any{"Data": html, "Charset": "UTF-8"}
+	}
+	msg := map[string]any{
 		"FromEmailAddress": m.from,
 		"Destination":      map[string]any{"ToAddresses": []string{to}},
 		"Content": map[string]any{
 			"Simple": map[string]any{
 				"Subject": map[string]any{"Data": subject, "Charset": "UTF-8"},
-				"Body": map[string]any{
-					"Text": map[string]any{"Data": text, "Charset": "UTF-8"},
-				},
+				"Body":    parts,
 			},
 		},
-	})
+	}
+	if replyTo != "" {
+		msg["ReplyToAddresses"] = []string{replyTo}
+	}
+	body, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}

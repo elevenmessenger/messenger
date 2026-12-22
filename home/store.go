@@ -88,6 +88,8 @@ type vaultStore interface {
 	// (or an earlier one by the same account) won, another uid when the
 	// invite was already someone else's.
 	redeemSpaceInvite(nonce, uid string) (owner string, err error)
+	// spaceInviteUsed says whether anyone has (invitesend.go).
+	spaceInviteUsed(nonce string) (bool, error)
 	// credentialsFor returns the user's WebAuthn credentials in enrolment order.
 	credentialsFor(uid string) ([]webauthn.Credential, error)
 	// insertCredential stores a verified credential and the creds/<credId>
