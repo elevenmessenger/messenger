@@ -1,1 +1,8 @@
-{{template "top" .}}<header rst-page-header><div rst-page-header-titles><h1>Overview</h1></div></header>{{template "bottom" .}}
+{{template "top" .}}<header rst-page-header><div rst-page-header-titles><h1>Overview</h1></div></header>
+{{template "stale" .Stale}}{{template "tiles" .Data.Tiles}}
+<div class="two"><div><div rst-box-head><h2>People, last 12 weeks</h2></div>
+<section rst-box>{{if gt (len .Data.Weeks) 1}}<div class="chart" id="chart"></div>{{else}}<p class="quiet">There’s one point for each week. The line appears once there are two.</p>{{end}}
+<details class="astable"><summary>Show as a table</summary><table rst-table id="chart-table"><thead><tr><th scope="col">Week starting</th><th scope="col" rst-num>People</th></tr></thead><tbody>{{range .Data.Weeks}}<tr><th scope="row">{{.Start}}</th><td rst-num data-at="{{.At}}" data-n="{{.People}}">{{num .People}}</td></tr>{{end}}</tbody></table></details></section></div>
+<div><div rst-box-head><h2>Worth a look</h2></div>
+<section rst-box>{{if .Data.Look}}<ul class="look">{{range .Data.Look}}<li><a href="{{.Path}}">{{.What}}</a><small>{{.More}}</small></li>{{end}}</ul>{{else}}<p class="quiet">Nothing right now.</p>{{end}}</section></div></div>
+<script type="module" src="/static/chart.js"></script>{{template "bottom" .}}

@@ -16,3 +16,22 @@
 .door p { color: var(--rst-text-muted); margin: 0 0 20px; }
 .door [rst-btn] { width: 100%; justify-content: center; }
 .door #said { margin: 16px 0 0; min-height: 1.5em; color: var(--rst-text); }
+
+/* Pages */
+.tiles { margin-bottom: 24px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.tiles > .tile { margin: 0; } .tile p, .tile h2 { margin: 0; }
+.tile .k, .tile .d, .quiet { color: var(--rst-text-muted); font-size: .86rem; font-weight: 400; letter-spacing: normal; }
+.tile .v { font-size: clamp(1.2rem, 5vw, 1.7rem); font-weight: 700; margin: 2px 0; overflow-wrap: anywhere; }
+.two { display: grid; grid-template-columns: 1.6fr 1fr; gap: 20px; align-items: start; } .two > div { min-width: 0; }
+.look { list-style: none; margin: 0; padding: 0; } .look li + li { border-top: 1px solid var(--rst-line); margin-top: 10px; padding-top: 10px; }
+[rst-page] .look a { color: var(--rst-accent); overflow-wrap: anywhere; }
+small { display: block; color: var(--rst-text-muted); font-weight: 400; font-size: .82rem; }
+.find { display: flex; gap: 8px; } .find input { flex: 1; min-width: 0; }
+.find input, .find select { font: inherit; font-size: 1rem; color: inherit; background: var(--rst-surface); border: 1px solid var(--rst-line-strong); border-radius: 9px; padding: 9px 12px; box-sizing: border-box; }
+.warn { background: var(--rst-tone-warning-bg); color: var(--rst-tone-warning-fg); border-radius: 12px; padding: 11px 14px; margin: 0 0 16px; }
+.facts { margin: 0; } .facts div { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; } .facts div + div { border-top: 1px solid var(--rst-line); }
+.facts dt { color: var(--rst-text-muted); } .facts dd { margin: 0; text-align: end; overflow-wrap: anywhere; min-width: 0; }
+.chart { position: relative; } .chart svg { display: block; width: 100%; overflow: visible; } .chart text { fill: var(--rst-text-muted); font-size: 11px; } .chart .now { fill: var(--rst-text); font-weight: 600; }
+.tip { position: absolute; pointer-events: none; background: var(--rst-text); color: var(--rst-bg); border-radius: 8px; padding: 4px 9px; font-size: 12.5px; transform: translate(-50%, -130%); white-space: nowrap; }
+.astable { margin-top: 10px; } .astable summary { cursor: pointer; }
+@media (max-width: 1000px) { .two { grid-template-columns: minmax(0, 1fr); } }
