@@ -251,3 +251,7 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
   `tools/file-budgets.json`: the ladder is done. What stays in home.js is
   the session plumbing (blob save, the device-held key, sign out), the
   account menu, showVault, and the boot sequence
+
+🤖 Added since the ladder: `wayin.js` (eager, pure, 5 KB: `showVault` asks it on
+every render) and `homewayin.js` with `lockoutcopy.js` (lazy: the sign-up step's
+screens and words, fetched only when a second way in is owed).

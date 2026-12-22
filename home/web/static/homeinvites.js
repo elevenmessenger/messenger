@@ -492,8 +492,6 @@ async function createJoinKey() {
   }
 }
 
-// unlockForJoin: the "unlock" half — the ordinary sign-in ceremony, which on
-// success renders the vault and so heads back (showVault → consumeJoinReturn).
 // 🤖 paintJoinUnlockOptions: the join's unlock offers what this account
 // actually has, like the sealed card (paintSealedOptions). "Unlock" runs a
 // passkey prompt, so an account with no passkey wrap mustn't see it as the
@@ -511,6 +509,8 @@ async function paintJoinUnlockOptions(name, ceremonyOK) {
         : "Approve it from a device you already use.");
 }
 
+// unlockForJoin: the "unlock" half — the ordinary sign-in ceremony, which on
+// success renders the vault and so heads back (showVault → consumeJoinReturn).
 async function unlockForJoin() {
   $("join-key-go").disabled = true;
   try {

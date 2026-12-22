@@ -73,6 +73,7 @@ struct LChatMacApp: App {
         Window("Eleven", id: "main") {
             WindowViewport {
                 RootView()
+                    .modifier(MacWayInSheet())
                     .environmentObject(app)
                     .environmentObject(appDelegate.gentleReminder)
             }

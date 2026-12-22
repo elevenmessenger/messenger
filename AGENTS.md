@@ -287,6 +287,9 @@ Frontend module layout:
   card and its "…" menu, the join steps (without signing in, somewhere
   else, another tab's invite, the name step), the join's key step, and the
   trip back to the space (`consumeJoinReturn`).
+- 🤖 `home/web/static/wayin.js` + `homewayin.js` — "Make sure you can always
+  get back in": when a save owes the person a second key (pure, tested), and
+  the step's screens (lazy). Words: `lockoutcopy.js`, shared with the apps.
 - 🤖 `home/web/static/homereturns.js` — the sign-in return legs: reads a
   provider's return fragment (#siwa=, #oidc=, #oauth=, #email=) once at boot
   and hands it to its finish step in homedoors.js. Every split-out home

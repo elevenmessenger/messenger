@@ -208,6 +208,8 @@ export function openSealedPhrase() {
 }
 
 export function closeSealedPhrase() {
+  // 🤖 Opened from a join's unlock step: back there, where "Not now" is.
+  if (verbs.joinReturnURL()) { verbs.showSealedVault(); return; }
   $("sealed-phrase-slot").classList.add("hidden");
   $("sealed-phrase-cancel").classList.add("hidden");
   verbs.paintNewDevice();

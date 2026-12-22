@@ -13,6 +13,7 @@ export const LOCKOUT_COPY = {
   "way.sub.devices": "Your messages are locked with keys on your devices. Add one that isn’t tied to a device, so losing them never locks you out.",
   "way.sub.phraseOnly": "Your messages are locked with a key on this {device}. Make a phrase, so losing this {device} never locks you out.",
   "way.joining": "Joining {space}",
+  "way.join": "Join {space}",
   "way.icloud": "Keep it in iCloud Keychain",
   "way.icloud.sub": "Your iPhone, iPad and Mac can all open your spaces. Nothing to remember.",
   "way.manager": "Save it to your password manager",

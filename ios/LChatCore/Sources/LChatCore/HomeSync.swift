@@ -87,6 +87,7 @@ public enum HomeSessionStore {
         // account or being signed out remotely must not leave the previous
         // account's "you just proved it's you" lying around for the next one.
         HomeCeremonyProof.drop()
+        WayIn.settle() // that account's owed step isn't the next one's
         announce()
     }
 
@@ -191,6 +192,7 @@ public enum HomeSync {
                                               client: client) {
                 case .landed:
                     markWritten(session)
+                    WayIn.owe() // one device's key is now all there is
                     return .landed
                 case .raced:
                     continue // another device wrote first — refetch (and likely demote)
@@ -217,11 +219,21 @@ public enum HomeSync {
             else { return .failed }
             if let _ = try? await client.putBlob(token: session.token, bytes: sealed,
                                                  ifMatch: fetch.version) {
+                if addsASpace(before: obj, after: patched) { WayIn.owe() }
                 return .landed
             }
             // nil = 409 (someone else wrote meanwhile) → loop refetches + reapplies.
         }
         return .failed
+    }
+
+    /// 🤖 Did this write put a space on the list that wasn't there? A star or
+    /// a new order isn't a moment to ask for a second way in; a join is.
+    static func addsASpace(before: [String: Any], after: [String: Any]) -> Bool {
+        func urls(_ o: [String: Any]) -> Set<String> {
+            Set(((o["servers"] as? [[String: Any]]) ?? []).compactMap { $0["url"] as? String })
+        }
+        return !urls(after).subtracting(urls(before)).isEmpty
     }
 
     /// The pure patch step of push — the device's list upserted into the raw

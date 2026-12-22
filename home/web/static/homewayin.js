@@ -132,7 +132,7 @@ function makePhrase() {
 // button says what happens next, and the beat stands in for its "Done".
 export function phraseOptions() {
   const name = tripName(trip());
-  return { submitLabel: name ? "Join " + name : undefined, skipDone: true };
+  return { submitLabel: name ? lt("way.join", { space: name }) : undefined, skipDone: true };
 }
 export function phraseSaved() { finish("beat.phrase"); }
 
