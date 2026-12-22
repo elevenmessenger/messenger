@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import {
   commitFor, sasFor, sasFromDigest, formatSAS, spokenSAS, cleanLabel, newApprovalKeys,
   sealLabel, openLabel, wrapForNewDevice, openHandover, newDeviceStep, approverStep,
-  approveDeviceName, approveCodeCaption, approverView, requesterCopy,
+  approveDeviceName, approveCodeCaption, approverView, requesterCopy, pickNewer, pickWaiting,
 } from "../web/static/approvals.js";
 import { b64urlToBytes, importDEK, exportDEK, generateDEK, wrapToPublicKey } from "../web/static/crypto.js";
 
@@ -69,6 +69,22 @@ await test("copy: no em dashes, no passkey or backup words in the exchange", () 
     assert.ok(!l.includes("—"), l);
     assert.ok(!/passkey|backup/i.test(l), l);
   }
+});
+
+await test("inbox: the newest waiting request is the one taken up", () => {
+  const at = (id, created, state = "waiting") => ({ id, commit: "c-" + id, created, state });
+  assert.deepEqual(pickWaiting([at("old", 100), at("new", 200), at("mid", 150)]), { id: "new", commit: "c-new" });
+  // Same second: home's own order (newest first) stands.
+  assert.equal(pickWaiting([at("b", 100), at("a", 100)]).id, "b");
+  // One this device is already part-way through isn't waiting.
+  assert.equal(pickWaiting([at("mine", 300, "contributed"), at("w", 100)]).id, "w");
+  assert.equal(pickWaiting([]), null);
+  assert.equal(pickWaiting(undefined), null);
+  // Part-way through one: only what home lists ahead of it is newer.
+  const list = [at("new", 100), at("mine", 100, "contributed"), at("old", 100)];
+  assert.equal(pickNewer(list, "mine").id, "new");
+  assert.equal(pickNewer(list.slice(1), "mine"), null, "an older leftover never takes over");
+  assert.equal(pickNewer([at("new", 100), at("old", 90)], "gone").id, "new");
 });
 
 await test("vector: commitment and code", async () => {

@@ -307,6 +307,10 @@ public final class ApprovalInbox: ObservableObject {
         let id = state.id
         let r = await client.approval("GET", HomeClient.approvalPath(id), token: token)
         guard [.revealing, .comparing].contains(state.phase), state.id == id else { return false }
+        // 🤖 No code yet: a newer request beats waiting on this one, or saying it's gone.
+        if state.phase == .revealing, r.status == 404 || (r.ok && r.string("pub_n") == nil),
+           await moveToNewerRequest(than: id, token: token) { return false }
+        guard [.revealing, .comparing].contains(state.phase), state.id == id else { return false }
         if r.status == 404 { set(.expired); return false }
         if r.ok, state.phase == .revealing, let pubN = r.string("pub_n"), let nonceN = r.string("nonce_n"),
            let keys {
@@ -328,6 +332,22 @@ public final class ApprovalInbox: ObservableObject {
         }
         // Keep watching while comparing, so a withdrawn request doesn't linger.
         return [.revealing, .comparing].contains(state.phase)
+    }
+
+    /// 🤖 No code yet, and something newer is waiting. The person started over
+    /// on the new device: a reload replaced this request (gone, 404), or
+    /// signing in again left it behind. Either way it will never show a code,
+    /// so decline it and take up the newer one.
+    private func moveToNewerRequest(than id: String, token: String) async -> Bool {
+        guard let p = await client.pendingApproval(token: token, after: id),
+              state.phase == .revealing, state.id == id else { return false }
+        Task { [client] in _ = await client.approval("DELETE", HomeClient.approvalPath(id), token: token) }
+        set(.restart)
+        // The open screen reviews whatever becomes pending, so there's nothing
+        // to announce; with it closed, the next inbox look announces this one.
+        if showing { announced.insert(p.id) }
+        pending = Pending(id: p.id, commit: p.commit)
+        return true
     }
 
     /// The person tapped Allow: the DEK, wrapped to the new device's key
