@@ -7,6 +7,11 @@ Admin app inside their space, and self-hosters don't need this at all.
 
 Code: `internal/admin`. Planned address: `admin.elevenmessenger.com`.
 
+`./deploy/ops admin setup` lists every step of putting it there: the DNS
+record, the Carloku app and the secrets. It changes nothing until you add
+`--apply` in your own terminal, because it opens Bitwarden. Run it again to
+change who's on the list or, with `--rotate`, to replace the keys.
+
 ## Why it isn't a page on home
 
 Home holds everyone's sign-ins. A page that lists every team would put a
@@ -64,12 +69,13 @@ Touch ID or the screen lock. A session lasts 12 hours.
 Sam Byrne <sam@example.com>, Jo Park <jo@example.com>
 ```
 
-It's checked on every request. Take someone off, restart, and they're out.
+It's checked on every request. Run `ops admin setup --operators "…" --apply` with
+the new list, and whoever is no longer on it is out.
 
 **Setting up a device** takes an operator link:
 
 ```sh
-LCHAT_ADMIN_LINK_PRIVATE_KEY=… lchat admin operator-link --email sam@example.com
+./deploy/ops admin link sam@example.com
 ```
 
 The link works once, for 24 hours, for someone already on the list. Run it
@@ -79,7 +85,8 @@ every device that person had before.
 Links are signed on an operator's own machine with a private key that never
 goes near the server. The server holds the public half and can only check a
 link. So nothing on the server, its settings included, can let a new person in.
-`lchat admin keygen --out <file>` makes the pair.
+The private key is in Bitwarden, in a note of its own. `ops admin link` reads
+it there and runs `lchat admin operator-link`.
 
 There is no limit on sign-in attempts. A passkey can't be guessed, and a limit
 that everyone shares would let a stranger lock the operators out.

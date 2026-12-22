@@ -42,9 +42,10 @@ cmd="${1:-}"; [ $# -gt 0 ] && shift
 [ "$cmd" = service ] && exec "$here/ops-carloku-service.sh" "$@"
 [ "$cmd" = status-site ] && exec "$here/ops-carloku-status.sh" "$@"
 [ "$cmd" = ai ] && exec "$here/ops-carloku-ai.sh" "$@"
-APP="proving" LABEL="" SPACE="" BOTS_APP="" PLACE=""
+APP="proving" LABEL="" SPACE="" BOTS_APP="" PLACE="" NEW=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --no-instance-yet) NEW=1; shift ;;  # ops carloku service app: a brand-new app
     --label) LABEL="${2:-}"; shift 2 ;;
     --space) SPACE="${2:-}"; shift 2 ;;
     --bots-app) BOTS_APP="${2:-}"; shift 2 ;;
@@ -74,7 +75,7 @@ case "$APP" in
   eleven-home)    PKG=./home;   PROBE=healthz ;;
   eleven-connect) PKG=./broker; PROBE=healthz ;;
   eleven-status)  PKG=./status; PROBE=healthz ;;
-  eleven-links|eleven-fetch|eleven-cloud|eleven-tunnel) PROBE=healthz ;;
+  eleven-links|eleven-fetch|eleven-cloud|eleven-tunnel|eleven-admin) PROBE=healthz ;;
 esac
 
 # 🤖 The folder of immutable, content-versioned static files the edge may keep
@@ -162,6 +163,10 @@ deploy)
   # after promote on the shared fleet, so allow 10.
   # No routes means nothing below would be checked, which must not read as
   # success (it did, silently, once fleet routes turned "forward").
+  if [ -n "$NEW" ] && [ -z "$(hosts)" ]; then
+    echo "ops carloku: $APP has $VER on edge and no instance yet, so nothing was checked running"
+    exit 0
+  fi
   [ -n "$(hosts)" ] || die "$APP: no instance routes found to watch (carlos routes ${C[*]}) — check by hand that it serves $VER"
   fail=0
   for h in $(hosts); do

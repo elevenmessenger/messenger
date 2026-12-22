@@ -9,7 +9,7 @@
 #   ./deploy/ops carloku service rollback <svc> [--apply]             OWN TERMINAL
 #   ./deploy/ops carloku service retire   <svc>                       read-only: is the old copy fully off?
 #
-#   svc ∈ links | fetch | push | connect | home | tunnel | cloud
+#   svc ∈ links | fetch | push | connect | home | tunnel | cloud | admin
 #
 # Paul's calls (2026-11-24): one Carloku app per service; accept the 3–12
 # minute certificate wait inside each window; a throwaway seed of home's
@@ -95,6 +95,11 @@
 # Carloku credentials unset from the bundle), so two live clouds never hold
 # them at once, then brings elevenbox's back.
 #
+# ADMIN. 🤖 The operators' site (docs/admin.md) never ran on a box: its style
+# is "new", so its cutover only creates the instance and gives it its name.
+# There's no old copy to seed from, stop or go back to. `ops admin setup`
+# runs these verbs in order and makes the settings they need.
+#
 # Every write is a dry run until --apply. Opening box SSH sessions owes a
 # why-entry in the public access ledger (ops ledger).
 set -euo pipefail
@@ -147,7 +152,7 @@ done
 #   MODE    LCHAT_SERVICE (lchat modes only)
 #   NAMES   public names attached on top of the instance
 #   UNIT    the elevenbox unit         NOTE   the Bitwarden secure note
-#   SEED    yes = seeded from the box's DB    STYLE  overlap | freeze
+#   SEED    yes = seeded from the box's DB    STYLE  overlap | freeze | new
 #   DBFILE  that DB's name in the box's /data (default <svc>.db)
 #   WILD    names attached --wildcard --catchall (their *.<name> moves too)
 #   CONF    plain bundle values that aren't in a note (configuration only)
@@ -181,7 +186,9 @@ case "$SVC" in
            SCHED="reap:6h meter:6h demo:1h"; SINGLETON=yes; RECORD_ONLY=yes
            REQUIRE="LCHAT_ADMIN_TOKEN LCHAT_CARLOKU_TOKEN LCHAT_CARLOKU_PROVISION_TOKEN"
            LOSES="spaces created or reaped, plan changes, Stripe webhook updates, caller tokens; a space created since keeps running on Carloku with no ledger row on $BOX" ;;
-  *)       die "unknown service '$SVC' (links | fetch | push | connect | home | tunnel | cloud)" ;;
+  admin)   APP=eleven-admin;   PKG=./cmd/lchat; MODE=admin; NAMES="admin.elevenmessenger.com";   UNIT="";            NOTE="$BW_ITEM_ADMIN_ENV"; SEED=""; STYLE=new
+           REQUIRE="LCHAT_ADMIN_OPERATORS LCHAT_ADMIN_CLOUD_TOKEN LCHAT_ADMIN_INVITE_KEY" ;;
+  *)       die "unknown service '$SVC' (links | fetch | push | connect | home | tunnel | cloud | admin)" ;;
 esac
 : "$PKG"  # read by ops carloku deploy's own table; kept here so the row is whole
 case "$SUFFIX" in ""|-[a-z0-9]*) ;; *) die "--host-suffix looks like -2 (a hyphen, then letters/digits)" ;; esac
@@ -294,8 +301,9 @@ set_a() {
 # box.
 DROP_RE='^(ADDR|LCHAT_SOCKET|LCHAT_DB|LCHAT_[A-Z]+_DB|LCHAT_CONTROL_SOCKET|LCHAT_CONTROL_TOKEN_FILE|LCHAT_HOME_INFRASTRUCTURE_DIR|LCHAT_SERVICE)$'
 # Values that are configuration, not credentials: written plain so `carlos
-# env list` shows them. Everything else is sealed.
-PUBLIC_RE='^(LCHAT_HOME_ORIGIN|LCHAT_HOME_STORE|LCHAT_HOME_S3_(BUCKET|REGION|PREFIX|ENDPOINT)|LCHAT_HOME_SES_REGION|LCHAT_HOME_EMAIL_FROM|LCHAT_HOME_(SIWA|GOOGLE|MICROSOFT)_CLIENT_IDS|LCHAT_HOME_GITHUB_CLIENT_ID|LCHAT_HOME_VAPID_(PUBLIC_KEY|SUBJECT)|LCHAT_PUSH_RELAY_URL|LCHAT_CLOUD_URL|LCHAT_CLOUD_DEFAULT_REGION|LCHAT_HOME_DEMO|LCHAT_DEMO_POW_BITS|LCHAT_POW_BITS|LCHAT_HOME_FX_URL|LCHAT_FETCH_POW_BITS|LCHAT_APNS_(KEY_ID|TEAM_ID|TOPIC)|LCHAT_DNSIMPLE_(CLIENT_ID|REDIRECT_URI|AUTHORIZE_URL|TOKEN_URL)|LCHAT_OAUTH_[A-Z0-9_]+_(CLIENT_ID|REDIRECT_URI|AUTHORIZE_URL|TOKEN_URL)|LCHAT_CLOUD_(BASE_DOMAIN|REGION|QUOTA|REAP_[A-Z_]+|METER_INTERVAL_HOURS|MAX_CREATES_PER_DAY|MAX_SPACES|STORAGE_CAPS|REPLICATION_CLASSES|USAGE_URL|AI_ALLOWANCE_EUR|AI_POOL_EUR|AI_RATES_B64)|LCHAT_DEMO_(TTL_HOURS|MAX_LIVE)|LCHAT_POOL_[A-Z_]+|LCHAT_STRIPE_(PRICES_B64|PORTAL_CONFIG|PORTAL_CONFIGS_B64|AUTOMATIC_TAX|API_BASE)|LCHAT_(ENTERPRISE|DONATE)_ORIGIN|LCHAT_CARLOKU_(CONSOLE|ACCOUNT|APP|CHANNEL))$'
+# env list` shows them. Everything else is sealed (the admin's operator list
+# too: it's people's email addresses).
+PUBLIC_RE='^(LCHAT_ADMIN_(ORIGIN|LINK_PUBLIC_KEY|CLOUD_URL|HOME_URL)|LCHAT_HOME_INVITE_(DAILY|REPLY_TO)|LCHAT_HOME_ORIGIN|LCHAT_HOME_STORE|LCHAT_HOME_S3_(BUCKET|REGION|PREFIX|ENDPOINT)|LCHAT_HOME_SES_REGION|LCHAT_HOME_EMAIL_FROM|LCHAT_HOME_(SIWA|GOOGLE|MICROSOFT)_CLIENT_IDS|LCHAT_HOME_GITHUB_CLIENT_ID|LCHAT_HOME_VAPID_(PUBLIC_KEY|SUBJECT)|LCHAT_PUSH_RELAY_URL|LCHAT_CLOUD_URL|LCHAT_CLOUD_DEFAULT_REGION|LCHAT_HOME_DEMO|LCHAT_DEMO_POW_BITS|LCHAT_POW_BITS|LCHAT_HOME_FX_URL|LCHAT_FETCH_POW_BITS|LCHAT_APNS_(KEY_ID|TEAM_ID|TOPIC)|LCHAT_DNSIMPLE_(CLIENT_ID|REDIRECT_URI|AUTHORIZE_URL|TOKEN_URL)|LCHAT_OAUTH_[A-Z0-9_]+_(CLIENT_ID|REDIRECT_URI|AUTHORIZE_URL|TOKEN_URL)|LCHAT_CLOUD_(BASE_DOMAIN|REGION|QUOTA|REAP_[A-Z_]+|METER_INTERVAL_HOURS|MAX_CREATES_PER_DAY|MAX_SPACES|STORAGE_CAPS|REPLICATION_CLASSES|USAGE_URL|AI_ALLOWANCE_EUR|AI_POOL_EUR|AI_RATES_B64)|LCHAT_DEMO_(TTL_HOURS|MAX_LIVE)|LCHAT_POOL_[A-Z_]+|LCHAT_STRIPE_(PRICES_B64|PORTAL_CONFIG|PORTAL_CONFIGS_B64|AUTOMATIC_TAX|API_BASE)|LCHAT_(ENTERPRISE|DONATE)_ORIGIN|LCHAT_CARLOKU_(CONSOLE|ACCOUNT|APP|CHANNEL))$'
 # 🤖 JSON-valued settings: their quotes can't ride a bundle, so each goes in
 # as NAME_B64 (base64 of the exact text), which the service decodes (cloud:
 # internal/cloud/jobs.go envJSON). Checked to parse as JSON first, so a mangled note
@@ -406,7 +414,7 @@ plan)
     # carry was set on the box after this table was written.
     say "$BOX /data/$SVC.env keys: $(on_box "sudo -n /opt/lchat/lchat service env-export --names $SVC" 2>/dev/null | paste -sd' ' - || true)"
   fi
-  say "$BOX: $UNIT $(on_box "sudo -n /usr/local/sbin/lchat-svc is-active $UNIT" 2>/dev/null || true); pins: $(on_box "sudo -n /opt/lchat/lchat hosts list" 2>/dev/null | grep -xF -f <(printf '%s\n' $NAMES) | paste -sd' ' - || true)"
+  [ "$STYLE" = new ] || say "$BOX: $UNIT $(on_box "sudo -n /usr/local/sbin/lchat-svc is-active $UNIT" 2>/dev/null || true); pins: $(on_box "sudo -n /opt/lchat/lchat hosts list" 2>/dev/null | grep -xF -f <(printf '%s\n' $NAMES) | paste -sd' ' - || true)"
   if [ -n "$NOTE" ] && [ -n "${BW_SESSION:-}" ]; then
     printf '  note %s → ' "$NOTE"; bundle_plan "$SVC" "$(note_text "$NOTE")" | awk '{printf "%s(%s) ", $2, $1}'; echo
   elif [ -n "$NOTE" ]; then
@@ -431,7 +439,9 @@ app)
   say "enable instances for $APP (channel edge)"
   run carlos instances enable "${C[@]}" --channel edge
   say "ship landed main to $APP (ops carloku deploy)"
-  run "$here/ops-carloku.sh" deploy "$APP"
+  # A brand-new app has no instance yet, so there's nothing to watch come up.
+  new=(--no-instance-yet); ! instance_exists || new=()
+  run "$here/ops-carloku.sh" deploy "$APP" ${new[@]+"${new[@]}"}
   ;;
 
 env)
@@ -505,7 +515,8 @@ env)
 cutover)
   [ -n "$TO" ] || die "usage: service cutover $SVC --to <fleet box IPv4> [--host-suffix -2] [--resume] [--apply]"
   [ -z "$APPLY" ] || own_terminal_or_die
-  say "cutover $SVC ($STYLE): $BOX → $IHOST on $TO; names: $NAMES"
+  from="$BOX"; [ "$STYLE" != new ] || from="nothing (it never ran on a box)"
+  say "cutover $SVC ($STYLE): $from → $IHOST on $TO; names: $NAMES"
 
   # 0. Preflight: everything that can fail before anything changes.
   r="$(app_region)"
@@ -530,7 +541,7 @@ cutover)
     n="$( { carlos env list "${C[@]}" --environment "$ENVNAME"; carlos secrets list "${C[@]}" --environment "$ENVNAME"; } 2>/dev/null | awk 'NR>1' | grep -c . || true)"
     [ "${n:-0}" -gt 0 ] || die "bundle '$ENVNAME' on $APP is empty — ops carloku service env $SVC --apply first"
   fi
-  on_box true || die "can't reach $BOX over SSH — nothing changed"
+  [ "$STYLE" = new ] || on_box true || die "can't reach $BOX over SSH — nothing changed"
   if [ -n "$SEED" ]; then
     # The box's control binary self-updates from the release feed; one that
     # predates this service's snapshot name would fail mid-cutover.
@@ -557,7 +568,7 @@ cutover)
     done
     [ "$STYLE" = overlap ] && echo "  would wait ${DRAIN_SECONDS}s for DNS to drain"
     [ "$SVC" != cloud ] || echo "  would wait (up to ~5 min) for https://$NAMES to answer from Carloku over public DNS — the path home and every space take"
-    echo "  would disable --now $UNIT and unpin $NAMES on $BOX (old DB stays in /data)"
+    [ "$STYLE" = new ] || echo "  would disable --now $UNIT and unpin $NAMES on $BOX (old DB stays in /data)"
     echo "  (dry run — add --apply, in your own terminal)"
     exit 0
   fi
@@ -708,6 +719,13 @@ cutover)
     done
   fi
 
+  # A new service has no old copy: it's done.
+  if [ "$STYLE" = new ]; then
+    echo "done=$(date -u +%FT%TZ)" >> "$FACTS"
+    say "$SVC is on Carloku ($IHOST) at $NAMES. Undo the name: ops carloku service rollback $SVC --apply"
+    exit 0
+  fi
+
   # 8. The old copy stands down; its database stays in /data untouched.
   if [ "$STYLE" = overlap ]; then
     say "8 let DNS drain ${DRAIN_SECONDS}s, then stop $UNIT"
@@ -730,10 +748,14 @@ cutover)
 rollback)
   [ -s "$FACTS" ] || die "no recorded cutover for $SVC ($FACTS)"
   [ -z "$APPLY" ] || own_terminal_or_die
-  say "roll $SVC back onto $BOX (facts: $FACTS)"
+  if [ "$STYLE" = new ]; then
+    say "take $NAMES away from $SVC (facts: $FACTS); it has no box to go back to"
+  else
+    say "roll $SVC back onto $BOX (facts: $FACTS)"
+  fi
   [ "$STYLE" = freeze ] && say "WARNING: writes $SVC took on Carloku since the flip are NOT carried back ($LOSES — since $(grep '^pointed' "$FACTS" | head -1 | awk '{print $3}'))"
   [ "$SVC" = tunnel ] && say "note: relay hostnames first claimed on Carloku since the flip are not carried back; live trials end again"
-  on_box true || die "can't reach $BOX over SSH — nothing changed"
+  [ "$STYLE" = new ] || on_box true || die "can't reach $BOX over SSH — nothing changed"
   # 0. 🤖 Cloud: disarm the Carloku copy BEFORE the old one starts, so two
   # clouds never hold the Carloku credentials at once. It keeps running
   # (deleting it would burn its name) and still wakes on any request: with no
@@ -750,8 +772,10 @@ rollback)
     run carlos secrets unset "${C[@]}" --environment "$ENVNAME" LCHAT_CARLOKU_TOKEN LCHAT_CARLOKU_PROVISION_TOKEN
   fi
   # Old service first, so DNS returns to something that answers.
-  say "1 enable --now $UNIT on $BOX"
-  run on_box "sudo -n /usr/local/sbin/lchat-svc enable --now $UNIT"
+  if [ "$STYLE" != new ]; then
+    say "1 enable --now $UNIT on $BOX"
+    run on_box "sudo -n /usr/local/sbin/lchat-svc enable --now $UNIT"
+  fi
   # The pin isn't restored: with DNS back on this box, callers here reach it
   # through public DNS anyway.
   while read -r tag n old; do
@@ -760,7 +784,7 @@ rollback)
       say "2 point $n A $old (where it was; any other A records there go)"
       [ -z "$APPLY" ] || { dnsimple_token; set_a "$n" "$old"; }
     else
-      say "2 delete $n's A records (it rode the zone's wildcard before)"
+      say "2 delete $n's A records (it had none of its own before)"
       [ -z "$APPLY" ] || { dnsimple_token; set_a "$n"; }
     fi
   done < "$FACTS"
@@ -775,6 +799,7 @@ rollback)
   ;;
 
 retire)
+  [ "$STYLE" != new ] || die "$SVC never ran on a box, so there's no old copy to check"
   say "$SVC: is the old copy on $BOX fully stood down?"
   say "  $UNIT: $(on_box "sudo -n /usr/local/sbin/lchat-svc is-active $UNIT" 2>/dev/null || true), $(on_box "sudo -n /usr/local/sbin/lchat-svc is-enabled $UNIT" 2>/dev/null || true)"
   pins="$(on_box "sudo -n /opt/lchat/lchat hosts list" 2>/dev/null || true)"
