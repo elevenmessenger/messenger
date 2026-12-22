@@ -96,12 +96,15 @@ extension HomeClient {
 
     /// Make the phrase this account's (replacing any earlier one) in the same
     /// step as the vault write that carries its wrap. Answers the vault's new
-    /// version.
+    /// version. `fresh`: the blob is a new list that replaces a locked one,
+    /// which home holds for 30 days (StartFresh.swift).
     public func phraseRegister(_ keys: Phrase.Keys, token: String, proof: String, blob: Data,
-                               ifMatch: String, rpID: String = HomeBase.rpID) async throws -> String {
+                               ifMatch: String, fresh: Bool = false,
+                               rpID: String = HomeBase.rpID) async throws -> String {
         let b = try await phraseBegin(.register)
         let sig = try Phrase.sign(keys, purpose: .register, challengeB64u: b.challenge, rpID: rpID)
-        let data = try await phraseCall("/api/phrase/register", session: b.session, token: token, proof: proof, body: [
+        let data = try await phraseCall(fresh ? "/api/phrase/fresh" : "/api/phrase/register", session: b.session,
+                                        token: token, proof: proof, body: [
             "lookup_id": keys.lookupID,
             "pubkey": keys.publicKey,
             "sig": sig,

@@ -84,8 +84,6 @@ struct RootView: View {
     // 🤖 The app-wide approval inbox: a request brings its own screen up
     // (a sheet on this window), never a card above the chat.
     @ObservedObject private var approvals = MacApprovals.inbox
-    // 🤖 Whether this Mac's spaces reached the Eleven account (MacSaveLine).
-    @ObservedObject private var save = HomeSaveStatus.shared
 
     // The create-a-space takeover (the rail's + / File ▸ New Space, via
     // app.createSpaceTick). Non-nil = the instrument owns the window.
@@ -143,34 +141,7 @@ struct RootView: View {
                     ? ChatTheme.gather.sidebar.resolved(colorScheme) : Color.clear)
             Divider()
             VStack(spacing: 0) {
-                // 🤖 Removed in "Your devices" elsewhere: signed out of
-                // Eleven, spaces kept — said plainly, inline, until the next
-                // sign-in (or "Got it").
-                if firstRunSignIn.removedNotice && !firstRunSignIn.sessionExists {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(HomeRemoval.notice(deviceNoun: "Mac"))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Button("Got it") { HomeRemoval.clearNotice() }
-                    }
-                    .frame(maxWidth: 560)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 30) // clears the hidden title bar's traffic lights
-                    .padding(.bottom, 10)
-                    .frame(maxWidth: .infinity)
-                    Divider()
-                }
-                // 🤖 A save to the account that didn't land: a standing line
-                // above the pane until a later save does.
-                if firstRunSignIn.sessionExists, save.state.isBehind, !app.chats.isEmpty {
-                    MacSaveLine(sealed: firstRunSignIn.sessionSealed)
-                        .frame(maxWidth: 560)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 30) // clears the hidden title bar's traffic lights
-                        .padding(.bottom, 10)
-                        .frame(maxWidth: .infinity)
-                    Divider()
-                }
+                MacAccountNotices(signIn: firstRunSignIn)
                 detail
             }
         }

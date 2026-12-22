@@ -76,6 +76,8 @@ struct SpacesHomeView: View {
                     .padding(.vertical, 4)
                 }
             }
+            // 🤖 Spaces here but no Eleven account: it can't let a new device in.
+            ApproverSection(model: signIn)
             // 🤖 A save to the account that didn't land — a standing line
             // (never a toast) until a later save does.
             if signIn.sessionExists, save.state.isBehind {

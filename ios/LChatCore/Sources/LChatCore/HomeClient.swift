@@ -172,12 +172,7 @@ public struct HomeClient {
     /// GET /api/anchors — every sign-in method on the account (link-token
     /// gated, like the blob).
     public func anchors(token: String) async throws -> [AnchorEntry] {
-        var req = URLRequest(url: base.appending(path: "/api/anchors"))
-        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        try Self.ensureOK(resp, data)
-        struct R: Decodable { let anchors: [AnchorEntry]? }
-        return try JSONDecoder().decode(R.self, from: data).anchors ?? []
+        try await account(token: token).anchors
     }
 
     // ---- space creation (the cloud provisioner, via home) -------------------

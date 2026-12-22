@@ -66,6 +66,11 @@ struct MacUnlockDoors: View {
     @ObservedObject var requester: ApprovalRequester
     @ObservedObject private var recheck = SealedRecheck.shared
     @State private var showOthers = false
+    @State private var phraseOpen = false
+    @State private var lockedOut = false
+    /// The way picked on the "No other device" sheet, run once it has gone:
+    /// two sheets can't be up on one window.
+    @State private var picked: (() -> Void)?
 
     init(model: MacHomeSignIn, requester: ApprovalRequester) {
         self.model = model
@@ -77,23 +82,25 @@ struct MacUnlockDoors: View {
     private var passkeyLeads: Bool { model.sealedPasskey && !retryLeads }
     /// Offer the passkey unless the vault is known to hold no passkey wrap.
     private var offersPasskey: Bool { !model.sealedOptionsKnown || model.sealedPasskey }
+    private var checking: Bool { recheck.state == .checking || recheck.state == .unknown }
 
     var body: some View {
         VStack(spacing: 10) {
             if requester.state.isLive {
                 panel
-            } else if recheck.state == .checking || recheck.state == .unknown {
+            } else if checking {
                 ProgressView(SealedRecheck.checkingLine).controlSize(.small).font(.callout)
             } else if recheck.state == .expired {
                 signInAgain
             } else {
+                if LockedOut.newKeyElsewhere { LockoutLine("fresh.elsewhere", ["device": "Mac"]) }
                 if retryLeads { retry } else if passkeyLeads { passkeyButton(prominent: true) } else {
                     deviceButton(prominent: true)
                 }
                 panel // the last attempt's closing line, if any
                 // 🤖 The phrase stays in the open; it never folds
                 // (iOS UnlockDoors says why).
-                MacSealedPhraseDoor(model: model) // only when the account has one
+                MacSealedPhraseDoor(model: model, open: $phraseOpen) // only when the account has one
                 if showOthers {
                     if passkeyLeads || retryLeads { deviceButton(prominent: false) }
                     if !passkeyLeads && offersPasskey { passkeyButton(prominent: false) }
@@ -102,6 +109,18 @@ struct MacUnlockDoors: View {
                         .buttonStyle(.link)
                 }
             }
+            // 🤖 Never a dead end: this is here whatever the account has.
+            if requester.state.isLive || !checking {
+                NoOtherDeviceLink(requester: requester) { lockedOut = true }
+            }
+        }
+        .sheet(isPresented: $lockedOut, onDismiss: {
+            picked?()
+            picked = nil
+        }) {
+            MacLockedOutSheet(model: model,
+                              usePasskey: { picked = { Task { await model.signIn(into: app) } } },
+                              usePhrase: { picked = { phraseOpen = true } })
         }
         // Say "locked" only once that's known. Runs again if the answer is
         // dropped (another sign-in landed while looking).

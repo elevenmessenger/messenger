@@ -70,6 +70,9 @@ struct UnlockDoors<PasskeyDoor: View>: View {
     @ViewBuilder var passkey: (_ leading: Bool) -> PasskeyDoor
     var openPhrase: () -> Void
     @State private var showOthers = false
+    @State private var lockedOut = false
+    /// The way picked on the "No other device" sheet, run once it has gone.
+    @State private var picked: (() -> Void)?
 
     init(model: HomeSignInModel, requester: ApprovalRequester,
          @ViewBuilder passkey: @escaping (_ leading: Bool) -> PasskeyDoor, openPhrase: @escaping () -> Void) {
@@ -89,6 +92,7 @@ struct UnlockDoors<PasskeyDoor: View>: View {
     /// anywhere, so it stays in the open (David, 2026-12: with no other device
     /// in reach, "Unlock from another device" read as the only way in).
     private var hasOthers: Bool { retryLeads || offersPasskey }
+    private var checking: Bool { recheck.state == .checking || recheck.state == .unknown }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -96,9 +100,10 @@ struct UnlockDoors<PasskeyDoor: View>: View {
                 ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
                                      primaryStyle: DoorButtonStyle(prominent: true),
                                      secondaryStyle: DoorButtonStyle(prominent: false))
-            } else if recheck.state == .checking || recheck.state == .unknown {
+            } else if checking {
                 ProgressView(SealedRecheck.checkingLine).font(.callout).padding(.vertical, 12)
             } else {
+                if LockedOut.newKeyElsewhere { LockoutLine("fresh.elsewhere", ["device": DeviceName.current]) }
                 if retryLeads { retry } else if passkeyLeads { passkey(true) } else { deviceButton(prominent: true) }
                 // The last attempt's closing line ("said no", "timed out"…).
                 ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
@@ -120,6 +125,18 @@ struct UnlockDoors<PasskeyDoor: View>: View {
                         .frame(minHeight: 44)
                 }
             }
+            // 🤖 Never a dead end: this is here whatever the account has.
+            if requester.state.isLive || !checking {
+                NoOtherDeviceLink(requester: requester) { lockedOut = true }
+            }
+        }
+        .sheet(isPresented: $lockedOut, onDismiss: {
+            picked?()
+            picked = nil
+        }) {
+            LockedOutSheet(model: model,
+                           usePasskey: { picked = { Task { await model.signIn(into: app) } } },
+                           usePhrase: { picked = openPhrase })
         }
         // Say "locked" only once that's known. Runs again if the answer is
         // dropped (another sign-in landed while looking).
