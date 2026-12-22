@@ -309,6 +309,12 @@ func phraseBlob(w http.ResponseWriter, blobB64, ifMatch string) ([]byte, string,
 const phraseBodyMax = maxBlobBytes*4/3 + 4<<10
 
 func (s *Server) phraseRegister(w http.ResponseWriter, r *http.Request) {
+	s.phraseWrite(w, r, s.store.setPhrase)
+}
+
+// phraseWrite checks a new phrase and the vault it rides in, then hands both
+// to write: setPhrase here, startFresh for phraseFresh (startfresh.go).
+func (s *Server) phraseWrite(w http.ResponseWriter, r *http.Request, write func(uid string, rec phraseRecord, blob []byte, ifMatch string) (string, error)) {
 	uid, ok := s.phraseAccount(w, r)
 	if !ok {
 		return
@@ -347,7 +353,7 @@ func (s *Server) phraseRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec := phraseRecord{LookupID: b64uEnc(lookup), Pubkey: b64uEnc(pub), Version: phraseVersion, CreatedAt: time.Now().Unix()}
-	version, err := s.store.setPhrase(uid, rec, blob, ifMatch)
+	version, err := write(uid, rec, blob, ifMatch)
 	s.answerPhraseWrite(w, version, err)
 }
 
@@ -383,6 +389,8 @@ func (s *Server) answerPhraseWrite(w http.ResponseWriter, version string, err er
 	case errors.Is(err, errPhraseVaultConflict):
 		w.Header().Set("ETag", `"`+version+`"`)
 		http.Error(w, "version conflict", http.StatusConflict)
+	case errors.Is(err, errNoBlobToHold):
+		http.Error(w, "nothing saved to start fresh from", http.StatusNotFound)
 	case errors.Is(err, errNoPhrase):
 		http.Error(w, "no phrase on this account", http.StatusNotFound)
 	case errors.Is(err, errLastMethod):

@@ -341,6 +341,7 @@ func main() {
 	if s.cloud != nil {
 		go s.fxLoop(envOr("LCHAT_HOME_FX_URL", ecbRatesURL))
 	}
+	go s.heldSweepLoop() // 🤖 startfresh.go
 	log.Printf("home listening on %s (store: %s, origin: %s)", *addr, storeDesc, *origin)
 	if err := serve(*addr, s.handler()); err != nil {
 		log.Fatal(err)
@@ -531,6 +532,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/phrase/login", s.phraseLogin)
 	mux.HandleFunc("POST /api/phrase/register", s.phraseRegister)
 	mux.HandleFunc("POST /api/phrase/remove", s.phraseRemove)
+	// 🤖 Start fresh (startfresh.go): a new list, the old locked one held.
+	mux.HandleFunc("POST /api/phrase/fresh", s.phraseFresh)
+	mux.HandleFunc("GET /api/blob/held", s.heldBlobsHandler)
 	mux.HandleFunc("POST /api/email/request", s.rateLimited(s.emailRequest))
 	mux.HandleFunc("POST /api/email/verify", s.rateLimited(s.emailVerify))
 

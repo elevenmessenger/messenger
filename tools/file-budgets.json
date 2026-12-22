@@ -2,7 +2,7 @@
   "//": "Line budgets for files already over the limit. Shrink-only: see tools/file-budgets.mjs.",
   "limit": 1000,
   "files": {
-    "home/s3store.go": 1625,
+    "home/s3store.go": 1611,
     "internal/bot/appbuild.go": 1123,
     "internal/bot/runtime.go": 1116,
     "internal/cloud/store.go": 1105,

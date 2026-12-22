@@ -43,13 +43,14 @@ import {
 } from "/static/sessionreuse.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { OWED_KEY, readTrip, TRIP_KEY, wayInStep } from "/static/wayin.js";
+import { heldDue, HELD_SEEN_KEY } from "/static/lockedout.js";
 import { refreshApprovalPush, disableApprovalPush } from "/static/homepush.js";
 import {
   state, SPACE_INVITE_KEY, vault, dekKey, device, spacesEnabled, spaceInvite, spaceInviteOpened,
   provisioned, billingTiers, upgradedHost, paidCreateSession, paidCreateRegion, upgradeLinkHost,
   claimLinkHost, lapsedJoin, setVault, setDekKey, setDevice, setSpacesEnabled, setSpaceInvite,
   setSpaceInviteOpened, setProvisioned, setBillingEnabled, setBillingTiers, setUpgradedHost,
-  setPaidCreateSession, setPaidCreateRegion, setUpgradeLinkHost, setLoginBegin, METHOD_SCREENS,
+  setPaidCreateSession, setPaidCreateRegion, setUpgradeLinkHost, setLoginBegin, METHOD_SCREENS, LOCKOUT_SCREENS,
   setAnchors, setPendingIntent, livePasskeys, setCombine, registerBegin, setRegisterBegin,
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
@@ -80,7 +81,7 @@ import {
   paintNewDevice, paintUnlockNudge, renderDevices, scheduleInbox, startAddUnlock, startSignOut,
 } from "/static/homedevices.js";
 import {
-  reset as resetPhrase, wire as wirePhrase, canMakePhrase, ensureAnchorsFresh, mountPhraseEntryOnce,
+  reset as resetPhrase, wire as wirePhrase, canMakePhrase, ensureAnchorsFresh, mountPhraseEntryOnce, openPhraseMake,
   resetPhraseStep, serverHasPhrase, startPhrase,
 } from "/static/homephrase.js";
 import {
@@ -105,7 +106,7 @@ Object.assign(verbs, {
   finishEmailAdd, kindGlyph, openMethodsEmailStep, openMethodsPasskeyStep, startAddApple,
   startAddEmail, startAddGoogle, startAddOidc,
   hideJoinSteps, joinLapsedLine, prefetchRegister, takeJoinHere, onSignInError,
-  addKeyEntry, openWayIn,
+  addKeyEntry, openWayIn, openLockedOut, openPhraseMake,
 });
 
 // ---- session state ----------------------------------------------------------
@@ -216,7 +217,8 @@ async function saveVault() {
     }
     const cur = await fetchBlob(state.token);
     if (!cur) throw new Error("backup disappeared");
-    const opened = await openBlob(cur.bytes, dekKey);
+    let opened;
+    try { opened = await openBlob(cur.bytes, dekKey); } catch { await rekeyedElsewhere(); throw removedError(); }
     const merged = new Map(opened.obj.servers.map((s) => [s.url, s]));
     for (const s of vault.obj.servers) merged.set(s.url, s);
     // Tombstones union newest-per-url, except where OUR list still holds the
@@ -333,6 +335,7 @@ async function ensureDeviceWrap({ explicit = false } = {}) {
 // retries). Only a browser whose own wrap is in a SAVED vault binds: that's
 // what "Your devices" lists.
 async function bindThisDevice() {
+  bringBackHeld();
   if (!state.token || !dekKey || !device || !vault || vault.version === "0") return;
   if (!deviceEntryOf(vault.keys, device)) return;
   // 🤖 An unlocked landing also keeps this browser's approval-push
@@ -349,6 +352,26 @@ async function bindThisDevice() {
     checkRemoved(r);
     if (r.ok) sessionStorage.setItem("home_bound", tag);
   } catch { /* removed (already handled) or offline — the next unlock retries */ }
+}
+
+// 🤖 rekeyedElsewhere: the key this tab holds no longer opens the saved list,
+// because the account started fresh (or was combined) on another device. The
+// session is still good, so land like any sign-in: this browser's own wrap if
+// there is one, else the locked card, saying why.
+async function rekeyedElsewhere() {
+  state.dek = "";
+  sessionStorage.removeItem("home_dek");
+  hideVault();
+  await enterAnchorSession({ token: state.token, created: false });
+  if (!vault) vaultStatus("Your spaces got a new key on another device. Unlock them here once and this browser will remember.", "");
+}
+
+// 🤖 bringBackHeld: after a fresh start, a browser that still has its key to
+// the old list brings those spaces back (homelockedout.js), once.
+function bringBackHeld() {
+  let seen = "";
+  try { seen = localStorage.getItem(HELD_SEEN_KEY) || ""; } catch { /* looks each visit */ }
+  if (vault && heldDue(vault.obj, seen, Date.now())) import("/static/homelockedout.js").then((m) => m.bringBackHeld()).catch(() => { /* next visit */ });
 }
 
 // 🤖 deviceRemoved: this browser was removed in "Your devices" — home said
@@ -497,7 +520,7 @@ function signOut({ removed = false } = {}) {
   $("upgrade").classList.add("hidden");
   $("claim").classList.add("hidden");
   $("archive").classList.add("hidden");
-  for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
+  for (const s of [...METHOD_SCREENS, ...LOCKOUT_SCREENS]) $(s).classList.add("hidden");
   $("devices").classList.add("hidden");
   $("unlock-nudge").classList.add("hidden");
   $("signout-guard").classList.add("hidden");
@@ -640,6 +663,11 @@ function openWayIn() {
   import("/static/homewayin.js").then((m) => m.open()).catch(() => { wayInUnavailable = true; showVault(); });
 }
 
+// 🤖 openLockedOut: the way on from the locked card (homelockedout.js).
+function openLockedOut(step) {
+  import("/static/homelockedout.js").then((m) => m.open(step))
+    .catch(() => vaultStatus("Couldn’t open that. Check your connection and try again.", "error"));
+}
 function showVault() {
   if (consumeJoinReturn()) return; // pre-join sign-in: back to the join page, not the list
   if (consumeWayIn()) return;
@@ -916,7 +944,8 @@ if (state.token && state.dek) {
       const got = await fetchBlob(state.token);
       if (got) {
         setDekKey(await importDEK(state.dek));
-        const opened = await openBlob(got.bytes, dekKey);
+        let opened;
+        try { opened = await openBlob(got.bytes, dekKey); } catch { await rekeyedElsewhere(); return; }
         setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
         setStatus("");
         showVault();

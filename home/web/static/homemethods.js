@@ -159,7 +159,7 @@ function intentToken(intent) {
   return intent.kind; // add-email | add-passkey | add-apple
 }
 export function parseIntentToken(s) {
-  if (["add-email", "add-passkey", "add-apple", "add-google", "add-microsoft", "add-github", "way-in"].includes(s)) return { kind: s };
+  if (["add-email", "add-passkey", "add-apple", "add-google", "add-microsoft", "add-github", "way-in", "start-fresh"].includes(s)) return { kind: s };
   const ph = /^(add|replace|make|remove)-phrase:(devices|vault|methods|way-in)$/.exec(s || "");
   if (ph) return ph[1] === "remove" ? { kind: "remove-phrase", from: ph[2], armed: false } : { kind: ph[1] + "-phrase", from: ph[2] };
   const m = /^remove:([^:]+):(.+)$/.exec(s || "");
@@ -173,6 +173,8 @@ export function runIntent(intent, proof) {
     case "add-email": verbs.openMethodsEmailStep(); return;
     // 🤖 the sign-up step (homewayin.js): back to it, now with a fresh proof.
     case "way-in": for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden"); verbs.openWayIn(); return;
+    // 🤖 Start fresh (homelockedout.js): on to making the phrase.
+    case "start-fresh": for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden"); verbs.openLockedOut("phrase"); return;
     case "add-passkey": verbs.openMethodsPasskeyStep(); return;
     case "add-apple": verbs.startAddApple(null); return; // pocket is fresh — straight to Apple in link mode
     case "add-google": verbs.startAddOidc("google", null); return;
@@ -854,12 +856,12 @@ export function wire() {
   $("methods-back").addEventListener("click", closeMethods);
   $("methods-confirm-back").addEventListener("click", () => {
     const kind = pendingIntent ? pendingIntent.kind : "";
-    const from = kind === "way-in" ? kind : /-phrase$/.test(kind) ? (pendingIntent.from || "devices") : "";
+    const from = kind === "way-in" || kind === "start-fresh" ? kind : /-phrase$/.test(kind) ? (pendingIntent.from || "devices") : "";
     setPendingIntent(null); // backing out cancels the parked change
     // 🤖 A phrase change came from Ways to unlock or the spaces list — back there.
-    if (from === "devices" || from === "vault" || from === "way-in") {
+    if (from === "devices" || from === "vault" || from === "way-in" || from === "start-fresh") {
       for (const sc of METHOD_SCREENS) $(sc).classList.add("hidden");
-      if (from === "devices") openDevices(); else if (from === "way-in") verbs.openWayIn(); else verbs.showVault();
+      if (from === "devices") openDevices(); else if (from === "way-in") verbs.openWayIn(); else if (from === "start-fresh") verbs.openLockedOut("fresh"); else verbs.showVault();
       return;
     }
     backToMethodsList("", "", { reload: false });

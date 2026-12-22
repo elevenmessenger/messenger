@@ -1,0 +1,66 @@
+// 🤖 Being locked out: what's offered, and what comes back (lockedout.js).
+//   node --test home/test/lockedout.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { freshList, HELD_MS, heldDue, mergeHeld, rejoinDue, waysBack } from "../web/static/lockedout.js";
+
+const DEV = "device/" + "A".repeat(22);
+const apple = { kind: "siwa", id: "a" };
+const phraseRow = { kind: "phrase", id: "phrase" };
+const passkey = { kind: "passkey", id: "credAAAA" };
+
+test("Start fresh only when nothing left can open the list", () => {
+  assert.deepEqual(waysBack({ keys: { [DEV]: "w" }, anchors: [apple] }), { phrase: false, passkey: false, fresh: true });
+  assert.deepEqual(waysBack({ keys: { [DEV]: "w", "phrase/v1": "w" }, anchors: [apple, phraseRow] }),
+    { phrase: true, passkey: false, fresh: false });
+  assert.deepEqual(waysBack({ keys: { [DEV]: "w", credAAAA: "w" }, anchors: [apple, passkey] }),
+    { phrase: false, passkey: true, fresh: false });
+});
+
+test("a passkey this browser can't use still opens the list somewhere", () => {
+  assert.deepEqual(waysBack({ keys: { credAAAA: "w" }, anchors: [passkey], webauthn: false }),
+    { phrase: false, passkey: false, fresh: false });
+});
+
+test("a key that only signs in, a removed one, and half a phrase open nothing", () => {
+  assert.equal(waysBack({ keys: { [DEV]: "w" }, anchors: [apple, passkey] }).fresh, true); // no wrap for it
+  assert.equal(waysBack({ keys: { [DEV]: "w", credAAAA: "w" }, anchors: [apple] }).fresh, true); // removed
+  assert.equal(waysBack({ keys: { [DEV]: "w" }, anchors: [phraseRow] }).fresh, true); // no wrap
+  assert.equal(waysBack({ keys: { [DEV]: "w", "phrase/v1": "w" }, anchors: [apple] }).fresh, true); // not signed in
+});
+
+test("an unknown newer kind of key counts as a way in", () => {
+  assert.equal(waysBack({ keys: { [DEV]: "w", "recovery/v9": "w" }, anchors: [apple] }).fresh, false);
+});
+
+test("never offered on a failed read", () => {
+  for (const x of [{ keys: null, anchors: [apple] }, { keys: { [DEV]: "w" }, anchors: null }]) {
+    assert.deepEqual(waysBack(x), { phrase: false, passkey: false, fresh: false });
+  }
+});
+
+test("the rejoin card shows until a space is back", () => {
+  const obj = freshList(1000);
+  assert.equal(rejoinDue(obj), true);
+  assert.equal(rejoinDue({ ...obj, servers: [{ url: "https://a.test" }] }), false);
+  assert.equal(rejoinDue({ v: 1, servers: [] }), false);
+});
+
+test("the old list is looked for once per browser, while it's kept", () => {
+  const obj = freshList(1000);
+  assert.equal(heldDue(obj, "", 2000), "1000");
+  assert.equal(heldDue(obj, "1000", 2000), "");
+  assert.equal(heldDue(obj, "500", 2000), "1000"); // an earlier fresh start
+  assert.equal(heldDue(obj, "", 1000 + HELD_MS), "");
+  assert.equal(heldDue({ servers: [] }, "", 2000), "");
+});
+
+test("the old spaces come back beside what's there now", () => {
+  const now = { ...freshList(1), servers: [{ url: "https://a.test", token: "new" }], removed: [{ url: "https://c.test", at: 5 }] };
+  const held = { servers: [{ url: "https://a.test", token: "old" }, { url: "https://b.test", token: "b" }, { url: "https://c.test" }, {}] };
+  const { obj, added } = mergeHeld(now, held);
+  assert.equal(added, 1);
+  assert.deepEqual(obj.servers, [{ url: "https://a.test", token: "new" }, { url: "https://b.test", token: "b" }]);
+  assert.equal(now.servers.length, 1);
+  assert.deepEqual(mergeHeld(now, null), { obj: now, added: 0 });
+});

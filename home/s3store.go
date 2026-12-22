@@ -291,26 +291,7 @@ func (s *s3Store) listBlobVersions(uid string) ([]string, error) {
 // versionId, no delete markers), so the user is genuinely back at the "0"
 // sentinel and a later create-only write succeeds — the contract's
 // delete-then-recreate path.
-func (s *s3Store) deleteBlob(uid string) error {
-	key := s.blobKey(uid)
-	versions, err := s.listVersions(key)
-	if err != nil {
-		return err
-	}
-	for _, v := range versions {
-		if v.key != key {
-			continue
-		}
-		res, err := s.c.do("DELETE", key, url.Values{"versionId": {v.versionID}}, nil, nil)
-		if err != nil {
-			return err
-		}
-		if res.status != http.StatusNoContent && res.status != http.StatusOK {
-			return fmt.Errorf("s3 delete version: HTTP %d: %s", res.status, truncate(res.body))
-		}
-	}
-	return nil
-}
+func (s *s3Store) deleteBlob(uid string) error { return s.deleteVersions(s.blobKey(uid), false) }
 
 // s3Version is one row of ListObjectVersions — a real version or a delete
 // marker (we never create markers, but a defensive parse costs nothing).
@@ -1232,6 +1213,11 @@ func (s *s3Store) mergeAccounts(survivor, absorbed string) (mergeMoved, error) {
 	// names the absorbed doc that step 3 deletes.
 	if absDoc.Phrase != nil {
 		_ = s.deletePointer(s.phraseKey(absDoc.Phrase.LookupID))
+	}
+
+	// 🤖 Lists the absorbed account set aside by starting fresh come along.
+	if err := s.moveHeld(absorbed, survivor); err != nil {
+		return mergeMoved{}, err
 	}
 
 	// Step 3: retire the emptied absorbed doc. deletePointer is the generic

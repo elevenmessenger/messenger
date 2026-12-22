@@ -167,7 +167,7 @@ CREATE TABLE IF NOT EXISTS push_registrations (
   p256dh       TEXT NOT NULL DEFAULT '',
   auth         TEXT NOT NULL DEFAULT '',
   updated_at   INTEGER NOT NULL
-);`)
+);` + heldBlobsSchema)
 	return err
 }
 
@@ -406,6 +406,9 @@ func (db *sqliteStore) mergeAccounts(survivor, absorbed string) (mergeMoved, err
 		return mergeMoved{}, err
 	}
 	if moved.Devices, err = move("link_tokens"); err != nil {
+		return mergeMoved{}, err
+	}
+	if _, err := move("held_blobs"); err != nil { // 🤖 set aside by Start fresh
 		return mergeMoved{}, err
 	}
 	// 🤖 The absorbed phrase is retired, not moved (vaultStore.mergeAccounts).
@@ -662,6 +665,16 @@ func (db *sqliteStore) setPhrase(uid string, rec phraseRecord, blob []byte, ifMa
 		return "", err
 	}
 	defer tx.Rollback()
+	version, err := setPhraseTx(tx, uid, rec, blob, want)
+	if err != nil {
+		return version, err
+	}
+	return version, tx.Commit()
+}
+
+// setPhraseTx is setPhrase's body inside the caller's transaction, shared with
+// startFresh.
+func setPhraseTx(tx *sql.Tx, uid string, rec phraseRecord, blob []byte, want int64) (string, error) {
 	var owner string
 	switch err := tx.QueryRow(`SELECT user_id FROM phrase_logins WHERE lookup_id = ?`, rec.LookupID).Scan(&owner); {
 	case err == nil && owner != uid:
@@ -683,7 +696,7 @@ func (db *sqliteStore) setPhrase(uid string, rec phraseRecord, blob []byte, ifMa
 		rec.LookupID, uid, rec.Version, rec.Pubkey, rec.CreatedAt); err != nil {
 		return "", err
 	}
-	return version, tx.Commit()
+	return version, nil
 }
 
 // removePhrase: the last-method guard and the blob CAS in the same

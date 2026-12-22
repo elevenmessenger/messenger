@@ -57,7 +57,7 @@ const phraseDeps = {
 let phraseEntry = null;    // the mounted entry form (mountPhraseEntry)
 let phraseEntryMode = "door"; // "door" | "sealed" | "confirm"
 let phraseCard = null;     // the mounted make card (mountPhraseCard), per opening
-let phraseMakeFrom = "devices"; // where Back / Done return: "devices" | "vault" | "methods" | "way-in"
+let phraseMakeFrom = "devices"; // where Back / Done return: "devices" | "vault" | "methods" | "way-in" | "fresh"
 export let sealedInfo = { phrase: false, passkey: null }; // what the sealed vault's keys map offers
 let armedPhraseRemove = false;
 const PHRASE_PROOF_MIN_MS = 3 * 60 * 1000; // a card opens only with this much proof left
@@ -311,14 +311,15 @@ async function ensureAnchorsForConfirm() {
 // The account's password-manager tag (phrase.js newAccountTag) — kept from
 // the vault, or made now and saved with the phrase.
 let pendingAccountTag = "";
-function phraseAccountTag() {
+export function phraseAccountTag() {
   const have = accountTagOf(vault && vault.obj);
   if (have) return have;
   if (!pendingAccountTag) pendingAccountTag = newAccountTag();
   return pendingAccountTag;
 }
 
-export async function openPhraseMake(mode) {
+export async function openPhraseMake(mode, from = phraseMakeFrom) {
+  phraseMakeFrom = from;
   verbs.hideVault();
   for (const s of METHOD_SCREENS) $(s).classList.add("hidden");
   $("devices").classList.add("hidden");
@@ -328,7 +329,7 @@ export async function openPhraseMake(mode) {
   title.textContent = mode === "replace" ? pt("manage.replace") : titled ? pt("manage.add") : "";
   $("phrase-replace-note").classList.toggle("hidden", mode !== "replace");
   $("phrase-make-back").setAttribute("aria-label",
-    phraseMakeFrom === "way-in" ? "Back" : phraseMakeFrom === "vault" ? "Back to your spaces" : phraseMakeFrom === "methods" ? "Back to sign-in options" : "Back to ways to unlock");
+    phraseMakeFrom === "way-in" || phraseMakeFrom === "fresh" ? "Back" : phraseMakeFrom === "vault" ? "Back to your spaces" : phraseMakeFrom === "methods" ? "Back to sign-in options" : "Back to ways to unlock");
   $("phrase-make").classList.remove("hidden");
   // 🤖 The word list loads on demand (phrasewords.js loadWordList); usually
   // startPhrase has already fetched it. If it can't load, say so in place of
@@ -341,7 +342,9 @@ export async function openPhraseMake(mode) {
     return;
   }
   // 🤖 From the sign-up step the card's last button says where it leads.
-  const extra = phraseMakeFrom === "way-in" ? (await import("/static/homewayin.js")).phraseOptions() : {};
+  // Start fresh saves a new list instead of re-sealing the open one.
+  const extra = phraseMakeFrom === "way-in" ? (await import("/static/homewayin.js")).phraseOptions()
+    : phraseMakeFrom === "fresh" ? (await import("/static/homelockedout.js")).phraseOptions() : {};
   if ($("phrase-make").classList.contains("hidden")) return; // Back was pressed while it loaded
   phraseCard = mountPhraseCard($("phrase-card"), {
     heading: titled ? "h3" : "h2",
@@ -359,6 +362,8 @@ export function closePhraseMake(saved) {
   phraseCard = null;
   if (phraseMakeFrom === "way-in") {
     if (saved) import("/static/homewayin.js").then((m) => m.phraseSaved()); else verbs.openWayIn();
+  } else if (phraseMakeFrom === "fresh") {
+    if (saved) import("/static/homelockedout.js").then((m) => m.phraseSaved()); else verbs.openLockedOut("fresh");
   } else if (phraseMakeFrom === "methods") {
     verbs.showMethodsScreen("methods");
     $("methods-title").focus();
