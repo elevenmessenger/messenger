@@ -28,7 +28,7 @@ func TestReport(t *testing.T) {
 	if err := s.db.setStorageBytes(free, 77, true, 4, 9); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db.recordSpaceReport(1, controlapi.Stats{Members: 3, People: 2, SetupComplete: true, StorageBytes: 900}, 42); err != nil {
+	if err := s.db.recordSpaceReport(1, controlapi.Stats{Members: 3, People: 2, SetupComplete: true, StorageBytes: 900, Name: "Harbour"}, 42); err != nil {
 		t.Fatal(err)
 	}
 	deliver := func(event string) {
@@ -60,7 +60,7 @@ func TestReport(t *testing.T) {
 		t.Fatalf("want both spaces, newest first: %+v", rep.Spaces)
 	}
 	p, f := rep.Spaces[0], rep.Spaces[1]
-	if p.Plan != "paid" || p.PlanName != "Family" || p.People != 2 || p.Storage != 900 || p.StorageCap != 5000 ||
+	if p.Plan != "paid" || p.PlanName != "Family" || p.Name != "Harbour" || p.People != 2 || p.Storage != 900 || p.StorageCap != 5000 ||
 		p.ReportedAt != 42 || !p.SetUp || p.NetEURYear != 60 || p.PaidUntil != 1900000000 || p.PaymentFailedAt == 0 {
 		t.Errorf("paid space: %+v", p)
 	}
@@ -74,6 +74,14 @@ func TestReport(t *testing.T) {
 		if strings.Contains(body, secret) {
 			t.Errorf("the report must not carry %q", secret)
 		}
+	}
+
+	// A report without a name (the space sealed it) takes the name back.
+	if err := s.db.recordSpaceReport(1, controlapi.Stats{Members: 3, People: 2}, 43); err != nil {
+		t.Fatal(err)
+	}
+	if rep, _ := get(); rep.Spaces[0].Name != "" {
+		t.Errorf("a sealed name is still shown: %+v", rep.Spaces[0])
 	}
 
 	// Stripe repeats past_due on every retry: the first one's time stands.

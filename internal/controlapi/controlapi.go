@@ -53,6 +53,10 @@ type Stats struct {
 	SetupComplete bool  `json:"setup_complete"`
 	HasContent    bool  `json:"has_content"`
 	StorageBytes  int64 `json:"storage_bytes"`
+	// Name is the space's name, sent only by the space itself and only while
+	// it's public: a space whose admin sealed its name sends "" (the server
+	// can't read it either). Shown to Eleven's operators.
+	Name string `json:"name,omitempty"`
 }
 
 // ReadToken finds the control bearer token: systemd LoadCredential first

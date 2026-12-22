@@ -107,6 +107,7 @@ func (s *Server) sealBranding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.reportSpaceStatsSoon() // cloud forgets the name too
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 

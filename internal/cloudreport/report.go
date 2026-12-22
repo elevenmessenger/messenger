@@ -62,7 +62,10 @@ func (sp Space) IsTeam() bool {
 
 // Space is one space, as its own last report and its billing record describe it.
 type Space struct {
-	Host      string `json:"host"`
+	Host string `json:"host"`
+	// Name is what the space calls itself; "" when it has no name yet or its
+	// admin keeps the name sealed. Fall back to Host.
+	Name      string `json:"name,omitempty"`
 	CreatedAt int64  `json:"created_at"`
 	// Plan is "free", "demo" or "paid"; PlanName is what a paid plan is called.
 	Plan     string `json:"plan"`

@@ -73,7 +73,7 @@ type reportRow struct {
 // members for a space last read before the two were counted apart.
 func (db *store) reportRows() ([]reportRow, error) {
 	rows, err := db.sql.Query(`SELECT host, created_at, entitlement, tier, band, seats, paid_until,
-		cancel_at_period_end, payment_failed_at, reported_at,
+		cancel_at_period_end, payment_failed_at, reported_at, reported_name,
 		CASE WHEN reported_at > 0 THEN COALESCE(NULLIF(reported_people, 0), reported_members) ELSE members END,
 		CASE WHEN reported_at > 0 THEN reported_storage ELSE storage_bytes END,
 		CASE WHEN reported_at > 0 THEN reported_setup ELSE setup_complete END
@@ -86,7 +86,7 @@ func (db *store) reportRows() ([]reportRow, error) {
 	for rows.Next() {
 		var r reportRow
 		if err := rows.Scan(&r.Host, &r.CreatedAt, &r.Plan, &r.tier, &r.band, &r.seats, &r.PaidUntil,
-			&r.Cancelling, &r.PaymentFailedAt, &r.ReportedAt, &r.People, &r.Storage, &r.SetUp); err != nil {
+			&r.Cancelling, &r.PaymentFailedAt, &r.ReportedAt, &r.Name, &r.People, &r.Storage, &r.SetUp); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -100,10 +100,18 @@ func (db *store) migrateReport() error {
 		paying INTEGER NOT NULL, net_eur_month REAL NOT NULL)`); err != nil {
 		return err
 	}
-	if has, err := db.spacesHasColumn("payment_failed_at"); err != nil || has {
+	if has, err := db.spacesHasColumn("payment_failed_at"); err != nil {
+		return err
+	} else if !has {
+		if _, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN payment_failed_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	// The space's public name, from its own report; '' = unnamed or sealed.
+	if has, err := db.spacesHasColumn("reported_name"); err != nil || has {
 		return err
 	}
-	_, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN payment_failed_at INTEGER NOT NULL DEFAULT 0`)
+	_, err := db.sql.Exec(`ALTER TABLE spaces ADD COLUMN reported_name TEXT NOT NULL DEFAULT ''`)
 	return err
 }
 
