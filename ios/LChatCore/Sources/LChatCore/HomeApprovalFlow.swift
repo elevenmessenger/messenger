@@ -344,16 +344,34 @@ extension HomeClient {
         return "/" + safe + (verb.isEmpty ? "" : "/" + verb)
     }
 
-    /// The approver's inbox: the first request still waiting for someone.
-    public func pendingApproval(token: String) async -> (id: String, commit: String)? {
+    /// The approver's inbox: the newest request still waiting for someone.
+    /// 🤖 `after`: only one newer than this, the request already in hand.
+    public func pendingApproval(token: String, after id: String? = nil) async -> (id: String, commit: String)? {
         let r = await approval("GET", "", token: token)
         guard r.ok, let list = r.body["approvals"] as? [[String: Any]] else { return nil }
+        if let id { return Self.pickNewer(list, than: id) }
+        return Self.pickWaiting(list)
+    }
+
+    /// 🤖 The waiting request that came after `id`: those home lists ahead of
+    /// it. When `id` is gone from the list (replaced or withdrawn), any
+    /// waiting one will do. Twin of pickNewer (approvals.js).
+    static func pickNewer(_ list: [[String: Any]], than id: String) -> (id: String, commit: String)? {
+        pickWaiting(Array(list.prefix { ($0["id"] as? String) != id }))
+    }
+
+    /// 🤖 Which request the inbox takes up: the newest still waiting, the one
+    /// the person just made. Home lists newest first, and `created` is whole
+    /// seconds, so a tie keeps home's order. Twin of pickWaiting (approvals.js).
+    static func pickWaiting(_ list: [[String: Any]]) -> (id: String, commit: String)? {
+        var best: (id: String, commit: String, created: Int)?
         for x in list where (x["state"] as? String) == "waiting" {
-            if let id = x["id"] as? String, let commit = x["commit"] as? String,
-               !id.isEmpty, !commit.isEmpty {
-                return (id, commit)
-            }
+            guard let id = x["id"] as? String, let commit = x["commit"] as? String,
+                  !id.isEmpty, !commit.isEmpty else { continue }
+            let created = x["created"] as? Int ?? 0
+            if let b = best, created <= b.created { continue }
+            best = (id, commit, created)
         }
-        return nil
+        return best.map { ($0.id, $0.commit) }
     }
 }

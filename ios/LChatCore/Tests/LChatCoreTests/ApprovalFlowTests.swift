@@ -50,6 +50,28 @@ final class ApprovalFlowTests: XCTestCase {
         XCTAssertEqual(comparing.step(.contributed(pubA: "B", nonceA: "m", code: "222222")).pubA, "A")
     }
 
+    // ---- the inbox -------------------------------------------------------------------
+
+    // Test for test with "inbox: the newest waiting request…" in approvals.test.mjs.
+    func testTheInboxTakesUpTheNewestWaitingRequest() {
+        func at(_ id: String, _ created: Int, _ state: String = "waiting") -> [String: Any] {
+            ["id": id, "commit": "c-" + id, "created": created, "state": state]
+        }
+        let newest = HomeClient.pickWaiting([at("old", 100), at("new", 200), at("mid", 150)])
+        XCTAssertEqual(newest?.id, "new")
+        XCTAssertEqual(newest?.commit, "c-new")
+        // Same second: home's own order (newest first) stands.
+        XCTAssertEqual(HomeClient.pickWaiting([at("b", 100), at("a", 100)])?.id, "b")
+        // One this device is already part-way through isn't waiting.
+        XCTAssertEqual(HomeClient.pickWaiting([at("mine", 300, "contributed"), at("w", 100)])?.id, "w")
+        XCTAssertNil(HomeClient.pickWaiting([]))
+        // Part-way through one: only what home lists ahead of it is newer.
+        let list = [at("new", 100), at("mine", 100, "contributed"), at("old", 100)]
+        XCTAssertEqual(HomeClient.pickNewer(list, than: "mine")?.id, "new")
+        XCTAssertNil(HomeClient.pickNewer(Array(list.dropFirst()), than: "mine"), "an older leftover never takes over")
+        XCTAssertEqual(HomeClient.pickNewer([at("new", 100), at("old", 90)], than: "gone")?.id, "new")
+    }
+
     // ---- the approver ----------------------------------------------------------------
 
     func testApproveExistsOnlyAfterTheRevealMatchedThePinnedCommit() {

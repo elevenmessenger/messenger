@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -274,10 +275,10 @@ func TestApprovalTTL(t *testing.T) {
 
 func TestApprovalPerAccountCapAndShapes(t *testing.T) {
 	ts, s := newTestServer(t)
-	_, tokN := seedUser(t, s)
+	uid, tokN := seedUser(t, s)
 	u := ts.URL
 	for i := 0; i < approvalPerAccount; i++ {
-		newRequest(t, u, tokN)
+		newRequest(t, u, secondDevice(t, s, uid)) // one each: a device's retry replaces its own
 	}
 	if code, _ := jsonReq(t, "POST", u+"/api/approvals", tokN,
 		map[string]string{"commit": b64.EncodeToString(randB(32))}); code != http.StatusTooManyRequests {
@@ -315,13 +316,112 @@ func TestApprovalPerAccountCapAndShapes(t *testing.T) {
 	}
 }
 
+// inboxIDs is what an approver sees, in order.
+func inboxIDs(t *testing.T, url, tok string) []string {
+	t.Helper()
+	code, out := jsonReq(t, "GET", url+"/api/approvals", tok, nil)
+	if code != 200 {
+		t.Fatalf("inbox: %d", code)
+	}
+	ids := []string{}
+	for _, x := range out["approvals"].([]any) {
+		ids = append(ids, x.(map[string]any)["id"].(string))
+	}
+	return ids
+}
+
+func TestApprovalInboxIsNewestFirst(t *testing.T) {
+	ts, s := newTestServer(t)
+	uid, tokA := seedUser(t, s)
+	// All in the same instant: the order comes from opening, not the clock.
+	now := time.Now()
+	s.approvals.now = func() time.Time { return now }
+	want := []string{}
+	for i := 0; i < approvalPerAccount; i++ {
+		id, _, _ := newRequest(t, ts.URL, secondDevice(t, s, uid))
+		want = append([]string{id}, want...)
+	}
+	for i := 0; i < 20; i++ { // a map's order would show within a few reads
+		if got := inboxIDs(t, ts.URL, tokA); !slices.Equal(got, want) {
+			t.Fatalf("inbox order: got %v, want %v", got, want)
+		}
+	}
+}
+
+func TestApprovalRetryReplacesThisDevicesRequest(t *testing.T) {
+	ts, s := newTestServer(t)
+	uid, tokN := seedUser(t, s)
+	tokA, tokOther := secondDevice(t, s, uid), secondDevice(t, s, uid)
+	other, _, _ := newRequest(t, ts.URL, tokOther)
+	first, _, _ := newRequest(t, ts.URL, tokN)
+	// The approver had already picked the first one up when the page reloaded.
+	jsonReq(t, "POST", ts.URL+"/api/approvals/"+first+"/contribute", tokA,
+		map[string]string{"pub": b64.EncodeToString(p256Pub(t)), "nonce": b64.EncodeToString(randB(32))})
+	second, _, _ := newRequest(t, ts.URL, tokN)
+	if code, _ := jsonReq(t, "GET", ts.URL+"/api/approvals/"+first, tokA, nil); code != http.StatusNotFound {
+		t.Fatalf("replaced request: want 404 for its approver, got %d", code)
+	}
+	if got := inboxIDs(t, ts.URL, tokA); !slices.Equal(got, []string{second, other}) {
+		t.Fatalf("inbox after a retry: got %v, want %v", got, []string{second, other})
+	}
+	// Retrying past the cap still works: only one of these is ever open.
+	for i := 0; i < approvalPerAccount; i++ {
+		s.approvals.limiter = newRateLimiter(5, 0.0001)
+		newRequest(t, ts.URL, tokN)
+	}
+}
+
+func TestApprovalCapIgnoresDeclinedAndAbandoned(t *testing.T) {
+	ts, s := newTestServer(t)
+	uid, tokA := seedUser(t, s)
+	s.approvals.limiter = newRateLimiter(100, 1)
+	now := time.Now()
+	s.approvals.now = func() time.Time { return now }
+	ask := func(tok string) int {
+		code, _ := jsonReq(t, "POST", ts.URL+"/api/approvals", tok,
+			map[string]string{"commit": b64.EncodeToString(randB(32))})
+		return code
+	}
+	toks, ids := []string{}, []string{}
+	for i := 0; i < approvalPerAccount; i++ {
+		tok := secondDevice(t, s, uid)
+		id, _, _ := newRequest(t, ts.URL, tok)
+		toks, ids = append(toks, tok), append(ids, id)
+	}
+	if code := ask(secondDevice(t, s, uid)); code != http.StatusTooManyRequests {
+		t.Fatalf("all in play: want 429, got %d", code)
+	}
+	// A declined one frees its place.
+	jsonReq(t, "DELETE", ts.URL+"/api/approvals/"+ids[0], tokA, nil)
+	if code := ask(secondDevice(t, s, uid)); code != http.StatusCreated {
+		t.Fatalf("after a decline: want 201, got %d", code)
+	}
+	// Two keep asking and one goes quiet, which frees that place too.
+	now = now.Add(approvalQuiet)
+	for i := 1; i < approvalPerAccount; i++ {
+		jsonReq(t, "GET", ts.URL+"/api/approvals/"+ids[i], toks[i], nil)
+	}
+	if code := ask(secondDevice(t, s, uid)); code != http.StatusCreated {
+		t.Fatalf("after one went quiet: want 201, got %d", code)
+	}
+	if code := ask(secondDevice(t, s, uid)); code != http.StatusTooManyRequests {
+		t.Fatalf("three in play again: want 429, got %d", code)
+	}
+	// Quiet isn't gone: a phone's browser is frozen while its owner allows it
+	// from the app, so the approver still sees it.
+	now = now.Add(approvalQuiet)
+	if got := inboxIDs(t, ts.URL, tokA); !slices.Contains(got, ids[1]) {
+		t.Fatalf("a quiet request left the inbox: %v", got)
+	}
+}
+
 func TestApprovalCreateIsRateLimited(t *testing.T) {
 	ts, s := newTestServer(t)
 	_, tok := seedUser(t, s)
 	s.approvals.limiter = newRateLimiter(2, 0.0001) // two opens, then this account's bucket is dry
 	for i := 0; i < 2; i++ {
 		id, _, _ := newRequest(t, ts.URL, tok)
-		jsonReq(t, "DELETE", ts.URL+"/api/approvals/"+id, tok, nil) // stay under the per-account cap
+		jsonReq(t, "DELETE", ts.URL+"/api/approvals/"+id, tok, nil)
 	}
 	if code, _ := jsonReq(t, "POST", ts.URL+"/api/approvals", tok,
 		map[string]string{"commit": b64.EncodeToString(randB(32))}); code != http.StatusTooManyRequests {

@@ -291,6 +291,9 @@ public final class ApprovalInbox: ObservableObject {
             "nonce": nonce.base64urlEncodedString(),
         ])
         guard state.phase == .contributing, state.id == p.id else { return }
+        // 🤖 Replaced while our join was on its way: take up the one that did it.
+        if r.status == 404, await moveToNewerRequest(than: p.id, token: token) { return }
+        guard state.phase == .contributing, state.id == p.id else { return }
         guard r.ok else { set(r.status == 404 || r.status == 409 ? .expired : .failed); return }
         set(.contributed)
         watcher = Task { [weak self] in
@@ -306,6 +309,10 @@ public final class ApprovalInbox: ObservableObject {
         guard [.revealing, .comparing].contains(state.phase) else { return false }
         let id = state.id
         let r = await client.approval("GET", HomeClient.approvalPath(id), token: token)
+        guard [.revealing, .comparing].contains(state.phase), state.id == id else { return false }
+        // 🤖 No code yet: a newer request beats waiting on this one, or saying it's gone.
+        if state.phase == .revealing, r.status == 404 || (r.ok && r.string("pub_n") == nil),
+           await moveToNewerRequest(than: id, token: token) { return false }
         guard [.revealing, .comparing].contains(state.phase), state.id == id else { return false }
         if r.status == 404 { set(.expired); return false }
         if r.ok, state.phase == .revealing, let pubN = r.string("pub_n"), let nonceN = r.string("nonce_n"),
@@ -328,6 +335,23 @@ public final class ApprovalInbox: ObservableObject {
         }
         // Keep watching while comparing, so a withdrawn request doesn't linger.
         return [.revealing, .comparing].contains(state.phase)
+    }
+
+    /// 🤖 No code yet, and something newer is waiting. The person started over
+    /// on the new device: a reload replaced this request (gone, 404), or
+    /// signing in again left it behind. Either way it will never show a code,
+    /// so decline it and take up the newer one.
+    private func moveToNewerRequest(than id: String, token: String) async -> Bool {
+        let phase = state.phase // contributing or revealing: no code on screen yet
+        guard let p = await client.pendingApproval(token: token, after: id),
+              state.phase == phase, state.id == id else { return false }
+        Task { [client] in _ = await client.approval("DELETE", HomeClient.approvalPath(id), token: token) }
+        set(.restart)
+        // The open screen reviews whatever becomes pending, so there's nothing
+        // to announce; with it closed, the next inbox look announces this one.
+        if showing { announced.insert(p.id) }
+        pending = Pending(id: p.id, commit: p.commit)
+        return true
     }
 
     /// The person tapped Allow: the DEK, wrapped to the new device's key

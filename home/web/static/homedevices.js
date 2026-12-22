@@ -16,7 +16,7 @@ import {
 } from "/static/devicekey.js";
 import {
   approverStep, approverView, commitFor, formatSAS, newApprovalKeys, newDeviceStep, openHandover, openLabel,
-  requesterCopy, sasFor, sealLabel, spokenSAS, wrapForNewDevice,
+  pickNewer, pickWaiting, requesterCopy, sasFor, sealLabel, spokenSAS, wrapForNewDevice,
 } from "/static/approvals.js";
 import { checkRemoved, fetchBlob, isRemovedResponse, putBlob } from "/static/backup-core.js";
 import { currentPushState, disableApprovalPush, enableApprovalPush } from "/static/homepush.js";
@@ -541,8 +541,7 @@ async function checkInbox() {
   if (ap.phase === "idle") {
     const r = await approvalAPI("/api/approvals");
     if (r.ok && ap.phase === "idle") {
-      const item = (r.body.approvals || []).find((x) => x.state === "waiting");
-      apPending = item ? { id: item.id, commit: item.commit } : null;
+      apPending = pickWaiting(r.body.approvals);
       // 🤖 A request brings its own screen up (flow 7), which looks at
       // the code straight away; the list waits behind it.
       if (apPending) { openApproveView(); return; }
@@ -618,6 +617,9 @@ export async function reviewApproval() {
   apKeys = await newApprovalKeys();
   const r = await approvalAPI("/api/approvals/" + encodeURIComponent(ap.id) + "/contribute", "POST",
     { pub: apKeys.pub, nonce: apKeys.nonce });
+  // 🤖 Replaced while our join was on its way: take up the one that did it.
+  if (r.status === 404 && await moveToNewerRequest()) return;
+  if (ap.phase !== "contributing") return; // answered or closed meanwhile
   if (!r.ok) { apSet({ type: r.status === 404 || r.status === 409 ? "expired" : "failed" }); return; }
   apSet({ type: "contributed" });
   apTimer = setTimeout(tickApprover, AP_POLL_MS);
@@ -627,6 +629,9 @@ async function tickApprover() {
   if (!["revealing", "comparing"].includes(ap.phase)) return;
   const r = await approvalAPI("/api/approvals/" + encodeURIComponent(ap.id));
   if (!["revealing", "comparing"].includes(ap.phase)) return;
+  // 🤖 No code yet: a newer request beats waiting on this one, or saying it's gone.
+  if ((r.status === 404 || (r.ok && !r.body.pub_n)) && ap.phase === "revealing" && await moveToNewerRequest()) return;
+  if (!["revealing", "comparing"].includes(ap.phase)) return; // answered or closed meanwhile
   if (r.status === 404) { apSet({ type: "expired" }); return; }
   if (r.ok && ap.phase === "revealing" && r.body.pub_n && r.body.nonce_n) {
     const v = r.body;
@@ -644,6 +649,23 @@ async function tickApprover() {
   }
   // Keep watching while comparing, so a withdrawn request doesn't linger.
   if (["revealing", "comparing"].includes(ap.phase)) apTimer = setTimeout(tickApprover, AP_POLL_MS);
+}
+
+// 🤖 moveToNewerRequest: no code yet, and something newer is waiting. The
+// person started over on the new device: a reload replaced this request
+// (gone, 404), or signing in again left it behind. Either way it will never
+// show a code, so decline it and take up the newer one.
+async function moveToNewerRequest() {
+  const { id, phase } = ap; // contributing or revealing: no code on screen yet
+  const r = await approvalAPI("/api/approvals");
+  if (!r.ok || ap.phase !== phase || ap.id !== id) return false;
+  const newer = pickNewer(r.body.approvals, id);
+  if (!newer) return false;
+  approvalAPI("/api/approvals/" + encodeURIComponent(id), "DELETE");
+  apSet({ type: "restart" });
+  apPending = newer;
+  reviewApproval().catch(() => apSet({ type: "failed" }));
+  return true;
 }
 
 export async function approveNow() {

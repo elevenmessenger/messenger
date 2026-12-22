@@ -160,6 +160,27 @@ export function newDeviceStep(s, ev) {
   }
 }
 
+// 🤖 pickWaiting: which request the approver's inbox takes up: the newest
+// still waiting, the one the person just made. Home lists newest first, and
+// `created` is whole seconds, so a tie keeps home's order. Native twin:
+// HomeClient.pickWaiting.
+export function pickWaiting(list) {
+  let best = null;
+  for (const x of list || []) {
+    if (x.state !== "waiting" || !x.id || !x.commit) continue;
+    if (!best || (x.created || 0) > (best.created || 0)) best = x;
+  }
+  return best && { id: best.id, commit: best.commit };
+}
+
+// pickNewer: the waiting request that came after `id`, the one this device is
+// part-way through: those home lists ahead of it. When `id` is gone from the
+// list (replaced or withdrawn), any waiting one will do.
+export function pickNewer(list, id) {
+  const at = (list || []).findIndex((x) => x.id === id);
+  return pickWaiting(at < 0 ? list : list.slice(0, at));
+}
+
 // ---- the approver's state machine -------------------------------------------------
 //
 // phases: idle → contributing (the commit is pinned HERE, before our nonce

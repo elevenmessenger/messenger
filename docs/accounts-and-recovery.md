@@ -352,8 +352,10 @@ inputs:
 - **The relay's own limits:** link-token auth for every call, requests scoped
   to one account (another account's id reads as 404), a device can't approve
   itself, the first approver wins and only it can approve, the commitment is
-  re-checked server-side (hygiene, not trust), 10-minute TTL, at most 3 live
-  requests per account, opening throttled per account (5, then one per two
+  re-checked server-side (hygiene, not trust), 10-minute TTL, at most 3
+  requests in play per account (🤖 one per device: asking again replaces it;
+  declined ones, and ones whose device has been quiet for 90 seconds, don't
+  count), the approver takes up the newest, opening throttled per account (5, then one per two
   minutes — per account, not per IP, because behind the router every caller
   shares one address), 2 KiB bodies, points validated on-curve, the wrap's
   length and sender checked. State is in memory only (a restart means asking

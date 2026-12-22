@@ -38,16 +38,23 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 )
 
 const (
 	approvalTTL        = 10 * time.Minute
-	approvalPerAccount = 3     // live requests one account may hold
+	approvalPerAccount = 3     // requests one account may have in play (see inPlay)
 	approvalCap        = 10000 // memory guard across all accounts
 	approvalBodyMax    = 2 << 10
 	approvalLabelMax   = 512 // base64url chars of the sealed label (a short device name)
+	// 🤖 A new device asks after its request every 2 seconds. One not heard
+	// from for this long was probably abandoned (a closed tab), so it stops
+	// counting toward the cap. Longer than the once a minute a hidden tab's
+	// timers are throttled to. It is NOT withdrawn: a phone browser is frozen
+	// while its owner is in the app allowing it.
+	approvalQuiet = 90 * time.Second
 	// Polls (both browsers ask every few seconds) authenticate through a
 	// short in-memory cache so an object-store backend doesn't pay two reads
 	// per poll. Writes always authenticate against the store.
@@ -73,6 +80,14 @@ type approval struct {
 	wrap              string
 	state             string
 	created, expires  time.Time
+	seq               uint64    // 🤖 opening order: the inbox is newest first
+	seen              time.Time // 🤖 when the new device last called
+}
+
+// 🤖 inPlay: whether the request counts toward the per-account cap. A declined
+// or abandoned one must not stop the person asking again.
+func (x *approval) inPlay(now time.Time) bool {
+	return x.state != stDeclined && now.Sub(x.seen) < approvalQuiet
 }
 
 type approvalAuth struct {
@@ -83,6 +98,7 @@ type approvalAuth struct {
 type approvals struct {
 	mu   sync.Mutex
 	byID map[string]*approval
+	seq  uint64                  // last opening number handed out
 	auth map[string]approvalAuth // token hash → cached identity (polls only)
 	now  func() time.Time        // injectable clock for tests
 	// limiter throttles OPENING requests per account (keyed by uid, not IP:
@@ -247,9 +263,20 @@ func (s *Server) approvalCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "busy — try again shortly", http.StatusServiceUnavailable)
 		return
 	}
+	now := a.now()
 	live := 0
 	for _, x := range a.byID {
-		if x.uid == uid {
+		if x.uid != uid {
+			continue
+		}
+		if x.creator == dev {
+			// 🤖 Asking again replaces this device's earlier request. Only its
+			// newest page holds the keys for one, so an approver who picked an
+			// older one would wait for a code that never comes.
+			delete(a.byID, x.id)
+			continue
+		}
+		if x.inPlay(now) {
 			live++
 		}
 	}
@@ -257,8 +284,9 @@ func (s *Server) approvalCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many open requests", http.StatusTooManyRequests)
 		return
 	}
-	now := a.now()
-	req := &approval{id: id, uid: uid, creator: dev, commit: body.Commit, state: stWaiting, created: now, expires: now.Add(approvalTTL)}
+	a.seq++
+	req := &approval{id: id, uid: uid, creator: dev, commit: body.Commit, state: stWaiting,
+		created: now, expires: now.Add(approvalTTL), seq: a.seq, seen: now}
 	a.byID[id] = req
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "expires": req.expires.Unix()})
 	// 🤖 Ping the account's OTHER devices (approvalpush.go) — never the one
@@ -268,7 +296,8 @@ func (s *Server) approvalCreate(w http.ResponseWriter, r *http.Request) {
 
 // approvalList (GET /api/approvals): the approver's inbox — this account's
 // requests from OTHER devices that are still waiting, or that this device is
-// in the middle of approving.
+// in the middle of approving. 🤖 Newest first: the request the person just made
+// is the one they are looking at.
 func (s *Server) approvalList(w http.ResponseWriter, r *http.Request) {
 	uid, dev, ok := s.approvalCaller(r, true)
 	if !ok {
@@ -278,18 +307,22 @@ func (s *Server) approvalList(w http.ResponseWriter, r *http.Request) {
 	a := s.approvals
 	a.mu.Lock()
 	a.purgeLocked()
-	out := []map[string]any{}
+	open := []*approval{}
 	for _, x := range a.byID {
 		if x.uid != uid || x.creator == dev {
 			continue
 		}
-		mine := x.approver == dev
-		if x.state == stWaiting || (mine && (x.state == stContributed || x.state == stRevealed)) {
-			out = append(out, map[string]any{
-				"id": x.id, "state": x.state, "commit": x.commit, "mine": mine,
-				"created": x.created.Unix(), "expires": x.expires.Unix(),
-			})
+		if x.state == stWaiting || (x.approver == dev && (x.state == stContributed || x.state == stRevealed)) {
+			open = append(open, x)
 		}
+	}
+	sort.Slice(open, func(i, j int) bool { return open[i].seq > open[j].seq })
+	out := []map[string]any{}
+	for _, x := range open {
+		out = append(out, map[string]any{
+			"id": x.id, "state": x.state, "commit": x.commit, "mine": x.approver == dev,
+			"created": x.created.Unix(), "expires": x.expires.Unix(),
+		})
 	}
 	a.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
@@ -316,6 +349,7 @@ func (s *Server) approvalGet(w http.ResponseWriter, r *http.Request) {
 	view := map[string]any{"id": x.id, "state": x.state, "expires": x.expires.Unix()}
 	switch dev {
 	case x.creator:
+		x.seen = a.now()
 		if x.pubA != "" {
 			view["pub_a"], view["nonce_a"] = x.pubA, x.nonceA
 		}
@@ -411,6 +445,7 @@ func (s *Server) approvalReveal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x.pubN, x.nonceN, x.label, x.state = body.Pub, body.Nonce, body.Label, stRevealed
+	x.seen = a.now()
 	writeJSON(w, http.StatusOK, map[string]any{"state": x.state})
 }
 
