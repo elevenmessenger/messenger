@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"lchat/internal/controlapi"
 )
@@ -52,9 +53,60 @@ func TestSpaceReportsItsOwnStats(t *testing.T) {
 	if got.Members != 2 || got.People != 2 || !got.HasContent {
 		t.Fatalf("reported %+v", got)
 	}
+	if got.Name != "" {
+		t.Fatalf("an unnamed space must not report the default name: %q", got.Name)
+	}
+	if err := srv.db.setGroupName("Harbour"); err != nil {
+		t.Fatal(err)
+	}
+	// Only where the Privacy text says so: a space with no plan isn't hosted by us.
+	if err := srv.reportSpaceStats(); err != nil || got.Name != "" {
+		t.Fatalf("a space that doesn't say so reported its name: %q %v", got.Name, err)
+	}
+	srv.entitlement = "free"
+	if err := srv.reportSpaceStats(); err != nil || got.Name != "Harbour" {
+		t.Fatalf("a public name is reported: %q %v", got.Name, err)
+	}
+	// Sealed: even a name left behind in the plaintext column stays here.
+	if err := srv.db.setConfig("branding_sealed", "1"); err != nil {
+		t.Fatal(err)
+	}
+	got = controlapi.Stats{}
+	if err := srv.reportSpaceStats(); err != nil || got.Name != "" {
+		t.Fatalf("a sealed name was reported: %q %v", got.Name, err)
+	}
 	// A refused token surfaces as an error.
 	srv.meterToken = "wrong"
 	if err := srv.reportSpaceStats(); err == nil {
 		t.Fatal("a refused meter token must be an error")
+	}
+}
+
+// Sealing a space's name reports at once, so cloud drops its copy now and not
+// at the next daily report.
+func TestSealingReportsAtOnce(t *testing.T) {
+	reports := make(chan controlapi.Stats, 1)
+	cloudTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var st controlapi.Stats
+		_ = json.NewDecoder(r.Body).Decode(&st)
+		reports <- st
+	}))
+	defer cloudTS.Close()
+	ts, srv := newTestServer(t)
+	srv.meterURL, srv.meterToken, srv.entitlement = cloudTS.URL+"/api/usage", "meter-tok", "free"
+	if err := srv.db.setGroupName("Harbour"); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"branding_blob":"b","branding_salt":"s","branding_key_sealed":"k"}`)
+	if r := adminReq(t, "POST", ts.URL+"/api/admin/branding/seal", "application/json", body); r.StatusCode != http.StatusOK {
+		t.Fatalf("seal: %d", r.StatusCode)
+	}
+	select {
+	case st := <-reports:
+		if st.Name != "" {
+			t.Fatalf("reported %q after sealing", st.Name)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no report after sealing")
 	}
 }

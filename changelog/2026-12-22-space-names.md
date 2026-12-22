@@ -1,0 +1,1 @@
+🤖 On spaces we host, Eleven’s team can now see each space’s name, so we can tell them apart. We still can’t read your messages. To keep the name private, an admin can seal it in the Admin app, under Privacy.

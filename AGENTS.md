@@ -60,7 +60,10 @@ join/onboarding cards, the native add-chat screens, and the home Save-passkey
 card — so they can't be E2E-encrypted like profile/group photos. The description
 (like the admin name/email) is gated a notch tighter than the other two: served
 to members and to valid invite-link holders (`GET /api/key-invite/{id}`), never
-on the fully-public reads. Keep branding to this narrow set; anything that is
+on the fully-public reads. On the hosted service a space also reports its group
+name to the cloud with its daily figures, so Eleven's operators can tell spaces
+apart (Paul, 2026-12-22); a sealed name (`docs/no-plaintext.md`) is never sent.
+Keep branding to this narrow set; anything that is
 *user* content still gets encrypted client-side (e.g. a member's own "about me",
 `users.description_blob`, under the instance key).
 

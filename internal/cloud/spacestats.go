@@ -25,6 +25,10 @@ import (
 // skip it: never a reap on missing data.
 const spaceReportFresh = 36 * time.Hour
 
+// maxSpaceName bounds a reported name, in bytes: a space's own limit is 60
+// characters (renameGroup), up to 4 bytes each.
+const maxSpaceName = 240
+
 func (s *server) spaceStatsHandler(w http.ResponseWriter, r *http.Request) {
 	spaceID, ok := s.db.spaceByMeterToken(tokens.Bearer(r))
 	if !ok {
@@ -33,7 +37,7 @@ func (s *server) spaceStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var st controlapi.Stats
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&st) != nil ||
-		st.Members < 0 || st.People < 0 || st.People > st.Members || st.StorageBytes < 0 {
+		len(st.Name) > maxSpaceName || st.Members < 0 || st.People < 0 || st.People > st.Members || st.StorageBytes < 0 {
 		httpjson.Write(w, http.StatusBadRequest, map[string]any{"error": "bad request"})
 		return
 	}
@@ -61,11 +65,12 @@ func (s *server) spaceStats(id int64, host string) (controlapi.Stats, error) {
 	return s.controlStats(host)
 }
 
-// recordSpaceReport stores a space's own stats report.
+// recordSpaceReport stores a space's own stats report. The name is replaced
+// every time, so a space that seals its name takes it back from here.
 func (db *store) recordSpaceReport(id int64, st controlapi.Stats, at int64) error {
 	_, err := db.sql.Exec(`UPDATE spaces SET reported_at = ?, reported_members = ?, reported_people = ?,
-		reported_setup = ?, reported_content = ?, reported_storage = ? WHERE id = ?`,
-		at, st.Members, st.People, st.SetupComplete, st.HasContent, st.StorageBytes, id)
+		reported_setup = ?, reported_content = ?, reported_storage = ?, reported_name = ? WHERE id = ?`,
+		at, st.Members, st.People, st.SetupComplete, st.HasContent, st.StorageBytes, st.Name, id)
 	return err
 }
 
