@@ -1,0 +1,40 @@
+{{define "head"}}<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.}} · Eleven admin</title>
+<link rel="icon" href="/static/icon.png">
+<link rel="stylesheet" href="/static/fiesta/core.css">
+<link rel="stylesheet" href="/static/fiesta/extras.css">
+<link rel="stylesheet" href="/static/fiesta/day.css">
+<link rel="stylesheet" href="/static/fiesta/data.css">
+<link rel="stylesheet" href="/static/fiesta/shell-sidebar.css">
+<link rel="stylesheet" href="/static/admin.css">
+{{end}}
+
+{{define "top"}}{{template "head" .Title}}<script defer src="/static/fiesta/fiesta.js"></script>
+<script defer blocking="render" src="/static/fiesta/shell.js"></script>
+</head>
+<body>
+<div rst-shell-sidebar="{{if .Index}}index{{else}}page{{end}}">
+<a rst-skip href="#main">Skip to content</a>
+<header rst-shell-bar><a rst-shell-up href="{{.UpPath}}{{if eq .UpPath "/"}}#nav-{{.Section}}{{end}}" rel="up" aria-label="Back to {{.UpName}}"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>{{.UpName}}</a></header>
+<aside rst-shell-rail>
+<h1 rst-shell-title><span><a rst-shell-brand href="/">Eleven admin</a></span><span>{{.Title}}</span></h1>
+<a rst-shell-brand href="/"><img class="brand" src="/static/icon.png" alt="">Eleven admin</a>
+<nav rst-shell-nav aria-label="Sections">{{$at := .Section}}{{range .Nav}}<a id="nav-{{.ID}}" href="{{.Path}}"{{if eq .ID $at}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>
+<div rst-shell-rail-foot><details rst-dropdown rst-shell-profile name="rst-shell-menu"><summary><span rst-shell-avatar>{{template "person" .Operator}}</span></summary>
+<div rst-dropdown-menu><div rst-shell-who>{{template "person" .Operator}}</div><form method="post" action="/signout"><button type="submit">Sign out</button></form></div></details></div>
+</aside>
+<main rst-shell-main id="main"><div rst-page>
+{{end}}
+
+{{define "person"}}<span rst-person-av aria-hidden="true">{{.Initial}}</span><span rst-person-name>{{.Name}}</span><span rst-person-email>{{.Email}}</span>{{end}}
+
+{{define "bottom"}}
+</div></main>
+</div>
+</body>
+</html>
+{{end}}

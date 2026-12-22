@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 
+	"lchat/internal/admin"
 	"lchat/internal/agents"
 	"lchat/internal/bot"
 	"lchat/internal/buildinfo"
@@ -78,6 +79,9 @@ func main() {
 			return
 		case "links":
 			links.RunCmd(os.Args[2:])
+			return
+		case "admin":
+			admin.RunCmd(os.Args[2:])
 			return
 		case "fetch":
 			fetch.RunCmd(os.Args[2:])

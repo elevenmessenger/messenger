@@ -211,6 +211,11 @@ are called directly; don't reintroduce one-line wrappers.
   forwards a signed-in user's request to it. The reaper reclaims never-claimed
   (zero-member) spaces so abandoned creates don't eat the cap, archiving to
   `/data/trash` (recoverable) + a trash purge. See `docs/cloud-provisioner.md`.
+- 🤖 `internal/admin` — `lchat admin run`, the site Eleven's own operators see
+  the business on (teams, people, income). Its own service, database and
+  sign-in, never part of home. It reads cloud's `GET /api/report` with a token
+  that opens nothing else: counts, plans and public names, no content, no
+  member, no key. Design + trust model: `docs/admin.md`.
 - `internal/fleet/activator.go` + `internal/activator/` — instance **hibernation** (opt-in,
   per-host): state parks in S3 (embedded Litestream + a single-writer lease)
   and the router wakes/sleeps instance processes on demand. The running half

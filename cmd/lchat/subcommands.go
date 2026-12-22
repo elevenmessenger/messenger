@@ -39,6 +39,7 @@ var subcommands = []subcommand{
 	{"router", "run the front door (TLS termination + host routing)"},
 	{"controld", "run the local control daemon (root-only provisioning API)"},
 	{"cloud", "run the public self-serve space provisioner"},
+	{"admin", "run the site Eleven's operators see the business on (`admin run`)"},
 	{"tunnel", "run the trial-tunnel gateway that fronts `lchat try`"},
 	{"links", "run the short-link redirector (`links run`)"},
 	{"fetch", "run the public-web fetch service: unfurl + signed image proxy (`fetch run`)"},
