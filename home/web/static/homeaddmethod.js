@@ -228,8 +228,7 @@ export async function addPasskeyCeremony() {
     if (dekKey && vault && reg.prf) {
       try {
         const kek = await kekFromPRF(reg.prf);
-        vault.keys[reg.credId] = await wrapDEK(dekKey, kek);
-        if (vault.version !== "0") await verbs.saveVault(); else verbs.stashPendingKeys();
+        await verbs.addKeyEntry(reg.credId, await wrapDEK(dekKey, kek));
       } catch { /* the passkey works for sign-in; the wrap can land later */ }
     }
     if (passkeyFlavour === "unlock") { leavePasskeyStep(); devicesStatus("Added — it opens your spaces.", "ok"); return; }

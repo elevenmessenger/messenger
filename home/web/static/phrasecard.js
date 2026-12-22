@@ -58,6 +58,8 @@ function friendlyMessage(err) {
  *             Error with .userMessage to say what went wrong inline
  *   onCancel  optional — shows a Cancel beside "Use this phrase"
  *   onDone    called from the done screen's button
+ *   submitLabel  the save button's words, when saving leads somewhere
+ *   skipDone  call onDone as soon as it's saved (the caller has its own beat)
  *   username  the password-manager username (phrase.js phraseUsername)
  *   rand      injectable uint32 source (tests)
  * Returns { reset() }.
@@ -239,7 +241,7 @@ export function mountPhraseCard(root, opts = {}) {
     });
     const tick = h("input", { type: "checkbox", id: fid + "-ok" });
     const status = h("p", { class: "status", "aria-live": "polite" });
-    const submit = h("button", { type: "submit", disabled: true }, t("save.submit"));
+    const submit = h("button", { type: "submit", disabled: true }, opts.submitLabel || t("save.submit"));
     const back = h("button", { type: "button", class: "passkey-link" }, t("save.back"));
     back.addEventListener("click", () => renderEditor(true));
     tick.addEventListener("change", () => { submit.disabled = !tick.checked; });
@@ -269,6 +271,7 @@ export function mountPhraseCard(root, opts = {}) {
         submit.focus();
         return;
       }
+      if (opts.skipDone) { opts.onDone(); return; }
       renderDone();
     });
     root.append(form);

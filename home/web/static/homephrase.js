@@ -57,7 +57,7 @@ const phraseDeps = {
 let phraseEntry = null;    // the mounted entry form (mountPhraseEntry)
 let phraseEntryMode = "door"; // "door" | "sealed" | "confirm"
 let phraseCard = null;     // the mounted make card (mountPhraseCard), per opening
-let phraseMakeFrom = "devices"; // where Back / Done return: "devices" | "vault" | "methods"
+let phraseMakeFrom = "devices"; // where Back / Done return: "devices" | "vault" | "methods" | "way-in"
 export let sealedInfo = { phrase: false, passkey: null }; // what the sealed vault's keys map offers
 let armedPhraseRemove = false;
 const PHRASE_PROOF_MIN_MS = 3 * 60 * 1000; // a card opens only with this much proof left
@@ -326,7 +326,7 @@ export async function openPhraseMake(mode) {
   title.textContent = mode === "replace" ? pt("manage.replace") : titled ? pt("manage.add") : "";
   $("phrase-replace-note").classList.toggle("hidden", mode !== "replace");
   $("phrase-make-back").setAttribute("aria-label",
-    phraseMakeFrom === "vault" ? "Back to your spaces" : phraseMakeFrom === "methods" ? "Back to sign-in options" : "Back to ways to unlock");
+    phraseMakeFrom === "way-in" ? "Back" : phraseMakeFrom === "vault" ? "Back to your spaces" : phraseMakeFrom === "methods" ? "Back to sign-in options" : "Back to ways to unlock");
   $("phrase-make").classList.remove("hidden");
   // 🤖 The word list loads on demand (phrasewords.js loadWordList); usually
   // startPhrase has already fetched it. If it can't load, say so in place of
@@ -338,11 +338,14 @@ export async function openPhraseMake(mode) {
       "Couldn’t load what’s needed to make a phrase. Check your connection, then go back and try again."));
     return;
   }
+  // 🤖 From the sign-up step the card's last button says where it leads.
+  const extra = phraseMakeFrom === "way-in" ? (await import("/static/homewayin.js")).phraseOptions() : {};
   if ($("phrase-make").classList.contains("hidden")) return; // Back was pressed while it loaded
   phraseCard = mountPhraseCard($("phrase-card"), {
     heading: titled ? "h3" : "h2",
     username: phraseUsername(pt("save.username"), phraseAccountTag()),
     onSave: savePhrase,
+    ...extra,
     onDone: () => closePhraseMake(true),
   });
   if (titled) title.focus(); else phraseCard.focus();
@@ -352,7 +355,9 @@ export function closePhraseMake(saved) {
   $("phrase-make").classList.add("hidden");
   $("phrase-card").replaceChildren();
   phraseCard = null;
-  if (phraseMakeFrom === "methods") {
+  if (phraseMakeFrom === "way-in") {
+    if (saved) import("/static/homewayin.js").then((m) => m.phraseSaved()); else verbs.openWayIn();
+  } else if (phraseMakeFrom === "methods") {
     verbs.showMethodsScreen("methods");
     $("methods-title").focus();
     verbs.loadAnchors();

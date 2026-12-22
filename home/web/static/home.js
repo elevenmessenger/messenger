@@ -42,6 +42,7 @@ import {
   PENDING_KEYS_KEY, pendingKeysRecord, pendingKeysFor, forgetRemovedSession, REMOVED_NOTE_KEY,
 } from "/static/sessionreuse.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
+import { OWED_KEY, readTrip, TRIP_KEY, wayInStep } from "/static/wayin.js";
 import { refreshApprovalPush, disableApprovalPush } from "/static/homepush.js";
 import {
   state, SPACE_INVITE_KEY, vault, dekKey, device, spacesEnabled, spaceInvite, spaceInviteOpened,
@@ -104,6 +105,7 @@ Object.assign(verbs, {
   finishEmailAdd, kindGlyph, openMethodsEmailStep, openMethodsPasskeyStep, startAddApple,
   startAddEmail, startAddGoogle, startAddOidc,
   hideJoinSteps, joinLapsedLine, prefetchRegister, takeJoinHere, onSignInError,
+  addKeyEntry, openWayIn,
 });
 
 // ---- session state ----------------------------------------------------------
@@ -435,6 +437,19 @@ async function removeKeyEntry(token, name) {
   throw new Error("could not save after retry");
 }
 
+// 🤖 addKeyEntry adds one wrap to the saved list and sees that it stuck. When
+// another device saved first, saveVault keeps THEIR keys map (so a removal
+// made elsewhere stands), which drops a wrap added here: look, and add again.
+async function addKeyEntry(name, wrap) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    vault.keys = { ...vault.keys, [name]: wrap };
+    if (vault.version === "0") { stashPendingKeys(); return; }
+    await saveVault();
+    if (vault.keys[name]) return;
+  }
+  throw new Error("could not save after retry");
+}
+
 // ---- sign in; the card algorithm; create a sign-in; Apple + email; the OIDC
 // doors; the all-ways step: homedoors.js ----------------------------------------
 
@@ -595,8 +610,37 @@ function canCreateSpace() {
   return spacesEnabled && !!(vault && (vault.obj.servers || []).length);
 }
 
+// 🤖 consumeWayIn: a save that left only device keys owes a second way in
+// before anything else (wayin.js). True = the step, or the trip back to the
+// space, has the page. The screens load on demand; if they can't, the list
+// shows with its own "make a phrase" card, and the step asks next time.
+let wayInUnavailable = false;
+function consumeWayIn() {
+  if (wayInUnavailable || !vault || !dekKey) return false;
+  let trip = null;
+  let owed = false;
+  try {
+    trip = readTrip(sessionStorage.getItem(TRIP_KEY), Date.now());
+    owed = localStorage.getItem(OWED_KEY) === "1";
+  } catch { /* no storage, nothing pending */ }
+  const step = wayInStep({ trip, owed, saved: vault.version !== "0", keys: vault.keys, livePasskeys });
+  if (!step) return false;
+  if (step === "leave") {
+    try { sessionStorage.removeItem(TRIP_KEY); localStorage.removeItem(OWED_KEY); } catch { /* expires by itself */ }
+    location.replace(trip.url);
+    return true;
+  }
+  openWayIn();
+  return true;
+}
+function openWayIn() {
+  hideVault();
+  import("/static/homewayin.js").then((m) => m.open()).catch(() => { wayInUnavailable = true; showVault(); });
+}
+
 function showVault() {
   if (consumeJoinReturn()) return; // pre-join sign-in: back to the join page, not the list
+  if (consumeWayIn()) return;
   // 🤖 …or, when that return ran past its hour, one line saying how to
   // finish — never a silent plain list (lapsedJoin).
   if (lapsedJoin) setStatus(joinLapsedLine(), "error");

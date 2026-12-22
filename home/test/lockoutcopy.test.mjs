@@ -1,0 +1,31 @@
+// 🤖 Lockout copy drift gate: the native apps carry the same strings in ios/LChatCore/Sources/LChatCore/LockoutCopy.swift; this reads
+// that table with a line regex (one `"id": "text",` per line between the
+// BEGIN/END markers — no Swift parser needed) and requires it to equal
+// home/web/static/lockoutcopy.js's LOCKOUT_COPY exactly: same ids, same words.
+//
+//   node home/test/lockoutcopy.test.mjs
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { LOCKOUT_COPY } from "../web/static/lockoutcopy.js";
+
+const swiftPath = fileURLToPath(new URL("../../ios/LChatCore/Sources/LChatCore/LockoutCopy.swift", import.meta.url));
+const src = readFileSync(swiftPath, "utf8");
+
+const begin = src.indexOf("// BEGIN LOCKOUT_COPY");
+const end = src.indexOf("// END LOCKOUT_COPY");
+assert.ok(begin >= 0 && end > begin, "LockoutCopy.swift must keep its BEGIN/END LOCKOUT_COPY markers");
+
+const native = {};
+const LINE = /^\s*"([^"\\]+)":\s*"((?:[^"\\]|\\.)*)",\s*$/;
+for (const line of src.slice(begin, end).split("\n").slice(1)) {
+  if (!line.trim()) continue;
+  const m = LINE.exec(line);
+  assert.ok(m, "unparseable LockoutCopy.swift line: " + line.trim());
+  assert.ok(!(m[1] in native), "duplicate id in LockoutCopy.swift: " + m[1]);
+  // Swift's \" and \\ escapes read the same as JSON's.
+  native[m[1]] = JSON.parse('"' + m[2] + '"');
+}
+
+assert.deepEqual(native, LOCKOUT_COPY);
+console.log("lockoutcopy: " + Object.keys(native).length + " native strings match the web table");

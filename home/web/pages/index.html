@@ -22,6 +22,7 @@
 <link rel="modulepreload" href="/static/serverlist.js">
 <link rel="modulepreload" href="/static/sessionreuse.js">
 <link rel="modulepreload" href="/static/bootscene.js">
+<link rel="modulepreload" href="/static/wayin.js">
 <link rel="modulepreload" href="/static/homepush.js">
 <link rel="modulepreload" href="/static/homestate.js">
 <link rel="modulepreload" href="/static/homeverbs.js">
@@ -475,6 +476,19 @@
   .icon-back svg { display: block; }
   .icon-back:hover { filter: brightness(0.97); }
   .icon-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* 🤖 "Make sure you can always get back in" (homewayin.js). */
+  .way-joining { margin: 0 0 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
+  .way-rows { display: flex; flex-direction: column; gap: 10px; }
+  .way-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px; text-align: left;
+    background: var(--quiet); color: var(--ink); border: 1px solid var(--border); border-radius: 14px; }
+  .way-row svg { flex: none; }
+  .way-row > span { min-width: 0; }
+  .way-t { display: block; font-weight: 600; }
+  .way-s { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; line-height: 1.4; color: var(--muted); }
+  .way-skip { display: block; margin: 14px auto 0; }
+  .way-warn { border: 1.5px solid var(--danger); }
+  .way-tick { margin: 14px 0 16px; text-align: left; font-size: 14px; }
+  .way-saved { margin: 0 0 4px; color: var(--ok); font-weight: 600; }
   .create-title {
     font-family: var(--font-display); font-size: 23px; font-weight: 400;
     line-height: 1.2; letter-spacing: -0.015em; margin: 20px 0 4px;
@@ -1102,6 +1116,51 @@
       <button id="join-key-skip" class="passkey-link" type="button">Not now</button>
     </div>
     <p class="status" id="join-key-status" aria-live="polite"></p>
+  </div>
+
+  <!-- 🤖 "Make sure you can always get back in" (homewayin.js, mockup 09):
+       the step a save owes when only device keys open the list. Its words
+       come from lockoutcopy.js (data-lc), which the apps share. Skipping
+       takes both warnings and the tick. -->
+  <div id="way-in" class="hidden screen">
+    <p id="way-joining" class="way-joining hidden"></p>
+    <h2 class="create-title" id="way-title" tabindex="-1" data-lc="way.title"></h2>
+    <p class="create-sub" id="way-sub"></p>
+    <div class="way-rows">
+      <button id="way-key" class="way-row" type="button"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4.2"/><path d="m11 12 8.5-8.5M16 7l3 3M13.5 9.5l2 2"/></svg><span><span class="way-t" id="way-key-t"></span><span class="way-s" id="way-key-s"></span></span></button>
+      <button id="way-phrase" class="way-row" type="button"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="8" width="5.5" height="8" rx="1.6"/><rect x="9.25" y="8" width="5.5" height="8" rx="1.6"/><rect x="16.5" y="8" width="5.5" height="8" rx="1.6"/></svg><span><span class="way-t" data-lc="way.phrase"></span><span class="way-s" data-lc="way.phrase.sub"></span></span></button>
+    </div>
+    <p class="status" id="way-status" aria-live="polite"></p>
+    <button id="way-skip-open" class="passkey-link way-skip" type="button" data-lc="way.skip"></button>
+  </div>
+  <div id="way-noprf" class="hidden screen">
+    <h2 class="create-title" id="way-noprf-title" tabindex="-1" data-lc="way.noprf.title"></h2>
+    <p class="create-sub" data-lc="way.noprf.sub"></p>
+    <div class="actions"><button id="way-noprf-go" type="button" data-lc="way.makePhrase"></button></div>
+  </div>
+  <div id="way-skip" class="hidden screen">
+    <h2 class="create-title" id="way-skip-title" tabindex="-1" data-lc="skip.title"></h2>
+    <p class="note-card way-warn" id="way-skip-warn"></p>
+    <p class="create-sub" data-lc="skip.later"></p>
+    <div class="actions">
+      <button id="way-skip-add" type="button" data-lc="skip.add"></button>
+      <button id="way-skip-go" class="secondary" type="button" data-lc="skip.anyway"></button>
+    </div>
+  </div>
+  <div id="way-sure" class="hidden screen">
+    <h2 class="create-title" id="way-sure-title" tabindex="-1" data-lc="sure.title"></h2>
+    <p class="note-card way-warn" id="way-sure-warn"></p>
+    <label class="pc-confirm way-tick"><input id="way-sure-tick" type="checkbox"><span data-lc="sure.tick"></span></label>
+    <div class="actions">
+      <button id="way-sure-add" type="button" data-lc="skip.add"></button>
+      <button id="way-sure-go" class="btn-danger" type="button" disabled data-lc="sure.go"></button>
+    </div>
+  </div>
+  <div id="way-beat" class="hidden screen" role="status">
+    <div class="build-spin" aria-hidden="true"></div>
+    <h2 class="create-title" id="way-beat-title" tabindex="-1" data-lc="beat.title"></h2>
+    <p class="way-saved"><span aria-hidden="true">✓</span> <span id="way-beat-saved"></span></p>
+    <p class="create-sub" id="way-beat-next"></p>
   </div>
 
   <!-- 🤖 Another tab opened a different invite while this one was joining
