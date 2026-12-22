@@ -117,7 +117,8 @@ async function saveKey() {
     finish("beat.key");
   } catch (e) {
     prefetch();
-    say("way-status", formatCeremonyError(e, "create"), "error");
+    // Only the browser's own errors carry a phase; the rest is us or the network.
+    say("way-status", e && e.phase ? formatCeremonyError(e, "create") : lt("way.saveFailed"), "error");
   } finally {
     btn.disabled = false;
   }

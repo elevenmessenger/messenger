@@ -615,12 +615,14 @@ function canCreateSpace() {
 // space, has the page. The screens load on demand; if they can't, the list
 // shows with its own "make a phrase" card, and the step asks next time.
 let wayInUnavailable = false;
+function wayInTrip() {
+  try { return readTrip(sessionStorage.getItem(TRIP_KEY), Date.now()); } catch { return null; }
+}
 function consumeWayIn() {
   if (wayInUnavailable || !vault || !dekKey) return false;
-  let trip = null;
+  const trip = wayInTrip();
   let owed = false;
   try {
-    trip = readTrip(sessionStorage.getItem(TRIP_KEY), Date.now());
     owed = localStorage.getItem(OWED_KEY) === "1";
   } catch { /* no storage, nothing pending */ }
   const step = wayInStep({ trip, owed, saved: vault.version !== "0", keys: vault.keys, livePasskeys });
@@ -800,8 +802,9 @@ if (window.PublicKeyCredential) {
   // navigator.credentials.* inside the gesture (Safari activation). A browser
   // without WebAuthn keeps those controls off (setSignedOutBusy) — the Apple
   // and email doors still work.
-  prefetchLogin();
-  prefetchRegister();
+  // 🤖 Not on the way to "Make sure you can always get back in": it fetches
+  // its own, and sign-ins on one network share a small allowance (rateLimited).
+  if (!(state.token && wayInTrip())) { prefetchLogin(); prefetchRegister(); }
 }
 composeCard(); // the #1112 card: one primary door, email beneath, the other-ways link
 setSignedOutBusy(false); // paints the no-WebAuthn disable onto the passkey controls
