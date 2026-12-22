@@ -55,6 +55,52 @@ final class SealedRecheckTests: XCTestCase {
         XCTAssertNotNil(stored?.dek)
     }
 
+    func testASignInThatIsOverAsksForAnotherNotAnotherTry() async {
+        stored = HomeSession(token: "old")
+        let r = recheck { _ in throw HomeClientError.http(401, "unauthorized") }
+        let landing = await r.run()
+        XCTAssertNil(landing)
+        XCTAssertEqual(r.state, .expired)
+        XCTAssertFalse(r.isDue, "looking again can't help")
+        XCTAssertEqual(stored?.token, "old", "nothing is dropped until a new sign-in lands")
+
+        r.sessionChanged() // the same sign-in, saved again
+        XCTAssertEqual(r.state, .expired)
+        stored = HomeSession(token: "new")
+        r.sessionChanged()
+        XCTAssertEqual(r.state, .unknown, "the new sign-in gets a look of its own")
+    }
+
+    func testOnlyHomeSayingSoEndsASignIn() async {
+        for e in [HomeClientError.network, .http(500, "db error"), .http(403, "")] {
+            stored = HomeSession(token: "t")
+            let r = recheck { _ in throw e }
+            _ = await r.run()
+            XCTAssertEqual(r.state, .failed)
+        }
+    }
+
+    func testAnUnlockOrSignOutEndsExpired() async {
+        for after in [nil, freshSession("old")] {
+            stored = HomeSession(token: "old")
+            let r = recheck { _ in throw HomeClientError.http(401, "") }
+            _ = await r.run()
+            stored = after
+            r.sessionChanged()
+            XCTAssertEqual(r.state, .unknown)
+        }
+    }
+
+    func testTheRealLookReportsAnExpiredSignIn() async {
+        FakeUnauthorized.on = true
+        URLProtocol.registerClass(FakeUnauthorized.self)
+        defer { URLProtocol.unregisterClass(FakeUnauthorized.self); FakeUnauthorized.on = false }
+        stored = HomeSession(token: "old")
+        let r = recheck { try await SealedRecheck.lookAtHome(token: $0) }
+        _ = await r.run()
+        XCTAssertEqual(r.state, .expired)
+    }
+
     func testASignInThatLandsWhileLookingWins() async {
         stored = HomeSession(token: "old")
         let r = recheck { token in
@@ -86,8 +132,23 @@ final class SealedRecheckTests: XCTestCase {
         XCTAssertEqual(r.state, .locked)
         r.landed(.tokenOnly(HomeSession(token: "t")))
         XCTAssertEqual(r.state, .failed, "nothing saved, but no key kept: not locked")
-        for s in [SealedRecheck.checkingLine, SealedRecheck.failedLine, SealedRecheck.tryAgain] {
+        for s in [SealedRecheck.checkingLine, SealedRecheck.failedLine, SealedRecheck.tryAgain,
+                  SealedRecheck.expiredLine(deviceNoun: "iPhone")] {
             XCTAssertFalse(s.contains("—"), "no em dashes in UI copy")
         }
     }
+}
+
+/// Home answering 401 to everything: a sign-in it no longer knows.
+private final class FakeUnauthorized: URLProtocol {
+    nonisolated(unsafe) static var on = false
+    override class func canInit(with request: URLRequest) -> Bool { on }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let resp = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("unauthorized".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

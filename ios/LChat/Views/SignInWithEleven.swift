@@ -802,7 +802,7 @@ struct SignInFirstRun: View {
             // doesn't read as signed out. This reverses the earlier "sealed
             // says nothing" call — with no spaces AND no word, members took
             // the sealed landing for a sign-out (the join-loss report).
-            if model.sessionExists { signedInEmptyLine } else { EmptyView() }
+            if model.sessionExists { SignInExpiredGate(model: model) { signedInEmptyLine } expired: { EmptyView() } }
         case .syncing:
             EmptyView()
         }
@@ -855,8 +855,8 @@ struct SignInDoors: View {
             } else if model.phase.signedIn || model.sessionExists {
                 // 🤖 A stored session is a landed sign-in even when this
                 // launch hasn't run a ceremony (phase .idle after a relaunch)
-                // — never the doors again, which read as signed out.
-                landed
+                // — the doors only once home says that sign-in is over.
+                SignInExpiredGate(model: model) { landed } expired: { VStack(spacing: 16) { SignInExpiredLine(); doors } }
             } else {
                 doors
             }

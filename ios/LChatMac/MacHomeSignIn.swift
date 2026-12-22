@@ -695,12 +695,13 @@ struct HomeSignInSection: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
     @ObservedObject private var save = HomeSaveStatus.shared
+    @ObservedObject private var recheck = SealedRecheck.shared // .expired: signed out, whatever is stored
     @State private var confirmSignOut = false
     @State private var signOutRisk = HomeSync.SignOutRisk.none
 
     var body: some View {
         Group {
-            if model.sessionExists {
+            if model.sessionExists && !(model.sessionSealed && recheck.state == .expired) {
                 // 🤖 A save that didn't reach the account (MacSaveLine).
                 if save.state.isBehind {
                     MacSaveLine(sealed: model.sessionSealed, inSettings: true)
@@ -755,6 +756,7 @@ struct HomeSignInSection: View {
                         }
                     }
                 }
+                if model.sessionExists { Text(SealedRecheck.expiredLine(deviceNoun: "Mac")).font(.footnote).foregroundStyle(.secondary) }
                 Button("Use your browser to sign in") { model.signInViaBrowser() }
                     .buttonStyle(.link)
                     .disabled(model.phase.busy)
@@ -870,7 +872,7 @@ struct MacFirstRun: View {
                 .font(.callout).foregroundStyle(.secondary)
         case .idle:
             // 🤖 A relaunch with a stored session: still signed in.
-            if model.sessionExists { signedInEmptyLine } else { EmptyView() }
+            if model.sessionExists { MacSignInExpiredGate(model: model) { signedInEmptyLine } expired: { EmptyView() } }
         case .syncing:
             EmptyView()
         }
@@ -916,8 +918,8 @@ struct MacSignInDoors: View {
             } else if model.phase.signedIn || model.sessionExists {
                 // 🤖 A stored session is a landed sign-in even when this
                 // launch ran no ceremony (phase .idle after a relaunch) —
-                // never the doors again, which read as signed out.
-                landed
+                // the doors only once home says that sign-in is over.
+                MacSignInExpiredGate(model: model) { landed } expired: { VStack(spacing: 14) { MacSignInExpiredLine(); doors }.frame(width: width) }
             } else {
                 doors
             }
