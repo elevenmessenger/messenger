@@ -50,6 +50,11 @@ Bare `./deploy/ops` lists the verbs:
                                  # OWN TERMINAL: print one "start a space" link
 ./deploy/ops spaceinvite mint --uses N [--days N]
                                  # OWN TERMINAL: a shared link, N people, one space each
+./deploy/ops homesupport status  # read-only: is home's support lookup on?
+./deploy/ops homesupport configure [--rotate]
+                                 # OWN TERMINAL: support key -> vault; its hash -> home's env
+./deploy/ops homesupport account <code>
+                                 # OWN TERMINAL: which ways in an account has (counts only)
 ./deploy/ops ledger "why..."     # draft the public SSH-access why-entry
 ./deploy/ops pages push          # committed web/status data -> the status box
 ```
