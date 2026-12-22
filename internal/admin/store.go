@@ -14,8 +14,8 @@ import (
 )
 
 // 🤖 store is the admin's own small database: which devices each operator has
-// set up, who is signed in, and which one-time things are spent. Nothing
-// about any team is in it.
+// set up, who is signed in, which one-time things are spent, the invitations
+// they sent (invites.go), and the last report (source.go).
 type store struct{ sql *sql.DB }
 
 func openStore(path string) (*store, error) {
@@ -31,6 +31,7 @@ func openStore(path string) (*store, error) {
 			id TEXT PRIMARY KEY, email TEXT NOT NULL, credential TEXT NOT NULL, created_at INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS sessions (
 			token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+		inviteTable,
 		// One-time things already used: an operator link, or a finished sign-in.
 		`CREATE TABLE IF NOT EXISTS spent (id TEXT PRIMARY KEY, forget_at INTEGER NOT NULL)`,
 	} {

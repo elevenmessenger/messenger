@@ -1,4 +1,4 @@
-{{template "top" .}}<header rst-page-header><div rst-page-header-titles><h1>Overview</h1></div></header>
+{{template "top" .}}<header rst-page-header><div rst-page-header-titles><h1>Overview</h1></div>{{if .CanInvite}}<a rst-btn="primary" href="/invitations/new">Invite someone</a>{{end}}</header>
 {{template "stale" .Stale}}{{template "tiles" .Data.Tiles}}
 <div class="two"><div><div rst-box-head><h2>People, last 12 weeks</h2></div>
 <section rst-box>{{if gt (len .Data.Weeks) 1}}<div class="chart" id="chart"></div>{{else}}<p class="quiet">There’s one point for each week. The line appears once there are two.</p>{{end}}

@@ -71,6 +71,15 @@ func date(unix int64, now time.Time) string {
 	return t.Format("2 January")
 }
 
+// shortDate is "4 Mar", for a narrow column.
+func shortDate(unix int64, now time.Time) string {
+	t := time.Unix(unix, 0).UTC()
+	if t.Year() != now.UTC().Year() {
+		return t.Format("2 Jan 2006")
+	}
+	return t.Format("2 Jan")
+}
+
 // ago is how long since, in days: "Today", "Yesterday", "6 days ago".
 func ago(unix int64, now time.Time) string {
 	if unix == 0 {

@@ -16,7 +16,7 @@ const testOperators = "Sam Byrne <sam@example.com>, Jo Park <jo@example.com>"
 func testAdmin(t *testing.T) (*httptest.Server, *server, ed25519.PrivateKey) {
 	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(nil)
-	s, err := newServer(config{origin: "http://localhost:1751", operators: testOperators, cloudURL: testCloud(t).URL, cloudToken: "report-tok",
+	s, err := newServer(config{origin: "http://localhost:1751", operators: testOperators, cloudURL: testCloud(t).URL, cloudToken: "report-tok", homeURL: testHome(t).URL, inviteKey: "send-key",
 		linkKey: base64.StdEncoding.EncodeToString(pub), dbPath: filepath.Join(t.TempDir(), "admin.db")})
 	if err != nil {
 		t.Fatal(err)
@@ -184,6 +184,7 @@ func TestSettingsThatStopTheServer(t *testing.T) {
 		"nameless":       func(c *config) { c.operators = "sam@example.com" },
 		"no link key":    func(c *config) { c.linkKey = "" },
 		"no cloud":       func(c *config) { c.cloudURL = "" },
+		"half a home":    func(c *config) { c.homeURL = "https://home.example" },
 		"no cloud token": func(c *config) { c.cloudToken = "" },
 		"short link key": func(c *config) { c.linkKey = "aGk=" },
 	} {
