@@ -500,6 +500,7 @@ struct RootView: View {
             routeNotificationTap()
             pullHome()
             resumeKnocks()
+            recheckSealed()
             routeChangelogTap()
             // The DEK-sync migrate-by-addition moment (#1089, flag-gated):
             // an existing signed-in install adds the synchronizable DEK item
@@ -596,6 +597,7 @@ struct RootView: View {
                 routeChangelogTap()
                 pullHome()
                 resumeKnocks()
+                recheckSealed()
             }
             // …and lifts the store's suspension gate from the last background.
             if phase == .active { Task { await MessageStore.shared.resume() } }
@@ -745,6 +747,13 @@ struct RootView: View {
                   app.instances.contains(where: { $0.id == inst.id }) else { return }
             select(inst)
         }
+    }
+
+    // 🤖 A phone that looks locked is looked up again until that's confirmed
+    // (SealedRecheck): it may never have saved anything to unlock.
+    private func recheckSealed() {
+        guard SealedRecheck.shared.isDue else { return }
+        Task { await signIn.recheckSealed(into: app) }
     }
 
     // 🤖 Poll the approval inbox while foregrounded with an unlocked session
