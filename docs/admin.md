@@ -72,12 +72,27 @@ that everyone shares would let a stranger lock the operators out.
 | `LCHAT_ADMIN_ORIGIN` | The site's own address, `https://…`. Passkeys are tied to it |
 | `LCHAT_ADMIN_OPERATORS` | Who's allowed in |
 | `LCHAT_ADMIN_LINK_PUBLIC_KEY` | Checks operator links. Not a secret |
+| `LCHAT_ADMIN_CLOUD_URL` | Cloud's address |
+| `LCHAT_ADMIN_CLOUD_TOKEN` | **Secret.** The same value as cloud's `LCHAT_CLOUD_REPORT_TOKEN` |
 
 On Carloku, `LCHAT_SERVICE=admin` picks this service from the `lchat` binary.
 `GET /healthz` answers without a token or the database.
 
 Its database (`-db`) holds the operators' passkeys, their sessions, and used
-one-time links. If it's lost, make everyone a new link.
+one-time links, and the last report, so pages still open (and say how old they
+are) when cloud can't be reached. If it's lost, make everyone a new link.
+
+## What the numbers mean
+
+- **Team:** a space someone finished setting up, or one that's paid for. Demos
+  and abandoned spaces are counted at the foot of the Teams page only.
+- **People:** members who aren't bots. Someone in two teams counts twice.
+- **Monthly income:** each paying team's yearly amount after payment fees and
+  VAT, divided by twelve.
+- **Running costs:** an estimate. Hosting comes from the cost model in
+  `docs/free-pool.md`. AI is what has been used so far this month.
+- **Trends** start on the day cloud first kept daily totals. They can't be
+  filled in for earlier days.
 
 ## How the pages are built
 

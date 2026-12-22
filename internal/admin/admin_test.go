@@ -16,7 +16,7 @@ const testOperators = "Sam Byrne <sam@example.com>, Jo Park <jo@example.com>"
 func testAdmin(t *testing.T) (*httptest.Server, *server, ed25519.PrivateKey) {
 	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(nil)
-	s, err := newServer(config{origin: "http://localhost:1751", operators: testOperators,
+	s, err := newServer(config{origin: "http://localhost:1751", operators: testOperators, cloudURL: testCloud(t).URL, cloudToken: "report-tok",
 		linkKey: base64.StdEncoding.EncodeToString(pub), dbPath: filepath.Join(t.TempDir(), "admin.db")})
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +172,8 @@ func TestLocalPath(t *testing.T) {
 
 func TestSettingsThatStopTheServer(t *testing.T) {
 	pub, _, _ := ed25519.GenerateKey(nil)
-	ok := config{origin: "https://admin.example.com", operators: testOperators, linkKey: base64.StdEncoding.EncodeToString(pub), dbPath: filepath.Join(t.TempDir(), "a.db")}
+	ok := config{origin: "https://admin.example.com", operators: testOperators, linkKey: base64.StdEncoding.EncodeToString(pub),
+		cloudURL: "https://cloud.example", cloudToken: "t", dbPath: filepath.Join(t.TempDir(), "a.db")}
 	if s, err := newServer(ok); err != nil || s.cookieName("session") != "__Host-session" {
 		t.Fatalf("good settings: %v", err)
 	}
@@ -182,6 +183,8 @@ func TestSettingsThatStopTheServer(t *testing.T) {
 		"no operators":   func(c *config) { c.operators = "" },
 		"nameless":       func(c *config) { c.operators = "sam@example.com" },
 		"no link key":    func(c *config) { c.linkKey = "" },
+		"no cloud":       func(c *config) { c.cloudURL = "" },
+		"no cloud token": func(c *config) { c.cloudToken = "" },
 		"short link key": func(c *config) { c.linkKey = "aGk=" },
 	} {
 		c := ok

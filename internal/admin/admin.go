@@ -49,6 +49,7 @@ type server struct {
 	seal      *sealer
 	wa        *webauthn.WebAuthn
 	pages     *template.Template
+	source    *source
 	now       func() time.Time
 }
 
@@ -64,7 +65,7 @@ func (o operator) Initial() string {
 }
 
 // config is the service's settings, straight from the environment.
-type config struct{ origin, operators, linkKey, dbPath string }
+type config struct{ origin, operators, linkKey, cloudURL, cloudToken, dbPath string }
 
 func newServer(c config) (*server, error) {
 	u, err := url.Parse(strings.TrimRight(c.origin, "/"))
@@ -92,10 +93,13 @@ func newServer(c config) (*server, error) {
 	}); err != nil {
 		return nil, err
 	}
-	if s.pages, err = template.New("").ParseFS(webFS, "web/pages/*.html"); err != nil {
+	if s.pages, err = template.New("").Funcs(template.FuncMap{"num": num, "euro": euro}).ParseFS(webFS, "web/pages/*.html"); err != nil {
 		return nil, err
 	}
 	if s.db, err = openStore(c.dbPath); err != nil {
+		return nil, err
+	}
+	if s.source, err = newSource(c.cloudURL, c.cloudToken, s.db); err != nil {
 		return nil, err
 	}
 	secret, err := s.db.secret()
@@ -133,8 +137,11 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /api/join/finish", s.joinFinish)
 	mux.HandleFunc("POST /signout", s.signout)
 
-	mux.HandleFunc("GET /{$}", s.page(s.overview))
-	mux.HandleFunc("GET /overview", s.page(s.overview))
+	mux.HandleFunc("GET /{$}", s.figures("overview", drawOverview))
+	mux.HandleFunc("GET /overview", s.figures("overview", drawOverview))
+	mux.HandleFunc("GET /teams", s.figures("teams", drawTeams))
+	mux.HandleFunc("GET /teams/{host}", s.figures("teams", drawTeam))
+	mux.HandleFunc("GET /business", s.figures("business", drawBusiness))
 
 	// Refuses a POST another site's page sent (Sec-Fetch-Site and Origin), so
 	// the session cookie alone is never enough to change something.
@@ -189,10 +196,12 @@ func run(args []string) {
 	dbPath := fset.String("db", envvar.Or("LCHAT_ADMIN_DB", "admin.db"), "SQLite path (env: LCHAT_ADMIN_DB)")
 	_ = fset.Parse(args)
 	s, err := newServer(config{
-		origin:    os.Getenv("LCHAT_ADMIN_ORIGIN"),
-		operators: os.Getenv("LCHAT_ADMIN_OPERATORS"),
-		linkKey:   os.Getenv("LCHAT_ADMIN_LINK_PUBLIC_KEY"),
-		dbPath:    *dbPath,
+		origin:     os.Getenv("LCHAT_ADMIN_ORIGIN"),
+		operators:  os.Getenv("LCHAT_ADMIN_OPERATORS"),
+		linkKey:    os.Getenv("LCHAT_ADMIN_LINK_PUBLIC_KEY"),
+		cloudURL:   os.Getenv("LCHAT_ADMIN_CLOUD_URL"),
+		cloudToken: os.Getenv("LCHAT_ADMIN_CLOUD_TOKEN"),
+		dbPath:     *dbPath,
 	})
 	if err != nil {
 		cli.Die("admin: %v", err)
