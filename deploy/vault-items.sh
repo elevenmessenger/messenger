@@ -65,3 +65,13 @@ BW_ITEM_CLOUD_ENV="cloud.env"
 #              homesupport; home/supportlookup.go). The note's NOTES are the
 #              key alone. Home's env (home.env) carries only its SHA-256.
 BW_ITEM_HOME_SUPPORT_KEY="home-support.key"
+#   admin.env — the operators' site's env (docs/admin.md), written by `ops
+#              admin setup`. Holds the operators' names and addresses, the
+#              token that reads cloud's report, and the key that asks home to
+#              send an invitation.
+BW_ITEM_ADMIN_ENV="admin.env"
+#   🤖 admin-link.key — what operator links are signed with (ops admin link).
+#              The note's NOTES are the key alone. It goes to no server: the
+#              admin holds only the public half, so nothing there can let a
+#              new person in.
+BW_ITEM_ADMIN_LINK_KEY="admin-link.key"

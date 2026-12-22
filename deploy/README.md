@@ -55,6 +55,13 @@ Bare `./deploy/ops` lists the verbs:
                                  # OWN TERMINAL: support key -> vault; its hash -> home's env
 ./deploy/ops homesupport account <code>
                                  # OWN TERMINAL: which ways in an account has (counts only)
+./deploy/ops admin status        # read-only: the operators' site, and what cloud and home know of it
+./deploy/ops admin setup [--operators "…"] [--reply-to <addr>] [--rotate]
+                                 # DRY RUN: every DNS, app and secret step, nothing done
+./deploy/ops admin setup … --apply
+                                 # OWN TERMINAL: do them; safe to run again
+./deploy/ops admin link <email> [--replace]
+                                 # OWN TERMINAL: print a link that sets up one device
 ./deploy/ops ledger "why..."     # draft the public SSH-access why-entry
 ./deploy/ops pages push          # committed web/status data -> the status box
 ```
