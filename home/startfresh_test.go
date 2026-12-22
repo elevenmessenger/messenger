@@ -164,6 +164,7 @@ func testStartFresh(t *testing.T, newStore func(t *testing.T) vaultStore) {
 
 func TestStartFreshEndpoint(t *testing.T) {
 	ts, s := newTestServer(t)
+	s.phraseLimiter = newRateLimiter(100, 1) // more tries than one client gets
 	uid, tok := seedUser(t, s)
 	p := newTestPhrase(t)
 	fresh := func(token, proof, ifMatch string) (*http.Response, map[string]any) {
@@ -219,6 +220,22 @@ func TestStartFreshEndpoint(t *testing.T) {
 	}
 	if r, _ := loginPhrase(t, ts, s, p); r.StatusCode != 200 {
 		t.Fatalf("the new phrase doesn't sign in: %d", r.StatusCode)
+	}
+
+	// "I've lost my phrase": the new one replaces it, and the old one is over.
+	lost := p
+	p = newTestPhrase(t)
+	if r, out := fresh(tok, s.keys.mintCeremonyProof(uid), "2"); r.StatusCode != 200 {
+		t.Fatalf("fresh with a lost phrase: %d %v", r.StatusCode, out)
+	}
+	if r, _ := loginPhrase(t, ts, s, lost); r.StatusCode == 200 {
+		t.Fatal("the lost phrase still signs in")
+	}
+	if r, _ := loginPhrase(t, ts, s, p); r.StatusCode != 200 {
+		t.Fatalf("its replacement doesn't sign in: %d", r.StatusCode)
+	}
+	if h := getHeld(t, ts, tok); len(h) != 2 {
+		t.Fatalf("held after a second fresh start: %d", len(h))
 	}
 }
 

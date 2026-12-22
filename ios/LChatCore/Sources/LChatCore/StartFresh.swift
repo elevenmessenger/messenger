@@ -16,10 +16,14 @@ public enum LockedOut {
         public var phrase = false
         public var passkey = false
         public var fresh = false
-        public init(phrase: Bool = false, passkey: Bool = false, fresh: Bool = false) {
+        /// A phrase is the only thing that opens the list, so someone who has
+        /// lost theirs can say so and start fresh too.
+        public var lost = false
+        public init(phrase: Bool = false, passkey: Bool = false, fresh: Bool = false, lost: Bool = false) {
             self.phrase = phrase
             self.passkey = passkey
             self.fresh = fresh
+            self.lost = lost
         }
     }
 
@@ -32,9 +36,10 @@ public enum LockedOut {
         // A phrase needs both halves: home signs it in, the wrap opens the list.
         let phrase = HomeSync.serverHasPhrase(anchors) && Phrase.hasEntry(keys)
         let rest = keys.filter { $0.key != Phrase.entry }
+        let nothingElse = !HomeDeviceKey.hasWayInBeyondDevices(rest, livePasskeys: live)
         return Ways(phrase: phrase,
                     passkey: rest.keys.contains { HomeDeviceKey.kind(of: $0) == .passkey && live.contains($0) },
-                    fresh: !phrase && !HomeDeviceKey.hasWayInBeyondDevices(rest, livePasskeys: live))
+                    fresh: !phrase && nothingElse, lost: phrase && nothingElse)
     }
 
     /// The ways left and the support code ("" = home didn't say).

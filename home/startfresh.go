@@ -16,9 +16,9 @@ package main
 //   - The held copy is the only copy. The old list's earlier versions go too,
 //     or "we keep it for 30 days, then delete it" would not be true.
 //
-// 🤖 A client only offers this when the account has no phrase and no passkey
-// that could still open the list. That is a judgement about the blob's keys
-// map, so it is the client's to make; the server asks for what every key
+// 🤖 A client only offers this when the account has no passkey that could still
+// open the list, and no phrase unless the person says they have lost it (the new
+// one replaces it). That is a judgement about the blob's keys map, so it is the client's to make; the server asks for what every key
 // change asks for, a fresh ceremony proof and this session's own link token.
 
 import (

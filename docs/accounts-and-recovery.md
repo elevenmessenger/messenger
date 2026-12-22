@@ -314,6 +314,9 @@ new, empty list.
 - **Offered only when we know.** `waysBack` (`lockedout.js`, `StartFresh.swift`)
   needs both the list's keys and the account's sign-in methods. If either read
   failed, or there's a kind of key this build doesn't know, it isn't offered.
+- **Losing a phrase counts.** We can't tell a lost phrase from a saved one, so when
+  a phrase is the only thing left, a quiet "I've lost my phrase" leads to the same
+  screen, which warns that the old phrase stops working. The new one replaces it.
 - **One step at home.** `POST /api/phrase/fresh` (`home/startfresh.go`) takes the
   same proof, signature and version check as making a phrase. It sets the old
   locked list aside and saves the new one with the phrase's key together, so

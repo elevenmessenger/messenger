@@ -106,6 +106,15 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
             if ways.fresh { row("out.fresh", "arrow.counterclockwise") { confirming = true } }
             if looking { ProgressView().controlSize(.small).padding(.vertical, 8) }
         }
+        if ways.lost {
+            Button(LockoutCopy.t("out.lost")) { confirming = true }
+                .buttonStyle(.borderless)
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity)
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #endif
+        }
         line("out.note", font: .footnote)
         if !code.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
@@ -169,14 +178,8 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
                 .accessibilityElement(children: .combine)
             }
         }
-        Label {
-            Text(LockoutCopy.t("fresh.note")).font(.callout).fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        if ways.lost { warning("fresh.lost") }
+        warning("fresh.note")
         VStack(spacing: 10) {
             Button(LockoutCopy.t("fresh.go")) {
                 requester.cancel() // an answer now would hand over the key to the OLD list
@@ -186,6 +189,17 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
             Button(LockoutCopy.t("fresh.no")) { confirming = false }.buttonStyle(secondaryStyle)
         }
         .padding(.top, 6)
+    }
+
+    private func warning(_ id: String) -> some View {
+        Label {
+            Text(LockoutCopy.t(id)).font(.callout).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func title(_ id: String) -> some View {

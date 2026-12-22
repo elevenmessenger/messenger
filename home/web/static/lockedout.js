@@ -17,18 +17,22 @@ export const HELD_SEEN_KEY = "home_held_seen";
 // waysBack: what someone without another device can still use. keys is the
 // locked list's keys map and anchors the account's sign-in methods; null means
 // we couldn't read it. Start fresh is offered only when we KNOW nothing they
-// still have opens the list, never because a read failed.
+// still have opens the list, never because a read failed. `lost`: a phrase is
+// the only thing that opens it, so someone who has lost theirs can say so and
+// start fresh too (the new phrase replaces the old one).
 export function waysBack({ keys, anchors, webauthn = true }) {
-  if (!keys || !anchors) return { phrase: false, passkey: false, fresh: false };
+  if (!keys || !anchors) return { phrase: false, passkey: false, fresh: false, lost: false };
   const live = anchors.filter((a) => a.kind === "passkey").map((a) => a.id);
   // A phrase needs both halves: the server signs it in, the wrap opens the list.
   const phrase = anchors.some((a) => a.kind === "phrase") && !!keys[PHRASE_ENTRY];
   const passkeyOpens = Object.keys(keys).some((k) => keyEntryKind(k) === "passkey" && live.includes(k));
   const { [PHRASE_ENTRY]: _half, ...rest } = keys;
+  const nothingElse = !hasWayInBeyondDevices(rest, live);
   return {
     phrase,
     passkey: passkeyOpens && webauthn,
-    fresh: !phrase && !hasWayInBeyondDevices(rest, live),
+    fresh: !phrase && nothingElse,
+    lost: phrase && nothingElse,
   };
 }
 

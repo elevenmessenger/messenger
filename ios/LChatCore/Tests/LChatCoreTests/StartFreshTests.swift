@@ -32,7 +32,9 @@ final class StartFreshTests: XCTestCase {
                                anchors: anchors.map { .init(kind: $0.0, id: $0.1) })
         }
         XCTAssertEqual(ways([dev], [("siwa", "a")]), .init(fresh: true))
-        XCTAssertEqual(ways([dev, "phrase/v1"], [("phrase", "phrase")]), .init(phrase: true))
+        XCTAssertEqual(ways([dev, "phrase/v1"], [("phrase", "phrase")]), .init(phrase: true, lost: true))
+        XCTAssertEqual(ways([dev, "phrase/v1", "credA"], [("phrase", "phrase"), ("passkey", "credA")]),
+                       .init(phrase: true, passkey: true), "a lost phrase, but the saved key still opens it")
         XCTAssertEqual(ways([dev, "credA"], [("passkey", "credA")]), .init(passkey: true))
         XCTAssertEqual(ways([dev, "credA"], [("siwa", "a")]), .init(fresh: true), "a removed passkey opens nothing")
         XCTAssertEqual(ways([dev, "phrase/v1"], [("siwa", "a")]), .init(fresh: true), "half a phrase opens nothing")

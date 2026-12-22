@@ -25,6 +25,7 @@ const PROOF_MIN_MS = 3 * 60 * 1000; // making a phrase takes a while
 
 let wired = false;
 let supportCode = "";
+let lostPhrase = false; // they came to Start fresh by "I've lost my phrase"
 let justFresh = false; // "You're set up again" shows once, in this page
 
 function userError(id) {
@@ -47,7 +48,12 @@ export function open(step = "out") {
   if (!wired) wire();
   verbs.hideVault();
   verbs.setStatus("");
-  if (step === "fresh") { say("fresh-status", ""); show("start-fresh", "fresh-title"); return; }
+  if (step === "fresh") {
+    $("fresh-lost").classList.toggle("hidden", !lostPhrase);
+    say("fresh-status", "");
+    show("start-fresh", "fresh-title");
+    return;
+  }
   if (step === "phrase") { makePhrase(); return; }
   openOut();
 }
@@ -55,7 +61,7 @@ export function open(step = "out") {
 async function openOut() {
   say("out-status", "");
   $("out-code").classList.add("hidden");
-  paintWays({ phrase: false, passkey: false, fresh: false });
+  paintWays({});
   show("no-device", "out-title");
   const [listing, got] = await Promise.all([
     apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } }).catch(() => null),
@@ -72,6 +78,8 @@ async function openOut() {
   }));
 }
 function paintWays(w) {
+  lostPhrase = !!w.lost;
+  $("out-lost").classList.toggle("hidden", !w.lost);
   $("out-passkey").classList.toggle("hidden", !w.passkey);
   $("out-phrase").classList.toggle("hidden", !w.phrase);
   $("out-fresh").classList.toggle("hidden", !w.fresh);
@@ -211,6 +219,7 @@ function wire() {
   $("out-phrase").addEventListener("click", () => { backToLocked(); openSealedPhrase(); });
   $("out-invite").addEventListener("click", () => askForInvite("out-status"));
   $("out-fresh").addEventListener("click", () => open("fresh"));
+  $("out-lost").addEventListener("click", () => open("fresh"));
   $("out-copy").addEventListener("click", copyCode);
   $("fresh-back").addEventListener("click", () => open("out"));
   $("fresh-no").addEventListener("click", () => open("out"));
