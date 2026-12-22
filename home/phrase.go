@@ -45,7 +45,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -141,48 +140,12 @@ func (s *Server) openPhraseSession(token, purpose string) (phraseSession, bool) 
 
 // ---- the brake --------------------------------------------------------------
 
-// phraseClientIP keys the phrase limiter. Behind the router (the only public
-// path in our deployments) the proxy stamps X-Forwarded-For; the RIGHTMOST
-// entry is the one the router itself appended, so nothing a client sends can
-// choose its bucket. IPv6 buckets per /56 (rotating inside one delegation
-// buys nothing — the demo gate's rule). Direct/dev setups fall back to the
-// peer address.
-//
-// Caveat for a self-hoster serving home on direct TCP with no proxy in
-// front: X-Forwarded-For is then client-written, so a client can pick its
-// own bucket. The brake is a nicety, not the boundary (see phraseGate);
-// put home behind a proxy that sets the header if it matters.
-func phraseClientIP(r *http.Request) string {
-	raw := ""
-	if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
-		last := xff[len(xff)-1]
-		if i := strings.LastIndexByte(last, ','); i >= 0 {
-			last = last[i+1:]
-		}
-		raw = strings.TrimSpace(last)
-	}
-	ip := net.ParseIP(raw)
-	if ip == nil {
-		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			host = r.RemoteAddr
-		}
-		if ip = net.ParseIP(host); ip == nil {
-			return host
-		}
-	}
-	if v4 := ip.To4(); v4 != nil {
-		return v4.String()
-	}
-	return ip.Mask(net.CIDRMask(56, 128)).String() + "/56"
-}
-
 // phraseGate spends one token from route|ip's bucket, or answers 429. Online
 // guessing at ≥74.7 bits is hopeless anyway (and every guess costs the
 // guesser a 600k-iteration PBKDF2), so this isn't the security boundary — it
 // keeps a scripted hammer out of the logs and the CPU.
 func (s *Server) phraseGate(w http.ResponseWriter, r *http.Request, route string) bool {
-	if s.phraseLimiter.allow(route + "|" + phraseClientIP(r)) {
+	if s.phraseLimiter.allow(route + "|" + visitorKey(r)) {
 		return true
 	}
 	w.Header().Set("Retry-After", "60")

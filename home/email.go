@@ -191,7 +191,15 @@ func (s *Server) emailVerify(w http.ResponseWriter, r *http.Request) {
 		linkUID = uid
 	}
 	index := s.emailIndex(req.Email)
-	if len(req.Code) != 6 || !s.emailCodes.redeem(index, req.Code, time.Now()) {
+	// 🤖 A wrong code spends from a small allowance; a right one is free.
+	ok, limited := s.wrongCodes.check(visitorKey(r), func() bool {
+		return len(req.Code) == 6 && s.emailCodes.redeem(index, req.Code, time.Now())
+	})
+	if limited {
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
+		return
+	}
+	if !ok {
 		http.Error(w, "That code didn't work", http.StatusUnauthorized)
 		return
 	}

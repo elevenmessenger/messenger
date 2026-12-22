@@ -22,7 +22,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -50,9 +49,12 @@ type Server struct {
 	// per-ceremony is held in this process — any replica can finish what
 	// another began.
 	keys *stateKeys
-	// limiter rate-limits the ceremony begin endpoints per IP — the abuse
-	// surface of an open, anonymous registration endpoint.
-	limiter *rateLimiter
+	// 🤖 The brakes on the open endpoints (limits.go): one allowance per
+	// visitor, one for everyone together on the mail we send, and the cap on
+	// wrong email codes.
+	limiter    *rateLimiter
+	mailCap    *sharedCap
+	wrongCodes *sharedCap
 	// 🤖 phraseLimiter brakes the phrase door per client IP (phrase.go):
 	// route-keyed buckets, so begin and login each get their own budget.
 	phraseLimiter *rateLimiter
@@ -443,7 +445,9 @@ func newServer(store vaultStore, origin string, stateSecret []byte) (*Server, er
 		restorePage: restorePage,
 		wa:          wa,
 		keys:        keys,
-		limiter:     newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
+		limiter:     newRateLimiter(visitorBurst, visitorPerSec),
+		mailCap:     newMailCap(),
+		wrongCodes:  newWrongCodes(),
 		// 🤖 Ten phrase tries cold, then one back every six seconds — a person
 		// mistyping never notices; a script gets ten a minute.
 		phraseLimiter: newRateLimiter(10, 1.0/6),
@@ -526,8 +530,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /oidc/return", s.rateLimited(s.oauthCodeReturn))
 	// The email anchor (email.go): request a sign-in code, redeem it.
 	// 🤖 Phrase sign-in (phrase.go): a door (login → token + proof) and a key
-	// (register/remove ride the vault write). Its own per-client-IP brake —
-	// not the shared ceremony limiter, which behind the router is one bucket.
+	// (register/remove ride the vault write). Its own per-visitor
+	// brake, tighter than the shared one (limits.go).
 	mux.HandleFunc("POST /api/phrase/begin", s.phraseBegin)
 	mux.HandleFunc("POST /api/phrase/login", s.phraseLogin)
 	mux.HandleFunc("POST /api/phrase/register", s.phraseRegister)
@@ -535,7 +539,7 @@ func (s *Server) handler() http.Handler {
 	// 🤖 Start fresh (startfresh.go): a new list, the old locked one held.
 	mux.HandleFunc("POST /api/phrase/fresh", s.phraseFresh)
 	mux.HandleFunc("GET /api/blob/held", s.heldBlobsHandler)
-	mux.HandleFunc("POST /api/email/request", s.rateLimited(s.emailRequest))
+	mux.HandleFunc("POST /api/email/request", s.rateLimited(s.mailLimited(s.emailRequest)))
 	mux.HandleFunc("POST /api/email/verify", s.rateLimited(s.emailVerify))
 
 	// Enrolment completion oracle (enrolstatus.go): /enroll reports a finished
@@ -563,7 +567,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/features", s.featuresHandler)
 	// 🤖 The website's "Request an invite" form (requestinvite.go): a plain,
 	// cross-origin form post, answered with a 303 either way.
-	mux.HandleFunc("POST /api/request-invite", s.rateLimited(s.requestInviteHandler))
+	mux.HandleFunc("POST /api/request-invite", s.rateLimited(s.mailLimited(s.requestInviteHandler)))
 	mux.HandleFunc("POST /api/spaces", s.rateLimited(s.createSpaceHandler))
 	// 🤖 Space invites: the landing page (/s/<code>, the same page — the
 	// client reads the path) and its public validity check.
@@ -588,10 +592,9 @@ func (s *Server) handler() http.Handler {
 	// The countdown banner's live "still a demo?" read — public + CORS-open
 	// (it renders on the demo space's origin, pre-account); discloses only
 	// demo-ness + expiry, never existence or ownership. Deliberately OUTSIDE
-	// the shared ceremony limiter: this read auto-fires on every demo-tab load
-	// and refocus, and behind the router every caller shares one RemoteAddr
-	// bucket — it would drain the tokens sign-in ceremonies need. A short
-	// per-host cache bounds the load instead (demoStatusCache).
+	// the shared limiter: this read auto-fires on every demo-tab load and
+	// refocus, and would drain the allowance its visitor needs to sign in. A
+	// short per-host cache bounds the load instead (demoStatusCache).
 	mux.HandleFunc("GET /api/spaces/demo-status", s.demoStatusHandler)
 	// Which spaces this user provisioned (read; drives the delete affordance)…
 	mux.HandleFunc("GET /api/spaces", s.listSpacesHandler)
@@ -623,10 +626,10 @@ func (s *Server) handler() http.Handler {
 
 	// 🤖 Approve from a device you already use (approvals.go, rung 3): a
 	// link-token-authenticated relay between two browsers of one account.
-	// Deliberately OUTSIDE the shared ceremony limiter (behind the router
-	// every caller is one address, and polls would drain it): opening a
-	// request is throttled per ACCOUNT instead, and the live-request cap plus
-	// the one-way state machine bound everything else.
+	// Deliberately OUTSIDE the shared limiter (polls would drain the
+	// visitor's allowance): opening a request is throttled per ACCOUNT
+	// instead, and the live-request cap plus the one-way state machine bound
+	// everything else.
 	mux.HandleFunc("POST /api/approvals", s.approvalCreate)
 	mux.HandleFunc("GET /api/approvals", s.approvalList)
 	mux.HandleFunc("GET /api/approvals/{id}", s.approvalGet)
@@ -846,76 +849,6 @@ func (s *Server) deleteCredentialHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// ---- rate limiting ------------------------------------------------------------
-
-// rateLimiter is a per-key (IP) token bucket. Buckets refill continuously and
-// idle ones are swept when the map grows, so memory stays bounded.
-type rateLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]*bucket
-	burst   float64
-	perSec  float64
-}
-
-type bucket struct {
-	tokens float64
-	last   time.Time
-}
-
-func newRateLimiter(burst, perSec float64) *rateLimiter {
-	return &rateLimiter{buckets: map[string]*bucket{}, burst: burst, perSec: perSec}
-}
-
-func (rl *rateLimiter) allow(key string) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	now := time.Now()
-	if len(rl.buckets) > 10000 {
-		// 🤖 Refill-aware: a bucket that has refilled by now is no state,
-		// whatever its stored count says.
-		for k, b := range rl.buckets {
-			if b.tokens+now.Sub(b.last).Seconds()*rl.perSec >= rl.burst || now.Sub(b.last) > time.Hour {
-				delete(rl.buckets, k)
-			}
-		}
-		// 🤖 Hard cap: a flood of distinct keys (all still draining) must not
-		// grow memory without bound — forgetting them forgives history,
-		// which is the restart behaviour anyway.
-		if len(rl.buckets) > 50000 {
-			rl.buckets = map[string]*bucket{}
-		}
-	}
-	b, ok := rl.buckets[key]
-	if !ok {
-		b = &bucket{tokens: rl.burst, last: now}
-		rl.buckets[key] = b
-	}
-	b.tokens += now.Sub(b.last).Seconds() * rl.perSec
-	if b.tokens > rl.burst {
-		b.tokens = rl.burst
-	}
-	b.last = now
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
-}
-
-func (s *Server) rateLimited(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			ip = r.RemoteAddr
-		}
-		if !s.limiter.allow(ip) {
-			http.Error(w, "rate limited", http.StatusTooManyRequests)
-			return
-		}
-		next(w, r)
-	}
 }
 
 // ---- small helpers -------------------------------------------------------------
