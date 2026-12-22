@@ -244,6 +244,9 @@
   #approve-view .approve-caption { margin: 16px 0 0; font-size: 13px; color: var(--muted); }
   #approve-view .approve-caption.hidden, #approve-view .anchor-note.hidden { display: none; }
   #approve-view .sas-code { font-size: 36px; margin: 2px 0 14px; }
+  /* 🤖 Focus only passes through the code so it's read out first. A ring
+     would make it look like a field to type in. */
+  #approve-view-code:focus { outline: none; }
   #approve-view .approve-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
   #approve-new-line { margin: 0 0 10px; color: var(--muted); }
   #approve-new-line.hidden { display: none; }
@@ -1354,7 +1357,7 @@
     <h2 class="create-title" id="approve-view-title" tabindex="-1" aria-live="polite"></h2>
     <p class="create-sub" id="approve-view-note"></p>
     <p class="approve-caption hidden" id="approve-view-caption"></p>
-    <p class="sas-code hidden" id="approve-view-code"></p>
+    <p class="sas-code hidden" id="approve-view-code" tabindex="-1" role="group" aria-describedby="approve-view-title approve-view-note"></p>
     <p class="anchor-note hidden" id="approve-view-foot"></p>
     <div class="approve-actions">
       <button id="approve-view-go" class="hidden" type="button"></button>

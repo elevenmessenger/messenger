@@ -8,6 +8,7 @@ import {
   commitFor, sasFor, sasFromDigest, formatSAS, spokenSAS, cleanLabel, newApprovalKeys,
   sealLabel, openLabel, wrapForNewDevice, openHandover, newDeviceStep, approverStep,
   approveDeviceName, approveCodeCaption, approverView, requesterCopy, pickNewer, pickWaiting,
+  allowCounts, ALLOW_WAIT_MS,
 } from "../web/static/approvals.js";
 import { b64urlToBytes, importDEK, exportDEK, generateDEK, wrapToPublicKey } from "../web/static/crypto.js";
 
@@ -205,6 +206,16 @@ await test("approver: Approve exists only after the reveal matched the pinned co
   assert.equal(ok.phase, "comparing");
   assert.equal(run(approverStep, ok, [{ type: "approve" }, { type: "approved" }]).phase, "done");
   assert.equal(approverStep({ phase: "idle" }, { type: "revealed", commitOK: true }).phase, "idle");
+});
+
+// 🤖 The focus half (Return and Space at the moment the code lands) needs a
+// real browser: home/test/approve-view.browser.mjs.
+await test("approver: Allow counts only once the code has been up for a moment", () => {
+  assert.equal(ALLOW_WAIT_MS, 800);
+  assert.equal(allowCounts(0, 5000), false, "no code shown yet");
+  assert.equal(allowCounts(1000, 1000), false, "the instant it lands");
+  assert.equal(allowCounts(1000, 1799), false);
+  assert.equal(allowCounts(1000, 1800), true);
 });
 
 if (failures) {
