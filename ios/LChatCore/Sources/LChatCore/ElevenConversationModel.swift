@@ -93,14 +93,13 @@ public final class ElevenConversationModel: ObservableObject {
     nonisolated static let phraseNudgeSnoozeKey = "phrase_nudge_until"
     nonisolated static let phraseNudgeSnooze: TimeInterval = 30 * 24 * 60 * 60
 
-    /// Due when this device's own wrap is the vault's ONE way in, home lists
-    /// no phrase, and it isn't snoozed — the web's soleUnlockIsThisBrowser,
+    /// Due when this device opens the vault and 🤖 nothing but device keys does,
+    /// home lists no phrase, and it isn't snoozed — the web's onlyDevicesUnlock,
     /// read natively (the app holds the account's vault; the space never does).
     nonisolated static func phraseNudgeDue(_ ways: HomeSync.UnlockWays, now: Date = Date(),
                                defaults: UserDefaults = .standard) -> Bool {
         if defaults.double(forKey: phraseNudgeSnoozeKey) > now.timeIntervalSince1970 { return false }
-        return ways.saved && !ways.hasPhrase && ways.unlockCount == 1
-            && ways.rows.count == 1 && (ways.rows.first?.current ?? false)
+        return ways.saved && !ways.hasPhrase && !ways.beyondDevices && ways.rows.contains { $0.current }
     }
     /// Home's plans page for this space, settled before the setup flow runs
     /// (nil = no plans beat: paid / demo / self-hosted, or no home origin).

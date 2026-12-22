@@ -22,6 +22,19 @@ public enum SignOutGuard {
         }
     }
 
+    /// 🤖 The first question, shared by iPhone, iPad and the Mac: what this
+    /// sign-out would leave behind (HomeSync.signOutRisk).
+    public static func confirmTitle(risk: HomeSync.SignOutRisk, device: String) -> String {
+        switch risk {
+        case .onlyThisDevice:
+            return "This \(device) is the only way into your saved spaces. If you sign out, they can't be brought back. To keep them, sign in on another device and allow it from here first."
+        case .onlyDevices:
+            return "Only your devices can open your saved spaces, and a device can lose its key without warning. Make a phrase in Ways to unlock before you sign out."
+        case .none:
+            return "Sign out? Your spaces, messages and keys are removed from this \(device). Sign back in to get them back."
+        }
+    }
+
     public static let unsavedTitle = "Your spaces aren't saved to your account yet"
 
     /// Why, in the member's words, and what signing out now would cost.

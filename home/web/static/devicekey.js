@@ -119,6 +119,23 @@ export function unlockCount(keys, livePasskeys = null) {
     .filter((k) => !live || keyEntryKind(k) !== "passkey" || live.has(k)).length;
 }
 
+// 🤖 hasWayInBeyondDevices: can anything other than a browser or app key
+// open the vault — a phrase, a passkey that still exists, or a kind this
+// build doesn't know? Device keys alone are fragile: Safari clears a site's
+// storage after 7 idle days, and a wiped or lost device takes its key with
+// it, so a list held only by device keys is one bad week from locked for
+// good. Sign-out and the "make a phrase" nudge key off this, not off
+// unlockCount, because another device's wrap may already be dead.
+export function hasWayInBeyondDevices(keys, livePasskeys = null) {
+  const live = livePasskeys ? new Set(livePasskeys) : null;
+  return Object.keys(keys || {}).some((k) => {
+    const kind = keyEntryKind(k);
+    if (kind === "device") return false;
+    if (kind === "passkey") return !live || live.has(k);
+    return true;
+  });
+}
+
 // strandsVault: would deleting the wrap named `name` leave a keys map that
 // nothing can open? (The guard before removing a passkey in Sign-in options —
 // the server only refuses removing the last way to SIGN IN, not the last way

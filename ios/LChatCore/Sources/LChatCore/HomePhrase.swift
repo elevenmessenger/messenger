@@ -272,6 +272,8 @@ extension HomeSync {
         public var saved: Bool
         /// Total keys-map entries — the remove guard's "something else opens".
         public var unlockCount: Int
+        /// 🤖 Something other than device keys opens them (HomeDeviceKey).
+        public var beyondDevices = false
     }
 
     public struct PasswordManagerKey: Identifiable, Equatable {
@@ -313,7 +315,8 @@ extension HomeSync {
                           phraseAdded: Phrase.addedAt(obj: obj),
                           others: others,
                           saved: version != "0",
-                          unlockCount: keys.count)
+                          unlockCount: keys.count,
+                          beyondDevices: HomeDeviceKey.hasWayInBeyondDevices(keys, livePasskeys: livePasskeys(anchors)))
     }
 
     static func passwordManagerKeys(anchors: [HomeClient.AnchorEntry], keys: [String: String],

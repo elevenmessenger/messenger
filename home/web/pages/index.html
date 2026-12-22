@@ -1177,7 +1177,7 @@
     <!-- 🤖 The gentle nudge: shown while exactly one thing can open this
          vault (this browser). Dismissable for a while; never blocking. -->
     <div id="unlock-nudge" class="unlock-card hidden" role="region" aria-label="Another way to unlock">
-      <p>Only this browser can open your saved spaces. Make a phrase, so losing it never locks you out.</p>
+      <p id="unlock-nudge-text">Only this browser can open your saved spaces. Make a phrase, so losing it never locks you out.</p>
       <div class="actions">
         <button id="unlock-nudge-make" type="button">Make a phrase</button>
         <button id="unlock-nudge-later" class="passkey-link" type="button">Not now</button>
@@ -1199,7 +1199,8 @@
     <div id="signout-guard" class="unlock-card hidden" role="region" aria-labelledby="signout-guard-text">
       <p id="signout-guard-text">This browser is the only thing that can open your saved spaces. If you sign out now, they can’t be opened again.</p>
       <div class="actions">
-        <button id="signout-guard-add" class="secondary" type="button">Add another way to unlock first</button>
+        <button id="signout-guard-phrase" type="button">Make a phrase first</button>
+        <button id="signout-guard-add" class="secondary" type="button">Add a passkey first</button>
         <button id="signout-guard-go" class="btn-danger" type="button">Sign out anyway</button>
         <button id="signout-guard-cancel" class="passkey-link" type="button">Cancel</button>
       </div>

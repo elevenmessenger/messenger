@@ -23,7 +23,7 @@ import { loadWordList } from "/static/phrasewords.js";
 import { h } from "/static/dom.js";
 import { t as pt } from "/static/phrasecopy.js";
 import {
-  state, vault, dekKey, device, setVault, setDekKey, METHOD_SCREENS, anchors, setAnchors,
+  state, vault, dekKey, device, setVault, setDekKey, METHOD_SCREENS, anchors, setAnchors, setLivePasskeys,
   pendingIntent, setPendingIntent, passkeyFlavour, setPasskeyFlavour,
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
@@ -194,6 +194,7 @@ export async function ensureAnchorsFresh() {
   try {
     const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
     setAnchors(r.anchors || []);
+    setLivePasskeys((r.anchors || []).filter((x) => x.kind === "passkey").map((x) => x.id));
   } catch { /* the last listing (or none) stands */ }
 }
 
@@ -625,6 +626,10 @@ export function setPhraseMakeFrom(v) { phraseMakeFrom = v; }
 export function wire() {
   // 🤖 Phrase sign-in's wiring (the phrase section above).
   $("unlock-nudge-make").addEventListener("click", () => startPhrase("make", "vault"));
+  $("signout-guard-phrase").addEventListener("click", () => {
+    $("signout-guard").classList.add("hidden");
+    startPhrase("make", "vault");
+  });
   $("phrase-covered-go").addEventListener("click", () => { $("phrase-covered").classList.add("hidden"); verbs.openDevices(); });
   $("phrase-covered-ok").addEventListener("click", () => { $("phrase-covered").classList.add("hidden"); $("account-menu-btn").focus(); });
   $("wu-phrase-go").addEventListener("click", () =>

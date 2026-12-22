@@ -700,7 +700,7 @@ struct HomeSignInSection: View {
     @ObservedObject var model: MacHomeSignIn
     @ObservedObject private var save = HomeSaveStatus.shared
     @State private var confirmSignOut = false
-    @State private var soleWayIn = false
+    @State private var signOutRisk = HomeSync.SignOutRisk.none
 
     var body: some View {
         Group {
@@ -714,13 +714,13 @@ struct HomeSignInSection: View {
                         // 🤖 Look first: if this Mac is the only way into the
                         // saved spaces, the confirmation says so.
                         Task {
-                            soleWayIn = await HomeSync.isSoleWayIn()
+                            signOutRisk = await HomeSync.signOutRisk()
                             confirmSignOut = true
                         }
                     }
                 }
                 .confirmationDialog(
-                    MacSignOutCopy.title(soleWayIn: soleWayIn),
+                    SignOutGuard.confirmTitle(risk: signOutRisk, device: "Mac"),
                     isPresented: $confirmSignOut, titleVisibility: .visible
                 ) {
                     Button("Sign Out & Clear This Mac", role: .destructive) {
@@ -1221,7 +1221,7 @@ struct MacSignInDoors: View {
 }
 
 // 🤖 Sign-out's confirmation, shared by Settings and the rail's menu: when
-// this Mac is the vault's only way in (HomeSync.isSoleWayIn), say so first —
+// this Mac is the vault's only way in (HomeSync.signOutRisk), say so first —
 // the web's inline guard, in the Mac's confirmation register.
 // 🤖 "Ways to unlock…" (was "Your devices…") from the rail's menu — the same
 // three groups as iPhone and the web (LChatCore WaysToUnlockView): devices

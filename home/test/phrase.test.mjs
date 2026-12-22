@@ -163,6 +163,13 @@ await test("#make-phrase never makes over an existing phrase, nor when another w
   assert.equal(makePhraseAnswer({ serverHasPhrase: true, keys: only }), "covered", "the server's word wins");
   assert.equal(makePhraseAnswer({ serverHasPhrase: false, keys: { ...only, [PHRASE_ENTRY]: "p" } }), "covered");
   assert.equal(makePhraseAnswer({ serverHasPhrase: false, keys: { ...only, "cred-abc": "k" } }), "covered", "a second way in");
+  // More devices aren't cover: any of them may have lost its key already.
+  const devices = { ...only, ["device/" + "B".repeat(22)]: "w" };
+  assert.equal(makePhraseAnswer({ serverHasPhrase: false, keys: devices }), "card", "two devices, still only devices");
+  const withPasskey = { ...devices, "cred-abc": "k" };
+  assert.equal(makePhraseAnswer({ serverHasPhrase: false, keys: withPasskey, livePasskeys: ["cred-abc"] }), "covered");
+  assert.equal(makePhraseAnswer({ serverHasPhrase: false, keys: withPasskey, livePasskeys: [] }), "card", "that passkey was removed");
+  assert.equal(makePhraseAnswer({ serverHasPhrase: false, keys: { ...devices, "newer/kind": "w" } }), "covered", "a newer build's way in");
 });
 
 await test("a sealed vault with a phrase wrap opens with the phrase alone", async () => {

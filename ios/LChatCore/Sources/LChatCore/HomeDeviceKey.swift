@@ -77,6 +77,22 @@ public struct HomeDeviceKey: Codable, Equatable {
 
     public static func entryName(_ id: String) -> String { prefix + id }
 
+    /// 🤖 Can anything other than a browser or app key open the vault: a
+    /// phrase, a passkey that still exists, or a kind this build doesn't know?
+    /// Another device's key may already be dead (Safari's 7-day storage purge,
+    /// a wiped phone) without the vault knowing, so more devices aren't cover.
+    /// `livePasskeys`: the account's passkey ids, nil = not known (count every
+    /// one). Twin of hasWayInBeyondDevices (devicekey.js).
+    static func hasWayInBeyondDevices(_ keys: [String: String], livePasskeys: Set<String>?) -> Bool {
+        keys.keys.contains { name in
+            switch kind(of: name) {
+            case .device: return false
+            case .passkey: return livePasskeys?.contains(name) ?? true
+            case .unknown: return true
+            }
+        }
+    }
+
     public static func deviceWrapCount(_ keys: [String: String]) -> Int {
         keys.keys.filter { kind(of: $0) == .device }.count
     }

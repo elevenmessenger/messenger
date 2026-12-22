@@ -12,7 +12,7 @@
 import { openBlob, sealBlob } from "/static/crypto.js";
 import {
   DEVICE_PREFIX, deviceEntryOf, deviceLabel, deviceRevokeKey, keyEntryKind, listUnlockDevices,
-  unlockCount, withRemovedDevice,
+  hasWayInBeyondDevices, unlockCount, withRemovedDevice,
 } from "/static/devicekey.js";
 import {
   approverStep, approverView, commitFor, formatSAS, newApprovalKeys, newDeviceStep, openHandover, openLabel,
@@ -275,34 +275,51 @@ async function removeDeviceFromVault(id) {
 }
 
 // startSignOut is the account menu's Sign out (and "This browser"'s row in
-// Your devices): when this browser is the ONLY thing that opens the saved
-// list, signing out would lock it for good — so ask first, inline.
+// Your devices). Signing out deletes this browser's key, so when only device
+// keys open the saved list it asks first, inline. 🤖 That used to fire only
+// when this browser was the ONE key, but another device's key may already
+// be dead (Safari's 7-day storage purge, a wiped phone) without the list
+// knowing, so "two devices" was no promise of a way back (David, 2026-12).
 export function startSignOut() {
   verbs.closeAccountMenu(false);
-  if (soleUnlockIsThisBrowser()) {
+  if (onlyDevicesUnlock()) {
     if (!$("devices").classList.contains("hidden")) closeDevices();
     $("unlock-nudge").classList.add("hidden");
+    $("signout-guard-text").textContent = soleUnlockIsThisBrowser()
+      ? "This browser is the only thing that can open your saved spaces. If you sign out now, they can’t be opened again."
+      : "Only your devices can open your saved spaces, and a device can lose its key without warning. Add another way to unlock before you sign out.";
     $("signout-guard").classList.remove("hidden");
     $("signout-guard-add").classList.toggle("hidden", !window.PublicKeyCredential);
-    ($("signout-guard-add").classList.contains("hidden") ? $("signout-guard-cancel") : $("signout-guard-add")).focus();
+    $("signout-guard-phrase").focus();
     return;
   }
   verbs.signOutWithBeat();
 }
 
-// The nudge shows while exactly one thing — this browser — can open the
-// saved list. 🤖 It leads with "Make a phrase" (H); "Not now" snoozes it for
+// The nudge shows while only device keys open the saved list (this
+// browser's among them; see onlyDevicesUnlock). 🤖 It leads with "Make a phrase" (H); "Not now" snoozes it for
 // 30 days on this browser (decision 5).
 export const NUDGE_SNOOZE_MS = 30 * 24 * 60 * 60 * 1000;
 function nudgeSnoozed() {
   try { return Number(localStorage.getItem("home_unlock_nudge_until") || "0") > Date.now(); } catch { return false; }
 }
 function soleUnlockIsThisBrowser() {
+  return onlyDevicesUnlock() && unlockCount(vault.keys, livePasskeys) === 1;
+}
+// 🤖 This browser holds a key, and nothing but device keys (no phrase, no
+// passkey) opens the list: hasWayInBeyondDevices says why that's fragile.
+function onlyDevicesUnlock() {
   return !!(vault && dekKey && vault.version !== "0" && device &&
-    deviceEntryOf(vault.keys, device) && unlockCount(vault.keys, livePasskeys) === 1);
+    deviceEntryOf(vault.keys, device) && !hasWayInBeyondDevices(vault.keys, livePasskeys));
 }
 export function paintUnlockNudge() {
-  $("unlock-nudge").classList.toggle("hidden", !soleUnlockIsThisBrowser() || nudgeSnoozed());
+  const show = onlyDevicesUnlock() && !nudgeSnoozed();
+  if (show) {
+    $("unlock-nudge-text").textContent = soleUnlockIsThisBrowser()
+      ? "Only this browser can open your saved spaces. Make a phrase, so losing it never locks you out."
+      : "Only your devices can open your saved spaces. Make a phrase, so losing them never locks you out.";
+  }
+  $("unlock-nudge").classList.toggle("hidden", !show);
 }
 
 // ---- approve from a device you already use (🤖 rung 3 — approvals.js) ------------

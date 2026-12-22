@@ -283,19 +283,36 @@ extension HomeSync {
         }
     }
 
-    /// True when this device's wrap is the vault's ONLY way in — signing out
-    /// here would strand the saved spaces, so sign-out says so first. False
-    /// when unknown (offline, signed out, no vault).
-    public static func isSoleWayIn(client: HomeClient = HomeClient()) async -> Bool {
+    /// 🤖 What signing out here (which deletes this device's key) would leave.
+    public enum SignOutRisk: Equatable {
+        /// A phrase or passkey still opens the spaces, or it isn't known
+        /// (offline, signed out, no vault).
+        case none
+        /// Nothing would: this device's key is the vault's ONE way in.
+        case onlyThisDevice
+        /// Only other devices' keys, any of which may already be gone.
+        case onlyDevices
+    }
+
+    /// Looked up before the sign-out confirmation, which says so first.
+    public static func signOutRisk(client: HomeClient = HomeClient()) async -> SignOutRisk {
         guard let session = HomeSessionStore.load(), session.dek != nil,
               let device = HomeDeviceKey.load(),
               let fetch = try? await client.fetchBlob(token: session.token),
-              let keys = try? HomeCrypto.unpack(fetch.bytes).keys else { return false }
-        return soleWayIn(keys: keys, deviceID: device.id)
+              let keys = try? HomeCrypto.unpack(fetch.bytes).keys else { return .none }
+        return signOutRisk(keys: keys, deviceID: device.id,
+                           livePasskeys: livePasskeys(try? await client.anchors(token: session.token)))
     }
 
-    static func soleWayIn(keys: [String: String], deviceID: String) -> Bool {
-        keys.count == 1 && keys[HomeDeviceKey.entryName(deviceID)] != nil
+    static func signOutRisk(keys: [String: String], deviceID: String, livePasskeys: Set<String>?) -> SignOutRisk {
+        guard keys[HomeDeviceKey.entryName(deviceID)] != nil,
+              !HomeDeviceKey.hasWayInBeyondDevices(keys, livePasskeys: livePasskeys) else { return .none }
+        return HomeDeviceKey.deviceWrapCount(keys) == 1 ? .onlyThisDevice : .onlyDevices
+    }
+
+    /// The account's passkey ids; nil when the listing didn't load.
+    static func livePasskeys(_ anchors: [HomeClient.AnchorEntry]?) -> Set<String>? {
+        anchors.map { Set($0.filter { $0.kind == "passkey" }.map(\.id)) }
     }
 
     /// An approved hand-over, verified: the DEK must open the account's vault

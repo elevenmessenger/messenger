@@ -211,11 +211,23 @@ final class HomeDeviceKeyTests: XCTestCase {
         XCTAssertThrowsError(try HomeVault.sealRawObject(["v": 1], keys: [:], dek: try dek(f)))
     }
 
-    func testSoleWayInIsOnlyThisDeviceAlone() {
-        let me = newDevice()
-        XCTAssertTrue(HomeSync.soleWayIn(keys: [me.entryName: "w"], deviceID: me.id))
-        XCTAssertFalse(HomeSync.soleWayIn(keys: [me.entryName: "w", "cred": "x"], deviceID: me.id))
-        XCTAssertFalse(HomeSync.soleWayIn(keys: ["cred": "x"], deviceID: me.id))
+    // The rule of hasWayInBeyondDevices in home/test/devicekey.test.mjs.
+    func testSignOutWarnsUnlessSomethingBeyondDevicesOpensTheSpaces() {
+        let me = newDevice(), other = newDevice()
+        func risk(_ keys: [String: String], live: Set<String>? = nil) -> HomeSync.SignOutRisk {
+            HomeSync.signOutRisk(keys: keys, deviceID: me.id, livePasskeys: live)
+        }
+        let alone = [me.entryName: "w"]
+        let both = [me.entryName: "w", other.entryName: "w"]
+        XCTAssertEqual(risk(alone), .onlyThisDevice)
+        XCTAssertEqual(risk(both), .onlyDevices, "the other device's key may already be gone")
+        XCTAssertEqual(risk(both.merging([Phrase.entry: "p"]) { a, _ in a }), .none)
+        XCTAssertEqual(risk(both.merging(["newer/kind": "w"]) { a, _ in a }), .none)
+        let passkey = alone.merging(["cred": "x"]) { a, _ in a }
+        XCTAssertEqual(risk(passkey), .none, "listing not loaded: count it")
+        XCTAssertEqual(risk(passkey, live: ["cred"]), .none)
+        XCTAssertEqual(risk(passkey, live: []), .onlyThisDevice, "that passkey was removed")
+        XCTAssertEqual(risk(["cred": "x"]), .none, "this device opens nothing")
     }
 
     // ---- the session's fresh flag --------------------------------------------------------
