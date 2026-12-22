@@ -617,6 +617,9 @@ export async function reviewApproval() {
   apKeys = await newApprovalKeys();
   const r = await approvalAPI("/api/approvals/" + encodeURIComponent(ap.id) + "/contribute", "POST",
     { pub: apKeys.pub, nonce: apKeys.nonce });
+  // 🤖 Replaced while our join was on its way: take up the one that did it.
+  if (r.status === 404 && await moveToNewerRequest()) return;
+  if (ap.phase !== "contributing") return; // answered or closed meanwhile
   if (!r.ok) { apSet({ type: r.status === 404 || r.status === 409 ? "expired" : "failed" }); return; }
   apSet({ type: "contributed" });
   apTimer = setTimeout(tickApprover, AP_POLL_MS);
@@ -653,9 +656,9 @@ async function tickApprover() {
 // (gone, 404), or signing in again left it behind. Either way it will never
 // show a code, so decline it and take up the newer one.
 async function moveToNewerRequest() {
-  const { id } = ap;
+  const { id, phase } = ap; // contributing or revealing: no code on screen yet
   const r = await approvalAPI("/api/approvals");
-  if (!r.ok || ap.phase !== "revealing" || ap.id !== id) return false;
+  if (!r.ok || ap.phase !== phase || ap.id !== id) return false;
   const newer = pickNewer(r.body.approvals, id);
   if (!newer) return false;
   approvalAPI("/api/approvals/" + encodeURIComponent(id), "DELETE");

@@ -291,6 +291,9 @@ public final class ApprovalInbox: ObservableObject {
             "nonce": nonce.base64urlEncodedString(),
         ])
         guard state.phase == .contributing, state.id == p.id else { return }
+        // 🤖 Replaced while our join was on its way: take up the one that did it.
+        if r.status == 404, await moveToNewerRequest(than: p.id, token: token) { return }
+        guard state.phase == .contributing, state.id == p.id else { return }
         guard r.ok else { set(r.status == 404 || r.status == 409 ? .expired : .failed); return }
         set(.contributed)
         watcher = Task { [weak self] in
@@ -339,8 +342,9 @@ public final class ApprovalInbox: ObservableObject {
     /// signing in again left it behind. Either way it will never show a code,
     /// so decline it and take up the newer one.
     private func moveToNewerRequest(than id: String, token: String) async -> Bool {
+        let phase = state.phase // contributing or revealing: no code on screen yet
         guard let p = await client.pendingApproval(token: token, after: id),
-              state.phase == .revealing, state.id == id else { return false }
+              state.phase == phase, state.id == id else { return false }
         Task { [client] in _ = await client.approval("DELETE", HomeClient.approvalPath(id), token: token) }
         set(.restart)
         // The open screen reviews whatever becomes pending, so there's nothing
