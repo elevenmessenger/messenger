@@ -97,10 +97,11 @@ export async function phraseRegisterer(derived, deps) {
   const api = resolve(deps);
   const pubkey = await phrasePublicKey(derived.authSeed);
   return {
-    async register({ token, proof, blob, ifMatch }) {
+    // 🤖 fresh: the blob is a new list, and home holds the old one (startfresh.go).
+    async register({ token, proof, blob, ifMatch, fresh = false }) {
       const b = await begin(api, "register");
       const sig = await signPhraseChallenge(derived.authSeed, "register", b.challenge, api.rpId);
-      const fin = await call(api.fetch, "/api/phrase/register?session=" + encodeURIComponent(b.session), {
+      const fin = await call(api.fetch, "/api/phrase/" + (fresh ? "fresh" : "register") + "?session=" + encodeURIComponent(b.session), {
         token, proof,
         body: {
           lookup_id: derived.lookupId,

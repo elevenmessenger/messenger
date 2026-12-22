@@ -899,6 +899,8 @@ func testVaultStore(t *testing.T, newStore func(t *testing.T) vaultStore) {
 
 	// Ceremony proofs deliberately have no contract entry: they left the store
 	// entirely — stateless HMAC tokens, tested in stateless_test.go.
+
+	testStartFresh(t, newStore) // 🤖 startfresh_test.go
 }
 
 // b64CredID renders a raw credential id the way stores key it (base64url,

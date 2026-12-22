@@ -13,6 +13,7 @@ import {
   toggleStar, moveInGroup, orderServers, filterServers, spaceDetails,
   spaceHost as hostOf, spaceLabel as labelOf, pendingSetup,
 } from "/static/serverlist.js";
+import { rejoinDue } from "/static/lockedout.js";
 import { vault, provisioned, billingEnabled } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 
@@ -41,8 +42,15 @@ export function renderSpaceList() {
 
   // The invite-only card belongs only to the truly-empty state — someone
   // with archived spaces already has Eleven.
-  $("invite-note").classList.toggle("hidden", !!(active.length || archived.length));
-  if (!active.length) {
+  // 🤖 Someone who started fresh has spaces to rejoin: that card says so
+  // instead (homelockedout.js paintRejoin).
+  const rejoin = rejoinDue(vault.obj);
+  $("fresh-rejoin").classList.add("hidden");
+  $("fresh-done").classList.add("hidden");
+  $("invite-note").classList.toggle("hidden", rejoin || !!(active.length || archived.length));
+  if (rejoin) {
+    import("/static/homelockedout.js").then((m) => { if (vault && rejoinDue(vault.obj)) m.paintRejoin(); }).catch(() => { /* offline: just the empty list */ });
+  } else if (!active.length) {
     box.append(emptyLine(archived.length
       ? "All your spaces are archived — open the archive to bring one back."
       : "None (yet). Creating is invite-only for now."));

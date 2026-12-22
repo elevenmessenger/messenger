@@ -878,11 +878,13 @@ struct MacFirstRun: View {
         }
     }
 
-    private var signedInEmptyLine: some View {
-        Text(model.sessionSealed ? AddFromLinkCopy.signedInLocked : AddFromLinkCopy.signedInEmpty)
-            .font(.callout).foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder private var signedInEmptyLine: some View {
+        if LockedOut.startedFresh, !model.sessionSealed { RejoinSpacesCard() } else {
+            Text(model.sessionSealed ? AddFromLinkCopy.signedInLocked : AddFromLinkCopy.signedInEmpty)
+                .font(.callout).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -1257,7 +1259,7 @@ struct MacWaysToUnlockSheet: View {
 struct MacSealedPhraseDoor: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
-    @State private var open = false
+    @Binding var open: Bool
 
     var body: some View {
         if model.sealedPhrase {

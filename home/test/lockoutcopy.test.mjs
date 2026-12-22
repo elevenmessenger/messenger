@@ -28,4 +28,17 @@ for (const line of src.slice(begin, end).split("\n").slice(1)) {
 }
 
 assert.deepEqual(native, LOCKOUT_COPY);
+
+// The page: every data-lc names a real string, and where the page carries the
+// words itself (they show before any of this loads) they are the same words.
+const page = readFileSync(fileURLToPath(new URL("../web/pages/index.html", import.meta.url)), "utf8");
+for (const [, id, words] of page.matchAll(/data-lc="([^"]+)">([^<]*)</g)) {
+  assert.ok(id in LOCKOUT_COPY, "index.html names a string that doesn't exist: " + id);
+  if (words) assert.equal(words, LOCKOUT_COPY[id], "index.html's words for " + id);
+}
+// …and home.js's two literals (the lazy table may be the thing that failed).
+const home = readFileSync(fileURLToPath(new URL("../web/static/home.js", import.meta.url)), "utf8");
+for (const id of ["out.loadFailed", "fresh.elsewhere"]) {
+  assert.ok(home.includes('"' + LOCKOUT_COPY[id].replace("{device}", "browser") + '"'), "home.js's words for " + id);
+}
 console.log("lockoutcopy: " + Object.keys(native).length + " native strings match the web table");

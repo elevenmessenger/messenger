@@ -290,6 +290,10 @@ Frontend module layout:
 - 🤖 `home/web/static/wayin.js` + `homewayin.js` — "Make sure you can always
   get back in": when a save owes the person a second key (pure, tested), and
   the step's screens (lazy). Words: `lockoutcopy.js`, shared with the apps.
+- 🤖 `home/web/static/lockedout.js` + `homelockedout.js` — "I don't have
+  another device" and Start fresh: what is offered to someone locked out
+  (pure, tested), and the screens (lazy). Server: `home/startfresh.go`,
+  `home/heldblobs.go`; natively `StartFresh.swift` + `LockedOutView.swift`.
 - 🤖 `home/web/static/homereturns.js` — the sign-in return legs: reads a
   provider's return fragment (#siwa=, #oidc=, #oauth=, #email=) once at boot
   and hands it to its finish step in homedoors.js. Every split-out home

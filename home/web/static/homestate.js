@@ -229,6 +229,9 @@ export let registerBegin = null;
 // listing. pendingIntent: the change the confirm step interrupted, as data.
 // passkeyFlavour: which screen "Add a passkey" was opened from.
 export const METHOD_SCREENS = ["methods", "methods-confirm", "methods-email", "methods-passkey", "methods-combine"];
+// 🤖 The sign-up step's screens (homewayin.js) and the locked-out ones
+// (homelockedout.js): one shows at a time, and signing out hides them all.
+export const LOCKOUT_SCREENS = ["way-in", "way-noprf", "way-skip", "way-sure", "way-beat", "no-device", "start-fresh"];
 export let anchors = null;
 export let pendingIntent = null;
 export let passkeyFlavour = "signin";

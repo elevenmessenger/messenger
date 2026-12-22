@@ -137,6 +137,23 @@ export async function turnOnPush() {
   await paintPushRow();
   ($("devices-push-off").classList.contains("hidden") ? $("devices-push-on") : $("devices-push-off")).focus();
 }
+// 🤖 The same offer, once, in the list (mockup 08): a browser that can open
+// the spaces is the one a locked-out device needs to reach. One card at a
+// time, so the "make a phrase" nudge goes first; "Not now" snoozes it.
+export async function paintPushCard() {
+  const due = () => !!(vault && dekKey && vault.version !== "0" && (vault.obj.servers || []).length) &&
+    $("unlock-nudge").classList.contains("hidden") && !snoozed("home_push_card_until");
+  const show = due() && await currentPushState() === "off" && due();
+  $("push-card").classList.toggle("hidden", !show);
+}
+async function turnOnPushFromCard() {
+  $("push-card-on").disabled = true;
+  const ok = await enableApprovalPush(state.token).catch(() => false);
+  $("push-card-on").disabled = false;
+  verbs.vaultStatus(ok ? PUSH_COPY.on : "Notifications weren’t turned on — your browser may have said no.", ok ? "ok" : "error");
+  await paintPushCard();
+  if ($("push-card").classList.contains("hidden")) $("account-menu-btn").focus();
+}
 export async function turnOffPush() {
   await disableApprovalPush(state.token).catch(() => {});
   await paintPushRow();
@@ -300,8 +317,11 @@ export function startSignOut() {
 // browser's among them; see onlyDevicesUnlock). 🤖 It leads with "Make a phrase" (H); "Not now" snoozes it for
 // 30 days on this browser (decision 5).
 export const NUDGE_SNOOZE_MS = 30 * 24 * 60 * 60 * 1000;
-function nudgeSnoozed() {
-  try { return Number(localStorage.getItem("home_unlock_nudge_until") || "0") > Date.now(); } catch { return false; }
+function snoozed(key) {
+  try { return Number(localStorage.getItem(key) || "0") > Date.now(); } catch { return false; }
+}
+function snooze(key) {
+  try { localStorage.setItem(key, String(Date.now() + NUDGE_SNOOZE_MS)); } catch { /* shows again next time */ }
 }
 function soleUnlockIsThisBrowser() {
   return onlyDevicesUnlock() && unlockCount(vault.keys, livePasskeys) === 1;
@@ -313,13 +333,14 @@ function onlyDevicesUnlock() {
     deviceEntryOf(vault.keys, device) && !hasWayInBeyondDevices(vault.keys, livePasskeys));
 }
 export function paintUnlockNudge() {
-  const show = onlyDevicesUnlock() && !nudgeSnoozed();
+  const show = onlyDevicesUnlock() && !snoozed("home_unlock_nudge_until");
   if (show) {
     $("unlock-nudge-text").textContent = soleUnlockIsThisBrowser()
       ? "Only this browser can open your saved spaces. Make a phrase, so losing it never locks you out."
       : "Only your devices can open your saved spaces. Make a phrase, so losing them never locks you out.";
   }
   $("unlock-nudge").classList.toggle("hidden", !show);
+  paintPushCard();
 }
 
 // ---- approve from a device you already use (🤖 rung 3 — approvals.js) ------------
@@ -360,6 +381,8 @@ export let nd = { phase: "idle" };
 let ndKeys = null;
 let ndTimer = 0;
 let ndClaiming = false;
+let ndHint = 0;    // 🤖 the after-a-minute hint's timer; -1 once it's due
+const ND_HINT_MS = 60 * 1000;
 let ndBusyNote = false; // the relay said "too many requests" — say wait, not "went wrong"
 const ND_LIVE = new Set(["waiting", "comparing", "claiming"]);
 
@@ -400,6 +423,9 @@ export function paintNewDevice({ fresh = false } = {}) {
   $("sealed-phrase").classList.toggle("hidden", !doors || !sealedInfo.phrase);
   $("unlock-passkey").classList.toggle("hidden", !doors || !othersOpen || passkeyLeads || !offersPasskey);
   $("sealed-others").classList.toggle("hidden", !doors || othersOpen || !hasOthers);
+  // 🤖 Always a way on from here (homelockedout.js), waiting included.
+  $("sealed-nodevice").classList.toggle("hidden", phraseOpen || (live && nd.phase !== "waiting"));
+  $("approve-new-hint").classList.toggle("hidden", !(nd.phase === "waiting" && ndHint < 0));
   title.textContent = words.title;
   title.classList.toggle("hidden", !words.title);
   lineEl.textContent = words.line;
@@ -432,6 +458,11 @@ export function ndSet(ev) {
   nd = newDeviceStep(nd, ev);
   paintNewDevice();
   if (!ND_LIVE.has(nd.phase)) { clearTimeout(ndTimer); ndKeys = null; }
+  // 🤖 The other device answered while "No other device" was up: the code is here.
+  if (nd.phase === "comparing" && !$("no-device").classList.contains("hidden")) {
+    $("no-device").classList.add("hidden");
+    verbs.showSealedVault({ forApproval: true });
+  }
   if (nd.phase === "claiming") claimApproval();
 }
 
@@ -446,6 +477,7 @@ export async function startApproval() {
     const r = await approvalAPI("/api/approvals", "POST", { commit: await commitFor(ndKeys.pub, ndKeys.nonce) });
     ndBusyNote = r.status === 429;
     if (!r.ok) { ndSet({ type: "failed" }); return; }
+    ndHint = setTimeout(() => { ndHint = -1; paintNewDevice(); }, ND_HINT_MS);
     ndSet({ type: "opened", id: r.body.id });
     $("approve-new-cancel").focus();
     ndTimer = setTimeout(tickNewDevice, 2000);
@@ -520,9 +552,14 @@ function codesDontMatch() {
   $("approve-start").focus();
 }
 
-export function cancelNewDevice() {
+// 🤖 withdrawRequest takes a live request back (Cancel, and Start fresh).
+export function withdrawRequest() {
   if (nd.id && ND_LIVE.has(nd.phase)) approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
-  ndSet({ type: "cancelled" });
+  if (nd.phase !== "idle") ndSet({ type: "cancelled" });
+}
+
+export function cancelNewDevice() {
+  withdrawRequest();
   // Started from the join's key step: go back to it, not a bare sealed list.
   if (verbs.joinReturnURL()) { verbs.ensureVaultKeyForJoin("unlock"); return; }
   $("approve-start").focus();
@@ -530,6 +567,8 @@ export function cancelNewDevice() {
 
 function stopNewDevice() {
   clearTimeout(ndTimer);
+  clearTimeout(ndHint);
+  ndHint = 0;
   nd = { phase: "idle" };
   ndKeys = null;
   ndStopped = false;
@@ -751,6 +790,7 @@ export function wire() {
   });
   $("approve-new-nomatch").addEventListener("click", codesDontMatch);
   $("sealed-others").addEventListener("click", openSealedOthers);
+  $("sealed-nodevice").addEventListener("click", () => verbs.openLockedOut("out"));
   $("approve-new-cancel").addEventListener("click", cancelNewDevice);
   $("approve-view-go").addEventListener("click", () => { if (ap.phase === "comparing") approveNow(); });
   $("approve-view-no").addEventListener("click", approverSecondary);
@@ -762,6 +802,12 @@ export function wire() {
   $("devices-back").addEventListener("click", closeDevices);
   $("devices-push-on").addEventListener("click", turnOnPush);
   $("devices-push-off").addEventListener("click", turnOffPush);
+  $("push-card-on").addEventListener("click", turnOnPushFromCard);
+  $("push-card-later").addEventListener("click", () => {
+    snooze("home_push_card_until");
+    $("push-card").classList.add("hidden");
+    $("account-menu-btn").focus();
+  });
   // 🤖 An approval notification tapped while this page is already open: the
   // service worker focuses it and says so — look at the inbox now.
   if ("serviceWorker" in navigator) {
@@ -774,7 +820,7 @@ export function wire() {
   if (location.hash === "#approve") history.replaceState(null, "", location.pathname + location.search);
   $("devices-add").addEventListener("click", startAddUnlock);
   $("unlock-nudge-later").addEventListener("click", () => {
-    try { localStorage.setItem("home_unlock_nudge_until", String(Date.now() + NUDGE_SNOOZE_MS)); } catch { /* shows again next time */ }
+    snooze("home_unlock_nudge_until");
     $("unlock-nudge").classList.add("hidden");
     $("account-menu-btn").focus(); // the nudge's own buttons just vanished
   });

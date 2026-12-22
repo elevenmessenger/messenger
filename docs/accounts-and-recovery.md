@@ -303,6 +303,36 @@ person a key that isn't tied to a device: "Make sure you can always get back in"
 - **Skipping takes two warnings and a tick.** The words are one table
   (`lockoutcopy.js`, `LockoutCopy.swift`), pinned together by a test.
 
+## 🤖 Start fresh (when nothing opens the list)
+
+The locked screen always has a way on: "I don't have another device". It lists
+what the account still has (a saved key, a phrase), a ready-made message asking
+someone for a new invite, and the support code. When nothing they have opens the
+list, it also offers **Start fresh**: keep the account, make a phrase, and begin a
+new, empty list.
+
+- **Offered only when we know.** `waysBack` (`lockedout.js`, `StartFresh.swift`)
+  needs both the list's keys and the account's sign-in methods. If either read
+  failed, or there's a kind of key this build doesn't know, it isn't offered.
+- **Losing a phrase counts.** We can't tell a lost phrase from a saved one, so when
+  a phrase is the only thing left, a quiet "I've lost my phrase" leads to the same
+  screen, which warns that the old phrase stops working. The new one replaces it.
+- **One step at home.** `POST /api/phrase/fresh` (`home/startfresh.go`) takes the
+  same proof, signature and version check as making a phrase. It sets the old
+  locked list aside and saves the new one with the phrase's key together, so
+  there is never a moment with no list or with a phrase that opens nothing.
+- **The old list is held for 30 days, then deleted** (`home/heldblobs.go`). Home
+  holds the same ciphertext it already had. Older saved versions are deleted at
+  once. A sweep runs at boot and daily.
+- **A device that turns up brings its spaces back.** It finds that its key no
+  longer opens the list, says why, and asks to be unlocked. After that a browser
+  reads the held list with the key it still has and adds those spaces to the new
+  one (`GET /api/blob/held`). An iPhone or Mac keeps its spaces on the device, so
+  it just saves them again.
+- **Home learns only that it happened.** "Started fresh" is written inside the
+  encrypted list (`fresh.at`), which is how a new device knows to say "rejoin
+  your spaces".
+
 ## 🤖 Approve from another device (rung 3)
 
 Built for the web in PR `approve-from-device` (`home/approvals.go` — the

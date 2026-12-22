@@ -73,7 +73,8 @@ type vaultStore interface {
 	// the observable face of the keep-last-N contract.
 	listBlobVersions(uid string) ([]string, error)
 	// deleteBlob is the prefix delete: every retained version goes, history
-	// included — that's the point of the ceremony gate in front of it.
+	// included — that's the point of the ceremony gate in front of it. 🤖 Lists
+	// held by startFresh stay: the one caller is a merge, which moves them.
 	deleteBlob(uid string) error
 
 	// ---- user metadata (users/<uid>) ----
@@ -247,6 +248,18 @@ type vaultStore interface {
 	// shares); errPhraseVaultConflict as setPhrase.
 	removePhrase(uid string, blob []byte, ifMatch string) (version string, err error)
 
+	// ---- 🤖 Start fresh (startfresh.go; held/<uid>/<id> objects) ----
+
+	// startFresh is setPhrase for a NEW list: it sets the current list aside
+	// (kept heldBlobKeep from now), then makes blob the account's list and rec
+	// its phrase, and drops the old list's version history. Refusals are
+	// setPhrase's and change nothing; errNoBlobToHold when there is no list.
+	startFresh(uid string, rec phraseRecord, blob []byte, ifMatch string, now time.Time) (version string, err error)
+	// heldBlobs returns the account's unexpired held lists, newest first.
+	heldBlobs(uid string, now time.Time) ([]heldBlob, error)
+	// purgeHeldBlobs deletes every held list past its time, across accounts.
+	purgeHeldBlobs(now time.Time) (deleted int, err error)
+
 	// ---- account merge (#1098) ----
 
 	// mergeAccounts folds the absorbed account into the survivor: EVERY
@@ -255,7 +268,8 @@ type vaultStore interface {
 	// deleted. 🤖 The absorbed account's PHRASE does not move — it is retired:
 	// its wrap opened the absorbed vault, which is gone by then, so carrying
 	// it over would make a door into the survivor that unlocks nothing (and
-	// the survivor may hold a phrase of its own; one per account). Identifiers cannot collide across accounts by construction —
+	// the survivor may hold a phrase of its own; one per account). 🤖 Lists held
+	// by startFresh move too. Identifiers cannot collide across accounts by construction —
 	// each anchor hash / credential id / token hash is a globally-unique
 	// pointer to exactly one account — so a move never conflicts. Link tokens
 	// move (rather than die) so the absorbed account's other devices keep

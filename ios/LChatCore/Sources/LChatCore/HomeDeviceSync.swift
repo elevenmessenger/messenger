@@ -42,12 +42,12 @@ extension HomeSync {
         HomeSessionStore.save(cur)
     }
 
-    /// Another device created the account's vault first, under its own DEK:
-    /// ours opens nothing, so drop it and land sealed (the token stays — the
+    /// Another device's DEK won (it created the account's vault first, or
+    /// started fresh): ours opens nothing, so drop it and land sealed (the token stays — the
     /// unlock is approve-from-a-device, or a passkey). Spaces joined here stay
     /// on this device and push once unlocked, as for any sealed session.
     static func demote(_ session: HomeSession) {
-        guard let cur = HomeSessionStore.load(), cur.dekB64 == session.dekB64, cur.fresh == true else { return }
+        guard let cur = HomeSessionStore.load(), cur.dekB64 == session.dekB64 else { return }
         HomeSessionStore.save(HomeSession(token: cur.token))
     }
 

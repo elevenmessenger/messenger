@@ -375,7 +375,12 @@ public struct PhraseConfirmView: View {
 /// wrong-account proof at save time drops back to the confirm step with the
 /// card kept exactly as it was.
 public struct PhraseMakeSheet: View {
-    public enum Mode { case make, add, replace }
+    public enum Mode {
+        case make, add, replace
+        /// Start fresh (StartFresh.swift): the phrase opens a new list that
+        /// replaces the locked one, keeping this device's own spaces.
+        case fresh([SavedInstance])
+    }
     let mode: Mode
     let doors: PhraseConfirmDoors
     let onFinished: (Bool) -> Void
@@ -392,9 +397,10 @@ public struct PhraseMakeSheet: View {
         _confirm = StateObject(wrappedValue: PhraseConfirmModel(doors: doors))
     }
 
+    private var replacing: Bool { if case .replace = mode { true } else { false } }
     private var title: String {
         switch mode {
-        case .make: return PhraseCopy.t("make")
+        case .make, .fresh: return PhraseCopy.t("make")
         case .add: return PhraseCopy.t("manage.add")
         case .replace: return PhraseCopy.t("manage.replace")
         }
@@ -459,12 +465,12 @@ public struct PhraseMakeSheet: View {
                 }
                 .onDisappear { confirm.onConfirmed = {} }
         } else {
-            PhraseCardView(model: card, replacing: mode == .replace, onSave: save,
+            PhraseCardView(model: card, replacing: replacing, onSave: save,
                            onCancel: { onFinished(false) },
                            onDone: { onFinished(true) })
                 // The save step's username needs the account's tag — read
                 // while the person picks words, long before they get there.
-                .task { if card.accountTag.isEmpty { card.accountTag = await HomeSync.phraseAccountTag() } }
+                .task { await fillTag() }
         }
     }
 
@@ -473,14 +479,26 @@ public struct PhraseMakeSheet: View {
             backToConfirm(PhraseError.confirm.saveMessage)
             throw PhraseError.confirm
         }
-        if card.accountTag.isEmpty { card.accountTag = await HomeSync.phraseAccountTag() }
+        await fillTag()
         let keys = try await HomeSync.derivePhrase(canonical)
         do {
-            try await HomeSync.registerPhrase(keys, proof: proof, tag: card.accountTag)
+            if case .fresh(let instances) = mode {
+                try await HomeSync.startFresh(keys, tag: card.accountTag, proof: proof, instances: instances)
+            } else {
+                try await HomeSync.registerPhrase(keys, proof: proof, tag: card.accountTag)
+            }
         } catch let e as PhraseError where e == .confirm || e == .wrongAccount {
             HomeCeremonyProof.drop()
             backToConfirm(e.saveMessage)
             throw e
+        }
+    }
+
+    /// The account's own tag, or a new one for a new list.
+    private func fillTag() async {
+        guard card.accountTag.isEmpty else { return }
+        if case .fresh = mode { card.accountTag = Phrase.newAccountTag() } else {
+            card.accountTag = await HomeSync.phraseAccountTag()
         }
     }
 

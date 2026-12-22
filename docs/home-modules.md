@@ -254,4 +254,6 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
 
 🤖 Added since the ladder: `wayin.js` (eager, pure, 5 KB: `showVault` asks it on
 every render) and `homewayin.js` with `lockoutcopy.js` (lazy: the sign-up step's
-screens and words, fetched only when a second way in is owed).
+screens and words, fetched only when a second way in is owed). In the same shape,
+`lockedout.js` (eager, pure) and `homelockedout.js` (lazy: "I don't have another
+device" and Start fresh, fetched on the first tap).

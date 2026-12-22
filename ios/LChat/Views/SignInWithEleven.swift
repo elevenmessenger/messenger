@@ -808,10 +808,12 @@ struct SignInFirstRun: View {
         }
     }
 
-    private var signedInEmptyLine: some View {
-        Text(model.sessionSealed ? AddFromLinkCopy.signedInLocked : AddFromLinkCopy.signedInEmpty)
-            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder private var signedInEmptyLine: some View {
+        if LockedOut.startedFresh, !model.sessionSealed { RejoinSpacesCard() } else {
+            Text(model.sessionSealed ? AddFromLinkCopy.signedInLocked : AddFromLinkCopy.signedInEmpty)
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

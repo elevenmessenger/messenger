@@ -78,6 +78,7 @@ public enum HomeSessionStore {
     @discardableResult
     public static func save(_ session: HomeSession) -> Bool {
         defer { announce() }
+        LockedOut.sessionStored(session)
         return Keychain.save(session, account: account)
     }
 
@@ -88,6 +89,7 @@ public enum HomeSessionStore {
         // account's "you just proved it's you" lying around for the next one.
         HomeCeremonyProof.drop()
         WayIn.settle() // that account's owed step isn't the next one's
+        LockedOut.sessionStored(nil)
         announce()
     }
 
@@ -134,16 +136,22 @@ public enum HomeSync {
     /// out, offline, or the blob is gone. Rate-limited so scene-phase churn
     /// doesn't hammer home.
     public static func pull(minInterval: TimeInterval = 20) async -> HomeVault.Contents? {
-        guard let session = HomeSessionStore.load(), let dek = session.dek else { return nil }
+        guard var session = HomeSessionStore.load(), var dek = session.dek else { return nil }
         if let last = lastPull, Date().timeIntervalSince(last) < minInterval { return nil }
         lastPull = Date()
         guard let fetch = try? await HomeClient().fetchBlob(token: session.token) else { return nil }
-        guard let contents = try? HomeVault.open(fetch.bytes, dek: dek) else {
-            // 🤖 A fresh DEK that doesn't open the vault: another device made
-            // the account's vault first — this one is sealed, not empty.
-            if session.fresh == true { demote(session) }
-            return nil
+        if (try? HomeVault.open(fetch.bytes, dek: dek)) == nil {
+            // 🤖 The list has a new key: another device made it first, or
+            // started fresh. This device is locked, not empty; say so.
+            guard let next = rekeyed(session, envelope: fetch.bytes), let key = next.dek else {
+                if HomeSessionStore.load()?.dek == nil {
+                    await MainActor.run { HomeSaveStatus.shared.note(.locked) }
+                }
+                return nil
+            }
+            (session, dek) = (next, key)
         }
+        guard let contents = try? HomeVault.open(fetch.bytes, dek: dek) else { return nil }
         if session.fresh == true { markWritten(session) }
         // 🤖 Removed in "Your devices" while this device kept the DEK: the
         // vault carries its tombstone — sign out of home instead of syncing.
@@ -176,7 +184,8 @@ public enum HomeSync {
     /// (one refetch + reapply on a version race).
     public static func pushOutcome(instances: [SavedInstance], session: HomeSession,
                                    client: HomeClient = HomeClient()) async -> HomePushOutcome {
-        guard let dek = session.dek else { return .locked }
+        var session = session
+        guard var dek = session.dek else { return .locked }
         for _ in 0..<2 {
             let fetched: HomeClient.BlobFetch?
             do { fetched = try await client.fetchBlob(token: session.token) } catch { return .failed }
@@ -200,12 +209,15 @@ public enum HomeSync {
                     return .failed
                 }
             }
-            guard let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else {
-                // 🤖 A fresh key another device beat to the account's first
-                // vault: demoted to locked — the unlock will save these.
-                if session.fresh == true { demote(session); return .locked }
-                return .failed
+            if (try? HomeVault.openRawObject(fetch.bytes, dek: dek)) == nil {
+                // 🤖 The list has a new key (another device made it first, or
+                // started fresh): locked here, and the unlock will save these.
+                guard let next = rekeyed(session, envelope: fetch.bytes), let key = next.dek else {
+                    return HomeSessionStore.load()?.dek == nil ? .locked : .failed
+                }
+                (session, dek) = (next, key)
             }
+            guard let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else { return .failed }
             if session.fresh == true { markWritten(session) }
             // 🤖 This device was removed in "Your devices": stop writing.
             if let device = HomeDeviceKey.load(), HomeDeviceRemoval.isTombstoned(obj: obj, id: device.id) {
