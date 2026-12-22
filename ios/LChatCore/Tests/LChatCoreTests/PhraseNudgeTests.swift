@@ -2,14 +2,14 @@ import XCTest
 @testable import LChatCore
 
 // 🤖 The welcome's phrase nudge, native read (ElevenConversationModel
-// .phraseNudgeDue): due only when THIS device's wrap is the vault's one way
-// in, home lists no phrase, the vault is saved, and "Not now" hasn't
-// snoozed it — the web's soleUnlockIsThisBrowser twin.
+// .phraseNudgeDue): due only when THIS device opens the vault and nothing
+// but device keys does, home lists no phrase, the vault is saved, and "Not now" hasn't
+// snoozed it — the web's onlyDevicesUnlock twin.
 final class PhraseNudgeTests: XCTestCase {
-    private func ways(rows: [HomeDeviceRemoval.Row], hasPhrase: Bool = false, unlockCount: Int? = nil,
+    private func ways(rows: [HomeDeviceRemoval.Row], hasPhrase: Bool = false, beyondDevices: Bool = false,
                       saved: Bool = true) -> HomeSync.UnlockWays {
         HomeSync.UnlockWays(rows: rows, passwordManager: [], hasPhrase: hasPhrase, phraseAdded: 0,
-                            others: 0, saved: saved, unlockCount: unlockCount ?? rows.count)
+                            others: 0, saved: saved, unlockCount: rows.count, beyondDevices: beyondDevices)
     }
     private let me = HomeDeviceRemoval.Row(id: "me", label: "This iPhone", added: 0, current: true)
     private let other = HomeDeviceRemoval.Row(id: "other", label: "Safari on Mac", added: 0, current: false)
@@ -22,9 +22,9 @@ final class PhraseNudgeTests: XCTestCase {
     func testDueOnlyWhenThisDeviceIsTheOneWayIn() {
         let d = defaults()
         XCTAssertTrue(ElevenConversationModel.phraseNudgeDue(ways(rows: [me]), defaults: d))
-        XCTAssertFalse(ElevenConversationModel.phraseNudgeDue(ways(rows: [me, other]), defaults: d), "another device opens it")
+        XCTAssertTrue(ElevenConversationModel.phraseNudgeDue(ways(rows: [me, other]), defaults: d), "still only devices")
         XCTAssertFalse(ElevenConversationModel.phraseNudgeDue(ways(rows: [other]), defaults: d), "not this device's wrap")
-        XCTAssertFalse(ElevenConversationModel.phraseNudgeDue(ways(rows: [me], unlockCount: 2), defaults: d), "a key in a password manager")
+        XCTAssertFalse(ElevenConversationModel.phraseNudgeDue(ways(rows: [me], beyondDevices: true), defaults: d), "a key in a password manager")
         XCTAssertFalse(ElevenConversationModel.phraseNudgeDue(ways(rows: [me], hasPhrase: true), defaults: d), "home lists a phrase")
         XCTAssertFalse(ElevenConversationModel.phraseNudgeDue(ways(rows: [me], saved: false), defaults: d), "nothing saved yet")
     }

@@ -23,6 +23,7 @@
 // derive the same bytes: home/test/phrase.vectors.json pins them all.
 
 import { bytesToB64url, b64urlToBytes, wrapDEK, unwrapDEK } from "./crypto.js";
+import { hasWayInBeyondDevices } from "./devicekey.js";
 
 // PHRASE_VERSION fixes every parameter below (salt, iterations, infos). It is
 // global by design: a phrase-only person has no username to fetch a per-user
@@ -158,12 +159,13 @@ export function phraseUsername(base, tag) {
 }
 
 // makePhraseAnswer: what home does with a space welcome's "#make-phrase"
-// (home.js consumeMakePhraseLink) — "card" only when this browser is the
-// ONE way in and there's no phrase (server's word or a wrap); otherwise
-// "covered". Never a plain make over an existing phrase.
-export function makePhraseAnswer({ serverHasPhrase, keys }) {
+// (home.js consumeMakePhraseLink) — "card" when there's no phrase (server's
+// word or a wrap) and 🤖 nothing but device keys opens the list, however many
+// devices that is (hasWayInBeyondDevices says why); otherwise "covered".
+// Never a plain make over an existing phrase.
+export function makePhraseAnswer({ serverHasPhrase, keys, livePasskeys = null }) {
   if (serverHasPhrase || hasPhraseEntry(keys)) return "covered";
-  return Object.keys(keys || {}).length > 1 ? "covered" : "card";
+  return hasWayInBeyondDevices(keys, livePasskeys) ? "covered" : "card";
 }
 
 // phraseAddedAt is the phrase's saved-on time (epoch ms), 0 when unknown.

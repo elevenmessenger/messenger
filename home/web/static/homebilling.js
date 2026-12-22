@@ -14,7 +14,7 @@ import { makePhraseAnswer } from "/static/phrase.js";
 import { mountFader } from "/static/fader.js";
 import { spaceName, clearTombstone, spaceHost as hostOf, spaceLabel as labelOf } from "/static/serverlist.js";
 import {
-  state, vault, billingTiers, tierLink, bandLink, claimLinkHost, claimLinkName, makePhraseLink,
+  state, vault, billingTiers, tierLink, bandLink, claimLinkHost, claimLinkName, livePasskeys, makePhraseLink,
   setTierLink, setBandLink, setClaimLinkHost, setClaimLinkName, setMakePhraseLink,
   spaceInvite, setProvisioned,
 } from "/static/homestate.js";
@@ -245,7 +245,7 @@ function claimStatus(msg, kind) {
 // 🤖 consumeMakePhraseLink answers the space welcome's "Make a phrase" —
 // once, and only where a phrase can be made (spaces open, saved). HOME
 // decides, from its own truth (the space was told nothing): the card when
-// this browser is the only way in and there's no phrase; otherwise the
+// only device keys open the list and there's no phrase; otherwise the
 // short "already covered" note pointing at Ways to unlock — never a plain
 // make over an existing phrase (replacing has its own honest note there).
 export async function consumeMakePhraseLink() {
@@ -253,7 +253,7 @@ export async function consumeMakePhraseLink() {
   setMakePhraseLink(false);
   try { sessionStorage.removeItem("home_make_phrase"); } catch { /* one-shot either way */ }
   await verbs.ensureAnchorsFresh();
-  if (makePhraseAnswer({ serverHasPhrase: verbs.serverHasPhrase(), keys: vault.keys }) === "covered") {
+  if (makePhraseAnswer({ serverHasPhrase: verbs.serverHasPhrase(), keys: vault.keys, livePasskeys }) === "covered") {
     $("phrase-covered").classList.remove("hidden");
     $("phrase-covered-go").focus();
     return true;

@@ -380,7 +380,7 @@ struct RootView: View {
     // other devices, polled while the app is in the foreground and unlocked.
     @StateObject private var inbox = ApprovalInbox()
     // Sign-out's inline guard: this device is the vault's only way in.
-    @State private var soleWayIn = false
+    @State private var signOutRisk = HomeSync.SignOutRisk.none
     @State private var path: [Route] = [] // home → .chats → .thread(id)…
     // The space you actually LIVE in — stamped by opening one, mirrored from
     // lastInstanceID. nav.instanceID can additionally hold a context-only
@@ -416,7 +416,7 @@ struct RootView: View {
                                        // way into the saved spaces, the
                                        // confirmation says so (the web's guard).
                                        Task {
-                                           soleWayIn = await HomeSync.isSoleWayIn()
+                                           signOutRisk = await HomeSync.signOutRisk()
                                            confirmSignOut = true
                                        }
                                    },
@@ -450,9 +450,7 @@ struct RootView: View {
             }
         }
         .confirmationDialog(
-            soleWayIn
-                ? "This \(DeviceName.current) is the only way into your saved spaces. If you sign out, they can't be brought back. To keep them, sign in on another device and allow it from here first."
-                : "Sign out? Your spaces, messages and keys are removed from this \(DeviceName.current). Sign back in to get them back.",
+            SignOutGuard.confirmTitle(risk: signOutRisk, device: DeviceName.current),
             isPresented: $confirmSignOut, titleVisibility: .visible
         ) {
             Button("Sign Out & Clear This \(DeviceName.current)", role: .destructive) { signOut() }

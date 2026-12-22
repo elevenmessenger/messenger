@@ -17,7 +17,7 @@ struct Sidebar: View {
     // Settings button (MacHomeSignIn.signOut: final push, wipe, relaunch).
     @StateObject private var signOut = MacHomeSignIn()
     @State private var confirmSignOut = false
-    @State private var soleWayIn = false
+    @State private var signOutRisk = HomeSync.SignOutRisk.none
     // 🤖 Unlock from another device, the approving half: the app-wide inbox (a badge
     // on "…" while a request is open, and "Approve a new device…" in it).
     @ObservedObject private var approvals = MacApprovals.inbox
@@ -102,7 +102,7 @@ struct Sidebar: View {
             Task { spacesOffered = await HomeClient().features() }
         }
         .confirmationDialog(
-            MacSignOutCopy.title(soleWayIn: soleWayIn),
+            SignOutGuard.confirmTitle(risk: signOutRisk, device: "Mac"),
             isPresented: $confirmSignOut, titleVisibility: .visible
         ) {
             Button("Sign Out & Clear This Mac", role: .destructive) {
@@ -114,7 +114,7 @@ struct Sidebar: View {
             MacWaysToUnlockSheet(doors: signOut.phraseDoors) {
                 showDevices = false
                 Task {
-                    soleWayIn = await HomeSync.isSoleWayIn()
+                    signOutRisk = await HomeSync.signOutRisk()
                     confirmSignOut = true
                 }
             }
@@ -226,7 +226,7 @@ struct Sidebar: View {
                     // Look first: if this Mac is the vault's only way in,
                     // the confirmation says so.
                     Task {
-                        soleWayIn = await HomeSync.isSoleWayIn()
+                        signOutRisk = await HomeSync.signOutRisk()
                         confirmSignOut = true
                     }
                 }
