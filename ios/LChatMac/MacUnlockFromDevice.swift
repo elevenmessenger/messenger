@@ -10,6 +10,24 @@ import UserNotifications
 // behind "Other ways to unlock", and approving on a screen of its own, never
 // inline above the chat.
 
+extension SealedRecheck {
+    /// Look again when this Mac is signed in with no key: if nothing was ever
+    /// saved, or this Mac can open what is, there was no lock. On becoming
+    /// active (launch included) and from the unlock buttons.
+    func run(into app: MacAppState) async {
+        switch await run() {
+        case .fresh:
+            app.syncHome()
+        case .unlocked(let session, let contents):
+            _ = app.applyVault(contents.servers, removed: contents.removed)
+            app.syncHome()
+            await HomeSync.ensureDeviceWrap(session: session)
+        default:
+            break
+        }
+    }
+}
+
 /// The sealed ways in, wherever a locked Mac offers them (first-run card,
 /// Settings, a locked space's pane). While a request is live the exchange has
 /// the space to itself.
@@ -17,9 +35,17 @@ struct MacUnlockDoors: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
     @ObservedObject var requester: ApprovalRequester
+    @ObservedObject private var recheck = SealedRecheck.shared
     @State private var showOthers = false
 
-    private var passkeyLeads: Bool { model.sealedPasskey }
+    init(model: MacHomeSignIn, requester: ApprovalRequester) {
+        self.model = model
+        self.requester = requester
+    }
+
+    /// Nobody could look for the saved spaces: trying again leads.
+    private var retryLeads: Bool { recheck.state == .failed }
+    private var passkeyLeads: Bool { model.sealedPasskey && !retryLeads }
     /// Offer the passkey unless the vault is known to hold no passkey wrap.
     private var offersPasskey: Bool { !model.sealedOptionsKnown || model.sealedPasskey }
 
@@ -27,19 +53,38 @@ struct MacUnlockDoors: View {
         VStack(spacing: 10) {
             if requester.state.isLive {
                 panel
+            } else if recheck.state == .checking || recheck.state == .unknown {
+                ProgressView(SealedRecheck.checkingLine).controlSize(.small).font(.callout)
             } else {
-                if passkeyLeads { passkeyButton(prominent: true) } else { deviceButton(prominent: true) }
+                if retryLeads { retry } else if passkeyLeads { passkeyButton(prominent: true) } else {
+                    deviceButton(prominent: true)
+                }
                 panel // the last attempt's closing line, if any
                 if showOthers {
-                    if passkeyLeads { deviceButton(prominent: false) }
+                    if passkeyLeads || retryLeads { deviceButton(prominent: false) }
                     MacSealedPhraseDoor(model: model) // only when the account has one
                     if !passkeyLeads && offersPasskey { passkeyButton(prominent: false) }
-                } else if passkeyLeads || model.sealedPhrase || offersPasskey {
+                } else if retryLeads || passkeyLeads || model.sealedPhrase || offersPasskey {
                     Button(HomeApprovalCopy.otherWays) { showOthers = true }
                         .buttonStyle(.link)
                 }
             }
         }
+        // Say "locked" only once that's known. Runs again if the answer is
+        // dropped (another sign-in landed while looking).
+        .task(id: recheck.state == .unknown) {
+            if recheck.state == .unknown { await recheck.run(into: app) }
+        }
+    }
+
+    @ViewBuilder private var retry: some View {
+        Text(SealedRecheck.failedLine)
+            .font(.callout).foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+        Button(SealedRecheck.tryAgain) { Task { await recheck.run(into: app) } }
+            .buttonStyle(MacDoorButtonStyle(prominent: true))
+            .disabled(model.phase.busy)
     }
 
     private var panel: some View {

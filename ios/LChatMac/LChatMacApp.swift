@@ -266,6 +266,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // another Mac is exactly when a home-page change is freshest.
     func applicationDidBecomeActive(_ notification: Notification) {
         appState?.pullHome()
+        // 🤖 …and makes sure a Mac that looks locked really is (SealedRecheck).
+        if let appState, SealedRecheck.shared.isDue { Task { await SealedRecheck.shared.run(into: appState) } }
         // 🤖 …and checks for a device asking to open your spaces (the web's
         // visible-tab poll, in the Mac's terms: while Eleven is active).
         MacApprovals.refresh()

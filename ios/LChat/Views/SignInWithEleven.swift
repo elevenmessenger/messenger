@@ -534,15 +534,11 @@ final class HomeSignInModel: ObservableObject {
     private func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod,
                               into app: AppState) async -> Phase {
         HomeCeremonyProof.note(fin.proof) // 🤖 kept for adding a way in (a phrase)
-        let landing: HomeSync.AnchorLanding
-        do {
-            landing = try await HomeSync.landAnchor(token: fin.token, created: fin.created == true)
-        } catch {
-            // Signed in either way — the peek only picks the pitch.
-            adopt(HomeSession(token: fin.token), method: method)
-            return .failed("Signed in, but Eleven couldn't be reached to check your spaces — try again in a moment.")
-        }
-        adopt(landing.session, method: method)
+        // 🤖 Signed in either way. A look that failed isn't a locked account:
+        // SealedRecheck has the unlock screen say so and offer to try again.
+        let landing = try? await HomeSync.landAnchor(token: fin.token, created: fin.created == true)
+        SealedRecheck.shared.landed(landing)
+        adopt(landing?.session ?? HomeSession(token: fin.token), method: method)
         switch landing {
         case .fresh:
             // Spaces joined on this device before signing in become the
@@ -551,7 +547,7 @@ final class HomeSignInModel: ObservableObject {
             return .emptyBackup
         case .tokenOnly:
             return .emptyBackup
-        case .sealed:
+        case .sealed, nil:
             return .sealed
         case .unlocked(_, let contents):
             return mergeVault(contents, into: app)
@@ -611,7 +607,8 @@ final class HomeSignInModel: ObservableObject {
     /// An OPENED vault landing on this device — the vault-wins merge every
     /// unlocked sign-in shares (the passkey restore above, and the Apple door
     /// when the synced DEK releases). Caller adopts the session first.
-    private func mergeVault(_ contents: HomeVault.Contents, into app: AppState) -> Phase {
+    @discardableResult
+    func mergeVault(_ contents: HomeVault.Contents, into app: AppState) -> Phase {
         // Removals made on the home page win over stale device copies — apply
         // their tombstones before anything flows back up.
         app.dropTombstoned(contents.removed)

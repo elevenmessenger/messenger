@@ -598,15 +598,11 @@ final class MacHomeSignIn: ObservableObject {
     private func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod,
                               into app: MacAppState) async -> Phase {
         HomeCeremonyProof.note(fin.proof) // 🤖 kept for adding a way in (a phrase)
-        let landing: HomeSync.AnchorLanding
-        do {
-            landing = try await HomeSync.landAnchor(token: fin.token, created: fin.created == true)
-        } catch {
-            // Signed in either way — the peek only picks the pitch.
-            adopt(HomeSession(token: fin.token), method: method)
-            return .failed("Signed in, but Eleven couldn't be reached to check your spaces — try again in a moment.")
-        }
-        adopt(landing.session, method: method)
+        // 🤖 Signed in either way. A look that failed isn't a locked account:
+        // SealedRecheck has the unlock screen say so and offer to try again.
+        let landing = try? await HomeSync.landAnchor(token: fin.token, created: fin.created == true)
+        SealedRecheck.shared.landed(landing)
+        adopt(landing?.session ?? HomeSession(token: fin.token), method: method)
         switch landing {
         case .fresh:
             // Spaces joined on this Mac before signing in become the
@@ -615,7 +611,7 @@ final class MacHomeSignIn: ObservableObject {
             return .emptyBackup
         case .tokenOnly:
             return .emptyBackup
-        case .sealed:
+        case .sealed, nil:
             return .sealed
         case .unlocked(_, let contents):
             let added = app.applyVault(contents.servers, removed: contents.removed)

@@ -9,6 +9,23 @@ import SwiftUI
 // its own rather than a card in a list. Shared copy + exchange views live in
 // LChatCore (HomeApprovalCopy / HomeApprovalViews), so the Mac says the same.
 
+extension HomeSignInModel {
+    /// Look again when this device is signed in with no key (SealedRecheck):
+    /// if nothing was ever saved, or this device can open what is, there was
+    /// no lock. At launch, on coming back, and from the unlock screen.
+    func recheckSealed(into app: AppState) async {
+        switch await SealedRecheck.shared.run() {
+        case .fresh:
+            HomeSync.pushSoon(instances: app.instances)
+        case .unlocked(let session, let contents):
+            mergeVault(contents, into: app)
+            await HomeSync.ensureDeviceWrap(session: session)
+        default:
+            break
+        }
+    }
+}
+
 /// The sealed landing's ways in. A passkey leads when the vault holds a
 /// passkey wrap (one Face ID glance beats fetching another device);
 /// otherwise another device leads. While a request is live the exchange has
@@ -17,16 +34,27 @@ struct UnlockDoors<PasskeyDoor: View>: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var model: HomeSignInModel
     @ObservedObject var requester: ApprovalRequester
+    @ObservedObject private var recheck = SealedRecheck.shared
     /// SignInDoors' own passkey door (its ceremony + spinner), lead or row.
     @ViewBuilder var passkey: (_ leading: Bool) -> PasskeyDoor
     var openPhrase: () -> Void
     @State private var showOthers = false
 
-    private var passkeyLeads: Bool { model.sealedPasskey }
+    init(model: HomeSignInModel, requester: ApprovalRequester,
+         @ViewBuilder passkey: @escaping (_ leading: Bool) -> PasskeyDoor, openPhrase: @escaping () -> Void) {
+        self.model = model
+        self.requester = requester
+        self.passkey = passkey
+        self.openPhrase = openPhrase
+    }
+
+    /// Nobody could look for the saved spaces: trying again leads.
+    private var retryLeads: Bool { recheck.state == .failed }
+    private var passkeyLeads: Bool { model.sealedPasskey && !retryLeads }
     /// Offer the passkey row unless the vault is known to hold no passkey
     /// wrap — an unanswered read must never hide a way in.
     private var offersPasskey: Bool { !model.sealedOptionsKnown || model.sealedPasskey }
-    private var hasOthers: Bool { passkeyLeads || model.sealedPhrase || offersPasskey }
+    private var hasOthers: Bool { retryLeads || passkeyLeads || model.sealedPhrase || offersPasskey }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -34,14 +62,16 @@ struct UnlockDoors<PasskeyDoor: View>: View {
                 ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
                                      primaryStyle: DoorButtonStyle(prominent: true),
                                      secondaryStyle: DoorButtonStyle(prominent: false))
+            } else if recheck.state == .checking || recheck.state == .unknown {
+                ProgressView(SealedRecheck.checkingLine).font(.callout).padding(.vertical, 12)
             } else {
-                if passkeyLeads { passkey(true) } else { deviceButton(prominent: true) }
+                if retryLeads { retry } else if passkeyLeads { passkey(true) } else { deviceButton(prominent: true) }
                 // The last attempt's closing line ("said no", "timed out"…).
                 ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
                                      primaryStyle: DoorButtonStyle(prominent: true),
                                      secondaryStyle: DoorButtonStyle(prominent: false))
                 if showOthers {
-                    if passkeyLeads { deviceButton(prominent: false) }
+                    if passkeyLeads || retryLeads { deviceButton(prominent: false) }
                     if model.sealedPhrase {
                         Button(action: openPhrase) {
                             Label(PhraseCopy.t("sealed.phrase"), systemImage: "character.textbox")
@@ -57,6 +87,21 @@ struct UnlockDoors<PasskeyDoor: View>: View {
                 }
             }
         }
+        // Say "locked" only once that's known. Runs again if the answer is
+        // dropped (another sign-in landed while looking).
+        .task(id: recheck.state == .unknown) {
+            if recheck.state == .unknown { await model.recheckSealed(into: app) }
+        }
+    }
+
+    @ViewBuilder private var retry: some View {
+        Text(SealedRecheck.failedLine)
+            .font(.callout).foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+        Button(SealedRecheck.tryAgain) { Task { await model.recheckSealed(into: app) } }
+            .buttonStyle(DoorButtonStyle(prominent: true))
+            .disabled(model.phase.busy)
     }
 
     private func deviceButton(prominent: Bool) -> some View {
