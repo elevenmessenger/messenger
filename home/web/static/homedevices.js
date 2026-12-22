@@ -362,7 +362,7 @@ export function paintNewDevice({ fresh = false } = {}) {
   const nomatch = $("approve-new-nomatch");
   const cancel = $("approve-new-cancel");
   const live = ND_LIVE.has(nd.phase);
-  const words = requesterCopy(nd, { busy: ndBusyNote, stopped: ndStopped });
+  const words = requesterCopy(nd, { busy: ndBusyNote, stopped: ndStopped, home: location.host });
   box.classList.toggle("hidden", nd.phase === "idle" || nd.phase === "done" || (!words.title && !words.line && !live));
   // The phrase field, once unfolded, has the card to itself (Cancel folds
   // it); so does a live request.

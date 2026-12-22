@@ -205,12 +205,12 @@ public enum HomeApprovalCopy {
     public static let codesDontMatch = "They don't match"
     public static let otherWays = "Other ways to unlock"
 
-    /// Where else the new device might look: "Your Mac, iPad or a browser…"
-    /// on a phone; a Mac points at the phone instead.
-    static func otherDevices(deviceNoun: String) -> String {
-        deviceNoun == "Mac"
-            ? "Your iPhone, iPad or a browser where you're signed in."
-            : "Your Mac, iPad or a browser where you're signed in."
+    /// Where to go and approve it. 🤖 It names the page, because only the app
+    /// or home's list of spaces ever sees a request; a space's own chat page
+    /// in a browser never does. A phone points at the Mac and the reverse.
+    static func whereToApprove(deviceNoun: String, home: String) -> String {
+        let others = deviceNoun == "Mac" ? "iPhone or iPad" : "Mac or iPad"
+        return "Open the Eleven app on your \(others), or go to \(home) in a browser that already opens your spaces."
     }
 
     /// The new device's heading per phase ("" = none).
@@ -226,18 +226,20 @@ public enum HomeApprovalCopy {
     /// The line under it, per phase ("" = none). `stopped`: the person said
     /// the codes didn't match.
     public static func requesterLine(_ s: NewDeviceApproval, busy: Bool, deviceNoun: String,
-                                     stopped: Bool = false) -> String {
+                                     stopped: Bool = false,
+                                     home: String = HomeBase.rpID) -> String {
         switch s.phase {
         case .idle: return ""
         case .cancelled: return stopped ? "Stopped. Nothing was shared." : ""
         case .waiting:
-            return "\(otherDevices(deviceNoun: deviceNoun)) It'll ask about this \(deviceNoun)."
+            return whereToApprove(deviceNoun: deviceNoun, home: home)
+                + " Keep your list of spaces on screen there, not a chat, and it'll ask about this \(deviceNoun)."
         case .comparing:
             return s.confirmed ? "" : "Your other device is showing a code too. Check they match."
         case .claiming: return ""
         case .done: return "Unlocked. This \(deviceNoun) can open your spaces now."
         case .declined: return "Your other device said no. You can ask again."
-        case .expired: return "That request timed out. You can ask again."
+        case .expired: return "That request ran out. Open your list of spaces on your other device, then ask again."
         case .failed:
             return busy ? "Too many tries just now. Wait a minute, then ask again."
                         : "Something went wrong. You can ask again."
