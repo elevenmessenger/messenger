@@ -27,6 +27,7 @@ import (
 
 	"lchat/internal/buildinfo"
 	"lchat/internal/cli"
+	"lchat/internal/cloudreport"
 	"lchat/internal/controlapi"
 	"lchat/internal/dnsname"
 	"lchat/internal/envvar"
@@ -98,6 +99,7 @@ type server struct {
 	// (carloku.go); nil = off (no LCHAT_CARLOKU_TOKEN), controld only.
 	carloku      *carlokuClient
 	adminHash    string // sha256 of LCHAT_ADMIN_TOKEN; gates token mint/list/revoke
+	reportHash   string // of LCHAT_CLOUD_REPORT_TOKEN; reads GET /api/report and nothing else (report.go)
 	controlToken string
 	control      *http.Client // dials the control daemon's unix socket
 	baseDomain   string       // spaces land at <slug>.<baseDomain>
@@ -247,6 +249,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/admin/tokens/{id}", s.admin(s.revokeTokenHandler))
 	// The free-pool gauge (pool.go) — read-only, operator-facing.
 	mux.HandleFunc("GET /api/pool", s.admin(s.poolHandler))
+	mux.HandleFunc("GET "+cloudreport.Path, s.reportHandler) // its own token (report.go)
 	// The operator drill (drill.go): one real create past the pause.
 	mux.HandleFunc("POST /api/admin/drill/create", s.admin(s.drillCreateHandler))
 	mux.HandleFunc("POST /api/admin/drill/reap", s.admin(s.drillReapHandler))
@@ -878,6 +881,9 @@ func RunCmd(args []string) {
 	}
 	s.carlokuChannel = envvar.Or("LCHAT_CARLOKU_CHANNEL", "edge")
 	s.push = newPushRelayFromEnv()
+	if tok := os.Getenv("LCHAT_CLOUD_REPORT_TOKEN"); tok != "" {
+		s.reportHash = tokens.Hash(tok)
+	}
 	s.creationPaused = os.Getenv("LCHAT_CLOUD_CREATION_PAUSED") == "1"
 	if s.carlokuProv != nil {
 		// ops cloud carloku status reads this line (deploy/ops-cloud.sh).
