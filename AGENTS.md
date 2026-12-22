@@ -832,9 +832,12 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev install ios [id]       # Build + install + launch on a REAL iPhone, over
                                    #  the network (no cable): unlocked, trusted, same
                                    #  Wi-Fi. Device id defaults to the first paired
-                                   #  one; LCHAT_IOS_DEVICE overrides. Signing is
-                                   #  automatic — a new device must be registered
-                                   #  with the team first. "iOS <v> is not installed"
+                                   #  one; LCHAT_IOS_DEVICE overrides. Signs
+                                   #  with the App Store Connect key in the login
+                                   #  keychain (ops native store-asc-key), else
+                                   #  Xcode's own account. A new phone must be
+                                   #  registered with the team: --register does it,
+                                   #  using a yearly place. "iOS <v> is not installed"
                                    #  = point DEVELOPER_DIR at an Xcode with that
                                    #  platform.
 ./tools/dev alt [slug]             # Build + launch a side-by-side dev alt of the Mac app
