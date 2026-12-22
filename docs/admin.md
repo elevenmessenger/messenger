@@ -1,0 +1,87 @@
+# 🤖 Eleven's admin site
+
+`lchat admin run` serves the site Eleven's own operators use to see how the
+business is doing: every team, how many people use Eleven, what comes in and
+what it costs. It's for the people who run Eleven. A space's own admin uses the
+Admin app inside their space, and self-hosters don't need this at all.
+
+Code: `internal/admin`. Planned address: `admin.elevenmessenger.com`.
+
+## Why it isn't a page on home
+
+Home holds everyone's sign-ins. A page that lists every team would put a
+second, very different job in the same process, with the same database and the
+same session cookies. As its own service, a mistake in the admin can't reach a
+sign-in, and a break-in at the admin finds only what the admin can see.
+
+## What it can see, and what it can't
+
+It gets one thing: cloud's `GET /api/report` (`internal/cloudreport` has the
+exact shape).
+
+| It sees | It never sees |
+|---|---|
+| A space's address, and its name unless the name is sealed | Messages, files, group names, photos |
+| Plan, number of people, storage, last check-in | Who the people are, or who owns the space |
+| Income and running costs | Card or bank details |
+| One row of totals per day | When or how much anyone talks |
+
+The report has its own token, `LCHAT_CLOUD_REPORT_TOKEN` on cloud. It opens
+that one route. Cloud's admin token could create and delete spaces, so the
+admin site must never be given it.
+
+"Last check-in" is not activity. A space that's awake reports every day whether
+or not anyone is there.
+
+## Signing in
+
+There are no passwords or emailed codes, so there's nothing to guess or phish.
+An operator's device holds a passkey for this site, and signing in is Face ID,
+Touch ID or the screen lock. A session lasts 12 hours.
+
+**Who is allowed in** is the setting `LCHAT_ADMIN_OPERATORS`:
+
+```
+Sam Byrne <sam@example.com>, Jo Park <jo@example.com>
+```
+
+It's checked on every request. Take someone off, restart, and they're out.
+
+**Setting up a device** takes an operator link:
+
+```sh
+LCHAT_ADMIN_LINK_PRIVATE_KEY=… lchat admin operator-link --email sam@example.com
+```
+
+The link works once, for 24 hours, for someone already on the list. Run it
+again for a second device. For a lost device add `--replace`, which shuts out
+every device that person had before.
+
+Links are signed on an operator's own machine with a private key that never
+goes near the server. The server holds the public half and can only check a
+link. So nothing on the server, its settings included, can let a new person in.
+`lchat admin keygen --out <file>` makes the pair.
+
+There is no limit on sign-in attempts. A passkey can't be guessed, and a limit
+that everyone shares would let a stranger lock the operators out.
+
+## Settings
+
+| Name | What it is |
+|---|---|
+| `LCHAT_ADMIN_ORIGIN` | The site's own address, `https://…`. Passkeys are tied to it |
+| `LCHAT_ADMIN_OPERATORS` | Who's allowed in |
+| `LCHAT_ADMIN_LINK_PUBLIC_KEY` | Checks operator links. Not a secret |
+
+On Carloku, `LCHAT_SERVICE=admin` picks this service from the `lchat` binary.
+`GET /healthz` answers without a token or the database.
+
+Its database (`-db`) holds the operators' passkeys, their sessions, and used
+one-time links. If it's lost, make everyone a new link.
+
+## How the pages are built
+
+The server renders them with Go's `html/template`. The sidebar, and the tree of
+pages on a phone, are Fiesta's (`web/static/fiesta`: release 2.3.0, unedited,
+MPL-2.0, licence beside it). Eleven's colours are in `web/static/admin.css`. To
+update Fiesta, replace those files with a newer release's.

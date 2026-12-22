@@ -1,0 +1,18 @@
+/* 🤖 Eleven's colours on Fiesta's shell, and the admin's own pieces. */
+:root {
+  --rst-bg: light-dark(#f6f7fb, #15171c); --rst-surface: light-dark(#ffffff, #1d2026); --rst-surface-2: light-dark(#eef0f6, #2a2e38);
+  --rst-line: light-dark(#e2e5ee, #30343e); --rst-text: light-dark(#1c2333, #e7e9f0); --rst-text-muted: light-dark(#5a6170, #a3aabb);
+  --rst-accent: light-dark(#4555df, #98a4ff); --rst-accent-soft: light-dark(#efeefe, #262948);
+  --rst-accent-fill: #5060ea; --rst-accent-fill-hover: #4555df; --rst-accent-fill-edge: #3d4cc9; --rst-accent-fill-edge-hover: #3543b5;
+  --rst-radius: 12px; --rst-radius-sm: 9px;
+}
+.brand { width: 26px; height: 26px; border-radius: 7px; vertical-align: -7px; margin-inline-end: 9px; }
+
+/* Signing in, and setting up a device */
+.door { min-height: 100dvh; margin: 0; display: grid; place-items: center; }
+.door main { width: min(22rem, 100% - 3rem); text-align: center; padding-block: 2rem; }
+.door img { border-radius: 16px; }
+.door h1 { font-size: 1.5rem; margin: 18px 0; overflow-wrap: anywhere; }
+.door p { color: var(--rst-text-muted); margin: 0 0 20px; }
+.door [rst-btn] { width: 100%; justify-content: center; }
+.door #said { margin: 16px 0 0; min-height: 1.5em; color: var(--rst-text); }
