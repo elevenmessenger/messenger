@@ -5,15 +5,15 @@
 // offer (homecombine.js).
 //
 // Eager: home.js's door returns land in these steps.
-import { kekFromPRF, wrapDEK } from "/static/crypto.js";
 import { apiJSON, runRegister } from "/static/backup-core.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { t as pt } from "/static/phrasecopy.js";
 import {
-  dekKey, passkeyAddBegin, passkeyFlavour, setCombine, setPasskeyAddBegin, setPendingIntent, vault,
+  passkeyAddBegin, passkeyFlavour, setCombine, setPasskeyAddBegin, setPendingIntent,
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 import { devicesStatus } from "/static/homedevices.js";
+import { passkeyUsed } from "/static/homepasskeyentry.js";
 import { canMakePhrase, leavePasskeyStep } from "/static/homephrase.js";
 import {
   backToMethodsList, ceremonyProof, emailStepStatus, freshProof, labelNewEmail, noteProof,
@@ -223,14 +223,9 @@ export async function addPasskeyCeremony() {
     // now; 🤖 an unsaved one (a fresh account, no space yet — an empty
     // vault save would trip the creation-eligibility gate, see
     // createPasskey) carries the wrap to its first enrolment via the
-    // pending stash. Sealed tabs skip it: identity-only is still a real way
-    // in under the anchor model.
-    if (dekKey && vault && reg.prf) {
-      try {
-        const kek = await kekFromPRF(reg.prf);
-        await verbs.addKeyEntry(reg.credId, await wrapDEK(dekKey, kek));
-      } catch { /* the passkey works for sign-in; the wrap can land later */ }
-    }
+    // pending stash. 🤖 A sealed tab, or a save that doesn't get through,
+    // holds on until the list next shows (homepasskeyentry.js).
+    await passkeyUsed(reg);
     if (passkeyFlavour === "unlock") { leavePasskeyStep(); devicesStatus("Added — it opens your spaces.", "ok"); return; }
     backToMethodsList("Passkey added — one tap next time on this device.", "ok");
   } catch (e) {

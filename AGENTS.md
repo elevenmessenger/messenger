@@ -298,6 +298,9 @@ Frontend module layout:
 - 🤖 `home/web/static/wayin.js` + `homewayin.js` — "Make sure you can always
   get back in": when a save owes the person a second key (pure, tested), and
   the step's screens (lazy). Words: `lockoutcopy.js`, shared with the apps.
+- 🤖 `home/web/static/passkeyentry.js` + `homepasskeyentry.js` — a passkey used
+  on the page gets its own key to the saved list if it has none (rules pure and
+  tested), at once or when the list next opens. Its derived key stays in memory.
 - 🤖 `home/web/static/lockedscreen.js` — the locked list as one message, one
   button and one quiet link, and what the sheet behind the link lists (pure,
   tested; `homedevices.js` paints it). Natively `LockedScreen.swift` +

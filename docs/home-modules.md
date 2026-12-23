@@ -256,4 +256,5 @@ gzips, so compare decoded sizes.) A reload re-downloaded all 592 KB until
 every render) and `homewayin.js` with `lockoutcopy.js` (lazy: the sign-up step's
 screens and words, fetched only when a second way in is owed). In the same shape,
 `lockedout.js` (eager, pure) and `homelockedout.js` (lazy: "I don't have another
-device" and Start fresh, fetched on the first tap).
+device" and Start fresh, fetched on the first tap). `passkeyentry.js` (pure) and
+`homepasskeyentry.js` are both eager: `showVault` calls the second on every render.

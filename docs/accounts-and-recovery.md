@@ -228,6 +228,19 @@ work this way (the keychain-held DEK).
   `VaultKeysVectorTests.swift` (the native write paths — `sealRawObject`
   and, since this change, the typed `seal` — keep web device wraps and
   labels).
+- 🤖 **A passkey's own entry, on the web.** A passkey can be on the account with
+  no entry in the header: added while the list was locked, or while home was out
+  of reach, or left out when two accounts were combined or the list was started
+  fresh. It then signs the person in and leaves them locked out. So every passkey
+  ceremony on the home page hands its PRF result to `homepasskeyentry.js`, which
+  adds the missing entry while the list is open. If the list is locked, the
+  derived key (a non-extractable `CryptoKey`) waits in that page's memory until
+  something else opens it. Neither the PRF output nor the derived key is stored
+  or sent. An entry that exists is never replaced, even when this passkey can't
+  open it here: some password managers derive a different key in each app, and
+  the entry may be right for another one. The passkey must still be on the
+  account, checked before the save and again after it (`passkeyentry.js`). The
+  native apps don't do this yet. `/enroll` and `/restore` don't either.
 - **Flows.** A fresh account through any door mints its DEK in the browser
   and wraps it to that browser; the first space enrolment saves the blob
   with no ceremony (blob-existence stays the creation-eligibility gate). An
