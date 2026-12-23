@@ -20,18 +20,25 @@ public struct ApprovalScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View
     let primaryStyle: Primary
     let secondaryStyle: Secondary
     let fixed: Bool
+    /// The Mac's window: the person pressed Tab in it. Until then no button can
+    /// have the focus; left alone, macOS picks one by itself.
+    let keyboard: Bool
     let onClose: () -> Void
     /// Allow has waited long enough to count (ApprovalInbox.allowWait).
     @State private var allowReady = false
     @AccessibilityFocusState private var codeFocused: Bool
+    @FocusState private var choice: Choice?
+    private enum Choice { case primary, secondary }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(inbox: ApprovalInbox, primaryStyle: Primary, secondaryStyle: Secondary, fixed: Bool = false,
-                onClose: @escaping () -> Void) {
+                keyboard: Bool = true, onClose: @escaping () -> Void) {
         self.inbox = inbox
         self.primaryStyle = primaryStyle
         self.secondaryStyle = secondaryStyle
         self.fixed = fixed
+        self.keyboard = keyboard
         self.onClose = onClose
     }
 
@@ -43,6 +50,7 @@ public struct ApprovalScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View
         }
         .frame(maxWidth: 420)
         .frame(maxWidth: .infinity)
+        .readableColors()
         .task {
             await inbox.checkInbox()
             await inbox.review()
@@ -52,6 +60,13 @@ public struct ApprovalScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View
         .onChange(of: inbox.pending) { _, p in
             if p != nil { Task { await inbox.review() } }
         }
+        #if os(macOS)
+        .onChange(of: keyboard) { _, on in
+            guard on else { return }
+            let top: Choice = inbox.hasRequest && !view.primary.isEmpty ? .primary : .secondary
+            Task { choice = top } // once the buttons can take it
+        }
+        #endif
         // Reopened on a code that was already up: Allow waits again.
         .onAppear { if inbox.state.phase == .comparing { inbox.codeAppeared() } }
         .task(id: inbox.state.phase) {
@@ -74,10 +89,14 @@ public struct ApprovalScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View
         }
     }
 
+    private var view: HomeApprovalCopy.ApproverView {
+        HomeApprovalCopy.approverView(inbox.state, askedAgain: inbox.newer != nil)
+    }
+
     @ViewBuilder private var exchange: some View {
         let s = inbox.state
-        let v = HomeApprovalCopy.approverView(s, askedAgain: inbox.newer != nil)
-        icon(for: s.phase)
+        let v = view
+        if !typeSize.isAccessibilitySize { icon(for: s.phase) } // the room is for the words
         heading(v.title)
         if !v.note.isEmpty { note(v.note) }
         if fixed { Spacer(minLength: 0) }
@@ -85,7 +104,9 @@ public struct ApprovalScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View
             VStack(spacing: 2) {
                 Text(v.caption)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 ApprovalCodeText(code: s.code)
                     .accessibilityFocused($codeFocused)
             }
@@ -94,12 +115,12 @@ public struct ApprovalScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View
         if [.idle, .contributing, .revealing, .approving].contains(s.phase) {
             VStack(spacing: 8) {
                 if reduceMotion {
-                    Image(systemName: "ellipsis").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Image(systemName: "ellipsis").foregroundStyle(.quiet).accessibilityHidden(true)
                 } else {
                     ProgressView().accessibilityHidden(s.phase != .approving)
                 }
                 if s.phase != .approving {
-                    Text(HomeApprovalCopy.gettingCode).font(.footnote).foregroundStyle(.secondary)
+                    Text(HomeApprovalCopy.gettingCode).font(.footnote).foregroundStyle(.quiet)
                 }
             }
             .padding(.top, fixed ? 0 : 8)
@@ -107,20 +128,20 @@ public struct ApprovalScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View
         if !v.footnote.isEmpty {
             Text(v.footnote)
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.quiet)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: fixed ? 0 : 12)
         VStack(spacing: fixed ? 8 : 10) {
             if !v.primary.isEmpty {
-                button(v.primary, primaryStyle) {
+                button(v.primary, primaryStyle, .primary) {
                     if s.phase == .expired { inbox.showNewer() } else { Task { await inbox.approve() } }
                 }
                 .opacity(s.phase == .comparing && !allowReady ? 0.55 : 1)
             }
             if !v.secondary.isEmpty {
-                button(v.secondary, secondaryStyle) {
+                button(v.secondary, secondaryStyle, .secondary) {
                     if s.isActive || s.phase == .idle { inbox.decline() } else { onClose() }
                 }
             }
@@ -128,12 +149,12 @@ public struct ApprovalScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View
     }
 
     @ViewBuilder private var nothing: some View {
-        icon(for: .idle)
+        if !typeSize.isAccessibilitySize { icon(for: .idle) }
         heading(HomeApprovalCopy.nothingAsking)
         note(HomeApprovalCopy.nothingAskingNote)
         if fixed {
             Spacer(minLength: 0)
-            button("Close", secondaryStyle, onClose)
+            button("Close", secondaryStyle, .secondary, onClose)
         }
     }
 
@@ -149,20 +170,34 @@ public struct ApprovalScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View
     private func note(_ text: String) -> some View {
         Text(text)
             .font(.callout)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.quiet)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func button<S: ButtonStyle>(_ title: String, _ style: S, _ act: @escaping () -> Void) -> some View {
-        Button(title, action: act)
-            .buttonStyle(style)
-            #if os(macOS)
-            // Tab reaches it whatever "Keyboard navigation" is set to: it's the
-            // only way to answer without a pointer, and Return never does.
-            .focusable(interactions: .edit)
-            .onKeyPress(.space) { act(); return .handled }
-            #endif
+    private func button<S: ButtonStyle>(_ title: String, _ style: S, _ which: Choice,
+                                        _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Text(title)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(style)
+        #if os(macOS)
+        // Tab reaches it whatever "Keyboard navigation" is set to: it's the
+        // only way to answer without a pointer, and Return never does.
+        .focusable(keyboard, interactions: .edit)
+        .focused($choice, equals: which)
+        // Drawn here, so it's certain to show on a button that draws itself.
+        .focusEffectDisabled()
+        .overlay {
+            if choice == which {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(ReadableColor.accentText, lineWidth: 2.5).padding(-4)
+            }
+        }
+        .onKeyPress(.space) { act(); return .handled }
+        #endif
     }
 
     private func icon(for phase: ApproverApproval.Phase) -> some View {

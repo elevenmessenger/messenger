@@ -6,18 +6,22 @@ import Foundation
 /// that answers as soon as this one joins. An ended request is a 404. Also in
 /// the Mac's ApprovalWindowTests (project.yml).
 final class FakeApprovalRelay: URLProtocol, @unchecked Sendable {
-    private struct Request { let pub: Data, nonce: Data, label: String, created: Int; var sealed: String? }
+    private struct Request { let pub: Data, nonce: Data, label: String, created: Int, wrong: Bool; var sealed: String? }
     private static let lock = NSLock()
     nonisolated(unsafe) private static var requests: [String: Request] = [:]
     nonisolated(unsafe) private static var asked = 0
     nonisolated(unsafe) private static var held = false
 
-    static func reset() { lock.withLock { requests = [:]; held = false } }
-    static func ask(_ id: String, label: String = "") {
+    nonisolated(unsafe) private static var vault = Data()
+
+    /// `vault`: the account's saved list, which Allow checks its key against.
+    static func reset(vault: Data = Data()) { lock.withLock { requests = [:]; held = false; self.vault = vault } }
+    /// `wrong`: what it shows later isn't what it first said it would.
+    static func ask(_ id: String, label: String = "", wrong: Bool = false) {
         lock.withLock {
             asked += 1
             requests[id] = Request(pub: P256.KeyAgreement.PrivateKey().publicKey.x963Representation,
-                                   nonce: ApprovalRequester.random32(), label: label, created: asked)
+                                   nonce: ApprovalRequester.random32(), label: label, created: asked, wrong: wrong)
         }
     }
     static func end(_ id: String) { _ = lock.withLock { requests.removeValue(forKey: id) } }
@@ -32,7 +36,7 @@ final class FakeApprovalRelay: URLProtocol, @unchecked Sendable {
             guard let id = path.first else {
                 return (200, ["approvals": requests.filter { $0.value.sealed == nil }.map { id, r in
                     ["id": id, "state": "waiting", "created": r.created,
-                     "commit": HomeApproval.commit(pubN: r.pub, nonceN: r.nonce).base64urlEncodedString()] as [String: Any]
+                     "commit": HomeApproval.commit(pubN: r.pub, nonceN: r.wrong ? r.pub : r.nonce).base64urlEncodedString()] as [String: Any]
                 }])
             }
             guard let r = requests[id] else { return (404, [:]) }
@@ -57,12 +61,16 @@ final class FakeApprovalRelay: URLProtocol, @unchecked Sendable {
             while case let n = stream.read(&chunk, maxLength: chunk.count), n > 0 { sent.append(contentsOf: chunk[..<n]) }
             stream.close()
         }
+        if request.url!.path == "/api/blob" { return reply(200, Self.lock.withLock { Self.vault }) }
         let path = request.url!.pathComponents.drop { $0 != "approvals" }.dropFirst()
         let (status, body) = Self.answer(request.httpMethod ?? "GET", Array(path),
                                          (try? JSONDecoder().decode([String: String].self, from: sent)) ?? [:])
+        reply(status, try! JSONSerialization.data(withJSONObject: body))
+    }
+    private func reply(_ status: Int, _ body: Data) {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
                                                               headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

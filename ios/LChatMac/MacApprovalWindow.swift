@@ -89,7 +89,7 @@ final class MacApprovalWindow: NSObject, NSWindowDelegate {
         panel.level = .normal
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .participatesInCycle]
         panel.delegate = self
-        let content = FirstClickView(rootView: MacApprovalContent(inbox: inbox, close: { [weak panel] in panel?.close() }))
+        let content = FirstClickView(rootView: MacApprovalContent(inbox: inbox, keys: panel.keys, close: { [weak panel] in panel?.close() }))
         content.safeAreaRegions = [] // the title bar is clear; the layout already leaves its height
         panel.contentView = content
         return panel
@@ -121,15 +121,22 @@ final class MacApprovalWindow: NSObject, NSWindowDelegate {
 
 /// Holds the keyboard rules, so they stand whatever the screen inside does.
 final class ApprovalPanel: NSPanel {
-    /// The person pressed Tab here: they mean to use the keyboard.
-    var tabbed = false
+    final class Keys: ObservableObject { @Published var on = false }
+    /// On once the person pressed Tab here: they mean to use the keyboard.
+    let keys = Keys()
+    var tabbed: Bool {
+        get { keys.on }
+        set { if keys.on != newValue { keys.on = newValue } }
+    }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) {
             switch event.keyCode {
-            case 48: tabbed = true                    // Tab
+            case 48 where !tabbed:                    // the first Tab
+                tabbed = true                         // …the screen selects its top button
+                return
             case 36, 76: return                       // Return, Enter
             case 49 where !tabbed: return             // Space
             default: break
@@ -149,11 +156,13 @@ private final class FirstClickView<Content: View>: NSHostingView<Content> {
 
 struct MacApprovalContent: View {
     @ObservedObject var inbox: ApprovalInbox
+    @ObservedObject var keys: ApprovalPanel.Keys
     let close: () -> Void
 
     var body: some View {
         ApprovalScreen(inbox: inbox, primaryStyle: MacDoorButtonStyle(prominent: true),
-                       secondaryStyle: MacDoorButtonStyle(prominent: false), fixed: true, onClose: close)
+                       secondaryStyle: MacDoorButtonStyle(prominent: false), fixed: true,
+                       keyboard: keys.on, onClose: close)
             .padding(EdgeInsets(top: 34, leading: 24, bottom: 20, trailing: 24))
             .frame(width: MacApprovalWindow.size.width, height: MacApprovalWindow.size.height)
             .background(Color(nsColor: .windowBackgroundColor))

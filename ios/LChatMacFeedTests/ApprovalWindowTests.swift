@@ -18,8 +18,9 @@ final class ApprovalWindowTests: MacScreenTestCase {
     override func setUp() async throws {
         XCTAssertTrue(Bundle.main.bundleIdentifier?.hasSuffix(".feedtest") == true, "never over a real sign-in")
         Keychain.testItems = [:]
-        HomeSessionStore.save(HomeSession(token: "token", credentialID: "x", dek: SymmetricKey(size: .bits256)))
-        FakeApprovalRelay.reset()
+        let key = SymmetricKey(size: .bits256)
+        HomeSessionStore.save(HomeSession(token: "token", credentialID: "x", dek: key))
+        FakeApprovalRelay.reset(vault: try HomeVault.sealRawObject(["v": 1, "servers": []], keys: ["x": "x"], dek: key))
         URLProtocol.registerClass(FakeApprovalRelay.self)
         // Someone in the middle of a message.
         typing = NSWindow(contentRect: NSRect(x: -4000, y: 200, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
@@ -42,8 +43,8 @@ final class ApprovalWindowTests: MacScreenTestCase {
         URLProtocol.unregisterClass(FakeApprovalRelay.self)
     }
 
-    private func arrive(_ id: String = "one", label: String = "Eleven on iPhone") async {
-        FakeApprovalRelay.ask(id, label: label)
+    private func arrive(_ id: String = "one", label: String = "Eleven on iPhone", wrong: Bool = false) async {
+        FakeApprovalRelay.ask(id, label: label, wrong: wrong)
         await inbox.checkInbox()
         await until { self.approvals.panel?.isVisible == true }
         window = approvals.panel
@@ -51,6 +52,12 @@ final class ApprovalWindowTests: MacScreenTestCase {
     private func until(_ ok: () -> Bool, line: UInt = #line) async {
         for _ in 0..<100 where !ok() { await pause(0.05) }
         XCTAssertTrue(ok(), line: line)
+    }
+    /// The words on whatever has the keyboard's focus.
+    private func selected() -> String {
+        var v: CFTypeRef?
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXFocusedUIElementAttribute as CFString, &v)
+        return v.flatMap { v in items().first { CFEqual($0.element, v) }?.words } ?? ""
     }
     private func key(_ code: UInt16, _ chars: String) async {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
@@ -78,13 +85,19 @@ final class ApprovalWindowTests: MacScreenTestCase {
         await until { self.approvals.panel!.isKeyWindow }
         for _ in 0..<3 { await key(36, "\r"); await key(76, "\u{3}"); await key(49, " ") }
         XCTAssertEqual(inbox.state.phase, .comparing, "Return and Space do nothing until Tab")
+        XCTAssertFalse(["Allow", "Not me"].contains(selected()), "nothing is selected until Tab: \(selected())")
         await key(48, "\t")
+        XCTAssertEqual(selected(), "Allow", "Tab starts at the top")
+        picture("approve-tab")
         await key(36, "\r")
         XCTAssertEqual(inbox.state.phase, .comparing, "Return never allows, even on the button")
+        XCTAssertTrue(approvals.panel!.isKeyWindow, "another app took the keyboard: run this one by itself")
+        await key(48, "\t")
+        XCTAssertEqual(selected(), "Not me")
+        await key(48, "\t")
+        XCTAssertEqual(selected(), "Allow")
         await key(49, " ")
-        await pause(0.3)
-        XCTAssertNotEqual(inbox.state.phase, .comparing, "Tab, then Space, answers")
-        XCTAssertNotEqual(inbox.state.phase, .declined, "Tab lands on Allow first")
+        await until { self.inbox.state.phase == .done }
     }
 
     func testAClickAnswersAndStillLeavesTheKeyboardAlone() async throws {
@@ -175,6 +188,19 @@ final class ApprovalWindowTests: MacScreenTestCase {
             approvals.open()
             await state("none", ["Close"])
             approvals.panel!.close()
+            await pause(0.2)
+            await arrive("wrong-\(n)", wrong: true)
+            await see("Don't allow this request")
+            await state("refused", ["Close"])
+            await press("Close")
+            await pause(0.2)
+            await arrive("last-\(n)")
+            await see("Code ")
+            await pause(0.9)
+            await press("Allow")
+            await see("That iPhone can open your spaces now.")
+            await state("done", ["Close"])
+            await until { !self.approvals.panel!.isVisible } // says it, then goes by itself
             await pause(0.2)
         }
     }

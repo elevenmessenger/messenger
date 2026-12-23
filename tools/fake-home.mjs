@@ -12,21 +12,29 @@
 //            no       …and says no
 //            offline  every call is cut off
 //            ended    home no longer knows this sign-in
+//
+// The other half: a phone signed in as "both.wait" and holding KEY can let a
+// device in, and a test plays that device:
+//   POST /test/ask      asks. ?slow: its code waits for /test/answer.
+//                       ?wrong: it isn't the device it said it was.
+//   POST /test/answer   the slow one's code is ready
+//   POST /test/end      every request runs out
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
-import { newApprovalKeys, wrapForNewDevice } from "../home/web/static/approvals.js";
-import { generateDEK, sealBlob } from "../home/web/static/crypto.js";
+import { commitFor, newApprovalKeys, openHandover, sealLabel, wrapForNewDevice } from "../home/web/static/approvals.js";
+import { exportDEK, importDEK, sealBlob } from "../home/web/static/crypto.js";
 import { derivePhrase, wrapDEKForPhrase } from "../home/web/static/phrase.js";
 
 export const PHRASE = "correct-horse-battery-staple-orbit-velvet-lantern";
+export const KEY = "A".repeat(43); // 32 zero bytes: a made-up account's
 const KEY_ID = "credAAAAAAAAAAAAAAAA", DEVICE = "device/" + "A".repeat(22);
 
 export async function fakeHome(port = 0) {
-  const dek = await generateDEK();
+  const dek = await importDEK(KEY);
   const kek = (await derivePhrase(PHRASE)).kek;
   const wrap = { [KEY_ID]: "x", [DEVICE]: "x", "phrase/v1": await wrapDEKForPhrase(dek, kek) };
   const has = { key: [KEY_ID, "phrase/v1", DEVICE], both: ["phrase/v1", DEVICE], device: [DEVICE], phrase: ["phrase/v1"], unread: [DEVICE] };
-  const requests = new Map();
+  const requests = new Map(), asks = new Map();
   let asked = 0;
 
   const server = createServer(async (req, res) => {
@@ -34,7 +42,13 @@ export async function fakeHome(port = 0) {
     for await (const c of req) body += c;
     const send = (status, out, headers = {}) => { res.writeHead(status, { "Content-Type": "application/json", ...headers }); res.end(Buffer.isBuffer(out) ? out : JSON.stringify(out ?? {})); };
     const [account, answer] = (req.headers.authorization || "").replace("Bearer ", "").split(".");
-    const path = new URL(req.url, "http://x").pathname;
+    const { pathname: path, searchParams: how } = new URL(req.url, "http://x");
+    if (path === "/test/ask") {
+      asks.set("n" + ++asked, { keys: await newApprovalKeys(), created: asked, slow: how.has("slow"), wrong: how.has("wrong") });
+      return send(200, {});
+    }
+    if (path === "/test/answer") { for (const a of asks.values()) a.slow = false; return send(200, {}); }
+    if (path === "/test/end") { asks.clear(); return send(200, {}); }
     if (path === "/api/features") return send(200, {});
     if (!has[account]) return send(404, {});
     if (answer === "offline") return req.socket.destroy();
@@ -55,7 +69,25 @@ export async function fakeHome(port = 0) {
       requests.set(id, { keys: await newApprovalKeys(), at: Date.now() });
       return send(200, { id });
     }
+    if (path === "/api/approvals") {
+      const approvals = await Promise.all([...asks].filter(([, a]) => !a.pubA).map(async ([id, a]) => ({
+        id, state: "waiting", created: a.created,
+        commit: await commitFor(a.keys.pub, a.wrong ? a.keys.pub : a.keys.nonce),
+      })));
+      return send(200, { approvals });
+    }
     const [, id, step] = path.match(/^\/api\/approvals\/([^/]+)(?:\/(\w+))?$/) || [];
+    const a = asks.get(id);
+    if (a) {
+      if (req.method === "DELETE") { asks.delete(id); return send(204); }
+      if (step === "contribute") { a.pubA = JSON.parse(body).pub; return send(200, {}); }
+      if (step === "approve") { // only the real key, wrapped for this device, will do
+        const got = await openHandover(JSON.parse(body).wrap, a.keys.priv, a.pubA).then(exportDEK).catch(() => "");
+        return send(got === KEY ? 200 : 400, {});
+      }
+      if (a.slow) return send(200, { state: "contributed" });
+      return send(200, { state: "revealed", label: await sealLabel("Eleven on iPad", a.pubA), pub_n: a.keys.pub, nonce_n: a.keys.nonce });
+    }
     const r = requests.get(id);
     if (!r) return send(404, {});
     if (req.method === "DELETE") { requests.delete(id); return send(204); }

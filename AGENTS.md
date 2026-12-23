@@ -871,7 +871,7 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  Includes the perf GATES (docs/performance.md).
 ./tools/dev test iosfeed [T…]      # iPhone feed tests (ios/LChatFeedTests): the real
                                    #  StockChatFeed in a simulator over a fake model.
-./tools/dev test locked [ios|mac]  # The locked screens over a fake home (tools/fake-home.mjs):
+./tools/dev test locked [ios|mac]  # The locked + approval screens over a fake home (tools/fake-home.mjs):
                                    #  taps + Apple's accessibility audit in a simulator,
                                    #  an off-screen window on the Mac. LCHAT_SHOTS=<folder>
                                    #  keeps a picture of each.

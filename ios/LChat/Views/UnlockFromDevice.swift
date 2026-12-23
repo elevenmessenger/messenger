@@ -209,14 +209,19 @@ struct ApproveDeviceSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                ApprovalScreen(inbox: inbox,
-                               primaryStyle: DoorButtonStyle(prominent: true),
-                               secondaryStyle: DoorButtonStyle(prominent: false),
-                               onClose: { inbox.close() })
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 16)
-                    .containerRelativeFrame(.vertical, alignment: .center) { h, _ in max(h - 32, 0) }
+            GeometryReader { geo in
+                ScrollView {
+                    ApprovalScreen(inbox: inbox,
+                                   primaryStyle: DoorButtonStyle(prominent: true),
+                                   secondaryStyle: DoorButtonStyle(prominent: false),
+                                   onClose: { inbox.close() })
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 16)
+                        // At least the sheet's height, never at most: the
+                        // largest text scrolls rather than being cut off.
+                        .frame(minHeight: geo.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

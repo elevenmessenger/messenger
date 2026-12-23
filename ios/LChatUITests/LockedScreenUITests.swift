@@ -4,64 +4,7 @@ import XCTest
 // against tools/fake-home.mjs: real taps, Apple's own accessibility audit on
 // every screen, and a picture of each. Run through `./tools/dev test locked`,
 // which starts the fake home; without it these skip.
-final class LockedScreenUITests: XCTestCase {
-    private var app: XCUIApplication!
-    /// "light", "dark" or "largest" (text).
-    private var look = "light"
-
-    override func setUpWithError() throws {
-        continueAfterFailure = false
-        try XCTSkipIf(home.isEmpty, "Run ./tools/dev test locked.")
-    }
-
-    private var home: String { ProcessInfo.processInfo.environment["FAKE_HOME"] ?? "" }
-
-    private func launch(_ token: String) {
-        app = XCUIApplication()
-        app.launchEnvironment["LCHAT_HOME_BASE"] = home
-        app.launchEnvironment["LCHAT_TEST_HOME_TOKEN"] = token
-        if look == "largest" {
-            app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        }
-        // Not XCUIDevice.appearance: setting it never comes back on a busy Mac.
-        if look == "dark" { app.launchEnvironment["LCHAT_TEST_DARK"] = "1" }
-        app.launch()
-    }
-
-    private func see(_ text: String, _ timeout: TimeInterval = 15, line: UInt = #line) {
-        let found = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
-        XCTAssertTrue(found.waitForExistence(timeout: timeout), "never saw “\(text)”", line: line)
-    }
-    private func button(_ label: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
-
-    /// Every screen: only these things to press, each at least 44 points tall,
-    /// nothing cut off, and a picture.
-    private func check(_ name: String, buttons: [String], line: UInt = #line) throws {
-        for label in buttons {
-            let b = button(label)
-            XCTAssertTrue(b.waitForExistence(timeout: 10), "\(name): no “\(label)”", line: line)
-            // The bar's own Close draws smaller than it takes taps, as every sheet's does.
-            if b.isHittable, label != "Close" { XCTAssertGreaterThanOrEqual(b.frame.height, 43.9, "\(name): “\(label)”", line: line) }
-        }
-        // Not this screen's: the keyboard's own keys, and what's behind the sheet.
-        var others = app.keyboards.buttons.allElementsBoundByIndex.map(\.label) + ["Dictate", "Passwords"]
-        if app.navigationBars["Other ways in"].exists {
-            others += ["Unlock from another device", "Use your sign-in phrase", "Use your phrase or another way", "I’ve lost my phrase"].filter { !buttons.contains($0) }
-        }
-        let have = app.buttons.allElementsBoundByIndex.map(\.label).filter { !others.contains($0) }
-        XCTAssertEqual(have.count, buttons.count, "\(name): \(have)", line: line)
-        Thread.sleep(forTimeInterval: 0.4) // the button's fade, the sheet's slide
-        let png = XCUIScreen.main.screenshot().pngRepresentation
-        if let dir = ProcessInfo.processInfo.environment["SHOTS"] {
-            try png.write(to: URL(fileURLWithPath: dir).appending(path: "ios-\(name)-\(look).png"))
-        }
-        try app.performAccessibilityAudit(for: [.textClipped, .sufficientElementDescription, .trait, .elementDetection]) { issue in
-            print("AUDIT \(name) \(self.look): \(issue.compactDescription) \(issue.element?.label ?? "")")
-            // A one-line field scrolls what doesn't fit; the audit calls that clipped.
-            return issue.auditType == .textClipped && [.textField, .secureTextField].contains(issue.element?.elementType)
-        }
-    }
-
+final class LockedScreenUITests: FakeHomeTestCase {
     private func everyScreen() throws {
         launch("both.wait")
         see("Your spaces are locked on this iPhone.")

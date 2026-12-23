@@ -491,7 +491,8 @@ asks again, the screen says "The device asked again." and offers the new code.
 **The Mac window** (`MacApprovalWindow.swift`, mockup 12) comes up while the
 person is doing something else, so it takes nothing from them. It never takes
 the keyboard by arriving or by a click. Return never allows, and Space does only
-after Tab has been pressed in that window. Closing it isn't an answer. VoiceOver
+after Tab has been pressed in that window; until then no button there can have
+the focus, and the first Tab starts at the top one. Closing it isn't an answer. VoiceOver
 is told the question and then the code, since the window has no focus to move.
 While Eleven is behind other apps only the notification shows, and the window
 waits until the person comes back. `ApprovalWindowTests` holds all of this.

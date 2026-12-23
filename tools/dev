@@ -603,7 +603,7 @@ const commands = {
       const r = spawnSync("xcodebuild", [
         "-project", path.join(IOS_DIR, "LChat.xcodeproj"), "-scheme", "LChat", "-jobs", "4",
         "-destination", `platform=iOS Simulator,id=${device.udid}`, "-parallel-testing-enabled", "NO",
-        "-derivedDataPath", path.join(IOS_DIR, "build-iosfeed"), "-only-testing:LChatUITests/LockedScreenUITests", "test",
+        "-derivedDataPath", path.join(IOS_DIR, "build-iosfeed"), "-only-testing:LChatUITests/LockedScreenUITests", "-only-testing:LChatUITests/ApprovalSheetUITests", "test",
       ], { cwd: IOS_DIR, encoding: "utf8", env: { ...goEnv(), TEST_RUNNER_FAKE_HOME: url, ...shots }, maxBuffer: 256 * 1024 * 1024 });
       console.log(r.stdout.split("\n").filter((l) => /error:|^AUDIT|Test Case.*(passed|failed)/.test(l)).join("\n"));
       if (r.status !== 0) process.exit(r.status ?? 1);
