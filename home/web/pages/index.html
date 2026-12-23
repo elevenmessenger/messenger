@@ -222,6 +222,7 @@
   .unlock-card p { margin: 0 0 10px; }
   .unlock-card .actions { gap: 8px; }
   #devices { text-align: center; }
+  #key-fix-status:not(:empty), #wu-pm-status:not(:empty) { margin-bottom: 14px; }
   #devices .devices-foot { margin-top: 14px; }
   /* 🤖 Approve from a device you already use: both screens show the same
      6-digit code, big and monospaced so it's easy to compare at a glance. */
@@ -428,7 +429,7 @@
      Remove (removal arms to an inline are-you-sure, never a browser
      confirm()). List left-aligned like the spaces list; the steps centre
      their titles like the other card steps. */
-  #methods, #methods-confirm, #methods-email, #methods-passkey, #methods-combine { text-align: center; }
+  #methods, #methods-confirm, #methods-email, #methods-passkey, #methods-combine, #key-fix { text-align: center; }
   ul.methods { list-style: none; margin: 0 0 14px; padding: 0; text-align: left; }
   ul.methods li { display: flex; align-items: center; gap: 8px; padding: 7px 6px; border-radius: 10px; }
   ul.methods .method-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -1375,6 +1376,7 @@
     <section class="wu-group hidden" id="wu-pm" aria-labelledby="wu-pm-h">
       <h3 id="wu-pm-h">In your password manager</h3>
       <div id="wu-pm-list"></div>
+      <p class="status" id="wu-pm-status" role="status"></p>
     </section>
     <section class="wu-group" id="wu-phrase" aria-labelledby="wu-phrase-h">
       <h3 id="wu-phrase-h">Phrase</h3>
@@ -1505,6 +1507,19 @@
         <button id="noprf-make" type="button">Make a phrase</button>
         <button id="noprf-later" class="passkey-link" type="button">Not now</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 🤖 "Fix this" on a saved key that only signs in: one use of it here, and
+       it opens the list too (homekeyfix.js, mockup 13). Words: lockoutcopy.js. -->
+  <div id="key-fix" class="hidden screen">
+    <button id="key-fix-back" class="icon-back" type="button" aria-label="Back to sign-in options"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title" id="key-fix-title" tabindex="-1" data-lc="keyfix.title"></h2>
+    <p class="create-sub" id="key-fix-line" aria-live="polite"></p>
+    <p class="status" id="key-fix-status" aria-live="polite"></p>
+    <div class="actions">
+      <button id="key-fix-go" type="button"></button>
+      <button id="key-fix-no" class="passkey-link" type="button">Not now</button>
     </div>
   </div>
 

@@ -15,7 +15,7 @@ import { freshList, heldDue, HELD_SEEN_KEY, mergeHeld, waysBack } from "/static/
 import {
   device, dekKey, LOCKOUT_SCREENS, setAnchors, setDevice, setLivePasskeys, setPendingIntent, setVault, state, vault,
 } from "/static/homestate.js";
-import { phraseAccountTag, sealedInfo } from "/static/homephrase.js";
+import { phraseAccountTag, sealedInfo, triedKeys } from "/static/homephrase.js";
 import { lockedLead, startSignOut, unlockBy, withdrawRequest } from "/static/homedevices.js";
 import { otherWays } from "/static/lockedscreen.js";
 import { verbs } from "/static/homeverbs.js";
@@ -75,7 +75,7 @@ async function openOut() {
   }
   $("out-support").classList.toggle("hidden", !supportCode);
   if (listing && got) paintWays(waysBack({
-    keys: unpackBlob(got.bytes).keys, anchors: listing.anchors || [], webauthn: !!window.PublicKeyCredential,
+    keys: unpackBlob(got.bytes).keys, anchors: listing.anchors || [], webauthn: !!window.PublicKeyCredential, tried: triedKeys(),
   }));
 }
 function paintWays(w) {
@@ -85,6 +85,7 @@ function paintWays(w) {
   $("out-note").classList.toggle("hidden", !o.note);
   $("out-opens").classList.toggle("hidden", !(o.phrase || o.passkey || o.device));
   $("out-passkey").classList.toggle("hidden", !o.passkey);
+  $("out-passkey").querySelector(".way-s").textContent = lt(w && w.tried ? "out.key.tried" : "out.key.sub");
   $("out-phrase").classList.toggle("hidden", !o.phrase);
   $("out-device").classList.toggle("hidden", !o.device);
   $("out-fresh").classList.toggle("hidden", !o.fresh);

@@ -38,12 +38,20 @@ test("a passkey that was tried and didn't open the list stops leading, and stays
     [{ passkey: true, phrase: true }, "phrase", "otherWays"],
     [{ passkey: true }, "device", "otherWays"], // a device where it does work can approve this one
   ]) {
-    const s = screen(ways, { tried: true });
+    const s = screen(ways, { tried: "wrongKey" });
     assert.deepEqual([s.main, s.link], [main, link], JSON.stringify(ways));
+    assert.equal(s.line, LOCKOUT_COPY["locked.why.wrongKey"]);
     assert.equal(otherWays(ways, s.main).passkey, true);
     assert.equal(otherWays(ways, s.main).note, "");
   }
-  assert.equal(screen(both, { tried: true }).main, "device", "nothing to do with accounts that have none");
+  assert.equal(screen(both, { tried: "wrongKey" }).main, "device", "nothing to do with accounts that have none");
+});
+
+test("a passkey with no key to the list: the line says so, and one that has a key still leads", () => {
+  const s = screen(both, { tried: "noKey" });
+  assert.deepEqual([s.main, s.line], ["device", LOCKOUT_COPY["locked.why.noKey"]]);
+  assert.equal(screen(all, { tried: "noKey" }).main, "passkey");
+  assert.equal(screen(both, { tried: "noKey", nd: { phase: "declined" } }).line, requesterCopy({ phase: "declined" }).line, "what just happened comes first");
 });
 
 test("offline offers only Try again", () => {

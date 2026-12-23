@@ -16,15 +16,24 @@ import { addPasskeyEntry } from "/static/passkeyentry.js";
 const held = new Map(); // credential id -> its derived key
 let last = Promise.resolve();
 
-// passkeyUsed: a ceremony just ran. prf is null for one that can't unlock.
+// passkeyUsed: a ceremony just ran. prf is null for one that can't unlock. Most
+// callers don't wait. Those that say how it went get keySaved's answer.
 export async function passkeyUsed({ credId, prf }) {
-  if (!prf) return;
+  if (!prf) return "none";
   const token = state.token;
   try {
     const kek = await kekFromPRF(prf);
     if (state.token === token) held.set(credId, kek);
-  } catch { return; }
+  } catch { return "none"; }
   await saveHeldPasskeys();
+  return keySaved(credId);
+}
+
+// keySaved: "saved" (the list has a key for it), "waiting" (not yet: the list is
+// locked, or home couldn't be reached), or "gone" (it isn't on this account).
+export function keySaved(credId) {
+  if (vault && vault.keys[credId]) return "saved";
+  return held.has(credId) ? "waiting" : "gone";
 }
 
 // saveHeldPasskeys runs whenever the list is shown, so a passkey used while it

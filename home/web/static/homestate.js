@@ -225,10 +225,11 @@ export let registerBegin = null;
 
 // 🤖 Sign-in options state, shared with the phrase code (homephrase.js); the
 // comments where home.js uses them say what each holds. METHOD_SCREENS: the
-// serial card screens of Sign-in options. anchors: the last GET /api/anchors
+// serial card screens of Sign-in options, and the step behind "Fix this"
+// (homekeyfix.js). anchors: the last GET /api/anchors
 // listing. pendingIntent: the change the confirm step interrupted, as data.
 // passkeyFlavour: which screen "Add a passkey" was opened from.
-export const METHOD_SCREENS = ["methods", "methods-confirm", "methods-email", "methods-passkey", "methods-combine"];
+export const METHOD_SCREENS = ["methods", "methods-confirm", "methods-email", "methods-passkey", "methods-combine", "key-fix"];
 // 🤖 The sign-up step's screens (homewayin.js) and the locked-out ones
 // (homelockedout.js): one shows at a time, and signing out hides them all.
 export const LOCKOUT_SCREENS = ["way-in", "way-noprf", "way-skip", "way-sure", "way-beat", "no-device", "start-fresh"];

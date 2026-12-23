@@ -52,6 +52,9 @@ export const LOCKOUT_COPY = {
   "locked.title": "Unlock your spaces",
   "locked.line": "Your spaces are locked on this {device}. Unlock them once and it’ll remember.",
   "locked.phrase": "Use your phrase or another way",
+  // instead of locked.line, once a saved key was used here and didn’t open them
+  "locked.why.wrongKey": "Your saved key can’t open your spaces here. It should still work where you saved it.",
+  "locked.why.noKey": "Your saved key signs you in, but it can’t open your spaces yet. Unlock them another way.",
   "ways.title": "Other ways in",
   "ways.sub.phrase": "Your spaces are locked with your phrase. We never keep a copy, so we can’t unlock them for you.",
   "ways.unlock": "Unlock your spaces",
@@ -63,6 +66,7 @@ export const LOCKOUT_COPY = {
   "out.sub": "Your spaces are locked with keys only your devices hold. We never keep a copy, so we can’t unlock them for you.",
   "out.key": "Use your saved key",
   "out.key.sub": "In iCloud Keychain or your password manager",
+  "out.key.tried": "It didn’t open them here. Try it where you saved it.",
   "out.phrase": "Use your sign-in phrase",
   "out.phrase.sub": "The seven words in your password manager",
   "out.invite": "Ask someone to re-invite you",
@@ -79,6 +83,16 @@ export const LOCKOUT_COPY = {
   // the message someone sends to be invited back
   "invite.text": "I’ve lost access to Eleven. Could you send me a new invite?",
   "invite.copied": "Message copied. Send it to someone in your spaces.",
+  // a saved key that signs in but can’t unlock: put right in one step
+  "keyfix.button": "Fix this",
+  "keyfix.button.label": "Fix this: {name}",
+  "keyfix.title": "Let this key open your spaces",
+  "keyfix.line": "It signs you in, but it can’t open your spaces yet. Use it once now and it’ll be able to.",
+  "keyfix.go": "Use this key",
+  "keyfix.done": "Done. This key can open your spaces now.",
+  "keyfix.failed": "That didn’t save, so nothing has changed. Check your connection and try again.",
+  "ways.added": "Added. This key can open your spaces.",
+  "ways.addedNotYet": "The key is added, but it can’t open your spaces yet. Go back to your spaces and we’ll try again.",
   // Start fresh
   "fresh.title": "Start fresh?",
   "fresh.sub": "You’ll set up new keys and keep your account. Here’s what happens:",

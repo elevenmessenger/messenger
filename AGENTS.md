@@ -301,7 +301,9 @@ Frontend module layout:
 - 🤖 `home/web/static/passkeyentry.js` + `homepasskeyentry.js` — a passkey used
   on the page gets its own key to the saved list if it has none (rules pure and
   tested), at once or when the list next opens. Its derived key stays in memory.
-  Natively, one that can't open the list: `PasskeyOpening.swift`.
+  `homekeyfix.js` (lazy): the step behind "Fix this" on one that still has none.
+  Natively, one that can't open the list: `PasskeyOpening.swift`; and "Fix this":
+  `PasskeyEntry.swift` (the rules) + `KeyFixView.swift` (the step).
 - 🤖 `home/web/static/lockedscreen.js` — the locked list as one message, one
   button and one quiet link, and what the sheet behind the link lists (pure,
   tested; `homedevices.js` paints it). Natively `LockedScreen.swift` +
