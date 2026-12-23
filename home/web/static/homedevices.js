@@ -15,7 +15,7 @@ import {
   hasWayInBeyondDevices, unlockCount, withRemovedDevice,
 } from "/static/devicekey.js";
 import {
-  approverStep, approverView, commitFor, formatSAS, newApprovalKeys, newDeviceStep, openHandover, openLabel,
+  allowCounts, approverStep, approverView, commitFor, formatSAS, newApprovalKeys, newDeviceStep, openHandover, openLabel,
   pickNewer, pickWaiting, requesterCopy, sasFor, sealLabel, spokenSAS, wrapForNewDevice,
 } from "/static/approvals.js";
 import { checkRemoved, fetchBlob, isRemovedResponse, putBlob } from "/static/backup-core.js";
@@ -577,6 +577,7 @@ function stopNewDevice() {
 // The approving side.
 export let ap = { phase: "idle" };
 let apKeys = null;
+let apShownAt = 0; // 🤖 when the code on screen appeared (allowCounts)
 let apPending = null; // the waiting request on offer: { id, commit }
 let apTimer = 0;
 let apInboxTimer = 0;
@@ -705,7 +706,10 @@ async function tickApprover() {
     apSet({ type: "revealed", commitOK: true, pubN: v.pub_n,
       code: await sasFor(v.pub_n, v.nonce_n, apKeys.pub, apKeys.nonce),
       label: await openLabel(v.label, apKeys.priv) });
-    $("approve-view-go").focus();
+    // 🤖 The code, never Allow: a screen reader reads what there is to compare
+    // first, and a Return or Space on its way lands on nothing.
+    apShownAt = performance.now();
+    $("approve-view-code").focus();
   }
   // Keep watching while comparing, so a withdrawn request doesn't linger.
   if (["revealing", "comparing"].includes(ap.phase)) apTimer = setTimeout(tickApprover, AP_POLL_MS);
@@ -788,7 +792,9 @@ export function wire() {
     if (lockedNow.link === "codesDontMatch") codesDontMatch(); else verbs.openLockedOut("out");
   });
   $("locked-back").addEventListener("click", backToJoin);
-  $("approve-view-go").addEventListener("click", () => { if (ap.phase === "comparing") approveNow(); });
+  $("approve-view-go").addEventListener("click", () => {
+    if (ap.phase === "comparing" && allowCounts(apShownAt, performance.now())) approveNow();
+  });
   $("approve-view-no").addEventListener("click", approverSecondary);
   // The approver's inbox only runs while the list is on screen in a visible
   // tab; coming back to the tab looks again straight away.
