@@ -31,15 +31,13 @@ extension HomeSignInModel {
     /// ways in. Someone already signed in keeps that, and is told.
     @available(iOS 18.0, *)
     func passkeyDidntOpen(_ opening: PasskeyOpening, _ result: HomeAuth.Result, into app: AppState) async -> Phase {
-        var line = "That sign-in doesn't unlock these spaces."
-        if case .wrongKey = opening {
-            // In practice a password manager that answers differently here.
-            LockedOut.notePasskeyTried(result.credentialID)
-            line = "That sign-in couldn't unlock your spaces. If you're offered a choice, pick the Apple Passwords option (Face ID)."
-        }
+        let tried: LockedOut.Tried
+        if case .wrongKey = opening { tried = .wrongKey } else { tried = .noKey }
+        LockedOut.notePasskeyTried(result.credentialID, tried)
         guard LockedOut.signsIn(over: HomeSessionStore.load(), expired: SealedRecheck.shared.state == .expired) else {
             readWays() // the button may change
-            return .failed(line)
+            // In practice a password manager that answers differently here.
+            return .failed(LockoutCopy.t(tried == .wrongKey ? "locked.iphone.wrongKey" : "locked.why.noKey"))
         }
         return await finishAnchor(HomeClient.AnchorFinish(token: result.token, proof: result.proof, created: false),
                                   method: .passkey, into: app)

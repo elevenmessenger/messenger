@@ -44,9 +44,28 @@ final class PasskeyOpeningTests: XCTestCase {
 
     func testATriedPasskeyCountsOnlyForAListThatHasIt() {
         defer { LockedOut.forgetTriedPasskeys() }
-        LockedOut.notePasskeyTried("tried-here")
-        XCTAssertTrue(LockedOut.passkeyTried(keys: ["tried-here": "w", "device/x": "w"]))
-        XCTAssertFalse(LockedOut.passkeyTried(keys: ["another": "w"]))
-        XCTAssertFalse(LockedOut.passkeyTried(keys: nil))
+        LockedOut.notePasskeyTried("tried-here", .wrongKey)
+        XCTAssertEqual(LockedOut.passkeyTried(keys: ["tried-here": "w", "device/x": "w"], anchors: nil), .wrongKey)
+        XCTAssertNil(LockedOut.passkeyTried(keys: ["another": "w"], anchors: []))
+        XCTAssertNil(LockedOut.passkeyTried(keys: nil, anchors: []))
+    }
+
+    func testOneThatOnlySignsInCountsOnlyOnItsOwnAccount() {
+        defer { LockedOut.forgetTriedPasskeys() }
+        LockedOut.notePasskeyTried("signs-in", .noKey)
+        let mine = [HomeClient.AnchorEntry(kind: "passkey", id: "signs-in")]
+        XCTAssertEqual(LockedOut.passkeyTried(keys: ["device/x": "w"], anchors: mine), .noKey)
+        XCTAssertNil(LockedOut.passkeyTried(keys: ["device/x": "w", "signs-in": "w"], anchors: mine), "it has a key by now")
+        XCTAssertNil(LockedOut.passkeyTried(keys: ["device/x": "w"], anchors: []), "another account's")
+        XCTAssertNil(LockedOut.passkeyTried(keys: ["device/x": "w"], anchors: nil), "not known whose")
+    }
+
+    func testTheSheetSaysTriedOnlyWhenEveryKeyWas() {
+        let anchors = ["a", "b"].map { HomeClient.AnchorEntry(kind: "passkey", id: $0) }
+        let keys = ["a": "w", "b": "w"]
+        XCTAssertFalse(LockedOut.waysBack(keys: keys, anchors: anchors, tried: ["a"]).tried)
+        XCTAssertTrue(LockedOut.waysBack(keys: keys, anchors: anchors, tried: ["a", "b"]).tried)
+        XCTAssertTrue(LockedOut.waysBack(keys: keys, anchors: [anchors[0]], tried: ["a"]).tried, "a removed one opens nothing")
+        XCTAssertFalse(LockedOut.waysBack(keys: ["device/x": "w"], anchors: [], tried: []).tried)
     }
 }

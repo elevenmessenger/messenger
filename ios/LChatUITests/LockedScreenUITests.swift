@@ -111,20 +111,22 @@ final class LockedScreenUITests: FakeHomeTestCase {
     func testAPasskeyWithNoKeyToTheListSignsInAndShowsTheLock() throws {
         launch("both.wait", passkey: "credBBBBBBBBBBBBBBBB")
         signInWithPasskey()
-        see("Your spaces are locked on this iPhone.")
+        see("Your saved key signs you in, but it can’t open your spaces yet.")
         try check("passkey-no-key", buttons: ["Unlock from another device", "Use your phrase or another way"])
     }
 
     func testAPasskeyWhoseKeyDoesntOpenHereStopsLeading() throws {
         launch("key.wait", passkey: "credAAAAAAAAAAAAAAAA")
         signInWithPasskey()
-        see("Your spaces are locked on this iPhone.")
+        see("Your saved key can’t open your spaces here.")
         try check("passkey-wrong-key", buttons: ["Unlock from another device", "Use your phrase or another way"])
         button("Use your phrase or another way").tap()
         XCTAssertTrue(button("Use your saved key").waitForExistence(timeout: 10), "it stays in the sheet")
+        see("It didn’t open them here. Try it where you saved it.")
+        try picture("passkey-tried-sheet")
         // Tried again from there: still signed in, and told it didn't work.
         button("Use your saved key").tap()
-        see("That sign-in couldn't unlock your spaces.")
+        see("If you have one in Apple Passwords, try that one.")
         XCTAssertTrue(button("Unlock from another device").exists)
     }
 }

@@ -18,14 +18,19 @@ class FakeHomeTestCase: XCTestCase {
 
     /// `key`: an account this phone can open, rather than a locked one.
     /// `passkey`: signed out, with a made-up passkey that signs in to `token`
-    /// but whose answer doesn't open the list.
-    func launch(_ token: String, key: String? = nil, passkey: String? = nil) {
+    /// but whose answer doesn't open the list. `fix`: signed in, with a space, and
+    /// what the saved key derives when "Fix this" asks for it ("" = it can't).
+    func launch(_ token: String, key: String? = nil, passkey: String? = nil, fix: String? = nil) {
         app = XCUIApplication()
         app.launchEnvironment["LCHAT_TEST_HOME_KEY"] = key
         app.launchEnvironment["LCHAT_HOME_BASE"] = home
         if let passkey {
             app.launchEnvironment["LCHAT_TEST_PASSKEY"] = "\(token)/\(passkey)/" + String(repeating: "A", count: 43)
         } else {
+            if let fix {
+                app.launchEnvironment["LCHAT_TEST_PASSKEY"] = "\(token)/fix/\(fix)"
+                app.launchEnvironment["LCHAT_TEST_SPACE"] = "Book club"
+            }
             app.launchEnvironment["LCHAT_TEST_HOME_TOKEN"] = token
         }
         if look == "largest" {
@@ -60,8 +65,13 @@ class FakeHomeTestCase: XCTestCase {
         let have = app.buttons.allElementsBoundByIndex.map(\.label).filter { !others.contains($0) }
         XCTAssertEqual(have.count, buttons.count, "\(name): \(have)", line: line)
         try picture(name)
-        try app.performAccessibilityAudit(for: [.textClipped, .sufficientElementDescription, .trait, .elementDetection]) { issue in
-            print("AUDIT \(name) \(self.look): \(issue.compactDescription) \(issue.element?.label ?? "")")
+        try audit(name)
+    }
+
+    /// Apple's own accessibility checks.
+    func audit(_ name: String, for checks: XCUIAccessibilityAuditType = [.textClipped, .sufficientElementDescription, .trait, .elementDetection]) throws {
+        try app.performAccessibilityAudit(for: checks) { issue in
+            print("AUDIT \(name) \(self.look): \(issue.compactDescription) \(issue.element?.label ?? "") \(issue.detailedDescription) \(issue.element?.frame ?? .zero)")
             // A one-line field scrolls what doesn't fit; the audit calls that clipped.
             return issue.auditType == .textClipped && [.textField, .secureTextField].contains(issue.element?.elementType)
         }

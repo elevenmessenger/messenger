@@ -751,7 +751,7 @@ struct HomeSignInSection: View {
                     Text("Syncing your spaces…").font(.footnote).foregroundStyle(.secondary)
                 }
                 if model.phase == .browser {
-                    Text("Finishing sign-in in your browser…").font(.footnote).foregroundStyle(.secondary)
+                    Text(LockoutCopy.t("mac.browser")).font(.footnote).foregroundStyle(.secondary)
                 }
                 if case .failed(let msg) = model.phase {
                     Text(msg).font(.footnote).foregroundStyle(.secondary)
@@ -853,7 +853,7 @@ struct MacFirstRun: View {
             Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
         case .browser:
-            Text("Finishing sign-in in your browser…")
+            Text(LockoutCopy.t("mac.browser"))
                 .font(.callout).foregroundStyle(.secondary)
         case .working:
             Text("Confirming it’s you…")

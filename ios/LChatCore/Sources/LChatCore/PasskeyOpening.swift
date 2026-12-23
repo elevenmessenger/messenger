@@ -37,23 +37,38 @@ extension LockedOut {
         return expired && stored.dek == nil
     }
 
-    // Passkeys whose key didn't open the list on this device, until the app is
-    // next started: the locked screen stops leading with them. Ids only.
-    private nonisolated(unsafe) static var tried: Set<String> = []
+    /// What using a passkey on this device showed about the saved list.
+    public enum Tried: Sendable {
+        /// It only signs in: the list has no key for it.
+        case noKey
+        /// It has one, and it didn't open here.
+        case wrongKey
+    }
+
+    // Until the app is next started: the locked screen says which it was, and
+    // stops leading with one whose key didn't open. Ids only.
+    private nonisolated(unsafe) static var tried: [String: Tried] = [:]
     private static let triedLock = NSLock()
 
-    public static func notePasskeyTried(_ credentialID: String) {
-        _ = triedLock.withLock { tried.insert(credentialID) }
+    public static func notePasskeyTried(_ credentialID: String, _ how: Tried) {
+        triedLock.withLock { tried[credentialID] = how }
     }
 
     #if DEBUG
     /// The app starting again, as far as a test is concerned.
-    static func forgetTriedPasskeys() { triedLock.withLock { tried = [] } }
+    static func forgetTriedPasskeys() { triedLock.withLock { tried = [:] } }
     #endif
 
-    /// One of these keys is a passkey that was tried here and didn't open the list.
-    static func passkeyTried(keys: [String: String]?) -> Bool {
-        guard let keys else { return false }
-        return triedLock.withLock { tried.contains { keys[$0] != nil } }
+    /// The ones whose key to the list didn't open it here.
+    static var triedKeys: Set<String> { triedLock.withLock { Set(tried.filter { $0.value == .wrongKey }.keys) } }
+
+    /// What this account's passkeys showed. nil: none was used here, or it isn't
+    /// known whose they are.
+    static func passkeyTried(keys: [String: String]?, anchors: [HomeClient.AnchorEntry]?) -> Tried? {
+        guard let keys else { return nil }
+        if triedKeys.contains(where: { keys[$0] != nil }) { return .wrongKey }
+        guard let live = HomeSync.livePasskeys(anchors) else { return nil }
+        let signOnly = triedLock.withLock { tried.keys.contains { live.contains($0) && keys[$0] == nil } }
+        return signOnly ? .noKey : nil
     }
 }

@@ -240,7 +240,9 @@ work this way (the keychain-held DEK).
   open it here: some password managers derive a different key in each app, and
   the entry may be right for another one. The passkey must still be on the
   account, checked before the save and again after it (`passkeyentry.js`). The
-  native apps don't do this yet. `/enroll` and `/restore` don't either.
+  native apps never add an entry by themselves: one made from an app's answer may
+  not open in the browser, and it would never be replaced. There it takes a "Fix
+  this". `/enroll` and `/restore` don't add one either.
 - 🤖 **An entry the passkey can't open here.** Signing in on the home page then
   ends signed in: on the list if this browser's own key opens it, else on the
   locked screen, never on an error. That screen stops leading with a passkey for
@@ -264,6 +266,13 @@ work this way (the keychain-held DEK).
   sign-in, since the passkey they picked may be another account's. When an entry
   doesn't open, the Mac still opens the browser by itself: 1Password's extension
   often answers with the key that works.
+  The locked screen's line and the sheet say which it was, as on the web.
+- 🤖 **"Fix this" in the apps** (`PasskeyEntry.swift`, `KeyFixView.swift`): the same
+  step, in Ways to unlock, under the same rules (never replace an entry, check
+  the passkey is on the account before and after the save, hold the derived key in
+  memory only). It shows only where the app can ask for a passkey itself. The Mac
+  app people download can't, because it has no `webcredentials` entitlement, so
+  Fix this doesn't show there.
 - **Flows.** A fresh account through any door mints its DEK in the browser
   and wraps it to that browser; the first space enrolment saves the blob
   with no ceremony (blob-existence stays the creation-eligibility gate). An
