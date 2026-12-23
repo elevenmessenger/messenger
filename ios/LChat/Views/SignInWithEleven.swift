@@ -1234,6 +1234,7 @@ struct PhraseSignInSheet: View {
 struct DoorButtonStyle: ButtonStyle {
     var prominent = false
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.readableColors) private var readable // the locked and approval screens
 
     static let radius: CGFloat = 12
     static let height: CGFloat = 50
@@ -1242,8 +1243,8 @@ struct DoorButtonStyle: ButtonStyle {
         configuration.label
             .fontWeight(.semibold)
             .frame(maxWidth: .infinity, minHeight: Self.height)
-            .foregroundStyle(prominent ? Color.white : Color.accentColor)
-            .background(prominent ? Color.accentColor : Color(.secondarySystemFill),
+            .foregroundStyle(prominent ? Color.white : readable ? ReadableColor.accentText : .accentColor)
+            .background(prominent ? (readable ? ReadableColor.accentFill : .accentColor) : Color(.secondarySystemFill),
                         in: RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
             .opacity((configuration.isPressed ? 0.75 : 1) * (enabled ? 1 : 0.55))
     }

@@ -991,7 +991,7 @@ struct MacSignInDoors: View {
                 door(method, leading: method == doorOrder.first)
             }
             if case .lead(let others) = shown {
-                Button("Other ways to sign in", action: others)
+                Button(action: others) { Text("Other ways to sign in").foregroundStyle(ReadableColor.accentText) }
                     .buttonStyle(.borderless)
                     .font(.subheadline.weight(.medium))
                     .frame(minHeight: 28)
@@ -1296,6 +1296,7 @@ private struct AppleDoorButton: NSViewRepresentable {
 struct MacDoorButtonStyle: ButtonStyle {
     var prominent = false
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.readableColors) private var readable // the locked and approval screens
 
     static let radius: CGFloat = 8
     static let height: CGFloat = 32
@@ -1304,8 +1305,8 @@ struct MacDoorButtonStyle: ButtonStyle {
         configuration.label
             .fontWeight(.medium)
             .frame(maxWidth: .infinity, minHeight: Self.height)
-            .foregroundStyle(prominent ? Color.white : Color.accentColor)
-            .background(prominent ? Color.accentColor : Color.primary.opacity(0.07),
+            .foregroundStyle(prominent ? Color.white : readable ? ReadableColor.accentText : .accentColor)
+            .background(prominent ? (readable ? ReadableColor.accentFill : .accentColor) : Color.primary.opacity(0.07),
                         in: RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
             .opacity((configuration.isPressed ? 0.75 : 1) * (enabled ? 1 : 0.55))
     }

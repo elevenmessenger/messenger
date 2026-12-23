@@ -106,7 +106,8 @@ public struct UnlockScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View {
             // takes it back.
             if phraseOpen && !requester.state.isLive { phrase } else { message(screen) }
         }
-        .sheet(isPresented: $othersOpen, onDismiss: runPicked) { others }
+        .readableColors()
+        .sheet(isPresented: $othersOpen, onDismiss: runPicked) { others.readableColors() }
         // Say "locked" only once that's known. Runs again if the answer is
         // dropped (another sign-in landed while looking).
         .task(id: recheck.state) {
@@ -151,7 +152,7 @@ public struct UnlockScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View {
                     Text(s.line)
                         // With no heading the line is the message, so it reads as one.
                         .font(s.title.isEmpty ? .body : .callout)
-                        .foregroundStyle(s.title.isEmpty ? .primary : .secondary)
+                        .foregroundStyle(s.title.isEmpty ? Color.primary : ReadableColor.secondary)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityFocused($focus, equals: .line)
@@ -205,6 +206,7 @@ public struct UnlockScreen<Primary: ButtonStyle, Secondary: ButtonStyle>: View {
         Button(action: act) {
             Text(words)
                 .font(.subheadline.weight(.medium))
+                .foregroundStyle(host.busy ? .secondary : ReadableColor.accentText)
                 .multilineTextAlignment(.center)
                 #if os(iOS)
                 .frame(minHeight: 44)

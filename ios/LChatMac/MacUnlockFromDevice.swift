@@ -50,7 +50,7 @@ struct MacSignInExpiredGate<Current: View, Expired: View>: View {
 struct MacSignInExpiredLine: View {
     var body: some View {
         Text(SealedRecheck.expiredLine(deviceNoun: "Mac"))
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(ReadableColor.secondary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -114,6 +114,7 @@ struct MacSignedOutScreen: View {
             MacSignInDoors(model: model, shown: .lead(others: { othersOpen = true }))
         }
         .padding(.bottom, 40)
+        .readableColors()
         .sheet(isPresented: $othersOpen, onDismiss: {
             if addLink { app.requestAddFromLink() }
             addLink = false
@@ -131,6 +132,7 @@ struct MacSignedOutScreen: View {
             }
             .padding(28)
             .frame(width: 400)
+            .readableColors()
         }
     }
 

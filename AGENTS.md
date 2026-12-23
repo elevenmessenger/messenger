@@ -301,7 +301,7 @@ Frontend module layout:
 - 🤖 `home/web/static/lockedscreen.js` — the locked list as one message, one
   button and one quiet link, and what the sheet behind the link lists (pure,
   tested; `homedevices.js` paints it). Natively `LockedScreen.swift` +
-  `UnlockScreen.swift`.
+  `UnlockScreen.swift`, with text colours from `ReadableColors.swift` (AA).
 - 🤖 Letting a new device in, natively: `HomeApprovalModels.swift` (the
   exchange and its inbox), `HomeApprovalViews.swift` (the screen, an iPhone
   sheet) and `ios/LChatMac/MacApprovalWindow.swift` (the Mac's own window and
