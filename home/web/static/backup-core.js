@@ -101,25 +101,29 @@ export async function runRegister(prefetched, { allowNoPrf = false } = {}) {
   if (noPrf) return { token: fin.token, credId: fin.credential_id, prf: null, proof: fin.proof };
   if (!prf) {
     // Enabled but not evaluated at create time — one assertion gets the output.
-    // The challenge is local: PRF eval happens on the authenticator, no server check.
-    let assertion;
-    try {
-      assertion = await navigator.credentials.get({
-        publicKey: {
-          challenge: crypto.getRandomValues(new Uint8Array(32)),
-          allowCredentials: [{ type: "public-key", id: cred.rawId }],
-          userVerification: "required",
-          extensions: { prf: { eval: { first: prfEvalInput() } } },
-        },
-      });
-    } catch (e) { e.phase = "prf-assertion"; throw e; }
-    prf = prfOutputOf(assertion);
+    prf = await askPasskey(cred.rawId);
   }
   if (!prf && allowNoPrf) return { token: fin.token, credId: fin.credential_id, prf: null, proof: fin.proof };
   if (!prf) throw new Error("This passkey can't unlock your saved spaces in this browser. Try your device's own passkeys, or another way to unlock.");
   // proof: register/finish answers exactly like login/finish (finishCeremony),
   // so a fresh ceremony proof rides along for immediate gated ops.
   return { token: fin.token, credId: fin.credential_id, prf, proof: fin.proof };
+}
+
+// 🤖 askPasskey uses one particular passkey, only for what it derives (null when
+// it can't). Nobody is signed in by this: the challenge is made here, and home
+// neither sees nor checks the answer.
+export async function askPasskey(rawId) {
+  try {
+    return prfOutputOf(await navigator.credentials.get({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        allowCredentials: [{ type: "public-key", id: rawId }],
+        userVerification: "required",
+        extensions: { prf: { eval: { first: prfEvalInput() } } },
+      },
+    }));
+  } catch (e) { e.phase = "prf-assertion"; throw e; }
 }
 
 // runLogin runs a full assertion (discoverable credential) with PRF eval and

@@ -10,16 +10,16 @@ const phraseRow = { kind: "phrase", id: "phrase" };
 const passkey = { kind: "passkey", id: "credAAAA" };
 
 test("Start fresh only when nothing left can open the list", () => {
-  assert.deepEqual(waysBack({ keys: { [DEV]: "w" }, anchors: [apple] }), { phrase: false, passkey: false, device: true, fresh: true, lost: false });
+  assert.deepEqual(waysBack({ keys: { [DEV]: "w" }, anchors: [apple] }), { phrase: false, passkey: false, device: true, fresh: true, lost: false, tried: false });
   assert.deepEqual(waysBack({ keys: { [DEV]: "w", "phrase/v1": "w" }, anchors: [apple, phraseRow] }),
-    { phrase: true, passkey: false, device: true, fresh: false, lost: true });
+    { phrase: true, passkey: false, device: true, fresh: false, lost: true, tried: false });
   assert.deepEqual(waysBack({ keys: { [DEV]: "w", credAAAA: "w" }, anchors: [apple, passkey] }),
-    { phrase: false, passkey: true, device: true, fresh: false, lost: false });
+    { phrase: false, passkey: true, device: true, fresh: false, lost: false, tried: false });
 });
 
 test("a passkey this browser can't use still opens the list somewhere", () => {
   assert.deepEqual(waysBack({ keys: { credAAAA: "w" }, anchors: [passkey], webauthn: false }),
-    { phrase: false, passkey: false, device: false, fresh: false, lost: false });
+    { phrase: false, passkey: false, device: false, fresh: false, lost: false, tried: false });
 });
 
 test("a key that only signs in, a removed one, and half a phrase open nothing", () => {
@@ -27,6 +27,15 @@ test("a key that only signs in, a removed one, and half a phrase open nothing", 
   assert.equal(waysBack({ keys: { [DEV]: "w", credAAAA: "w" }, anchors: [apple] }).fresh, true); // removed
   assert.equal(waysBack({ keys: { [DEV]: "w" }, anchors: [phraseRow] }).fresh, true); // no wrap
   assert.equal(waysBack({ keys: { [DEV]: "w", "phrase/v1": "w" }, anchors: [apple] }).fresh, true); // not signed in
+});
+
+test("tried means every key that opens the list was tried here", () => {
+  const keys = { credAAAA: "w", credBBBB: "w", credGONE: "w" }, anchors = [passkey, { kind: "passkey", id: "credBBBB" }];
+  const tried = (ids, more = {}) => waysBack({ keys, anchors, tried: ids, ...more }).tried;
+  assert.equal(tried([]), false);
+  assert.equal(tried(["credAAAA"]), false, "the other one might");
+  assert.equal(tried(["credAAAA", "credBBBB"]), true, "one taken off the account doesn't count");
+  assert.equal(tried(["credAAAA"], { keys: {} }), false, "nothing to have tried");
 });
 
 test("an unknown newer kind of key counts as a way in", () => {
@@ -41,7 +50,7 @@ test("a lost phrase can start fresh only when nothing else opens the list", () =
 
 test("never offered on a failed read", () => {
   for (const x of [{ keys: null, anchors: [apple] }, { keys: { [DEV]: "w" }, anchors: null }]) {
-    assert.deepEqual(waysBack(x), { phrase: false, passkey: false, device: false, fresh: false, lost: false });
+    assert.deepEqual(waysBack(x), { phrase: false, passkey: false, device: false, fresh: false, lost: false, tried: false });
   }
 });
 

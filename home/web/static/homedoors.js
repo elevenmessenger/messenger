@@ -165,7 +165,7 @@ export async function signIn() {
     setSignedOutBusy(false);
     verbs.setStatus("");
     if (await verbs.openWithThisDevice(got)) { verbs.showVault(); return; }
-    if (wrapped) notePasskeyTried(credId); // the sealed card leads with something else
+    notePasskeyTried(credId, wrapped ? "wrongKey" : "noKey"); // the sealed card says so
     setVault(null);
     showSealedVault();
     return;

@@ -247,6 +247,16 @@ work this way (the keychain-held DEK).
   the rest of the sign-in (`passkeyTried` in `homephrase.js`, by credential id in
   `sessionStorage`): it leads with another device, or the phrase, and keeps the
   passkey in the sheet, because it may work in another browser. The entry stays.
+  The line on that screen says which it was: a key that doesn't open here, or one
+  that only signs in.
+- 🤖 **"Fix this" (`homekeyfix.js`).** While the list is open, Sign-in options and
+  Ways to unlock mark a passkey with no entry "Signs you in, but can't unlock".
+  Fix this asks the browser for that one passkey (`askPasskey`: a challenge made
+  in the page, so nobody is signed in and home isn't involved) and hands the
+  result to `homepasskeyentry.js`. If the save fails, the derived key is still
+  held, so Try again only saves. A key that can't derive one leads to the phrase.
+  There is no Fix this for an entry that doesn't open here, because it may be
+  right somewhere else.
 - **Flows.** A fresh account through any door mints its DEK in the browser
   and wraps it to that browser; the first space enrolment saves the blob
   with no ceremony (blob-existence stays the creation-eligibility gate). An

@@ -23,6 +23,7 @@ import { loadWordList } from "/static/phrasewords.js";
 import { h } from "/static/dom.js";
 import { t as pt } from "/static/phrasecopy.js";
 import { waysBack } from "/static/lockedout.js";
+import { lt } from "/static/lockoutcopy.js";
 import {
   state, vault, dekKey, device, setVault, setDekKey, METHOD_SCREENS, anchors, setAnchors, setLivePasskeys,
   pendingIntent, setPendingIntent, passkeyFlavour, setPasskeyFlavour,
@@ -61,8 +62,10 @@ let phraseCard = null;     // the mounted make card (mountPhraseCard), per openi
 let phraseMakeFrom = "devices"; // where Back / Done return: "devices" | "vault" | "methods" | "way-in" | "fresh"
 const NOTHING_READ = { phrase: false, passkey: null, passkeys: [], ways: null, failed: false };
 export let sealedInfo = NOTHING_READ; // what the locked list's keys map offers
-// 🤖 Passkeys that signed in here but couldn't open the list, by credential id
-// (no secret: home_cred is one too). Kept for the tab, so a reload remembers.
+// 🤖 Passkeys that signed in here but couldn't open the list: credential id (no
+// secret: home_cred is one too) to "noKey", the list had no key for it, or
+// "wrongKey", it had one that didn't open here. Kept for the tab, so a reload
+// remembers.
 const TRIED_KEY = "home_tried";
 let armedPhraseRemove = false;
 const PHRASE_PROOF_MIN_MS = 3 * 60 * 1000; // a card opens only with this much proof left
@@ -186,25 +189,35 @@ export async function paintSealedOptions() {
       phrase: serverHasPhrase() && hasPhraseEntry(keys),
       passkey: Object.keys(keys).some((k) => keyEntryKind(k) === "passkey"),
       passkeys: Object.keys(keys).filter((k) => keyEntryKind(k) === "passkey"),
-      ways: waysBack({ keys, anchors, webauthn: !!window.PublicKeyCredential }),
+      ways: waysBack({ keys, anchors, webauthn: !!window.PublicKeyCredential, tried: triedKeys() }),
       failed: false,
     };
   } catch { sealedInfo = { ...sealedInfo, failed: true }; } // offline, or removed
   verbs.paintNewDevice();
 }
 
-// 🤖 passkeyTried: a passkey with a key to THIS list was used here and didn't
-// open it, so asking for it again isn't the way to lead. It may work in another
-// browser, so it's never treated as gone.
+// 🤖 passkeyTried: what using a passkey here showed about THIS list, or "".
+// "wrongKey": it has a key to the list that didn't open it, so asking for it
+// again isn't the way to lead. It may work in another browser, so it's never
+// treated as gone. "noKey": it only signs in, and still has no key.
 export function passkeyTried() {
-  const tried = triedPasskeys();
-  return sealedInfo.passkeys.some((id) => tried.includes(id));
+  const tried = readTried(), ids = Object.keys(tried);
+  if (triedKeys().some((id) => sealedInfo.passkeys.includes(id))) return "wrongKey";
+  return ids.some((id) => !sealedInfo.passkeys.includes(id)) ? "noKey" : "";
 }
-function triedPasskeys() {
-  try { return JSON.parse(sessionStorage.getItem(TRIED_KEY)) || []; } catch { return []; }
+// triedKeys: the ones whose key to the list didn't open it here.
+export function triedKeys() {
+  const tried = readTried();
+  return Object.keys(tried).filter((id) => tried[id] === "wrongKey");
 }
-export function notePasskeyTried(credId) {
-  try { sessionStorage.setItem(TRIED_KEY, JSON.stringify([...new Set([...triedPasskeys(), credId])])); } catch { /* it leads again */ }
+function readTried() {
+  try {
+    const t = JSON.parse(sessionStorage.getItem(TRIED_KEY));
+    return t && !Array.isArray(t) ? t : {};
+  } catch { return {}; }
+}
+export function notePasskeyTried(credId, why) {
+  try { sessionStorage.setItem(TRIED_KEY, JSON.stringify({ ...readTried(), [credId]: why })); } catch { /* it leads again */ }
 }
 
 // serverHasPhrase: the anchors listing's phrase row (anchors.go) — the
@@ -527,7 +540,7 @@ export async function loadPmAnchors() {
     const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } });
     setAnchors(r.anchors || []); // the confirm step reads the same listing
     pmAnchors = anchors.filter((a) => a.kind === "passkey");
-  } catch { pmAnchors = null; }
+  } catch { /* offline: the last listing (or none) stands */ }
   if (!$("devices").classList.contains("hidden")) { renderPmGroup(); renderPhraseGroup(); }
 }
 
@@ -537,7 +550,7 @@ export function renderPmGroup() {
   for (const k of Object.keys(keys)) if (keyEntryKind(k) === "passkey") ids.add(k);
   const box = $("wu-pm-list");
   box.textContent = "";
-  $("wu-pm").classList.toggle("hidden", !ids.size);
+  $("wu-pm").classList.toggle("hidden", !ids.size && !$("wu-pm-status").textContent);
   if (!ids.size) return;
   const ul = document.createElement("ul");
   ul.className = "methods";
@@ -557,9 +570,33 @@ export function renderPmGroup() {
     badge.append(glyph, document.createTextNode(" " + pt(opens ? "manage.pm.opens" : "manage.pm.signsOnly")));
     main.append(name, badge);
     li.append(main);
+    if (!opens) li.append(...fixButton(id, name.textContent, "devices", pmStatus));
     ul.append(li);
   }
   box.append(ul);
+}
+
+// pmStatus: how adding or fixing one of those keys went, right under them.
+export function pmStatus(msg, kind) {
+  $("wu-pm-status").textContent = msg || "";
+  $("wu-pm-status").className = "status" + (msg && kind ? " " + kind : "");
+  renderPmGroup();
+}
+
+// 🤖 onlySignsIn: a passkey of theirs that has no key to the open list. fixButton
+// is its "Fix this" (homekeyfix.js), as a list of none where it couldn't work:
+// only an open list can give out a key to itself. say(msg, kind) is the screen's
+// own status line.
+export function onlySignsIn(id) { return !!(vault && dekKey && !vault.keys[id]); }
+export function fixButton(id, name, from, say) {
+  if (!onlySignsIn(id) || !window.PublicKeyCredential) return [];
+  return [h("button", {
+    type: "button", class: "pill", "aria-label": lt("keyfix.button.label", { name }),
+    onclick: () => import("/static/homekeyfix.js").then((m) => m.open(id, from)).catch(() => say(lt("out.loadFailed"), "error")),
+  }, lt("keyfix.button"))];
+}
+export function signsOnlyBadge() {
+  return h("span", { class: "method-added wu-badge signs" }, h("span", { "aria-hidden": "true" }, "ⓘ"), " " + pt("manage.pm.signsOnly"));
 }
 
 async function startRemovePhrase() {
@@ -647,6 +684,7 @@ export function reset() {
   resetPhraseStep();
   if (phraseEntry) phraseEntry.reset(); // no phrase lingers in the page
   pendingAccountTag = "";
+  pmAnchors = null;
   sealedInfo = NOTHING_READ;
   try { sessionStorage.removeItem(TRIED_KEY); } catch { /* nothing kept */ }
   armedPhraseRemove = false;
