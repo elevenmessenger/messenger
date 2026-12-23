@@ -1,8 +1,8 @@
 // 🤖 lockedscreen.js: what a locked browser shows (mockup 11), as pure
 // functions. One message, one button, one quiet link; everything else is in the
 // sheet behind the link (homelockedout.js). homedevices.js paints it. The apps
-// follow the same rules in LChatCore's LockedScreen.swift, and
-// home/test/lockedscreen.test.mjs is LockedScreenTests.swift's twin.
+// follow the same rules in LChatCore's LockedScreen.swift (all but `tried`, so
+// far), and home/test/lockedscreen.test.mjs is LockedScreenTests.swift's twin.
 import { lt } from "./lockoutcopy.js";
 
 // The button: retry | passkey | device | askAgain | phrase | codesMatch.
@@ -32,25 +32,26 @@ const unread = (w) => !w.phrase && !w.passkey && !w.device && !w.fresh && !w.los
 
 // lead: the best way in this account has. A saved key (one tap), then another
 // device, then a phrase. With nothing known, another device: every account
-// starts with one.
-export function lead(ways) {
-  return ways.passkey ? "passkey" : ways.phrase && !ways.device ? "phrase" : "device";
+// starts with one. `tried`: the saved key was used here and didn't open the
+// list, so it isn't led with again. It stays in the sheet.
+export function lead(ways, tried = false) {
+  return ways.passkey && !tried ? "passkey" : ways.phrase && !ways.device ? "phrase" : "device";
 }
 
 // The link answers the button: when the button needs another device, it says
 // what to do without one, and names the phrase when there is one ("Unlock from
 // another device" alone read as the only way in: David, 2026-12).
 function linkFor(main, ways) {
-  if (main === "phrase") return "lostPhrase";
+  if (main === "phrase") return ways.passkey ? "otherWays" : "lostPhrase";
   if (main === "passkey" || unread(ways)) return "otherWays"; // a failed read never hides a way in
   return ways.phrase ? "phraseOrOther" : ways.passkey ? "otherWays" : "noDevice";
 }
 
 // lockedScreen: `ways` is null while they're being read, `failed` when the list
-// couldn't be fetched, `nd` the request to another device (approvals.js
+// couldn't be fetched, `tried` as in lead, `nd` the request to another device (approvals.js
 // newDeviceStep) and `words` its heading and line (requesterCopy). `hinted`: a
 // minute has gone by with no answer.
-export function lockedScreen({ ways = null, failed = false, nd = { phase: "idle" }, words = { title: "", line: "" }, hinted = false }) {
+export function lockedScreen({ ways = null, failed = false, tried = false, nd = { phase: "idle" }, words = { title: "", line: "" }, hinted = false }) {
   const s = { title: lt("locked.title"), line: "", code: "", waiting: false, main: "", link: "" };
   const known = ways || {};
   switch (nd.phase) {
@@ -71,7 +72,7 @@ export function lockedScreen({ ways = null, failed = false, nd = { phase: "idle"
   if (!ways) return { ...s, line: CHECKING, waiting: true };
   // The last request's closing line ("said no", "ran out"), and Ask again.
   if (words.line) return { ...s, line: words.line, main: "askAgain", link: linkFor("device", ways) };
-  const main = lead(ways);
+  const main = lead(ways, tried);
   return { ...s, line: LOCKED_LINE, main, link: linkFor(main, ways) };
 }
 

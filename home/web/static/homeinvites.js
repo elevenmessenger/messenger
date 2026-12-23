@@ -28,7 +28,7 @@ import { verbs } from "/static/homeverbs.js";
 import { resetEmailDoor, resetOtherWays, showSealedVault, signIn } from "/static/homedoors.js";
 import { freshProof, noteProof } from "/static/homemethods.js";
 import { ndSet, startApproval } from "/static/homedevices.js";
-import { openSealedPhrase, paintSealedOptions, sealedInfo } from "/static/homephrase.js";
+import { openSealedPhrase, paintSealedOptions, passkeyTried, sealedInfo } from "/static/homephrase.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -495,12 +495,14 @@ async function createJoinKey() {
 // 🤖 paintJoinUnlockOptions: the join's unlock offers what this account
 // actually has, like the sealed card (paintSealedOptions). "Unlock" runs a
 // passkey prompt, so an account with no passkey wrap mustn't see it as the
-// lead; a phrase, when there is one, is offered right here. Until the
-// listing lands, the step shows as it always did.
+// lead; a phrase, when there is one, is offered right here. Nor does one whose
+// passkey was just tried and didn't open them: it's in the sheet behind
+// "Unlock from another device". Until the listing lands, the step shows as it
+// always did.
 async function paintJoinUnlockOptions(name, ceremonyOK) {
   await paintSealedOptions();
   if ($("join-key-step").classList.contains("hidden") || $("join-key-approve").classList.contains("hidden")) return;
-  const passkey = ceremonyOK && sealedInfo.passkey !== false;
+  const passkey = ceremonyOK && sealedInfo.passkey !== false && !passkeyTried();
   $("join-key-go").classList.toggle("hidden", !passkey);
   $("join-key-phrase").classList.toggle("hidden", !sealedInfo.phrase);
   $("join-key-note").textContent = "Unlock your spaces on this device to finish joining " + name + ". " +

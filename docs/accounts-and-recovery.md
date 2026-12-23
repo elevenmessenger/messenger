@@ -241,6 +241,12 @@ work this way (the keychain-held DEK).
   the entry may be right for another one. The passkey must still be on the
   account, checked before the save and again after it (`passkeyentry.js`). The
   native apps don't do this yet. `/enroll` and `/restore` don't either.
+- 🤖 **An entry the passkey can't open here.** Signing in on the home page then
+  ends signed in: on the list if this browser's own key opens it, else on the
+  locked screen, never on an error. That screen stops leading with a passkey for
+  the rest of the sign-in (`passkeyTried` in `homephrase.js`, by credential id in
+  `sessionStorage`): it leads with another device, or the phrase, and keeps the
+  passkey in the sheet, because it may work in another browser. The entry stays.
 - **Flows.** A fresh account through any door mints its DEK in the browser
   and wraps it to that browser; the first space enrolment saves the blob
   with no ceremony (blob-existence stays the creation-eligibility gate). An

@@ -21,7 +21,7 @@ import {
 import { verbs } from "/static/homeverbs.js";
 import { paintNewDevice } from "/static/homedevices.js";
 import { passkeyUsed } from "/static/homepasskeyentry.js";
-import { composePhraseDoor, paintSealedOptions, resetPhraseStep } from "/static/homephrase.js";
+import { composePhraseDoor, notePasskeyTried, paintSealedOptions, resetPhraseStep } from "/static/homephrase.js";
 import {
   dropProof, freshProof, methodsStatus, noteProof, openMethods, parseIntentToken, PROOF_TTL_MS,
   runIntent,
@@ -145,22 +145,31 @@ export async function signIn() {
   }
   const { keys } = unpackBlob(got.bytes);
   const wrapped = keys[credId];
-  if (!prf || !wrapped) {
-    // 🤖 A key that signs in but can't unlock here (no PRF, or no wrap of
-    // its own): signed in is still signed in. This browser's own wrap may
-    // open the list; otherwise the sealed card (approve, or a phrase).
-    // Whichever it is, the passkey gets its own entry then (homepasskeyentry.js).
+  let dek, opened;
+  if (prf && wrapped) {
+    try {
+      dek = await unwrapDEK(wrapped, await kekFromPRF(prf));
+      opened = await openBlob(got.bytes, dek);
+    } catch {
+      // 🤖 Its wrap was made where this passkey derives a different key: some
+      // password managers differ between their app and their extension. That
+      // wrap still works there, so it stays as it is.
+    }
+  }
+  if (!opened) {
+    // 🤖 A key that signs in but can't unlock here (no PRF, no wrap of its
+    // own, or one it can't open): signed in is still signed in. This browser's
+    // own wrap may open the list; otherwise the sealed card (approve, or a
+    // phrase). A passkey with no wrap gets one then (homepasskeyentry.js).
     if (!wrapped) passkeyUsed({ credId, prf });
     setSignedOutBusy(false);
     verbs.setStatus("");
     if (await verbs.openWithThisDevice(got)) { verbs.showVault(); return; }
+    if (wrapped) notePasskeyTried(credId); // the sealed card leads with something else
     setVault(null);
     showSealedVault();
     return;
   }
-  const kek = await kekFromPRF(prf);
-  const dek = await unwrapDEK(wrapped, kek);
-  const opened = await openBlob(got.bytes, dek);
   await verbs.adoptDEK(dek);
   setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
   verbs.setStatus(""); // "Signed in" is obvious — the list appearing says it

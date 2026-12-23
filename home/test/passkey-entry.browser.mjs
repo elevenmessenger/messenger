@@ -7,9 +7,13 @@
 //   LCHAT_PLAYWRIGHT=<path to playwright/index.mjs> \
 //     node home/test/passkey-entry.browser.mjs /tmp/eleven-home
 //
-// Every case ends by proving it: the passkey is used on its own, from here, to
-// open the saved list. LCHAT_CHROMIUM names a browser to use when Playwright's
-// own isn't installed. The rules themselves: passkeyentry.test.mjs.
+// Every case that adds a key ends by proving it: the passkey is used on its own,
+// from here, to open the saved list. The rest are about a key that's there but
+// that this browser can't use: some password managers derive a different one in
+// each app. That is never replaced, and never an error: the other ways in are.
+//
+// LCHAT_CHROMIUM names a browser to use when Playwright's own isn't installed.
+// The rules themselves: passkeyentry.test.mjs and lockedscreen.test.mjs.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -35,8 +39,10 @@ const AUTHENTICATOR = { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "
   hasUserVerification: true, isUserVerified: true, hasPrf: true, automaticPresenceSimulation: true };
 
 // account: signed out here, with a passkey that has no key to the saved list.
-// The list opens with a phrase and, with `device`, with this browser's own key.
-async function account({ device = false } = {}) {
+// The list opens with a phrase, on another device unless `elsewhere` is off, and,
+// with `device`, with this browser's own key. `mismatch`: the passkey has a key,
+// made where it derives differently, so it opens nothing here.
+async function account({ device = false, elsewhere = true, mismatch = false } = {}) {
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   page.setDefaultTimeout(12000);
@@ -55,13 +61,15 @@ async function account({ device = false } = {}) {
     await route.fulfill({ response: r, json: body });
   });
   await page.goto(HOME);
-  const made = await page.evaluate(async ([device, words]) => {
+  const made = await page.evaluate(async ([device, elsewhere, mismatch, words]) => {
     const core = await import("/static/backup-core.js"), c = await import("/static/crypto.js");
     const p = await import("/static/phrase.js"), d = await import("/static/devicekey.js");
     const one = await core.runRegister();
     const dek = await c.generateDEK();
     let list = { obj: { v: 1, servers: [{ url: "https://a.test", name: "The Commons" }] },
-      keys: { "phrase/v1": await p.wrapDEKForPhrase(dek, (await p.derivePhrase(words)).kek), "device/BBBBBBBBBBBBBBBBBBBBBB": "someone else's" } };
+      keys: { "phrase/v1": await p.wrapDEKForPhrase(dek, (await p.derivePhrase(words)).kek) } };
+    if (elsewhere) list.keys["device/BBBBBBBBBBBBBBBBBBBBBB"] = "someone else's";
+    if (mismatch) list.keys[one.credId] = await c.wrapDEK(dek, await c.kekFromPRF(new Uint8Array(32).fill(9)));
     if (device) {
       const mine = await d.ensureDevice();
       await d.trustDEK(mine, dek);
@@ -70,7 +78,7 @@ async function account({ device = false } = {}) {
     await core.putBlob(one.token, await c.sealBlob(list.obj, dek, list.keys), "0");
     localStorage.setItem("home_last_signin", "passkey");
     return { token: one.token, credId: one.credId, dek: await c.exportDEK(dek), keys: list.keys, prf: [...new Uint8Array(one.prf)] };
-  }, [device, PHRASE]);
+  }, [device, elsewhere, mismatch, PHRASE]);
   await page.reload();
   return { ctx, page, cdp, authenticatorId, ...made };
 }
@@ -104,6 +112,26 @@ async function startAdd(a) {
 async function anotherManager(a) {
   await a.cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: a.authenticatorId });
   await a.cdp.send("WebAuthn.addVirtualAuthenticator", { options: AUTHENTICATOR });
+}
+
+// lockedOn: the locked screen, settled on this button and this link.
+async function lockedOn(a, button, link) {
+  await locked(a);
+  const see = () => a.page.evaluate(() => ["locked-go", "locked-link"].map((id) => {
+    const e = document.getElementById(id);
+    return e.offsetParent ? e.textContent.trim() : "";
+  }));
+  for (let t = 0; t < 40 && (await see()).join() !== [button, link].join(); t++) await sleep(100);
+  assert.deepEqual(await see(), [button, link]);
+  assert.equal(await a.page.isVisible("#newhere"), false, "nobody who just signed in is asked if they're new");
+  assert.equal((await a.page.textContent("#status")).trim(), "", "no error");
+}
+const rows = (a) => a.page.$$eval("#no-device button[id]", (all) => all.filter((e) => e.offsetParent).map((e) => e.id));
+// untouched: the saved list has the keys it had, and maybe this browser's own.
+async function untouched(a) {
+  await sleep(700); // anything quiet has had its chance
+  const keys = await stored(a);
+  for (const [name, wrap] of Object.entries(a.keys)) assert.equal(keys[name], wrap, "as it was: " + name);
 }
 
 // ---- what must be true afterwards ------------------------------------------------
@@ -245,6 +273,85 @@ const cases = {
     await usePhrase(a);
     await sleep(1500);
     assert.equal((await stored({ ...a, token: await a.page.evaluate(() => sessionStorage.getItem("home_token")) }))[a.credId], undefined);
+    return a;
+  },
+  "a key that doesn't open here: signed in, locked, and the passkey no longer leads": async () => {
+    const a = await account({ mismatch: true });
+    await signIn(a);
+    await lockedOn(a, "Unlock from another device", "Use your phrase or another way");
+    await a.page.click("#locked-link");
+    await a.page.waitForSelector("#out-passkey:visible");
+    assert.ok((await rows(a)).includes("out-phrase"));
+    await a.page.click("#out-passkey"); // still theirs to try again: the same answer
+    await lockedOn(a, "Unlock from another device", "Use your phrase or another way");
+    await a.page.reload();
+    await lockedOn(a, "Unlock from another device", "Use your phrase or another way");
+    await usePhrase(a);
+    await untouched(a);
+    await neverLeaves(a);
+    return a;
+  },
+  "the same, signed in another way first: the passkey leads until it's been tried": async () => {
+    const a = await account({ mismatch: true });
+    await a.page.evaluate((token) => {
+      localStorage.setItem("home_session", JSON.stringify({ token, method: "email" }));
+      localStorage.setItem("home_session_expires", String(Date.now() + 3600e3));
+    }, a.token);
+    await a.page.reload();
+    await lockedOn(a, "Unlock with your passkey", "Other ways to unlock");
+    await a.page.focus("#locked-go");
+    await a.page.keyboard.press("Enter");
+    await lockedOn(a, "Unlock from another device", "Use your phrase or another way");
+    assert.equal(await a.page.evaluate(() => document.activeElement.id), "locked-go", "the keyboard stays on the button");
+    // Signing out ends it: the next sign-in here starts afresh.
+    await a.page.click("#locked-link");
+    await a.page.click("#out-account");
+    await a.page.waitForSelector("#signed-out:not(.hidden)");
+    assert.equal(await a.page.evaluate(() => sessionStorage.getItem("home_tried")), null);
+    await untouched(a);
+    return a;
+  },
+  "a key that doesn't open here, and no other device: the phrase leads": async () => {
+    const a = await account({ mismatch: true, elsewhere: false });
+    await signIn(a);
+    await lockedOn(a, "Use your sign-in phrase", "Other ways to unlock");
+    await a.page.click("#locked-link");
+    await a.page.waitForSelector("#out-passkey:visible");
+    assert.ok(!(await rows(a)).includes("out-fresh"), "the passkey opens the list somewhere: not the time to start fresh");
+    await a.page.click("#out-back");
+    await untouched(a);
+    return a;
+  },
+  "a key that doesn't open here, in a browser that opens the list itself": async () => {
+    const a = await account({ mismatch: true, device: true });
+    await signIn(a);
+    await opened(a);
+    await untouched(a);
+    return a;
+  },
+  "a key that doesn't open here, on the way to join a space": async () => {
+    const a = await account({ mismatch: true });
+    await a.page.goto(HOME + "/?join#joinret=" + encodeURIComponent(HOME + "/join/abc") + "&jn=Northwind");
+    await signIn(a);
+    await a.page.waitForSelector("#join-key-step:not(.hidden)");
+    await a.page.waitForSelector("#join-key-go", { state: "hidden" });
+    assert.ok(await a.page.isVisible("#join-key-phrase"));
+    await a.page.click("#join-key-approve");
+    await a.page.click("#locked-link");
+    await a.page.waitForSelector("#out-passkey:visible");
+    await untouched(a);
+    return a;
+  },
+  "a passkey that can only sign in with this browser, though it has a key": async () => {
+    const a = await account({ mismatch: true });
+    // The same passkey, in a password manager that can't unlock with it.
+    const { credentials: [cred] } = await a.cdp.send("WebAuthn.getCredentials", { authenticatorId: a.authenticatorId });
+    await a.cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: a.authenticatorId });
+    const plain = await a.cdp.send("WebAuthn.addVirtualAuthenticator", { options: { ...AUTHENTICATOR, hasPrf: false } });
+    await a.cdp.send("WebAuthn.addCredential", { authenticatorId: plain.authenticatorId, credential: cred });
+    await signIn(a);
+    await lockedOn(a, "Unlock from another device", "Use your phrase or another way");
+    await untouched(a);
     return a;
   },
 };
