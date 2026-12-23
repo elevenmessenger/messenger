@@ -33,6 +33,16 @@
 #            branch, pushed + clean), published as a prerelease on the private
 #            repo — for trying unmerged work on another Mac. ios/preview-mac.sh.
 #
+#   ./deploy/ops native review-notes show | set --link-file <path>
+#            what Apple's beta reviewers read: the words are
+#            ios/testflight-review-notes.txt, and the join link that lets a
+#            reviewer in comes from a private file (it's never printed).
+#
+#   ./deploy/ops native submit --version X.Y.Z --build N
+#            send a build that's already on TestFlight to the outside testers:
+#            testers' notes, their group, Apple's beta review. Check
+#            review-notes first.
+#
 #   ./deploy/ops native store-asc-key --p8 <AuthKey.p8|-> --key-id <id> --issuer <uuid>
 #            one time: put the App Store Connect key in the login keychain
 #            (base64 of the PEM; key id as the account, issuer id as the comment).
@@ -88,6 +98,12 @@ VERSION="" BUILD_PIN="" ONLY="" EXTERNAL="" DRY="" PREVIEW=""
 # 🤖 preview: the keys + signing profile below, none of the release ceremony
 # (main-only, numbers, notes) — then ios/preview-mac.sh.
 if [ "${1:-}" = preview ]; then PREVIEW=1; ONLY=mac; shift; fi
+# 🤖 review-notes and submit talk to App Store Connect and build nothing, so
+# they need its key and none of the checks around a build.
+ASC_ONLY=""
+if [ "${1:-}" = review-notes ]; then ASC_ONLY=notes; shift; NOTES_ARGS=("$@"); set --; fi
+if [ "${1:-}" = submit ]; then ASC_ONLY=submit; shift; fi
+[ -z "$ASC_ONLY" ] || ONLY=ios
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:-}"; shift 2 ;;
@@ -107,7 +123,7 @@ die() { echo "ops native: $*" >&2; exit 1; }
 # ── main only ────────────────────────────────────────────────────────────────
 # A shipped build must match the repo (AGENTS.md § TestFlight) — same rule
 # and same check as `ops publish`.
-if [ -z "$PREVIEW" ]; then
+if [ -z "$PREVIEW$ASC_ONLY" ]; then
 git -C "$root" fetch -q origin main 2>/dev/null \
   || echo "ops native: warning: could not fetch origin/main — checking against the last-known ref" >&2
 [ "$(git -C "$root" rev-parse HEAD)" = "$(git -C "$root" rev-parse origin/main)" ] \
@@ -116,6 +132,7 @@ git -C "$root" fetch -q origin main 2>/dev/null \
 fi
 
 # ── xcode ────────────────────────────────────────────────────────────────────
+if [ -z "$ASC_ONLY" ]; then
 if [ -z "${DEVELOPER_DIR:-}" ]; then
   case "$(xcode-select -p 2>/dev/null)" in
     *CommandLineTools*|"")
@@ -129,6 +146,7 @@ fi
 command -v gh >/dev/null || die "gh is required"
 command -v node >/dev/null || die "node is required"
 [ "$ONLY" = ios ] || [ -n "$PREVIEW" ] || command -v dmgbuild >/dev/null || die "dmgbuild is required: pip install dmgbuild"
+fi
 
 # ── keys ─────────────────────────────────────────────────────────────────────
 # Written to a 0700 tmpdir wiped on exit: xcodebuild, notarytool and
@@ -187,6 +205,15 @@ if [ -z "${LCHAT_ASC_KEY_PATH:-}" ]; then
     || die "'$BW_ITEM_ASC_KEY': needs custom fields key_id and issuer_id (deploy/vault-items.sh)"
   export LCHAT_ASC_KEY_PATH="$TMP/asc.p8" LCHAT_ASC_KEY_ID LCHAT_ASC_ISSUER_ID
 fi
+case "$ASC_ONLY" in
+  notes) node "$root/ios/asc-review-notes.mjs" "${NOTES_ARGS[@]}"; exit 0 ;;
+  submit)
+    [ -n "$VERSION" ] && [ -n "$BUILD_PIN" ] || die "usage: ops native submit --version X.Y.Z --build N"
+    notes="$(ls "$root"/changelog/*-native-"$(printf '%s' "$VERSION" | tr . -)".md 2>/dev/null | tail -1 || true)"
+    [ -n "$notes" ] || die "no changelog entry for $VERSION"
+    LCHAT_RELEASE_NOTES_MD="$notes" node "$root/ios/asc-testflight.mjs" "$VERSION" "$BUILD_PIN" --external
+    exit 0 ;;
+esac
 # Sparkle: release-mac.sh signs from the login keychain on its own when no
 # key file is set, so Bitwarden is only the fallback for a Mac without it.
 if [ "$ONLY" != ios ] && [ -z "$PREVIEW" ] && [ -z "${LCHAT_SPARKLE_KEY_FILE:-}" ] \

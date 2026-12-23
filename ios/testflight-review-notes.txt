@@ -1,0 +1,15 @@
+Eleven is an end-to-end encrypted, invite-only group chat app. You join a space with a link. Signing in to an Eleven account is optional, so no demo account is needed.
+
+To review:
+1. Copy this link on the test device:
+   {{LINK}}
+2. Open Eleven. On the first screen, tap "Have an invite link?", paste the link, then tap Continue.
+3. A card opens and offers sign-in first. To join without an account, tap the "…" (More options) button at the top right, choose "Continue without signing in", then tap "Continue without signing in" again on the next step.
+4. Enter any name (for example "Apple Reviewer") and tap Join. You go straight in; nobody has to approve you. This can take a few seconds.
+5. You can now read and send messages, photos and reactions in a live group chat.
+
+The link can be used more than once, on more than one device.
+
+About the sign-in and unlock screens: signing in (Apple, Google, Microsoft, GitHub, email, a saved phrase or a passkey) lets members keep their spaces on all their devices. It is optional. Because spaces are end-to-end encrypted, someone who signs in on a new device may see "Unlock your spaces", where they approve it from a device they already use, or use their passkey or phrase. You won't see that screen on the path above.
+
+All message content is encrypted using standard OS-provided cryptography; the server stores only ciphertext (export compliance = exempt).
