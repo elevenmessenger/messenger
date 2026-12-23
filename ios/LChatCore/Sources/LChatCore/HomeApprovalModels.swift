@@ -220,8 +220,18 @@ public final class ApprovalInbox: ObservableObject {
     public var onNewRequest: ((String) -> Void)?
     private var announced: Set<String> = []
 
-    public init(client: HomeClient = HomeClient()) {
+    private let approver: @MainActor () -> String?
+    private let watchEvery: Duration
+
+    public convenience init() { self.init(client: HomeClient()) }
+
+    /// `approver` and `watchEvery` are seams for ApprovalInboxTests: the real
+    /// ones read this device's saved session and look every two seconds.
+    init(client: HomeClient, approver: @escaping @MainActor () -> String? = ApprovalInbox.approverToken,
+         watchEvery: Duration = .seconds(2)) {
         self.client = client
+        self.approver = approver
+        self.watchEvery = watchEvery
     }
 
     /// Something to show: a waiting request, or an exchange under way / just
@@ -260,7 +270,7 @@ public final class ApprovalInbox: ObservableObject {
 
     public func checkInbox() async {
         guard state.phase == .idle else { return }
-        guard let token = Self.approverToken() else {
+        guard let token = approver() else {
             pending = nil
             return
         }
@@ -279,7 +289,7 @@ public final class ApprovalInbox: ObservableObject {
     /// NOW, before our nonce goes out, and check the reveal against this copy,
     /// never against anything the relay says later.
     public func review() async {
-        guard let p = pending, state.phase == .idle, let token = Self.approverToken() else { return }
+        guard let p = pending, state.phase == .idle, let token = approver() else { return }
         state = state.step(.review(id: p.id, commit: p.commit))
         pending = nil
         let priv = P256.KeyAgreement.PrivateKey()
@@ -296,9 +306,9 @@ public final class ApprovalInbox: ObservableObject {
         guard state.phase == .contributing, state.id == p.id else { return }
         guard r.ok else { set(r.status == 404 || r.status == 409 ? .expired : .failed); return }
         set(.contributed)
-        watcher = Task { [weak self] in
+        watcher = Task { [weak self, watchEvery] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: watchEvery)
                 guard !Task.isCancelled, let self, await self.tick(token: token) else { return }
             }
         }
@@ -403,18 +413,21 @@ public final class ApprovalInbox: ObservableObject {
         keys = nil
         state = ApproverApproval()
         pending = nil
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+        Task { [weak self, watchEvery] in
+            try? await Task.sleep(for: watchEvery)
             await self?.checkInbox()
         }
     }
 
     private func set(_ ev: ApproverApproval.Event) {
         state = state.step(ev)
-        if !state.isActive {
-            watcher?.cancel()
-            watcher = nil
-            keys = nil
-        }
+        guard !state.isActive else { return }
+        watcher?.cancel()
+        watcher = nil
+        keys = nil
+        // 🤖 It ended with the screen put away, so nobody is reading its
+        // closing line. Clear it: checkInbox only looks while idle, so a
+        // finished exchange left here would hide every later request.
+        if !showing, state.phase != .idle { dismiss() }
     }
 }
