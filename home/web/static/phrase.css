@@ -73,7 +73,7 @@ h3.pc-title { font-size: 17px; }
 /* The one phrase field (sign in / unlock / confirm). */
 .pe { display: flex; flex-direction: column; gap: 6px; text-align: left; }
 .pe-row { display: flex; gap: 8px; }
-.pe-field { flex: 1; min-width: 0; }
+.pe-field { flex: 1; min-width: 0; width: 100%; }
 .pe-field[aria-invalid="true"] { border-color: var(--danger); outline: 1px solid var(--danger); }
 .pe-reveal { flex: none; width: auto; padding: 0 14px; background: var(--quiet); color: var(--ink); }
 .pe .status { display: flex; gap: 6px; align-items: flex-start; margin-top: 0; }

@@ -298,8 +298,12 @@ Frontend module layout:
 - 🤖 `home/web/static/wayin.js` + `homewayin.js` — "Make sure you can always
   get back in": when a save owes the person a second key (pure, tested), and
   the step's screens (lazy). Words: `lockoutcopy.js`, shared with the apps.
-- 🤖 `home/web/static/lockedout.js` + `homelockedout.js` — "I don't have
-  another device" and Start fresh: what is offered to someone locked out
+- 🤖 `home/web/static/lockedscreen.js` — the locked list as one message, one
+  button and one quiet link, and what the sheet behind the link lists (pure,
+  tested; `homedevices.js` paints it). Natively `LockedScreen.swift` +
+  `UnlockScreen.swift`.
+- 🤖 `home/web/static/lockedout.js` + `homelockedout.js` — "Other ways in"
+  and Start fresh: what is offered to someone locked out
   (pure, tested), and the screens (lazy). Server: `home/startfresh.go`,
   `home/heldblobs.go`; natively `StartFresh.swift` + `LockedOutView.swift`.
 - 🤖 `home/web/static/homereturns.js` — the sign-in return legs: reads a
@@ -863,6 +867,10 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  Includes the perf GATES (docs/performance.md).
 ./tools/dev test iosfeed [T…]      # iPhone feed tests (ios/LChatFeedTests): the real
                                    #  StockChatFeed in a simulator over a fake model.
+./tools/dev test locked [ios|mac]  # The locked screens over a fake home (tools/fake-home.mjs):
+                                   #  taps + Apple's accessibility audit in a simulator,
+                                   #  an off-screen window on the Mac. LCHAT_SHOTS=<folder>
+                                   #  keeps a picture of each.
 ./tools/dev test macswitch         # The REAL Mac chat pane (NativeChatView) against a
                                    #  throwaway seeded server: fails if switching chats
                                    #  moves a revealed transcript (docs/performance.md

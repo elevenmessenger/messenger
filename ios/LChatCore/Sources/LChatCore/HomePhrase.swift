@@ -218,29 +218,6 @@ extension HomeSync {
         try await Task.detached(priority: .userInitiated) { try Phrase.derive(canonical) }.value
     }
 
-    /// What a sealed vault offers besides approving from a device — read from
-    /// the cleartext keys map (no DEK needed): a phrase wrap (decision 4 —
-    /// show "Use a secure phrase" only when one exists) and a key in a
-    /// password manager (a passkey wrap).
-    public struct SealedOptions: Equatable {
-        public let phrase: Bool
-        public let passwordManager: Bool
-    }
-
-    public static func sealedOptions(token: String, client: HomeClient = HomeClient()) async -> SealedOptions {
-        async let anchorList = try? client.anchors(token: token)
-        guard let fetch = try? await client.fetchBlob(token: token),
-              let keys = try? HomeCrypto.unpack(fetch.bytes).keys else {
-            _ = await anchorList
-            return SealedOptions(phrase: false, passwordManager: false)
-        }
-        // Home's listing is the truth that a phrase exists; the wrap is what
-        // makes it able to open THIS vault — offer it only with both.
-        let serverHas = Self.serverHasPhrase(await anchorList ?? [])
-        return SealedOptions(phrase: serverHas && Phrase.hasEntry(keys),
-                             passwordManager: keys.keys.contains { HomeDeviceKey.kind(of: $0) == .passkey })
-    }
-
     /// GET /api/anchors lists {kind:"phrase", id:"phrase"} when the account
     /// has one (home/anchors.go) — the server's truth, not the vault's guess.
     public static func serverHasPhrase(_ anchors: [HomeClient.AnchorEntry]) -> Bool {

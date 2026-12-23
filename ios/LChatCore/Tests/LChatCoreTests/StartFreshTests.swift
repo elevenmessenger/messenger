@@ -31,14 +31,14 @@ final class StartFreshTests: XCTestCase {
             LockedOut.waysBack(keys: Dictionary(uniqueKeysWithValues: keys.map { ($0, "w") }),
                                anchors: anchors.map { .init(kind: $0.0, id: $0.1) })
         }
-        XCTAssertEqual(ways([dev], [("siwa", "a")]), .init(fresh: true))
-        XCTAssertEqual(ways([dev, "phrase/v1"], [("phrase", "phrase")]), .init(phrase: true, lost: true))
+        XCTAssertEqual(ways([dev], [("siwa", "a")]), .init(device: true, fresh: true))
+        XCTAssertEqual(ways([dev, "phrase/v1"], [("phrase", "phrase")]), .init(phrase: true, device: true, lost: true))
         XCTAssertEqual(ways([dev, "phrase/v1", "credA"], [("phrase", "phrase"), ("passkey", "credA")]),
-                       .init(phrase: true, passkey: true), "a lost phrase, but the saved key still opens it")
-        XCTAssertEqual(ways([dev, "credA"], [("passkey", "credA")]), .init(passkey: true))
-        XCTAssertEqual(ways([dev, "credA"], [("siwa", "a")]), .init(fresh: true), "a removed passkey opens nothing")
-        XCTAssertEqual(ways([dev, "phrase/v1"], [("siwa", "a")]), .init(fresh: true), "half a phrase opens nothing")
-        XCTAssertEqual(ways([dev, "newkind/x"], []), .init(), "a newer app's key might open it")
+                       .init(phrase: true, passkey: true, device: true), "a lost phrase, but the saved key still opens it")
+        XCTAssertEqual(ways([dev, "credA"], [("passkey", "credA")]), .init(passkey: true, device: true))
+        XCTAssertEqual(ways([dev, "credA"], [("siwa", "a")]), .init(device: true, fresh: true), "a removed passkey opens nothing")
+        XCTAssertEqual(ways([dev, "phrase/v1"], [("siwa", "a")]), .init(device: true, fresh: true), "half a phrase opens nothing")
+        XCTAssertEqual(ways([dev, "newkind/x"], []), .init(device: true), "a newer app's key might open it")
     }
 
     func testAReadThatFailedNeverOffersStartFresh() {

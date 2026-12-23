@@ -305,9 +305,13 @@ person a key that isn't tied to a device: "Make sure you can always get back in"
 
 ## 🤖 Start fresh (when nothing opens the list)
 
-The locked screen always has a way on: "I don't have another device". It lists
-what the account still has (a saved key, a phrase), a ready-made message asking
-someone for a new invite, and the support code. When nothing they have opens the
+The locked screen shows one message, one button and one quiet link
+(`lockedscreen.js`, `LockedScreen.swift`). The button is the best way in this
+account has: a saved key, then another device, then a phrase. The link answers it
+("Use your phrase or another way", "I don't have another device", "I've lost my
+phrase") and always opens the same sheet, "Other ways in", so the screen always has
+a way on. The sheet lists what else the account has, a ready-made message asking
+someone for a new invite, signing in to a different account, and the support code. When nothing they have opens the
 list, it also offers **Start fresh**: keep the account, make a phrase, and begin a
 new, empty list.
 
@@ -471,10 +475,9 @@ the shared logic so the two apps stay thin:
   its device ("Approve this iPhone?") and a browser by its name ("Approve
   Safari on Mac?").
 
-Where it shows: the sealed landing leads with "Approve from a device you
-already use" (iOS first run and the add-from-link sign-in step; the spaces
-home's "Unlock your spaces" sheet; the Mac's first run, Settings and the
-locked pane), with the passkey demoted beneath it. An unlocked app polls its
+Where it shows: the locked screen (above) runs it in place, on iOS first run,
+the add-from-link sign-in step and the spaces home's "Unlock your spaces" sheet,
+and on the Mac's first run, Settings and the locked pane. An unlocked app polls its
 inbox every 15 s while in the foreground (iOS) or active (Mac, one inbox for
 all windows) and shows a request inline — above the spaces list and the chat
 list on iOS, above the detail pane on the Mac — plus "Approve a new device"

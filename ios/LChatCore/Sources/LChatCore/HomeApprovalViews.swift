@@ -1,76 +1,10 @@
 import SwiftUI
 
-// 🤖 Unlock from another device: the two shared surfaces, one copy for iOS
-// and the Mac (each platform hosts them and supplies its own button styles,
-// so they sit in its door geometry). All feedback is inline and occupies
+// 🤖 Unlock from another device: the approving side, one copy for iOS and the
+// Mac. (The new device's side is UnlockScreen.) Each platform hosts it and
+// supplies its own button styles, so it sits in its door geometry. All feedback is inline and occupies
 // layout space; nothing floats. Copy lives in HomeApprovalCopy (tested),
 // matching the web's wording. Design: the flow 7 mockup (2026-12-07).
-
-/// The new device's live exchange: a heading and line per phase, then the
-/// code with "They match" / "They don't match". The host owns the start
-/// button ("Unlock from another device" / "Ask again") so it can sit among
-/// its other ways to unlock.
-public struct ApprovalRequestPanel<Primary: ButtonStyle, Secondary: ButtonStyle>: View {
-    @ObservedObject var model: ApprovalRequester
-    let deviceNoun: String
-    let primaryStyle: Primary
-    let secondaryStyle: Secondary
-    @AccessibilityFocusState private var matchFocused: Bool
-
-    public init(model: ApprovalRequester, deviceNoun: String, primaryStyle: Primary, secondaryStyle: Secondary) {
-        self.model = model
-        self.deviceNoun = deviceNoun
-        self.primaryStyle = primaryStyle
-        self.secondaryStyle = secondaryStyle
-    }
-
-    public var body: some View {
-        let s = model.state
-        let title = HomeApprovalCopy.requesterTitle(s)
-        let line = HomeApprovalCopy.requesterLine(s, busy: model.busyNote, deviceNoun: deviceNoun,
-                                                  stopped: model.stopped)
-        VStack(spacing: 12) {
-            if !title.isEmpty {
-                Text(title)
-                    .font(.title3.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            if !line.isEmpty {
-                Text(line)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if s.phase == .waiting || s.phase == .claiming || model.starting || (s.phase == .comparing && s.confirmed) {
-                ProgressView()
-            }
-            if s.phase == .comparing {
-                ApprovalCodeText(code: s.code)
-                    .padding(.vertical, 6)
-                if !s.confirmed {
-                    Button(HomeApprovalCopy.codesMatch) { model.confirmCodesMatch() }
-                        .buttonStyle(primaryStyle)
-                        .accessibilityFocused($matchFocused)
-                    Button(HomeApprovalCopy.codesDontMatch) { model.codesDontMatch() }
-                        .buttonStyle(secondaryStyle)
-                }
-            }
-            if s.phase == .waiting {
-                Button("Cancel") { model.cancel() }
-                    .buttonStyle(.borderless)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        // The code arriving is the moment to act — take VoiceOver to it.
-        .onChange(of: s.phase) { _, phase in
-            if phase == .comparing { matchFocused = true }
-        }
-    }
-}
 
 /// 🤖 The approving device's screen of its own (an iOS sheet, a Mac sheet or
 /// window): never a card inside the spaces list. Opening it on a waiting

@@ -140,12 +140,18 @@ public struct PhraseEntryView: View {
                             .allowsHitTesting(false)
                     }
                 }
-                Button(revealed ? PhraseCopy.t("signin.hide") : PhraseCopy.t("signin.show")) {
+                Button {
                     revealed.toggle()
                     focused = true
+                } label: {
+                    Text(revealed ? PhraseCopy.t("signin.hide") : PhraseCopy.t("signin.show"))
+                        #if os(iOS)
+                        // Inside the button, or only the word itself takes taps.
+                        .frame(minWidth: PhraseMetrics.rerollSize, minHeight: PhraseMetrics.rerollSize)
+                        .contentShape(Rectangle())
+                        #endif
                 }
                 .controlSize(.large)
-                .frame(minHeight: PhraseMetrics.rerollSize)
                 .disabled(busy)
                 .accessibilityLabel(revealed ? PhraseCopy.t("signin.hideLabel") : PhraseCopy.t("signin.showLabel"))
             }
