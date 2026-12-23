@@ -20,6 +20,7 @@ import {
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 import { paintNewDevice } from "/static/homedevices.js";
+import { passkeyUsed } from "/static/homepasskeyentry.js";
 import { composePhraseDoor, paintSealedOptions, resetPhraseStep } from "/static/homephrase.js";
 import {
   dropProof, freshProof, methodsStatus, noteProof, openMethods, parseIntentToken, PROOF_TTL_MS,
@@ -148,6 +149,8 @@ export async function signIn() {
     // 🤖 A key that signs in but can't unlock here (no PRF, or no wrap of
     // its own): signed in is still signed in. This browser's own wrap may
     // open the list; otherwise the sealed card (approve, or a phrase).
+    // Whichever it is, the passkey gets its own entry then (homepasskeyentry.js).
+    if (!wrapped) passkeyUsed({ credId, prf });
     setSignedOutBusy(false);
     verbs.setStatus("");
     if (await verbs.openWithThisDevice(got)) { verbs.showVault(); return; }

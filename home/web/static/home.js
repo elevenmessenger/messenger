@@ -69,6 +69,7 @@ import {
   methodAdded, methodLabel, noteProof, openMethodsConfirmStep, refreshLivePasskeys,
   resetMethodsSteps, resumeIntent, setArmedRemove, showMethodsScreen,
 } from "/static/homemethods.js";
+import { forgetHeldPasskeys, saveHeldPasskeys } from "/static/homepasskeyentry.js";
 import {
   wire as wireAddMethod, finishEmailAdd, openMethodsEmailStep, openMethodsPasskeyStep,
   startAddApple, startAddEmail, startAddGoogle, startAddOidc, startAddPasskey,
@@ -535,6 +536,7 @@ function signOut({ removed = false } = {}) {
   setAnchors(null);
   setArmedRemove("");
   dropProof(); // proofs are per-person, never per-browser
+  forgetHeldPasskeys();
   archiveScreen?.reset();
   clearUndo();
   $("spaces").textContent = "";
@@ -669,6 +671,7 @@ function openLockedOut(step) {
     .catch(() => vaultStatus("Couldn’t open that. Check your connection and try again.", "error"));
 }
 function showVault() {
+  saveHeldPasskeys(); // 🤖 a passkey used while the list was locked gets its entry now
   if (consumeJoinReturn()) return; // pre-join sign-in: back to the join page, not the list
   if (consumeWayIn()) return;
   // 🤖 …or, when that return ran past its hour, one line saying how to
