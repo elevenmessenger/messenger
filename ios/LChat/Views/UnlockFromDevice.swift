@@ -50,7 +50,7 @@ struct SignInExpiredGate<Current: View, Expired: View>: View {
 struct SignInExpiredLine: View {
     var body: some View {
         Text(SealedRecheck.expiredLine())
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(ReadableColor.secondary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 24)
@@ -85,6 +85,7 @@ struct SignedOutScreen: View {
             SignInDoors(model: model, shown: .lead(others: { othersOpen = true }))
         }
         .padding(.vertical, 16)
+        .readableColors()
         .sheet(isPresented: $othersOpen, onDismiss: {
             if let link { app.offerInvite(link) }
             link = nil
@@ -110,6 +111,7 @@ struct SignedOutScreen: View {
                     }
                 }
                 .padding(20)
+                .readableColors()
             }
             .navigationTitle("Other ways to sign in")
             .navigationBarTitleDisplayMode(.inline)

@@ -49,7 +49,7 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
 
     @ViewBuilder private var out: some View {
         if !ways.note.isEmpty {
-            Text(ways.note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(ways.note).font(.callout).foregroundStyle(.quiet).fixedSize(horizontal: false, vertical: true)
         }
         if ways.opens {
             group("ways.unlock") {
@@ -102,7 +102,7 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
         VStack(alignment: .leading, spacing: 8) {
             Text(LockoutCopy.t(id))
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.quiet)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             rows()
@@ -124,12 +124,12 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body.weight(.medium))
-                if !sub.isEmpty { Text(sub).font(.footnote).foregroundStyle(.secondary) }
+                if !sub.isEmpty { Text(sub).font(.footnote).foregroundStyle(.quiet) }
             }
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.quiet)
                 .accessibilityHidden(true)
         }
         .padding(12)
@@ -196,7 +196,7 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
     }
 
     private func line(_ id: String, font: Font = .callout) -> some View {
-        Text(LockoutCopy.t(id)).font(font).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(LockoutCopy.t(id)).font(font).foregroundStyle(.quiet).fixedSize(horizontal: false, vertical: true)
     }
 }
 
