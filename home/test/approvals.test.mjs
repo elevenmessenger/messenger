@@ -46,6 +46,9 @@ await test("copy: Allow exists only while comparing; no Review step", () => {
   assert.equal(approverView({ phase: "idle" }).no, "Not me");
   const c = approverView({ phase: "comparing", label: "Eleven on Mac" });
   assert.deepEqual([c.go, c.no, c.caption], ["Allow", "Not me", "The Mac should show"]);
+  const gone = approverView({ phase: "expired" }), again = approverView({ phase: "expired", newer: { id: "2" } });
+  assert.deepEqual([gone.note, gone.go, gone.no], ["", "", "Close"]);
+  assert.deepEqual([again.title, again.note, again.go, again.no], [gone.title, "The device asked again.", "Show the new code", "Close"]);
   assert.equal(approverView({ phase: "done", label: "Eleven on iPhone" }).note, "That iPhone can open your spaces now.");
 });
 

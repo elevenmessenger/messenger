@@ -302,6 +302,10 @@ Frontend module layout:
   button and one quiet link, and what the sheet behind the link lists (pure,
   tested; `homedevices.js` paints it). Natively `LockedScreen.swift` +
   `UnlockScreen.swift`.
+- 🤖 Letting a new device in, natively: `HomeApprovalModels.swift` (the
+  exchange and its inbox), `HomeApprovalViews.swift` (the screen, an iPhone
+  sheet) and `ios/LChatMac/MacApprovalWindow.swift` (the Mac's own window and
+  its keyboard rules).
 - 🤖 `home/web/static/lockedout.js` + `homelockedout.js` — "Other ways in"
   and Start fresh: what is offered to someone locked out
   (pure, tested), and the screens (lazy). Server: `home/startfresh.go`,

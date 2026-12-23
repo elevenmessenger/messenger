@@ -202,6 +202,10 @@ public final class ApprovalInbox: ObservableObject {
     /// A request waiting for someone to review it.
     @Published public private(set) var pending: Pending?
     @Published public private(set) var state = ApproverApproval()
+    /// 🤖 The device asked again after its code went up here. That code is dead
+    /// and never changes under someone's hand, so the screen says so and offers
+    /// this one (showNewer).
+    @Published public private(set) var newer: Pending?
 
     private let client: HomeClient
     private var keys: P256.KeyAgreement.PrivateKey?
@@ -219,6 +223,18 @@ public final class ApprovalInbox: ObservableObject {
     /// APNs; docs/accounts-and-recovery.md § Approval pushes).
     public var onNewRequest: ((String) -> Void)?
     private var announced: Set<String> = []
+    /// 🤖 Whether a new request brings the screen up by itself. The Mac says no
+    /// while Eleven is behind: the notification is enough.
+    public var raisesItself: () -> Bool = { true }
+
+    /// 🤖 Allow hands over the key, so it only counts once the code has been
+    /// on screen long enough to be seen: a tap already on its way when the
+    /// code lands must not approve. Twin of allowCounts (approvals.js).
+    public static let allowWait: Duration = .milliseconds(800)
+    private var codeSeenAt: ContinuousClock.Instant?
+    private let allowAfter: Duration
+    /// The screen came up on a code, or a code came up on the screen.
+    public func codeAppeared() { codeSeenAt = .now }
 
     private let approver: @MainActor () -> String?
     private let watchEvery: Duration
@@ -228,10 +244,11 @@ public final class ApprovalInbox: ObservableObject {
     /// `approver` and `watchEvery` are seams for ApprovalInboxTests: the real
     /// ones read this device's saved session and look every two seconds.
     init(client: HomeClient, approver: @escaping @MainActor () -> String? = ApprovalInbox.approverToken,
-         watchEvery: Duration = .seconds(2)) {
+         watchEvery: Duration = .seconds(2), allowAfter: Duration = ApprovalInbox.allowWait) {
         self.client = client
         self.approver = approver
         self.watchEvery = watchEvery
+        self.allowAfter = allowAfter
     }
 
     /// Something to show: a waiting request, or an exchange under way / just
@@ -278,7 +295,7 @@ public final class ApprovalInbox: ObservableObject {
         if state.phase == .idle { pending = p.map { Pending(id: $0.id, commit: $0.commit) } }
         if let id = p?.id, !announced.contains(id) {
             announced.insert(id)
-            showing = true
+            if raisesItself() { showing = true }
             onNewRequest?(id)
         }
     }
@@ -367,6 +384,7 @@ public final class ApprovalInbox: ObservableObject {
     /// The person tapped Allow: the DEK, wrapped to the new device's key
     /// FROM our committed key.
     public func approve() async {
+        guard let codeSeenAt, codeSeenAt.duration(to: .now) >= allowAfter else { return }
         guard state.phase == .comparing, let keys, let session = HomeSessionStore.load(),
               let dek = session.dek, let pubN = Data(base64urlEncoded: state.pubN) else { return }
         let id = state.id
@@ -412,7 +430,7 @@ public final class ApprovalInbox: ObservableObject {
         watcher = nil
         keys = nil
         state = ApproverApproval()
-        pending = nil
+        (pending, newer, codeSeenAt) = (nil, nil, nil)
         Task { [weak self, watchEvery] in
             try? await Task.sleep(for: watchEvery)
             await self?.checkInbox()
@@ -421,6 +439,7 @@ public final class ApprovalInbox: ObservableObject {
 
     private func set(_ ev: ApproverApproval.Event) {
         state = state.step(ev)
+        if state.phase == .comparing { codeAppeared() }
         guard !state.isActive else { return }
         watcher?.cancel()
         watcher = nil
@@ -429,5 +448,34 @@ public final class ApprovalInbox: ObservableObject {
         // closing line. Clear it: checkInbox only looks while idle, so a
         // finished exchange left here would hide every later request.
         if !showing, state.phase != .idle { dismiss() }
+        if state.phase == .expired { lookForNewer() }
+    }
+
+    /// 🤖 While "That request is no longer open" is up: has the device asked again?
+    private func lookForNewer() {
+        guard let token = approver() else { return }
+        let id = state.id
+        watcher = Task { [weak self, client, watchEvery] in
+            while !Task.isCancelled {
+                let p = await client.pendingApproval(token: token, after: id)
+                guard !Task.isCancelled, let self, self.state.phase == .expired, self.state.id == id else { return }
+                if let p {
+                    self.announced.insert(p.id)
+                    self.newer = Pending(id: p.id, commit: p.commit)
+                    return
+                }
+                try? await Task.sleep(for: watchEvery)
+            }
+        }
+    }
+
+    /// "Show the new code": the open screen reviews whatever becomes pending.
+    public func showNewer() {
+        guard state.phase == .expired, let p = newer else { return }
+        watcher?.cancel()
+        watcher = nil
+        newer = nil
+        state = ApproverApproval()
+        pending = p
     }
 }

@@ -353,6 +353,8 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: LChatMacFeedTests
+      # The approvals stand-in, one copy with the package's tests.
+      - path: LChatCore/Tests/LChatCoreTests/FakeApprovalRelay.swift
     dependencies:
       - target: LChatMac
     settings:

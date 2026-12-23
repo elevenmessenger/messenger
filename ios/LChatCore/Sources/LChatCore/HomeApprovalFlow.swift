@@ -271,7 +271,9 @@ public enum HomeApprovalCopy {
 
     static let onlyNow = "Only allow it if you're setting it up right now."
 
-    public static func approverView(_ s: ApproverApproval) -> ApproverView {
+    /// `askedAgain`: the request ran out with its code up, and the same
+    /// device (or another) has a newer one waiting.
+    public static func approverView(_ s: ApproverApproval, askedAgain: Bool = false) -> ApproverView {
         switch s.phase {
         case .idle, .contributing, .revealing:
             // Opening the screen fetches the code at once (no Review step):
@@ -295,9 +297,28 @@ public enum HomeApprovalCopy {
                                 secondary: "Close",
                                 footnote: "If you didn't start this, someone else may be able to sign in as you.")
         case .expired:
-            return ApproverView(title: "That request is no longer open.", secondary: "Close")
+            return ApproverView(title: "That request is no longer open.", note: askedAgain ? "The device asked again." : "",
+                                primary: askedAgain ? "Show the new code" : "", secondary: "Close")
         case .failed:
             return ApproverView(title: "Something went wrong. Nothing was shared.", secondary: "Close")
+        }
+    }
+
+    /// Beside the spinner, until the code arrives.
+    public static let gettingCode = "Getting the code…"
+
+    /// The Mac window's name: VoiceOver says it and the Window menu lists it.
+    public static let windowTitle = "Approve a new device"
+
+    /// What VoiceOver says when the Mac window changes, since the window never
+    /// has the keyboard: what is asking, then the code, then how it ended.
+    public static func announcement(_ s: ApproverApproval) -> String {
+        switch s.phase {
+        case .comparing: return spoken(s.code)
+        case .approving: return ""
+        default:
+            let v = approverView(s)
+            return s.isActive || s.phase == .idle || v.note.isEmpty ? v.title : v.title + ". " + v.note
         }
     }
 
