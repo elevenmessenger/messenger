@@ -24,7 +24,7 @@ import { PHRASE_ENTRY } from "/static/phrase.js";
 import { dekKey, device, livePasskeys, setPasskeyFlavour, setVault, state, vault } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 import {
-  devicesFlash, loadPmAnchors, openSealedPhrase, paintSealedOptions, renderPhraseGroup, renderPmGroup, sealedInfo,
+  devicesFlash, loadPmAnchors, openSealedPhrase, paintSealedOptions, passkeyTried, renderPhraseGroup, renderPmGroup, sealedInfo,
   setArmedPhraseRemove,
 } from "/static/homephrase.js";
 import { emptyLine } from "/static/homespaces.js";
@@ -406,7 +406,7 @@ export function lockedLead() { return lockedNow.main || "device"; }
 export function paintNewDevice() {
   if ($("vault-sealed").classList.contains("hidden")) return; // the heading is the list's again
   const s = lockedNow = lockedScreen({
-    ways: sealedInfo.ways, failed: sealedInfo.failed, nd, hinted: ndHint < 0,
+    ways: sealedInfo.ways, tried: passkeyTried(), failed: sealedInfo.failed, nd, hinted: ndHint < 0,
     words: requesterCopy(nd, { busy: ndBusyNote, stopped: ndStopped, home: location.host }),
   });
   const phraseOpen = !$("sealed-phrase-slot").classList.contains("hidden");
@@ -452,7 +452,11 @@ export function unlockBy(way) {
   stopNewDevice();
   if (way === "phrase") { openSealedPhrase(); return; }
   paintNewDevice();
-  verbs.signIn().catch(verbs.onSignInError);
+  verbs.signIn().then(() => {
+    // 🤖 Still locked: that passkey couldn't open the list. The button now
+    // offers another way, so that's where a keyboard or screen reader lands.
+    if (!$("vault-sealed").classList.contains("hidden") && lockedNow.main) $("locked-go").focus();
+  }).catch(verbs.onSignInError);
 }
 
 export function ndSet(ev) {

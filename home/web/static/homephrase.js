@@ -59,8 +59,11 @@ let phraseEntry = null;    // the mounted entry form (mountPhraseEntry)
 let phraseEntryMode = "door"; // "door" | "sealed" | "confirm"
 let phraseCard = null;     // the mounted make card (mountPhraseCard), per opening
 let phraseMakeFrom = "devices"; // where Back / Done return: "devices" | "vault" | "methods" | "way-in" | "fresh"
-const NOTHING_READ = { phrase: false, passkey: null, ways: null, failed: false };
+const NOTHING_READ = { phrase: false, passkey: null, passkeys: [], ways: null, failed: false };
 export let sealedInfo = NOTHING_READ; // what the locked list's keys map offers
+// 🤖 Passkeys that signed in here but couldn't open the list, by credential id
+// (no secret: home_cred is one too). Kept for the tab, so a reload remembers.
+const TRIED_KEY = "home_tried";
 let armedPhraseRemove = false;
 const PHRASE_PROOF_MIN_MS = 3 * 60 * 1000; // a card opens only with this much proof left
 
@@ -182,11 +185,26 @@ export async function paintSealedOptions() {
     sealedInfo = {
       phrase: serverHasPhrase() && hasPhraseEntry(keys),
       passkey: Object.keys(keys).some((k) => keyEntryKind(k) === "passkey"),
+      passkeys: Object.keys(keys).filter((k) => keyEntryKind(k) === "passkey"),
       ways: waysBack({ keys, anchors, webauthn: !!window.PublicKeyCredential }),
       failed: false,
     };
   } catch { sealedInfo = { ...sealedInfo, failed: true }; } // offline, or removed
   verbs.paintNewDevice();
+}
+
+// 🤖 passkeyTried: a passkey with a key to THIS list was used here and didn't
+// open it, so asking for it again isn't the way to lead. It may work in another
+// browser, so it's never treated as gone.
+export function passkeyTried() {
+  const tried = triedPasskeys();
+  return sealedInfo.passkeys.some((id) => tried.includes(id));
+}
+function triedPasskeys() {
+  try { return JSON.parse(sessionStorage.getItem(TRIED_KEY)) || []; } catch { return []; }
+}
+export function notePasskeyTried(credId) {
+  try { sessionStorage.setItem(TRIED_KEY, JSON.stringify([...new Set([...triedPasskeys(), credId])])); } catch { /* it leads again */ }
 }
 
 // serverHasPhrase: the anchors listing's phrase row (anchors.go) — the
@@ -630,6 +648,7 @@ export function reset() {
   if (phraseEntry) phraseEntry.reset(); // no phrase lingers in the page
   pendingAccountTag = "";
   sealedInfo = NOTHING_READ;
+  try { sessionStorage.removeItem(TRIED_KEY); } catch { /* nothing kept */ }
   armedPhraseRemove = false;
 }
 // The devices screen and the Sign-in options intents arm the removal and

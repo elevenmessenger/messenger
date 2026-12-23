@@ -31,6 +31,21 @@ test("the button is the best way in and the link answers it", () => {
   assert.equal(LINK_WORDS.phraseOrOther, "Use your phrase or another way");
 });
 
+test("a passkey that was tried and didn't open the list stops leading, and stays in the sheet", () => {
+  for (const [ways, main, link] of [
+    [all, "device", "phraseOrOther"],
+    [{ passkey: true, device: true }, "device", "otherWays"],
+    [{ passkey: true, phrase: true }, "phrase", "otherWays"],
+    [{ passkey: true }, "device", "otherWays"], // a device where it does work can approve this one
+  ]) {
+    const s = screen(ways, { tried: true });
+    assert.deepEqual([s.main, s.link], [main, link], JSON.stringify(ways));
+    assert.equal(otherWays(ways, s.main).passkey, true);
+    assert.equal(otherWays(ways, s.main).note, "");
+  }
+  assert.equal(screen(both, { tried: true }).main, "device", "nothing to do with accounts that have none");
+});
+
 test("offline offers only Try again", () => {
   const s = screen(null, { failed: true });
   assert.deepEqual([s.main, s.link], ["retry", ""]);
