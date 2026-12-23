@@ -216,7 +216,7 @@ struct Sidebar: View {
             if let session = HomeSessionStore.load() {
                 // 🤖 An unlocked Mac can approve this account's new devices.
                 if session.dek != nil {
-                    Button("Approve a new device…") { approvals.showing = true }
+                    Button("Approve a new device…") { MacApprovalWindow.shared.open() }
                     // 🤖 Ways to unlock (was "Your devices…"): every device,
                     // password-manager key and phrase that opens the saved
                     // spaces; device Remove sticks (signed out, approve again).

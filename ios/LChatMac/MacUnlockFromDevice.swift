@@ -174,9 +174,11 @@ enum MacApprovals {
         // every 15 s in front, every 60 s behind — and, when Eleven isn't
         // frontmost, says so with a local notification (the same way it
         // banners chat). Same fixed words as the iPhone's push. In front, the
-        // approval screen comes up by itself (inbox.showing).
+        // approval window comes up by itself (MacApprovalWindow).
+        inbox.raisesItself = { NSApp.isActive }
         inbox.onNewRequest = { _ in
             guard !NSApp.isActive else { return }
+            MacApprovalWindow.shared.cameWhileAway()
             let content = UNMutableNotificationContent()
             content.title = HomePush.title
             content.body = HomePush.body
@@ -185,6 +187,7 @@ enum MacApprovals {
             UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: "eleven-approval", content: content, trigger: nil))
         }
+        MacApprovalWindow.shared.watch(inbox)
         return inbox
     }()
 
@@ -192,29 +195,6 @@ enum MacApprovals {
         let s = HomeSessionStore.load()
         let unlocked = s?.dek != nil && s?.fresh != true
         inbox.setActive(unlocked, interval: NSApp.isActive ? .seconds(15) : .seconds(60))
-    }
-}
-
-// 🤖 The approval screen on the Mac: a sheet on the window, raised by itself
-// once per new request (and from the rail's menu or the notification).
-// Esc / Later only puts it away; saying no is "Not me".
-struct MacApproveDeviceSheet: View {
-    @ObservedObject var inbox: ApprovalInbox
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ApprovalScreen(inbox: inbox,
-                           primaryStyle: MacDoorButtonStyle(prominent: true),
-                           secondaryStyle: MacDoorButtonStyle(prominent: false),
-                           onClose: { inbox.close() })
-            if inbox.state.isActive {
-                Button("Later") { inbox.close() }
-                    .buttonStyle(.link)
-                    .keyboardShortcut(.cancelAction)
-                    .padding(.top, 12)
-            }
-        }
-        .padding(28)
-        .frame(width: 400, height: 460)
+        if NSApp.isActive { MacApprovalWindow.shared.cameBack() }
     }
 }

@@ -302,6 +302,10 @@ Frontend module layout:
   button and one quiet link, and what the sheet behind the link lists (pure,
   tested; `homedevices.js` paints it). Natively `LockedScreen.swift` +
   `UnlockScreen.swift`, with text colours from `ReadableColors.swift` (AA).
+- 🤖 Letting a new device in, natively: `HomeApprovalModels.swift` (the
+  exchange and its inbox), `HomeApprovalViews.swift` (the screen, an iPhone
+  sheet) and `ios/LChatMac/MacApprovalWindow.swift` (the Mac's own window and
+  its keyboard rules).
 - 🤖 `home/web/static/lockedout.js` + `homelockedout.js` — "Other ways in"
   and Start fresh: what is offered to someone locked out
   (pure, tested), and the screens (lazy). Server: `home/startfresh.go`,
@@ -867,7 +871,7 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  Includes the perf GATES (docs/performance.md).
 ./tools/dev test iosfeed [T…]      # iPhone feed tests (ios/LChatFeedTests): the real
                                    #  StockChatFeed in a simulator over a fake model.
-./tools/dev test locked [ios|mac]  # The locked screens over a fake home (tools/fake-home.mjs):
+./tools/dev test locked [ios|mac]  # The locked + approval screens over a fake home (tools/fake-home.mjs):
                                    #  taps + Apple's accessibility audit in a simulator,
                                    #  an off-screen window on the Mac. LCHAT_SHOTS=<folder>
                                    #  keeps a picture of each.

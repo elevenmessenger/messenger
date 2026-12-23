@@ -664,6 +664,7 @@ export function apSet(ev) {
   ap = approverStep(ap, ev);
   if (!["contributing", "revealing", "comparing", "approving"].includes(ap.phase)) { clearTimeout(apTimer); apKeys = null; }
   paintApprover();
+  if (ap.phase === "expired") lookForNewer();
   // Said once, then out of the way.
   if (ap.phase === "done") apCloseTimer = setTimeout(closeApproveView, 2500);
 }
@@ -732,6 +733,28 @@ async function moveToNewerRequest() {
   return true;
 }
 
+// 🤖 lookForNewer: "That request is no longer open" is up. If the device asked
+// again, say so and offer that one; the screen never moves on by itself, since
+// the person was comparing the old code.
+async function lookForNewer() {
+  const { id } = ap;
+  const r = await approvalAPI("/api/approvals");
+  if (ap.phase !== "expired" || ap.id !== id) return;
+  const newer = r.ok && pickNewer(r.body.approvals, id);
+  if (!newer) { apTimer = setTimeout(lookForNewer, AP_POLL_MS); return; }
+  ap = { ...ap, newer };
+  paintApprover();
+}
+
+function showNewer() {
+  if (!ap.newer) return;
+  apPending = ap.newer;
+  ap = { phase: "idle" };
+  paintApprover();
+  $("approve-view-title").focus();
+  reviewApproval().catch(() => apSet({ type: "failed" }));
+}
+
 export async function approveNow() {
   if (ap.phase !== "comparing" || !dekKey || !apKeys) return;
   const keys = apKeys;
@@ -793,6 +816,7 @@ export function wire() {
   });
   $("locked-back").addEventListener("click", backToJoin);
   $("approve-view-go").addEventListener("click", () => {
+    if (ap.phase === "expired") showNewer();
     if (ap.phase === "comparing" && allowCounts(apShownAt, performance.now())) approveNow();
   });
   $("approve-view-no").addEventListener("click", approverSecondary);

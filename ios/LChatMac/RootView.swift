@@ -83,7 +83,6 @@ struct RootView: View {
     @StateObject private var firstRunSignIn = MacHomeSignIn()
     // 🤖 The app-wide approval inbox: a request brings its own screen up
     // (a sheet on this window), never a card above the chat.
-    @ObservedObject private var approvals = MacApprovals.inbox
 
     // The create-a-space takeover (the rail's + / File ▸ New Space, via
     // app.createSpaceTick). Non-nil = the instrument owns the window.
@@ -189,9 +188,6 @@ struct RootView: View {
         // Signed out, the sheet leads with the sign-in doors — the first-run
         // model, so its sign-in is the one the rail and first-run pane see.
         .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet(signIn: firstRunSignIn) }
-        .sheet(isPresented: $approvals.showing, onDismiss: { approvals.close() }) {
-            MacApproveDeviceSheet(inbox: approvals)
-        }
         // A sign-in that RESTORED spaces onto a fresh Mac (the whole rail
         // arrived with it): when exactly one space has Eleven's welcome still
         // unfinished, select it so the welcome lands (NativeChatView's

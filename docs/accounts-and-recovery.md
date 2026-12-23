@@ -479,9 +479,23 @@ Where it shows: the locked screen (above) runs it in place, on iOS first run,
 the add-from-link sign-in step and the spaces home's "Unlock your spaces" sheet,
 and on the Mac's first run, Settings and the locked pane. An unlocked app polls its
 inbox every 15 s while in the foreground (iOS) or active (Mac, one inbox for
-all windows) and shows a request inline — above the spaces list and the chat
-list on iOS, above the detail pane on the Mac — plus "Approve a new device"
-in the account menu (iOS) or the rail's menu (Mac), badged while one waits.
+all windows). A new request brings up a screen of its own: a sheet on iOS, a
+small separate window on the Mac (below). "Approve a new device" in the account
+menu (iOS) or the rail's menu (Mac) goes back to it, with a dot while one waits.
+
+**Allow is always deliberate**, on all three. The code is what a screen reader
+reads first, never Allow, and Allow doesn't count until the code has been up for
+0.8 seconds. A code never changes while someone is comparing it: if the device
+asks again, the screen says "The device asked again." and offers the new code.
+
+**The Mac window** (`MacApprovalWindow.swift`, mockup 12) comes up while the
+person is doing something else, so it takes nothing from them. It never takes
+the keyboard by arriving or by a click. Return never allows, and Space does only
+after Tab has been pressed in that window; until then no button there can have
+the focus, and the first Tab starts at the top one. Closing it isn't an answer. VoiceOver
+is told the question and then the code, since the window has no focus to move.
+While Eleven is behind other apps only the notification shows, and the window
+waits until the person comes back. `ApprovalWindowTests` holds all of this.
 
 ## 🤖 Approval pushes
 

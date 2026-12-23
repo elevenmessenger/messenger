@@ -177,28 +177,41 @@ for (const key of ["Enter", "Space"]) {
     return t;
   };
 }
-cases["Tab then Enter straight away waits for the 0.8 seconds"] = async () => {
-  const t = await atTheCode();
-  await t.page.keyboard.press("Tab");
-  await t.page.keyboard.press("Enter");
-  await sleep(300);
-  await nothingShared(t);
-  return t;
-};
-cases["a click as the code lands approves nothing; a later one approves"] = async () => {
-  const t = await atTheCode();
-  // A raw click: page.click first waits for the button to settle.
-  const { box, up } = await t.page.evaluate(() => {
-    const r = document.querySelector("#approve-view-go").getBoundingClientRect();
-    addEventListener("click", (e) => { window.clicked = { on: e.target.id, at: performance.now() }; }, true);
-    return { box: { x: r.x + r.width / 2, y: r.y + r.height / 2 }, up: performance.now() };
+// tooSoon: act on Allow the moment its code lands, and nothing is shared. Timed
+// inside the page: on a busy machine the press can arrive after the wait, where
+// it rightly approves, so that go proves nothing and is run again.
+async function tooSoon(act) {
+  const clock = (page) => page.evaluate(() => {
+    const code = document.querySelector("#approve-view-code");
+    new MutationObserver(() => { if (!code.classList.contains("hidden")) window.shown ??= performance.now(); })
+      .observe(code, { attributes: true });
+    addEventListener("click", (e) => { window.pressed ??= { on: e.target.id, at: performance.now() }; }, true);
   });
-  await t.page.mouse.click(box.x, box.y);
-  await sleep(300);
-  const { on, at } = await t.page.evaluate(() => window.clicked);
-  assert.equal(on, "approve-view-go", "the click landed on Allow");
-  assert.ok(at - up < 700, "the click was early enough to test the wait");
-  await nothingShared(t);
+  for (let go = 0; go < 6; go++) {
+    const t = await atTheCode(clock);
+    await act(t.page);
+    await sleep(300);
+    const { on, waited } = await t.page.evaluate(() => ({ on: window.pressed?.on, waited: window.pressed?.at - window.shown }));
+    assert.equal(on, "approve-view-go", "the press landed on Allow");
+    if (waited > 750) { await t.ctx.close(); continue; }
+    await nothingShared(t);
+    return t;
+  }
+  throw new Error("this machine is too busy to press Allow within 0.8 seconds");
+}
+cases["Tab then Enter straight away waits for the 0.8 seconds"] = () => tooSoon(async (page) => {
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+});
+cases["a click as the code lands approves nothing; a later one approves"] = async () => {
+  const t = await tooSoon(async (page) => {
+    // A raw click: page.click first waits for the button to settle.
+    const box = await page.evaluate(() => {
+      const r = document.querySelector("#approve-view-go").getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    });
+    await page.mouse.click(box.x, box.y);
+  });
   await sleep(700);
   await t.page.click("#approve-view-go");
   await approved(t);
@@ -210,6 +223,24 @@ cases["Not me by mouse, at once"] = async () => {
   await blocked(t);
   await t.page.click("#approve-view-no"); // now "Close"
   await t.page.waitForSelector("#vault:not(.hidden)");
+  return t;
+};
+
+cases["the device asks again with its code up: the new code is one press away"] = async () => {
+  const t = await atTheCode();
+  const again = newDevice(t.token);
+  await again.ask(); // a reload over there: home drops the first request
+  await t.page.waitForFunction(() => document.querySelector("#approve-view-go").textContent === "Show the new code");
+  await t.page.waitForSelector("#approve-view-go:not(.hidden)");
+  assert.equal(await title(t.page), "That request is no longer open.", "the screen doesn't move on by itself");
+  assert.equal(await t.page.textContent("#approve-view-note"), "The device asked again.");
+  await t.page.click("#approve-view-go");
+  const code = await again.reveal();
+  await t.page.waitForSelector("#approve-view-code:not(.hidden)");
+  assert.equal(await t.page.textContent("#approve-view-code"), code);
+  await sleep(900);
+  await t.page.click("#approve-view-go");
+  await approved({ ...t, dev: again });
   return t;
 };
 

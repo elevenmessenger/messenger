@@ -603,14 +603,14 @@ const commands = {
       const r = spawnSync("xcodebuild", [
         "-project", path.join(IOS_DIR, "LChat.xcodeproj"), "-scheme", "LChat", "-jobs", "4",
         "-destination", `platform=iOS Simulator,id=${device.udid}`, "-parallel-testing-enabled", "NO",
-        "-derivedDataPath", path.join(IOS_DIR, "build-iosfeed"), "-only-testing:LChatUITests/LockedScreenUITests", "test",
+        "-derivedDataPath", path.join(IOS_DIR, "build-iosfeed"), "-only-testing:LChatUITests/LockedScreenUITests", "-only-testing:LChatUITests/ApprovalSheetUITests", "test",
       ], { cwd: IOS_DIR, encoding: "utf8", env: { ...goEnv(), TEST_RUNNER_FAKE_HOME: url, ...shots }, maxBuffer: 256 * 1024 * 1024 });
       console.log(r.stdout.split("\n").filter((l) => /error:|^AUDIT|Test Case.*(passed|failed)/.test(l)).join("\n"));
       if (r.status !== 0) process.exit(r.status ?? 1);
     }
     if (which.includes("mac")) {
-      console.log("Running the locked screens on the Mac (host identity .feedtest, isolated keychain)...");
-      const r = macFeedXcodebuild(["LChatMacFeedTests/LockedScreenMacTests"], { TEST_RUNNER_LCHAT_HOME_BASE: url, ...shots });
+      console.log("Running the locked screens and the approval window on the Mac (host identity .feedtest, isolated keychain)...");
+      const r = macFeedXcodebuild(["LChatMacFeedTests/LockedScreenMacTests", "LChatMacFeedTests/ApprovalWindowTests"], { TEST_RUNNER_LCHAT_HOME_BASE: url, ...shots });
       if (shots.TEST_RUNNER_SHOTS) {
         const pictures = {};
         for (const [, name, part] of r.stdout.matchAll(/^SHOT (\S+) (\S+)$/gm)) pictures[name] = (pictures[name] || "") + part;

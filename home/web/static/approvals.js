@@ -271,7 +271,9 @@ export function approverView(s) {
       return { title: "Blocked", note: "Nothing was shared. That device still can’t open your spaces.", caption: "",
         go: "", no: "Close", foot: "If you didn’t start this, someone else may be able to sign in as you." };
     case "expired":
-      return { title: "That request is no longer open.", note: "", caption: "", go: "", no: "Close", foot: "" };
+      // 🤖 newer: the device asked again while its code was up here.
+      return { title: "That request is no longer open.", note: s.newer ? "The device asked again." : "", caption: "",
+        go: s.newer ? "Show the new code" : "", no: "Close", foot: "" };
     default:
       return { title: "Something went wrong. Nothing was shared.", note: "", caption: "", go: "", no: "Close", foot: "" };
   }
