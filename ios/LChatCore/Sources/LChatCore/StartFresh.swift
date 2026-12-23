@@ -53,9 +53,12 @@ public enum LockedOut {
     public struct Look: Equatable, Sendable {
         public var ways: Ways
         public var code: String
-        public init(ways: Ways = Ways(), code: String = "") {
+        /// 🤖 The passkey was used here and didn't open the list.
+        public var tried: Bool
+        public init(ways: Ways = Ways(), code: String = "", tried: Bool = false) {
             self.ways = ways
             self.code = code
+            self.tried = tried
         }
     }
 
@@ -63,7 +66,8 @@ public enum LockedOut {
         async let listing = try? client.account(token: token)
         let keys = (try? await client.fetchBlob(token: token)).flatMap { try? HomeCrypto.unpack($0.bytes).keys }
         let account = await listing
-        return Look(ways: waysBack(keys: keys, anchors: account?.anchors), code: account?.code ?? "")
+        return Look(ways: waysBack(keys: keys, anchors: account?.anchors), code: account?.code ?? "",
+                    tried: passkeyTried(keys: keys))
     }
 
     // ---- what this device remembers about it -----------------------------------

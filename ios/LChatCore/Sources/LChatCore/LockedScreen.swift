@@ -77,7 +77,7 @@ public struct LockedScreen: Equatable {
             (line, main, link) = (last, .askAgain, Self.link(for: .device, look.ways))
             return
         }
-        let lead = Self.lead(look.ways)
+        let lead = Self.lead(look.ways, tried: look.tried)
         title = LockoutCopy.t("locked.title")
         titleRepeats = true
         line = f.status ?? LockoutCopy.t(f.newKeyElsewhere ? "fresh.elsewhere" : "locked.line", ["device": f.deviceNoun])
@@ -109,14 +109,15 @@ public struct LockedScreen: Equatable {
 
     /// The best way in this account has: a saved key (one glance), then
     /// another device, then a phrase. With nothing known, another device: it's
-    /// what every account starts with.
-    public static func lead(_ ways: LockedOut.Ways) -> Main {
-        ways.passkey ? .passkey : (ways.phrase && !ways.device ? .phrase : .device)
+    /// what every account starts with. 🤖 `tried`: the saved key was used here
+    /// and didn't open the list, so it isn't led with again. It stays in the sheet.
+    public static func lead(_ ways: LockedOut.Ways, tried: Bool = false) -> Main {
+        ways.passkey && !tried ? .passkey : (ways.phrase && !ways.device ? .phrase : .device)
     }
 
     static func link(for main: Main, _ ways: LockedOut.Ways) -> Link {
         switch main {
-        case .phrase: return .lostPhrase
+        case .phrase: return ways.passkey ? .otherWays : .lostPhrase
         case .passkey: return .otherWays
         default:
             // A read that didn't answer must never hide a way in.

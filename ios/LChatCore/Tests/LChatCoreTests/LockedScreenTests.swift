@@ -42,6 +42,23 @@ final class LockedScreenTests: XCTestCase {
         XCTAssertEqual(LockedScreen.words(.phraseOrOther), "Use your phrase or another way")
     }
 
+    func testAPasskeyThatWasTriedStopsLeadingAndStaysInTheSheet() {
+        let cases: [(Ways, LockedScreen.Main, LockedScreen.Link)] = [
+            (Ways(phrase: true, passkey: true, device: true), .device, .phraseOrOther),
+            (Ways(passkey: true, device: true), .device, .otherWays),
+            (Ways(phrase: true, passkey: true), .phrase, .otherWays),
+            (Ways(passkey: true), .device, .otherWays), // a device where it does work can approve this one
+        ]
+        for (ways, main, link) in cases {
+            let look = LockedOut.Look(ways: ways, tried: true)
+            let s = screen(ways) { $0.look = look }
+            XCTAssertEqual(s.main, main, "\(ways)")
+            XCTAssertEqual(s.link, link, "\(ways)")
+            XCTAssertTrue(OtherWays(look, lead: main).passkey, "\(ways)")
+            XCTAssertEqual(OtherWays(look, lead: main).note, "")
+        }
+    }
+
     func testOfflineOffersOnlyTryAgain() {
         let s = screen(Ways(phrase: true, passkey: true, device: true)) { $0.recheck = .failed }
         XCTAssertEqual(s.main, .retry)

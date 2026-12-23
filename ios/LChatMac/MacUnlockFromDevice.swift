@@ -27,6 +27,29 @@ extension SealedRecheck {
     }
 }
 
+extension MacHomeSignIn {
+    /// 🤖 iOS's passkeyDidntOpen: signed in is still signed in, so land it on
+    /// this Mac's own key if it has one, else on the locked screen. A key that
+    /// answered differently here is, in practice, 1Password's Mac app, and its
+    /// browser extension often does open the list, so the browser still opens
+    /// by itself, now over a screen that has the other ways in if it doesn't.
+    @available(macOS 15.0, *)
+    func passkeyDidntOpen(_ opening: PasskeyOpening, _ result: HomeAuth.Result, into app: MacAppState) async -> Phase {
+        var landed = Phase.sealed
+        if case .wrongKey = opening { LockedOut.notePasskeyTried(result.credentialID) }
+        if LockedOut.signsIn(over: HomeSessionStore.load(), expired: SealedRecheck.shared.state == .expired) {
+            landed = await finishAnchor(HomeClient.AnchorFinish(token: result.token, proof: result.proof, created: false),
+                                        method: .passkey, into: app)
+        } else {
+            readWays() // the button may change
+            if case .noKey = opening { return .failed("That sign-in doesn't unlock these spaces.") }
+        }
+        guard case .wrongKey = opening, landed == .sealed else { return landed }
+        signInViaBrowser()
+        return .browser
+    }
+}
+
 /// iOS's SignInExpiredGate: home no longer knows this keyless sign-in, so
 /// `expired` stands in for what a locked session shows.
 struct MacSignInExpiredGate<Current: View, Expired: View>: View {

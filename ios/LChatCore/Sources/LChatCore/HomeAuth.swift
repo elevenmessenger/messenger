@@ -39,7 +39,22 @@ public final class HomeAuth: NSObject {
 
     // ---- sign in (discoverable assertion) -----------------------------------
 
+    #if DEBUG
+    /// 🤖 A made-up passkey's answer, for the tests that sign in with one that
+    /// can't open the list (`./tools/dev test locked`): "token/credential/prf".
+    /// Never against the real home.
+    nonisolated(unsafe) static var testAnswer = ProcessInfo.processInfo.environment["LCHAT_TEST_PASSKEY"]
+    private static func answerForTest() -> Result? {
+        guard HomeBase.url != HomeBase.production, let parts = testAnswer?.split(separator: "/").map(String.init),
+              parts.count == 3, let prf = Data(base64urlEncoded: parts[2]) else { return nil }
+        return Result(token: parts[0], proof: nil, credentialID: parts[1], prf: prf)
+    }
+    #endif
+
     public func signIn() async throws -> Result {
+        #if DEBUG
+        if let made = Self.answerForTest() { return made }
+        #endif
         let begin = try await client.loginBegin()
         guard let challenge = Data(base64urlEncoded: begin.options.publicKey.challenge) else {
             throw HomeAuthError.badOptions
