@@ -1,6 +1,6 @@
 // 🤖 passkeyrig.mjs: a real browser with a pretend password manager, against a
 // real home server on a spare port with a throwaway database. The tests that use
-// passkeys share it: passkey-entry.browser.mjs and key-fix.browser.mjs.
+// passkeys share it: passkey-entry, key-fix and fresh-key (.browser.mjs).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -28,8 +28,9 @@ export const AUTHENTICATOR = { protocol: "ctap2", ctap2Version: "ctap2_1", trans
 // account: signed out here, with a passkey that has no key to the saved list.
 // The list opens with a phrase, on another device unless `elsewhere` is off, and,
 // with `device`, with this browser's own key. `mismatch`: the passkey has a key,
-// made where it derives differently, so it opens nothing here.
-export async function account({ device = false, elsewhere = true, mismatch = false } = {}) {
+// made where it derives differently, so it opens nothing here. `works`: it has
+// one that opens the list. `phrase`: off for an account that never made one.
+export async function account({ device = false, elsewhere = true, mismatch = false, works = false, phrase = true } = {}) {
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   page.setDefaultTimeout(12000);
@@ -44,19 +45,20 @@ export async function account({ device = false, elsewhere = true, mismatch = fal
   await ctx.route("**/api/anchors", async (route) => {
     const r = await route.fetch();
     const body = await r.json();
-    body.anchors = [...(body.anchors || []), { kind: "phrase", id: "phrase" }];
+    if (phrase) body.anchors = [...(body.anchors || []), { kind: "phrase", id: "phrase" }];
     await route.fulfill({ response: r, json: body });
   });
   await page.goto(HOME);
-  const made = await page.evaluate(async ([device, elsewhere, mismatch, words]) => {
+  const made = await page.evaluate(async ([device, elsewhere, mismatch, works, phrase, words]) => {
     const core = await import("/static/backup-core.js"), c = await import("/static/crypto.js");
     const p = await import("/static/phrase.js"), d = await import("/static/devicekey.js");
     const one = await core.runRegister();
     const dek = await c.generateDEK();
     let list = { obj: { v: 1, servers: [{ url: "https://a.test", name: "The Commons" }] },
-      keys: { "phrase/v1": await p.wrapDEKForPhrase(dek, (await p.derivePhrase(words)).kek) } };
+      keys: phrase ? { "phrase/v1": await p.wrapDEKForPhrase(dek, (await p.derivePhrase(words)).kek) } : {} };
     if (elsewhere) list.keys["device/BBBBBBBBBBBBBBBBBBBBBB"] = "someone else's";
     if (mismatch) list.keys[one.credId] = await c.wrapDEK(dek, await c.kekFromPRF(new Uint8Array(32).fill(9)));
+    if (works) list.keys[one.credId] = await c.wrapDEK(dek, await c.kekFromPRF(one.prf));
     if (device) {
       const mine = await d.ensureDevice();
       await d.trustDEK(mine, dek);
@@ -65,7 +67,7 @@ export async function account({ device = false, elsewhere = true, mismatch = fal
     await core.putBlob(one.token, await c.sealBlob(list.obj, dek, list.keys), "0");
     localStorage.setItem("home_last_signin", "passkey");
     return { token: one.token, credId: one.credId, dek: await c.exportDEK(dek), keys: list.keys, prf: [...new Uint8Array(one.prf)] };
-  }, [device, elsewhere, mismatch, PHRASE]);
+  }, [device, elsewhere, mismatch, works, phrase, PHRASE]);
   await page.reload();
   return { ctx, page, cdp, authenticatorId, ...made };
 }

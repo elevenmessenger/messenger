@@ -115,6 +115,22 @@ final class LockedScreenUITests: FakeHomeTestCase {
         try check("passkey-no-key", buttons: ["Unlock from another device", "Use your phrase or another way"])
     }
 
+    /// Started fresh somewhere else. The key opens the old list home still holds, so
+    /// once the new one is unlocked its spaces are here too.
+    func testAfterAFreshStartTheKeyBringsTheOldSpacesBack() {
+        launch("fresh.wait", passkey: "credAAAAAAAAAAAAAAAA")
+        signInWithPasskey()
+        see("Your saved key signs you in, but it can’t open your spaces yet.")
+        button("Use your phrase or another way").tap()
+        button("Use your sign-in phrase").tap()
+        let field = app.secureTextFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("correct-horse-battery-staple-orbit-velvet-lantern\n")
+        see("The Commons", 25)
+        see("Book club")
+    }
+
     func testAPasskeyWhoseKeyDoesntOpenHereStopsLeading() throws {
         launch("key.wait", passkey: "credAAAAAAAAAAAAAAAA")
         signInWithPasskey()
@@ -124,6 +140,13 @@ final class LockedScreenUITests: FakeHomeTestCase {
         XCTAssertTrue(button("Use your saved key").waitForExistence(timeout: 10), "it stays in the sheet")
         see("It didn’t open them here. Try it where you saved it.")
         try picture("passkey-tried-sheet")
+        // Every key was tried, so starting fresh is offered, saying to look there first.
+        button("Start fresh").tap()
+        see("If you can get to that browser or app, try there first.")
+        XCTAssertTrue(app.buttons["Start fresh"].exists)
+        try audit("fresh-tried")
+        try picture("fresh-tried")
+        button("Not now").tap()
         // Tried again from there: still signed in, and told it didn't work.
         button("Use your saved key").tap()
         see("If you have one in Apple Passwords, try that one.")

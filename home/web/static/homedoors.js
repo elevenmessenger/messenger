@@ -161,7 +161,7 @@ export async function signIn() {
     // own, or one it can't open): signed in is still signed in. This browser's
     // own wrap may open the list; otherwise the sealed card (approve, or a
     // phrase). A passkey with no wrap gets one then (homepasskeyentry.js).
-    if (!wrapped) passkeyUsed({ credId, prf });
+    passkeyUsed({ credId, prf, entry: !wrapped });
     setSignedOutBusy(false);
     verbs.setStatus("");
     if (await verbs.openWithThisDevice(got)) { verbs.showVault(); return; }
@@ -174,6 +174,7 @@ export async function signIn() {
   setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
   verbs.setStatus(""); // "Signed in" is obvious — the list appearing says it
   verbs.showVault();
+  passkeyUsed({ credId, prf, entry: false }); // 🤖 it may open a list set aside by a fresh start
   // 🤖 A passkey sign-in on a new browser teaches it to open the vault on
   // its own from now on — the passkey is never needed here again.
   verbs.ensureDeviceWrap({ explicit: true }).then(showVaultIfVisible).catch(() => {});

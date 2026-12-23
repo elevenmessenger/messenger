@@ -149,6 +149,7 @@ final class LockedScreenMacTests: MacScreenTestCase {
                           styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Locked screens"
         window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
         window.contentView = NSHostingView(rootView: MacFirstRun(model: model).environmentObject(app)
             .frame(width: 720, height: 540).background(Color(nsColor: .windowBackgroundColor)))
         window.orderBack(nil)
@@ -174,5 +175,30 @@ final class LockedScreenMacTests: MacScreenTestCase {
         await see("Use your saved key")
         await see("It didn’t open them here. Try it where you saved it.")
         picture("passkey-tried-sheet-light")
+        // Every key was tried, so starting fresh is offered, saying to look there
+        // first. Return must not start it.
+        await press("Start fresh")
+        await see("If you can get to that browser or app, try there first.")
+        picture("fresh-tried-light")
+        for key in [keyDown("\r", 36), keyDown("\u{3}", 76)] { // Return and Enter
+            window.attachedSheet?.performKeyEquivalent(with: key)
+            window.attachedSheet?.sendEvent(key)
+        }
+        await pause(0.6)
+        XCTAssertNil(window.attachedSheet?.attachedSheet, "Return doesn't open the phrase card")
+        await see("Start fresh?")
+        await press("Not now")
+        await see("Use your saved key")
+    }
+
+    /// Started fresh somewhere else. The key opens the old list home still holds, so
+    /// once the new one is unlocked its spaces are here too.
+    func testAfterAFreshStartTheKeyBringsTheOldSpacesBack() async throws {
+        HeldList.watch { [weak self] in _ = self?.app?.applyVault($0.servers, removed: $0.removed) }
+        _ = try await signIn("fresh.wait", passkey: "credAAAAAAAAAAAAAAAA")
+        await see("Your saved key signs you in, but it can’t open your spaces yet.")
+        try await model.unlockWithPhrase("correct-horse-battery-staple-orbit-velvet-lantern", into: app)
+        for _ in 0..<80 where app.instances.count < 2 { await pause(0.1) }
+        XCTAssertEqual(Set(app.instances.map(\.groupName)), ["Book club", "The Commons"])
     }
 }

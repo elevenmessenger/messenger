@@ -93,8 +93,4 @@ final class KeyFixMacTests: MacScreenTestCase {
         window.attachedSheet?.performKeyEquivalent(with: keyDown("\r", 36))
         await see("Done. This key can open your spaces now.")
     }
-    private func keyDown(_ c: String, _ code: UInt16) -> NSEvent {
-        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.attachedSheet?.windowNumber ?? 0,
-                         context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)!
-    }
 }

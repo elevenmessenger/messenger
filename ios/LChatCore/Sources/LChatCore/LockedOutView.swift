@@ -165,6 +165,7 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
                 .accessibilityElement(children: .combine)
             }
         }
+        if look.ways.tried { warning("fresh.key") }
         if look.ways.lost { warning("fresh.lost") }
         warning("fresh.note")
         VStack(spacing: 10) {

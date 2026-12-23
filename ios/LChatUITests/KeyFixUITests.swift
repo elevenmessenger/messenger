@@ -11,6 +11,7 @@ final class KeyFixUITests: FakeHomeTestCase {
         otherDevice("end") // what an earlier test saved
         launch(token, key: key, fix: derives ?? key)
         XCTAssertTrue(app.buttons["Account"].waitForExistence(timeout: 20))
+        for _ in 0..<50 where !app.buttons["Account"].isHittable { usleep(100_000) } // a first launch is still laying out
         app.buttons["Account"].tap()
         XCTAssertTrue(app.buttons["Ways to unlock"].waitForExistence(timeout: 10))
         app.buttons["Ways to unlock"].tap()

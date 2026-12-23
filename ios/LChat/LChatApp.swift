@@ -524,6 +524,7 @@ struct RootView: View {
             // A cold-launch notification tap is already waiting here (delivered
             // before this view could subscribe) — route it now.
             routeNotificationTap()
+            HeldList.watch { app.merge(vault: $0) } // 🤖 before the pull, which looks
             pullHome()
             resumeKnocks()
             recheckSealed()

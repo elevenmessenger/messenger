@@ -89,6 +89,7 @@ public enum LockoutCopy {
         "fresh.1": "Your current spaces stay as they are. You rejoin each one with a new invite.",
         "fresh.2": "The old locked list is kept for 30 days. If your other device turns up, you can still open it from there.",
         "fresh.3": "You make a phrase now, so this can’t happen again.",
+        "fresh.key": "Your saved key may still open your spaces where you saved it. If you can get to that browser or app, try there first.",
         "fresh.lost": "Your old phrase will stop working. If you might still have it saved somewhere, look there first.",
         "fresh.note": "Older messages may not come back. That depends on how each space is set up.",
         "fresh.go": "Start fresh",
