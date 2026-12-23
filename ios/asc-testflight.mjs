@@ -14,6 +14,7 @@
 //           LCHAT_ASC_APP_ID (default: the Eleven Messenger app record).
 import { readFileSync } from "node:fs";
 import { api, APP_ID, groupNamed } from "./asc-api.mjs";
+import { maskLinks } from "./review-notes.mjs";
 
 const [version, build, ...flags] = process.argv.slice(2);
 if (!version || !build) {
@@ -72,13 +73,15 @@ const notesPath = process.env.LCHAT_RELEASE_NOTES_MD;
 if (notesPath) {
   const whatsNew = readFileSync(notesPath, "utf8").replace(/^🤖\s*/, "").trim().slice(0, 4000);
   const locales = await api(`/v1/builds/${built.id}/betaBuildLocalizations`);
-  const existing = locales.data.find((l) => l.attributes.locale === "en-US");
-  if (existing) {
-    await api(`/v1/betaBuildLocalizations/${existing.id}`, {
+  // 🤖 Every language Apple lists, not only en-US: the app's own is en-GB, and
+  // its testers were shown nothing.
+  for (const l of locales.data) {
+    await api(`/v1/betaBuildLocalizations/${l.id}`, {
       method: "PATCH",
-      body: { data: { type: "betaBuildLocalizations", id: existing.id, attributes: { whatsNew } } },
+      body: { data: { type: "betaBuildLocalizations", id: l.id, attributes: { whatsNew } } },
     });
-  } else {
+  }
+  if (!locales.data.some((l) => l.attributes.locale === "en-US")) {
     await api("/v1/betaBuildLocalizations", {
       method: "POST",
       body: {
@@ -113,11 +116,11 @@ for (const name of external ? ["Internal", "External Testers"] : ["Internal"]) {
 // 5. External review. The notes Apple reads live on the APP, not the build, so
 // they carry over from the last submission — print them, because stale notes
 // (a dead invite link, a sign-in screen that has since changed) are the usual
-// cause of a beta rejection.
+// cause of a beta rejection. 🤖 Change them with ./asc-review-notes.mjs.
 if (external) {
   const detail = await api(`/v1/apps/${APP_ID}/betaAppReviewDetail`);
   console.log("\n── review notes Apple will read (app-level, unchanged by this script) ──");
-  console.log(detail.data.attributes.notes);
+  console.log(maskLinks(detail.data.attributes.notes));
   console.log("──────────────────────────────────────────────────────────────────────\n");
 
   const submissions = await api(`/v1/betaAppReviewSubmissions?filter[build]=${built.id}`);

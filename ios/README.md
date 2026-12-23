@@ -198,6 +198,16 @@ repo). 🤖 The whole mint is one command:
 ./deploy/ops native --external    # …and submit the iPhone build for external beta review
 ```
 
+🤖 **Before a build goes to outside testers**, check what Apple's reviewers
+will read. The words are in `testflight-review-notes.txt`; the join link that
+lets a reviewer in lives in a private file and is never printed.
+
+```sh
+./deploy/ops native review-notes show
+./deploy/ops native review-notes set --link-file <path>   # checks the link works, then sends both
+./deploy/ops native submit --version X.Y.Z --build N      # a build already on TestFlight
+```
+
 🤖 **Keys live in this Mac's login keychain**, so an AI session can mint
 with nobody at the keyboard: the Sparkle key is Sparkle's own item (where
 `generate_keys` put it), and the App Store Connect key goes in once with

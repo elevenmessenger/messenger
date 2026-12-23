@@ -33,6 +33,10 @@ ops — the operator command surface
                                         notes and keys worked out for you)
   ./deploy/ops native preview           notarized "Eleven Preview" Mac build of this
                                         commit (any branch), as a private prerelease
+  ./deploy/ops native review-notes <show | set --link-file <path>>
+                                        what Apple's beta reviewers read (links are never printed)
+  ./deploy/ops native submit --version X.Y.Z --build N
+                                        send a TestFlight build to the outside testers for review
   ./deploy/ops carloku <deploy|status|bots> [app] [--label "…"]
                                         ship to Eleven's Carloku apps (edge = production)
   ./deploy/ops carloku service <plan|app|env|cutover|rollback|retire> <svc>
