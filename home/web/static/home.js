@@ -683,6 +683,8 @@ function showVault() {
   $("create").classList.add("hidden");
   $("archive").classList.add("hidden");
   $("vault-sealed").classList.add("hidden");
+  $("locked-back").classList.add("hidden");
+  $("vault-title").textContent = "Your Eleven spaces";
   $("devices").classList.add("hidden");
   $("approve-view").classList.add("hidden"); // 🤖 the approval screen steps back
   $("vault").classList.remove("hidden");

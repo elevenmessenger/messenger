@@ -5,77 +5,33 @@ import UIKit
 import AppKit
 #endif
 
-// 🤖 The way on when no other device is in reach (mockup 08), one copy for iOS
-// and the Mac: the link under the unlock doors, the screen it opens, Start
-// fresh, and the two cards that go with them. StartFresh.swift decides what is
-// offered; the words are LockoutCopy, the web's own.
+// 🤖 Everything a locked screen doesn't lead with (mockups 08 and 11), one copy
+// for iOS and the Mac: the "Other ways in" sheet, Start fresh, and the two
+// cards that go with them. LockedScreen.swift decides what is offered; the
+// words are LockoutCopy, the web's own.
 
-/// Under the unlock doors, always: "I don't have another device". While a
-/// request waits it also says, after a minute, why nothing may be happening.
-public struct NoOtherDeviceLink: View {
-    @ObservedObject var requester: ApprovalRequester
-    let open: () -> Void
-    @State private var hint = false
-
-    public init(requester: ApprovalRequester, open: @escaping () -> Void) {
-        self.requester = requester
-        self.open = open
-    }
-
-    private var waiting: Bool { requester.state.phase == .waiting }
-
-    public var body: some View {
-        // Not while the codes are on screen: that's the moment to compare.
-        if waiting || !requester.state.isLive {
-            VStack(spacing: 6) {
-                if hint && waiting { LockoutLine("out.hint", font: .footnote) }
-                Button(LockoutCopy.t("out.link"), action: open)
-                    .buttonStyle(.borderless)
-                    .font(.subheadline.weight(.medium))
-                    #if os(iOS)
-                    .frame(minHeight: 44)
-                    #endif
-            }
-            .task(id: waiting) {
-                hint = false
-                guard waiting, (try? await Task.sleep(for: .seconds(60))) != nil else { return }
-                hint = true
-                AccessibilityNotification.Announcement(LockoutCopy.t("out.hint")).post()
-            }
-        }
-    }
-}
-
-/// "No other device to hand?", then "Start fresh?", then the phrase card. The
-/// host shows it in a sheet that goes away with the lock.
+/// "Other ways in": the one sheet behind the quiet link on every locked screen,
+/// then "Start fresh?", then the phrase card. It lists only what this account
+/// has. UnlockScreen presents it and runs the picked way once it has gone.
 public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View {
+    let ways: OtherWays
+    let look: LockedOut.Look
     let doors: PhraseConfirmDoors
     let requester: ApprovalRequester
     let instances: () -> [SavedInstance]
     let primaryStyle: Primary
     let secondaryStyle: Secondary
-    let usePasskey: () -> Void
-    let usePhrase: () -> Void
+    /// nil hides the two rows a host can't offer (a sheet over spaces that are
+    /// already here has its own ways to add one, and nowhere to sign out to).
+    let addFromLink: (() -> Void)?
+    let switchAccount: (() -> Void)?
+    let pick: (LockedScreen.Main) -> Void
+    @Binding var confirming: Bool
 
-    @State private var ways = LockedOut.Ways()
-    @State private var code = ""
-    @State private var looking = true
     @State private var copied = false
-    @State private var confirming = false
     @State private var making = false
     @AccessibilityFocusState private var titleFocused: Bool
-
-    public init(doors: PhraseConfirmDoors, requester: ApprovalRequester, instances: @escaping () -> [SavedInstance],
-                primaryStyle: Primary, secondaryStyle: Secondary,
-                usePasskey: @escaping () -> Void, usePhrase: @escaping () -> Void) {
-        self.doors = doors
-        self.requester = requester
-        self.instances = instances
-        self.primaryStyle = primaryStyle
-        self.secondaryStyle = secondaryStyle
-        self.usePasskey = usePasskey
-        self.usePhrase = usePhrase
-    }
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -84,10 +40,6 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
         .frame(maxWidth: 420, alignment: .leading)
         .frame(maxWidth: .infinity)
         .onChange(of: confirming) { _, _ in titleFocused = true }
-        .task {
-            let seen = await LockedOut.look()
-            (ways, code, looking) = (seen.ways, seen.code, false)
-        }
         .sheet(isPresented: $making) {
             PhraseMakeSheet(mode: .fresh(instances()), doors: doors) { _ in making = false }
         }
@@ -96,55 +48,88 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
     // ---- the ways left ---------------------------------------------------------
 
     @ViewBuilder private var out: some View {
-        title("out.title")
-        line("out.sub")
-        VStack(spacing: 8) {
-            if ways.passkey { row("out.key", "key.fill", action: usePasskey) }
-            if ways.phrase { row("out.phrase", "character.textbox", action: usePhrase) }
-            ShareLink(item: LockoutCopy.t("invite.text")) { rowLabel("out.invite", "person.badge.plus") }
+        if !ways.note.isEmpty {
+            Text(ways.note).font(.callout).foregroundStyle(.quiet).fixedSize(horizontal: false, vertical: true)
+        }
+        if ways.opens {
+            group("ways.unlock") {
+                if ways.phrase { row("out.phrase", "character.textbox") { pick(.phrase) } }
+                if ways.passkey { row("out.key", "key.fill") { pick(.passkey) } }
+                if ways.device {
+                    Button { pick(.device) } label: {
+                        rowLabel(HomeApprovalCopy.startButton, icon: "laptopcomputer.and.iphone")
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        group("ways.cant") {
+            ShareLink(item: LockoutCopy.t("invite.text")) {
+                rowLabel(LockoutCopy.t("out.invite"), LockoutCopy.t("out.invite.sub"), icon: "person.badge.plus")
+            }
+            .buttonStyle(.plain)
+            if let addFromLink {
+                Button(action: addFromLink) {
+                    rowLabel(AddFromLinkCopy.addFromLinkTitle, AddFromLinkCopy.fieldPrompt, icon: "link")
+                }
                 .buttonStyle(.plain)
+            }
             if ways.fresh { row("out.fresh", "arrow.counterclockwise") { confirming = true } }
-            if looking { ProgressView().controlSize(.small).padding(.vertical, 8) }
         }
-        if ways.lost {
-            Button(LockoutCopy.t("out.lost")) { confirming = true }
-                .buttonStyle(.borderless)
-                .font(.subheadline.weight(.medium))
-                .frame(maxWidth: .infinity)
-                #if os(iOS)
-                .frame(minHeight: 44)
-                #endif
+        if let switchAccount {
+            Button(action: switchAccount) {
+                rowLabel(LockoutCopy.t("ways.account"), icon: "person.crop.circle")
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 6)
         }
-        line("out.note", font: .footnote)
-        if !code.isEmpty {
+        if !look.code.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text(LockoutCopy.t("out.stuck")).font(.callout.weight(.semibold))
                 line("out.stuck.sub", font: .footnote)
                 Button(LockoutCopy.t(copied ? "out.copied" : "out.copy"), action: copyCode)
                     .buttonStyle(.bordered)
+                    #if os(iOS)
+                    .controlSize(.large) // 44 pt or more
+                    #endif
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.top, 6)
         }
     }
 
-    private func row(_ id: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { rowLabel(id, icon) }.buttonStyle(.plain)
+    private func group<Rows: View>(_ id: String, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(LockoutCopy.t(id))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.quiet)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            rows()
+        }
+        .padding(.top, 4)
     }
 
-    private func rowLabel(_ id: String, _ icon: String) -> some View {
+    private func row(_ id: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { rowLabel(LockoutCopy.t(id), LockoutCopy.t(id + ".sub"), icon: icon) }
+            .buttonStyle(.plain)
+    }
+
+    private func rowLabel(_ title: String, _ sub: String = "", icon: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).foregroundStyle(Color.accentColor).frame(width: 26)
-                .accessibilityHidden(true)
+            // The largest text needs the room, and would outgrow the icon's column.
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: icon).foregroundStyle(Color.accentColor).frame(width: 26)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(LockoutCopy.t(id)).font(.body.weight(.semibold))
-                Text(LockoutCopy.t(id + ".sub")).font(.footnote).foregroundStyle(.secondary)
+                Text(title).font(.body.weight(.medium))
+                if !sub.isEmpty { Text(sub).font(.footnote).foregroundStyle(.quiet) }
             }
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.quiet)
                 .accessibilityHidden(true)
         }
         .padding(12)
@@ -155,10 +140,10 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
 
     private func copyCode() {
         #if canImport(UIKit)
-        UIPasteboard.general.string = code
+        UIPasteboard.general.string = look.code
         #elseif canImport(AppKit)
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(code, forType: .string)
+        NSPasteboard.general.setString(look.code, forType: .string)
         #endif
         copied = true
         AccessibilityNotification.Announcement(LockoutCopy.t("out.copied")).post()
@@ -178,7 +163,7 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
                 .accessibilityElement(children: .combine)
             }
         }
-        if ways.lost { warning("fresh.lost") }
+        if look.ways.lost { warning("fresh.lost") }
         warning("fresh.note")
         VStack(spacing: 10) {
             Button(LockoutCopy.t("fresh.go")) {
@@ -211,26 +196,14 @@ public struct LockedOutView<Primary: ButtonStyle, Secondary: ButtonStyle>: View 
     }
 
     private func line(_ id: String, font: Font = .callout) -> some View {
-        Text(LockoutCopy.t(id)).font(font).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-/// A centred secondary line in the unlock doors' register.
-public struct LockoutLine: View {
-    let text: String
-    let font: Font
-    public init(_ id: String, _ vars: [String: String] = [:], font: Font = .callout) {
-        text = LockoutCopy.t(id, vars)
-        self.font = font
-    }
-    public var body: some View {
-        Text(text).font(font).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
+        Text(LockoutCopy.t(id)).font(font).foregroundStyle(.quiet).fixedSize(horizontal: false, vertical: true)
     }
 }
 
 /// After starting fresh, an empty list says what to do next.
 public struct RejoinSpacesCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     public init() {}
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {

@@ -24,9 +24,11 @@ import { PHRASE_ENTRY } from "/static/phrase.js";
 import { dekKey, device, livePasskeys, setPasskeyFlavour, setVault, state, vault } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 import {
-  devicesFlash, loadPmAnchors, renderPhraseGroup, renderPmGroup, sealedInfo, setArmedPhraseRemove,
+  devicesFlash, loadPmAnchors, openSealedPhrase, paintSealedOptions, renderPhraseGroup, renderPmGroup, sealedInfo,
+  setArmedPhraseRemove,
 } from "/static/homephrase.js";
 import { emptyLine } from "/static/homespaces.js";
+import { LINK_WORDS, lockedScreen, MAIN_WORDS } from "/static/lockedscreen.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -386,79 +388,78 @@ const ND_HINT_MS = 60 * 1000;
 let ndBusyNote = false; // the relay said "too many requests" — say wait, not "went wrong"
 const ND_LIVE = new Set(["waiting", "comparing", "claiming"]);
 
-// 🤖 Flow 7's sealed card: ONE lead (a passkey when the vault holds a
-// passkey wrap, else another device), the rest behind "Other ways to
-// unlock". An unanswered sealed read (sealedInfo.passkey null) hides nothing.
-let othersOpen = false;
+// 🤖 The locked card (mockup 11): one message, one button, one link, all three
+// decided by lockedscreen.js. A request to another device runs in the same
+// places, and the phrase, once unfolded, has the card to itself.
 let ndStopped = false; // the person said the codes didn't match
+let lockedNow = lockedScreen({});
 
-export function paintNewDevice({ fresh = false } = {}) {
-  if (fresh) othersOpen = false;
-  const box = $("approve-new");
-  const title = $("approve-new-title");
-  const lineEl = $("approve-new-line");
-  const code = $("approve-new-code");
-  const match = $("approve-new-match");
-  const nomatch = $("approve-new-nomatch");
-  const cancel = $("approve-new-cancel");
-  const live = ND_LIVE.has(nd.phase);
-  const words = requesterCopy(nd, { busy: ndBusyNote, stopped: ndStopped, home: location.host });
-  box.classList.toggle("hidden", nd.phase === "idle" || nd.phase === "done" || (!words.title && !words.line && !live));
-  // The phrase field, once unfolded, has the card to itself (Cancel folds
-  // it); so does a live request.
+const LOCKED_ICONS = {
+  passkey: '<svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>',
+  device: '<svg class="pk-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="4" width="15" height="11" rx="1.8"/><path d="M6 19h7"/><rect x="16" y="9" width="6" height="11" rx="1.5"/></svg>',
+  phrase: '<svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="1" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="6" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>',
+};
+
+// lockedLead: the way on the card's button, so the sheet doesn't list it again.
+export function lockedLead() { return lockedNow.main || "device"; }
+
+export function paintNewDevice() {
+  if ($("vault-sealed").classList.contains("hidden")) return; // the heading is the list's again
+  const s = lockedNow = lockedScreen({
+    ways: sealedInfo.ways, failed: sealedInfo.failed, nd, hinted: ndHint < 0,
+    words: requesterCopy(nd, { busy: ndBusyNote, stopped: ndStopped, home: location.host }),
+  });
   const phraseOpen = !$("sealed-phrase-slot").classList.contains("hidden");
-  const doors = !live && !phraseOpen;
-  const webauthn = !!window.PublicKeyCredential;
-  const passkeyLeads = webauthn && sealedInfo.passkey === true;
-  const offersPasskey = webauthn && sealedInfo.passkey !== false;
-  // 🤖 Only the passkey can fold behind "Other ways to unlock" now: the
-  // phrase never does. #1783 tucked it away, and a member with no other
-  // device in reach then saw "Unlock from another device" as the only way
-  // in (David, 2026-12). A phrase works anywhere, so it sits in the open.
-  const hasOthers = offersPasskey;
-  const start = $("approve-start");
-  $("unlock-passkey-lead").classList.toggle("hidden", !(doors && passkeyLeads));
-  start.classList.toggle("hidden", !doors || (passkeyLeads && !othersOpen));
-  start.classList.toggle("secondary", passkeyLeads);
-  $("sealed-phrase").classList.toggle("hidden", !doors || !sealedInfo.phrase);
-  $("unlock-passkey").classList.toggle("hidden", !doors || !othersOpen || passkeyLeads || !offersPasskey);
-  $("sealed-others").classList.toggle("hidden", !doors || othersOpen || !hasOthers);
-  // 🤖 Always a way on from here (homelockedout.js), waiting included.
-  $("sealed-nodevice").classList.toggle("hidden", phraseOpen || (live && nd.phase !== "waiting"));
-  $("approve-new-hint").classList.toggle("hidden", !(nd.phase === "waiting" && ndHint < 0));
-  title.textContent = words.title;
-  title.classList.toggle("hidden", !words.title);
-  lineEl.textContent = words.line;
-  lineEl.classList.toggle("hidden", !words.line);
-  code.classList.toggle("hidden", nd.phase !== "comparing");
-  const comparing = nd.phase === "comparing" && !nd.confirmed;
-  match.classList.toggle("hidden", !comparing);
-  nomatch.classList.toggle("hidden", !comparing);
-  // Mid-join, a finished attempt also gets a way back to the join's step.
-  const joining = !!verbs.joinReturnURL();
-  const waiting = nd.phase === "waiting" || (nd.phase === "comparing" && nd.confirmed);
-  cancel.classList.toggle("hidden", live ? !waiting : !(joining && nd.phase !== "idle"));
-  cancel.textContent = live ? "Cancel" : "Back";
-  if (nd.code) {
-    code.textContent = formatSAS(nd.code);
-    code.setAttribute("aria-label", spokenSAS(nd.code));
+  $("vault-title").textContent = s.title;
+  const line = phraseOpen ? "" : s.line;
+  if ($("locked-line").textContent !== line) $("locked-line").textContent = line; // announced once
+  $("locked-line").classList.toggle("hidden", !line);
+  $("locked-spin").classList.toggle("hidden", phraseOpen || !s.waiting);
+  $("locked-code").classList.toggle("hidden", !s.code);
+  if (s.code) {
+    $("locked-code").textContent = formatSAS(s.code);
+    $("locked-code").setAttribute("aria-label", spokenSAS(s.code));
   }
-  start.textContent = nd.phase === "idle" || nd.phase === "cancelled" ? "Unlock from another device" : "Ask again";
+  const go = $("locked-go");
+  go.classList.toggle("hidden", phraseOpen || !s.main);
+  if (s.main) {
+    go.innerHTML = LOCKED_ICONS[s.main] || ""; // static, in this file
+    go.append(MAIN_WORDS[s.main]);
+  }
+  $("locked-link").classList.toggle("hidden", phraseOpen || !s.link);
+  $("locked-link").textContent = s.link ? LINK_WORDS[s.link] : "";
+  $("locked-back").classList.toggle("hidden", !verbs.joinReturnURL());
 }
 
-// openSealedOthers: "Other ways to unlock" — unfold the rest in place.
-function openSealedOthers() {
-  othersOpen = true;
+// lockedGo: the one button.
+function lockedGo() { unlockBy(lockedNow.main); }
+
+// unlockBy: a way in, from the button or picked in the sheet. Any way but
+// another device takes back a request that's open, and clears what the last
+// one said.
+export function unlockBy(way) {
+  if (way === "codesMatch") {
+    ndSet({ type: "confirmed" });
+    if (nd.phase === "comparing") $("vault-title").focus(); // "Now tap Allow on your other device"
+    return;
+  }
+  if (way === "device" || way === "askAgain") { startApproval().catch(() => ndSet({ type: "failed" })); return; }
+  if (way === "retry") {
+    paintSealedOptions().then(() => { if (lockedNow.main) $("locked-go").focus(); });
+    return;
+  }
+  withdrawRequest();
+  stopNewDevice();
+  if (way === "phrase") { openSealedPhrase(); return; }
   paintNewDevice();
-  const first = ["approve-start", "sealed-phrase", "unlock-passkey"].map($).find((b) => !b.classList.contains("hidden"));
-  if (first) first.focus();
+  verbs.signIn().catch(verbs.onSignInError);
 }
 
 export function ndSet(ev) {
   nd = newDeviceStep(nd, ev);
   paintNewDevice();
   if (!ND_LIVE.has(nd.phase)) { clearTimeout(ndTimer); ndKeys = null; }
-  // 🤖 The other device answered while "No other device" was up: the code is here.
+  // 🤖 The other device answered while "Other ways in" was up: the code is here.
   if (nd.phase === "comparing" && !$("no-device").classList.contains("hidden")) {
     $("no-device").classList.add("hidden");
     verbs.showSealedVault({ forApproval: true });
@@ -468,10 +469,9 @@ export function ndSet(ev) {
 
 export async function startApproval() {
   stopNewDevice();
-  ndStopped = false;
   nd = newDeviceStep({ phase: "idle" }, { type: "restart" });
   paintNewDevice();
-  $("approve-start").disabled = true;
+  $("locked-go").disabled = true;
   try {
     ndKeys = await newApprovalKeys();
     const r = await approvalAPI("/api/approvals", "POST", { commit: await commitFor(ndKeys.pub, ndKeys.nonce) });
@@ -479,10 +479,10 @@ export async function startApproval() {
     if (!r.ok) { ndSet({ type: "failed" }); return; }
     ndHint = setTimeout(() => { ndHint = -1; paintNewDevice(); }, ND_HINT_MS);
     ndSet({ type: "opened", id: r.body.id });
-    $("approve-new-cancel").focus();
+    $("vault-title").focus(); // "Open Eleven on your other device"
     ndTimer = setTimeout(tickNewDevice, 2000);
   } finally {
-    $("approve-start").disabled = false;
+    $("locked-go").disabled = false;
   }
 }
 
@@ -504,7 +504,7 @@ async function tickNewDevice() {
       if (!rr.ok) { ndSet({ type: rr.status === 404 ? "expired" : "failed" }); return; }
       ndSet({ type: "contributed", pubA: v.pub_a, nonceA: v.nonce_a,
         code: await sasFor(ndKeys.pub, ndKeys.nonce, v.pub_a, v.nonce_a) });
-      $("approve-new-match").focus();
+      $("locked-code").focus(); // the code is what to look at, not "They match"
     }
     if (v.state === "approved") ndSet({ type: "approved" });
   }
@@ -549,20 +549,20 @@ function codesDontMatch() {
   approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
   ndStopped = true;
   ndSet({ type: "cancelled" });
-  $("approve-start").focus();
+  $("locked-go").focus();
 }
 
-// 🤖 withdrawRequest takes a live request back (Cancel, and Start fresh).
+// 🤖 withdrawRequest takes a live request back (another way in, the join's
+// Back, and Start fresh).
 export function withdrawRequest() {
   if (nd.id && ND_LIVE.has(nd.phase)) approvalAPI("/api/approvals/" + encodeURIComponent(nd.id), "DELETE");
   if (nd.phase !== "idle") ndSet({ type: "cancelled" });
 }
 
-export function cancelNewDevice() {
+// backToJoin: this unlock came from a join's key step, where "Not now" is.
+function backToJoin() {
   withdrawRequest();
-  // Started from the join's key step: go back to it, not a bare sealed list.
-  if (verbs.joinReturnURL()) { verbs.ensureVaultKeyForJoin("unlock"); return; }
-  $("approve-start").focus();
+  verbs.ensureVaultKeyForJoin("unlock");
 }
 
 function stopNewDevice() {
@@ -787,15 +787,11 @@ export function reset(removed) {
 // where these lines used to sit in its wiring section (moved verbatim).
 export function wire() {
   $("open-devices").addEventListener("click", () => { verbs.closeAccountMenu(false); openDevices(); });
-  $("approve-start").addEventListener("click", () => startApproval().catch(() => ndSet({ type: "failed" })));
-  $("approve-new-match").addEventListener("click", () => {
-    ndSet({ type: "confirmed" });
-    if (nd.phase === "comparing") $("approve-new-cancel").focus();
+  $("locked-go").addEventListener("click", lockedGo);
+  $("locked-link").addEventListener("click", () => {
+    if (lockedNow.link === "codesDontMatch") codesDontMatch(); else verbs.openLockedOut("out");
   });
-  $("approve-new-nomatch").addEventListener("click", codesDontMatch);
-  $("sealed-others").addEventListener("click", openSealedOthers);
-  $("sealed-nodevice").addEventListener("click", () => verbs.openLockedOut("out"));
-  $("approve-new-cancel").addEventListener("click", cancelNewDevice);
+  $("locked-back").addEventListener("click", backToJoin);
   $("approve-view-go").addEventListener("click", () => {
     if (ap.phase === "comparing" && allowCounts(apShownAt, performance.now())) approveNow();
   });

@@ -111,8 +111,6 @@ public enum AddFromLinkCopy {
     /// add-from-a-link field right beneath. Replaces the old dead end, "Join
     /// a space in your browser first."
     public static let signedInEmpty = "Signed in. No spaces saved yet. Got an invite link? Add it here."
-    /// The same, when the account's saved spaces are locked on this device.
-    public static let signedInLocked = "Signed in. Unlock your spaces, or add one from an invite link."
 
     /// The paste affordance itself (iOS's field + Paste button; the menus'
     /// item that opens it).

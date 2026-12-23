@@ -10,16 +10,16 @@ const phraseRow = { kind: "phrase", id: "phrase" };
 const passkey = { kind: "passkey", id: "credAAAA" };
 
 test("Start fresh only when nothing left can open the list", () => {
-  assert.deepEqual(waysBack({ keys: { [DEV]: "w" }, anchors: [apple] }), { phrase: false, passkey: false, fresh: true, lost: false });
+  assert.deepEqual(waysBack({ keys: { [DEV]: "w" }, anchors: [apple] }), { phrase: false, passkey: false, device: true, fresh: true, lost: false });
   assert.deepEqual(waysBack({ keys: { [DEV]: "w", "phrase/v1": "w" }, anchors: [apple, phraseRow] }),
-    { phrase: true, passkey: false, fresh: false, lost: true });
+    { phrase: true, passkey: false, device: true, fresh: false, lost: true });
   assert.deepEqual(waysBack({ keys: { [DEV]: "w", credAAAA: "w" }, anchors: [apple, passkey] }),
-    { phrase: false, passkey: true, fresh: false, lost: false });
+    { phrase: false, passkey: true, device: true, fresh: false, lost: false });
 });
 
 test("a passkey this browser can't use still opens the list somewhere", () => {
   assert.deepEqual(waysBack({ keys: { credAAAA: "w" }, anchors: [passkey], webauthn: false }),
-    { phrase: false, passkey: false, fresh: false, lost: false });
+    { phrase: false, passkey: false, device: false, fresh: false, lost: false });
 });
 
 test("a key that only signs in, a removed one, and half a phrase open nothing", () => {
@@ -41,7 +41,7 @@ test("a lost phrase can start fresh only when nothing else opens the list", () =
 
 test("never offered on a failed read", () => {
   for (const x of [{ keys: null, anchors: [apple] }, { keys: { [DEV]: "w" }, anchors: null }]) {
-    assert.deepEqual(waysBack(x), { phrase: false, passkey: false, fresh: false, lost: false });
+    assert.deepEqual(waysBack(x), { phrase: false, passkey: false, device: false, fresh: false, lost: false });
   }
 });
 

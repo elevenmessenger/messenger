@@ -46,7 +46,10 @@ The bar for new and changed UI, web and native alike:
   targets are at least 24×24 CSS px (2.5.8).
 - **Contrast holds in both themes.** AA ratios (4.5:1 text, 3:1 large text and
   UI components) in light *and* dark — including secondary text, placeholders,
-  and focus rings.
+  and focus rings. Natively, the system's secondary grey and the accent as text
+  don't reach it in light mode: put `.readableColors()` on the screen and use
+  `.quiet` for its smaller print (`ReadableColors.swift`; so far the locked and
+  approval screens).
 - **Motion is optional.** Ambient scenes (the smoke-and-motes boot and
   space-switch), grace-period animations, and transitions respect
   `prefers-reduced-motion` / Reduce Motion.

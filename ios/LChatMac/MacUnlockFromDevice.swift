@@ -5,10 +5,9 @@ import UserNotifications
 
 // 🤖 Unlocking saved spaces on this Mac, and allowing another device to do
 // the same — iOS's UnlockFromDevice.swift in the Mac idiom. The design is the
-// signed-off flow 7 mockup (2026-12-07): one lead button picked by what the
-// account has (a passkey when there is one, else another device), the rest
-// behind "Other ways to unlock", and approving on a screen of its own, never
-// inline above the chat.
+// signed-off flow 7 mockup (2026-12-07) with mockup 11's locked screen: one
+// message, one button picked by what the account has, one quiet link to the
+// rest, and approving on a screen of its own, never inline above the chat.
 
 extension SealedRecheck {
     /// Look again when this Mac is signed in with no key: if nothing was ever
@@ -51,143 +50,115 @@ struct MacSignInExpiredGate<Current: View, Expired: View>: View {
 struct MacSignInExpiredLine: View {
     var body: some View {
         Text(SealedRecheck.expiredLine(deviceNoun: "Mac"))
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(ReadableColor.secondary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// The sealed ways in, wherever a locked Mac offers them (first-run card,
-/// Settings, a locked space's pane). While a request is live the exchange has
-/// the space to itself.
+/// The locked screen (LChatCore UnlockScreen) with this app's acts behind it:
+/// the first-run window, a locked space's pane and Settings all show this one.
 struct MacUnlockDoors: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
-    @ObservedObject var requester: ApprovalRequester
-    @ObservedObject private var recheck = SealedRecheck.shared
-    @State private var showOthers = false
-    @State private var phraseOpen = false
-    @State private var lockedOut = false
-    /// The way picked on the "No other device" sheet, run once it has gone:
-    /// two sheets can't be up on one window.
-    @State private var picked: (() -> Void)?
+    /// A pane of its own, with the mark; otherwise it sits in a form or sheet.
+    var fills = false
+    /// Off where dropping the session would strand what's on screen.
+    var offersSwitchAccount = true
 
-    init(model: MacHomeSignIn, requester: ApprovalRequester) {
-        self.model = model
-        self.requester = requester
+    var body: some View {
+        UnlockScreen(host: host, requester: model.approval, mark: fills ? Image("ElevenMark") : nil, fills: fills,
+                     primaryStyle: MacDoorButtonStyle(prominent: true),
+                     secondaryStyle: MacDoorButtonStyle(prominent: false))
     }
 
-    /// Nobody could look for the saved spaces: trying again leads.
-    private var retryLeads: Bool { recheck.state == .failed }
-    private var passkeyLeads: Bool { model.sealedPasskey && !retryLeads }
-    /// Offer the passkey unless the vault is known to hold no passkey wrap.
-    private var offersPasskey: Bool { !model.sealedOptionsKnown || model.sealedPasskey }
-    private var checking: Bool { recheck.state == .checking || recheck.state == .unknown }
+    private var host: UnlockHost {
+        var h = UnlockHost(look: model.sealedLook, doors: model.phraseDoors,
+                           instances: { app.instancesInRailOrder() },
+                           recheck: { await SealedRecheck.shared.run(into: app) }, readWays: model.readWays,
+                           askAnotherDevice: { model.askForApproval(into: app) },
+                           usePasskey: { Task { await model.signIn(into: app) } },
+                           usePhrase: { try await model.unlockWithPhrase($0, into: app) })
+        h.busy = model.phase.busy
+        h.opening = model.phase == .syncing
+        switch model.phase {
+        case .failed(let msg): h.status = msg
+        case .browser: h.status = "Finishing sign-in in your browser…"
+        default: break
+        }
+        if offersSwitchAccount {
+            h.addFromLink = { app.requestAddFromLink() }
+            h.switchAccount = { model.switchAccount() }
+        }
+        return h
+    }
+}
+
+/// Home ended this Mac's sign-in: say so, one door, and the other doors (and a
+/// link) in one sheet. iOS's SignedOutScreen.
+struct MacSignedOutScreen: View {
+    @EnvironmentObject var app: MacAppState
+    @ObservedObject var model: MacHomeSignIn
+    @State private var othersOpen = false
+    @State private var addLink = false
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image("ElevenMark").resizable()
+                .frame(width: 76, height: 76)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .accessibilityHidden(true)
+            line.frame(maxWidth: 420)
+            Spacer()
+            MacSignInDoors(model: model, shown: .lead(others: { othersOpen = true }))
+        }
+        .padding(.bottom, 40)
+        .readableColors()
+        .sheet(isPresented: $othersOpen, onDismiss: {
+            if addLink { app.requestAddFromLink() }
+            addLink = false
+        }) {
+            VStack(spacing: 14) {
+                Text("Other ways to sign in").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                if case .failed = model.phase { line }
+                MacSignInDoors(model: model, shown: .rest)
+                Button(AddFromLinkCopy.addFromLinkTitle) {
+                    addLink = true
+                    othersOpen = false
+                }
+                .buttonStyle(.link)
+                Button("Close") { othersOpen = false }.keyboardShortcut(.cancelAction)
+            }
+            .padding(28)
+            .frame(width: 400)
+            .readableColors()
+        }
+    }
+
+    private var line: some View {
+        let text = switch model.phase {
+        case .failed(let msg): msg
+        case .browser: "Finishing sign-in in your browser…"
+        default: SealedRecheck.expiredLine(deviceNoun: "Mac")
+        }
+        return Text(text).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A locked space's pane has no doors of its own: the same two ways in it
+/// offers someone who is signed out.
+struct MacSignInAgain: View {
+    @EnvironmentObject var app: MacAppState
+    @ObservedObject var model: MacHomeSignIn
 
     var body: some View {
         VStack(spacing: 10) {
-            if requester.state.isLive {
-                panel
-            } else if checking {
-                ProgressView(SealedRecheck.checkingLine).controlSize(.small).font(.callout)
-            } else if recheck.state == .expired {
-                signInAgain
-            } else {
-                if LockedOut.newKeyElsewhere { LockoutLine("fresh.elsewhere", ["device": "Mac"]) }
-                if retryLeads { retry } else if passkeyLeads { passkeyButton(prominent: true) } else {
-                    deviceButton(prominent: true)
-                }
-                panel // the last attempt's closing line, if any
-                // 🤖 The phrase stays in the open; it never folds
-                // (iOS UnlockDoors says why).
-                MacSealedPhraseDoor(model: model, open: $phraseOpen) // only when the account has one
-                if showOthers {
-                    if passkeyLeads || retryLeads { deviceButton(prominent: false) }
-                    if !passkeyLeads && offersPasskey { passkeyButton(prominent: false) }
-                } else if retryLeads || offersPasskey {
-                    Button(HomeApprovalCopy.otherWays) { showOthers = true }
-                        .buttonStyle(.link)
-                }
-            }
-            // 🤖 Never a dead end: this is here whatever the account has.
-            if requester.state.isLive || !checking {
-                NoOtherDeviceLink(requester: requester) { lockedOut = true }
-            }
+            MacSignInExpiredLine()
+            Button("Sign In with Eleven…") { Task { await model.signIn(into: app) } }
+                .buttonStyle(MacDoorButtonStyle(prominent: true))
+            Button("Use your browser to sign in") { model.signInViaBrowser() }.buttonStyle(.link)
         }
-        .sheet(isPresented: $lockedOut, onDismiss: {
-            picked?()
-            picked = nil
-        }) {
-            MacLockedOutSheet(model: model,
-                              usePasskey: { picked = { Task { await model.signIn(into: app) } } },
-                              usePhrase: { picked = { phraseOpen = true } })
-        }
-        // Say "locked" only once that's known. Runs again if the answer is
-        // dropped (another sign-in landed while looking).
-        .task(id: recheck.state == .unknown) {
-            if recheck.state == .unknown { await recheck.run(into: app) }
-        }
-    }
-
-    @ViewBuilder private var retry: some View {
-        Text(SealedRecheck.failedLine)
-            .font(.callout).foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-        Button(SealedRecheck.tryAgain) { Task { await recheck.run(into: app) } }
-            .buttonStyle(MacDoorButtonStyle(prominent: true))
-            .disabled(model.phase.busy)
-    }
-
-    /// A locked space's pane has no doors of its own: the same two ways in it
-    /// offers someone who is signed out.
-    @ViewBuilder private var signInAgain: some View {
-        MacSignInExpiredLine()
-        Button("Sign In with Eleven…") { Task { await model.signIn(into: app) } }
-            .buttonStyle(MacDoorButtonStyle(prominent: true))
-            .disabled(model.phase.busy)
-        Button("Use your browser to sign in") { model.signInViaBrowser() }
-            .buttonStyle(.link)
-            .disabled(model.phase.busy)
-    }
-
-    private var panel: some View {
-        ApprovalRequestPanel(model: requester, deviceNoun: "Mac",
-                             primaryStyle: MacDoorButtonStyle(prominent: true),
-                             secondaryStyle: MacDoorButtonStyle(prominent: false))
-    }
-
-    private func deviceButton(prominent: Bool) -> some View {
-        Button {
-            model.askForApproval(into: app)
-        } label: {
-            HStack(spacing: 6) {
-                if requester.starting {
-                    ProgressView().controlSize(.small).tint(prominent ? .white : nil)
-                } else {
-                    Image(systemName: "macbook.and.iphone").accessibilityHidden(true)
-                }
-                Text(requester.hasAttempted ? HomeApprovalCopy.askAgain : HomeApprovalCopy.startButton)
-            }
-        }
-        .buttonStyle(MacDoorButtonStyle(prominent: prominent))
-        .disabled(requester.starting || model.phase.busy)
-    }
-
-    private func passkeyButton(prominent: Bool) -> some View {
-        Button {
-            Task { await model.signIn(into: app) }
-        } label: {
-            HStack(spacing: 6) {
-                if model.phase.busy {
-                    ProgressView().controlSize(.small).tint(prominent ? .white : nil)
-                } else {
-                    Image(systemName: "person.badge.key.fill").accessibilityHidden(true)
-                }
-                Text("Unlock with your passkey")
-            }
-        }
-        .buttonStyle(MacDoorButtonStyle(prominent: prominent))
         .disabled(model.phase.busy)
     }
 }

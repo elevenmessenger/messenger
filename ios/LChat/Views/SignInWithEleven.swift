@@ -98,7 +98,7 @@ final class HomeSignInModel: ObservableObject {
         sessionWatch = NotificationCenter.default.publisher(for: HomeSessionStore.didChange)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.reloadSessionFlags() } }
-        refreshSealedOptions()
+        readWays()
     }
 
     private func reloadSessionFlags() {
@@ -106,33 +106,27 @@ final class HomeSignInModel: ObservableObject {
         sessionExists = session != nil
         sessionSealed = session.map { $0.dek == nil } ?? false
         removedNotice = HomeRemoval.wasRemoved
-        refreshSealedOptions()
+        readWays()
     }
 
-    /// 🤖 What the sealed landing offers besides another device: a phrase
-    /// wrap (decision 4 — "Use a secure phrase" shows only when the account
-    /// has one; home's anchors listing AND the vault's wrap agree), and a
-    /// passkey wrap, which makes the passkey the lead (flow 7) — and whether
-    /// that read has answered yet (until it has, nothing is hidden).
-    @Published private(set) var sealedPhrase = false
-    @Published private(set) var sealedPasskey = false
-    @Published private(set) var sealedOptionsKnown = false
+    /// 🤖 What can open the locked list (LockedOut.look): it decides the
+    /// locked screen's button and what the sheet behind it lists. nil until
+    /// the read has answered.
+    @Published private(set) var sealedLook: LockedOut.Look?
 
     /// The in-flight read — every session change starts a new one, and an
     /// older answer (for an account since signed out of) must never land last.
-    private var sealedOptionsTask: Task<Void, Never>?
+    private var sealedLookTask: Task<Void, Never>?
 
-    func refreshSealedOptions() {
-        sealedOptionsTask?.cancel()
+    func readWays() {
+        sealedLookTask?.cancel()
         guard sessionSealed, let token = HomeSessionStore.load()?.token else {
-            sealedOptionsTask = nil
-            (sealedPhrase, sealedPasskey, sealedOptionsKnown) = (false, false, false)
+            (sealedLookTask, sealedLook) = (nil, nil)
             return
         }
-        sealedOptionsTask = Task {
-            let options = await HomeSync.sealedOptions(token: token)
-            guard !Task.isCancelled else { return }
-            (sealedPhrase, sealedPasskey, sealedOptionsKnown) = (options.phrase, options.passwordManager, true)
+        sealedLookTask = Task {
+            let look = await LockedOut.look(token: token)
+            if !Task.isCancelled { sealedLook = look }
         }
     }
 
@@ -690,6 +684,7 @@ struct SignInFirstRun: View {
     // 🤖 Signed out, the add-from-a-link field folds behind "Have an invite
     // link?" (signing in leads); signed in with nothing here it's the main act.
     @State private var linkFieldOpen = false
+    @ObservedObject private var recheck = SealedRecheck.shared
 
     /// 🤖 Signed in on this device with no spaces on it — after a sign-in
     /// whose account held none, or on any relaunch since. Without this the
@@ -704,7 +699,13 @@ struct SignInFirstRun: View {
         // view tree either way: swapping trees would drop the field's focus.
         GeometryReader { geo in
             ScrollView {
-                content.frame(minHeight: geo.size.height)
+                Group {
+                    if !model.sessionSealed { content } else if recheck.state == .expired { SignedOutScreen(model: model) } else {
+                        // 🤖 One message, one button, one link (mockup 11).
+                        UnlockDoors(model: model, fills: true).padding(.horizontal, 32).padding(.vertical, 16)
+                    }
+                }
+                .frame(minHeight: geo.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
@@ -722,17 +723,11 @@ struct SignInFirstRun: View {
                     .accessibilityHidden(true)
                 Text("Welcome to Eleven")
                     .font(.title2.weight(.semibold))
-                // The tagline is the welcome pitch — the sealed landing is an
-                // unlock moment, not a welcome, and earns no marketing words
-                // (Paul, 2026-07-19: the button says everything this state
-                // needs).
-                if !model.sessionSealed {
-                    Text("Secure group chat")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 8)
-                }
+                Text("Secure group chat")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 8)
             }
 
             // Status / result folds in under the pitch, occupying layout space
@@ -798,19 +793,17 @@ struct SignInFirstRun: View {
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         case .idle, .sealed:
             // 🤖 Signed in with nothing on this device (a relaunch after an
-            // empty sign-in, or a locked account): say so, so the screen
-            // doesn't read as signed out. This reverses the earlier "sealed
-            // says nothing" call — with no spaces AND no word, members took
-            // the sealed landing for a sign-out (the join-loss report).
-            if model.sessionExists { SignInExpiredGate(model: model) { signedInEmptyLine } expired: { EmptyView() } }
+            // empty sign-in): say so, so the screen doesn't read as signed
+            // out (the join-loss report). A locked account has its own screen.
+            if model.sessionExists { signedInEmptyLine }
         case .syncing:
             EmptyView()
         }
     }
 
     @ViewBuilder private var signedInEmptyLine: some View {
-        if LockedOut.startedFresh, !model.sessionSealed { RejoinSpacesCard() } else {
-            Text(model.sessionSealed ? AddFromLinkCopy.signedInLocked : AddFromLinkCopy.signedInEmpty)
+        if LockedOut.startedFresh { RejoinSpacesCard() } else {
+            Text(AddFromLinkCopy.signedInEmpty)
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -833,6 +826,10 @@ struct SignInDoors: View {
     /// dropping the session would strand what's on screen (the spaces
     /// home's "Unlock your spaces" sheet).
     var offersSwitchAccount = true
+    /// 🤖 Signed out by home, the first screen shows one door and keeps the
+    /// rest in a sheet (SignedOutScreen); everywhere else they unfold in place.
+    enum Shown { case all, lead(others: () -> Void), rest }
+    var shown = Shown.all
     @Environment(\.colorScheme) private var scheme
 
     private enum EmailStep { case address, code }
@@ -845,10 +842,8 @@ struct SignInDoors: View {
     // One door at a time: the demoted doors unfold behind this.
     @State private var showAllDoors = false
     @FocusState private var focus: EmailStep?
-    // 🤖 The phrase door's sheet (A/D), and the sealed landing's phrase field
-    // unfolded in place (F).
+    // 🤖 The phrase door's sheet (A/D).
     @State private var phraseSheet = false
-    @State private var sealedPhraseOpen = false
 
     var body: some View {
         Group {
@@ -858,7 +853,7 @@ struct SignInDoors: View {
                 // 🤖 A stored session is a landed sign-in even when this
                 // launch hasn't run a ceremony (phase .idle after a relaunch)
                 // — the doors only once home says that sign-in is over.
-                SignInExpiredGate(model: model) { landed } expired: { VStack(spacing: 16) { SignInExpiredLine(); doors } }
+                SignInExpiredGate(model: model) { landed } expired: { expiredDoors }
             } else {
                 doors
             }
@@ -876,7 +871,6 @@ struct SignInDoors: View {
         // client id) — fetched once per screen; until it lands the three
         // fixed doors stand alone, same as an older server.
         .task { await model.refreshDoors() }
-        .onChange(of: model.sessionSealed) { _, sealed in if !sealed { sealedPhraseOpen = false } }
         // 🤖 "Use a secure phrase" (A/D): the field as a sheet, a SecureField
         // with the .password content type so AutoFill offers the saved phrase.
         .sheet(isPresented: $phraseSheet) {
@@ -910,29 +904,15 @@ struct SignInDoors: View {
         return order
     }
 
-    // A landed sign-in folds the doors away entirely — signed in means no
-    // sign-in options. Sealed keeps exactly one control, the passkey,
-    // because it is the unlock rather than an alternative; the quiet escape
-    // below it covers the wrong-account landing either way.
-    // 🤖 Sealed leads with whichever way in the account has that's easiest
-    // (UnlockDoors: a passkey when there is one, else another device), the
-    // rest behind "Other ways to unlock".
+    // 🤖 A landed sign-in folds the doors away entirely: signed in means no
+    // sign-in options. Locked shows the locked screen instead (UnlockDoors),
+    // whose sheet has "Use a different account"; with nothing locked, the
+    // quiet escape covers the wrong-account landing.
     private var landed: some View {
         VStack(spacing: 12) {
-            if model.sessionSealed && sealedPhraseOpen {
-                // 🤖 F: the phrase field has the card to itself; Cancel folds it.
-                PhraseEntryView(showsHeading: false) { canonical in
-                    try await model.unlockWithPhrase(canonical, into: app)
-                }
-                Button(PhraseCopy.t("sealed.cancel")) { sealedPhraseOpen = false }
-                    .font(.subheadline.weight(.medium))
-                    .frame(minHeight: 44)
-            } else if model.sessionSealed {
-                UnlockDoors(model: model, requester: model.approval,
-                            passkey: { door(.passkey, leading: $0) },
-                            openPhrase: { sealedPhraseOpen = true })
-            }
-            if offersSwitchAccount {
+            if model.sessionSealed {
+                UnlockDoors(model: model, offersSwitchAccount: offersSwitchAccount)
+            } else if offersSwitchAccount {
                 Button("Sign in a different way") { model.switchAccount() }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -943,15 +923,32 @@ struct SignInDoors: View {
         .padding(.bottom, 8)
     }
 
+    /// 🤖 Home says that sign-in is over: the doors are back, and say why.
+    @ViewBuilder private var expiredDoors: some View {
+        if case .all = shown { VStack(spacing: 16) { SignInExpiredLine(); doors } } else { doors }
+    }
+
+    private var shownDoors: [HomeSignInModel.SignInMethod] {
+        switch shown {
+        case .all: return showAllDoors ? doorOrder : Array(doorOrder.prefix(1))
+        case .lead: return Array(doorOrder.prefix(1))
+        case .rest: return Array(doorOrder.dropFirst())
+        }
+    }
+
     private var doors: some View {
         // Exactly ONE door at a time — last-used when known, else the
         // platform default — with the rest behind "Other ways to sign in"
         // (Paul 2026-07-19, the web card's rule, mirrored).
         VStack(spacing: 12) {
-            ForEach(showAllDoors ? doorOrder : Array(doorOrder.prefix(1)), id: \.self) { method in
+            ForEach(shownDoors, id: \.self) { method in
                 door(method, leading: method == doorOrder.first)
             }
-            if !showAllDoors {
+            if case .lead(let others) = shown {
+                Button(action: others) { // the height inside the label, so it takes the tap
+                    Text("Other ways to sign in").font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                }
+            } else if case .all = shown, !showAllDoors {
                 Button("Other ways to sign in") { showAllDoors = true }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -1237,6 +1234,7 @@ struct PhraseSignInSheet: View {
 struct DoorButtonStyle: ButtonStyle {
     var prominent = false
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.readableColors) private var readable // the locked and approval screens
 
     static let radius: CGFloat = 12
     static let height: CGFloat = 50
@@ -1245,8 +1243,8 @@ struct DoorButtonStyle: ButtonStyle {
         configuration.label
             .fontWeight(.semibold)
             .frame(maxWidth: .infinity, minHeight: Self.height)
-            .foregroundStyle(prominent ? Color.white : Color.accentColor)
-            .background(prominent ? Color.accentColor : Color(.secondarySystemFill),
+            .foregroundStyle(prominent ? Color.white : readable ? ReadableColor.accentText : .accentColor)
+            .background(prominent ? (readable ? ReadableColor.accentFill : .accentColor) : Color(.secondarySystemFill),
                         in: RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
             .opacity((configuration.isPressed ? 0.75 : 1) * (enabled ? 1 : 0.55))
     }

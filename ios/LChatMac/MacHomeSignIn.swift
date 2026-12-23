@@ -83,7 +83,7 @@ final class MacHomeSignIn: ObservableObject {
         sessionWatch = NotificationCenter.default.publisher(for: HomeSessionStore.didChange)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.refreshSession() } }
-        refreshSealedOptions()
+        readWays()
     }
 
     /// The sealed landing's "Unlock from another device".
@@ -232,35 +232,30 @@ final class MacHomeSignIn: ObservableObject {
         sessionExists = session != nil
         sessionSealed = session.map { $0.dek == nil } ?? false
         removedNotice = HomeRemoval.wasRemoved
-        refreshSealedOptions()
+        readWays()
     }
 
     // ---- 🤖 phrase sign-in on the Mac (decision 11: sign-in itself stays the
     // browser flow; the sealed unlock and Ways to unlock are native) ----------
 
-    /// The sealed landing offers "Use a secure phrase" only when the account
-    /// has one (decision 4 — home lists it AND the vault carries its wrap).
-    /// 🤖 A passkey wrap makes the passkey the lead (flow 7); until the read
-    /// answers, nothing is hidden.
-    @Published private(set) var sealedPhrase = false
-    @Published private(set) var sealedPasskey = false
-    @Published private(set) var sealedOptionsKnown = false
+    /// 🤖 What can open the locked list (LockedOut.look): it decides the
+    /// locked screen's button and what the sheet behind it lists. nil until
+    /// the read has answered.
+    @Published private(set) var sealedLook: LockedOut.Look?
 
     /// The in-flight read — every session change starts a new one, and an
     /// older answer (for an account since signed out of) must never land last.
-    private var sealedOptionsTask: Task<Void, Never>?
+    private var sealedLookTask: Task<Void, Never>?
 
-    func refreshSealedOptions() {
-        sealedOptionsTask?.cancel()
+    func readWays() {
+        sealedLookTask?.cancel()
         guard sessionSealed, let token = HomeSessionStore.load()?.token else {
-            sealedOptionsTask = nil
-            (sealedPhrase, sealedPasskey, sealedOptionsKnown) = (false, false, false)
+            (sealedLookTask, sealedLook) = (nil, nil)
             return
         }
-        sealedOptionsTask = Task {
-            let options = await HomeSync.sealedOptions(token: token)
-            guard !Task.isCancelled else { return }
-            (sealedPhrase, sealedPasskey, sealedOptionsKnown) = (options.phrase, options.passwordManager, true)
+        sealedLookTask = Task {
+            let look = await LockedOut.look(token: token)
+            if !Task.isCancelled { sealedLook = look }
         }
     }
 
@@ -735,13 +730,8 @@ struct HomeSignInSection: View {
                     // .sealed framing, the Settings register. 🤖 The unlock
                     // leads with the passkey when the account has one, else
                     // another device (MacUnlockDoors).
-                    LabeledContent("Spaces locked") {
-                        if model.phase.busy { ProgressView().controlSize(.small) }
-                    }
-                    MacUnlockDoors(model: model, requester: model.approval)
-                        .frame(maxWidth: 360)
-                    Text("You're signed in, but your saved spaces stay locked on this Mac until you unlock them.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    MacUnlockDoors(model: model, offersSwitchAccount: false)
+                        .padding(.vertical, 8)
                 } else {
                     Text("Your space list syncs with Eleven — stars and order follow you between devices.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -795,8 +785,19 @@ struct HomeSignInSection: View {
 struct MacFirstRun: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
+    @ObservedObject private var recheck = SealedRecheck.shared
 
     var body: some View {
+        Group {
+            if !model.sessionSealed { welcome } else if recheck.state == .expired { MacSignedOutScreen(model: model) } else {
+                // 🤖 One message, one button, one link (mockup 11).
+                MacUnlockDoors(model: model, fills: true).padding(.bottom, 40)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var welcome: some View {
         VStack(spacing: 10) {
             Spacer()
             Image("ElevenMark")
@@ -806,13 +807,8 @@ struct MacFirstRun: View {
                 .accessibilityHidden(true)
             Text("Welcome to Eleven")
                 .font(.title2.weight(.semibold))
-            // The tagline is the welcome pitch — the sealed landing is an
-            // unlock moment, not a welcome, and earns no marketing words
-            // (Paul, 2026-07-19: the button says everything this state needs).
-            if !model.sessionSealed {
-                Text("Secure group chat")
-                    .foregroundStyle(.secondary)
-            }
+            Text("Secure group chat")
+                .foregroundStyle(.secondary)
 
             // Status folds in under the pitch, occupying layout space (the
             // inline-feedback rule — nothing floats).
@@ -840,7 +836,6 @@ struct MacFirstRun: View {
                     .padding(.bottom, 40)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // ---- status ------------------------------------------------------------
@@ -854,11 +849,7 @@ struct MacFirstRun: View {
         case .emptyBackup:
             signedInEmptyLine
         case .sealed:
-            // 🤖 Signed in, locked, nothing on this Mac: say so. This
-            // reverses the earlier "sealed says nothing" call — with no
-            // spaces AND no word, members took the sealed landing for a
-            // sign-out (the join-loss report).
-            signedInEmptyLine
+            EmptyView() // 🤖 locked has its own screen
         case .restored(let n):
             // Visible only in the beat before the rail fills and RootView
             // swaps this screen out.
@@ -872,15 +863,15 @@ struct MacFirstRun: View {
                 .font(.callout).foregroundStyle(.secondary)
         case .idle:
             // 🤖 A relaunch with a stored session: still signed in.
-            if model.sessionExists { MacSignInExpiredGate(model: model) { signedInEmptyLine } expired: { EmptyView() } }
+            if model.sessionExists { signedInEmptyLine }
         case .syncing:
             EmptyView()
         }
     }
 
     @ViewBuilder private var signedInEmptyLine: some View {
-        if LockedOut.startedFresh, !model.sessionSealed { RejoinSpacesCard() } else {
-            Text(model.sessionSealed ? AddFromLinkCopy.signedInLocked : AddFromLinkCopy.signedInEmpty)
+        if LockedOut.startedFresh { RejoinSpacesCard() } else {
+            Text(AddFromLinkCopy.signedInEmpty)
                 .font(.callout).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -900,6 +891,10 @@ struct MacSignInDoors: View {
     @ObservedObject var model: MacHomeSignIn
     /// The stack's fixed width — the first-run pane's 280 by default.
     var width: CGFloat = 280
+    /// 🤖 iOS's SignInDoors.Shown: signed out by home, one door here and the
+    /// rest in a sheet.
+    enum Shown { case all, lead(others: () -> Void), rest }
+    var shown = Shown.all
     @Environment(\.colorScheme) private var scheme
 
     private enum EmailStep { case address, code }
@@ -921,7 +916,7 @@ struct MacSignInDoors: View {
                 // 🤖 A stored session is a landed sign-in even when this
                 // launch ran no ceremony (phase .idle after a relaunch) —
                 // the doors only once home says that sign-in is over.
-                MacSignInExpiredGate(model: model) { landed } expired: { VStack(spacing: 14) { MacSignInExpiredLine(); doors }.frame(width: width) }
+                MacSignInExpiredGate(model: model) { landed } expired: { expiredDoors }
             } else {
                 doors
             }
@@ -959,26 +954,32 @@ struct MacSignInDoors: View {
         return order
     }
 
-    // A landed sign-in folds the doors away entirely — signed in means no
-    // sign-in options. Sealed keeps exactly one control, the passkey,
-    // because it is the unlock rather than an alternative; the quiet escape
-    // below it covers the wrong-account landing either way.
-    // 🤖 Sealed leads with the easiest way in the account has (a passkey
-    // when there is one, else another device), the rest behind "Other ways
-    // to unlock" (MacUnlockDoors).
-    private var landed: some View {
-        VStack(spacing: 10) {
-            if model.sessionSealed {
-                MacUnlockDoors(model: model, requester: model.approval)
-            }
+    // 🤖 A landed sign-in folds the doors away entirely: signed in means no
+    // sign-in options. Locked shows the locked screen instead, whose sheet has
+    // "Use a different account"; with nothing locked, the quiet escape covers
+    // the wrong-account landing.
+    @ViewBuilder private var landed: some View {
+        if model.sessionSealed { MacUnlockDoors(model: model) } else {
             Button("Sign in a different way") { model.switchAccount() }
                 .buttonStyle(.plain)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 2)
                 .disabled(model.phase.busy) // never mid-ceremony
+                .frame(width: width)
         }
-        .frame(width: width)
+    }
+
+    @ViewBuilder private var expiredDoors: some View {
+        if case .all = shown { VStack(spacing: 14) { MacSignInExpiredLine(); doors }.frame(width: width) } else { doors }
+    }
+
+    private var shownDoors: [MacHomeSignIn.SignInMethod] {
+        switch shown {
+        case .all: return showAllDoors ? doorOrder : Array(doorOrder.prefix(1))
+        case .lead: return Array(doorOrder.prefix(1))
+        case .rest: return Array(doorOrder.dropFirst())
+        }
     }
 
     private var doors: some View {
@@ -986,10 +987,15 @@ struct MacSignInDoors: View {
         // platform default — with the rest behind "Other ways to sign in"
         // (Paul 2026-07-19, the web card's rule, mirrored).
         VStack(spacing: 10) {
-            ForEach(showAllDoors ? doorOrder : Array(doorOrder.prefix(1)), id: \.self) { method in
+            ForEach(shownDoors, id: \.self) { method in
                 door(method, leading: method == doorOrder.first)
             }
-            if !showAllDoors {
+            if case .lead(let others) = shown {
+                Button(action: others) { Text("Other ways to sign in").foregroundStyle(ReadableColor.accentText) }
+                    .buttonStyle(.borderless)
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 28)
+            } else if case .all = shown, !showAllDoors {
                 Button("Other ways to sign in") { showAllDoors = true }
                     .buttonStyle(.plain)
                     .font(.subheadline.weight(.medium))
@@ -1083,7 +1089,7 @@ struct MacSignInDoors: View {
             }
         case .phrase:
             // 🤖 Never in the Mac's door list: sign-in stays the browser flow
-            // (decision 11) — a phrase opens a SEALED Mac (MacSealedPhraseDoor).
+            // (decision 11) — a phrase opens a LOCKED Mac (UnlockScreen).
             EmptyView()
         case .google, .microsoft, .github:
             // The web-flow doors: a browser sheet over the same session seam
@@ -1253,37 +1259,6 @@ struct MacWaysToUnlockSheet: View {
     }
 }
 
-// 🤖 The sealed landing's "Use a secure phrase" on the Mac (F) — shown only
-// when the account has one; the field opens in a sheet (Return unlocks, Esc
-// cancels) and a landed unlock closes it.
-struct MacSealedPhraseDoor: View {
-    @EnvironmentObject var app: MacAppState
-    @ObservedObject var model: MacHomeSignIn
-    @Binding var open: Bool
-
-    var body: some View {
-        if model.sealedPhrase {
-            Button(PhraseCopy.t("sealed.phrase")) { open = true }
-                .buttonStyle(.link)
-                .controlSize(.large)
-                .disabled(model.phase.busy)
-                .sheet(isPresented: $open) {
-                    VStack(alignment: .trailing, spacing: 16) {
-                        PhraseEntryView { canonical in
-                            try await model.unlockWithPhrase(canonical, into: app)
-                            open = false
-                        }
-                        Button(PhraseCopy.t("sealed.cancel")) { open = false }
-                            .controlSize(.large)
-                            .keyboardShortcut(.cancelAction)
-                    }
-                    .padding(24)
-                    .frame(width: 440)
-                }
-        }
-    }
-}
-
 // Apple's own branded control (AppKit's ASAuthorizationAppleIDButton — the
 // HIG face,  glyph and all) wired to OUR action: the SwiftUI
 // SignInWithAppleButton drives the native request, which needs an entitlement
@@ -1321,6 +1296,7 @@ private struct AppleDoorButton: NSViewRepresentable {
 struct MacDoorButtonStyle: ButtonStyle {
     var prominent = false
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.readableColors) private var readable // the locked and approval screens
 
     static let radius: CGFloat = 8
     static let height: CGFloat = 32
@@ -1329,8 +1305,8 @@ struct MacDoorButtonStyle: ButtonStyle {
         configuration.label
             .fontWeight(.medium)
             .frame(maxWidth: .infinity, minHeight: Self.height)
-            .foregroundStyle(prominent ? Color.white : Color.accentColor)
-            .background(prominent ? Color.accentColor : Color.primary.opacity(0.07),
+            .foregroundStyle(prominent ? Color.white : readable ? ReadableColor.accentText : .accentColor)
+            .background(prominent ? (readable ? ReadableColor.accentFill : .accentColor) : Color.primary.opacity(0.07),
                         in: RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
             .opacity((configuration.isPressed ? 0.75 : 1) * (enabled ? 1 : 0.55))
     }

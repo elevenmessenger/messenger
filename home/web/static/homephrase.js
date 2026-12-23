@@ -22,6 +22,7 @@ import { mountPhraseCard, mountPhraseEntry } from "/static/phrasecard.js";
 import { loadWordList } from "/static/phrasewords.js";
 import { h } from "/static/dom.js";
 import { t as pt } from "/static/phrasecopy.js";
+import { waysBack } from "/static/lockedout.js";
 import {
   state, vault, dekKey, device, setVault, setDekKey, METHOD_SCREENS, anchors, setAnchors, setLivePasskeys,
   pendingIntent, setPendingIntent, passkeyFlavour, setPasskeyFlavour,
@@ -58,7 +59,8 @@ let phraseEntry = null;    // the mounted entry form (mountPhraseEntry)
 let phraseEntryMode = "door"; // "door" | "sealed" | "confirm"
 let phraseCard = null;     // the mounted make card (mountPhraseCard), per opening
 let phraseMakeFrom = "devices"; // where Back / Done return: "devices" | "vault" | "methods" | "way-in" | "fresh"
-export let sealedInfo = { phrase: false, passkey: null }; // what the sealed vault's keys map offers
+const NOTHING_READ = { phrase: false, passkey: null, ways: null, failed: false };
+export let sealedInfo = NOTHING_READ; // what the locked list's keys map offers
 let armedPhraseRemove = false;
 const PHRASE_PROOF_MIN_MS = 3 * 60 * 1000; // a card opens only with this much proof left
 
@@ -162,24 +164,28 @@ export function composePhraseDoor(primary) {
   if (leads) { mountPhraseEntryOnce(); moveEntry("phrase-door-main", "door"); }
 }
 
-// ---- F: the sealed card --------------------------------------------------------
+// ---- F: the locked card --------------------------------------------------------
 
-// paintSealedOptions: which other unlocks this account offers here. The
-// phrase option shows only when the SERVER lists a phrase (decision 4 — its
-// one bit of truth) AND the vault carries its wrap (what the unlock needs);
-// 🤖 the passkey only when a key's wrap is there (and then it leads: flow 7).
+// paintSealedOptions reads which ways in this account has, for the locked card
+// (lockedscreen.js) and the join's unlock step. The phrase counts only when the
+// SERVER lists one (decision 4: its one bit of truth) AND the vault carries its
+// wrap (what the unlock needs). `ways` null = still reading; `failed` = the
+// list couldn't be fetched. What we knew stays up while it's read again.
 export async function paintSealedOptions() {
-  sealedInfo = { phrase: false, passkey: null };
+  sealedInfo = { ...sealedInfo, failed: false };
   verbs.paintNewDevice();
   try {
     if (!state.token) return;
     const [got] = await Promise.all([fetchBlob(state.token), ensureAnchorsFresh()]);
-    const keys = got ? unpackBlob(got.bytes).keys : {};
+    if (!got) throw new Error("no saved list");
+    const keys = unpackBlob(got.bytes).keys;
     sealedInfo = {
       phrase: serverHasPhrase() && hasPhraseEntry(keys),
       passkey: Object.keys(keys).some((k) => keyEntryKind(k) === "passkey"),
+      ways: waysBack({ keys, anchors, webauthn: !!window.PublicKeyCredential }),
+      failed: false,
     };
-  } catch { /* offline or removed — the approve door still stands */ }
+  } catch { sealedInfo = { ...sealedInfo, failed: true }; } // offline, or removed
   verbs.paintNewDevice();
 }
 
@@ -213,7 +219,7 @@ export function closeSealedPhrase() {
   $("sealed-phrase-slot").classList.add("hidden");
   $("sealed-phrase-cancel").classList.add("hidden");
   verbs.paintNewDevice();
-  if (!$("sealed-phrase").classList.contains("hidden")) $("sealed-phrase").focus();
+  $("locked-go").focus();
 }
 
 // unlockSealedWithPhrase opens THIS account's stored vault with the phrase —
@@ -623,7 +629,7 @@ export function reset() {
   resetPhraseStep();
   if (phraseEntry) phraseEntry.reset(); // no phrase lingers in the page
   pendingAccountTag = "";
-  sealedInfo = { phrase: false, passkey: null };
+  sealedInfo = NOTHING_READ;
   armedPhraseRemove = false;
 }
 // The devices screen and the Sign-in options intents arm the removal and
@@ -648,7 +654,6 @@ export function wire() {
     startPhrase(accountHasPhrase() ? "replace" : "add", "devices"));
   $("otherways-phrase").addEventListener("click", openPhraseStep);
   $("phrase-back").addEventListener("click", closePhraseStep);
-  $("sealed-phrase").addEventListener("click", openSealedPhrase);
   $("sealed-phrase-cancel").addEventListener("click", closeSealedPhrase);
   $("methods-confirm-phrase").addEventListener("click", openConfirmPhrase);
   $("phrase-make-back").addEventListener("click", () => closePhraseMake(false));

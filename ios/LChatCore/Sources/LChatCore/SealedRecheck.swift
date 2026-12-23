@@ -121,9 +121,9 @@ public final class SealedRecheck: ObservableObject {
         }
     }
 
-    public static let checkingLine = "Checking your spaces…"
-    public static let failedLine = "Eleven couldn't check your spaces just now. You may be offline."
-    public static let tryAgain = "Try again"
+    public nonisolated static let checkingLine = "Checking your spaces…"
+    public nonisolated static let failedLine = "Eleven couldn't check your spaces just now. You may be offline."
+    public nonisolated static let tryAgain = "Try again"
     public static func expiredLine(deviceNoun: String = HomeDeviceKey.deviceNoun) -> String {
         "You’ve been signed out of Eleven on this \(deviceNoun). Sign in again to open your saved spaces."
     }

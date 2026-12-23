@@ -48,7 +48,7 @@ struct PhraseStatusLine: View {
             case .warn: Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
             }
             Text(text)
-                .foregroundStyle(kind == .error ? Color.primary : Color.secondary)
+                .foregroundStyle(kind == .error ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.quiet))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .font(.callout)
@@ -90,6 +90,7 @@ public struct PhraseEntryView: View {
     @State private var status: (PhraseStatusLine.Kind, String)?
     @State private var gate = PhraseEntryGate()
     @FocusState private var focused: Bool
+    @Environment(\.readableColors) private var readable
 
     public init(showsHeading: Bool = true, submitTitle: String = PhraseCopy.t("signin.submit"),
                 onSubmit: @escaping (String) async throws -> Void) {
@@ -108,7 +109,7 @@ public struct PhraseEntryView: View {
                     .accessibilityAddTraits(.isHeader)
                 Text(PhraseCopy.t("signin.sub"))
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text(PhraseCopy.t("signin.label"))
@@ -140,12 +141,18 @@ public struct PhraseEntryView: View {
                             .allowsHitTesting(false)
                     }
                 }
-                Button(revealed ? PhraseCopy.t("signin.hide") : PhraseCopy.t("signin.show")) {
+                Button {
                     revealed.toggle()
                     focused = true
+                } label: {
+                    Text(revealed ? PhraseCopy.t("signin.hide") : PhraseCopy.t("signin.show"))
+                        #if os(iOS)
+                        // Inside the button, or only the word itself takes taps.
+                        .frame(minWidth: PhraseMetrics.rerollSize, minHeight: PhraseMetrics.rerollSize)
+                        .contentShape(Rectangle())
+                        #endif
                 }
                 .controlSize(.large)
-                .frame(minHeight: PhraseMetrics.rerollSize)
                 .disabled(busy)
                 .accessibilityLabel(revealed ? PhraseCopy.t("signin.hideLabel") : PhraseCopy.t("signin.showLabel"))
             }
@@ -156,6 +163,7 @@ public struct PhraseEntryView: View {
                 Text(submitTitle).frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .tint(readable ? ReadableColor.accentFill : nil)
             .controlSize(.large)
             .disabled(busy || canonical.isEmpty)
             #if os(macOS)
