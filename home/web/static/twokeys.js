@@ -17,15 +17,15 @@ const PATIENCE_MS = 5000; // for both answers together; after that it's "can't t
 // of a sentence. Never the name in the link.
 export const TWO_KEYS_WORDS = {
   two: {
-    title: "Your account already has another way into {space}",
-    body: "You’ve joined {space} twice, as two different members. Your Eleven account keeps one of them, and each opens only its own chats.",
-    loss: "If you replace the saved one and no other device has it, you lose its chats for good. This can’t be undone.",
+    title: "You’ve joined {space} twice",
+    body: "Only one membership will be kept on your Eleven account. One is already saved there, and each one opens only its own chats.",
+    loss: "If the saved one is replaced and it isn’t on another device, its chats will be lost for good. This can’t be undone.",
     keep: "Keep the saved one",
     replace: "Replace it with this one",
   },
   dead: {
-    title: "The way into {space} you saved has stopped working",
-    body: "{Space} has signed that one out, so it can’t get you back in. The one in this browser works. Save it in its place and you can come back any time.",
+    title: "The membership you saved for {space} no longer works",
+    body: "It can’t be used to get back in. The one in this browser works, so save it instead.",
     keep: "Keep the old one",
     replace: "Save this one instead",
   },
@@ -38,8 +38,8 @@ export const TWO_KEYS_WORDS = {
     replace: "Replace my saved access",
   },
   kept: {
-    title: "Kept the saved one",
-    body: "Nothing has changed in your account. This browser’s way into {space} isn’t saved, so signing out of {space} here could lose it.",
+    title: "Nothing has changed",
+    body: "The membership you saved is still kept on your Eleven account. The one in this browser isn’t saved, so it could be lost if you sign out of {space} here.",
     back: "Back to {space}",
     close: "You can close this tab and return to Eleven.",
   },
