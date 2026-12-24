@@ -1,5 +1,6 @@
 // 🤖 own-token.browser.mjs: signing out of a space in one browser never locks
-// the saved list, or another browser restored from it, out of that space. In
+// the saved list, or another browser restored from it, out of that space, and
+// the question it asks first is true. In
 // real browsers, against a real home and a real space. Not part of `npm test`;
 // run it when restoring, saving to the list or signing out change:
 //
@@ -8,7 +9,9 @@
 //     node home/test/own-token.browser.mjs /tmp/eleven-home /tmp/lchat
 //
 // LCHAT_CHROMIUM names a browser to use when Playwright's own isn't installed.
-// The rules themselves: test/owntoken.test.mjs, internal/messenger/owntoken_test.go.
+// LCHAT_SHOTS=<folder> keeps pictures of the three questions; ONLY=<words> runs
+// the cases with those words in their name.
+// The rules themselves: test/owntoken.test.mjs, test/signout.test.mjs, internal/messenger/owntoken_test.go.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -16,6 +19,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as C from "../../web/static/crypto.js";
+import { SIGN_OUT_WORDS } from "../../web/static/signout.js";
 
 const [homeBin, spaceBin] = process.argv.slice(2);
 if (!homeBin || !spaceBin) { console.error("usage: node home/test/own-token.browser.mjs <home binary> <lchat binary>"); process.exit(2); }
@@ -100,13 +104,32 @@ async function restored(who, { shared = false } = {}) {
   await reads(page);
   return page;
 }
-async function signOut(page) {
+// asked: what choosing "Sign out" says, as "saved", "elsewhere" or "only".
+const sheet = (page) => page.getByRole("dialog");
+async function asked(page) {
   await page.evaluate(() => document.getElementById("menu-leave").click());
-  const anyway = page.locator('button:has-text("Sign out anyway")');
-  await until("asked", async () => page.told.length || await anyway.isVisible());
-  if (await anyway.isVisible()) await anyway.click();
+  const [title, body] = [await sheet(page).locator("h2").innerText(), await sheet(page).locator("p").innerText()];
+  const which = Object.keys(SIGN_OUT_WORDS).find((k) => SIGN_OUT_WORDS[k].title === title && SIGN_OUT_WORDS[k].body === body);
+  assert.deepEqual(await sheet(page).locator("button").allInnerTexts(),
+    which === "saved" ? ["Sign out", "Cancel"] : ["Save a way back in", "Sign out anyway", "Cancel"]);
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), which === "saved" ? "Cancel" : "Save a way back in", "Enter never signs out");
+  return which;
+}
+const cancel = async (page) => { await sheet(page).getByText("Cancel").click(); assert.equal(await sheet(page).count(), 0); assert(await session(page)); };
+async function signOut(page, expected) {
+  assert.equal(await asked(page), expected);
+  await sheet(page).getByText(/^Sign out/).last().click();
   await until("signed out", async () => !(await session(page)));
-  assert.equal(await page.evaluate(() => localStorage.getItem("lchat_list_token")), null, "the list's token isn't left behind");
+  assert.deepEqual(await page.evaluate(() => ["lchat_list_token", "lchat_home_enrolled"].filter((k) => localStorage.getItem(k))), [], "nothing about who was here is left behind");
+}
+// here: a browser that joined on its own, with nothing saved.
+async function here(who, also = {}) {
+  const page = await tab(who);
+  await page.goto(SPACE + "/api/version");
+  await page.evaluate((all) => { for (const k in all) localStorage.setItem(k, all[k]); }, { lchat_session: JSON.stringify(who.session), ...also });
+  await page.goto(SPACE);
+  await reads(page);
+  return page;
 }
 const stillIn = async (page) => { await page.reload(); await reads(page); };
 
@@ -116,8 +139,7 @@ const cases = {
     const [ta, tb] = [(await session(a)).token, (await session(b)).token];
     assert.notEqual(ta, tb);
     assert.equal((await me(ta)).device_count, 2);
-    await signOut(a);
-    assert.deepEqual(a.told, ["Sign out on this device? Your other devices stay signed in."], "and that's now so");
+    await signOut(a, "saved");
     assert.equal((await me(ta)).status, 403);
     await stillIn(b);
     assert.deepEqual(await who.listed(), who.session, "the list is as it was");
@@ -142,7 +164,7 @@ const cases = {
     await reads(page);
     assert.equal((await session(page)).token, own);
     assert.equal((await who.listed()).token, who.session.token);
-    await signOut(page);
+    await signOut(page, "saved");
     assert.equal((await me(own)).status, 403);
     await restored(who);
   },
@@ -159,9 +181,48 @@ const cases = {
   },
   "a space that can't hand out a token: restoring still works, and so does the list after": async () => {
     const who = await member(), a = await restored(who, { shared: true }), b = await restored(who);
-    await signOut(a);
+    await signOut(a, "saved");
     await stillIn(b);
     await restored(who);
+  },
+  "not saved: what's said depends on where else the key could be": async () => {
+    const who = await member({ saved: false }), page = await here(who);
+    assert.equal(await asked(page), "only");
+    await cancel(page);
+    // A save that's started at home and cancelled there isn't a save.
+    await page.evaluate(async () => (await import("/static/backup.js")).launchEnrol(JSON.parse(localStorage.getItem("lchat_session"))));
+    await page.waitForURL(HOME + "/enroll**");
+    await page.goto(SPACE);
+    await reads(page);
+    assert.equal(await asked(page), "elsewhere", "the space has been told a list may have it");
+    await cancel(page);
+    // Something that would help can still be reached from the question.
+    await asked(page);
+    await sheet(page).getByText("Save a way back in").click();
+    await sheet(page).getByText("Sign in with Eleven").waitFor();
+  },
+  "another device, or a space that doesn't answer: no promises": async () => {
+    const who = await member({ saved: false }), page = await here(who);
+    await page.route("**/api/me?*", (r) => r.abort());
+    assert.equal(await asked(page), "elsewhere");
+    await cancel(page);
+    await page.unroute("**/api/me?*");
+    assert.equal(await asked(page), "only");
+    await cancel(page);
+    const T = C.randomSecret(), inv = await C.deriveInvite(T);
+    await post("/api/device-invites", { token: who.session.token, id: inv.id, wrapped: "sealed", claim_hash: inv.claimHash });
+    await post(`/api/key-invite/${inv.id}/claim`, { claim_secret: inv.claimSecret });
+    await signOut(page, "elsewhere");
+  },
+  "an old record of a save isn't taken as one, and doesn't pass to the next person": async () => {
+    const who = await member({ saved: false }), page = await here(who, { lchat_home_enrolled: "1" });
+    await signOut(page, "elsewhere");
+    const next = await member({ saved: false });
+    await page.goto(SPACE + "/api/version");
+    await page.evaluate((s) => localStorage.setItem("lchat_session", JSON.stringify(s)), next.session);
+    await page.goto(SPACE);
+    await reads(page);
+    await signOut(page, "only");
   },
   "removing the member still ends everything": async () => {
     const who = await member(), a = await restored(who), own = (await session(a)).token;
@@ -171,10 +232,33 @@ const cases = {
   },
 };
 
+if (process.env.LCHAT_SHOTS) cases["pictures of the three questions"] = async () => {
+  const saved = await member(), alone = await member({ saved: false }), two = await member({ saved: false });
+  const T = C.randomSecret(), inv = await C.deriveInvite(T);
+  await post("/api/device-invites", { token: two.session.token, id: inv.id, wrapped: "sealed", claim_hash: inv.claimHash });
+  const pages = { saved: await restored(saved), only: await here(alone), elsewhere: await here(two) };
+  for (const [name, page] of Object.entries(pages)) for (const [size, width, height] of [["phone", 390, 844], ["desktop", 1280, 800]]) {
+    await page.setViewportSize({ width, height });
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      if (name === "saved") {
+        if (size === "phone") await page.evaluate(() => document.getElementById("back-btn").click());
+        await page.locator("#menu-btn").click();
+        await page.screenshot({ path: path.join(process.env.LCHAT_SHOTS, `web-menu-${size}-${colorScheme}.png`) });
+        await page.locator("#menu-btn").click();
+      }
+      assert.equal(await asked(page), name);
+      await page.screenshot({ path: path.join(process.env.LCHAT_SHOTS, `web-${name}-${size}-${colorScheme}.png`) });
+      await cancel(page);
+    }
+  }
+};
+
 let failed = 0;
 try {
   for (let t = 0; t < 50; t++) { try { await fetch(HOME); await fetch(SPACE + "/api/version"); break; } catch { await sleep(100); } }
   for (const [name, run] of Object.entries(cases)) {
+    if (process.env.ONLY && !name.includes(process.env.ONLY)) continue;
     try { await run(); console.log("ok   " + name); }
     catch (err) { failed++; console.log("FAIL " + name + "\n" + err.stack); }
     for (const c of browser.contexts()) await c.close();

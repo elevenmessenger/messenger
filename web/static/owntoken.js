@@ -11,12 +11,14 @@
 // at the next load.
 
 const SESSION_KEY = "lchat_session";
-// {token, pub, used}: the token the list holds, as far as this browser knows.
-// Kept so that saving again hands over the same one. Whose it is goes with it:
-// another person's session in this browser has nothing to do with it. used:
-// this browser has connected with it.
+// {token, pub, used, saved}: the token the list holds, as far as this browser
+// knows. Kept so that saving again hands over the same one. Whose it is goes
+// with it: another person's session in this browser has nothing to do with it.
+// used: this browser has connected with it. saved: home confirmed the save (a
+// save is noted here when it starts, and can still be cancelled there).
 const LIST_KEY = "lchat_list_token";
 const ENROLLED_KEY = "lchat_home_enrolled"; // backup.js
+const PENDING_KEY = "lchat_home_enrol_pending"; // backup.js
 const PATIENCE_MS = 4000; // it holds up the first paint, so not for long
 
 function read(key) {
@@ -38,8 +40,23 @@ export function sharesListToken(session = read(SESSION_KEY)) {
 }
 
 // noteListed records the token the list holds for this session.
-export function noteListed(session, { used }) {
-  localStorage.setItem(LIST_KEY, JSON.stringify({ token: session.token, pub: session.userPub, used }));
+export function noteListed(session, { used, saved = savedHere(session) }) {
+  localStorage.setItem(LIST_KEY, JSON.stringify({ token: session.token, pub: session.userPub, used, saved }));
+}
+
+// confirmSaved: home says the save it was last handed went through.
+export function confirmSaved() {
+  const listed = read(LIST_KEY);
+  if (listed) localStorage.setItem(LIST_KEY, JSON.stringify({ ...listed, saved: true }));
+}
+
+// savedHere: this session's own key was confirmed saved to the list. False for
+// a browser that saved before this was recorded: all that one kept is a flag
+// (backup.js isEnrolled) that outlived signing out, so it may be about the
+// person before.
+export function savedHere(session = read(SESSION_KEY)) {
+  const listed = read(LIST_KEY);
+  return !!(session && listed && listed.saved === true && listed.pub === session.userPub);
 }
 
 // tokenForList is what a save hands to the list: the token it was given before,
@@ -102,7 +119,8 @@ export async function endOwnToken(session) {
   }).catch(() => {});
 }
 
+// forgetSession: what this browser saved, or was saving, goes with whoever
+// saved it. The next person here hasn't.
 export function forgetSession() {
-  localStorage.removeItem(SESSION_KEY);
-  localStorage.removeItem(LIST_KEY);
+  for (const key of [SESSION_KEY, LIST_KEY, ENROLLED_KEY, PENDING_KEY]) localStorage.removeItem(key);
 }

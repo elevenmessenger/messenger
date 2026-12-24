@@ -358,6 +358,8 @@ Frontend module layout:
 - 🤖 `owntoken.js` — moves a browser off the saved list's token onto one of its
   own, so signing out can't cancel the list's (server: `owntoken.go`; the why:
   `docs/accounts-and-recovery.md § Each browser has its own token`).
+- 🤖 `signout.js` — what someone is asked before signing out of a space: saved,
+  the only device, or neither (rules pure, tested).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier
   list load/render, per-tier key unwrap, and member subscribe/cancel/resume/
   change/portal calls. The verbs newchat/groupactions use stay in the seam.

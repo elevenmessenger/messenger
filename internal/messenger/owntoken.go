@@ -182,3 +182,18 @@ func (db *DB) devicesInUse(userID, caller string) int {
 		userID, tokens.Hash(caller), idleSince(time.Now())).Scan(&n)
 	return n
 }
+
+// keyOnlyHere is whether there is no sign that the member's key is anywhere but
+// with this caller, which is told that signing out would lose their chats. So
+// anything that could have the key counts, however long ago it was last seen:
+// another token, this one if it's in a saved list, or a link for adding a
+// device that nobody has opened (they may have kept it as their way back in).
+func (db *DB) keyOnlyHere(userID, caller string) bool {
+	var elsewhere bool
+	err := db.sql.QueryRow(`SELECT
+		EXISTS (SELECT 1 FROM device_tokens WHERE user_id = ? AND (token_hash <> ? OR saved = 1))
+		OR EXISTS (SELECT 1 FROM key_invites WHERE user_id = ? AND wrapped <> '' AND used_at IS NULL
+			AND (expires_at IS NULL OR expires_at > ?))`,
+		userID, tokens.Hash(caller), userID, time.Now().Unix()).Scan(&elsewhere)
+	return err == nil && !elsewhere
+}

@@ -24,7 +24,7 @@ import { bytesToB64url, b64urlToBytes, generateUserKeypair, unwrapThreadKey } fr
 // one they chose via "Sign in somewhere else" when they joined (homeorigin.js).
 import { homeOrigin, isHomeOverridden } from "./homeorigin.js";
 // 🤖 Which token goes into the list, and which stays this browser's own.
-import { noteListed, tokenForList } from "./owntoken.js";
+import { confirmSaved, noteListed, tokenForList } from "./owntoken.js";
 
 const SESSION_KEY = "lchat_session"; // where shell.js keeps the signed-in session
 
@@ -99,6 +99,7 @@ export function isEnrolled() {
 // markEnrolled records a confirmed save — and settles any owed one.
 function markEnrolled() {
   localStorage.setItem(ENROLLED_KEY, "1");
+  confirmSaved();
   localStorage.removeItem(SAVE_OWED_KEY);
 }
 
