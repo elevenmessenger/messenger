@@ -959,13 +959,8 @@ public struct LChatAPI {
     /// server checks the member behind it holds the admin role.
     public func adminRemoveUser(uid: String, ban: Bool) async -> Bool {
         let escaped = uid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? uid
-        guard let url = URL(string: "api/admin/users/\(escaped)/\(ban ? "ban" : "remove")",
-                            relativeTo: baseURL) else { return false }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        guard let (_, resp) = try? await session.data(for: req) else { return false }
-        return (resp as? HTTPURLResponse)?.statusCode == 200
+        // 🤖 `member` says this isn't about an unused invite (people.go).
+        return await postAdmin("/api/admin/users/\(escaped)/\(ban ? "ban" : "remove")", ["member": true])
     }
 
     /// Add a member to a thread: their copy of the thread key, wrapped to

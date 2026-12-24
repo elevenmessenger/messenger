@@ -643,6 +643,60 @@ person's keychain, and deleting the synced item would also delete it from
 their other Apple devices, so removal doesn't touch it. Revisit alongside
 DEK rotation before that flag ships.
 
+## 🤖 Each browser has its own token for a space
+
+A space knows a browser by its token, and the saved list holds a token for
+each space. Until December 2026 a browser that restored a space from the list
+kept using the list's token, and so did the browser that first saved it.
+Signing out in any of them cancelled it for all of them and for the list,
+which locked people out of spaces whose key they still had.
+
+Now the list's token is the list's:
+
+- A browser holding it asks the space for its own at the next load, before it
+  connects (`web/static/owntoken.js`, `POST /api/device/token`). That covers
+  a restore, a first save, and browsers that saved themselves before this.
+- The space marks the list's token as `saved`. Signing out never cancels a
+  saved token, so the list can't be left holding a dead one. Removing the
+  member still ends every token they have.
+- If a browser can't get its own token, it carries on with the list's, says so
+  when it signs out, and tries again at the next load.
+- Saving again hands over the same list token, never the browser's own.
+
+**The device count** (`device_count` in `/api/me`) leaves out the list's token
+unless something has connected with it in the last 90 days, which is an app
+restored from the list. Other tokens stop counting after 90 days without a
+connection. A closed private window looks just like a laptop that's shut, so it
+counts until then.
+
+**What signing out asks** (`web/static/signout.js`) depends on how the person
+would get back in, and never promises what the browser doesn't know:
+
+- *Saved to your account*: only when home confirmed a save of this session's
+  own key, or the browser was restored from the list. It's kept beside the
+  list's token (`owntoken.js savedHere`) and goes when they sign out. The
+  browser can't see the list, so it doesn't know if the space was taken off it
+  since.
+- *Only on this device, lost for good*: only when the space knows of nothing
+  else that could hold the key (`only_here` in `/api/me`). Any other token
+  counts, however old, and so does an unopened add-a-device link.
+- Everything else, including a space that doesn't answer, gets the middle one:
+  not saved, and coming back takes another device. A browser that saved before
+  December 24, 2026 gets it too until it saves again: all it kept was a flag
+  that didn't say whose key was saved and outlived signing out.
+
+**No pile-up.** A member can hold 10 of these browser tokens. After that, ones
+unused for 90 days make room; if there are none, the browser keeps the list's
+token.
+
+**The apps don't do this.** Signing out of an app never cancels a space's
+token, so an iPhone or Mac can share the list's without harming anyone. Two of
+them sharing it count as one device.
+
+**What this doesn't fix.** A list whose token was already cancelled still needs
+a device with a working token, or an admin. "Remove" in *Your devices* works as
+before: it never signed a browser out of the spaces themselves.
+
 ## Handoff: onboarding that travels
 
 The goal (Paul, 2026-07-16): with identity at the *front* of onboarding, a
@@ -931,6 +985,18 @@ the admin link, and the owner is back to roster management — able to
 re-invite themselves and everyone else (rung 5). Self-hosters have the same
 power through `/data` on their own box. No key material is involved at any
 step, which is what makes this rung safe to gate on identity alone.
+
+🤖 **The console can't cancel or re-send an invite for someone who has joined.**
+A member who signed out everywhere has no devices, and the console used to list
+them as an unused invite: "Remove" deleted them and their messages, and "Resend
+link" signed them in without their key. Both now answer 409. An admin removes a
+member from their profile in the app, which says `{"member": true}`. App
+versions that say nothing still work: they sign in with a member's device token,
+where the console uses the admin token (`fromConsole` in
+`internal/messenger/people.go`). Letting a
+joined member back in is their own saved list's job. An invite can still be
+minted for them over the API, but only with their key locked inside it
+(`wrapped`), as an add-device link has.
 
 ## App Store guideline 4.8
 

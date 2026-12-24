@@ -26,6 +26,16 @@ final class SpaceProfileTests: XCTestCase {
         }
     }
 
+    /// 🤖 The server deletes someone who has joined only when told it means a member.
+    func testRemovingAMemberSaysSo() async {
+        for status in [200, 409] {
+            for ban in [false, true] {
+                let done = await api(status: status).adminRemoveUser(uid: "u1", ban: ban)
+                XCTAssertEqual(done, status == 200)
+            }
+        }
+    }
+
     func testRemovingPhotoClearsPhotoAndDescriptionAndRequiresSuccess() async {
         for status in [200, 403, 500] {
             let removed = await api(status: status).postAvatar(blobID: "", altBlob: "")
@@ -91,6 +101,8 @@ private final class SpaceProfileProtocol: URLProtocol {
             XCTAssertNotNil(body["description_blob"] as? String)
             XCTAssertNil(body["description"], "Only the encrypted blob belongs on the wire")
         case "/api/tiers/level/show": XCTAssertEqual(body["show"] as? Bool, false)
+        case "/api/admin/users/u1/remove", "/api/admin/users/u1/ban":
+            XCTAssertEqual(body["member"] as? Bool, true)
         case "/api/dm-privacy": XCTAssertEqual(body["dm_privacy"] as? String, "nobody")
         case "/api/presence": XCTAssertEqual(body["away"] as? Bool, true)
         case "/api/avatar":
@@ -99,7 +111,9 @@ private final class SpaceProfileProtocol: URLProtocol {
         case "/api/label": XCTAssertEqual(body["label_blob"] as? String, "sealed-name")
         default: XCTFail("Unexpected profile endpoint")
         }
-        let status = Int(body["token"] as? String ?? "") ?? 500
+        // The stub's token is the status to answer with; admin calls carry it as a bearer.
+        let bearer = request.value(forHTTPHeaderField: "Authorization")?.replacingOccurrences(of: "Bearer ", with: "")
+        let status = Int(body["token"] as? String ?? bearer ?? "") ?? 500
         let response = HTTPURLResponse(url: request.url!, statusCode: status,
                                        httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

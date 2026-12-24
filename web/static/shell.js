@@ -176,6 +176,8 @@ import { joinLinksBridge } from "/static/joinlinksbridge.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
 import { homeOrigin } from "/static/homeorigin.js";
+import { endOwnToken, followOwnToken, forgetSession, savedHere, sharesListToken, takeOwnToken } from "/static/owntoken.js";
+import { askSignOut } from "/static/signout.js";
 import {
   pushAvailable,
   pushEnabled,
@@ -982,13 +984,13 @@ const CUSTOM_APPS_TIMEOUT_MS = 4000;
 // Paths that never start it (embed, signed-out, A2HS) get 0 back and just fade.
 
 // If we've just returned from the home server's /restore page, adopt the
-// recovered session before routing (checkRestoreReturn writes it to storage).
-// Otherwise route straight away — the extra tick only happens on a real return.
-if (!embed && !session && location.hash.includes("lchat_restore=")) {
-  checkRestoreReturn().then((restored) => {
-    if (restored) setSession(loadSession());
-    route();
-  });
+// recovered session before routing (checkRestoreReturn writes it to storage),
+// and never connect with the saved list's own token if we can help it
+// (owntoken.js). Otherwise route straight away, with no extra tick.
+const restoring = !embed && !session && location.hash.includes("lchat_restore=");
+if (!embed) followOwnToken(() => session, setSession);
+if (restoring || (!embed && sharesListToken())) {
+  Promise.resolve(restoring && checkRestoreReturn()).then(takeOwnToken).then(() => { setSession(loadSession()); route(); });
 } else {
   route();
 }
@@ -6066,7 +6068,7 @@ async function saveGroupSettings(patch) {
 async function removeFromSpace(uid) {
   try {
     const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/remove`, {
-      method: "POST",
+      method: "POST", body: JSON.stringify({ member: true }), // not just an invite
       headers: adminAuth(),
     });
     if (r.ok) await loadRoster();
@@ -8879,67 +8881,22 @@ async function uploadAvatar(file, alt = "") {
   }
 }
 
-async function leave() {
-  // How many devices hold this account's key? Signing out the LAST one loses the key
-  // — and every chat encrypted to it — for good (there's no server-side copy).
-  let count = 1;
-  try {
-    const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
-    if (typeof me.device_count === "number") count = me.device_count;
-  } catch {}
-
-  if (count > 1) {
-    if (confirm("Sign out on this device? Your other devices stay signed in.")) doSignout();
-    return;
-  }
-
-  // Only device: warn hard and offer a way back in first.
-  const backdrop = modal();
-  const card = backdrop.querySelector(".sheet");
-  const h = document.createElement("h2");
-  h.textContent = "Sign out of your only device?";
-  const p = document.createElement("p");
-  p.className = "sub";
-  p.textContent =
-    "Your chats are encrypted to a key that lives only on this device. Sign out and you'll lose access to them for good — there's no way to recover it. Save a way back in first.";
-  const foot = document.createElement("div");
-  foot.className = "sheet-foot";
-  const out = document.createElement("button");
-  out.className = "secondary";
-  out.textContent = "Sign out anyway";
-  out.onclick = () => {
-    backdrop.remove();
-    doSignout();
-  };
-  const backup = document.createElement("button");
-  backup.textContent = "Save a way back in";
-  backup.onclick = () => {
-    backdrop.remove();
-    addDevice(); // sign in with Eleven or save the link, then sign out later if you still want to
-  };
-  foot.appendChild(out);
-  foot.appendChild(backup);
-  card.appendChild(h);
-  card.appendChild(p);
-  card.appendChild(foot);
+function leave() {
+  // "Save a way back in" opens the sheet with both ways: sign in with Eleven, or keep the link.
+  askSignOut({ session, saved: savedHere(session), claimed: isEnrolled(), modal, save: addDevice, signOut: doSignout });
 }
 
 // Revoke this device's token server-side (so it stops counting / receiving push) and
 // clear the local session.
 function doSignout() {
-  fetch("/api/device/signout", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token }),
-  })
-    .catch(() => {})
+  endOwnToken(session)
     .finally(async () => {
       // The local message store goes with the session (#457): the next person
       // on this browser profile must find nothing readable.
       try {
         await wipeStore();
       } catch {}
-      localStorage.removeItem(SESSION_KEY);
+      forgetSession();
       location.reload();
     });
 }
@@ -9321,6 +9278,7 @@ function modal() {
     if (e.target === backdrop) close();
   });
   document.addEventListener("keydown", onKey);
+  backdrop.close = close; // gives the focus back, which a bare remove() doesn't
   document.body.appendChild(backdrop);
   // Move focus into the sheet once the caller has populated it — unless the caller
   // already focused something inside (e.g. a screen-name field).

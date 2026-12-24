@@ -146,6 +146,9 @@ are called directly; don't reintroduce one-line wrappers.
   relay-only ephemeral frames) / `edit` / `delete` / `typing`; ignores unknown
   types (e.g. the client keepalive `ping`). Reactions are not a frame type —
   they ride inside encrypted message events, folded client-side.
+- 🤖 `internal/messenger/people.go` — the admin's list of people and
+  `hasJoined`. A member who signed out everywhere has no device tokens, so never
+  read "no devices" as "never joined" (`web/static/adminpeople.js` is the page's half).
 - `internal/messenger/miniapps.go` — the mini-app server surface: scheduled "future messages"
   (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
   and per-thread encrypted state snapshots with optimistic versioning.
@@ -352,6 +355,11 @@ Frontend module layout:
   fragment).
 - `onboardingui.js` — one Eleven: the scripted setup/welcome conversations +
   the quick forms, bridging the flow engine into the chat app.
+- 🤖 `owntoken.js` — moves a browser off the saved list's token onto one of its
+  own, so signing out can't cancel the list's (server: `owntoken.go`; the why:
+  `docs/accounts-and-recovery.md § Each browser has its own token`).
+- 🤖 `signout.js` — what someone is asked before signing out of a space: saved,
+  the only device, or neither (rules pure, tested).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier
   list load/render, per-tier key unwrap, and member subscribe/cancel/resume/
   change/portal calls. The verbs newchat/groupactions use stay in the seam.
