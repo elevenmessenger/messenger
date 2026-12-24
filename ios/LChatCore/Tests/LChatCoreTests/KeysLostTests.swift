@@ -29,8 +29,7 @@ final class KeysLostTests: XCTestCase {
         let two = try lost("Choir", "Rowing")
         XCTAssertEqual(two.title(device: "Mac"), "This Mac’s keys to 2 spaces aren’t saved")
         XCTAssertTrue(two.message(device: "Mac").hasPrefix("Your account has different keys to Choir and Rowing. If you sign out, this Mac’s keys are removed"))
-        XCTAssertEqual(try lost("Choir", "Rowing", "Book club", "Allotment").list, "Choir, Rowing and 2 others")
-        XCTAssertEqual(try lost("A", "B", "C", "D", "E", "F").list, "A, B and 4 others")
+        XCTAssertEqual(try lost("Choir", "Rowing", "Book club", "Allotment").list, "Choir, Rowing, Book club and Allotment")
     }
 
     func testOnlyWhenTheAccountHasAnotherKey() {

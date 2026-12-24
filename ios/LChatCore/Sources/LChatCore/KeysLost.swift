@@ -26,11 +26,9 @@ public struct KeysLost: Equatable {
             : "Your account has different keys to \(list). If you sign out, this \(device)’s keys are removed, and chats that only they can open can’t be brought back."
     }
 
-    /// "Choir and Rowing", "Choir, Rowing and Book club", "Choir, Rowing and 2 others".
-    var list: String {
-        let shown = names.count > 3 ? Array(names.prefix(2)) + ["\((names.count - 2).formatted()) others"] : names
-        return shown.dropLast().joined(separator: ", ") + " and " + (shown.last ?? "")
-    }
+    /// "Choir and Rowing", "Choir, Rowing and Book club". All of them, however
+    /// many: these are the ones to go and look at first.
+    var list: String { names.dropLast().joined(separator: ", ") + " and " + (names.last ?? "") }
 }
 
 extension SpaceKeys {
