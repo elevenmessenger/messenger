@@ -90,7 +90,7 @@ func TestBlobAuthGating(t *testing.T) {
 	}
 }
 
-func TestBlobPutGet304(t *testing.T) {
+func TestBlobPutGet(t *testing.T) {
 	ts, s := newTestServer(t)
 	_, tok := seedUser(t, s)
 
@@ -127,15 +127,19 @@ func TestBlobPutGet304(t *testing.T) {
 		t.Fatalf("GET body mismatch")
 	}
 
-	// Conditional read: matching version returns 304 with no body.
-	r = do(t, "GET", ts.URL+"/api/blob", tok, map[string]string{"If-None-Match": `"1"`}, nil)
-	if r.StatusCode != http.StatusNotModified {
-		t.Fatalf("If-None-Match: want 304, got %d", r.StatusCode)
+	if got := r.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("GET Cache-Control: want no-store, got %q", got)
 	}
-	// A stale version still gets the full blob.
-	r = do(t, "GET", ts.URL+"/api/blob", tok, map[string]string{"If-None-Match": `"0"`}, nil)
-	if r.StatusCode != http.StatusOK {
-		t.Fatalf("stale If-None-Match: want 200, got %d", r.StatusCode)
+
+	// Two accounts' lists are at the same address and can be at the same version.
+	// A browser that kept the first account's answer asks about it with its ETag,
+	// and must be told what this account's list is, never "the one you have".
+	_, other := seedUser(t, s)
+	theirs := []byte("another-ciphertext")
+	do(t, "PUT", ts.URL+"/api/blob", other, map[string]string{"If-Match": `"0"`}, theirs)
+	r = do(t, "GET", ts.URL+"/api/blob", other, map[string]string{"If-None-Match": `"1"`}, nil)
+	if body, _ := io.ReadAll(r.Body); r.StatusCode != http.StatusOK || !bytes.Equal(body, theirs) {
+		t.Fatalf("If-None-Match: want 200 and this account's list, got %d %q", r.StatusCode, body)
 	}
 }
 
