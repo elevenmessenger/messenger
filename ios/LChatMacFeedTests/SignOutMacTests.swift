@@ -38,7 +38,7 @@ final class SignOutMacTests: MacScreenTestCase {
         // the spaces to a file, whoever's running it.
         let list = await HomeSync.pull(minInterval: 0)
         XCTAssertEqual(list?.servers.count, names.count)
-        SpaceKeys.update { $0.saw(list?.servers ?? []) }
+        SpaceKeys.update { $0.saw(list ?? .init(servers: [])) }
         window = NSWindow(contentRect: NSRect(x: -4000, y: 200, width: 560, height: 340), styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Settings"
         window.isReleasedWhenClosed = false
