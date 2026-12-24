@@ -163,7 +163,7 @@ async function handlePush(event) {
       badge: "/static/icon-192.png",
       tag: "lchat-changelog",
       renotify: true,
-      data: {},
+      data: { note: String(data.note || "latest") },
     });
     return;
   } else if (data.report) {
@@ -297,7 +297,7 @@ async function handlePush(event) {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const thread = event.notification.data && event.notification.data.thread;
+  const { thread, note } = event.notification.data || {};
   event.waitUntil(
     (async () => {
       // Clear any other lchat notifications too, so a single tap dismisses the
@@ -314,11 +314,14 @@ self.addEventListener("notificationclick", (event) => {
         if ("focus" in c) {
           await c.focus();
           if (thread) c.postMessage({ type: "open-thread", thread });
+          // 🤖 "What's new": the page knows which thread is Admin; we don't.
+          if (note) c.postMessage({ type: "open-notes", note });
           return;
         }
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow(thread ? `/#thread=${encodeURIComponent(thread)}` : "/");
+        const to = thread ? `#thread=${encodeURIComponent(thread)}` : note ? `#notes=${encodeURIComponent(note)}` : "";
+        return self.clients.openWindow("/" + to);
       }
     })()
   );

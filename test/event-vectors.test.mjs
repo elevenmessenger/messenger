@@ -1,4 +1,5 @@
 import assert from "assert";
+import fs from "node:fs";
 import { allVectors } from "./event-vectors/index.js";
 // The reply-thread rollup is tested against the REAL implementation (chat.js
 // exports both as pure functions), not a reconstruction — grouping rules are
@@ -21,6 +22,8 @@ import { app as agentsApp } from "../web/static/apps/agents.js";
 // 🤖 Welcome folds against the REAL app too: its events are the onboarding
 // conversation's resume state, and the native host folds the same wire.
 import { app as welcomeApp } from "../web/static/apps/welcome.js";
+import { app as adminApp } from "../web/static/apps/admin.js";
+import { notesToPost } from "../web/static/adminnotes.js";
 
 // Import chat.js fold handlers — the ones we're testing.
 // The app.hostEvents from web/static/apps/chat.js.
@@ -741,36 +744,21 @@ allVectors.spaceapps.forEach((vector) => {
   });
 });
 
-// Admin app fold handlers (web/static/apps/admin.js) — the update stream.
-// `seen` is the posted-entry watermark; note folds are idempotent, baselines merge.
-function testAdminNoteFold(state, event) {
-  if (typeof event.id !== "string" || !event.id || (state.seen || []).includes(event.id)) return state;
-  return { seen: [...(state.seen || []), event.id] };
+// The Admin app's update stream, through the real app (web/static/apps/admin.js).
+for (const c of JSON.parse(fs.readFileSync(new URL("./event-vectors/admin.json", import.meta.url), "utf8")).posting) {
+  test(`admin: ${c.name}`, () => {
+    assert.deepStrictEqual(notesToPost(c.ids, c, c.tapped), { baseline: c.baseline, post: c.post });
+  });
 }
-
-function testAdminBaselineFold(state, event) {
-  if (!Array.isArray(event.ids)) return state;
-  return { seen: [...new Set([...(state.seen || []), ...event.ids.filter((x) => typeof x === "string" && x)])] };
-}
-
-// The chat projection: a note is a bubble from Admin (a plain string — never an
-// action line); a baseline is silent (null).
-function testAdminChatProjection(event) {
-  if (event.type === "admin.note" && event.text) return event.text;
-  return null;
-}
-
-// Test admin vectors (the update stream in place of the retired Announcer)
 allVectors.admin.forEach((vector) => {
   test(`admin: ${vector.name} — folds to the expected state`, () => {
-    const state = { seen: (vector.initial_state && vector.initial_state.seen) || [] };
-    const result = vector.event.type === "admin.baseline" ? testAdminBaselineFold(state, vector.event) : testAdminNoteFold(state, vector.event);
-    assert.deepStrictEqual(result.seen, vector.expected_state_update.seen, "seen watermark should match the vector exactly");
+    const result = adminApp.reduce({ skipped: [], ...vector.initial_state }, vector.event);
+    assert.deepStrictEqual(result, vector.expected_state_update);
   });
 
   if ("expected_chat_projection" in vector) {
     test(`admin: ${vector.name} — chat projection matches`, () => {
-      const line = testAdminChatProjection(vector.event);
+      const line = adminApp.chatMessage(vector.event);
       const expected = vector.expected_chat_projection;
       if (expected === null) {
         assert.strictEqual(line, null, "projection should be silent");

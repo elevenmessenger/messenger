@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"lchat/internal/apns"
 	"lchat/internal/httpjson"
 )
 
@@ -517,7 +518,7 @@ func (s *Server) pushJoinNotice() bool {
 	title, body := joinNoticeText(s.db.getGroupName(), s.db.pendingJoinRequests(""))
 	payload, _ := json.Marshal(map[string]any{"joinreq": true, "title": title, "body": body})
 	sent := s.sendToRecipients(payload, "joinreq", "", false, recipients)
-	sent += s.apnsAnnounce(title, body, recipients)
+	sent += s.apnsAnnounce(apns.Alert{Title: title, Body: body, Kind: apns.KindJoin}, recipients)
 	log.Printf("join links: notified admins (%d subscription(s))", sent)
 	return true
 }

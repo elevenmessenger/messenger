@@ -2,11 +2,18 @@
   "description": "Admin app event vectors: the update stream (release notes posted into the Admin thread in place of the retired Announcer bot). Ensures the fold + chat projection stay consistent. Source of truth: web/static/apps/admin.js",
   "app": "admin",
   "source": "web/static/apps/admin.js",
-  "state_shape": { "seen": ["string (changelog entry id)"] },
+  "state_shape": {
+    "seen": [
+      "string (changelog entry id)"
+    ],
+    "skipped": [
+      "string (seen by the first-run baseline, never posted)"
+    ]
+  },
   "notes": [
-    "admin.note posts one release note as a bubble from Admin; `seen` (posted ids) is the cross-device watermark.",
-    "admin.baseline marks every current entry seen WITHOUT posting — the first-run 'no backlog blast' rule.",
-    "The Chat view is read-only (chatReadOnly): the app posts, members never do. Native renders this thread via the webview, so there is no native fold to keep in sync — these vectors pin the web contract."
+    "admin.note posts one release note as a bubble from Admin; `seen` (posted or skipped ids) is the cross-device watermark.",
+    "admin.baseline marks every current entry seen WITHOUT posting — the first-run 'no backlog blast' rule — and keeps them in `skipped`, so one that's tapped in a notification can still be posted.",
+    "The Chat view is read-only (chatReadOnly): the app posts, members never do. The iPhone and Mac apps draw these lines themselves (AppChatProjection.swift), and the iPhone posts missing notes when its Chat view opens (AdminNotes.swift)."
   ],
   "vectors": [
     {
@@ -19,8 +26,15 @@
         "name": "Paul",
         "ts": 1700000000000
       },
-      "initial_state": { "seen": [] },
-      "expected_state_update": { "seen": ["2026-07-08-read-sync"] },
+      "initial_state": {
+        "seen": []
+      },
+      "expected_state_update": {
+        "seen": [
+          "2026-07-08-read-sync"
+        ],
+        "skipped": []
+      },
       "expected_chat_projection": {
         "text": "Unread dots now sync across your devices.",
         "action": false
@@ -34,18 +48,41 @@
         "id": "2026-07-08-read-sync",
         "text": "Unread dots now sync across your devices."
       },
-      "initial_state": { "seen": ["2026-07-08-read-sync"] },
-      "expected_state_update": { "seen": ["2026-07-08-read-sync"] }
+      "initial_state": {
+        "seen": [
+          "2026-07-08-read-sync"
+        ]
+      },
+      "expected_state_update": {
+        "seen": [
+          "2026-07-08-read-sync"
+        ],
+        "skipped": []
+      }
     },
     {
       "name": "admin_baseline",
       "description": "First-run baseline: every current entry id is recorded as seen, nothing is posted, and the projection is silent (null).",
       "event": {
         "type": "admin.baseline",
-        "ids": ["2026-07-07-member-apps", "2026-07-08-read-sync"]
+        "ids": [
+          "2026-07-07-member-apps",
+          "2026-07-08-read-sync"
+        ]
       },
-      "initial_state": { "seen": [] },
-      "expected_state_update": { "seen": ["2026-07-07-member-apps", "2026-07-08-read-sync"] },
+      "initial_state": {
+        "seen": []
+      },
+      "expected_state_update": {
+        "seen": [
+          "2026-07-07-member-apps",
+          "2026-07-08-read-sync"
+        ],
+        "skipped": [
+          "2026-07-07-member-apps",
+          "2026-07-08-read-sync"
+        ]
+      },
       "expected_chat_projection": null
     },
     {
@@ -53,10 +90,277 @@
       "description": "A second baseline merges (set union, order-preserving) rather than duplicating ids.",
       "event": {
         "type": "admin.baseline",
-        "ids": ["2026-07-08-read-sync", "2026-07-08-text-size"]
+        "ids": [
+          "2026-07-08-read-sync",
+          "2026-07-08-text-size"
+        ]
       },
-      "initial_state": { "seen": ["2026-07-08-read-sync"] },
-      "expected_state_update": { "seen": ["2026-07-08-read-sync", "2026-07-08-text-size"] }
+      "initial_state": {
+        "seen": [
+          "2026-07-08-read-sync"
+        ]
+      },
+      "expected_state_update": {
+        "seen": [
+          "2026-07-08-read-sync",
+          "2026-07-08-text-size"
+        ],
+        "skipped": [
+          "2026-07-08-text-size"
+        ]
+      }
+    },
+    {
+      "name": "admin_note_after_baseline",
+      "description": "A note the baseline skipped is posted after all, because someone tapped its notification: it leaves `skipped` and stays in `seen`.",
+      "event": {
+        "type": "admin.note",
+        "id": "b",
+        "text": "Second."
+      },
+      "initial_state": {
+        "seen": [
+          "a",
+          "b"
+        ],
+        "skipped": [
+          "a",
+          "b"
+        ]
+      },
+      "expected_state_update": {
+        "seen": [
+          "a",
+          "b"
+        ],
+        "skipped": [
+          "a"
+        ]
+      },
+      "expected_chat_projection": {
+        "text": "Second.",
+        "action": false
+      }
+    },
+    {
+      "name": "admin_report",
+      "description": "A report arriving: one warning line, no state.",
+      "event": {
+        "type": "admin.report",
+        "n": 1
+      },
+      "initial_state": {
+        "seen": [
+          "a"
+        ],
+        "skipped": []
+      },
+      "expected_state_update": {
+        "seen": [
+          "a"
+        ],
+        "skipped": []
+      },
+      "expected_chat_projection": {
+        "text": "⚠️ A report came in — it's waiting in Reports.",
+        "action": false
+      }
+    },
+    {
+      "name": "admin_reports",
+      "description": "Several waiting: the line counts them.",
+      "event": {
+        "type": "admin.report",
+        "n": 3
+      },
+      "initial_state": {
+        "seen": [
+          "a"
+        ],
+        "skipped": []
+      },
+      "expected_state_update": {
+        "seen": [
+          "a"
+        ],
+        "skipped": []
+      },
+      "expected_chat_projection": {
+        "text": "⚠️ A report came in — 3 are waiting in Reports.",
+        "action": false
+      }
+    }
+  ],
+  "posting_notes": "What a client posts when Admin opens (adminnotes.js notesToPost, AdminNotes.swift): `ids` oldest first, `tapped` the note a notification was about.",
+  "posting": [
+    {
+      "name": "first visit: everything is marked, nothing is posted",
+      "ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "seen": [],
+      "skipped": [],
+      "tapped": "",
+      "baseline": [
+        "a",
+        "b",
+        "c"
+      ],
+      "post": []
+    },
+    {
+      "name": "first visit, from a notification: that note and any after it are posted",
+      "ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "seen": [],
+      "skipped": [],
+      "tapped": "b",
+      "baseline": [
+        "a"
+      ],
+      "post": [
+        "b",
+        "c"
+      ]
+    },
+    {
+      "name": "first visit, from a notification about the oldest note",
+      "ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "seen": [],
+      "skipped": [],
+      "tapped": "a",
+      "baseline": [],
+      "post": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    {
+      "name": "first visit, from a notification about a note that isn't here",
+      "ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "seen": [],
+      "skipped": [],
+      "tapped": "z",
+      "baseline": [
+        "a",
+        "b",
+        "c"
+      ],
+      "post": []
+    },
+    {
+      "name": "back again: what's new since",
+      "ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "seen": [
+        "a",
+        "b"
+      ],
+      "skipped": [
+        "a"
+      ],
+      "tapped": "",
+      "baseline": [],
+      "post": [
+        "c"
+      ]
+    },
+    {
+      "name": "nothing new",
+      "ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "seen": [
+        "a",
+        "b",
+        "c"
+      ],
+      "skipped": [],
+      "tapped": "c",
+      "baseline": [],
+      "post": []
+    },
+    {
+      "name": "the first visit skipped the note that's tapped now",
+      "ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "seen": [
+        "a",
+        "b",
+        "c"
+      ],
+      "skipped": [
+        "a",
+        "b",
+        "c"
+      ],
+      "tapped": "c",
+      "baseline": [],
+      "post": [
+        "c"
+      ]
+    },
+    {
+      "name": "tapped, already posted: not posted twice",
+      "ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "seen": [
+        "a",
+        "b",
+        "c"
+      ],
+      "skipped": [
+        "a"
+      ],
+      "tapped": "b",
+      "baseline": [],
+      "post": []
+    },
+    {
+      "name": "older skipped notes stay skipped",
+      "ids": [
+        "a",
+        "b",
+        "c"
+      ],
+      "seen": [
+        "a",
+        "b"
+      ],
+      "skipped": [
+        "a",
+        "b"
+      ],
+      "tapped": "c",
+      "baseline": [],
+      "post": [
+        "c"
+      ]
     }
   ]
 }

@@ -190,6 +190,10 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 		Changelog bool   `json:"changelog"`
 		Title     string `json:"title"`
 		Body      string `json:"body"`
+		// 🤖 Where a tap on that banner goes (apns.Alert). Older spaces send none.
+		Kind  string `json:"kind"`
+		Space string `json:"space"`
+		Note  string `json:"note"`
 		// 🤖 An approval ping from the home server (home/approvalpush.go):
 		// "A device wants to open your spaces" on the person's other devices. The relay
 		// owns the words (apns.BuildApprovalPayload) — the caller sends none,
@@ -216,7 +220,9 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 	if body.Approval {
 		err = s.apns.SendApproval(body.DeviceToken, body.Sandbox)
 	} else if body.Changelog {
-		err = s.apns.SendAlert(body.DeviceToken, body.Sandbox, body.Title, body.Body)
+		err = s.apns.SendAlert(body.DeviceToken, body.Sandbox, apns.Alert{
+			Title: body.Title, Body: body.Body, Kind: body.Kind, Space: body.Space, Note: body.Note,
+		})
 	} else {
 		err = s.apns.Send(body.DeviceToken, body.Sandbox, body.Thread, body.Blob, body.ID, body.At)
 	}

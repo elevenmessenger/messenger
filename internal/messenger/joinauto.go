@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"lchat/internal/apns"
 	"lchat/internal/httpjson"
 )
 
@@ -177,7 +178,7 @@ func (s *Server) flushJoinedPush() int {
 	title, body := joinedNoticeText(s.db.getGroupName(), byLink)
 	payload, _ := json.Marshal(map[string]any{"joinreq": true, "title": title, "body": body})
 	sent := s.sendToRecipients(payload, "joinreq", "", false, recipients)
-	sent += s.apnsAnnounce(title, body, recipients)
+	sent += s.apnsAnnounce(apns.Alert{Title: title, Body: body, Kind: apns.KindJoin}, recipients)
 	log.Printf("join links: told admins about instant joins (%d subscription(s))", sent)
 	return sent
 }

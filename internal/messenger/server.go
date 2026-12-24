@@ -3656,7 +3656,7 @@ func (s *Server) pushReportNotice() bool {
 	}
 	payload, _ := json.Marshal(map[string]any{"report": true, "title": title, "body": body})
 	sent := s.sendToRecipients(payload, "report", "", false, recipients)
-	sent += s.apnsAnnounce(title, body, recipients)
+	sent += s.apnsAnnounce(apns.Alert{Title: title, Body: body, Kind: apns.KindReport}, recipients)
 	// The same once-per-burst signal to LIVE admin sessions: each open device
 	// lights the Admin thread's dot from this frame directly (a self-posted
 	// bubble couldn't — your own messages never light your dots), and one

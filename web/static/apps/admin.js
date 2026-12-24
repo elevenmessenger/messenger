@@ -9,7 +9,7 @@
 // (setSetupBridge in shell.js) — the app itself holds no tokens and no fetch
 // calls of its own. The one thing that DOES live in the thread's event log is
 // the update stream: release notes the app posts (admin.note), read in the
-// companion Chat view — see announceNew below.
+// companion Chat view — see adminnotes.js.
 //
 // 🤖 This module is the registration only (events, /admin, chatMessage), so
 // it stays cheap to load at boot; the settings panel itself lives in
@@ -44,15 +44,23 @@ export const app = defineApp({
   // Chat-toggle away.
   defaultView: "interface",
   chatReadOnly: true,
-  initialState: () => ({ seen: [] }),
+  initialState: () => ({ seen: [], skipped: [] }),
   events: {
     // One event per release note posted into this thread; `seen` (the posted
     // ids) is the cross-device watermark deciding what's still new.
-    "admin.note": (s, e) =>
-      typeof e.id === "string" && e.id && !(s.seen || []).includes(e.id) ? { seen: [...(s.seen || []), e.id] } : s,
+    "admin.note": (s, e) => {
+      if (typeof e.id !== "string" || !e.id) return s;
+      const seen = s.seen || [], skipped = s.skipped || [];
+      if (seen.includes(e.id) && !skipped.includes(e.id)) return s;
+      return { seen: seen.includes(e.id) ? seen : [...seen, e.id], skipped: skipped.filter((x) => x !== e.id) };
+    },
     // First-run baseline: mark everything current as seen, posting nothing.
-    "admin.baseline": (s, e) =>
-      Array.isArray(e.ids) ? { seen: [...new Set([...(s.seen || []), ...e.ids.filter((x) => typeof x === "string" && x)])] } : s,
+    // `skipped` remembers which, in case one is tapped in a notification.
+    "admin.baseline": (s, e) => {
+      if (!Array.isArray(e.ids)) return s;
+      const seen = s.seen || [], fresh = [...new Set(e.ids.filter((x) => typeof x === "string" && x && !seen.includes(x)))];
+      return { seen: [...seen, ...fresh], skipped: [...(s.skipped || []), ...fresh] };
+    },
     // A report-arrival line (issue #578): the bubble in the Chat view IS the
     // record — shell.js posts one per server-throttled burst; no state folds.
     "admin.report": (s) => s,
