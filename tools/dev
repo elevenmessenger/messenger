@@ -620,6 +620,7 @@ const commands = {
       if (r.status !== 0) { reportMacFeedFailures(r); process.exit(r.status ?? 1); }
       console.log(r.stdout.split("\n").filter((l) => l.includes("Test Case") && l.includes("passed")).join("\n"));
     }
+    home.kill(); // or this never ends
     console.log("✓ Locked screens passed");
   },
 

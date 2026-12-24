@@ -45,6 +45,10 @@ final class SignedOutMacTests: MacScreenTestCase {
         await pause(1)
         return sam
     }
+    private func box(in view: NSView) -> NSTextView? {
+        if let text = view as? NSTextView, text.isEditable { return text }
+        return view.subviews.lazy.compactMap { self.box(in: $0) }.first
+    }
     private var boxes: Int { items().filter { $0.role == kAXTextAreaRole }.count }
     private var told: Int { items().filter { $0.words == SignedOutLine.text }.count }
 
@@ -52,6 +56,8 @@ final class SignedOutMacTests: MacScreenTestCase {
         for (look, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
             let sam = try await open(look)
             XCTAssertEqual([boxes, told], [1, 0])
+            box(in: window.contentView!)?.insertText("Who has the keys?", replacementRange: NSRange(location: 0, length: 0))
+            await pause(0.3)
             try await space("/remove")
             try await space("/up")
             for _ in 0..<200 where !SpaceKeys.isRefused(sam.deviceToken) { await pause(0.1) }
@@ -66,6 +72,9 @@ final class SignedOutMacTests: MacScreenTestCase {
             await see("Rehearsal at seven")
             await see("Ada")
             await see("Rota")
+            let chat = try XCTUnwrap(live.store.threads.first { $0.title == "Basses" })
+            XCTAssertEqual(ComposerDraftStore.shared.draft(instance: sam.id, thread: chat.id, keyB64: chat.threadKeyB64)?.text,
+                           "Who has the keys?", "what they were typing is kept")
             picture("space-signed-out-\(name)")
             try await tearDown()
         }
