@@ -227,7 +227,7 @@ Object.assign(verbs, {
   inviteSomeone, resolveAppThread, billingDate, levelPrice, inviteAllowed,
   decryptRosterLabels, openThreadById, seedAppState, welcomePending, isAdmin,
   removeFromSpace, banFromSpace,
-  cacheTiersRaw,
+  cacheTiersRaw, existingDM, createThread,
   manageGroupApps, openSpaceApp,
 });
 
