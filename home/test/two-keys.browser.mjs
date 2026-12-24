@@ -182,6 +182,19 @@ const cases = {
       await blocked;
     }
   },
+  "a link can't widen that limit, or add a rule of its own": async () => {
+    await Promise.all(["https://*", "https://*.evil.test", "https://a;connect-src", "https://a,b.test"].map(async (url) => {
+      const { page, abroad } = await visit({ list: [saved({ url })], entry: { url }, answers: { "t-old": NO, "t-new": YES } });
+      await asks(page, "two"); // the first question, as nobody can be asked
+      assert.deepEqual(abroad(), [], url);
+      assert.equal(await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content"), "connect-src 'self'");
+      for (const to of ["https://evil.test/x", "https://sub.evil.test/x"]) {
+        const blocked = page.waitForEvent("console", (m) => m.text().includes("Content Security Policy"));
+        assert.equal(await page.evaluate((u) => fetch(u).then((r) => r.status, () => "blocked"), to), "blocked", url);
+        await blocked;
+      }
+    }));
+  },
   "the same member with another post-quantum key: nobody's asked, and the words are the old ones": async () => {
     const { page, abroad } = await visit({ list: [saved({ credentials: { ...key("new"), token: "t-old", userPqPriv: "A" } })], answers: { "t-old": NO, "t-new": YES } });
     await asks(page, "same");

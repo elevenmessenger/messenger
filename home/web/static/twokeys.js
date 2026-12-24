@@ -59,11 +59,23 @@ export function originOf(url) {
   } catch { return ""; }
 }
 
+// plainOrigin: the same, but only for an ordinary host. A URL's host may hold
+// characters that mean something else in a page's connection rules: "https://*"
+// is any site at all, and what follows a ";" is another rule.
+export function plainOrigin(url) {
+  const origin = originOf(url);
+  return /^https?:\/\/[a-z0-9.-]+(:\d+)?$/.test(origin) ? origin : "";
+}
+
+// limitTo is the rule for this page's connections: home, and that one space if
+// it has an ordinary address.
+export const limitTo = (url) => `connect-src 'self' ${plainOrigin(url)}`.trim();
+
 // limitConnections: from here on this page can reach home and that one space,
 // and nothing else. The server can't name the space in its own policy, because
 // the address is in the part of the link it never sees (pages.go serveEnroll).
 export function limitConnections(url) {
-  document.head.append(h("meta", { "http-equiv": "Content-Security-Policy", content: `connect-src 'self' ${url ? originOf(url) : ""}`.trim() }));
+  document.head.append(h("meta", { "http-equiv": "Content-Security-Policy", content: limitTo(url) }));
 }
 
 // ask: does the space at `origin` still know this token? "yes", "no" only in
@@ -85,7 +97,7 @@ async function ask(origin, token, { fetch, signal }) {
 // hears of it. The link's own key goes first: unless it's a member's, the space
 // isn't told whose list this is.
 export async function savedHasStopped(saved, entry, { fetch = globalThis.fetch, patience = PATIENCE_MS } = {}) {
-  const origin = originOf(saved.url), old = saved.credentials.token, brought = entry.credentials.token;
+  const origin = plainOrigin(saved.url), old = saved.credentials.token, brought = entry.credentials.token;
   if (!origin || saved.url !== entry.url || old === brought) return false;
   const opts = { fetch, signal: AbortSignal.timeout(patience) };
   return await ask(origin, brought, opts) === "yes" && await ask(origin, old, opts) === "no";

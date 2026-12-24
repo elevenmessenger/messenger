@@ -2,7 +2,7 @@
 // is asked, and what the question says. In a real browser: two-keys.browser.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { originOf, savedHasStopped, TWO_KEYS_WORDS, wordsFor } from "../web/static/twokeys.js";
+import { limitTo, originOf, savedHasStopped, TWO_KEYS_WORDS, wordsFor } from "../web/static/twokeys.js";
 
 const URL_ = "https://choir.test";
 const entry = (token, url = URL_) => ({ url, name: "Choir", credentials: { token, userPub: "p" + token, userPriv: "k" + token } });
@@ -64,6 +64,18 @@ test("originOf", () => {
   assert.equal(originOf("https://a.test/x#y"), "https://a.test");
   assert.equal(originOf("https://a.test; script-src *"), "");
   for (const no of ["", undefined, "a.test", "javascript:alert(1)", "blob:https://a.test/1"]) assert.equal(originOf(no), "");
+});
+
+test("the page's own limit names one plain host, whatever the link says", async () => {
+  for (const [url, origin] of [["https://a.test/x", "https://a.test"], ["https://A-1.b.test:8443", "https://a-1.b.test:8443"], ["http://localhost:80", "http://localhost"], ["https://bücher.test", "https://xn--bcher-kva.test"]])
+    assert.equal(limitTo(url), "connect-src 'self' " + origin);
+  for (const url of ["https://*", "https://*:*", "https://*:8443", "https://*.evil.test", "https://a.*", "https://a;script-src", "https://a;connect-src", "https://a,b.test", "https://a'b", "https://a_b.test", "https://[::1]", "", undefined, null, "data:x"]) {
+    assert.equal(limitTo(url), "connect-src 'self'", url);
+    if (!url) continue;
+    const s = space({ old: NO, new: YES });
+    assert.equal(await savedHasStopped(entry("old", url), entry("new", url), s), false, url);
+    assert.equal(s.asked.length, 0, "it can't be reached, so it isn't asked: " + url);
+  }
 });
 
 test("the words name the space as the list does, once each, and read right without a name", () => {
