@@ -218,6 +218,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// Presence: connecting counts as activity (a device that never sends
 	// "active" frames — native, today — still reads online, then idles out).
 	s.presence.addConn(userID)
+	s.db.tokenSeen(token)
 	s.markActive(token)
 
 	ctx := r.Context()

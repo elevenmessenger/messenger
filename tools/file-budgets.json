@@ -9,8 +9,8 @@
     "internal/fleet/activator.go": 1405,
     "internal/fleet/control.go": 1665,
     "internal/fleet/updater.go": 1195,
-    "internal/messenger/db.go": 5798,
-    "internal/messenger/server.go": 4725,
+    "internal/messenger/db.go": 5795,
+    "internal/messenger/server.go": 4704,
     "ios/LChat/Views/FlippedChatFeed.swift": 1022,
     "ios/LChat/Views/NativeChatScreen.swift": 2966,
     "ios/LChat/Views/SignInWithEleven.swift": 1254,
@@ -31,6 +31,6 @@
     "web/static/groupactions.js": 1484,
     "web/static/newchat.js": 1055,
     "web/static/sandbox.js": 1193,
-    "web/static/shell.js": 9330
+    "web/static/shell.js": 9327
   }
 }
