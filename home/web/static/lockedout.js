@@ -58,6 +58,25 @@ function freshAt(obj) {
   return typeof at === "number" && at > 0 ? at : 0;
 }
 
+// laterFresh: the later fresh start of two copies of the list, so that saving
+// over somebody else's save loses neither.
+export function laterFresh(a, b) {
+  const at = Math.max(freshAt(a), freshAt(b));
+  return at ? { at } : undefined;
+}
+
+// withHeldFrom: an account that had started fresh is being combined into this
+// one, and home hands its old lists over with it. Only a date in the list says to
+// look for them, so this puts it there. heldAt is home's, in seconds: when the
+// newest of them was set aside. The date always changes, even when this account
+// started fresh more recently itself: a browser that has already looked for the
+// date it knows has to look again.
+export function withHeldFrom(obj, heldAt) {
+  if (!(heldAt > 0)) return obj;
+  const own = freshAt(obj), theirs = heldAt * 1000;
+  return { ...obj, fresh: { at: own < theirs ? theirs : own + 1 } };
+}
+
 // rejoinDue: they started fresh and nothing has come back yet.
 export function rejoinDue(obj) {
   return freshAt(obj) > 0 && !(obj.servers || []).length;

@@ -380,6 +380,13 @@ new, empty list.
   there without a key (only its address) gets the old key, and keeps its name, star,
   archive and place: the rule in `savedmerge.js`, because home deletes the old list.
   Every way into the new list stays as it was.
+- 🤖 **Combining accounts keeps it going.** The merge hands the other account's held
+  lists to the one that stays (`merge.go`). The date that says to look for them was
+  inside the other account's list, so the page writes it into the list that stays
+  before anything is deleted (`withHeldFrom` in `lockedout.js`). It asks home when
+  they were set aside, so this works even if the other list can't be opened here. If
+  this account's own list is locked, it can't be written, and the old spaces don't
+  come back by themselves.
 - **Home learns only that it happened.** "Started fresh" is written inside the
   encrypted list (`fresh.at`), which is how a new device knows to say "rejoin
   your spaces".

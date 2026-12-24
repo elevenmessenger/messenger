@@ -2,7 +2,7 @@
 //   node --test home/test/lockedout.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { freshList, HELD_MS, heldDue, heldKept, mergeHeld, rejoinDue, waysBack } from "../web/static/lockedout.js";
+import { freshList, HELD_MS, heldDue, heldKept, laterFresh, mergeHeld, rejoinDue, waysBack, withHeldFrom } from "../web/static/lockedout.js";
 
 const DEV = "device/" + "A".repeat(22);
 const apple = { kind: "siwa", id: "a" };
@@ -94,4 +94,34 @@ test("the old spaces come back beside what's there now", () => {
   assert.deepEqual(obj.servers, [{ url: "https://a.test", token: "new" }, { url: "https://b.test", token: "b" }]);
   assert.equal(now.servers.length, 1);
   assert.deepEqual(mergeHeld(now, null), { obj: now, added: 0, back: [] });
+});
+
+// Combining accounts: home hands over the old lists of an account that had started
+// fresh, and only a date in the list that stays says to look for them.
+test("combining: an account that never started fresh now has old lists to look for", () => {
+  const day = 86_400_000, now = 100 * day, heldAt = (now - 3 * day) / 1000;
+  const list = { v: 1, servers: [{ url: "https://a.test" }], later: 1 }, was = structuredClone(list);
+  const next = withHeldFrom(list, heldAt);
+  assert.deepEqual(next, { ...list, fresh: { at: now - 3 * day } });
+  assert.deepEqual(list, was, "its input isn't changed");
+  assert.equal(heldKept(next, now), true);
+  assert.equal(heldKept(next, now + 27 * day), false, "home has deleted it by then");
+  for (const none of [0, undefined, NaN]) assert.equal(withHeldFrom(list, none), list, "nothing held, nothing said");
+});
+
+test("combining: both had started fresh, and a browser that has already looked looks again", () => {
+  const day = 86_400_000, now = 100 * day;
+  for (const [own, theirs] of [[2, 9], [9, 2], [5, 5]]) {
+    const mine = freshList(now - own * day), seen = heldDue(mine, "", now);
+    assert.equal(heldDue(mine, seen, now), "", "it had looked");
+    const next = withHeldFrom(mine, (now - theirs * day) / 1000);
+    assert.ok(heldDue(next, seen, now), `${own} and ${theirs} days ago`);
+    assert.equal(Math.round((now - next.fresh.at) / day), Math.min(own, theirs), "the later one counts");
+  }
+});
+
+test("saving over somebody else's save keeps the later fresh start", () => {
+  assert.deepEqual(laterFresh({ fresh: { at: 5 } }, { fresh: { at: 9 } }), { at: 9 });
+  assert.deepEqual(laterFresh({ fresh: { at: 9 } }, {}), { at: 9 });
+  assert.equal(laterFresh({}, { fresh: { at: "x" } }), undefined);
 });
