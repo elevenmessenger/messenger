@@ -3182,6 +3182,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	} else if !s.db.userExists(userID) {
 		httpjson.Error(w, http.StatusBadRequest, "unknown user")
 		return
+	} else if body.Wrapped == "" && s.refuseJoined(w, userID) {
+		// 🤖 A link without their key makes a second key for someone who has
+		// one: they'd be signed in to an account that can't read anything.
+		return
 	}
 	if body.Agent {
 		if body.Listen != "" && body.Listen != "mention" && body.Listen != "name" {
@@ -3433,20 +3437,6 @@ func (s *Server) renameUser(w http.ResponseWriter, r *http.Request) {
 		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// removeUser deletes a person from the instance (admin roster management).
-func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
-	if err := s.db.removeUser(r.PathValue("id")); err != nil {
-		httpjson.Error(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	// Removal is a moderation action — it lands in the audit log (issue #578).
-	s.db.addAudit(s.adminActor(r), "member.removed", r.PathValue("id"), "", "", "")
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 

@@ -24,7 +24,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomSecret, deriveInvite } from "../web/static/crypto.js";
+import { randomSecret, deriveInvite, encrypt } from "../web/static/crypto.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cfgPath = path.join(root, ".lchat-dev.json");
@@ -35,14 +35,15 @@ if (!existsSync(cfgPath)) {
 const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
 
 // 1) Mint + claim a fresh add-device invite for the seeded "you" account.
-// wrapped is empty — we already hold the private key locally (dev config);
-// the claim only needs to yield a device token.
+// It carries the account's own key, as any add-device link does: the server
+// refuses a keyless link for someone who has already joined.
 const T = randomSecret();
 const inv = await deriveInvite(T);
+const wrapped = await encrypt(inv.wrapKey, { pub: cfg.you.publicKey, priv: cfg.you.privateKey });
 let r = await fetch(cfg.base + "/api/admin/key-invites", {
   method: "POST",
   headers: { "Content-Type": "application/json", Authorization: "Bearer " + cfg.adminToken },
-  body: JSON.stringify({ label: "mac-dev", user_id: cfg.you.userId, id: inv.id, wrapped: "", claim_hash: inv.claimHash }),
+  body: JSON.stringify({ label: "mac-dev", user_id: cfg.you.userId, id: inv.id, wrapped, claim_hash: inv.claimHash }),
 });
 if (!r.ok) {
   console.error("minting the device invite failed:", r.status, await r.text());

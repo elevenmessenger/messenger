@@ -165,7 +165,7 @@ const cases = {
   },
   "removing the member still ends everything": async () => {
     const who = await member(), a = await restored(who), own = (await session(a)).token;
-    assert.equal((await post(`/api/admin/users/${who.user_id}/remove`, {}, true)).status, 200);
+    assert.equal((await post(`/api/admin/users/${who.user_id}/remove`, { member: true }, true)).status, 200);
     for (const t of [own, who.session.token]) assert.equal((await me(t)).status, 403);
     assert.equal((await post("/api/device/token", { token: who.session.token })).status, 403);
   },

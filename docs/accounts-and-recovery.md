@@ -970,6 +970,18 @@ re-invite themselves and everyone else (rung 5). Self-hosters have the same
 power through `/data` on their own box. No key material is involved at any
 step, which is what makes this rung safe to gate on identity alone.
 
+🤖 **The console can't cancel or re-send an invite for someone who has joined.**
+A member who signed out everywhere has no devices, and the console used to list
+them as an unused invite: "Remove" deleted them and their messages, and "Resend
+link" signed them in without their key. Both now answer 409. An admin removes a
+member from their profile in the app, which says `{"member": true}`. App
+versions that say nothing still work: they sign in with a member's device token,
+where the console uses the admin token (`fromConsole` in
+`internal/messenger/people.go`). Letting a
+joined member back in is their own saved list's job. An invite can still be
+minted for them over the API, but only with their key locked inside it
+(`wrapped`), as an add-device link has.
+
 ## App Store guideline 4.8
 
 - An **own-account system** (email code, passkey) does not trigger 4.8 at

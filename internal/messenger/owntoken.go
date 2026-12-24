@@ -113,7 +113,7 @@ func (db *DB) mintOwnToken(userID, from string, used bool, now time.Time) (strin
 		used, tokens.Hash(from)); err != nil {
 		return "", err
 	}
-	idle := now.Add(-tokenIdle).Unix()
+	idle := idleSince(now)
 	const own = "user_id = ? AND label = ? AND saved = 0"
 	var held int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM device_tokens WHERE "+own, userID, ownTokenLabel).Scan(&held); err != nil {
@@ -162,19 +162,23 @@ func (db *DB) tokenSeen(token string) {
 		now.Unix(), tokens.Hash(token), now.Add(-24*time.Hour).Unix())
 }
 
-// devicesInUse is the number of devices a member is told they have: the caller's
-// and every other one in use. The saved list's token counts only while something
+// inUseSQL is whether a token, device_tokens d, counts as a device someone uses;
+// its one argument is idleSince. The saved list's token counts only while something
 // connects with it, which is an app restored from the list; apps don't sign out
 // here, so they can share it, and several sharing it count as one. A browser
 // that was cleared, or a private window that was closed, can't be told from one
 // that is merely shut, so it counts until it has been idle for tokenIdle.
+// last_seen 0 on an ordinary token: it hasn't connected since the column was
+// added, so there's nothing to say it's gone.
+const inUseSQL = "(d.last_seen >= ? OR (d.saved = 0 AND d.last_seen = 0))"
+
+func idleSince(now time.Time) int64 { return now.Add(-tokenIdle).Unix() }
+
+// devicesInUse is the number of devices a member is told they have: the caller's
+// and every other one in use.
 func (db *DB) devicesInUse(userID, caller string) int {
 	var n int
-	idle := time.Now().Add(-tokenIdle).Unix()
-	// last_seen 0 on an ordinary token: it hasn't connected since the column was
-	// added, so there's nothing to say it's gone.
-	db.sql.QueryRow(`SELECT COUNT(*) FROM device_tokens WHERE user_id = ?
-		AND (token_hash = ? OR last_seen >= ? OR (saved = 0 AND last_seen = 0))`,
-		userID, tokens.Hash(caller), idle).Scan(&n)
+	db.sql.QueryRow("SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = ? AND (d.token_hash = ? OR "+inUseSQL+")",
+		userID, tokens.Hash(caller), idleSince(time.Now())).Scan(&n)
 	return n
 }
