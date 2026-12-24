@@ -3,7 +3,7 @@
 // browser: saved-keys.browser.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hasKey, keyed, mergeSaved, placed, withEnrolled, withStub } from "../web/static/savedmerge.js";
+import { asksFirst, hasKey, keyed, mergeSaved, placed, withEnrolled, withStub } from "../web/static/savedmerge.js";
 import { addTombstone, setArchived, toggleStar } from "../web/static/serverlist.js";
 
 const A = "https://a.test", B = "https://b.test", C = "https://c.test", D = "https://d.test";
@@ -84,6 +84,42 @@ test("a space's own save: the new key, and the name, star and archive already th
   assert.deepEqual(withEnrolled([{ ...stub(A), starred: true }], sp(A, "a")), [sp(A, "a", { starred: true })]);
   assert.deepEqual(withEnrolled(undefined, nameless), [nameless]);
   assert.deepEqual(withEnrolled(list, { url: A, name: "Fake" }), list, "one with no key changes nothing");
+});
+
+test("the same key from another browser: no question, and only the token changes", () => {
+  const theirs = sp(A, "a", { starred: true, archived: true, name: "Choir", later: 1 });
+  Object.assign(theirs.credentials, { name: "Sam", also: 2 });
+  const comes = { url: A, name: "Renamed", starred: false, credentials: { ...cred("a"), token: "new", name: "S" } };
+  const list = [sp(B, "b"), theirs, sp(C, "c")];
+  assert.equal(asksFirst(theirs, comes), false);
+  const out = withEnrolled(list, comes);
+  assert.deepEqual(out, [list[0], { ...theirs, credentials: { ...theirs.credentials, token: "new" } }, list[2]]);
+  assert.equal(theirs.credentials.token, "ta", "the copy it was given is left alone");
+  // A name is filled in if the list had none, and a star can't come from a link.
+  const { name, ...nameless } = sp(A, "a");
+  assert.deepEqual(withEnrolled([nameless], { ...comes, starred: true }), [sp(A, "a", { name: "Renamed", credentials: { ...cred("a"), token: "new" } })]);
+  // With both kinds of key, and both the same.
+  const pq = (e, userPqPriv) => ({ ...e, credentials: { ...e.credentials, userPqPriv } });
+  assert.equal(asksFirst(pq(theirs, "S"), pq(comes, "S")), false);
+  assert.equal(withEnrolled([pq(theirs, "S")], pq(comes, "S"))[0].credentials.userPqPriv, "S");
+});
+
+test("any other key asks first", () => {
+  const pq = (e, userPqPriv) => ({ ...e, credentials: { ...e.credentials, userPqPriv } });
+  const held = sp(A, "a"), other = { url: A, credentials: { ...cred("a"), token: "new" } };
+  assert.equal(asksFirst(held, sp(A, "b")), true);
+  // Half a match isn't one, and neither is a space or a name in common.
+  for (const half of [{ userPriv: "kb" }, { userPub: "pb" }, { userPub: "" }]) {
+    const e = { ...held, credentials: { ...other.credentials, ...half } };
+    assert.equal(asksFirst(held, e), true, JSON.stringify(half));
+    assert.deepEqual(withEnrolled([held], e)[0].credentials, e.credentials, "once they've said so");
+  }
+  for (const [a, b] of [["S", ""], ["", "S"], ["S", "Z"]]) assert.equal(asksFirst(pq(held, a), pq(other, b)), true);
+  // As before: the same token, or one side with no key, asks nothing.
+  assert.equal(asksFirst(held, sp(A, "a")), false);
+  assert.equal(asksFirst(pq(held, "S"), held), false);
+  assert.equal(asksFirst(pq(held, "S"), pq(held, "Z")), true);
+  for (const none of [undefined, stub(A), { url: A }]) { assert.equal(asksFirst(none, held), false); assert.equal(asksFirst(held, none), false); }
 });
 
 test("a bare address never goes over a key", () => {

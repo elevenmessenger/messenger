@@ -697,6 +697,13 @@ Now the list's token is the list's:
 - If a browser can't get its own token, it carries on with the list's, says so
   when it signs out, and tries again at the next load.
 - Saving again hands over the same list token, never the browser's own.
+- Saving from another browser that holds the same key, one added with "Add a
+  device" for example, puts that browser's first token on the list and asks
+  nothing (`home/web/static/savedmerge.js asksFirst`). Everything else on the
+  list stays as it was, archived or starred included. The token it replaces
+  isn't cancelled, so an app or a browser that has it carries on. "The same"
+  means both private keys: if only one copy has a post-quantum key, or they
+  have different ones, the person is still asked before anything is replaced.
 
 **The device count** (`device_count` in `/api/me`) leaves out the list's token
 unless something has connected with it in the last 90 days, which is an app

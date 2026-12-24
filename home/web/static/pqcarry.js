@@ -36,3 +36,10 @@ export function seedConflict(saved, incoming) {
   const a = creds(saved).userPqPriv, b = creds(incoming).userPqPriv;
   return !!a && !!b && a !== b;
 }
+
+// sameKeys: both entries open exactly the same things. The same keypair, and
+// the same seed or none on either side: one that only one copy has is a
+// difference.
+export function sameKeys(a, b) {
+  return sameIdentity(a, b) && (creds(a).userPqPriv || "") === (creds(b).userPqPriv || "");
+}

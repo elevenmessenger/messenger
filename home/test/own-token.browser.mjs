@@ -75,12 +75,18 @@ async function member({ saved = true } = {}) {
     await core.putBlob(one.token, await c.sealBlob({ v: 1, servers }, dek, { [one.credId]: await c.wrapDEK(dek, await c.kekFromPRF(one.prf)) }), "0");
     return { home_token: one.token, home_dek: await c.exportDEK(dek) };
   }, saved ? [{ url: SPACE, name: "Choir", credentials: session }] : []);
-  const listed = () => at.evaluate(async (a) => {
+  const list = () => at.evaluate(async (a) => {
     const core = await import("/static/backup-core.js"), c = await import("/static/crypto.js");
-    const s = (await c.openBlob((await core.fetchBlob(a.home_token)).bytes, await c.importDEK(a.home_dek))).obj.servers[0];
-    return s && s.credentials;
+    return (await c.openBlob((await core.fetchBlob(a.home_token)).bytes, await c.importDEK(a.home_dek))).obj;
   }, account);
-  return { session, user_id, account, listed };
+  const listed = async () => (await list()).servers[0]?.credentials;
+  // relist: the person changes their list somewhere else.
+  const relist = (servers, removed) => at.evaluate(async ([a, servers, removed]) => {
+    const core = await import("/static/backup-core.js"), c = await import("/static/crypto.js");
+    const dek = await c.importDEK(a.home_dek), got = await core.fetchBlob(a.home_token), { obj, keys } = await c.openBlob(got.bytes, dek);
+    await core.putBlob(a.home_token, await c.sealBlob({ ...obj, servers, removed }, dek, keys), got.version);
+  }, [account, servers, removed]);
+  return { session, user_id, account, list, listed, relist };
 }
 
 // tab: a browser of theirs, signed in at home with the list open.
@@ -122,6 +128,17 @@ async function signOut(page, expected) {
   await until("signed out", async () => !(await session(page)));
   assert.deepEqual(await page.evaluate(() => ["lchat_list_token", "lchat_home_enrolled"].filter((k) => localStorage.getItem(k))), [], "nothing about who was here is left behind");
 }
+// addDevice: the same key on another of their devices, with a token of its own.
+async function addDevice(who) {
+  const T = C.randomSecret(), inv = await C.deriveInvite(T);
+  await post("/api/device-invites", { token: who.session.token, id: inv.id, wrapped: "sealed", claim_hash: inv.claimHash });
+  const { token } = await post(`/api/key-invite/${inv.id}/claim`, { claim_secret: inv.claimSecret });
+  assert(token && token !== who.session.token);
+  return { ...who, session: { ...who.session, token } };
+}
+const saveNow = (page, session, opts = { auto: true }) => page.evaluate(async ([s, o]) =>
+  (await import("/static/backup.js")).launchEnrol(s || JSON.parse(localStorage.getItem("lchat_session")), o), [session, opts]);
+const replaceButton = (page) => page.getByRole("button", { name: "Replace my saved access" });
 // here: a browser that joined on its own, with nothing saved.
 async function here(who, also = {}) {
   const page = await tab(who);
@@ -213,6 +230,66 @@ const cases = {
     await post("/api/device-invites", { token: who.session.token, id: inv.id, wrapped: "sealed", claim_hash: inv.claimHash });
     await post(`/api/key-invite/${inv.id}/claim`, { claim_secret: inv.claimSecret });
     await signOut(page, "elsewhere");
+  },
+  "another of their devices saves the same key: nothing to ask, and the list keeps the rest": async () => {
+    const other = { url: "https://drama.example", name: "Drama", credentials: { token: "d", userPub: "dp", userPriv: "dk" } };
+    for (const [flag, order] of [["starred", (choir) => [choir, other]], ["archived", (choir) => [other, choir]]]) {
+      const who = await member(), older = await restored(who), second = await addDevice(who), page = await here(second);
+      const choir = { url: SPACE, name: "Our choir", [flag]: true, credentials: who.session };
+      await who.relist(order(choir));
+      await saveNow(page);
+      await until("back from saving, unasked", async () => page.url() === SPACE + "/" && !!(await session(page)));
+      await reads(page);
+      const saved = { ...choir, credentials: second.session };
+      assert.deepEqual((await who.list()).servers, order(saved), "only the token is new");
+      // The list's token is nobody's to sign out, the new one or the old.
+      assert.notEqual((await session(page)).token, second.session.token);
+      await signOut(page, "saved");
+      assert.equal((await me(second.session.token)).status, 200);
+      await restored(second);
+      assert.equal((await me(who.session.token)).status, 200, "an app restored from the list before");
+      await stillIn(older);
+    }
+  },
+  "the same, from an installed app and from a space that's older than this": async () => {
+    const who = await member(), second = await addDevice(who), app = await here(second);
+    await app.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }));
+    await stillIn(app);
+    const opened = app.waitForEvent("popup");
+    await saveNow(app);
+    await (await opened).getByText("You can close this tab").waitFor();
+    assert.deepEqual(await who.listed(), second.session);
+    await until("told it's saved", () => app.evaluate(() => !localStorage.getItem("lchat_home_enrol_pending")));
+    await signOut(app, "saved"); // without a load since: the space still keeps the list's token
+    await restored(second);
+
+    // What a space sent before it had tokens to hand out, or keys of the second kind.
+    const third = await addDevice(who), page = await tab(who);
+    const { token, userPub, userPriv, name } = third.session;
+    const old = { v: 1, entry: { url: SPACE, name: "Choir", credentials: { token, userPub, userPriv, name } }, nonce: "n", ret: SPACE };
+    await page.goto(HOME + "/enroll#" + Buffer.from(JSON.stringify(old)).toString("base64url"));
+    await page.getByRole("button", { name: "Sign in and save" }).click();
+    await until("saved, unasked", async () => (await who.listed()).token, (t) => t === token);
+    await restored(third);
+  },
+  "a key that isn't quite the same still asks, and neither answer loses one": async () => {
+    const who = await member(), second = await addDevice(who), stranger = await member({ saved: false });
+    const pq = (s, userPqPriv) => ({ ...s, userPqPriv });
+    for (const [what, held, comes, replaced] of [
+      ["only the list has a second kind of key", pq(who.session, "A"), second.session, pq(second.session, "A")],
+      ["only this browser has", who.session, pq(second.session, "B"), pq(second.session, "B")],
+      ["each has another", pq(who.session, "A"), pq(second.session, "B"), pq(second.session, "B")],
+      ["another membership", stranger.session, second.session, second.session],
+    ]) for (const [choice, after] of [["Keep what I have", held], ["Replace my saved access", replaced]]) {
+      const page = await here(second);
+      await who.relist([{ url: SPACE, name: "Choir", credentials: held }]);
+      await saveNow(page, comes);
+      await replaceButton(page).waitFor();
+      assert.deepEqual(await who.listed(), held, "nothing yet: " + what);
+      await page.getByRole("button", { name: choice }).click();
+      await until(what + ", " + choice, () => who.listed(), (l) => { assert.deepEqual(l, after); return true; });
+      await page.context().close();
+    }
   },
   "an old record of a save isn't taken as one, and doesn't pass to the next person": async () => {
     const who = await member({ saved: false }), page = await here(who, { lchat_home_enrolled: "1" });
