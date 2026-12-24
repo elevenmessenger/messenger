@@ -95,7 +95,7 @@ final class ReplacedKeyTests: XCTestCase {
     // ---- the list's copy landing on the Mac ----
 
     private func landed(_ saved: SavedInstance, on ours: SavedInstance) -> SavedInstance {
-        SpaceKeys.load().landing(saved, on: ours)
+        SpaceKeys.load().land(saved, on: ours)
     }
 
     func testTheMacNeverDropsAKeyItHasntSaved() throws {
@@ -111,7 +111,10 @@ final class ReplacedKeyTests: XCTestCase {
         try read()
         try save("new")
         try read()
-        let out = landed(held("new", addedAt: 1), on: held("old", addedAt: 1))
+        var fromList = held("new", addedAt: 1)
+        fromList.myUserId = "whoever-held-the-old-key" // as the Mac fills it in
+        let out = landed(fromList, on: held("old", addedAt: 1))
+        XCTAssertEqual(out.myUserId, "")
         XCTAssertEqual([out.userPriv, out.deviceToken], ["k-new", "t-new"])
     }
 
@@ -129,6 +132,46 @@ final class ReplacedKeyTests: XCTestCase {
         XCTAssertEqual(try entry()["token"], "t-same")
     }
 
+
+    /// Removed, invited again, and joined on the web. This Mac still has the old
+    /// key, has only just updated, and has never read the list by these rules.
+    func testARefusedMacTakesTheListsNewKeyAndSetsItsOwnAside() throws {
+        var mac = held("old", addedAt: 1)
+        mac.deviceToken = "t-gone-" + UUID().uuidString
+        try save("web")
+        try read()
+        XCTAssertEqual(landed(held("web", addedAt: 1), on: mac).userPriv, "k-old", "not while it may still work")
+        SpaceKeys.refuse(mac.deviceToken)
+        let out = landed(held("web", addedAt: 1), on: mac)
+        XCTAssertEqual([out.userPriv, out.deviceToken], ["k-web", "t-web"])
+        // The old key is kept, once however often that happens, and counts as unsaved.
+        _ = landed(held("web", addedAt: 1), on: mac)
+        XCTAssertEqual(SpaceKeys.load().unsaved([out]).map(\.userPriv), ["k-old"])
+        // …until the list has it, or the space is removed from this Mac.
+        var keys = SpaceKeys.load()
+        keys.forgetSetAside(at: space)
+        XCTAssertTrue(keys.unsaved([out]).isEmpty)
+        keys = SpaceKeys.load()
+        keys.saw("p-old", at: space)
+        XCTAssertTrue(keys.unsaved([out]).isEmpty)
+    }
+
+    /// Only the space itself can say a token is dead.
+    func testA403CountsOnlyWhenTheSpaceSaysSo() async {
+        let edge = "<html>403 Forbidden</html>", other = #"{"error":"forbidden"}"#, gone = #"{"error":"not a member"}"#
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FakeMe.self]
+        for (status, body, dead) in [(403, edge, false), (403, other, false), (200, gone, false), (500, gone, false),
+                                     (200, #"{"user_id":"u"}"#, false), (403, gone, true)] {
+            FakeMe.answer = (status, Data(body.utf8))
+            let token = "t-me-" + UUID().uuidString
+            let told = expectation(forNotification: SpaceKeys.tokenRefused, object: nil)
+            told.isInverted = !dead
+            await SpaceKeys.ask(URL(string: space)!, about: token, session: URLSession(configuration: config))
+            await fulfillment(of: [told], timeout: dead ? 2 : 0.05)
+            XCTAssertEqual(SpaceKeys.isRefused(token), dead, "\(status) \(body)")
+        }
+    }
 }
 
 private final class FakeList: URLProtocol, @unchecked Sendable {
@@ -161,6 +204,20 @@ private final class FakeList: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
                                                               headerFields: ["ETag": etag])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+private final class FakeMe: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var answer = (200, Data())
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        XCTAssertEqual(request.url?.path, "/api/me")
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: Self.answer.0, httpVersion: nil,
+                                                              headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.answer.1)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

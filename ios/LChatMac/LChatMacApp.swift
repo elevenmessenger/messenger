@@ -297,6 +297,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // approval inbox follows every session change (sign-in, unlock,
         // a fresh vault's first write, sign-out).
         Task { await HomeSync.ensureDeviceWrap() }
+        NotificationCenter.default.addObserver(forName: SpaceKeys.tokenRefused, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appState?.pullHome() } // 🤖 the list may hold a key that works
+        }
         NotificationCenter.default.addObserver(forName: HomeSessionStore.didChange, object: nil,
                                                queue: .main) { _ in
             MainActor.assumeIsolated { MacApprovals.refresh() }
@@ -698,6 +701,7 @@ final class MacAppState: ObservableObject {
            instances.contains(where: { $0.origin == origin }) {
             instances.removeAll { $0.origin == origin }
             InstancesStore.save(instances)
+            SpaceKeys.update { $0.forgetSetAside(at: origin) }
             Task { @MainActor in ComposerDraftStore.shared.removeAll(instance: origin) } // 🤖 its unsent drafts too
             Logger.identity.info("removed native identity for \(origin, privacy: .public)")
             syncHome()
@@ -797,7 +801,7 @@ final class MacAppState: ObservableObject {
                                      archived: s.isArchived ? true : nil, userPqPriv: creds.userPqPriv)
             if let i = instances.firstIndex(where: { $0.origin == s.url }) {
                 inst.myUserId = instances[i].myUserId
-                inst = keys.landing(inst, on: instances[i]) // never drops a key that was never saved
+                inst = keys.land(inst, on: instances[i]) // never drops a key that was never saved
                 if inst.groupName.isEmpty { inst.groupName = instances[i].groupName }
                 inst.addedAt = instances[i].addedAt
                 instances[i] = inst

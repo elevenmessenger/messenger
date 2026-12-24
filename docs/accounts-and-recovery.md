@@ -579,8 +579,17 @@ the list's key when it refreshes, never does so over a key it hasn't saved.
 
 With the same key on both sides, each device keeps its own token. The Mac used
 to take the list's, which is usually another device's, so signing out there
-ended the Mac's session. If the space turns a device's token away (403), the
-list's takes its place and the dead one is never saved.
+ended the Mac's session.
+
+A token can stop working: signed out elsewhere, or the person was removed and
+invited again, which leaves this Mac with a key the space no longer knows. When
+the live connection answers 403, the app asks the space itself (`/api/me`),
+because the hosting edge can answer 403 on its own. If the space says "not a
+member", a dead token is never saved, and the Mac takes the list's copy, key and
+all. If that replaces a key the list has never held, the old one is set aside in
+the keychain, not discarded. The iPhone doesn't do this yet: it keeps its own
+copy until the person removes the space there, and the next refresh then brings
+the list's.
 
 Two things are still open. Signing out of an app removes a key that was never
 saved, and nothing says so yet. And a list with two keys to one space holds only
