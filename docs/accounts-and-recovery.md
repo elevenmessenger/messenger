@@ -936,7 +936,10 @@ step, which is what makes this rung safe to gate on identity alone.
 A member who signed out everywhere has no devices, and the console used to list
 them as an unused invite: "Remove" deleted them and their messages, and "Resend
 link" signed them in without their key. Both now answer 409. An admin removes a
-member from their profile in the app, which says `{"member": true}`. Letting a
+member from their profile in the app, which says `{"member": true}`. App
+versions that say nothing still work: they sign in with a member's device token,
+where the console uses the admin token (`fromConsole` in
+`internal/messenger/people.go`). Letting a
 joined member back in is their own saved list's job. An invite can still be
 minted for them over the API, but only with their key locked inside it
 (`wrapped`), as an add-device link has.

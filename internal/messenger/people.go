@@ -129,24 +129,44 @@ func (s *Server) refuseJoined(w http.ResponseWriter, userID string) bool {
 	return true
 }
 
+// fromConsole reports whether an admin call that doesn't say who it's for came
+// from the web console (web/static/admin.js) rather than an app.
+//
+// The console signs in with the admin token and the apps with a member's own
+// device token. But the console takes whatever token its link carries, and an
+// admin's device token opens it too. So its shape counts as well: a browser
+// (they always send Origin on a POST) that sent no Content-Type. The web app
+// always sends one, and the native apps send no Origin.
+func (s *Server) fromConsole(r *http.Request) bool {
+	if s.adminActor(r) == "console" {
+		return true
+	}
+	return r.Header.Get("Origin") != "" && r.Header.Get("Content-Type") == ""
+}
+
 // removeUser deletes a person from the instance (admin roster management).
 //
-// One call serves two buttons: "Cancel this invite" in the console and "Remove"
-// on a member's profile in the app. Removing a member deletes their messages,
-// so the app says {"member": true}. Without it the call can only cancel an
-// invite, which is also all an older copy of the console can ask for.
+// One call serves two buttons: "Remove" on an unused invite in the console, and
+// "Remove" on a member's profile in the apps. Only the second may delete someone
+// who has joined, and their messages with them, so callers say which they mean:
+// {"member": true} or {"member": false}. Released apps say neither and must keep
+// working, so a call that doesn't say is told apart by fromConsole.
 func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
 	var body struct {
-		Member bool `json:"member"`
+		Member *bool `json:"member"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
 		httpjson.Error(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if !body.Member && s.refuseJoined(w, r.PathValue("id")) {
+	cancelOnly := s.fromConsole(r)
+	if body.Member != nil {
+		cancelOnly = !*body.Member
+	}
+	if cancelOnly && s.refuseJoined(w, r.PathValue("id")) {
 		return
 	}
 	if err := s.db.removeUser(r.PathValue("id")); err != nil {

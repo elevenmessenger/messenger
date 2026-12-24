@@ -1,6 +1,7 @@
 package messenger
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -35,6 +36,26 @@ func signedOutMember(t *testing.T) (url, admin, uid, gid string, srv *Server) {
 	return ts.URL, admin, uid, gid, srv
 }
 
+// removeAs is POST …/remove with exactly these headers: the server reads the
+// ones a caller leaves out.
+func removeAs(t *testing.T, url, uid, bearer, body string, h http.Header) int {
+	t.Helper()
+	req, err := http.NewRequest("POST", url+"/api/admin/users/"+uid+"/remove", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range h {
+		req.Header[k] = v
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
 func groupBlobs(t *testing.T, srv *Server, gid string) string {
 	t.Helper()
 	rows, err := srv.db.messagesAfter(gid, 0, 100)
@@ -50,22 +71,56 @@ func groupBlobs(t *testing.T, srv *Server, gid string) string {
 
 func TestCancelInviteNeverDeletesAMember(t *testing.T) {
 	url, admin, uid, gid, srv := signedOutMember(t)
-	// Exactly what the old console sends: no body.
-	if code, _ := modAdminPost(t, url+"/api/admin/users/"+uid+"/remove", admin, ""); code != 409 {
-		t.Fatalf("cancelling a member's \"invite\": %d, want 409", code)
+	// An older console says nothing about who it means. It signs in with the
+	// admin token, or with whatever token was put in its link.
+	browser := http.Header{"Origin": {url}}
+	for name, c := range map[string]struct {
+		bearer, body string
+		h            http.Header
+	}{
+		"older console":                       {"admintok", "", browser},
+		"admin token, no browser":             {"admintok", "", nil},
+		"older console with a device token":   {admin, "", browser},
+		"older console, page's Origin hidden": {admin, "", http.Header{"Origin": {"null"}}},
+		"console":                             {admin, `{"member":false}`, nil},
+	} {
+		if code := removeAs(t, url, uid, c.bearer, c.body, c.h); code != 409 {
+			t.Errorf("%s: %d, want 409", name, code)
+		}
 	}
 	if !srv.db.userExists(uid) || groupBlobs(t, srv, gid) != "from-member" {
 		t.Fatalf("the member or their message is gone: %q", groupBlobs(t, srv, gid))
 	}
-	// The app's own Remove still works, and still says so in the log.
-	if code, _ := modAdminPost(t, url+"/api/admin/users/"+uid+"/remove", admin, `{"member":true}`); code != 200 {
-		t.Fatalf("removing a member: %d", code)
-	}
-	if srv.db.userExists(uid) {
-		t.Fatal("the member is still here")
-	}
-	if log, _ := srv.db.listAudit(0, 10); len(log) != 1 || log[0].SubjectID != uid {
-		t.Fatalf("audit: %v, want the one removal", log)
+}
+
+// Removing a member on purpose keeps working, for the apps people already have
+// too: they can't be made to update.
+func TestAppsStillRemoveMembers(t *testing.T) {
+	for name, c := range map[string]struct {
+		body string
+		h    http.Header
+	}{
+		// LChatAPI.adminRemoveUser up to 0.9.18: no body, no Content-Type.
+		"released iPhone and Mac apps": {"", nil},
+		// shell.js removeFromSpace before this change, in a tab left open.
+		"web app already open": {"", http.Header{"Origin": {"null"}, "Content-Type": {"application/json"}}},
+		"apps from now on":     {`{"member":true}`, http.Header{"Content-Type": {"application/json"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			url, admin, uid, _, srv := signedOutMember(t)
+			if _, err := srv.db.createDeviceToken(uid, ""); err != nil { // signed in, as most are
+				t.Fatal(err)
+			}
+			if code := removeAs(t, url, uid, admin, c.body, c.h); code != 200 {
+				t.Fatalf("%d, want 200", code)
+			}
+			if srv.db.userExists(uid) {
+				t.Fatal("the member is still here")
+			}
+			if log, _ := srv.db.listAudit(0, 10); len(log) != 1 || log[0].SubjectID != uid {
+				t.Fatalf("audit: %v, want the one removal", log)
+			}
+		})
 	}
 }
 

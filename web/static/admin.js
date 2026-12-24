@@ -779,7 +779,7 @@ function renderUsers(users, note) {
     remove.textContent = "Remove";
     remove.onclick = async () => {
       if (!confirm(u.is_agent ? `Remove ${u.label || "this bot"}? This can't be undone.` : "Cancel this pending invite? This can't be undone.")) return;
-      const res = await api("POST", `/api/admin/users/${encodeURIComponent(u.id)}/remove`);
+      const res = await api("POST", `/api/admin/users/${encodeURIComponent(u.id)}/remove`, { member: false });
       if (res.status === 409) return loadUsers(ALREADY_JOINED); // joined since this list loaded
       toast(res.ok ? "Removed" : "Couldn't remove");
       if (res.ok) loadUsers();
