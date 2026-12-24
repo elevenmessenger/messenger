@@ -176,6 +176,7 @@ import { joinLinksBridge } from "/static/joinlinksbridge.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
 import { homeOrigin } from "/static/homeorigin.js";
+import { checkAccess, paintTurnedAway, showConnStatus, turnedAway, TURNED_AWAY } from "/static/turnedaway.js";
 import { endOwnToken, followOwnToken, forgetSession, sharesListToken, takeOwnToken } from "/static/owntoken.js";
 import {
   pushAvailable,
@@ -1321,7 +1322,10 @@ async function boot() {
         .catch(() => null),
       new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
     ]);
-    await loadRoster();
+    if (await loadRoster() && await checkAccess(session.token)) { // what's painted stays, with the line
+      if (!painted) renderApp();
+      return paintTurnedAway();
+    }
     // Nicknames need only our own keypair (not the instance key), so they load
     // alongside — before thread titles are derived below. Time-boxed: a stalled
     // /api/nicknames must not hold the reveal hostage — on timeout the app
@@ -1876,6 +1880,7 @@ function ensurePubkey() {
 
 async function loadRoster() {
   const r = await (await fetch(`/api/roster?token=${encodeURIComponent(session.token)}`)).json();
+  if (r.error) return r.error; // and the list we have stays
   // Snapshot the response BEFORE apply: decryptRosterLabels writes decrypted
   // names onto these entries, and plaintext must never reach the store.
   if (Array.isArray(r.roster)) bootRaw.roster = structuredClone(r);
@@ -2367,6 +2372,7 @@ async function grantInstanceKeyTo(have) {
 
 async function loadThreads() {
   const r = await (await fetch(`/api/threads?token=${encodeURIComponent(session.token)}`)).json();
+  if (r.error) return;
   if (Array.isArray(r.threads) && !embed) {
     // Snapshot before apply mutates entries (e.g. the open_key "set" gate fix).
     bootRaw.threads = structuredClone(r);
@@ -5659,6 +5665,7 @@ setChatAppHost({
   // Closed DMs (issue #578): the app swaps its composer for the closed banner
   // and offers Reopen; the server owns the state, the shell mirrors it.
   dmClosed: (threadId) => !!dmClosed[threadId],
+  turnedAway: () => turnedAway() && TURNED_AWAY,
   reopenDM: async (threadId) => {
     try {
       const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/reopen-dm`, {
@@ -7616,14 +7623,6 @@ async function loadBlob(id, threadId = activeId, type, onProgress) {
 
 // ---- websocket ----------------------------------------------------------
 
-// Show (or hide, with "") the floating connection-status pill.
-function showConnStatus(text) {
-  const el = document.getElementById("conn-status");
-  if (!el) return;
-  el.textContent = text || "Reconnecting…";
-  el.classList.toggle("hidden", !text);
-}
-
 // Append any messages the open feed is missing, without clearing it. Used both
 // for the offline catch-up (resyncActive) and when re-showing a cached thread
 // (live messages that arrived for a background thread aren't appended to its
@@ -8263,6 +8262,7 @@ function connectWS() {
     if (tid === activeId) updatePendingBanner(threads.find((x) => x.id === tid));
   };
   ws.onclose = () => {
+    if (!wsConnected) checkAccess(session.token); // it never opened: refused, or can't be reached
     wsConnected = false;
     setChatAppConnected(false); // and grey the mini-app composer's send button too
     if (pingTimer) {
@@ -8277,7 +8277,7 @@ function connectWS() {
     if (!reconnectStatusTimer) {
       reconnectStatusTimer = setTimeout(() => showConnStatus("Reconnecting…"), 2500);
     }
-    setTimeout(connectWS, 2000);
+    setTimeout(() => { if (!turnedAway()) connectWS(); }, 2000);
   };
   ws.onerror = () => {
     try {

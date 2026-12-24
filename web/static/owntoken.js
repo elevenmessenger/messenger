@@ -51,6 +51,22 @@ export function tokenForList(session) {
   return session.token;
 }
 
+export const storedSession = () => read(SESSION_KEY);
+
+// listedToken: the list's token for this browser's own key, if it isn't `mine`.
+// The space drops a browser's token when it has been idle for long enough and
+// others need the room (owntoken.go), and the list's still works then.
+export function listedToken(mine) {
+  const session = read(SESSION_KEY), listed = read(LIST_KEY);
+  return session && listed && listed.pub === session.userPub && listed.token !== mine ? listed.token : "";
+}
+
+// useListedToken goes back to it. The next load takes a fresh one of our own.
+export function useListedToken(mine) {
+  const session = read(SESSION_KEY), token = listedToken(mine);
+  if (token && session.token === mine) localStorage.setItem(SESSION_KEY, JSON.stringify({ ...session, token }));
+}
+
 // takeOwnToken swaps the stored session onto a token of its own. Never throws:
 // a swap that didn't happen must not stop anyone getting in.
 export async function takeOwnToken() {

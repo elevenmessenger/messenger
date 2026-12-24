@@ -2584,6 +2584,15 @@ input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-off
   color: var(--muted);
   font-size: 14px;
 }
+/* A space that no longer accepts this browser (turnedaway.js) says so in the
+   composer's place and above its chats. */
+.dm-closed-bar.signed-out { text-align: center; color: var(--ink); text-wrap: pretty; padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+.signed-out-line { flex: none; margin: 8px 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; font-size: 14px; line-height: 1.4; color: var(--ink); }
+.turned-away .backup-banner { display: none; } /* the key it would save no longer opens this space */
+/* Both are on screen in a wide window: once is enough. */
+@media (min-width: 721px) {
+  body:has(.thread-view:not(.hidden) .dm-closed-bar.signed-out) .signed-out-line { display: none; }
+}
 /* Small helper line under a settings field (e.g. the DM-privacy select). */
 .field-note { margin-top: 6px; font-size: 12px; color: var(--muted); }
 /* Destructive button — the moderation ladder's remove/ban rungs. */

@@ -42,6 +42,7 @@ import { renderCard, CARD_CSS } from "../cards.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, ownMessage, sameSender } from "../ui.js";
 import { decodeBlurhash } from "../blurhash.js";
+import { paintClosedState } from "../closedbar.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms,
 // key-holding machinery, or host state — the app never touches crypto/tokens.
@@ -1302,7 +1303,7 @@ export const app = defineApp({
     // composer gives way to an honest banner with the one useful action —
     // Reopen. Re-evaluated every render, so the dm_closed/dm_reopened frames
     // flip the pane live.
-    paintClosedState(root, ctx);
+    paintClosedState(root, ctx.threadId, host);
 
     // Let addLocalNotice re-render this pane when a command reply comes in — the
     // reply isn't folded state, so nothing else would. Points at the live mount
@@ -1550,51 +1551,6 @@ export function repaintMentionsOf(names) {
     const refresh = refreshFeed.get(ctx.threadId);
     if (refresh) refresh();
   }
-}
-
-// Swap the composer for the closed-conversation banner while the host says
-// this DM is closed (issue #578). The banner occupies the composer's layout
-// slot — inline, never floating over the feed.
-function paintClosedState(root, ctx) {
-  const closed = !!(host && host.dmClosed && host.dmClosed(ctx.threadId));
-  // Direct children only: a docked thread pane nests its own ".composer",
-  // and this paint must never grab that one by first match.
-  const compose = root.querySelector(":scope > .composer");
-  const float = root.querySelector(":scope > .composer-float");
-  const paneCompose = root.querySelector(".chatapp-thread-composer");
-  let bar = root.querySelector(":scope > .dm-closed-bar");
-  if (!closed) {
-    if (bar) bar.remove();
-    if (compose) compose.classList.remove("hidden");
-    if (float) float.classList.remove("hidden");
-    if (paneCompose) paneCompose.classList.remove("hidden");
-    return;
-  }
-  if (compose) compose.classList.add("hidden");
-  if (float) float.classList.add("hidden");
-  if (paneCompose) paneCompose.classList.add("hidden");
-  if (bar) return; // already painted; keep any inline error it shows
-  bar = document.createElement("div");
-  bar.className = "dm-closed-bar";
-  const text = document.createElement("span");
-  text.textContent = "This conversation is closed.";
-  bar.appendChild(text);
-  const reopen = document.createElement("button");
-  reopen.type = "button";
-  reopen.textContent = "Reopen";
-  reopen.onclick = async () => {
-    reopen.disabled = true;
-    const r = host && host.reopenDM ? await host.reopenDM(ctx.threadId) : { ok: false };
-    if (r && r.ok) return; // the host repaints; the banner unmounts itself
-    reopen.disabled = false;
-    // "dms closed" = their DM door (issue #578); anything else is transient.
-    text.textContent =
-      r && String(r.error).includes("dms closed")
-        ? "They're not accepting direct messages right now."
-        : "Couldn't reopen — try again.";
-  };
-  bar.appendChild(reopen);
-  root.appendChild(bar);
 }
 
 // ---- bubbles: the original feed's exact markup ------------------------------

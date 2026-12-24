@@ -1136,13 +1136,8 @@ func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 	s.allowHome(w, r)
 	token := r.URL.Query().Get("token")
-	if !s.tokenOK(token) {
-		httpjson.Error(w, http.StatusForbidden, "not a member")
-		return
-	}
-	uid, ok := s.db.deviceTokenUser(token)
+	uid, ok := s.meOrRefuse(w, token)
 	if !ok {
-		httpjson.Write(w, http.StatusOK, map[string]any{"device_count": 0})
 		return
 	}
 	pinned, _ := s.db.userPresenceInfo(uid)
