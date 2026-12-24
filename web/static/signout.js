@@ -1,8 +1,12 @@
 // 🤖 What someone is asked before this browser signs out of a space
-// (docs/accounts-and-recovery.md § Each browser has its own token). Three
+// (docs/accounts-and-recovery.md § Each browser has its own token). Four
 // answers to one question: how would they get back in?
 //
-//   saved      home confirmed a save of this very key, so they can come back.
+//   saved      home has just confirmed a save of this very key, so they can
+//              come back.
+//   again      it did so before. They may have started fresh since, or removed
+//              the space from their list, and the space can't ask: that would
+//              tell home who is in which space. So it says when to save again.
 //   only       the space knows of nowhere else the key could be.
 //   elsewhere  everything in between, including "can't tell": it makes neither
 //              of the other two promises, and offers to save first.
@@ -14,8 +18,8 @@ const WAIT_MS = 4000; // for the space's answer; after that it's "can't tell"
 // signOutCase is the rule, pure. onlyHere is the space's only_here
 // (keyOnlyHere, owntoken.go), and only a plain `true` counts. claimed: this
 // browser was told it had saved, by a record that doesn't say whose key it was.
-export function signOutCase({ saved, claimed, onlyHere }) {
-  if (saved) return "saved";
+export function signOutCase({ saved, justSaved, claimed, onlyHere }) {
+  if (saved) return justSaved ? "saved" : "again";
   return onlyHere === true && !claimed ? "only" : "elsewhere";
 }
 
@@ -23,6 +27,10 @@ export const SIGN_OUT_WORDS = {
   saved: {
     title: "Sign out of this space?",
     body: "This signs out this browser only. The space is saved to your Eleven account, so sign in with Eleven whenever you want to come back.",
+  },
+  again: {
+    title: "Sign out of this space?",
+    body: "This signs out this browser only. You saved this space to your Eleven account, so you can sign in with Eleven to come back. If you’ve started fresh or removed the space there since, save it again first.",
   },
   elsewhere: {
     title: "Sign out of this space?",
@@ -43,11 +51,12 @@ async function onlyHere(session) {
 
 let asking = false; // one sheet, however often the item is pressed while we wait
 
-export async function askSignOut({ session, saved, claimed, modal, save, signOut }) {
+// save: the ways back in, to pick from. saveAgain: straight to home's save page.
+export async function askSignOut({ session, saved, justSaved, claimed, modal, save, saveAgain, signOut }) {
   if (asking) return;
   asking = true;
   try {
-    const which = signOutCase({ saved, claimed, onlyHere: !saved && await onlyHere(session) });
+    const which = signOutCase({ saved, justSaved, claimed, onlyHere: !saved && await onlyHere(session) });
     const { title, body } = SIGN_OUT_WORDS[which];
     const backdrop = modal();
     const button = (cls, text, then) => h("button", { class: cls, type: "button", onclick: () => { backdrop.close(); if (then) then(); } }, text);
@@ -58,10 +67,11 @@ export async function askSignOut({ session, saved, claimed, modal, save, signOut
     card.append(
       h("h2", { id: "signout-title" }, title),
       h("p", { class: "sub", id: "signout-body" }, body),
-      h("div", { class: "sheet-acts" }, which === "saved"
-        ? [button("danger-fill", "Sign out", signOut), button("secondary", "Cancel")]
-        : [button("", "Save a way back in", save), button("secondary", "Sign out anyway", signOut), cancel]));
+      h("div", { class: "sheet-acts" }, {
+        saved: [button("danger-fill", "Sign out", signOut), button("secondary", "Cancel")],
+        again: [button("danger-fill", "Sign out", signOut), button("secondary", "Save it again", saveAgain), cancel],
+      }[which] || [button("", "Save a way back in", save), button("secondary", "Sign out anyway", signOut), cancel]));
     // Enter straight after opening must not sign anyone out.
-    if (which === "saved") card.querySelector(".secondary").focus();
+    if (saved) card.querySelector(".sheet-acts").lastChild.focus();
   } finally { asking = false; }
 }

@@ -24,7 +24,7 @@ import { bytesToB64url, b64urlToBytes, generateUserKeypair, unwrapThreadKey } fr
 // one they chose via "Sign in somewhere else" when they joined (homeorigin.js).
 import { homeOrigin, isHomeOverridden } from "./homeorigin.js";
 // 🤖 Which token goes into the list, and which stays this browser's own.
-import { confirmSaved, noteListed, tokenForList } from "./owntoken.js";
+import { confirmSaved, noteListed, savedHere, tokenForList, unconfirmSaved } from "./owntoken.js";
 
 const SESSION_KEY = "lchat_session"; // where shell.js keeps the signed-in session
 
@@ -34,6 +34,7 @@ const ENROLLED_KEY = "lchat_home_enrolled"; // "1" once the home server confirms
 const SNOOZE_KEY = "lchat_backup_snooze"; // unix-ms timestamp the snooze expires at
 const DISMISSED_KEY = "lchat_backup_dismissed"; // "1" = opted out for good
 const PENDING_KEY = "lchat_home_enrol_pending"; // nonce for the in-flight enrolment
+const PENDING_SINCE_KEY = "lchat_home_enrol_since"; // unix-ms when it left
 const RETURN_MARK = "lchat_backup"; // return fragment key: #lchat_backup=<nonce>
 const RESTORE_PENDING_KEY = "lchat_home_restore_pending"; // {nonce, ephPriv} in flight
 const RESTORE_MARK = "lchat_restore"; // return fragment key: #lchat_restore=<blob>
@@ -326,6 +327,7 @@ export function launchEnrol(session, opts = {}) {
   const stay = native || isStandalonePWA();
   const nonce = randomNonce();
   localStorage.setItem(PENDING_KEY, nonce);
+  localStorage.setItem(PENDING_SINCE_KEY, String(Date.now()));
   // 🤖 The join's silent save is owed until it confirms (the return marker,
   // or the completion poll): a Cancel on /enroll, a Back, or an error there
   // lands in the chat with the owed face instead of nothing at all.
@@ -354,6 +356,7 @@ export function launchEnrol(session, opts = {}) {
       },
     },
   };
+  unconfirmSaved(); // 🤖 until this one is confirmed (after tokenForList, which notes a first save)
   const encoded = bytesToB64url(new TextEncoder().encode(JSON.stringify(payload)));
   const url = `${home}/enroll#${encoded}`; // payload rides in the #fragment — never sent to a server
   if (stay) {
@@ -399,15 +402,28 @@ function isStandalonePWA() {
 // without the oracle 404s — we stop quietly and behave exactly as before.
 let enrolPollActive = false;
 
+// 🤖 waitingOnHome is the rule, pure: a save has left and home hasn't confirmed
+// it. Someone saving AGAIN is already enrolled, and an installed app hears of it
+// no other way. home forgets a finished save after 30 minutes (enrolstatus.go),
+// so a trip that was cancelled isn't asked about at every load for good.
+const HOME_REMEMBERS_MS = 30 * 60 * 1000;
+export function waitingOnHome({ nonce, since, enrolled, saved, now }) {
+  return !!nonce && !(enrolled && saved) && now - since < HOME_REMEMBERS_MS;
+}
+const waiting = () => waitingOnHome({
+  nonce: localStorage.getItem(PENDING_KEY),
+  since: parseInt(localStorage.getItem(PENDING_SINCE_KEY) || "0", 10) || 0,
+  enrolled: isEnrolled(), saved: savedHere(), now: Date.now(),
+});
+
 export function startEnrolPoll() {
   const home = homeOrigin();
-  if (enrolPollActive || !home || isEnrolled() || !localStorage.getItem(PENDING_KEY)) return;
+  if (enrolPollActive || !home || !waiting()) return;
   // 🤖 A home chosen via "Sign in somewhere else" is outside this page's CSP
   // connect-src (pinned to the configured home), so the poll could only fail
   // — stand down and rely on the redirect's own nonce marker.
   if (isHomeOverridden()) return;
   enrolPollActive = true;
-  const deadline = Date.now() + 10 * 60 * 1000; // long enough for a slow ceremony, not forever
   let timer = null;
   let misses = 0; // consecutive 404s → the home server has no oracle
   const stop = () => {
@@ -428,8 +444,8 @@ export function startEnrolPoll() {
   };
   const tick = async () => {
     if (!enrolPollActive) return;
+    if (!waiting()) return stop();
     const nonce = localStorage.getItem(PENDING_KEY);
-    if (!nonce || isEnrolled() || Date.now() > deadline) return stop();
     if (document.hidden) return; // resumes via the visibilitychange kick
     try {
       const r = await fetch(`${home}/api/enroll-status?nonce=${encodeURIComponent(nonce)}`);
