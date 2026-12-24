@@ -12,7 +12,8 @@
 // space: own-token.browser.mjs.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { once } from "node:events";
+import { mkdtempSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -28,7 +29,12 @@ const port = await new Promise((done) => {
 });
 const HOME = `http://localhost:${port}`, CHOIR = "https://choir.test";
 const dir = mkdtempSync(path.join(tmpdir(), "eleven-two-keys-"));
-const server = spawn(bin, ["-addr", `127.0.0.1:${port}`, "-db", path.join(dir, "home.db"), "-origin", HOME], { stdio: "ignore" });
+// The shell keeps home running until this script's end of the pipe closes, then
+// stops it and removes its folder. That happens however the script ends: done,
+// crashed, stopped or killed.
+const server = spawn("/bin/sh", ["-c", `trap : INT TERM HUP; dir=$1; shift; "$@" & home=$!; cat > /dev/null; kill $home; wait $home; rm -rf "$dir"`,
+  "sh", dir, bin, "-addr", `127.0.0.1:${port}`, "-db", path.join(dir, "home.db"), "-origin", HOME], { stdio: ["pipe", "ignore", "ignore"] });
+const gone = once(server, "exit");
 const browser = await chromium.launch({ executablePath: process.env.LCHAT_CHROMIUM || undefined });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -277,7 +283,7 @@ try {
   }));
 } finally {
   await browser.close();
-  server.kill();
-  rmSync(dir, { recursive: true, force: true });
+  server.stdin.end();
+  await gone;
 }
 process.exit(failed ? 1 : 0);
