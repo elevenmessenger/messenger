@@ -167,7 +167,7 @@ final class AppState: ObservableObject {
     func add(_ inst: SavedInstance) {
         var inst = inst
         if inst.addedAt == nil { inst.addedAt = Date().timeIntervalSince1970 * 1000 }
-        SpaceKeys.update { $0.joined(inst) }
+        SpaceKeys.update { [had = instances.first { $0.id == inst.id }] in $0.joined(inst, over: had) }
         if let i = instances.firstIndex(where: { $0.id == inst.id }) {
             instances[i] = inst
         } else {
@@ -255,7 +255,7 @@ final class AppState: ObservableObject {
     /// vault-wins rule as sign-in. No push back: the device state now equals
     /// the vault.
     func merge(vault contents: HomeVault.Contents) {
-        SpaceKeys.update { $0.saw(contents.servers) }
+        SpaceKeys.update { $0.saw(contents) }
         dropTombstoned(contents.removed)
         for s in contents.servers {
             guard let creds = s.credentials,

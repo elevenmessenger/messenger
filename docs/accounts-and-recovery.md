@@ -599,6 +599,15 @@ device stay in the list until the space answers with the ones this person is in
 now. Chats they are no longer in then leave the list. With the same key, that is
 all of them kept; with a new one, only the chats they have been added to since.
 
+Starting fresh replaces the list, and home deletes the old one after 30 days. So
+when the list's "started fresh" date changes, the keys the old list held stop
+counting as saved until the new list turns out to have them. A device that holds
+one keeps it, and sets it aside if the list's key ever replaces it, or if the
+person joins the space again there. The device still remembers that the old list
+held them, so none of them is taken for a newer key. Combining two accounts can
+change the date on a list that was never replaced: that list still has its keys,
+so the next read settles it.
+
 Two things are still open. Signing out of an app removes a key that was never
 saved, and nothing says so yet. And a list with two keys to one space holds only
 one of them; keeping both is a later step.

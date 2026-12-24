@@ -18,9 +18,11 @@ final class ReplacedKeyTests: XCTestCase {
         SavedInstance(origin: space, deviceToken: "t-" + who, screenName: "Sam", userPub: "p-" + who, userPriv: "k-" + who,
                       groupName: "Choir", starred: starred, addedAt: addedAt)
     }
-    private func save(_ who: String) throws {
-        FakeList.set(try HomeVault.sealRawObject(
-            ["v": 1, "servers": [["url": space, "name": "Choir", "credentials": creds(who)]]], keys: ["x": "x"], dek: dek))
+    /// The list as another device leaves it. `fresh`: when the person started fresh.
+    private func save(_ who: String?, fresh: Double? = nil) throws {
+        var obj: [String: Any] = ["v": 1, "servers": who.map { [["url": space, "name": "Choir", "credentials": creds($0)]] } ?? []]
+        if let fresh { obj["fresh"] = ["at": fresh] }
+        FakeList.set(try HomeVault.sealRawObject(obj, keys: ["x": "x"], dek: dek))
     }
     private func savedKey(after inst: SavedInstance) async throws -> String? {
         let landed = await HomeSync.push(instances: [inst], session: HomeSession(token: "h", credentialID: "x", dek: dek), client: client)
@@ -35,10 +37,8 @@ final class ReplacedKeyTests: XCTestCase {
     }
     /// This device reads the list, as a refresh or a sign-in does.
     private func read() throws {
-        let c = try entry()
-        let server = HomeVault.Server(url: space, name: "Choir", credentials: .init(
-            token: c["token"]!, userPub: c["userPub"]!, userPriv: c["userPriv"]!, name: "Sam"))
-        SpaceKeys.update { $0.saw([server]) }
+        let list = try HomeVault.open(FakeList.bytes, dek: dek)
+        SpaceKeys.update { $0.saw(list) }
     }
 
     /// Replaced on the web; then a star on a phone that joined long before.
@@ -52,7 +52,7 @@ final class ReplacedKeyTests: XCTestCase {
     func testJoiningAgainHereSavesTheNewKey() async throws {
         try save("old")
         try read()
-        SpaceKeys.update { $0.joined(self.held("new", addedAt: 9000)) }
+        SpaceKeys.update { $0.joined(self.held("new", addedAt: 9000), over: nil) }
         try read() // a refresh before the save goes out changes nothing
         let key = try await savedKey(after: held("new", addedAt: 9000))
         XCTAssertEqual(key, "k-new")
@@ -64,7 +64,7 @@ final class ReplacedKeyTests: XCTestCase {
     func testBothChangedKeepsTheSavedKey() async throws {
         try save("old")
         try read()
-        SpaceKeys.update { $0.joined(self.held("mine", addedAt: 9000)) }
+        SpaceKeys.update { $0.joined(self.held("mine", addedAt: 9000), over: nil) }
         try save("web")
         for starred in [true, false] {
             let key = try await savedKey(after: held("mine", addedAt: 9000, starred: starred ? true : nil))
@@ -79,7 +79,7 @@ final class ReplacedKeyTests: XCTestCase {
         try read()
         try save("new")
         try read()
-        SpaceKeys.update { $0.joined(self.held("old", addedAt: 9000)) }
+        SpaceKeys.update { $0.joined(self.held("old", addedAt: 9000), over: nil) }
         let key = try await savedKey(after: held("old", addedAt: 9000))
         XCTAssertEqual(key, "k-new")
     }
@@ -87,7 +87,7 @@ final class ReplacedKeyTests: XCTestCase {
     /// Joining before the list was ever read here: unsure, so the list wins.
     func testJoiningBeforeReadingTheListKeepsTheSavedKey() async throws {
         try save("web")
-        SpaceKeys.update { $0.joined(self.held("mine", addedAt: 9000)) }
+        SpaceKeys.update { $0.joined(self.held("mine", addedAt: 9000), over: nil) }
         let key = try await savedKey(after: held("mine", addedAt: 9000))
         XCTAssertEqual(key, "k-web")
     }
@@ -158,6 +158,114 @@ final class ReplacedKeyTests: XCTestCase {
         keys = SpaceKeys.load()
         keys.saw("p-old", at: space)
         XCTAssertTrue(keys.unsaved([out]).isEmpty)
+    }
+
+    // ---- after starting fresh, which deletes the old list ----
+
+    /// This device's key was in the old list, and isn't in the new one.
+    private func assertKept(_ ours: SavedInstance, _ line: UInt = #line) throws {
+        XCTAssertEqual(SpaceKeys.load().unsaved([ours]).map(\.userPriv), [ours.userPriv], "counts as unsaved", line: line)
+        let c = try entry()
+        XCTAssertEqual(landed(held(String(c["userPriv"]!.dropFirst(2)), addedAt: 1), on: ours).userPriv, ours.userPriv, "stays", line: line)
+        XCTAssertEqual(c["userPriv"] == ours.userPriv, false, "and the list keeps its own", line: line)
+    }
+
+    /// Started fresh on another device, and joined again there with a new invite.
+    func testAKeyOnlyTheOldListHadIsKept() async throws {
+        try save("old")
+        try read()
+        try save("web", fresh: 5000)
+        try read()
+        try assertKept(held("old", addedAt: 1))
+        let key = try await savedKey(after: held("old", addedAt: 1, starred: true))
+        XCTAssertEqual(key, "k-web")
+        try assertKept(held("old", addedAt: 1))
+        // Turned away here, the list's key is taken and this one set aside.
+        let phone = turnedAway("old"), token = "t-" + UUID().uuidString
+        SpaceKeys.accept(token, as: "u-new")
+        let next = SpaceKeys.load().rescued([phone], from: [listed("web", token: token)])
+        XCTAssertEqual(next.map(\.userPriv), ["k-web"])
+        XCTAssertEqual(SpaceKeys.load().unsaved(next).map(\.userPriv), ["k-old"])
+    }
+
+    /// The date is another device's clock, so the second can be the earlier one.
+    func testStartingFreshTwice() async throws {
+        for second in [6000.0, 4000] {
+            Keychain.testItems = [:]
+            try save("old")
+            try read()
+            try save(nil, fresh: 5000)
+            let key = try await savedKey(after: held("old", addedAt: 1))
+            XCTAssertEqual(key, "k-old", "the new list hasn't got the space, so this device saves its own")
+            XCTAssertTrue(SpaceKeys.load().unsaved([held("old", addedAt: 1)]).isEmpty)
+            try save("web", fresh: second)
+            try read()
+            try assertKept(held("old", addedAt: 1))
+        }
+    }
+
+    /// Offline through both, and then a star goes out before the list is read.
+    func testADeviceThatWasOfflineForIt() async throws {
+        try save("old")
+        try read()
+        try save("between", fresh: 5000)
+        try save("web", fresh: 6000)
+        let key = try await savedKey(after: held("old", addedAt: 1, starred: true))
+        XCTAssertEqual(key, "k-web")
+        try assertKept(held("old", addedAt: 1))
+        try read()
+        try assertKept(held("old", addedAt: 1))
+    }
+
+    /// Combining two accounts moves the date on a list that was never replaced.
+    func testTheDateMovingOnAListThatStillHasTheKey() async throws {
+        let ours = held("same", addedAt: 1)
+        try save("old")
+        try read()
+        try save("same")
+        try read()
+        for moved in [5000.0, 6000] {
+            try save("same", fresh: moved)
+            try read()
+            XCTAssertTrue(SpaceKeys.load().unsaved([ours]).isEmpty, "nothing to ask at sign-out")
+        }
+        // A key the list replaced long ago isn't newer for it, however it comes back.
+        let old = held("old", addedAt: 9000)
+        SpaceKeys.update { $0.joined(old, over: nil) }
+        let key = try await savedKey(after: old)
+        XCTAssertEqual(key, "k-same")
+        try assertKept(old) // all it costs: a question
+    }
+
+    /// …nor does it stop a key joined here going out, as the list hasn't changed.
+    func testTheDateMovingDoesntLoseAJoin() async throws {
+        try save("old")
+        try read()
+        SpaceKeys.update { $0.joined(self.held("new", addedAt: 9000), over: nil) }
+        try save("old", fresh: 5000)
+        try read()
+        let key = try await savedKey(after: held("new", addedAt: 9000))
+        XCTAssertEqual(key, "k-new")
+    }
+
+    /// Joining again on the device that has the old key.
+    func testJoiningAgainSetsAsideAKeyTheListDoesntHave() throws {
+        let old = held("old", addedAt: 1), new = held("new", addedAt: 9000)
+        try save("old")
+        try read()
+        SpaceKeys.update { $0.joined(new, over: old) }
+        XCTAssertNil(SpaceKeys.load().spaces[space]?.setAside, "the list has it")
+        try save(nil, fresh: 5000)
+        try read()
+        SpaceKeys.update { $0.joined(new, over: old) }
+        XCTAssertEqual(SpaceKeys.load().spaces[space]?.setAside, [old])
+    }
+
+    func testADateThatCantBeReadStillOpensTheList() throws {
+        for (fresh, at) in [(#"{"at":5000,"new":1}"#, 5000.0), (#"{"at":"soon"}"#, nil), ("7", nil), ("{}", nil), ("null", nil)] {
+            let list = try JSONDecoder().decode(HomeVault.Contents.self, from: Data(#"{"v":1,"servers":[],"fresh":\#(fresh)}"#.utf8))
+            XCTAssertEqual(list.freshAt, at, fresh)
+        }
     }
 
     // ---- a space that turned this device away (iPhone and Mac) ----
