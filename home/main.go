@@ -726,12 +726,13 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no blob", http.StatusNotFound)
 		return
 	}
-	etag := `"` + version + `"`
-	w.Header().Set("ETag", etag)
-	if r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
+	// 🤖 The ETag is the version, for the next If-Match. It isn't for caching: every
+	// account's list is at this address and versions repeat between accounts, so a
+	// browser two people sign in on would be told "the one you have" about somebody
+	// else's list. Never kept, and never answered 304: a copy kept from before this
+	// was here still asks.
+	w.Header().Set("ETag", `"`+version+`"`)
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Write(data)
 }

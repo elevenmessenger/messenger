@@ -142,7 +142,8 @@ export async function runLogin(prefetched) {
 
 // fetchBlob returns { bytes, version } or null (404 — no backup yet).
 export async function fetchBlob(token) {
-  const res = await fetch("/api/blob", { headers: { Authorization: "Bearer " + token } });
+  // no-store: another account's list, kept from the same address, is never the answer.
+  const res = await fetch("/api/blob", { cache: "no-store", headers: { Authorization: "Bearer " + token } });
   checkRemoved(res);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
