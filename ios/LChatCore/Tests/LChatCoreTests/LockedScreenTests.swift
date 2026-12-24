@@ -50,13 +50,21 @@ final class LockedScreenTests: XCTestCase {
             (Ways(passkey: true), .device, .otherWays), // a device where it does work can approve this one
         ]
         for (ways, main, link) in cases {
-            let look = LockedOut.Look(ways: ways, tried: true)
+            let look = LockedOut.Look(ways: ways, tried: .wrongKey)
             let s = screen(ways) { $0.look = look }
             XCTAssertEqual(s.main, main, "\(ways)")
             XCTAssertEqual(s.link, link, "\(ways)")
             XCTAssertTrue(OtherWays(look, lead: main).passkey, "\(ways)")
             XCTAssertEqual(OtherWays(look, lead: main).note, "")
+            XCTAssertEqual(s.line, LockoutCopy.t("locked.why.wrongKey"))
         }
+    }
+
+    func testAKeyThatOnlySignsInSaysSoAndAnotherOneStillLeads() {
+        let look = LockedOut.Look(ways: Ways(passkey: true, device: true), tried: .noKey)
+        XCTAssertEqual(screen(nil) { $0.look = look }.main, .passkey, "a different key")
+        XCTAssertEqual(screen(nil) { $0.look = look }.line, LockoutCopy.t("locked.why.noKey"))
+        XCTAssertEqual(screen(nil) { $0.look = look; $0.status = "That didn't work." }.line, "That didn't work.")
     }
 
     func testOfflineOffersOnlyTryAgain() {

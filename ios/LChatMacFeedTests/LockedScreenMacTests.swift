@@ -159,7 +159,7 @@ final class LockedScreenMacTests: MacScreenTestCase {
 
     func testAPasskeyWithNoKeyToTheListSignsInAndShowsTheLock() async throws {
         let opened = try await signIn("both.wait", passkey: "credBBBBBBBBBBBBBBBB")
-        await see("Your spaces are locked on this Mac.")
+        await see("Your saved key signs you in, but it can’t open your spaces yet.")
         await check("passkey-no-key", .aqua, buttons: ["Unlock from another device", "Use your phrase or another way"])
         XCTAssertEqual(opened, [], "the browser can't open it either")
     }
@@ -168,9 +168,11 @@ final class LockedScreenMacTests: MacScreenTestCase {
         let opened = try await signIn("key.wait", passkey: "credAAAAAAAAAAAAAAAA")
         XCTAssertEqual(opened.map(\.path), ["/restore"])
         XCTAssertTrue(model.sessionExists, "signed in, whatever the browser does")
-        await see("Finishing sign-in in your browser…")
+        await see("Carry on in your browser, or choose another way.")
         await check("passkey-wrong-key", .aqua, buttons: ["Unlock from another device", "Use your phrase or another way"])
         await press("Use your phrase or another way")
         await see("Use your saved key")
+        await see("It didn’t open them here. Try it where you saved it.")
+        picture("passkey-tried-sheet-light")
     }
 }

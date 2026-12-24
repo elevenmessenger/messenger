@@ -80,7 +80,8 @@ public struct LockedScreen: Equatable {
         let lead = Self.lead(look.ways, tried: look.tried)
         title = LockoutCopy.t("locked.title")
         titleRepeats = true
-        line = f.status ?? LockoutCopy.t(f.newKeyElsewhere ? "fresh.elsewhere" : "locked.line", ["device": f.deviceNoun])
+        line = f.status ?? Self.why(look.tried)
+            ?? LockoutCopy.t(f.newKeyElsewhere ? "fresh.elsewhere" : "locked.line", ["device": f.deviceNoun])
         (main, link) = (lead, Self.link(for: lead, look.ways))
     }
 
@@ -109,10 +110,20 @@ public struct LockedScreen: Equatable {
 
     /// The best way in this account has: a saved key (one glance), then
     /// another device, then a phrase. With nothing known, another device: it's
-    /// what every account starts with. 🤖 `tried`: the saved key was used here
-    /// and didn't open the list, so it isn't led with again. It stays in the sheet.
-    public static func lead(_ ways: LockedOut.Ways, tried: Bool = false) -> Main {
-        ways.passkey && !tried ? .passkey : (ways.phrase && !ways.device ? .phrase : .device)
+    /// what every account starts with. 🤖 `tried`: a saved key was used here
+    /// and couldn't open the list. One whose key doesn't work here isn't led
+    /// with again. It stays in the sheet.
+    public static func lead(_ ways: LockedOut.Ways, tried: LockedOut.Tried? = nil) -> Main {
+        ways.passkey && tried != .wrongKey ? .passkey : (ways.phrase && !ways.device ? .phrase : .device)
+    }
+
+    /// Why a saved key used here left them locked out.
+    public static func why(_ tried: LockedOut.Tried?) -> String? {
+        switch tried {
+        case .wrongKey: return LockoutCopy.t("locked.why.wrongKey")
+        case .noKey: return LockoutCopy.t("locked.why.noKey")
+        case nil: return nil
+        }
     }
 
     static func link(for main: Main, _ ways: LockedOut.Ways) -> Link {

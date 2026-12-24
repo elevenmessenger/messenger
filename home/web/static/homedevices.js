@@ -24,7 +24,7 @@ import { PHRASE_ENTRY } from "/static/phrase.js";
 import { dekKey, device, livePasskeys, setPasskeyFlavour, setVault, state, vault } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 import {
-  devicesFlash, loadPmAnchors, openSealedPhrase, paintSealedOptions, passkeyTried, renderPhraseGroup, renderPmGroup, sealedInfo,
+  devicesFlash, loadPmAnchors, openSealedPhrase, paintSealedOptions, passkeyTried, pmStatus, renderPhraseGroup, renderPmGroup, sealedInfo,
   setArmedPhraseRemove,
 } from "/static/homephrase.js";
 import { emptyLine } from "/static/homespaces.js";
@@ -57,6 +57,7 @@ export function openDevices() {
   setArmedPhraseRemove(false);
   devicesStatus("");
   devicesFlash("");
+  pmStatus("");
   loadPmAnchors(); // 🤖 the password-manager group fills in as it arrives
   $("devices").classList.remove("hidden");
   renderDevices();

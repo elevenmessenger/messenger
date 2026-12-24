@@ -502,7 +502,7 @@ async function createJoinKey() {
 async function paintJoinUnlockOptions(name, ceremonyOK) {
   await paintSealedOptions();
   if ($("join-key-step").classList.contains("hidden") || $("join-key-approve").classList.contains("hidden")) return;
-  const passkey = ceremonyOK && sealedInfo.passkey !== false && !passkeyTried();
+  const passkey = ceremonyOK && sealedInfo.passkey !== false && passkeyTried() !== "wrongKey";
   $("join-key-go").classList.toggle("hidden", !passkey);
   $("join-key-phrase").classList.toggle("hidden", !sealedInfo.phrase);
   $("join-key-note").textContent = "Unlock your spaces on this device to finish joining " + name + ". " +

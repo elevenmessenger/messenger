@@ -21,13 +21,16 @@ public enum LockedOut {
         /// A phrase is the only thing that opens the list, so someone who has
         /// lost theirs can say so and start fresh too.
         public var lost = false
+        /// 🤖 Every passkey with a key to the list was used here and didn't open it.
+        public var tried = false
         public init(phrase: Bool = false, passkey: Bool = false, device: Bool = false, fresh: Bool = false,
-                    lost: Bool = false) {
+                    lost: Bool = false, tried: Bool = false) {
             self.phrase = phrase
             self.passkey = passkey
             self.device = device
             self.fresh = fresh
             self.lost = lost
+            self.tried = tried
         }
     }
 
@@ -35,16 +38,18 @@ public enum LockedOut {
     /// sign-in methods; nil means we couldn't read it. Start fresh is offered
     /// only when we KNOW nothing they still have opens the list, never because
     /// a read failed (lockedout.js waysBack).
-    static func waysBack(keys: [String: String]?, anchors: [HomeClient.AnchorEntry]?) -> Ways {
+    static func waysBack(keys: [String: String]?, anchors: [HomeClient.AnchorEntry]?, tried: Set<String> = []) -> Ways {
         guard let keys, let anchors, let live = HomeSync.livePasskeys(anchors) else { return Ways() }
         // A phrase needs both halves: home signs it in, the wrap opens the list.
         let phrase = HomeSync.serverHasPhrase(anchors) && Phrase.hasEntry(keys)
         let rest = keys.filter { $0.key != Phrase.entry }
         let nothingElse = !HomeDeviceKey.hasWayInBeyondDevices(rest, livePasskeys: live)
+        let passkeys = rest.keys.filter { HomeDeviceKey.kind(of: $0) == .passkey && live.contains($0) }
         return Ways(phrase: phrase,
-                    passkey: rest.keys.contains { HomeDeviceKey.kind(of: $0) == .passkey && live.contains($0) },
+                    passkey: !passkeys.isEmpty,
                     device: rest.keys.contains { HomeDeviceKey.kind(of: $0) == .device },
-                    fresh: !phrase && nothingElse, lost: phrase && nothingElse)
+                    fresh: !phrase && nothingElse, lost: phrase && nothingElse,
+                    tried: !passkeys.isEmpty && tried.isSuperset(of: passkeys))
     }
 
     /// The ways left and the support code ("" = home didn't say). Ways that
@@ -53,9 +58,9 @@ public enum LockedOut {
     public struct Look: Equatable, Sendable {
         public var ways: Ways
         public var code: String
-        /// 🤖 The passkey was used here and didn't open the list.
-        public var tried: Bool
-        public init(ways: Ways = Ways(), code: String = "", tried: Bool = false) {
+        /// 🤖 What a passkey used here showed about the list (nil: none was).
+        public var tried: Tried?
+        public init(ways: Ways = Ways(), code: String = "", tried: Tried? = nil) {
             self.ways = ways
             self.code = code
             self.tried = tried
@@ -66,8 +71,8 @@ public enum LockedOut {
         async let listing = try? client.account(token: token)
         let keys = (try? await client.fetchBlob(token: token)).flatMap { try? HomeCrypto.unpack($0.bytes).keys }
         let account = await listing
-        return Look(ways: waysBack(keys: keys, anchors: account?.anchors), code: account?.code ?? "",
-                    tried: passkeyTried(keys: keys))
+        return Look(ways: waysBack(keys: keys, anchors: account?.anchors, tried: triedKeys), code: account?.code ?? "",
+                    tried: passkeyTried(keys: keys, anchors: account?.anchors))
     }
 
     // ---- what this device remembers about it -----------------------------------

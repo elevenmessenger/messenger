@@ -62,6 +62,7 @@ final class AppState: ObservableObject {
         // device (ApprovalSheetUITests). Never against the real home.
         if HomeBase.url != HomeBase.production, ProcessInfo.processInfo.environment["LCHAT_TEST_PASSKEY"] != nil {
             HomeSessionStore.clear() // signed out, about to use a made-up passkey (HomeAuth.testAnswer)
+            instances = [] // no space an earlier test left
             UserDefaults.standard.removeObject(forKey: HomeSignInModel.lastSignInKey)
         }
         if HomeBase.url != HomeBase.production,
@@ -69,6 +70,11 @@ final class AppState: ObservableObject {
             let key = (ProcessInfo.processInfo.environment["LCHAT_TEST_HOME_KEY"]).flatMap { Data(base64urlEncoded: $0) }
             HomeSessionStore.save(key.map { HomeSession(token: token, credentialID: "x", dek: .init(data: $0)) } ?? HomeSession(token: token))
             UserDefaults.standard.removeObject(forKey: HomeSignInModel.lastSignInKey) // an earlier test's
+            // One made-up space, for the screens you only reach from the list
+            // (KeyFixUITests); otherwise none, whatever an earlier test left.
+            instances = ProcessInfo.processInfo.environment["LCHAT_TEST_SPACE"].map {
+                [SavedInstance(origin: "https://space.invalid", deviceToken: "t", screenName: "Sam", userPub: "", userPriv: "", groupName: $0)]
+            } ?? []
             // A UI test can't turn the simulator dark from inside (it hangs).
             if ProcessInfo.processInfo.environment["LCHAT_TEST_DARK"] != nil {
                 NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main) { n in

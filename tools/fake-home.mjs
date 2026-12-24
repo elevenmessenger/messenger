@@ -12,6 +12,9 @@
 //            no       …and says no
 //            offline  every call is cut off
 //            ended    home no longer knows this sign-in
+//   "signs" is a phone that opens its list (KEY), with a saved key that only
+//   signs in: "Fix this" in Ways to unlock. Its saves are kept, until /test/end.
+//            nosave   the first save of that key's entry is cut off
 //
 // The other half: a phone signed in as "both.wait" and holding KEY can let a
 // device in, and a test plays that device:
@@ -22,12 +25,12 @@
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { commitFor, newApprovalKeys, openHandover, sealLabel, wrapForNewDevice } from "../home/web/static/approvals.js";
-import { exportDEK, importDEK, kekFromPRF, sealBlob, wrapDEK } from "../home/web/static/crypto.js";
+import { exportDEK, importDEK, kekFromPRF, sealBlob, unpackBlob, wrapDEK } from "../home/web/static/crypto.js";
 import { derivePhrase, wrapDEKForPhrase } from "../home/web/static/phrase.js";
 
 export const PHRASE = "correct-horse-battery-staple-orbit-velvet-lantern";
 export const KEY = "A".repeat(43); // 32 zero bytes: a made-up account's
-const KEY_ID = "credAAAAAAAAAAAAAAAA", DEVICE = "device/" + "A".repeat(22);
+const KEY_ID = "credAAAAAAAAAAAAAAAA", SIGNS_ONLY = "credBBBBBBBBBBBBBBBB", DEVICE = "device/" + "A".repeat(22);
 
 export async function fakeHome(port = 0) {
   const dek = await importDEK(KEY);
@@ -36,13 +39,15 @@ export async function fakeHome(port = 0) {
   // passkey signing in here (LCHAT_TEST_PASSKEY) finds it doesn't open.
   const elsewhere = await wrapDEK(dek, await kekFromPRF(new Uint8Array(32).fill(7)));
   const wrap = { [KEY_ID]: elsewhere, [DEVICE]: "x", "phrase/v1": await wrapDEKForPhrase(dek, kek) };
-  const has = { key: [KEY_ID, "phrase/v1", DEVICE], both: ["phrase/v1", DEVICE], device: [DEVICE], phrase: ["phrase/v1"], unread: [DEVICE] };
+  const has = { key: [KEY_ID, "phrase/v1", DEVICE], both: ["phrase/v1", DEVICE], device: [DEVICE], phrase: ["phrase/v1"], unread: [DEVICE], signs: [DEVICE] };
+  const saved = new Map(); // a "signs" token -> { bytes, version, cut }
   const requests = new Map(), asks = new Map();
   let asked = 0;
 
   const server = createServer(async (req, res) => {
-    let body = "";
-    for await (const c of req) body += c;
+    const sent = [];
+    for await (const c of req) sent.push(c);
+    const body = Buffer.concat(sent).toString();
     const send = (status, out, headers = {}) => { res.writeHead(status, { "Content-Type": "application/json", ...headers }); res.end(Buffer.isBuffer(out) ? out : JSON.stringify(out ?? {})); };
     const [account, answer] = (req.headers.authorization || "").replace("Bearer ", "").split(".");
     const { pathname: path, searchParams: how } = new URL(req.url, "http://x");
@@ -51,11 +56,27 @@ export async function fakeHome(port = 0) {
       return send(200, {});
     }
     if (path === "/test/answer") { for (const a of asks.values()) a.slow = false; return send(200, {}); }
-    if (path === "/test/end") { asks.clear(); return send(200, {}); }
+    if (path === "/test/end") { asks.clear(); saved.clear(); return send(200, {}); }
     if (path === "/api/features") return send(200, {});
     if (!has[account]) return send(404, {});
     if (answer === "offline") return req.socket.destroy();
     if (answer === "ended") return send(401, { error: "no such session" });
+    if (path === "/api/blob" && account === "signs") {
+      const token = "signs." + answer;
+      if (!saved.has(token)) {
+        const obj = { v: 1, servers: [], devices: { [DEVICE.slice(7)]: { label: "Eleven on iPad", added: Date.UTC(2026, 11, 1) } }, methods: { ["passkey/" + KEY_ID]: { label: "1Password" } } };
+        saved.set(token, { bytes: Buffer.from(await sealBlob(obj, dek, { [DEVICE]: "x" })), version: 1, cut: answer === "nosave" });
+      }
+      const s = saved.get(token);
+      if (req.method === "PUT") {
+        if (req.headers["if-match"] !== `"${s.version}"`) return send(409, {});
+        const bytes = Buffer.concat(sent);
+        if (s.cut && unpackBlob(bytes).keys[KEY_ID]) { s.cut = false; return req.socket.destroy(); }
+        Object.assign(s, { bytes, version: s.version + 1 });
+        return send(200, { version: String(s.version) });
+      }
+      return send(200, s.bytes, { ETag: `"${s.version}"` });
+    }
     if (path === "/api/blob" && req.method === "GET") {
       const keys = Object.fromEntries(has[account].map((k) => [k, wrap[k]]));
       return send(200, Buffer.from(await sealBlob({ v: 1, servers: [] }, dek, keys)), { ETag: '"1"' });
@@ -64,7 +85,8 @@ export async function fakeHome(port = 0) {
       if (account === "unread") return send(500, {});
       const rows = [{ kind: "siwa", id: "apple" }];
       if (has[account].includes("phrase/v1")) rows.push({ kind: "phrase", id: "phrase" });
-      if (has[account].includes(KEY_ID)) rows.push({ kind: "passkey", id: KEY_ID });
+      if (has[account].includes(KEY_ID) || account === "signs") rows.push({ kind: "passkey", id: KEY_ID });
+      if (account === "both") rows.push({ kind: "passkey", id: SIGNS_ONLY });
       return send(200, { account: "K7Q2-9FMX", anchors: rows });
     }
     if (path === "/api/approvals" && req.method === "POST") {
