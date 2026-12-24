@@ -17,6 +17,9 @@ settings:
     # override (e.g. LCHAT_APP_BUNDLE_ID=com.example.mine on the xcodebuild
     # line for device signing) can never collide the two bundle ids.
     LCHAT_APP_BUNDLE_ID: com.elevenmessenger.messenger
+    # 🤖 What the iPhone app is called on the Home Screen and in the share sheet.
+    # Only a test build changes it (./tools/dev testbuild ios).
+    LCHAT_IOS_DISPLAY_NAME: Eleven
 packages:
   # Mac-only auto-update framework (LChatMac). Pin a specific release rather
   # than floating on `from:` so `xcodegen generate` is reproducible; bump
@@ -66,7 +69,7 @@ targets:
         # Only OS-standard crypto (TLS + CryptoKit/WebCrypto) — exempt, so TestFlight
         # builds don't stall on the per-build "Missing Compliance" prompt.
         ITSAppUsesNonExemptEncryption: false
-        CFBundleDisplayName: Eleven
+        CFBundleDisplayName: $(LCHAT_IOS_DISPLAY_NAME)
         NSCameraUsageDescription: Camera access lets you take photos to share in chats and scan QR codes for joining
         UILaunchScreen: {}
         # Communication notifications (sender's photo on message banners): the
@@ -302,7 +305,7 @@ targets:
       properties:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
-        CFBundleDisplayName: Eleven
+        CFBundleDisplayName: $(LCHAT_IOS_DISPLAY_NAME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController

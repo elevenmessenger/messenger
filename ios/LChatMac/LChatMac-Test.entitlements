@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 🤖 The test build (./tools/dev testbuild mac): a second Mac app that
+	     signs in, saves keys and signs out like the released one, but can't
+	     see the released one's spaces. Its only keychain group is its own
+	     bundle id. Left out, compared to LChatMac.entitlements:
+	       - the shared keychain group and the app group: where the real
+	         account's keys and messages are.
+	       - associated domains: an invite link never opens this copy.
+	       - communication notifications (banners are plain) and Sparkle's
+	         exceptions (it never updates itself). -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<key>com.apple.security.files.downloads.read-write</key>
+	<true/>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	</array>
+</dict>
+</plist>
