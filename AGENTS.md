@@ -358,6 +358,9 @@ Frontend module layout:
 - 🤖 `owntoken.js` — moves a browser off the saved list's token onto one of its
   own, so signing out can't cancel the list's (server: `owntoken.go`; the why:
   `docs/accounts-and-recovery.md § Each browser has its own token`).
+- 🤖 `turnedaway.js` — a space that no longer accepts this browser: how we know
+  (only its own "not a member"), and the line that says so. Browser suite:
+  `test/turned-away.browser.mjs`. `closedbar.js` puts it in the composer's place.
 - 🤖 `signout.js` — what someone is asked before signing out of a space: saved,
   the only device, or neither (rules pure, tested).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier

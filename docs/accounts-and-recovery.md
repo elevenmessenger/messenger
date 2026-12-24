@@ -697,6 +697,27 @@ them sharing it count as one device.
 a device with a working token, or an admin. "Remove" in *Your devices* works as
 before: it never signed a browser out of the spaces themselves.
 
+## 🤖 When a space signs someone out
+
+An admin removes a member, or their token is cancelled some other way, and the
+space stops accepting that browser. It used to say "Reconnecting…" for as long
+as the page was open. Now one line says so (`web/static/turnedaway.js`): in a
+chat it takes the composer's place, and it's above the space's chats when no
+chat shows it. The chats this browser has kept stay readable.
+
+- **Only the space's own word counts.** When the socket won't open, the browser
+  asks `/api/me`. The one answer it believes is 403 with "not a member", which
+  the space gives only when the token isn't there, never when it couldn't look.
+  A space that's asleep, broken or out of reach, and a refusal from anything in
+  between, change nothing.
+- **Not when there's a better way in.** If this browser also knows the saved
+  list's token for the same key and that still works, it goes back to it and
+  says nothing. If the person signed out or joined again in another tab, the
+  page loads again instead.
+- The browser can't see the saved list itself. If someone has already joined
+  again somewhere else, their list may hold a key that works, and this browser
+  won't know.
+
 ## Handoff: onboarding that travels
 
 The goal (Paul, 2026-07-16): with identity at the *front* of onboarding, a

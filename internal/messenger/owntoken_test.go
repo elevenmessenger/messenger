@@ -174,6 +174,32 @@ func TestRemovingAMemberEndsEveryToken(t *testing.T) {
 	}
 }
 
+func TestNotAMemberIsOnlySaidWhenItsTrue(t *testing.T) {
+	r := newOwnRig(t)
+	ask := func(tok string) (int, string) {
+		t.Helper()
+		res, err := http.Get(r.url + "/api/me?token=" + tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var body struct {
+			Error string `json:"error"`
+		}
+		json.NewDecoder(res.Body).Decode(&body)
+		return res.StatusCode, body.Error
+	}
+	for _, tok := range []string{"", "nonsense"} {
+		if code, said := ask(tok); code != http.StatusForbidden || said != "not a member" {
+			t.Errorf("token %q: %d %q", tok, code, said)
+		}
+	}
+	r.s.db.sql.Close()
+	if code, said := ask(r.list); code != http.StatusServiceUnavailable || said == "not a member" {
+		t.Errorf("a read that failed: %d %q", code, said)
+	}
+}
+
 // "You'll lose your chats for good" is only said when nothing else could hold
 // the key, so anything that might counts, even if it hasn't been seen for years.
 func TestKeyOnlyHere(t *testing.T) {

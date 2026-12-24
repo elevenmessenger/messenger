@@ -1,6 +1,7 @@
 package messenger
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -93,6 +94,23 @@ func (s *Server) signout(w http.ResponseWriter, r *http.Request) {
 		_ = s.db.deleteAPNsTokensForToken(body.Token)
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// meOrRefuse is whose token this is, or else it answers. Apps and browsers
+// take "not a member" from /api/me as the space having signed them out, and say
+// so, so it's only said when the token really isn't there, not when the read
+// failed.
+func (s *Server) meOrRefuse(w http.ResponseWriter, token string) (string, bool) {
+	var uid string
+	switch err := s.db.sql.QueryRow("SELECT user_id FROM device_tokens WHERE token_hash = ?", tokens.Hash(token)).Scan(&uid); err {
+	case nil:
+		return uid, true
+	case sql.ErrNoRows:
+		httpjson.Error(w, http.StatusForbidden, "not a member")
+	default:
+		httpjson.Error(w, http.StatusServiceUnavailable, "db error")
+	}
+	return "", false
 }
 
 // mintOwnToken marks `from` as the saved list's and returns a new token for the
