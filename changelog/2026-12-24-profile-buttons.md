@@ -1,1 +1,1 @@
-🤖 On the web, opening someone's profile shows all its buttons again: message, mute, report and block, and remove for admins.
+🤖 On the web, all the buttons are back on people's profiles: message, mute, report and block, plus remove for admins.
