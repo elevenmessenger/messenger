@@ -161,7 +161,7 @@ const cases = {
     await lockedOn(a, "Use your sign-in phrase", "Other ways to unlock");
     await a.page.click("#locked-link");
     await a.page.waitForSelector("#out-passkey:visible");
-    assert.ok(!(await rows(a)).includes("out-fresh"), "the passkey opens the list somewhere: not the time to start fresh");
+    assert.ok((await rows(a)).includes("out-fresh"), "tried here, so starting fresh is offered (fresh-key.browser.mjs)");
     await a.page.click("#out-back");
     await untouched(a);
     return a;

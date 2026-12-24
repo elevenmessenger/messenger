@@ -4,6 +4,9 @@
 // if it's locked, the passkey's derived key waits in this page's memory until
 // something else opens the list. Quiet: no words, and nothing waits on it.
 //
+// After a fresh start the same key may open the list that was set aside, so it is
+// tried on that too, for as long as home keeps it (homeheld.js).
+//
 // The derived key is never stored and never sent. It is a CryptoKey the browser
 // won't export, and it goes when it's used, at sign-out, or with the page.
 // The rules: passkeyentry.js.
@@ -11,19 +14,21 @@ import { apiJSON, fetchBlob, putBlob } from "/static/backup-core.js";
 import { kekFromPRF, wrapDEK } from "/static/crypto.js";
 import { dekKey, setLivePasskeys, state, vault } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
+import { heldKept } from "/static/lockedout.js";
 import { addPasskeyEntry } from "/static/passkeyentry.js";
 
-const held = new Map(); // credential id -> its derived key
+const held = new Map(); // credential id -> { kek, entry }: its derived key, and whether it's owed an entry
 let last = Promise.resolve();
 
 // passkeyUsed: a ceremony just ran. prf is null for one that can't unlock. Most
-// callers don't wait. Those that say how it went get keySaved's answer.
-export async function passkeyUsed({ credId, prf }) {
+// callers don't wait. Those that say how it went get keySaved's answer. `entry`
+// false: it has one already, right or wrong here, so only an old list is tried.
+export async function passkeyUsed({ credId, prf, entry = true }) {
   if (!prf) return "none";
   const token = state.token;
   try {
     const kek = await kekFromPRF(prf);
-    if (state.token === token) held.set(credId, kek);
+    if (state.token === token) held.set(credId, { kek, entry });
   } catch { return "none"; }
   await saveHeldPasskeys();
   return keySaved(credId);
@@ -33,7 +38,7 @@ export async function passkeyUsed({ credId, prf }) {
 // locked, or home couldn't be reached), or "gone" (it isn't on this account).
 export function keySaved(credId) {
   if (vault && vault.keys[credId]) return "saved";
-  return held.has(credId) ? "waiting" : "gone";
+  return held.get(credId)?.entry ? "waiting" : "gone";
 }
 
 // saveHeldPasskeys runs whenever the list is shown, so a passkey used while it
@@ -55,8 +60,9 @@ async function saveAll() {
     return ids;
   };
   let changed = false;
-  for (const [credId, kek] of [...held]) {
+  for (const [credId, { kek, entry }] of [...held]) {
     if (!here()) return;
+    if (!entry) continue;
     let wrap;
     const unsaved = vault.version === "0";
     if (unsaved) {
@@ -76,7 +82,8 @@ async function saveAll() {
       wrap = r.wrap;
     }
     if (!here()) return;
-    if (!unsaved || !wrap) held.delete(credId);
+    if (!wrap) held.delete(credId); // not on this account
+    else if (!unsaved) held.set(credId, { kek, entry: false });
     if (!wrap || vault.keys[credId]) continue;
     // Only the keys, not the new version: a save already under way sealed the
     // old keys, and under the new version it would drop this entry. Under the
@@ -86,4 +93,10 @@ async function saveAll() {
     changed = true;
   }
   if (changed) verbs.showVaultIfVisible();
+  for (const [credId, { kek, entry }] of [...held]) {
+    if (!here()) return;
+    if (entry) continue;
+    if (heldKept(vault.obj, Date.now())) await (await import("/static/homeheld.js")).withPasskey(credId, kek);
+    if (held.get(credId)?.kek === kek) held.delete(credId);
+  }
 }
