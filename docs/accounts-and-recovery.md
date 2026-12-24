@@ -599,9 +599,17 @@ device stay in the list until the space answers with the ones this person is in
 now. Chats they are no longer in then leave the list. With the same key, that is
 all of them kept; with a new one, only the chats they have been added to since.
 
-Two things are still open. Signing out of an app removes a key that was never
-saved, and nothing says so yet. And a list with two keys to one space holds only
-one of them; keeping both is a later step.
+Signing out of an app removes its keys, and one the list has another key to
+can't be fetched back by signing in again. So the app says which spaces that's
+about before it signs out (`KeysLost.swift`), and the person decides. That
+replaces the usual question. When this device is the only way into the list,
+that comes first and the keys are asked about once the save is done. A key made
+by joining here isn't mentioned, because the save before signing out takes it.
+Nor is a space the list has never had a key to: that save either puts it there
+or says it couldn't.
+
+One thing is still open: a list with two keys to one space holds only one of
+them. Keeping both is a later step.
 
 ## 🤖 Removing a device (it sticks)
 
