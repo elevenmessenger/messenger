@@ -24,6 +24,24 @@ extension HomeSignInModel {
             break
         }
     }
+
+    /// 🤖 The passkey signed them in and didn't open the list (PasskeyOpening).
+    /// Signed in is still signed in: land it like any other sign-in, on this
+    /// phone's own key if it has one, else on the locked screen with the other
+    /// ways in. Someone already signed in keeps that, and is told.
+    @available(iOS 18.0, *)
+    func passkeyDidntOpen(_ opening: PasskeyOpening, _ result: HomeAuth.Result, into app: AppState) async -> Phase {
+        let tried: LockedOut.Tried
+        if case .wrongKey = opening { tried = .wrongKey } else { tried = .noKey }
+        LockedOut.notePasskeyTried(result.credentialID, tried)
+        guard LockedOut.signsIn(over: HomeSessionStore.load(), expired: SealedRecheck.shared.state == .expired) else {
+            readWays() // the button may change
+            // In practice a password manager that answers differently here.
+            return .failed(LockoutCopy.t(tried == .wrongKey ? "locked.iphone.wrongKey" : "locked.why.noKey"))
+        }
+        return await finishAnchor(HomeClient.AnchorFinish(token: result.token, proof: result.proof, created: false),
+                                  method: .passkey, into: app)
+    }
 }
 
 /// Signed in with no key, but home no longer knows the sign-in: nothing that

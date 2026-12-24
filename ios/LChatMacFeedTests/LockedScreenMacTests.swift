@@ -26,6 +26,8 @@ final class LockedScreenMacTests: MacScreenTestCase {
         window?.close()
         (window, app, model) = (nil, nil, nil)
         if Keychain.testItems != nil { HomeSessionStore.clear() }
+        LockedOut.forgetTriedPasskeys()
+        UserDefaults.standard.removeObject(forKey: MacHomeSignIn.lastSignInKey)
     }
 
     // ---- harness ---------------------------------------------------------------
@@ -128,5 +130,75 @@ final class LockedScreenMacTests: MacScreenTestCase {
         await press("Use your sign-in phrase")
         await press("Cancel")
         await check("back", .aqua, buttons: ["Unlock from another device", "Use your phrase or another way"])
+    }
+
+    // ---- signed out, with a passkey that signs in and can't open the list -----------
+
+    /// First run, signed out, holding a made-up passkey (HomeAuth.testAnswer).
+    private func signIn(_ token: String, passkey: String) async throws -> [URL] {
+        try await tearDown()
+        await pause(0.3)
+        var opened: [URL] = []
+        let browser = MacHomeSignIn.openInBrowser
+        MacHomeSignIn.openInBrowser = { opened.append($0) }
+        HomeAuth.testAnswer = "\(token)/\(passkey)/" + String(repeating: "A", count: 43)
+        defer { HomeAuth.testAnswer = nil; MacHomeSignIn.openInBrowser = browser }
+        app = MacAppState()
+        model = MacHomeSignIn()
+        window = NSWindow(contentRect: NSRect(x: -4000, y: 200, width: 720, height: 540),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+        window.title = "Locked screens"
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = NSHostingView(rootView: MacFirstRun(model: model).environmentObject(app)
+            .frame(width: 720, height: 540).background(Color(nsColor: .windowBackgroundColor)))
+        window.orderBack(nil)
+        await see("Welcome to Eleven")
+        await model.signIn(into: app)
+        return opened
+    }
+
+    func testAPasskeyWithNoKeyToTheListSignsInAndShowsTheLock() async throws {
+        let opened = try await signIn("both.wait", passkey: "credBBBBBBBBBBBBBBBB")
+        await see("Your saved key signs you in, but it can’t open your spaces yet.")
+        await check("passkey-no-key", .aqua, buttons: ["Unlock from another device", "Use your phrase or another way"])
+        XCTAssertEqual(opened, [], "the browser can't open it either")
+    }
+
+    func testAPasskeyWhoseKeyDoesntOpenHereSignsInAndTriesTheBrowser() async throws {
+        let opened = try await signIn("key.wait", passkey: "credAAAAAAAAAAAAAAAA")
+        XCTAssertEqual(opened.map(\.path), ["/restore"])
+        XCTAssertTrue(model.sessionExists, "signed in, whatever the browser does")
+        await see("Carry on in your browser, or choose another way.")
+        await check("passkey-wrong-key", .aqua, buttons: ["Unlock from another device", "Use your phrase or another way"])
+        await press("Use your phrase or another way")
+        await see("Use your saved key")
+        await see("It didn’t open them here. Try it where you saved it.")
+        picture("passkey-tried-sheet-light")
+        // Every key was tried, so starting fresh is offered, saying to look there
+        // first. Return must not start it.
+        await press("Start fresh")
+        await see("If you can get to that browser or app, try there first.")
+        picture("fresh-tried-light")
+        for key in [keyDown("\r", 36), keyDown("\u{3}", 76)] { // Return and Enter
+            window.attachedSheet?.performKeyEquivalent(with: key)
+            window.attachedSheet?.sendEvent(key)
+        }
+        await pause(0.6)
+        XCTAssertNil(window.attachedSheet?.attachedSheet, "Return doesn't open the phrase card")
+        await see("Start fresh?")
+        await press("Not now")
+        await see("Use your saved key")
+    }
+
+    /// Started fresh somewhere else. The key opens the old list home still holds, so
+    /// once the new one is unlocked its spaces are here too.
+    func testAfterAFreshStartTheKeyBringsTheOldSpacesBack() async throws {
+        HeldList.watch { [weak self] in _ = self?.app?.applyVault($0.servers, removed: $0.removed) }
+        _ = try await signIn("fresh.wait", passkey: "credAAAAAAAAAAAAAAAA")
+        await see("Your saved key signs you in, but it can’t open your spaces yet.")
+        try await model.unlockWithPhrase("correct-horse-battery-staple-orbit-velvet-lantern", into: app)
+        for _ in 0..<80 where app.instances.count < 2 { await pause(0.1) }
+        XCTAssertEqual(Set(app.instances.map(\.groupName)), ["Book club", "The Commons"])
     }
 }

@@ -55,6 +55,10 @@ export const LOCKOUT_COPY = {
   // instead of locked.line, once a saved key was used here and didn’t open them
   "locked.why.wrongKey": "Your saved key can’t open your spaces here. It should still work where you saved it.",
   "locked.why.noKey": "Your saved key signs you in, but it can’t open your spaces yet. Unlock them another way.",
+  // the apps only: a key picked while already signed in on an iPhone, and a Mac
+  // whose sign-in has moved to the browser
+  "locked.iphone.wrongKey": "That key can’t open your spaces here. If you have one in Apple Passwords, try that one.",
+  "mac.browser": "Carry on in your browser, or choose another way.",
   "ways.title": "Other ways in",
   "ways.sub.phrase": "Your spaces are locked with your phrase. We never keep a copy, so we can’t unlock them for you.",
   "ways.unlock": "Unlock your spaces",

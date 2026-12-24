@@ -301,6 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                                queue: .main) { _ in
             MainActor.assumeIsolated { MacApprovals.refresh() }
         }
+        HeldList.watch { [weak self] in _ = self?.appState?.applyVault($0.servers, removed: $0.removed) } // 🤖
         // "cmd and plus": the View menu's ⌘+ equivalent strictly needs the
         // shifted key (⌘⇧=), but people press ⌘= and expect bigger text —
         // Messages and Safari both accept it, so map it here. (⌘− needs no

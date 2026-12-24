@@ -24,6 +24,8 @@ public final class HomeDevicesModel: ObservableObject {
     @Published public private(set) var canMakePhrase = false
     @Published public private(set) var loading = false
     @Published public private(set) var busyID: String?
+    /// 🤖 Said under the saved keys: "Fix this" worked.
+    @Published public private(set) var keyStatus: String?
     /// The inline result line, and whether it's an error.
     @Published public private(set) var status: String?
     @Published public private(set) var statusIsError = false
@@ -90,6 +92,15 @@ public final class HomeDevicesModel: ObservableObject {
         }
         await load()
     }
+
+    /// 🤖 "Fix this" worked: the row and the line under the keys say so at once,
+    /// without waiting for the list to be read again.
+    func keyFixed(_ id: String) {
+        passwordManager = passwordManager.map { $0.id == id ? .init(id: id, label: $0.label, opens: true) : $0 }
+        keyStatus = LockoutCopy.t("keyfix.done")
+        AccessibilityNotification.Announcement(LockoutCopy.t("keyfix.done")).post()
+    }
+    func clearKeyStatus() { keyStatus = nil }
 
     /// A success line after a sheet closes ("Your phrase is saved.").
     public func flash(_ s: String) { say(s, error: false) }

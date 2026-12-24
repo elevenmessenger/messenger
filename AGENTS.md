@@ -311,6 +311,8 @@ Frontend module layout:
   on the page gets its own key to the saved list if it has none (rules pure and
   tested), at once or when the list next opens. Its derived key stays in memory.
   `homekeyfix.js` (lazy): the step behind "Fix this" on one that still has none.
+  Natively, one that can't open the list: `PasskeyOpening.swift`; and "Fix this":
+  `PasskeyEntry.swift` (the rules) + `KeyFixView.swift` (the step).
 - 🤖 `home/web/static/lockedscreen.js` — the locked list as one message, one
   button and one quiet link, and what the sheet behind the link lists (pure,
   tested; `homedevices.js` paints it). Natively `LockedScreen.swift` +
@@ -321,7 +323,7 @@ Frontend module layout:
   its keyboard rules).
 - 🤖 `home/web/static/heldlist.js` + `homeheld.js` — after Start fresh, the old
   list's spaces coming back for 30 days: by this browser's own key, or a saved key
-  that opens it (rules pure and tested; lazy).
+  that opens it (rules pure and tested; lazy). Natively `HeldList.swift`.
 - 🤖 `home/web/static/lockedout.js` + `homelockedout.js` — "Other ways in"
   and Start fresh: what is offered to someone locked out
   (pure, tested), and the screens (lazy). Server: `home/startfresh.go`,

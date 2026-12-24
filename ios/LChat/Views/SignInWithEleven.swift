@@ -231,11 +231,6 @@ final class HomeSignInModel: ObservableObject {
             // debugging round on the very first device run.
             phase = e.code == .canceled ? .idle
                 : .failed("\(e.localizedDescription) (AS \(e.code.rawValue))")
-        } catch is CryptoKitError {
-            // The ceremony ran but the PRF-derived key didn't open the vault —
-            // in practice a third-party provider (1Password) answered with a
-            // different passkey, or returned a PRF the DEK wasn't wrapped for.
-            phase = .failed("That sign-in couldn't unlock your spaces. If you're offered a choice, pick the Apple Passwords option (Face ID).")
         } catch {
             phase = .failed((error as? HomeClientError).map(Self.message) ?? error.localizedDescription)
         }
@@ -525,8 +520,8 @@ final class HomeSignInModel: ObservableObject {
     /// save writes the vault, wrapped to this device); a vault this device
     /// already has a wrap in opens silently; any other vault lands sealed,
     /// with approve-from-a-device (or a passkey) as the unlock.
-    private func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod,
-                              into app: AppState) async -> Phase {
+    func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod,
+                      into app: AppState) async -> Phase {
         HomeCeremonyProof.note(fin.proof) // 🤖 kept for adding a way in (a phrase)
         // 🤖 Signed in either way. A look that failed isn't a locked account:
         // SealedRecheck has the unlock screen say so and offer to try again.
@@ -585,17 +580,16 @@ final class HomeSignInModel: ObservableObject {
                               dek: sealed.dek), method: .passkey)
             return app.instances.isEmpty ? .emptyBackup : .backedUp(app.instances.count)
         }
-        guard let opened = try HomeVault.open(fetch.bytes,
-                                              credentialID: result.credentialID,
-                                              prf: result.prf) else {
-            return .failed("That sign-in doesn't unlock these spaces.")
+        let opening = try HomeVault.openWithPasskey(fetch.bytes, credentialID: result.credentialID, prf: result.prf)
+        guard case .opened(let contents, let dek) = opening else {
+            return await passkeyDidntOpen(opening, result, into: app)
         }
         // Keep the session (link token + DEK, Keychain) so stars/reorders sync
         // to home from now on without another Face ID. The PRF output itself is
         // NOT stored — the DEK is all sync needs.
         adopt(HomeSession(token: result.token, credentialID: result.credentialID,
-                          dek: opened.dek), method: .passkey)
-        return mergeVault(opened.contents, into: app)
+                          dek: dek), method: .passkey)
+        return mergeVault(contents, into: app)
     }
 
     /// An OPENED vault landing on this device — the vault-wins merge every

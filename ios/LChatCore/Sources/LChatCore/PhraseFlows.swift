@@ -524,6 +524,11 @@ public struct WaysToUnlockView: View {
     let onSignOutHere: () -> Void
     @State private var confirming: HomeDeviceRemoval.Row?
     @State private var making: PhraseMakeSheet.Mode?
+    /// 🤖 The saved key being fixed, and how that ended: what comes next waits
+    /// for the sheet to go, since two can't be up at once.
+    @State private var fixing: HomeSync.PasswordManagerKey?
+    @State private var fixed: (id: String, result: KeyFixView.Result)?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var removingPhrase = false
     @State private var confirmForRemove = false
     @StateObject private var removeConfirm: PhraseConfirmModel
@@ -561,18 +566,11 @@ public struct WaysToUnlockView: View {
             }
 
             if !model.passwordManager.isEmpty {
-                Section(PhraseCopy.t("manage.pm")) {
-                    ForEach(model.passwordManager) { key in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(key.label).fontWeight(.semibold)
-                            Label(PhraseCopy.t(key.opens ? "manage.pm.opens" : "manage.pm.signsOnly"),
-                                  systemImage: key.opens ? "checkmark.circle.fill" : "info.circle")
-                                .font(.caption)
-                                .foregroundStyle(key.opens ? Color.green : Color.secondary)
-                        }
-                        .accessibilityElement(children: .combine)
-                        .padding(.vertical, 2)
-                    }
+                Section {
+                    ForEach(model.passwordManager) { keyRow($0) }
+                    if let line = model.keyStatus { PhraseStatusLine(kind: .ok, text: line) }
+                } header: {
+                    Text(PhraseCopy.t("manage.pm"))
                 }
             }
 
@@ -629,6 +627,12 @@ public struct WaysToUnlockView: View {
                 Task { await model.load() }
             }
         }
+        .sheet(item: $fixing, onDismiss: afterFix) { key in
+            KeyFixView(credentialID: key.id, anchor: { doors.passkeyAnchor?() }, canMakePhrase: model.canMakePhrase) {
+                fixed = (key.id, $0)
+                fixing = nil
+            }
+        }
         .sheet(isPresented: $confirmForRemove, onDismiss: { removeConfirm.onConfirmed = {} }) {
             confirmSheet
         }
@@ -637,6 +641,57 @@ public struct WaysToUnlockView: View {
     private struct MakeItem: Identifiable {
         let mode: PhraseMakeSheet.Mode
         var id: String { "\(mode)" }
+    }
+
+    /// 🤖 A saved key, and "Fix this" on one that only signs in: while the
+    /// spaces are open here is the only time it can be (mockup 13).
+    @ViewBuilder private func keyRow(_ key: HomeSync.PasswordManagerKey) -> some View {
+        let words = VStack(alignment: .leading, spacing: 3) {
+            Text(key.label).fontWeight(.semibold)
+            Label(PhraseCopy.t(key.opens ? "manage.pm.opens" : "manage.pm.signsOnly"),
+                  systemImage: key.opens ? "checkmark.circle.fill" : "info.circle")
+                .font(.caption)
+                .foregroundStyle(key.opens ? Color.green : Color.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+        layout {
+            words
+            if !key.opens, model.canMakePhrase, SavedKey.canAsk {
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+                Button {
+                    model.clearKeyStatus()
+                    fixing = key
+                } label: {
+                    Text(LockoutCopy.t("keyfix.button"))
+                        #if os(iOS)
+                        .foregroundStyle(ReadableColor.accentText)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        #endif
+                }
+                #if os(iOS)
+                .buttonStyle(.borderless)
+                #endif
+                .accessibilityLabel(LockoutCopy.t("keyfix.button.label", ["name": key.label]))
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func afterFix() {
+        guard let (id, result) = fixed else { return }
+        fixed = nil
+        switch result {
+        case .notNow: return
+        case .makePhrase:
+            making = model.hasPhrase ? .replace : .make
+            return
+        case .opens: model.keyFixed(id)
+        case .gone: break // taken off the account, and the list will say so
+        }
+        Task { await model.load() }
     }
 
     private var phraseLine: String {

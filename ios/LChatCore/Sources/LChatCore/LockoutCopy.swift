@@ -47,6 +47,8 @@ public enum LockoutCopy {
         "locked.phrase": "Use your phrase or another way",
         "locked.why.wrongKey": "Your saved key can’t open your spaces here. It should still work where you saved it.",
         "locked.why.noKey": "Your saved key signs you in, but it can’t open your spaces yet. Unlock them another way.",
+        "locked.iphone.wrongKey": "That key can’t open your spaces here. If you have one in Apple Passwords, try that one.",
+        "mac.browser": "Carry on in your browser, or choose another way.",
         "ways.title": "Other ways in",
         "ways.sub.phrase": "Your spaces are locked with your phrase. We never keep a copy, so we can’t unlock them for you.",
         "ways.unlock": "Unlock your spaces",

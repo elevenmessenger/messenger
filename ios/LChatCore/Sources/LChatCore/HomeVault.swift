@@ -168,21 +168,7 @@ public struct HomeVault {
         return out
     }
 
-    // ---- open a fetched blob with a PRF output ------------------------------
-
-    /// Decrypt a fetched envelope: find our credential's wrapped DEK, unwrap it
-    /// with the PRF-derived KEK, open the blob. Returns nil if this passkey
-    /// isn't one of the backup's keys.
-    public static func open(_ bytes: Data, credentialID: String, prf: Data)
-        throws -> (contents: Contents, dek: SymmetricKey)? {
-        let (keys, _) = try HomeCrypto.unpack(bytes)
-        guard let wrapped = keys[credentialID] else { return nil }
-        let kek = HomeCrypto.kekFromPRF(prf)
-        let dek = try HomeCrypto.unwrapDEK(wrapped, kek: kek)
-        let (objJSON, _) = try HomeCrypto.openBlob(bytes, dek: dek)
-        let contents = try JSONDecoder().decode(Contents.self, from: objJSON)
-        return (contents, dek)
-    }
+    // ---- open a fetched blob (with a passkey's PRF output: PasskeyOpening) ----
 
     /// Open a fetched envelope with an already-unwrapped DEK (a persisted home
     /// session) — no passkey ceremony needed for routine sync reads.

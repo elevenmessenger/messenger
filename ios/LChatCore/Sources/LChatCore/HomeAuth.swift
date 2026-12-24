@@ -39,7 +39,22 @@ public final class HomeAuth: NSObject {
 
     // ---- sign in (discoverable assertion) -----------------------------------
 
+    #if DEBUG
+    /// 🤖 A made-up passkey's answer, for the tests that sign in with one that
+    /// can't open the list (`./tools/dev test locked`): "token/credential/prf".
+    /// Never against the real home.
+    nonisolated(unsafe) static var testAnswer = ProcessInfo.processInfo.environment["LCHAT_TEST_PASSKEY"]
+    fileprivate static func answerForTest() -> Result? {
+        guard HomeBase.url != HomeBase.production, let parts = testAnswer?.split(separator: "/", omittingEmptySubsequences: false).map(String.init),
+              parts.count == 3, let prf = Data(base64urlEncoded: parts[2]) else { return nil }
+        return Result(token: parts[0], proof: nil, credentialID: parts[1], prf: prf)
+    }
+    #endif
+
     public func signIn() async throws -> Result {
+        #if DEBUG
+        if let made = Self.answerForTest() { return made }
+        #endif
         let begin = try await client.loginBegin()
         guard let challenge = Data(base64urlEncoded: begin.options.publicKey.challenge) else {
             throw HomeAuthError.badOptions
@@ -102,7 +117,9 @@ public final class HomeAuth: NSObject {
                       credentialID: fin.credential_id, prf: prf)
     }
 
-    private func prfViaAssertion(credentialID: Data) async throws -> Data? {
+    /// One use of a saved key that signs nobody in: a challenge made here, that
+    /// home never sees. nil: it can't unlock.
+    fileprivate func prfViaAssertion(credentialID: Data) async throws -> Data? {
         let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpID)
         var localChallenge = Data(count: 32)
         localChallenge.withUnsafeMutableBytes { _ = SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
@@ -177,6 +194,47 @@ extension HomeAuth: ASAuthorizationControllerDelegate, ASAuthorizationController
 
     public func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
         anchor
+    }
+}
+
+/// 🤖 One saved key, asked for what it derives here ("Fix this", KeyFixView).
+enum SavedKey {
+    /// Whether this app may ask at all. A Mac app may only when it's signed for
+    /// our web address, and the one people download isn't yet (AS 1004): its
+    /// sign-in goes through the browser instead.
+    static var canAsk: Bool {
+        guard #available(iOS 18.0, macOS 15.0, *) else { return false }
+        #if DEBUG
+        if HomeAuth.testAnswer != nil { return true }
+        #endif
+        return signedForIt
+    }
+    private static let signedForIt: Bool = {
+        #if os(macOS)
+        guard let task = SecTaskCreateFromSelf(nil),
+              let domains = SecTaskCopyValueForEntitlement(task, "com.apple.developer.associated-domains" as CFString, nil) as? [String]
+        else { return false }
+        return domains.contains { $0.hasPrefix("webcredentials:") }
+        #else
+        return true
+        #endif
+    }()
+
+    /// What it derives, nil for one that can't unlock. Putting the sheet away
+    /// is a CancellationError.
+    @MainActor
+    static func answer(credentialID: String, anchor: HomeAuthAnchor?) async throws -> Data? {
+        guard #available(iOS 18.0, macOS 15.0, *), let anchor, let id = Data(base64urlEncoded: credentialID) else {
+            throw HomeAuthError.badOptions
+        }
+        #if DEBUG
+        if let made = HomeAuth.answerForTest() { return made.prf.isEmpty ? nil : made.prf }
+        #endif
+        do {
+            return try await HomeAuth(anchor: anchor).prfViaAssertion(credentialID: id)
+        } catch let e as ASAuthorizationError where e.code == .canceled {
+            throw CancellationError()
+        }
     }
 }
 
