@@ -1,1 +1,1 @@
-🤖 On the web, opening a link to a message takes you to that message again.
+🤖 Links made with Copy link now open the right message on the web.
