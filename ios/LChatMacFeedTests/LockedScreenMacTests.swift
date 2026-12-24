@@ -86,7 +86,7 @@ final class LockedScreenMacTests: MacScreenTestCase {
         await check("locked-phrase", look, buttons: ["Use your sign-in phrase", "I’ve lost my phrase"])
         await press("I’ve lost my phrase")
         await press("Start fresh")
-        await see("The ones on this Mac are saved again for you.")
+        await see("the ones on this Mac will be added to your new list.")
         await check("fresh", look, buttons: ["Start fresh", "Not now", "Close"])
         try await open("device.no", look)
         await check("locked-device", look, buttons: ["Unlock from another device", "I don’t have another device"])

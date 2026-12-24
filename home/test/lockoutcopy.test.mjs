@@ -30,7 +30,7 @@ for (const line of src.slice(begin, end).split("\n").slice(1)) {
 // The one that doesn't match, and what the apps say. An app saves the spaces it
 // holds by itself, so the web's words are wrong there.
 const APART = {
-  "fresh.1": "Your current spaces stay as they are. The ones on this {device} are saved again for you. If you’re signed in to others in a browser, you can save those again there. You rejoin the rest with a new invite.",
+  "fresh.1": "Your spaces won’t be deleted, and the ones on this {device} will be added to your new list. If you’re signed in to others in a browser, open them there and save them to your Eleven account. For the rest, you’ll need a new invite.",
 };
 for (const [id, words] of Object.entries(APART)) assert.notEqual(LOCKOUT_COPY[id], words, id + " is the same everywhere, so take it out of APART");
 assert.deepEqual(native, { ...LOCKOUT_COPY, ...APART });

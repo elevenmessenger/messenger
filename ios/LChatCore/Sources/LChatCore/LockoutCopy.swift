@@ -84,7 +84,7 @@ public enum LockoutCopy {
         "ways.addedNotYet": "The key is added, but it can’t open your spaces yet. Go back to your spaces and we’ll try again.",
         "fresh.title": "Start fresh?",
         "fresh.sub": "You’ll set up new keys and keep your account. Here’s what happens:",
-        "fresh.1": "Your current spaces stay as they are. The ones on this {device} are saved again for you. If you’re signed in to others in a browser, you can save those again there. You rejoin the rest with a new invite.",
+        "fresh.1": "Your spaces won’t be deleted, and the ones on this {device} will be added to your new list. If you’re signed in to others in a browser, open them there and save them to your Eleven account. For the rest, you’ll need a new invite.",
         "fresh.2": "The old locked list is kept for 30 days. If your other device turns up, you can still open it from there.",
         "fresh.3": "You make a phrase now, so this can’t happen again.",
         "fresh.key": "Your saved key may still open your spaces where you saved it. If you can get to that browser or app, try there first.",

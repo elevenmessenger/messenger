@@ -35,7 +35,7 @@ final class LockedScreenUITests: FakeHomeTestCase {
         try check("sheet-phrase", buttons: ["Close", "Ask someone to re-invite you", "Add from a link",
                                             "Start fresh", "Use a different account", "Copy code"])
         button("Start fresh").tap()
-        see("The ones on this iPhone are saved again for you.")
+        see("the ones on this iPhone will be added to your new list.")
         try check("fresh", buttons: ["Close", "Start fresh", "Not now"], behind: ["Use your sign-in phrase", "I’ve lost my phrase"])
 
         launch("both.codes")
