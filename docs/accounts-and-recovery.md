@@ -566,6 +566,26 @@ stays as the fallback for everything.
   holds. None of it opens anything. The relay, as before, sees a device
   token and a fixed banner per push (`docs/push-relay.md`).
 
+## 🤖 Two keys to one space (the apps)
+
+Someone who joins a space again gets a new key, and another of their devices may
+still hold the old one. The apps used to write their own key over the saved
+list's whenever they saved anything, so a star on a phone could put the old key
+back. The rule now (`SpaceKeys.swift`): a device replaces a saved key only when
+the person joined the space on that device, that key hasn't been saved yet, and
+the list still holds the key it held then. Otherwise the list keeps its key and
+the device keeps its own, so nothing is lost by guessing. The Mac, which takes
+the list's key when it refreshes, never does so over a key it hasn't saved.
+
+With the same key on both sides, each device keeps its own token. The Mac used
+to take the list's, which is usually another device's, so signing out there
+ended the Mac's session. If the space turns a device's token away (403), the
+list's takes its place and the dead one is never saved.
+
+Two things are still open. Signing out of an app removes a key that was never
+saved, and nothing says so yet. And a list with two keys to one space holds only
+one of them; keeping both is a later step.
+
 ## 🤖 Removing a device (it sticks)
 
 **Decision (Paul, 2026-10-03, option B):** removing a device from *Your

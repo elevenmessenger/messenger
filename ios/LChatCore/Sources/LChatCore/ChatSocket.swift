@@ -48,6 +48,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
     public static var appIsActive: () -> Bool = { true }
 
     private let url: URL
+    private let token: String
     private let origin: String
     // The space's host, for the ledger: which space a reconnect belongs to.
     // Never the URL itself (its query carries the device token).
@@ -81,6 +82,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         comps.queryItems = [URLQueryItem(name: "token", value: token)]
         guard let url = comps.url else { return nil }
         self.url = url
+        self.token = token
         var o = "\(baseURL.scheme ?? "https")://\(baseURL.host ?? "")"
         if let port = baseURL.port { o += ":\(port)" }
         self.origin = o
@@ -242,6 +244,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
                     // gone) — reconnect with backoff and let the consumer refetch
                     // what it missed.
                     self.failures += 1
+                    if failure == "http 403" { SpaceKeys.refuse(self.token) } // 🤖 the saved list may hold a live one
                     Perf.event("socket.reconnect", detail: "\(self.host) \(failure)")
                     self.onStatus?("reconnecting…")
                     let delay = Self.retryDelay(afterFailures: self.failures)

@@ -15,9 +15,9 @@ import Foundation
 // - PULL (sign-in): the vault wins — its membership, order and stars are applied
 //   to the device; device-only servers are kept, tailed, and pushed back up.
 // - PUSH (any local change): the device's list wins for the servers it knows —
-//   order, stars, names, credentials are upserted; vault-only entries (spaces
-//   saved on another device or by URL alone) are preserved, tailed in their
-//   relative order. Optimistic concurrency: one refetch+reapply on a 409.
+//   order, stars and names are upserted, and credentials by SpaceKeys' rule;
+//   vault-only entries (spaces saved on another device or by URL alone) are
+//   preserved, tailed in their relative order. Optimistic concurrency: one refetch+reapply on a 409.
 // - Nothing is ever deleted from the vault by sync. Removing a space from the
 //   backup is an explicit act on the home page, not a side effect of removing
 //   it from one device.
@@ -201,6 +201,7 @@ public enum HomeSync {
                                               client: client) {
                 case .landed:
                     markWritten(session)
+                    SpaceKeys.update { k in instances.forEach { if !$0.userPriv.isEmpty { k.saw($0.userPub, at: $0.origin) } } }
                     WayIn.owe() // one device's key is now all there is
                     return .landed
                 case .raced:
@@ -225,13 +226,14 @@ public enum HomeSync {
                 return .signedOut
             }
 
-            let patched = patchedVault(obj, instances: instances)
+            let patched = patchedVault(obj, instances: instances, keys: SpaceKeys.load())
             guard let sealed = try? HomeVault.sealRawObject(patched, existingEnvelope: fetch.bytes,
                                                             dek: dek)
             else { return .failed }
             if let _ = try? await client.putBlob(token: session.token, bytes: sealed,
                                                  ifMatch: fetch.version) {
                 if addsASpace(before: obj, after: patched) { WayIn.owe() }
+                SpaceKeys.update { k in savedKeys(patched).forEach { k.saw($0.pub, at: $0.url) } }
                 return .landed
             }
             // nil = 409 (someone else wrote meanwhile) → loop refetches + reapplies.
@@ -248,10 +250,20 @@ public enum HomeSync {
         return !urls(after).subtracting(urls(before)).isEmpty
     }
 
+    /// The key saved for each space, for SpaceKeys to remember.
+    static func savedKeys(_ obj: [String: Any]) -> [(url: String, pub: String)] {
+        ((obj["servers"] as? [[String: Any]]) ?? []).compactMap { e in
+            guard let url = e["url"] as? String, let c = e["credentials"] as? [String: Any],
+                  let pub = c["userPub"] as? String, let priv = c["userPriv"] as? String, !priv.isEmpty else { return nil }
+            return (url, pub)
+        }
+    }
+
     /// The pure patch step of push — the device's list upserted into the raw
     /// vault object. Split from the network loop so the merge rules (unknown-
     /// field round-trip, tombstone skip/clear) are unit-testable.
-    static func patchedVault(_ obj: [String: Any], instances: [SavedInstance]) -> [String: Any] {
+    static func patchedVault(_ obj: [String: Any], instances: [SavedInstance],
+                             keys: SpaceKeys = SpaceKeys()) -> [String: Any] {
         var obj = obj
         let existing = (obj["servers"] as? [[String: Any]]) ?? []
         var byUrl: [String: [String: Any]] = [:]
@@ -295,9 +307,10 @@ public enum HomeSync {
             if inst.isArchived { e["archived"] = true } else { e.removeValue(forKey: "archived") }
             var creds = (e["credentials"] as? [String: Any]) ?? [:]
             // 🤖 A copy without a key never replaces one that has it (the web's
-            // rule too: home/web/static/savedmerge.js).
+            // rule too: home/web/static/savedmerge.js), and a different key only
+            // replaces the saved one when it's known to be newer (SpaceKeys).
             let hasKey = !inst.deviceToken.isEmpty && !inst.userPriv.isEmpty
-            if hasKey || creds.isEmpty {
+            if creds.isEmpty || (hasKey && keys.replaces(creds, with: inst)) {
                 PQSeedCarry.patch(&creds, with: inst) // before the identity fields change
                 creds["token"] = inst.deviceToken
                 creds["userPub"] = inst.userPub

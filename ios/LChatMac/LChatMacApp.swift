@@ -781,6 +781,7 @@ final class MacAppState: ObservableObject {
     /// the merged state (the iOS data-loss lesson).
     func applyVault(_ servers: [HomeVault.Server], removed: [HomeVault.Tombstone]? = nil) -> Int {
         dropTombstoned(removed)
+        let keys = SpaceKeys.update { $0.saw(servers) }
         var added = 0
         for s in servers {
             guard let creds = s.credentials else { continue }   // bookmark entry
@@ -796,7 +797,7 @@ final class MacAppState: ObservableObject {
                                      archived: s.isArchived ? true : nil, userPqPriv: creds.userPqPriv)
             if let i = instances.firstIndex(where: { $0.origin == s.url }) {
                 inst.myUserId = instances[i].myUserId
-                inst = inst.keepingSeed(from: instances[i]) // an older vault copy keeps ours
+                inst = keys.landing(inst, on: instances[i]) // never drops a key that was never saved
                 if inst.groupName.isEmpty { inst.groupName = instances[i].groupName }
                 inst.addedAt = instances[i].addedAt
                 instances[i] = inst
@@ -829,6 +830,7 @@ final class MacAppState: ObservableObject {
     /// the SavedInstance, ensure a rail entry, select it, and push the vault —
     /// applyVault's one-server sibling for a space born on this Mac.
     func addInstance(_ inst: SavedInstance) {
+        SpaceKeys.update { $0.joined(inst) }
         if let i = instances.firstIndex(where: { $0.origin == inst.origin }) {
             instances[i] = inst
         } else {
