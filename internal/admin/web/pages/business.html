@@ -1,0 +1,5 @@
+{{template "top" .}}<header rst-page-header><div rst-page-header-titles><h1>Business</h1></div></header>
+{{template "stale" .Stale}}{{template "tiles" .Data.Tiles}}
+<div rst-box-head><h2>Income by plan</h2></div>
+<div rst-card rst-table-scroll tabindex="0" role="region" aria-label="Income by plan"><table rst-table><thead><tr><th scope="col">Plan</th><th scope="col" rst-num>Teams</th><th scope="col" rst-num class="rst-m-hide">People</th><th scope="col" rst-num>Monthly income</th></tr></thead>
+<tbody>{{range .Data.Plans}}<tr><th scope="row">{{.Name}}</th><td rst-num>{{num .Teams}}</td><td rst-num class="rst-m-hide">{{num .People}}</td><td rst-num>{{euro .Income}}</td></tr>{{end}}</tbody></table></div>{{template "bottom" .}}

@@ -61,6 +61,9 @@ ops — the operator command surface
   ./deploy/ops homesupport <status|configure|account <code>> [--rotate]
                                         space invites: links that let a brand-new person
                                         create a space (configure/mint: own terminal)
+  ./deploy/ops admin   <status|setup|link <email>> [--operators "…"] [--reply-to addr] [--apply]
+                                        the operators' site: set it up (dry run until --apply), and
+                                        make a link that sets up a device (own terminal)
   ./deploy/ops drain   <box> [--apply]  take a router box out of the mesh cleanly (dry run until --apply)
   ./deploy/ops router  restart <box> [--update] [--apply]
                                         graceful router restart (+ update pass), then check every space answers
@@ -116,6 +119,7 @@ case "$verb" in
   cloud)   exec "$here/ops-cloud.sh"   "$@" ;;
   spaceinvite) exec "$here/ops-spaceinvite.sh" "$@" ;;
   homesupport) exec "$here/ops-homesupport.sh" "$@" ;;
+  admin)   exec "$here/ops-admin.sh"   "$@" ;;
   drain)   exec "$here/ops-drain.sh"   "$@" ;;
   router)  exec "$here/ops-router.sh"  "$@" ;;
   retire)  exec "$here/ops-retire.sh"  "$@" ;;

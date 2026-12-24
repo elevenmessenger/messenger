@@ -391,9 +391,13 @@ export function render(state, el, ctx) {
   sealDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 8px";
   sealDesc.textContent =
     "Normally the space's name, photo, and description sit on the server so invite pages can show them. " +
+    // 🤖 Only a space Eleven hosts tells the cloud its name (spacestats.go,
+    // the same flag); on anyone else's server this would be untrue.
+    (window.__entitlement
+      ? "Eleven's team can also see the name in their list of spaces, unless it's sealed. "
+      : "") +
     "Sealing locks them in a box only your invite links can open — the people who run the server are never sent a key. " +
-    "Messages and photos people share are always locked, either way. " +
-    "For now the iPhone and Mac apps can't open the box yet, so they show a generic name and no photo while sealed.";
+    "Messages and photos people share are always locked, either way.";
   sealSec.appendChild(sealDesc);
   const sealCheck = switchRow(sealSec, "Seal the space's name and photo");
   const sealStatus = statusLine(sealSec);

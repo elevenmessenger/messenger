@@ -400,7 +400,7 @@ func TestFinishRejectsUnknownSession(t *testing.T) {
 func TestBeginEndpointsRateLimit(t *testing.T) {
 	ts, _ := newTestServer(t)
 	limited := false
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 2*visitorBurst; i++ {
 		r := do(t, "POST", ts.URL+"/api/register/begin", "", nil, nil)
 		if r.StatusCode == http.StatusTooManyRequests {
 			limited = true
@@ -408,7 +408,7 @@ func TestBeginEndpointsRateLimit(t *testing.T) {
 		}
 	}
 	if !limited {
-		t.Fatalf("register/begin never rate-limited after 30 rapid requests")
+		t.Fatalf("register/begin never rate-limited after %d rapid requests", 2*visitorBurst)
 	}
 	// The bucket is shared per IP across both ceremony begin endpoints.
 	if r := do(t, "POST", ts.URL+"/api/login/begin", "", nil, nil); r.StatusCode != http.StatusTooManyRequests {

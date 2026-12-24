@@ -15,13 +15,17 @@ public enum LockedOut {
     public struct Ways: Equatable, Sendable {
         public var phrase = false
         public var passkey = false
+        /// 🤖 Some device still holds a key to the list.
+        public var device = false
         public var fresh = false
         /// A phrase is the only thing that opens the list, so someone who has
         /// lost theirs can say so and start fresh too.
         public var lost = false
-        public init(phrase: Bool = false, passkey: Bool = false, fresh: Bool = false, lost: Bool = false) {
+        public init(phrase: Bool = false, passkey: Bool = false, device: Bool = false, fresh: Bool = false,
+                    lost: Bool = false) {
             self.phrase = phrase
             self.passkey = passkey
+            self.device = device
             self.fresh = fresh
             self.lost = lost
         }
@@ -39,16 +43,27 @@ public enum LockedOut {
         let nothingElse = !HomeDeviceKey.hasWayInBeyondDevices(rest, livePasskeys: live)
         return Ways(phrase: phrase,
                     passkey: rest.keys.contains { HomeDeviceKey.kind(of: $0) == .passkey && live.contains($0) },
+                    device: rest.keys.contains { HomeDeviceKey.kind(of: $0) == .device },
                     fresh: !phrase && nothingElse, lost: phrase && nothingElse)
     }
 
-    /// The ways left and the support code ("" = home didn't say).
-    public static func look(client: HomeClient = HomeClient()) async -> (ways: Ways, code: String) {
-        guard let token = HomeSessionStore.load()?.token else { return (Ways(), "") }
+    /// The ways left and the support code ("" = home didn't say). Ways that
+    /// came back empty mean the read failed, or a key this app is too old to
+    /// know: never "there is no way in".
+    public struct Look: Equatable, Sendable {
+        public var ways: Ways
+        public var code: String
+        public init(ways: Ways = Ways(), code: String = "") {
+            self.ways = ways
+            self.code = code
+        }
+    }
+
+    public static func look(token: String, client: HomeClient = HomeClient()) async -> Look {
         async let listing = try? client.account(token: token)
         let keys = (try? await client.fetchBlob(token: token)).flatMap { try? HomeCrypto.unpack($0.bytes).keys }
         let account = await listing
-        return (waysBack(keys: keys, anchors: account?.anchors), account?.code ?? "")
+        return Look(ways: waysBack(keys: keys, anchors: account?.anchors), code: account?.code ?? "")
     }
 
     // ---- what this device remembers about it -----------------------------------

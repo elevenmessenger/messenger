@@ -57,6 +57,20 @@ final class AppState: ObservableObject {
     init() {
         instances = InstancesStore.load()
         #if DEBUG
+        // 🤖 A sign-in with no key, straight onto the locked screen
+        // (LockedScreenUITests), or with a made-up one, to approve another
+        // device (ApprovalSheetUITests). Never against the real home.
+        if HomeBase.url != HomeBase.production,
+           let token = ProcessInfo.processInfo.environment["LCHAT_TEST_HOME_TOKEN"], !token.isEmpty {
+            let key = (ProcessInfo.processInfo.environment["LCHAT_TEST_HOME_KEY"]).flatMap { Data(base64urlEncoded: $0) }
+            HomeSessionStore.save(key.map { HomeSession(token: token, credentialID: "x", dek: .init(data: $0)) } ?? HomeSession(token: token))
+            // A UI test can't turn the simulator dark from inside (it hangs).
+            if ProcessInfo.processInfo.environment["LCHAT_TEST_DARK"] != nil {
+                NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main) { n in
+                    MainActor.assumeIsolated { (n.object as? UIWindow)?.overrideUserInterfaceStyle = .dark }
+                }
+            }
+        }
         // The sim rig's door (LChatUITests, 2026-07-21): a dev-server join
         // link in the environment seeds the space natively — no accounts
         // flow, no hands. Debug-only, and only into an empty install.

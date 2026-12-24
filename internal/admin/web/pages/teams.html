@@ -1,0 +1,6 @@
+{{template "top" .}}<header rst-page-header><div rst-page-header-titles><h1>Teams</h1></div></header>
+{{template "stale" .Stale}}<div class="find"><input id="find" type="search" placeholder="Find a team" aria-label="Find a team"><select id="plan" aria-label="Plan"><option value="">All plans</option>{{range .Data.Plans}}<option>{{.}}</option>{{end}}</select></div>
+<div rst-card rst-table-scroll tabindex="0" role="region" aria-label="Teams"><table rst-table id="team-table"><thead><tr><th scope="col">Team</th><th scope="col">Plan</th><th scope="col" rst-num>People</th><th scope="col" rst-num class="rst-m-hide">Storage</th><th scope="col" class="rst-m-hide">Created</th><th scope="col" class="rst-m-hide">Last check-in</th></tr></thead>
+<tbody>{{range .Data.Teams}}<tr><th scope="row"><a href="{{.Path}}">{{.Title}}</a>{{if .Name}}<small>{{.Host}}</small>{{end}}</th><td>{{.PlanName}}</td><td rst-num>{{num .People}}</td><td rst-num class="rst-m-hide">{{.Size}}</td><td class="rst-m-hide">{{.Created}}</td><td class="rst-m-hide">{{.Reported}}</td></tr>{{end}}</tbody></table></div>
+<p class="quiet" id="team-count" role="status">{{.Data.Count}}</p>{{with .Data.LeftOut}}<p class="quiet">Not listed: {{.}}.</p>{{end}}
+<script type="module" src="/static/teams.js"></script>{{template "bottom" .}}

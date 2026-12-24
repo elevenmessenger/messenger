@@ -11,9 +11,11 @@
 //   ./tools/dev run mac            Launch the Mac app
 //   ./tools/dev alt [slug]         Build + launch a side-by-side dev alt of the Mac app
 //   ./tools/dev run ios            Run the iOS app on simulator (see instructions)
-//   ./tools/dev install ios [id]   Build + install + launch on a real iPhone (network,
+//   ./tools/dev install ios [id] [--register]
+//                                  Build + install + launch on a real iPhone (network,
 //                                  no cable); id defaults to the first paired device,
-//                                  or LCHAT_IOS_DEVICE
+//                                  or LCHAT_IOS_DEVICE. --register adds a new phone to
+//                                  the Apple team first
 //   ./tools/dev up [flags]         Start the local dev server (persistent, reusable config)
 //                                  + the webhook-ingest sidecar. Flags after the command
 //                                  pass straight to tools/lchat-dev-up.mjs: --clean,
@@ -32,6 +34,9 @@
 //   ./tools/dev test go [args]     Run Go tests only (args forwarded to go test,
 //                                  e.g. -run TestFoo ./internal/bot)
 //   ./tools/dev test iosfeed [T…]  iPhone feed tests in a simulator (ios/LChatFeedTests)
+//   ./tools/dev test locked [ios|mac]
+//                                  The locked screens over a fake home (LCHAT_SHOTS=dir
+//                                  keeps pictures)
 //   ./tools/dev perf mac [T…] [--against <sha>]
 //                                  Mac feed perf matrix (docs/performance.md): main-
 //                                  thread CPU + rows built per trigger × theme × rows,
@@ -55,8 +60,9 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { readFileSync, readdirSync, statSync, existsSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { readConfig } from "./dev-config.mjs";
+import { ascAuth, firstPairediPhone, installBuildArgs } from "./ios-device.mjs";
 import { parsePerfLines, recordAndReport, runContext } from "./perf/mac-report.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -107,20 +113,13 @@ function newestDirMtime(root) {
 }
 
 // The first physical iPhone devicectl reports as usable — what `install ios`
-// targets when no id is given. Simulators and the header row are skipped.
-function firstPairediPhone() {
+// targets when no id is given.
+function pairediPhone() {
   try {
-    const out = execFileSync("xcrun", ["devicectl", "list", "devices"], { encoding: "utf8" });
-    for (const line of out.split("\n")) {
-      if (!/(available|connected)/i.test(line)) continue;
-      if (!/physical/i.test(line) || /simulated/i.test(line)) continue;
-      const id = line.match(/([A-F0-9]{8}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{12})/i);
-      if (id) return id[1];
-    }
+    return firstPairediPhone(execFileSync("xcrun", ["devicectl", "list", "devices"], { encoding: "utf8" }));
   } catch {
-    // devicectl unavailable / no devices — the caller prints the hint.
+    return null; // devicectl unavailable — the caller prints the hint
   }
-  return null;
 }
 
 // The app's bundle id, read from project.yml's one knob (LCHAT_APP_BUNDLE_ID)
@@ -240,33 +239,40 @@ const commands = {
   // devicectl opens (no cable: the phone just has to be unlocked, trusted and
   // on the same Wi-Fi). Encoded here rather than living in an operator's
   // private notes, so any machine can put a dev build on a device.
-  //   ./tools/dev install ios [device-id]     (or LCHAT_IOS_DEVICE=<id>)
-  // Signing is Automatic + -allowProvisioningUpdates: a new device must
-  // already be registered with the team before a profile can be minted.
+  //   ./tools/dev install ios [device-id] [--register]   (or LCHAT_IOS_DEVICE=<id>)
+  // Signing uses the App Store Connect key from the login keychain when it's
+  // there (tools/ios-device.mjs), so no Apple account has to be signed in to
+  // Xcode. A new phone must be registered with the team first: --register does
+  // that, and uses one of the team's limited yearly device places.
   // If xcodebuild says "iOS <v> is not installed", point DEVELOPER_DIR at an
   // Xcode that carries that platform (see docs/native-chat.md).
   "install ios": () => {
-    if (needsXcodegen()) {
-      console.log("Generating Xcode project...");
-      run("xcodegen", ["generate"], { cwd: IOS_DIR });
+    const register = cmdArgs.includes("--register");
+    const unknown = cmdArgs.find((a) => a.startsWith("-") && a !== "--register");
+    if (unknown) {
+      console.error(`Unknown flag ${unknown}. Usage: ./tools/dev install ios [device-id] [--register]`);
+      process.exit(2);
     }
-    const device = cmdArgs[0] || process.env.LCHAT_IOS_DEVICE || firstPairediPhone();
+    const device = cmdArgs.find((a) => !a.startsWith("-")) || process.env.LCHAT_IOS_DEVICE || pairediPhone();
     if (!device) {
       console.error("No paired iPhone found. Unlock it, trust this Mac, same Wi-Fi;");
       console.error("`xcrun devicectl list devices` should show it as available.");
       process.exit(1);
     }
+    if (needsXcodegen()) {
+      console.log("Generating Xcode project...");
+      run("xcodegen", ["generate"], { cwd: IOS_DIR });
+    }
     console.log(`Building LChat for device ${device}...`);
     const derived = path.join(IOS_DIR, "build");
-    run("xcodebuild", [
-      "-project", path.join(IOS_DIR, "LChat.xcodeproj"),
-      "-scheme", "LChat",
-      "-destination", "generic/platform=iOS",
-      "-derivedDataPath", derived,
-      "-allowProvisioningUpdates",
-      "CODE_SIGN_STYLE=Automatic",
-      "build",
-    ], { cwd: IOS_DIR });
+    const auth = ascAuth();
+    process.on("exit", auth.cleanup); // run() exits on a failed build…
+    process.on("SIGINT", () => process.exit(130)); // …and Ctrl-C must clean up too
+    console.log(auth.from ? `Signing with the App Store Connect key (${auth.from})` : "Signing with Xcode's own account");
+    run("xcodebuild", installBuildArgs({
+      project: path.join(IOS_DIR, "LChat.xcodeproj"), derived, device, register, auth: auth.flags,
+    }), { cwd: IOS_DIR });
+    auth.cleanup();
     const app = path.join(derived, "Build/Products/Debug-iphoneos/LChat.app");
     // The first reach for a sleeping tunnel often comes back "Connection reset
     // by peer"; the immediate retry lands. Only a second failure is real.
@@ -555,20 +561,7 @@ const commands = {
       console.log("Generating Xcode project...");
       run("xcodegen", ["generate"], { cwd: IOS_DIR });
     }
-    // Its own simulator, so a run never disturbs one another project is using.
-    const simName = "Eleven feed tests";
-    const simctl = (...a) => spawnSync("xcrun", ["simctl", ...a], { encoding: "utf8" });
-    const devices = () => Object.values(JSON.parse(simctl("list", "devices", "available", "-j").stdout).devices).flat();
-    let device = devices().find((d) => d.name === simName);
-    if (!device) {
-      const type = JSON.parse(simctl("list", "devicetypes", "-j").stdout).devicetypes
-        .find((t) => t.name.startsWith("iPhone") && !t.name.includes("SE") && !t.name.includes("Air")); // newest first
-      if (!type || simctl("create", simName, type.identifier).status !== 0) {
-        console.error("Couldn't create an iPhone simulator — check Xcode ▸ Settings ▸ Components has an iOS runtime.");
-        process.exit(1);
-      }
-      device = devices().find((d) => d.name === simName);
-    }
+    const device = feedSimulator();
     const only = (cmdArgs.length ? cmdArgs.map((a) => `LChatFeedTests/${a}`) : ["LChatFeedTests"]);
     console.log(`Running iPhone feed tests on ${device.name}...`);
     const result = spawnSync("xcodebuild", [
@@ -589,6 +582,44 @@ const commands = {
       process.exit(result.status ?? 1);
     }
     console.log("✓ iPhone feed tests passed");
+  },
+
+  // 🤖 The locked screens (mockup 11) on the iPhone and the Mac: the real
+  // views over tools/fake-home.mjs, a home that is only ever locked. Real taps
+  // and Apple's accessibility audit in the simulator; on the Mac an off-screen
+  // window, pressed the way VoiceOver does. `test locked ios` or `mac` for one.
+  // LCHAT_SHOTS=<folder> keeps a picture of every screen.
+  "test locked": () => {
+    const which = cmdArgs.length ? cmdArgs : ["ios", "mac"];
+    const port = process.env.LCHAT_FAKE_HOME_PORT || "18777";
+    const home = spawn("node", [path.join(REPO_ROOT, "tools", "fake-home.mjs"), port], { stdio: "ignore" });
+    process.on("exit", () => home.kill());
+    const shots = process.env.LCHAT_SHOTS ? { TEST_RUNNER_SHOTS: path.resolve(process.env.LCHAT_SHOTS) } : {};
+    const url = `http://localhost:${port}`;
+    if (which.includes("ios")) {
+      if (needsXcodegen()) run("xcodegen", ["generate"], { cwd: IOS_DIR });
+      const device = feedSimulator();
+      console.log(`Running the locked screens on ${device.name}...`);
+      const r = spawnSync("xcodebuild", [
+        "-project", path.join(IOS_DIR, "LChat.xcodeproj"), "-scheme", "LChat", "-jobs", "4",
+        "-destination", `platform=iOS Simulator,id=${device.udid}`, "-parallel-testing-enabled", "NO",
+        "-derivedDataPath", path.join(IOS_DIR, "build-iosfeed"), "-only-testing:LChatUITests/LockedScreenUITests", "-only-testing:LChatUITests/ApprovalSheetUITests", "test",
+      ], { cwd: IOS_DIR, encoding: "utf8", env: { ...goEnv(), TEST_RUNNER_FAKE_HOME: url, ...shots }, maxBuffer: 256 * 1024 * 1024 });
+      console.log(r.stdout.split("\n").filter((l) => /error:|^AUDIT|Test Case.*(passed|failed)/.test(l)).join("\n"));
+      if (r.status !== 0) process.exit(r.status ?? 1);
+    }
+    if (which.includes("mac")) {
+      console.log("Running the locked screens and the approval window on the Mac (host identity .feedtest, isolated keychain)...");
+      const r = macFeedXcodebuild(["LChatMacFeedTests/LockedScreenMacTests", "LChatMacFeedTests/ApprovalWindowTests"], { TEST_RUNNER_LCHAT_HOME_BASE: url, ...shots });
+      if (shots.TEST_RUNNER_SHOTS) {
+        const pictures = {};
+        for (const [, name, part] of r.stdout.matchAll(/^SHOT (\S+) (\S+)$/gm)) pictures[name] = (pictures[name] || "") + part;
+        for (const [name, png] of Object.entries(pictures)) writeFileSync(path.join(shots.TEST_RUNNER_SHOTS, name), Buffer.from(png, "base64"));
+      }
+      if (r.status !== 0) { reportMacFeedFailures(r); process.exit(r.status ?? 1); }
+      console.log(r.stdout.split("\n").filter((l) => l.includes("Test Case") && l.includes("passed")).join("\n"));
+    }
+    console.log("✓ Locked screens passed");
   },
 
   "test macfeed": () => {
@@ -687,6 +718,25 @@ const commands = {
   // function declaration below.
   shots: () => shotsCmd(cmdArgs),
 };
+
+// feedSimulator: the iPhone tests' own simulator, made once, so a run never
+// disturbs one another project is using.
+function feedSimulator() {
+  const simName = "Eleven feed tests";
+  const simctl = (...a) => spawnSync("xcrun", ["simctl", ...a], { encoding: "utf8" });
+  const devices = () => Object.values(JSON.parse(simctl("list", "devices", "available", "-j").stdout).devices).flat();
+  let device = devices().find((d) => d.name === simName);
+  if (!device) {
+    const type = JSON.parse(simctl("list", "devicetypes", "-j").stdout).devicetypes
+      .find((t) => t.name.startsWith("iPhone") && !t.name.includes("SE") && !t.name.includes("Air")); // newest first
+    if (!type || simctl("create", simName, type.identifier).status !== 0) {
+      console.error("Couldn't create an iPhone simulator — check Xcode ▸ Settings ▸ Components has an iOS runtime.");
+      process.exit(1);
+    }
+    device = devices().find((d) => d.name === simName);
+  }
+  return device;
+}
 
 // ── The in-process Mac feed harness (test macfeed, perf mac) ─────────────────
 // One xcodebuild invocation shape for both: the Mac app hosts the
@@ -997,7 +1047,7 @@ if (!cmd || wantsHelp) {
   console.log("                                 (orange icon; --icon live = green, the");
   console.log("                                 convention for an alt aimed at prod home)");
   console.log("  ./tools/dev run ios            Run iOS app on simulator");
-  console.log("  ./tools/dev install ios [id]   Build + install + launch on a real iPhone");
+  console.log("  ./tools/dev install ios [id]   Build + install + launch on a real iPhone (--register a new one)");
   console.log("                                 (over the network; LCHAT_IOS_DEVICE also sets it)");
   console.log("  ./tools/dev up [flags]         Start local dev server (flags go to");
   console.log("                                 lchat-dev-up: --clean, --onboarding,");

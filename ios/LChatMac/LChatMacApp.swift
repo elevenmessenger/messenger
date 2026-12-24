@@ -335,14 +335,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
-        // 🤖 "A device wants to open your spaces" (MacApprovals): bring Eleven
-        // forward with the approval screen up.
+        // 🤖 "A device wants to open your spaces" (MacApprovals): its own
+        // window, with the main one left where it is.
         if info["approval"] != nil {
             DispatchQueue.main.async {
-                NSApp.activate(ignoringOtherApps: true)
                 Task {
                     await MacApprovals.inbox.checkInbox()
-                    if MacApprovals.inbox.hasRequest { MacApprovals.inbox.showing = true }
+                    MacApprovalWindow.shared.open()
                 }
             }
             completionHandler()

@@ -17,7 +17,22 @@ public enum Keychain {
     // first and fall back without it (ad-hoc dev builds lack the entitlement).
     private static let accessGroup = "J5NDF5PCD8.com.elevenmessenger.messenger.shared"
 
+#if DEBUG
+    /// 🤖 Set by a test that needs a stored sign-in: items live in here and no
+    /// keychain is read or written. The Mac test host has no keychain at all
+    /// (its entitlements keep it out of the real one).
+    static var testItems: [String: Data]? {
+        get { testLock.withLock { _testItems } }
+        set { testLock.withLock { _testItems = newValue } }
+    }
+    private nonisolated(unsafe) static var _testItems: [String: Data]?
+    private static let testLock = NSLock()
+#endif
+
     public static func load<T: Decodable>(_ type: T.Type, account: String) -> T? {
+#if DEBUG
+        if let testItems { return testItems[account].flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
+#endif
         for withGroup in [true, false] {
             var query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
@@ -44,6 +59,9 @@ public enum Keychain {
     @discardableResult
     public static func save<T: Encodable>(_ value: T, account: String) -> Bool {
         guard let data = try? JSONEncoder().encode(value) else { return false }
+#if DEBUG
+        if testItems != nil { testItems?[account] = data; return true }
+#endif
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -65,6 +83,9 @@ public enum Keychain {
     }
 
     public static func clear(account: String) {
+#if DEBUG
+        if testItems != nil { testItems?[account] = nil; return }
+#endif
         SecItemDelete([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

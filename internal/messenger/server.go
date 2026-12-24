@@ -1129,14 +1129,11 @@ func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 // whether they are the SOLE admin (so the home server's client can refuse to
 // drop the last recovery copy of the only admin key without a teardown).
 //
-// The home page runs on a different origin, so this one endpoint answers CORS
-// for exactly that origin — the response reveals nothing without a valid device
+// The home page runs on a different origin, so this endpoint answers CORS for
+// exactly that origin (allowHome) — the response reveals nothing without a valid device
 // token, and only the caller's own facts with one.
 func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
-	if o := r.Header.Get("Origin"); o != "" && o == s.homeOrigin {
-		w.Header().Set("Access-Control-Allow-Origin", o)
-		w.Header().Set("Vary", "Origin")
-	}
+	s.allowHome(w, r)
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
 		httpjson.Error(w, http.StatusForbidden, "not a member")
@@ -4110,6 +4107,8 @@ func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request) {
 // ---- group name ---------------------------------------------------------
 
 func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
+	// Home's list reads a space's name from here once somebody has chosen one.
+	s.allowHome(w, r)
 	// `avatar` lets clients decide whether to render /api/server-avatar without a
 	// speculative image fetch (used by the join cards, home Save-passkey card, and
 	// the native add-chat screens).

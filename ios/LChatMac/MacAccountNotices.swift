@@ -59,7 +59,7 @@ struct MacSignInSheet: View {
             Text(LockoutCopy.t("approver.go"))
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            if case .failed(let msg) = model.phase {
+            if case .failed(let msg) = model.phase, !model.sessionSealed { // the locked screen says its own
                 Text(msg).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             MacSignInDoors(model: model)
@@ -73,38 +73,5 @@ struct MacSignInSheet: View {
         .frame(width: 400)
         .frame(minHeight: 260)
         .onChange(of: model.sessionExists && !model.sessionSealed) { _, open in if open { dismiss() } }
-    }
-}
-
-/// "No other device to hand?" (LChatCore LockedOutView), over the unlock
-/// doors. It goes when they do: starting fresh unlocks this Mac.
-struct MacLockedOutSheet: View {
-    @EnvironmentObject var app: MacAppState
-    @ObservedObject var model: MacHomeSignIn
-    /// What each way in does; the host runs it once this sheet has gone.
-    let usePasskey: () -> Void
-    let usePhrase: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 14) {
-            LockedOutView(doors: model.phraseDoors, requester: model.approval,
-                          instances: { app.instancesInRailOrder() },
-                          primaryStyle: MacDoorButtonStyle(prominent: true),
-                          secondaryStyle: MacDoorButtonStyle(prominent: false),
-                          usePasskey: { pick(usePasskey) }, usePhrase: { pick(usePhrase) })
-            HStack {
-                Spacer()
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-        }
-        .padding(28)
-        .frame(width: 460)
-    }
-
-    private func pick(_ way: () -> Void) {
-        model.approval.cancel()
-        way()
-        dismiss()
     }
 }

@@ -45,7 +45,9 @@ export const state = {
   get credId() { return sessionStorage.getItem("home_cred") || ""; },
   set credId(v) { sessionStorage.setItem("home_cred", v); },
 };
-export let vault = null;     // { obj, keys, version } once unlocked
+// { obj, keys, version, was } once unlocked. `was`: the servers as last loaded
+// or saved, so a save can tell what the person changed here (savedmerge.js).
+export let vault = null;
 export let dekKey = null;    // the imported CryptoKey
 export let device = null;    // this browser's device-key record (devicekey.js), once loaded
 
@@ -318,7 +320,7 @@ export const OIDC_WEB = {
 
 // ---- setters (assignment only) -------------------------------------------
 
-export function setVault(v) { vault = v; }
+export function setVault(v) { vault = v && { was: v.obj.servers, ...v }; }
 export function setDekKey(v) { dekKey = v; }
 export function setDevice(v) { device = v; }
 export function setSpacesEnabled(v) { spacesEnabled = v; }

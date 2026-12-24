@@ -18,6 +18,7 @@ import {
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 import { openDevices } from "/static/homedevices.js";
+import { passkeyUsed } from "/static/homepasskeyentry.js";
 import {
   accountHasPhrase, canMakePhrase, doRemovePhrase, focusPhraseRow, openConfirmPhrase,
   openPhraseMake, renderPhraseGroup, setArmedPhraseRemove, setPhraseMakeFrom,
@@ -672,7 +673,9 @@ async function dropPasskeyWrap(id) {
   }
   try {
     const r = await verbs.removeKeyEntry(state.token, id);
-    if (r && vault) { vault.keys = r.keys; vault.version = r.version; }
+    // 🤖 The new version only if this tab knows everything in it. If another
+    // device had saved since, the next save must look at that first.
+    if (r && vault) { vault.keys = r.keys; if (vault.version === r.from) vault.version = r.version; }
   } catch { /* inert leftover; livePasskeys already discounts it */ }
 }
 
@@ -757,9 +760,11 @@ export async function confirmMethodsPasskey() {
   try {
     // Only the proof is kept — this tab's session stays as it is (picking a
     // different account's passkey just makes the follow-on call miss, said
-    // inline on the list).
-    const { proof } = await runLogin(loginBegin);
-    noteProof(proof);
+    // inline on the list). 🤖 The passkey gets its own way into the saved list
+    // if it has none, and only if it's this account's (homepasskeyentry.js).
+    const used = await runLogin(loginBegin);
+    noteProof(used.proof);
+    passkeyUsed(used);
     resumeIntent();
   } catch (e) {
     confirmStatus(friendlyCeremonyError(e, "signin").message, "error");

@@ -60,7 +60,10 @@ join/onboarding cards, the native add-chat screens, and the home Save-passkey
 card — so they can't be E2E-encrypted like profile/group photos. The description
 (like the admin name/email) is gated a notch tighter than the other two: served
 to members and to valid invite-link holders (`GET /api/key-invite/{id}`), never
-on the fully-public reads. Keep branding to this narrow set; anything that is
+on the fully-public reads. On the hosted service a space also reports its group
+name to the cloud with its daily figures, so Eleven's operators can tell spaces
+apart (Paul, 2026-12-22); a sealed name (`docs/no-plaintext.md`) is never sent.
+Keep branding to this narrow set; anything that is
 *user* content still gets encrypted client-side (e.g. a member's own "about me",
 `users.description_blob`, under the instance key).
 
@@ -208,6 +211,11 @@ are called directly; don't reintroduce one-line wrappers.
   forwards a signed-in user's request to it. The reaper reclaims never-claimed
   (zero-member) spaces so abandoned creates don't eat the cap, archiving to
   `/data/trash` (recoverable) + a trash purge. See `docs/cloud-provisioner.md`.
+- 🤖 `internal/admin` — `lchat admin run`, the site Eleven's own operators see
+  the business on (teams, people, income). Its own service, database and
+  sign-in, never part of home. It reads cloud's `GET /api/report` with a token
+  that opens nothing else: counts, plans and public names, no content, no
+  member, no key. Design + trust model: `docs/admin.md`.
 - `internal/fleet/activator.go` + `internal/activator/` — instance **hibernation** (opt-in,
   per-host): state parks in S3 (embedded Litestream + a single-writer lease)
   and the router wakes/sleeps instance processes on demand. The running half
@@ -265,6 +273,12 @@ Frontend module layout:
 - 🤖 `home/web/static/homespaces.js` — the signed-in spaces list: search,
   Starred/More, each row, the archive Undo and entry point, drag/keyboard
   reorder. `home.js`'s `showVault()` calls its `renderSpaceList()`.
+- 🤖 `home/web/static/spacenames.js` + `homespacenames.js` — a saved space with
+  no name is asked what it's called, browser to space, and the answer saved once
+  (rules pure and tested; lazy). It's saved nameless at claim, before it's named.
+- 🤖 `home/web/static/savedmerge.js` — putting two copies of the saved list
+  together (pure, tested): an entry without a key never replaces one that has
+  it, and what the person changed in this tab still counts. Every merge uses it.
 - 🤖 `home/web/static/homebilling.js` — paying for and making spaces: upgrade
   (tiers, bands, Stripe checkout/portal), keep a demo space, create a space
   (the fader + proof-of-work), the pay-first claim, the create screen.
@@ -290,8 +304,19 @@ Frontend module layout:
 - 🤖 `home/web/static/wayin.js` + `homewayin.js` — "Make sure you can always
   get back in": when a save owes the person a second key (pure, tested), and
   the step's screens (lazy). Words: `lockoutcopy.js`, shared with the apps.
-- 🤖 `home/web/static/lockedout.js` + `homelockedout.js` — "I don't have
-  another device" and Start fresh: what is offered to someone locked out
+- 🤖 `home/web/static/passkeyentry.js` + `homepasskeyentry.js` — a passkey used
+  on the page gets its own key to the saved list if it has none (rules pure and
+  tested), at once or when the list next opens. Its derived key stays in memory.
+- 🤖 `home/web/static/lockedscreen.js` — the locked list as one message, one
+  button and one quiet link, and what the sheet behind the link lists (pure,
+  tested; `homedevices.js` paints it). Natively `LockedScreen.swift` +
+  `UnlockScreen.swift`, with text colours from `ReadableColors.swift` (AA).
+- 🤖 Letting a new device in, natively: `HomeApprovalModels.swift` (the
+  exchange and its inbox), `HomeApprovalViews.swift` (the screen, an iPhone
+  sheet) and `ios/LChatMac/MacApprovalWindow.swift` (the Mac's own window and
+  its keyboard rules).
+- 🤖 `home/web/static/lockedout.js` + `homelockedout.js` — "Other ways in"
+  and Start fresh: what is offered to someone locked out
   (pure, tested), and the screens (lazy). Server: `home/startfresh.go`,
   `home/heldblobs.go`; natively `StartFresh.swift` + `LockedOutView.swift`.
 - 🤖 `home/web/static/homereturns.js` — the sign-in return legs: reads a
@@ -824,9 +849,12 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
 ./tools/dev install ios [id]       # Build + install + launch on a REAL iPhone, over
                                    #  the network (no cable): unlocked, trusted, same
                                    #  Wi-Fi. Device id defaults to the first paired
-                                   #  one; LCHAT_IOS_DEVICE overrides. Signing is
-                                   #  automatic — a new device must be registered
-                                   #  with the team first. "iOS <v> is not installed"
+                                   #  one; LCHAT_IOS_DEVICE overrides. Signs
+                                   #  with the App Store Connect key in the login
+                                   #  keychain (ops native store-asc-key), else
+                                   #  Xcode's own account. A new phone must be
+                                   #  registered with the team: --register does it,
+                                   #  using a yearly place. "iOS <v> is not installed"
                                    #  = point DEVELOPER_DIR at an Xcode with that
                                    #  platform.
 ./tools/dev alt [slug]             # Build + launch a side-by-side dev alt of the Mac app
@@ -852,6 +880,10 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  Includes the perf GATES (docs/performance.md).
 ./tools/dev test iosfeed [T…]      # iPhone feed tests (ios/LChatFeedTests): the real
                                    #  StockChatFeed in a simulator over a fake model.
+./tools/dev test locked [ios|mac]  # The locked + approval screens over a fake home (tools/fake-home.mjs):
+                                   #  taps + Apple's accessibility audit in a simulator,
+                                   #  an off-screen window on the Mac. LCHAT_SHOTS=<folder>
+                                   #  keeps a picture of each.
 ./tools/dev test macswitch         # The REAL Mac chat pane (NativeChatView) against a
                                    #  throwaway seeded server: fails if switching chats
                                    #  moves a revealed transcript (docs/performance.md

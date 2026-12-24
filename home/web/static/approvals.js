@@ -218,6 +218,14 @@ export function approverStep(s, ev) {
   }
 }
 
+// 🤖 Allow hands over the key, so it only counts once the code has been on
+// screen long enough to be seen: a press already on its way when the code
+// lands (Allow appears where nothing was) must not approve.
+export const ALLOW_WAIT_MS = 800;
+export function allowCounts(shownAt, now) {
+  return shownAt > 0 && now - shownAt >= ALLOW_WAIT_MS;
+}
+
 // ---- 🤖 copy rules (flow 7; the native twins are HomeApprovalCopy) ----------
 
 // approveDeviceName: the device a request names, as a short noun phrase.
@@ -263,7 +271,9 @@ export function approverView(s) {
       return { title: "Blocked", note: "Nothing was shared. That device still can’t open your spaces.", caption: "",
         go: "", no: "Close", foot: "If you didn’t start this, someone else may be able to sign in as you." };
     case "expired":
-      return { title: "That request is no longer open.", note: "", caption: "", go: "", no: "Close", foot: "" };
+      // 🤖 newer: the device asked again while its code was up here.
+      return { title: "That request is no longer open.", note: s.newer ? "The device asked again." : "", caption: "",
+        go: s.newer ? "Show the new code" : "", no: "Close", foot: "" };
     default:
       return { title: "Something went wrong. Nothing was shared.", note: "", caption: "", go: "", no: "Close", foot: "" };
   }

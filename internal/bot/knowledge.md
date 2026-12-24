@@ -116,8 +116,9 @@ now go further and **seal the branding** (Admin app → Privacy): the space's
 name, photo, description, and admin contact move into an encrypted box, and the
 key rides inside invite links instead of ever being sent to the server. Invited
 people still see everything; the people who run the servers see only the locked
-box. (One honest note: the iPhone/Mac apps can't open the sealed box yet, so a
-sealed space shows there with a generic name — that catches up in an update.)
+box. Members' iPhone and Mac apps open it too. On spaces Eleven hosts, Eleven's
+team can see the space's name in their own list while it isn't sealed (never
+messages, and never who the members are); sealing takes it off that list.
 
 ### The honest trade-offs
 
@@ -1003,9 +1004,8 @@ end-to-end encryption contract as the web app.
   once, and updates flow by themselves again.)
 - Because the feed loads the web assets from the server, web-side improvements
   reach the app without an app-store rebuild; only native (Swift) changes need a
-  new build. (Known gap, be honest when asked: a space with **sealed
-  branding** (§1) shows in the native apps with a generic name and no photo
-  for now.)
+  new build. (A space with **sealed branding** (§1) shows its real name and
+  photo to members in the native apps too.)
 
 ---
 

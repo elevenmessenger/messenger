@@ -1,9 +1,9 @@
-// 🤖 homelockedout.js: "I don't have another device" (mockup 08), so the
-// locked card is never a dead end. It lists what the person can still use:
-// their saved key or phrase, being re-invited, or Start fresh, plus a support
-// code. Start fresh makes a phrase, saves a new empty list under it, and home
-// holds the old one for 30 days (home/startfresh.go). lockedout.js decides
-// what is offered.
+// 🤖 homelockedout.js: "Other ways in" (mockups 08 and 11), the one screen
+// behind the locked card's link, so that card is never a dead end. It lists
+// what the person can still use: their saved key or phrase, being re-invited,
+// Start fresh, or a different account, plus a support code. Start fresh makes a phrase, saves a new empty list under it, and home
+// holds the old one for 30 days (home/startfresh.go). lockedout.js and
+// lockedscreen.js decide what is offered.
 //
 // Lazy: home.js's openLockedOut imports it on the first tap.
 import { b64urlToBytes, generateDEK, openBlob, sealBlob, unpackBlob } from "/static/crypto.js";
@@ -15,8 +15,9 @@ import { freshList, heldDue, HELD_SEEN_KEY, mergeHeld, waysBack } from "/static/
 import {
   device, dekKey, LOCKOUT_SCREENS, setAnchors, setDevice, setLivePasskeys, setPendingIntent, setVault, state, vault,
 } from "/static/homestate.js";
-import { openSealedPhrase, phraseAccountTag } from "/static/homephrase.js";
-import { withdrawRequest } from "/static/homedevices.js";
+import { phraseAccountTag, sealedInfo } from "/static/homephrase.js";
+import { lockedLead, startSignOut, unlockBy, withdrawRequest } from "/static/homedevices.js";
+import { otherWays } from "/static/lockedscreen.js";
 import { verbs } from "/static/homeverbs.js";
 import { lt } from "/static/lockoutcopy.js";
 
@@ -61,7 +62,7 @@ export function open(step = "out") {
 async function openOut() {
   say("out-status", "");
   $("out-code").classList.add("hidden");
-  paintWays({});
+  paintWays(sealedInfo.ways);
   show("no-device", "out-title");
   const [listing, got] = await Promise.all([
     apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + state.token } }).catch(() => null),
@@ -73,23 +74,28 @@ async function openOut() {
     setLivePasskeys((listing.anchors || []).filter((a) => a.kind === "passkey").map((a) => a.id));
   }
   $("out-support").classList.toggle("hidden", !supportCode);
-  paintWays(waysBack({
-    keys: got && unpackBlob(got.bytes).keys, anchors: listing && (listing.anchors || []), webauthn: !!window.PublicKeyCredential,
+  if (listing && got) paintWays(waysBack({
+    keys: unpackBlob(got.bytes).keys, anchors: listing.anchors || [], webauthn: !!window.PublicKeyCredential,
   }));
 }
 function paintWays(w) {
-  lostPhrase = !!w.lost;
-  $("out-lost").classList.toggle("hidden", !w.lost);
-  $("out-passkey").classList.toggle("hidden", !w.passkey);
-  $("out-phrase").classList.toggle("hidden", !w.phrase);
-  $("out-fresh").classList.toggle("hidden", !w.fresh);
+  lostPhrase = !!(w && w.lost);
+  const o = otherWays(w, lockedLead());
+  $("out-note").textContent = o.note;
+  $("out-note").classList.toggle("hidden", !o.note);
+  $("out-opens").classList.toggle("hidden", !(o.phrase || o.passkey || o.device));
+  $("out-passkey").classList.toggle("hidden", !o.passkey);
+  $("out-phrase").classList.toggle("hidden", !o.phrase);
+  $("out-device").classList.toggle("hidden", !o.device);
+  $("out-fresh").classList.toggle("hidden", !o.fresh);
 }
 
 function backToLocked() {
   show("");
   verbs.showSealedVault({ forApproval: true }); // the locked card itself, even mid-join
-  $("sealed-nodevice").focus();
+  $("locked-link").focus();
 }
+function pick(way) { backToLocked(); unlockBy(way); }
 
 // askForInvite: the system share sheet, or the clipboard where there is none.
 async function askForInvite(statusId) {
@@ -215,11 +221,12 @@ function wire() {
   wired = true;
   for (const el of document.querySelectorAll("[data-lc]")) el.textContent = lt(el.dataset.lc);
   $("out-back").addEventListener("click", backToLocked);
-  $("out-passkey").addEventListener("click", () => { backToLocked(); verbs.signIn(); });
-  $("out-phrase").addEventListener("click", () => { backToLocked(); openSealedPhrase(); });
+  $("out-passkey").addEventListener("click", () => pick("passkey"));
+  $("out-phrase").addEventListener("click", () => pick("phrase"));
+  $("out-device").addEventListener("click", () => pick("device"));
   $("out-invite").addEventListener("click", () => askForInvite("out-status"));
   $("out-fresh").addEventListener("click", () => open("fresh"));
-  $("out-lost").addEventListener("click", () => open("fresh"));
+  $("out-account").addEventListener("click", startSignOut);
   $("out-copy").addEventListener("click", copyCode);
   $("fresh-back").addEventListener("click", () => open("out"));
   $("fresh-no").addEventListener("click", () => open("out"));

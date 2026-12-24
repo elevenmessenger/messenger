@@ -1,0 +1,3 @@
+{{define "tiles"}}<div class="tiles">{{range .}}<section rst-box class="tile"><h2 class="k">{{.Name}}</h2><p class="v">{{.Value}}</p>{{with .Detail}}<p class="d">{{.}}</p>{{end}}</section>{{end}}</div>{{end}}
+
+{{define "stale"}}{{with .}}<p class="warn" role="status">Couldn’t get new figures. These are from {{.}}.</p>{{end}}{{end}}

@@ -228,6 +228,25 @@ work this way (the keychain-held DEK).
   `VaultKeysVectorTests.swift` (the native write paths — `sealRawObject`
   and, since this change, the typed `seal` — keep web device wraps and
   labels).
+- 🤖 **A passkey's own entry, on the web.** A passkey can be on the account with
+  no entry in the header: added while the list was locked, or while home was out
+  of reach, or left out when two accounts were combined or the list was started
+  fresh. It then signs the person in and leaves them locked out. So every passkey
+  ceremony on the home page hands its PRF result to `homepasskeyentry.js`, which
+  adds the missing entry while the list is open. If the list is locked, the
+  derived key (a non-extractable `CryptoKey`) waits in that page's memory until
+  something else opens it. Neither the PRF output nor the derived key is stored
+  or sent. An entry that exists is never replaced, even when this passkey can't
+  open it here: some password managers derive a different key in each app, and
+  the entry may be right for another one. The passkey must still be on the
+  account, checked before the save and again after it (`passkeyentry.js`). The
+  native apps don't do this yet. `/enroll` and `/restore` don't either.
+- 🤖 **An entry the passkey can't open here.** Signing in on the home page then
+  ends signed in: on the list if this browser's own key opens it, else on the
+  locked screen, never on an error. That screen stops leading with a passkey for
+  the rest of the sign-in (`passkeyTried` in `homephrase.js`, by credential id in
+  `sessionStorage`): it leads with another device, or the phrase, and keeps the
+  passkey in the sheet, because it may work in another browser. The entry stays.
 - **Flows.** A fresh account through any door mints its DEK in the browser
   and wraps it to that browser; the first space enrolment saves the blob
   with no ceremony (blob-existence stays the creation-eligibility gate). An
@@ -305,9 +324,13 @@ person a key that isn't tied to a device: "Make sure you can always get back in"
 
 ## 🤖 Start fresh (when nothing opens the list)
 
-The locked screen always has a way on: "I don't have another device". It lists
-what the account still has (a saved key, a phrase), a ready-made message asking
-someone for a new invite, and the support code. When nothing they have opens the
+The locked screen shows one message, one button and one quiet link
+(`lockedscreen.js`, `LockedScreen.swift`). The button is the best way in this
+account has: a saved key, then another device, then a phrase. The link answers it
+("Use your phrase or another way", "I don't have another device", "I've lost my
+phrase") and always opens the same sheet, "Other ways in", so the screen always has
+a way on. The sheet lists what else the account has, a ready-made message asking
+someone for a new invite, signing in to a different account, and the support code. When nothing they have opens the
 list, it also offers **Start fresh**: keep the account, make a phrase, and begin a
 new, empty list.
 
@@ -471,14 +494,27 @@ the shared logic so the two apps stay thin:
   its device ("Approve this iPhone?") and a browser by its name ("Approve
   Safari on Mac?").
 
-Where it shows: the sealed landing leads with "Approve from a device you
-already use" (iOS first run and the add-from-link sign-in step; the spaces
-home's "Unlock your spaces" sheet; the Mac's first run, Settings and the
-locked pane), with the passkey demoted beneath it. An unlocked app polls its
+Where it shows: the locked screen (above) runs it in place, on iOS first run,
+the add-from-link sign-in step and the spaces home's "Unlock your spaces" sheet,
+and on the Mac's first run, Settings and the locked pane. An unlocked app polls its
 inbox every 15 s while in the foreground (iOS) or active (Mac, one inbox for
-all windows) and shows a request inline — above the spaces list and the chat
-list on iOS, above the detail pane on the Mac — plus "Approve a new device"
-in the account menu (iOS) or the rail's menu (Mac), badged while one waits.
+all windows). A new request brings up a screen of its own: a sheet on iOS, a
+small separate window on the Mac (below). "Approve a new device" in the account
+menu (iOS) or the rail's menu (Mac) goes back to it, with a dot while one waits.
+
+**Allow is always deliberate**, on all three. The code is what a screen reader
+reads first, never Allow, and Allow doesn't count until the code has been up for
+0.8 seconds. A code never changes while someone is comparing it: if the device
+asks again, the screen says "The device asked again." and offers the new code.
+
+**The Mac window** (`MacApprovalWindow.swift`, mockup 12) comes up while the
+person is doing something else, so it takes nothing from them. It never takes
+the keyboard by arriving or by a click. Return never allows, and Space does only
+after Tab has been pressed in that window; until then no button there can have
+the focus, and the first Tab starts at the top one. Closing it isn't an answer. VoiceOver
+is told the question and then the code, since the window has no focus to move.
+While Eleven is behind other apps only the notification shows, and the window
+waits until the person comes back. `ApprovalWindowTests` holds all of this.
 
 ## 🤖 Approval pushes
 

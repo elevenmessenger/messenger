@@ -45,10 +45,21 @@ export const LOCKOUT_COPY = {
   "beat.key": "Key saved",
   "beat.phrase": "Phrase saved",
 
-  // locked out: "I don't have another device" (homelockedout.js)
+  // the locked screen: one message, one button, one quiet link, and the one
+  // sheet behind it (lockedscreen.js, homelockedout.js; natively LockedScreen).
+  // locked.phrase is that link when the account has a phrase. The other
+  // approved wording for it is out.link's.
+  "locked.title": "Unlock your spaces",
+  "locked.line": "Your spaces are locked on this {device}. Unlock them once and it’ll remember.",
+  "locked.phrase": "Use your phrase or another way",
+  "ways.title": "Other ways in",
+  "ways.sub.phrase": "Your spaces are locked with your phrase. We never keep a copy, so we can’t unlock them for you.",
+  "ways.unlock": "Unlock your spaces",
+  "ways.cant": "If you can’t unlock them",
+  "ways.account": "Use a different account",
+
   "out.link": "I don’t have another device",
   "out.hint": "Nothing after a minute? Your other device may not be signed in to your Eleven account.",
-  "out.title": "No other device to hand?",
   "out.sub": "Your spaces are locked with keys only your devices hold. We never keep a copy, so we can’t unlock them for you.",
   "out.key": "Use your saved key",
   "out.key.sub": "In iCloud Keychain or your password manager",
@@ -59,7 +70,6 @@ export const LOCKOUT_COPY = {
   "out.fresh": "Start fresh",
   "out.fresh.sub": "Set up new keys, then rejoin your spaces",
   "out.lost": "I’ve lost my phrase",
-  "out.note": "When you rejoin, you’re back in the conversation straight away. Whether you can read older messages depends on how each space is set up.",
   "out.stuck": "Still stuck?",
   "out.stuck.sub": "Send us your support code. It opens nothing.",
   "out.copy": "Copy code",

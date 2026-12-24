@@ -20,10 +20,13 @@
 <link rel="modulepreload" href="/static/devicekey.js">
 <link rel="modulepreload" href="/static/backup-core.js">
 <link rel="modulepreload" href="/static/serverlist.js">
+<link rel="modulepreload" href="/static/savedmerge.js">
 <link rel="modulepreload" href="/static/sessionreuse.js">
 <link rel="modulepreload" href="/static/bootscene.js">
 <link rel="modulepreload" href="/static/wayin.js">
 <link rel="modulepreload" href="/static/lockedout.js">
+<link rel="modulepreload" href="/static/lockedscreen.js">
+<link rel="modulepreload" href="/static/lockoutcopy.js">
 <link rel="modulepreload" href="/static/homepush.js">
 <link rel="modulepreload" href="/static/homestate.js">
 <link rel="modulepreload" href="/static/homeverbs.js">
@@ -33,10 +36,13 @@
 <link rel="modulepreload" href="/static/homemethods.js">
 <link rel="modulepreload" href="/static/homeaddmethod.js">
 <link rel="modulepreload" href="/static/homecombine.js">
+<link rel="modulepreload" href="/static/homepasskeyentry.js">
+<link rel="modulepreload" href="/static/passkeyentry.js">
 <link rel="modulepreload" href="/static/homedevices.js">
 <link rel="modulepreload" href="/static/homephrase.js">
 <link rel="modulepreload" href="/static/homebilling.js">
 <link rel="modulepreload" href="/static/homespaces.js">
+<link rel="modulepreload" href="/static/spacenames.js">
 <link rel="modulepreload" href="/static/fx.js">
 <link rel="modulepreload" href="/static/joinreturn.js">
 <link rel="modulepreload" href="/static/ceremony-errors.js">
@@ -228,10 +234,12 @@
   }
   .sas-code.hidden { display: none; }
   .approve-title { font-weight: 600; }
-  #vault-sealed #approve-start, #vault-sealed #unlock-passkey-lead { margin-top: 10px; }
-  #vault-sealed #unlock-passkey, #vault-sealed #sealed-phrase { margin-top: 8px; }
-  #vault-sealed #sealed-others, #vault-sealed #sealed-nodevice { display: block; margin: 10px auto 0; }
-  #vault-sealed #sealed-others.hidden, #vault-sealed #sealed-nodevice.hidden { display: none; }
+  #vault-sealed #locked-go { margin-top: 10px; }
+  #vault-sealed #locked-link { display: block; min-height: 24px; margin: 12px auto 0; }
+  #vault-sealed #locked-link.hidden { display: none; }
+  /* Focus lands here only so a screen reader reads it: no ring, it isn't a control. */
+  #vault-title:focus, #locked-code:focus { outline: none; }
+  #locked-back:not(.hidden) + .vault-head { margin-top: 36px; }
   /* 🤖 The approval screen (flow 7): centred, the code big, two stacked buttons. */
   #approve-view { text-align: center; }
   #approve-view .approve-ic {
@@ -244,9 +252,10 @@
   #approve-view .approve-caption { margin: 16px 0 0; font-size: 13px; color: var(--muted); }
   #approve-view .approve-caption.hidden, #approve-view .anchor-note.hidden { display: none; }
   #approve-view .sas-code { font-size: 36px; margin: 2px 0 14px; }
+  /* 🤖 Focus only passes through the code so it's read out first. A ring
+     would make it look like a field to type in. */
+  #approve-view-code:focus { outline: none; }
   #approve-view .approve-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
-  #approve-new-line { margin: 0 0 10px; color: var(--muted); }
-  #approve-new-line.hidden { display: none; }
   /* The reassurance sits OUTSIDE the card, under it. */
   /* The invite card is a guest, not the host: veiled with the rest during
      boot/compose, and its fade TRAILS the main card's reveal by a beat. */
@@ -474,6 +483,7 @@
     display: grid; place-items: center; padding: 0; border: none; cursor: pointer;
     background: var(--quiet); color: var(--ink);
   }
+  .icon-back.hidden { display: none; }
   .icon-back svg { display: block; }
   .icon-back:hover { filter: brightness(0.97); }
   .icon-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -491,13 +501,15 @@
   .way-tick { margin: 14px 0 16px; text-align: left; font-size: 14px; }
   .way-row.hidden { display: none; }
   .way-row .way-go { margin-left: auto; color: var(--muted); }
-  .out-note { margin: 14px 0; text-align: left; }
+  .out-note { margin: 0 0 16px; text-align: left; }
+  .way-group { margin-top: 18px; text-align: left; }
+  .way-group h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  #no-device .out-support { margin-top: 18px; }
   .out-support p { margin: 0 0 8px; }
   .out-support button { background: var(--panel); border: 1px solid var(--border); }
   .out-code { margin: 10px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; user-select: all; }
   .fresh-steps { margin: 0 0 16px; padding-left: 1.4em; text-align: left; line-height: 1.45; }
   .fresh-steps li + li { margin-top: 10px; }
-  .approve-hint { color: var(--muted); }
   /* The list's cards wait until the list is open. */
   #vault-sealed:not(.hidden) ~ .list-card { display: none; }
   .way-saved { margin: 0 0 4px; color: var(--ok); font-weight: 600; }
@@ -1175,20 +1187,31 @@
     <p class="create-sub" id="way-beat-next"></p>
   </div>
 
-  <!-- 🤖 "I don't have another device" (homelockedout.js, mockup 08): only the
-       ways this account really has. Words: lockoutcopy.js. -->
+  <!-- 🤖 "Other ways in": the one screen behind the locked card's link
+       (homelockedout.js, mockups 08 and 11). Only the ways this account really
+       has; lockedscreen.js otherWays decides. Words: lockoutcopy.js. -->
   <div id="no-device" class="hidden screen">
     <button id="out-back" class="icon-back" type="button" aria-label="Back"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-    <h2 class="create-title" id="out-title" tabindex="-1" data-lc="out.title"></h2>
-    <p class="create-sub" data-lc="out.sub"></p>
-    <div class="way-rows">
-      <button id="out-passkey" class="way-row hidden" type="button"><span><span class="way-t" data-lc="out.key"></span><span class="way-s" data-lc="out.key.sub"></span></span><svg class="way-go" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-      <button id="out-phrase" class="way-row hidden" type="button"><span><span class="way-t" data-lc="out.phrase"></span><span class="way-s" data-lc="out.phrase.sub"></span></span><svg class="way-go" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-      <button id="out-invite" class="way-row" type="button"><span><span class="way-t" data-lc="out.invite"></span><span class="way-s" data-lc="out.invite.sub"></span></span><svg class="way-go" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-      <button id="out-fresh" class="way-row hidden" type="button"><span><span class="way-t" data-lc="out.fresh"></span><span class="way-s" data-lc="out.fresh.sub"></span></span><svg class="way-go" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <h2 class="create-title" id="out-title" tabindex="-1" data-lc="ways.title"></h2>
+    <p class="create-sub out-note hidden" id="out-note"></p>
+    <div id="out-opens" class="way-group hidden">
+      <h3 data-lc="ways.unlock"></h3>
+      <div class="way-rows">
+        <button id="out-phrase" class="way-row hidden" type="button"><span><span class="way-t" data-lc="out.phrase"></span><span class="way-s" data-lc="out.phrase.sub"></span></span><svg class="way-go" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button id="out-passkey" class="way-row hidden" type="button"><span><span class="way-t" data-lc="out.key"></span><span class="way-s" data-lc="out.key.sub"></span></span><svg class="way-go" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button id="out-device" class="way-row hidden" type="button"><span><span class="way-t">Unlock from another device</span></span><svg class="way-go" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
     </div>
-    <button id="out-lost" class="passkey-link hidden" type="button" data-lc="out.lost"></button>
-    <p class="anchor-note out-note" data-lc="out.note"></p>
+    <div class="way-group">
+      <h3 data-lc="ways.cant"></h3>
+      <div class="way-rows">
+        <button id="out-invite" class="way-row" type="button"><span><span class="way-t" data-lc="out.invite"></span><span class="way-s" data-lc="out.invite.sub"></span></span><svg class="way-go" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button id="out-fresh" class="way-row hidden" type="button"><span><span class="way-t" data-lc="out.fresh"></span><span class="way-s" data-lc="out.fresh.sub"></span></span><svg class="way-go" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </div>
+    <div class="way-group way-rows">
+      <button id="out-account" class="way-row" type="button"><span><span class="way-t" data-lc="ways.account"></span></span><svg class="way-go" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
     <div id="out-support" class="note-card out-support hidden">
       <p class="approve-title" data-lc="out.stuck"></p>
       <p data-lc="out.stuck.sub"></p>
@@ -1229,8 +1252,10 @@
   <!-- Signed in: your spaces. The + (shown only where this home server offers
        provisioning) opens the create screen below. -->
   <div id="vault" class="hidden screen">
+    <!-- 🤖 Back to the join this unlock came from; only while there is one. -->
+    <button id="locked-back" class="icon-back hidden" type="button" aria-label="Back"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <div class="vault-head">
-      <h2>Your Eleven spaces</h2>
+      <h2 id="vault-title" tabindex="-1">Your Eleven spaces</h2>
       <button id="open-create" class="icon-add hidden" type="button" aria-label="Create a new space"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
       <!-- The account menu (issue #1098's single control): everything about
            the account itself hangs off this one kebab — "Sign-in options"
@@ -1247,44 +1272,22 @@
     </div>
     <input id="space-search" class="hidden" type="search" inputmode="search"
            autocomplete="off" spellcheck="false" placeholder="Search spaces" aria-label="Search your spaces">
-    <!-- The sealed-list state (an email/Apple sign-in on a browser that
-         can't open the list yet): the account is real and the token works,
-         but the key lives on the person's devices — the identity-vs-key
-         split, made visible. 🤖 Once any way unlocks it here, this browser
-         keeps its own wrap and never lands sealed again. -->
+    <!-- 🤖 The locked list (mockup 11): signed in, but the key that opens the
+         list lives on the person's devices. One message, one button, one
+         quiet link; lockedscreen.js decides what they say, homedevices.js
+         paintNewDevice draws them, and the heading above is the message's. A
+         request to another device runs in the same three places, code
+         included. Once any way unlocks it here, this browser keeps its own
+         key and never lands here again. -->
     <div id="vault-sealed" class="hidden">
-      <p class="create-sub" id="sealed-note">Your spaces are locked in this browser. Unlock them once and it’ll remember.</p>
-      <!-- 🤖 Flow 7: ONE lead (a passkey when the vault holds a passkey
-           wrap, else another device), the rest behind "Other ways to
-           unlock". homedevices.js paintNewDevice orders and styles them. -->
-      <button id="unlock-passkey-lead" class="hidden" type="button"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>Unlock with your passkey</button>
-      <button id="approve-start" type="button">Unlock from another device</button>
-      <!-- 🤖 The new-browser half of approve-from-device (approvals.js):
-           the waiting line, then the code to compare, then "The codes
-           match" — this browser only adopts the key after that tap AND the
-           other device's approval. -->
-      <div id="approve-new" class="unlock-card hidden" role="region" aria-labelledby="approve-new-title">
-        <p id="approve-new-title" class="approve-title" aria-live="polite"></p>
-        <p id="approve-new-line" class="hidden"></p>
-        <p class="sas-code hidden" id="approve-new-code"></p>
-        <div class="actions">
-          <button id="approve-new-match" class="hidden" type="button">They match</button>
-          <button id="approve-new-nomatch" class="secondary hidden" type="button">They don’t match</button>
-          <button id="approve-new-cancel" class="passkey-link" type="button">Cancel</button>
-        </div>
-        <!-- 🤖 After a minute with no answer. -->
-        <p id="approve-new-hint" class="approve-hint hidden" role="status" data-lc="out.hint">Nothing after a minute? Your other device may not be signed in to your Eleven account.</p>
-      </div>
-      <!-- 🤖 Phrase unlock (F): shown only when this account's vault carries
-           a phrase wrap; unfolds the one field in place. -->
-      <button id="sealed-phrase" class="secondary hidden" type="button"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="1" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="6" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="4.5" width="4" height="7" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Use a secure phrase</button>
+      <p class="create-sub" id="locked-line" aria-live="polite"></p>
+      <p class="sas-code hidden" id="locked-code" tabindex="-1" role="group" aria-describedby="vault-title"></p>
+      <div id="locked-spin" class="build-spin hidden" aria-hidden="true"></div>
+      <!-- 🤖 The phrase, unfolded in place of the button and the link. -->
       <div id="sealed-phrase-slot" class="phrase-slot hidden"></div>
       <button id="sealed-phrase-cancel" class="passkey-link hidden" type="button">Cancel</button>
-      <button id="unlock-passkey" type="button" class="secondary hidden"><svg class="pk-ico" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="6" cy="4.4" r="2.7"/><path d="M1.2 13.9a4.8 4.8 0 0 1 9.6 0z"/><path fill-rule="evenodd" d="M12.1 7.3a2.1 2.1 0 0 1 2.06 2.52l1.6 1.6-1.2 1.2-.7-.7-.65.65-.85-.85-.62.62a2.1 2.1 0 1 1 .36-4.94zm-.9 1.6a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/></svg>Unlock with your passkey</button>
-      <button id="sealed-others" type="button" class="passkey-link hidden">Other ways to unlock</button>
-      <!-- 🤖 Always here, whatever the account has, so this card is never a
-           dead end (homelockedout.js). -->
-      <button id="sealed-nodevice" type="button" class="passkey-link" data-lc="out.link">I don’t have another device</button>
+      <button id="locked-go" class="hidden" type="button"></button>
+      <button id="locked-link" class="passkey-link hidden" type="button"></button>
     </div>
     <!-- 🤖 After Start fresh (homelockedout.js paintRejoin). -->
     <div id="fresh-done" class="unlock-card list-card hidden" role="status">
@@ -1352,9 +1355,9 @@
   <div id="approve-view" class="hidden screen" role="region" aria-labelledby="approve-view-title">
     <div class="approve-ic" id="approve-view-ic" aria-hidden="true"></div>
     <h2 class="create-title" id="approve-view-title" tabindex="-1" aria-live="polite"></h2>
-    <p class="create-sub" id="approve-view-note"></p>
+    <p class="create-sub" id="approve-view-note" aria-live="polite"></p>
     <p class="approve-caption hidden" id="approve-view-caption"></p>
-    <p class="sas-code hidden" id="approve-view-code"></p>
+    <p class="sas-code hidden" id="approve-view-code" tabindex="-1" role="group" aria-describedby="approve-view-title approve-view-note"></p>
     <p class="anchor-note hidden" id="approve-view-foot"></p>
     <div class="approve-actions">
       <button id="approve-view-go" class="hidden" type="button"></button>

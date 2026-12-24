@@ -15,6 +15,7 @@ import {
 import { apiJSON, runLogin } from "/static/backup-core.js";
 import { friendlyCeremonyError } from "/static/ceremony-errors.js";
 import { state, vault, spacesEnabled, loginBegin } from "/static/homestate.js";
+import { passkeyUsed } from "/static/homepasskeyentry.js";
 import { verbs } from "/static/homeverbs.js";
 
 const $ = (id) => document.getElementById(id);
@@ -331,8 +332,10 @@ async function destroyForEveryone() {
   archiveStatus("Confirm it’s you…", "busy");
   let proof;
   try {
-    ({ proof } = await runLogin(loginBegin));
+    const used = await runLogin(loginBegin);
+    proof = used.proof;
     verbs.noteProof(proof); // fills the confirm-step pocket (Sign-in options)
+    passkeyUsed(used); // 🤖 homepasskeyentry.js: its own way in, if it has none
   } catch (e) {
     verbs.prefetchLogin();
     archiveStatus(friendlyCeremonyError(e, "signin").message, "error");

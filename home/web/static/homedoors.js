@@ -20,7 +20,8 @@ import {
 } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 import { paintNewDevice } from "/static/homedevices.js";
-import { composePhraseDoor, paintSealedOptions, resetPhraseStep } from "/static/homephrase.js";
+import { passkeyUsed } from "/static/homepasskeyentry.js";
+import { composePhraseDoor, notePasskeyTried, paintSealedOptions, resetPhraseStep } from "/static/homephrase.js";
 import {
   dropProof, freshProof, methodsStatus, noteProof, openMethods, parseIntentToken, PROOF_TTL_MS,
   runIntent,
@@ -39,8 +40,8 @@ const $ = (id) => document.getElementById(id);
 export function setSignedOutBusy(busy) {
   for (const id of ["apple-signin", "google-signin", "microsoft-signin", "github-signin",
     "email-signin", "email-send", "email-verify", "other-ways", "otherways-apple",
-    "otherways-google", "otherways-microsoft", "otherways-github", "otherways-email", "otherways-phrase"]) $(id).disabled = busy;
-  for (const id of ["signin", "create-passkey", "unlock-passkey", "unlock-passkey-lead", "otherways-passkey"]) {
+    "otherways-google", "otherways-microsoft", "otherways-github", "otherways-email", "otherways-phrase", "locked-go"]) $(id).disabled = busy;
+  for (const id of ["signin", "create-passkey", "otherways-passkey"]) {
     $(id).disabled = busy || !window.PublicKeyCredential;
   }
 }
@@ -144,20 +145,31 @@ export async function signIn() {
   }
   const { keys } = unpackBlob(got.bytes);
   const wrapped = keys[credId];
-  if (!prf || !wrapped) {
-    // 🤖 A key that signs in but can't unlock here (no PRF, or no wrap of
-    // its own): signed in is still signed in. This browser's own wrap may
-    // open the list; otherwise the sealed card (approve, or a phrase).
+  let dek, opened;
+  if (prf && wrapped) {
+    try {
+      dek = await unwrapDEK(wrapped, await kekFromPRF(prf));
+      opened = await openBlob(got.bytes, dek);
+    } catch {
+      // 🤖 Its wrap was made where this passkey derives a different key: some
+      // password managers differ between their app and their extension. That
+      // wrap still works there, so it stays as it is.
+    }
+  }
+  if (!opened) {
+    // 🤖 A key that signs in but can't unlock here (no PRF, no wrap of its
+    // own, or one it can't open): signed in is still signed in. This browser's
+    // own wrap may open the list; otherwise the sealed card (approve, or a
+    // phrase). A passkey with no wrap gets one then (homepasskeyentry.js).
+    if (!wrapped) passkeyUsed({ credId, prf });
     setSignedOutBusy(false);
     verbs.setStatus("");
     if (await verbs.openWithThisDevice(got)) { verbs.showVault(); return; }
+    if (wrapped) notePasskeyTried(credId); // the sealed card leads with something else
     setVault(null);
     showSealedVault();
     return;
   }
-  const kek = await kekFromPRF(prf);
-  const dek = await unwrapDEK(wrapped, kek);
-  const opened = await openBlob(got.bytes, dek);
   await verbs.adoptDEK(dek);
   setVault({ obj: opened.obj, keys: opened.keys, version: got.version });
   verbs.setStatus(""); // "Signed in" is obvious — the list appearing says it
@@ -891,8 +903,8 @@ export function showSealedVault({ forApproval = false } = {}) {
   $("vault-sealed").classList.remove("hidden");
   $("sealed-phrase-slot").classList.add("hidden");
   $("sealed-phrase-cancel").classList.add("hidden");
-  paintNewDevice({ fresh: true }); // 🤖 one lead again; "Other ways" folded
-  paintSealedOptions(); // 🤖 F: the phrase option only when the vault has one
+  paintNewDevice(); // 🤖 what's known already, then the ways this account has
+  paintSealedOptions();
 }
 
 // ---- sign-in errors (moved from home.js's wiring) ------------------------------
@@ -924,8 +936,6 @@ const onCreatePasskeyError = (err) => {
 export function wire() {
   $("signin").addEventListener("click", () => signIn().catch(onSignInError));
   $("create-passkey").addEventListener("click", () => createPasskey().catch(onCreatePasskeyError));
-  $("unlock-passkey").addEventListener("click", () => signIn().catch(onSignInError));
-  $("unlock-passkey-lead").addEventListener("click", () => signIn().catch(onSignInError));
   $("apple-signin").addEventListener("click", startAppleSignIn);
   $("google-signin").addEventListener("click", (e) => startOidcSignIn("google", e));
   $("microsoft-signin").addEventListener("click", (e) => startOidcSignIn("microsoft", e));

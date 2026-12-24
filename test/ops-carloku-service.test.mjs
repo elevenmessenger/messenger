@@ -403,3 +403,33 @@ test('cutover (cloud): a second instance and a bundle without the credentials ar
     assert.match(res.stderr, /no sealed LCHAT_CARLOKU_TOKEN/);
   } finally { r.done(); }
 });
+
+// 🤖 The operators' site never ran on a box, so nothing here may reach for one.
+test('admin: operators sealed, cutover without a box, rollback only takes the name away', () => {
+  const note = ['LCHAT_ADMIN_ORIGIN=https://admin.elevenmessenger.com', 'LCHAT_ADMIN_OPERATORS=Sam Byrne <sam@example.com>, Jo Park <jo@example.com>',
+    'LCHAT_ADMIN_LINK_PUBLIC_KEY=PUBLICKEY=', 'LCHAT_ADMIN_CLOUD_TOKEN=REPORTsecret', 'LCHAT_ADMIN_INVITE_KEY=INVITEsecret'].join('\n');
+  const r = rig('admin', note, { DNSIMPLE_TOKEN: DNSTOK, STUB_APP: 'eleven-admin', STUB_SEALED: 'LCHAT_ADMIN_OPERATORS LCHAT_ADMIN_CLOUD_TOKEN LCHAT_ADMIN_INVITE_KEY' });
+  try {
+    const app = r.run(['app', 'admin']);
+    assert.equal(app.status, 0, app.stderr);
+    assert.match(app.stdout, /deploy eleven-admin --no-instance-yet/);
+    const env = r.run(['env', 'admin', '--apply']);
+    assert.equal(env.status, 0, env.stderr);
+    const argvs = () => r.calls().map((c) => c.argv.join(' ')).join('\n');
+    for (const s of ['sam@example.com', 'REPORTsecret', 'INVITEsecret']) assert.ok(!argvs().includes(s) && !env.stdout.includes(s), s);
+    assert.ok(r.calls().some((c) => c.argv.includes('LCHAT_SERVICE=admin') && c.argv.includes('LCHAT_ADMIN_LINK_PUBLIC_KEY=PUBLICKEY=')));
+    assert.equal(r.calls().find((c) => c.argv.includes('LCHAT_ADMIN_OPERATORS')).stdin, 'Sam Byrne <sam@example.com>, Jo Park <jo@example.com>');
+
+    const res = r.run(['cutover', 'admin', '--to', '77.68.125.53', '--apply']);
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    const at = (pred) => r.calls().findIndex(pred);
+    const create = at((c) => c.argv[0] === 'instances' && c.argv[1] === 'create');
+    const attach = at((c) => c.argv[0] === 'domains');
+    const point = at((c) => c.cmd === 'curl' && c.dns && /"type":"A".*77\.68\.125\.53/.test(c.argv.join(' ')));
+    assert.ok(create >= 0 && create < attach && attach < point, JSON.stringify({ create, attach, point }));
+    assert.equal(r.run(['rollback', 'admin', '--apply']).status, 0);
+    assert.notEqual(r.run(['retire', 'admin']).status, 0);
+    assert.equal(r.run(['plan', 'admin']).status, 0);
+    assert.ok(!r.calls().some((c) => c.cmd === 'ssh'), 'no box is ever reached');
+  } finally { r.done(); }
+});

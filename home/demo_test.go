@@ -353,8 +353,8 @@ func TestDemoStatusRelay(t *testing.T) {
 
 	// Repeats inside the cache window never re-hit the provisioner (the read
 	// auto-fires per tab load/refocus) — and the endpoint sits outside the
-	// shared ceremony limiter, so a burst can't 429 (drained tokens would
-	// starve sign-in, since the router funnels every caller into one bucket).
+	// shared limiter, so a burst can't 429 (drained tokens would starve the
+	// same visitor's sign-in).
 	ts4, s := newDemoTestServer(t, cloud.URL)
 	s.limiter = newRateLimiter(0, 0) // every rateLimited endpoint would 429
 	for i := 0; i < 3; i++ {

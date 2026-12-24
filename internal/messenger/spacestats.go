@@ -69,7 +69,28 @@ func (s *Server) spaceStatsNow() (controlapi.Stats, error) {
 			}
 		}
 	}
+	// The name is plaintext branding (AGENTS.md § The one rule), already
+	// public on this space's own join page, so Eleven's operators may see it.
+	// Never while it's sealed, and never the compiled-in default. Only a space
+	// Eleven hosts has an entitlement, and that flag is also what makes the
+	// Admin app's Privacy text say so (adminpanel.js): no text, no name.
+	if s.entitlement != "" && !s.db.brandingSealed() && s.db.groupNameSet() {
+		st.Name = s.db.getGroupName()
+	}
 	return st, nil
+}
+
+// reportSpaceStatsSoon sends a report now rather than at the next daily one:
+// sealing a space's name also takes back the copy cloud holds.
+func (s *Server) reportSpaceStatsSoon() {
+	if s.meterURL == "" || s.meterToken == "" {
+		return
+	}
+	go func() {
+		if err := s.reportSpaceStats(); err != nil {
+			log.Printf("space-stats: %v", err)
+		}
+	}()
 }
 
 func (s *Server) reportSpaceStats() error {

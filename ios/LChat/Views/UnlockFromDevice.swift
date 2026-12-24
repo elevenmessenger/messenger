@@ -4,8 +4,8 @@ import SwiftUI
 // 🤖 Unlocking saved spaces on this iPhone, and allowing another device to
 // do the same: the sealed landing's doors, the account menu's "Unlock your
 // spaces" sheet, and the approval screen. The design is the signed-off flow 7
-// mockup (2026-12-07): one lead button picked by what the account actually
-// has, the rest behind "Other ways to unlock", and approving on a screen of
+// mockup (2026-12-07) with mockup 11's locked screen: one message, one button
+// picked by what the account has, one quiet link to the rest, and approving on a screen of
 // its own rather than a card in a list. Shared copy + exchange views live in
 // LChatCore (HomeApprovalCopy / HomeApprovalViews), so the Mac says the same.
 
@@ -50,126 +50,115 @@ struct SignInExpiredGate<Current: View, Expired: View>: View {
 struct SignInExpiredLine: View {
     var body: some View {
         Text(SealedRecheck.expiredLine())
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(ReadableColor.secondary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 24)
     }
 }
 
-/// The sealed landing's ways in. A passkey leads when the vault holds a
-/// passkey wrap (one Face ID glance beats fetching another device);
-/// otherwise another device leads. While a request is live the exchange has
-/// the card to itself.
-struct UnlockDoors<PasskeyDoor: View>: View {
+/// Home ended this phone's sign-in: say so, one door, and the other doors (and
+/// a link) in one sheet. The locked screen's shape (mockup 11).
+struct SignedOutScreen: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var model: HomeSignInModel
-    @ObservedObject var requester: ApprovalRequester
-    @ObservedObject private var recheck = SealedRecheck.shared
-    /// SignInDoors' own passkey door (its ceremony + spinner), lead or row.
-    @ViewBuilder var passkey: (_ leading: Bool) -> PasskeyDoor
-    var openPhrase: () -> Void
-    @State private var showOthers = false
-    @State private var lockedOut = false
-    /// The way picked on the "No other device" sheet, run once it has gone.
-    @State private var picked: (() -> Void)?
-
-    init(model: HomeSignInModel, requester: ApprovalRequester,
-         @ViewBuilder passkey: @escaping (_ leading: Bool) -> PasskeyDoor, openPhrase: @escaping () -> Void) {
-        self.model = model
-        self.requester = requester
-        self.passkey = passkey
-        self.openPhrase = openPhrase
-    }
-
-    /// Nobody could look for the saved spaces: trying again leads.
-    private var retryLeads: Bool { recheck.state == .failed }
-    private var passkeyLeads: Bool { model.sealedPasskey && !retryLeads }
-    /// Offer the passkey row unless the vault is known to hold no passkey
-    /// wrap — an unanswered read must never hide a way in.
-    private var offersPasskey: Bool { !model.sealedOptionsKnown || model.sealedPasskey }
-    /// 🤖 A phrase never folds behind "Other ways to unlock": it works
-    /// anywhere, so it stays in the open (David, 2026-12: with no other device
-    /// in reach, "Unlock from another device" read as the only way in).
-    private var hasOthers: Bool { retryLeads || offersPasskey }
-    private var checking: Bool { recheck.state == .checking || recheck.state == .unknown }
+    @State private var othersOpen = false
+    @State private var link: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(spacing: 12) {
-            if requester.state.isLive {
-                ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
-                                     primaryStyle: DoorButtonStyle(prominent: true),
-                                     secondaryStyle: DoorButtonStyle(prominent: false))
-            } else if checking {
-                ProgressView(SealedRecheck.checkingLine).font(.callout).padding(.vertical, 12)
-            } else {
-                if LockedOut.newKeyElsewhere { LockoutLine("fresh.elsewhere", ["device": DeviceName.current]) }
-                if retryLeads { retry } else if passkeyLeads { passkey(true) } else { deviceButton(prominent: true) }
-                // The last attempt's closing line ("said no", "timed out"…).
-                ApprovalRequestPanel(model: requester, deviceNoun: DeviceName.current,
-                                     primaryStyle: DoorButtonStyle(prominent: true),
-                                     secondaryStyle: DoorButtonStyle(prominent: false))
-                if model.sealedPhrase {
-                    Button(action: openPhrase) {
-                        Label(PhraseCopy.t("sealed.phrase"), systemImage: "character.textbox")
-                    }
-                    .buttonStyle(DoorButtonStyle(prominent: false))
-                    .disabled(model.phase.busy)
-                }
-                if showOthers {
-                    if passkeyLeads || retryLeads { deviceButton(prominent: false) }
-                    if !passkeyLeads && offersPasskey { passkey(false) }
-                } else if hasOthers {
-                    Button(HomeApprovalCopy.otherWays) { showOthers = true }
-                        .font(.subheadline.weight(.medium))
-                        .frame(minHeight: 44)
-                }
+        VStack(spacing: 14) {
+            Spacer(minLength: 12)
+            if !typeSize.isAccessibilitySize {
+                Image("ElevenMark").resizable()
+                    .frame(width: 76, height: 76)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .accessibilityHidden(true)
             }
-            // 🤖 Never a dead end: this is here whatever the account has.
-            if requester.state.isLive || !checking {
-                NoOtherDeviceLink(requester: requester) { lockedOut = true }
+            Group {
+                if case .failed(let msg) = model.phase { Text(msg) } else { Text(SealedRecheck.expiredLine()) }
             }
-        }
-        .sheet(isPresented: $lockedOut, onDismiss: {
-            picked?()
-            picked = nil
-        }) {
-            LockedOutSheet(model: model,
-                           usePasskey: { picked = { Task { await model.signIn(into: app) } } },
-                           usePhrase: { picked = openPhrase })
-        }
-        // Say "locked" only once that's known. Runs again if the answer is
-        // dropped (another sign-in landed while looking).
-        .task(id: recheck.state == .unknown) {
-            if recheck.state == .unknown { await model.recheckSealed(into: app) }
-        }
-    }
-
-    @ViewBuilder private var retry: some View {
-        Text(SealedRecheck.failedLine)
-            .font(.callout).foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-        Button(SealedRecheck.tryAgain) { Task { await model.recheckSealed(into: app) } }
-            .buttonStyle(DoorButtonStyle(prominent: true))
-            .disabled(model.phase.busy)
+            .padding(.horizontal, 32)
+            Spacer(minLength: 24)
+            SignInDoors(model: model, shown: .lead(others: { othersOpen = true }))
+        }
+        .padding(.vertical, 16)
+        .readableColors()
+        .sheet(isPresented: $othersOpen, onDismiss: {
+            if let link { app.offerInvite(link) }
+            link = nil
+        }) { others }
     }
 
-    private func deviceButton(prominent: Bool) -> some View {
-        Button {
-            model.askForApproval(into: app)
-        } label: {
-            HStack(spacing: 8) {
-                if requester.starting {
-                    ProgressView().controlSize(.small).tint(prominent ? .white : nil)
-                } else {
-                    Image(systemName: "laptopcomputer.and.iphone").accessibilityHidden(true)
+    private var others: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    if case .failed(let msg) = model.phase {
+                        Text(msg).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    SignInDoors(model: model, inset: 0, shown: .rest)
+                    NavigationLink {
+                        ScrollView {
+                            AddFromLinkField(onLink: { link = $0; othersOpen = false }, showsHeading: false).padding(20)
+                        }
+                        .navigationTitle(AddFromLinkCopy.addFromLinkTitle)
+                        .navigationBarTitleDisplayMode(.inline)
+                    } label: { // the height inside the label, so it takes the tap
+                        Text(AddFromLinkCopy.addFromLinkTitle).font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    }
                 }
-                Text(requester.hasAttempted ? HomeApprovalCopy.askAgain : HomeApprovalCopy.startButton)
+                .padding(20)
+                .readableColors()
+            }
+            .navigationTitle("Other ways to sign in")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { othersOpen = false } }
             }
         }
-        .buttonStyle(DoorButtonStyle(prominent: prominent))
-        .disabled(requester.starting || model.phase.busy)
+    }
+}
+
+/// The locked screen (LChatCore UnlockScreen) with this app's acts behind it.
+struct UnlockDoors: View {
+    @EnvironmentObject var app: AppState
+    @ObservedObject var model: HomeSignInModel
+    /// A screen of its own: the mark, the message in the middle, the button at
+    /// the bottom. Otherwise it sits inside a sheet that has a title.
+    var fills = false
+    /// Off where dropping the session would strand what's on screen, or the
+    /// spaces list has its own way to add one.
+    var offersSwitchAccount = true
+    @State private var addingLink = false
+    @State private var addedLink: String?
+
+    var body: some View {
+        UnlockScreen(host: host, requester: model.approval, mark: fills ? Image("ElevenMark") : nil,
+                     showsTitle: fills, fills: fills,
+                     primaryStyle: DoorButtonStyle(prominent: true), secondaryStyle: DoorButtonStyle(prominent: false))
+            .sheet(isPresented: $addingLink, onDismiss: {
+                if let addedLink { app.offerInvite(addedLink) }
+                addedLink = nil
+            }) { AddFromLinkPasteSheet { addedLink = $0 } }
+    }
+
+    private var host: UnlockHost {
+        var h = UnlockHost(look: model.sealedLook, doors: model.phraseDoors, instances: { app.instances },
+                           recheck: { await model.recheckSealed(into: app) }, readWays: model.readWays,
+                           askAnotherDevice: { model.askForApproval(into: app) },
+                           usePasskey: { Task { await model.signIn(into: app) } },
+                           usePhrase: { try await model.unlockWithPhrase($0, into: app) })
+        h.busy = model.phase.busy
+        h.opening = model.phase == .syncing
+        if case .failed(let msg) = model.phase { h.status = msg }
+        if offersSwitchAccount {
+            h.addFromLink = { addingLink = true }
+            h.switchAccount = { model.switchAccount() }
+        }
+        return h
     }
 }
 
@@ -178,21 +167,15 @@ struct UnlockDoors<PasskeyDoor: View>: View {
 // unlocked.
 struct UnlockSpacesSheet: View {
     @ObservedObject var model: HomeSignInModel
+    @ObservedObject private var recheck = SealedRecheck.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    SignInExpiredGate(model: model) {
-                        Text("Your spaces are locked on this \(DeviceName.current). Unlock them once and it'll remember.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
-                            .padding(.top, 8)
-                    } expired: { EmptyView() } // the doors say why
-                    if case .failed(let msg) = model.phase {
+                    // The locked screen says its own; the sign-in doors don't.
+                    if case .failed(let msg) = model.phase, recheck.state == .expired {
                         Label(msg, systemImage: "exclamationmark.triangle")
                             .font(.footnote).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -226,14 +209,19 @@ struct ApproveDeviceSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                ApprovalScreen(inbox: inbox,
-                               primaryStyle: DoorButtonStyle(prominent: true),
-                               secondaryStyle: DoorButtonStyle(prominent: false),
-                               onClose: { inbox.close() })
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 16)
-                    .containerRelativeFrame(.vertical, alignment: .center) { h, _ in max(h - 32, 0) }
+            GeometryReader { geo in
+                ScrollView {
+                    ApprovalScreen(inbox: inbox,
+                                   primaryStyle: DoorButtonStyle(prominent: true),
+                                   secondaryStyle: DoorButtonStyle(prominent: false),
+                                   onClose: { inbox.close() })
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 16)
+                        // At least the sheet's height, never at most: the
+                        // largest text scrolls rather than being cut off.
+                        .frame(minHeight: geo.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
