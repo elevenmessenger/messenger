@@ -753,7 +753,8 @@ chat shows it. The chats this browser has kept stay readable.
 - **Not when there's a better way in.** If this browser also knows the saved
   list's token for the same key and that still works, it goes back to it and
   says nothing. If the person signed out or joined again in another tab, the
-  page loads again instead.
+  page loads again instead. A page inside the iPhone or Mac app never does: the
+  app gives it its token, so it would only be refused again, over and over.
 - The browser can't see the saved list itself. If someone has already joined
   again somewhere else, their list may hold a key that works, and this browser
   won't know.
