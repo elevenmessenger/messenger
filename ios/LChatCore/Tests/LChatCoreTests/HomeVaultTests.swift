@@ -229,6 +229,24 @@ extension HomeVaultTests {
         XCTAssertEqual((out["removed"] as? [[String: Any]])?.count, 1, "tombstone kept for others")
     }
 
+    // 🤖 The web's rule too (home/test/savedmerge.test.mjs).
+    func testPushNeverReplacesASavedKeyWithNone() {
+        let saved = ["token": "t", "userPub": "p", "userPriv": "k", "userPqPriv": "seed"]
+        let vault: [String: Any] = [
+            "v": 1, "servers": [["url": "https://a.example", "name": "A", "credentials": saved]],
+        ]
+        func pushed(token: String, priv: String) -> [String: Any]? {
+            let copy = SavedInstance(origin: "https://a.example", deviceToken: token, screenName: "Me",
+                                     userPub: "pub", userPriv: priv, starred: true)
+            return (HomeSync.patchedVault(vault, instances: [copy])["servers"] as? [[String: Any]])?.first
+        }
+        for keyless in [pushed(token: "", priv: "priv"), pushed(token: "tok", priv: "")] {
+            XCTAssertEqual(keyless?["credentials"] as? [String: String], saved)
+            XCTAssertEqual(keyless?["starred"] as? Bool, true, "the star made on this device still counts")
+        }
+        XCTAssertEqual((pushed(token: "tok", priv: "priv")?["credentials"] as? [String: String])?["userPriv"], "priv")
+    }
+
     func testPushWithoutTombstonesKeepsUpsertBehaviour() {
         let vault: [String: Any] = [
             "v": 1,

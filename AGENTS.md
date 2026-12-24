@@ -273,6 +273,9 @@ Frontend module layout:
 - 🤖 `home/web/static/homespaces.js` — the signed-in spaces list: search,
   Starred/More, each row, the archive Undo and entry point, drag/keyboard
   reorder. `home.js`'s `showVault()` calls its `renderSpaceList()`.
+- 🤖 `home/web/static/savedmerge.js` — putting two copies of the saved list
+  together (pure, tested): an entry without a key never replaces one that has
+  it, and what the person changed in this tab still counts. Every merge uses it.
 - 🤖 `home/web/static/homebilling.js` — paying for and making spaces: upgrade
   (tiers, bands, Stripe checkout/portal), keep a demo space, create a space
   (the fader + proof-of-work), the pay-first claim, the create screen.
