@@ -44,7 +44,7 @@ import {
 } from "/static/sessionreuse.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 import { OWED_KEY, readTrip, TRIP_KEY, wayInStep } from "/static/wayin.js";
-import { heldDue, HELD_SEEN_KEY } from "/static/lockedout.js";
+import { heldDue, HELD_SEEN_KEY, laterFresh } from "/static/lockedout.js";
 import { refreshApprovalPush, disableApprovalPush } from "/static/homepush.js";
 import {
   state, SPACE_INVITE_KEY, vault, dekKey, device, spacesEnabled, spaceInvite, spaceInviteOpened,
@@ -231,6 +231,8 @@ async function saveVault() {
     const methods = { ...(opened.obj.methods || {}), ...(vault.obj.methods || {}) };
     const obj = { ...opened.obj, servers };
     if (removed.length) obj.removed = removed; else delete obj.removed;
+    const fresh = laterFresh(opened.obj, vault.obj); // 🤖 ours may have just come from combining
+    if (fresh) obj.fresh = fresh;
     if (Object.keys(methods).length) obj.methods = methods; else delete obj.methods;
     // 🤖 The keys map is theirs (a removal elsewhere must stick), except
     // this browser's own wrap, which only this browser adds or retires.

@@ -11,6 +11,7 @@ import { apiJSON, fetchBlob, runLogin } from "/static/backup-core.js";
 import { friendlyCeremonyError } from "/static/ceremony-errors.js";
 import { mergeRemoved } from "/static/serverlist.js";
 import { keyed, placed } from "/static/savedmerge.js";
+import { withHeldFrom } from "/static/lockedout.js";
 import {
   combine, dekKey, device, loginBegin, OIDC_WEB, setCombine, setDevice, setPendingIntent,
   setProvisioned, state, vault,
@@ -33,7 +34,7 @@ const $ = (id) => document.getElementById(id);
 // move its vault and feed absorb_proof to POST /api/account/merge
 // (merge.go). Cancel anywhere just drops this object — nothing destructive
 // happens before the explicit beats.
-// (combine lives in homestate.js: { kind, email?, absorbedToken?, absorbedProof?, absorbedExpires?, absorbedBlob?, absorbedPasskeyIds? })
+// (combine lives in homestate.js: { kind, email?, absorbedToken?, absorbedProof?, absorbedExpires?, absorbedBlob?, absorbedPasskeyIds?, absorbedHeldAt? })
 
 export function combineStatus(msg, kind) {
   const el = $("combine-status");
@@ -170,10 +171,15 @@ export async function combineVaultStage() {
   combineStatus("Checking the other account’s spaces…", "busy");
   let got;
   try {
+    const auth = { headers: { Authorization: "Bearer " + combine.absorbedToken } };
+    const { held } = await apiJSON("/api/blob/held", auth);
+    combine.absorbedHeldAt = Math.max(0, ...(held || []).map((x) => x.held_at || 0));
     got = await fetchBlob(combine.absorbedToken);
     if (got) {
-      const r = await apiJSON("/api/anchors", { headers: { Authorization: "Bearer " + combine.absorbedToken } });
+      const r = await apiJSON("/api/anchors", auth);
       combine.absorbedPasskeyIds = (r.anchors || []).filter((x) => x.kind === "passkey").map((x) => x.id);
+    } else {
+      await noteHeld();
     }
   } catch (e) {
     combineStatus((e && e.message) || "Couldn’t reach the other account — try again.", "error");
@@ -215,6 +221,18 @@ export async function combineVaultStage() {
     note.textContent = "The other account has saved spaces, but nothing on this browser can open them. To bring them over, add a passkey to that account on a device where its spaces open, then combine again. Or combine without them.";
     $("combine-back").focus();
   }
+}
+
+// 🤖 noteHeld: the other account started fresh, and home is still holding its old
+// list. The merge hands that list to this account; this says so in the list that
+// stays, or nothing would look for it and home would delete it after its 30 days
+// (lockedout.js withHeldFrom). Before anything is deleted, so a save that fails
+// stops the combine. A list that's locked here can't be written, as with the rest
+// of that account's spaces.
+async function noteHeld() {
+  if (!combine.absorbedHeldAt || !dekKey || !vault || !Object.keys(vault.keys || {}).length) return;
+  vault.obj = withHeldFrom(vault.obj, combine.absorbedHeldAt);
+  await verbs.saveVault();
 }
 
 // combineUnlock runs the ABSORBED account's passkey ceremony, decrypts its
@@ -286,6 +304,7 @@ async function combineAbsorb(absDek, passkey) {
     const labels = { ...(opened.obj.methods || {}), ...(vault.obj.methods || {}) };
     if (Object.keys(labels).length) vault.obj.methods = labels;
     const movedSpaces = vault.obj.servers.length - before;
+    vault.obj = withHeldFrom(vault.obj, combine.absorbedHeldAt); // 🤖 noteHeld, in the same save
     // The absorbed passkey just proved AND unlocked — after the merge it
     // signs into the survivor, so wrap the survivor's DEK for it too: it
     // should OPEN the combined list, not hit the sealed prompt.
@@ -313,6 +332,7 @@ export async function combineSkipYes() {
   btn.disabled = true;
   combineStatus("Clearing its spaces list…", "busy");
   try {
+    await noteHeld();
     await deleteAbsorbedBlob();
     combineFinish(0);
   } catch (e) {
@@ -386,7 +406,10 @@ export async function combineFinish(movedSpaces = 0) {
     msg += ", " + movedSpaces.toLocaleString() + " space" + (movedSpaces === 1 ? "" : "s") + " brought over";
   }
   msg += ".";
+  const held = combine.absorbedHeldAt > 0;
   setCombine(null);
+  // 🤖 The old lists are this account's now, so this browser can look at once.
+  if (held) import("/static/homeheld.js").then((m) => m.withThisBrowser()).catch(() => { /* next visit */ });
   backToMethodsList(msg, "ok"); // reloads the anchors — the moved methods appear
   if (movedSpaces > 0 && vault) setProvisioned(null); // the ledger may know the new spaces
 }

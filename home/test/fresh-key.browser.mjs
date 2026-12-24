@@ -106,6 +106,45 @@ const spaces = async (a, ...names) => {
   for (const n of names) await until(a, "spaces", n);
 };
 
+// combining: this person's other account, which started fresh and still has an old
+// list with home that this browser's key opens. Its sign-in is proved, and the
+// combine step is open in this account's page. `since`: what it has joined since.
+// `meanwhile`: this account's list is saved somewhere else just before the combine.
+async function combining(a, { since = ["Since then"], meanwhile = false } = {}) {
+  await a.page.evaluate(async ([since, meanwhile]) => {
+    const core = await import("/static/backup-core.js"), c = await import("/static/crypto.js");
+    const p = await import("/static/phrase.js"), d = await import("/static/devicekey.js");
+    const s = await import("/static/homestate.js"), m = await import("/static/homemethods.js");
+    const { freshList } = await import("/static/lockedout.js");
+    const space = (name) => ({ url: `https://${name.toLowerCase().replace(/ /g, "-")}.test`, name, credentials: { token: "t", userPub: "p", userPriv: "k" } });
+    m.noteProof((await core.runLogin()).proof); // while there's only one passkey to pick
+    const other = await core.runRegister(), mine = s.device; // which remembers the keys it has had
+    const locked = async (obj) => {
+      const dek = await c.generateDEK();
+      await d.trustDEK(mine, dek);
+      const list = d.withDeviceWrap({ obj, keys: {} }, { id: mine.id, label: mine.label, pub: mine.pub, added: 1 }, await d.wrapDEKForDevice(dek, mine.pub));
+      return c.sealBlob(list.obj, dek, list.keys);
+    };
+    const version = await core.putBlob(other.token, await locked({ v: 1, servers: [space("Old friends")] }), "0");
+    const registerer = await (await import("/static/phraseauth.js")).phraseRegisterer(await p.derivePhrase("another-phrase-of-seven-words-for-" + other.credId));
+    await registerer.register({ token: other.token, proof: other.proof, fresh: true, ifMatch: version,
+      blob: await locked({ ...freshList(Date.now()), servers: since.map(space) }) });
+    if (meanwhile) {
+      const got = await core.fetchBlob(s.state.token), now = await c.openBlob(got.bytes, s.dekKey);
+      now.obj.servers.push(space("Meanwhile"));
+      await core.putBlob(s.state.token, await c.sealBlob(now.obj, s.dekKey, now.keys), got.version);
+    }
+    s.setCombine({ kind: "email", email: "", absorbedToken: other.token, absorbedProof: other.proof, absorbedExpires: Date.now() + 240e3 });
+    (await import("/static/homecombine.js")).openCombineStep();
+  }, [since, meanwhile]);
+  await a.page.waitForSelector("#combine-skip:not(.hidden)");
+}
+const eventually = async (read, want) => {
+  let got;
+  for (let t = 0; t < 60; t++) { got = await read(); if (JSON.stringify(got) === JSON.stringify(want)) return; await sleep(100); }
+  assert.deepEqual(got, want);
+};
+
 const cases = {
   "started fresh, then the key brings the old spaces back where it works": async () => {
     const a = await tried();
@@ -226,6 +265,25 @@ const cases = {
     await a.page.click("#spaces .star"); // and this page's next save says the same
     for (let t = 0; t < 40 && (await entries(a, dek)).some((s) => s.starred); t++) await sleep(100);
     assert.deepEqual(await entries(a, dek), [back]);
+    return a;
+  },
+  "combining with an account that started fresh: its old spaces come too": async () => {
+    const a = await account({ device: true });
+    await signIn(a);
+    await spaces(a, "The Commons");
+    await combining(a, { meanwhile: true });
+    await a.page.click("#combine-unlock");
+    await eventually(async () => (await listed(a)).sort(), ["Meanwhile", "Old friends", "Since then", "The Commons"]);
+    return a;
+  },
+  "combining without its spaces: what home was holding still comes": async () => {
+    const a = await account({ device: true });
+    await signIn(a);
+    await spaces(a, "The Commons");
+    await combining(a);
+    await a.page.click("#combine-skip");
+    await a.page.click("#combine-skip-yes");
+    await eventually(async () => (await listed(a)).sort(), ["Old friends", "The Commons"]);
     return a;
   },
   "with a phrase too, both warnings show, the key's first": async () => {
