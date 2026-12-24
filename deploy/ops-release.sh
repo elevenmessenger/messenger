@@ -25,13 +25,30 @@ root="$(CDPATH= cd -- "$here/.." && pwd)"
 # rides WireGuard; specifics in CLAUDE.local.md). Same default as doctor.sh.
 BOXES="${LCHAT_BOXES:-elevenbox kepler}"
 
-usage() {
-  echo "usage: ops publish [notes...] | ops promote <ver> edge|beta|stable | ops ship [--expedite] [box...]" >&2
-  exit 2
+usage_line() {
+  echo "usage: ops publish [notes...] | ops promote <ver> edge|beta|stable | ops ship [--expedite] [box...]"
 }
+usage() { usage_line >&2; exit 2; }
 
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
+
+# Asking for help, or a flag we don't know, must never start a release:
+# `ops publish --help` once published for real, with "--help" as the notes.
+# Checked before anything is fetched, unlocked or built. Notes are ordinary
+# words, so an argument that starts with a dash is always a flag.
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) usage_line; exit 0 ;;
+  esac
+done
+for arg in "$@"; do
+  case "$cmd:$arg" in
+    ship:--expedite) ;;
+    *:-*) echo "ops $cmd: unknown flag $arg" >&2; usage ;;
+  esac
+done
+
 case "$cmd" in
 
 publish)

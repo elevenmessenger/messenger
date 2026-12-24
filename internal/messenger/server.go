@@ -377,6 +377,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/bot-config", s.declareBotKind)
 	mux.HandleFunc("GET /api/me", s.getMe)
 	mux.HandleFunc("POST /api/device/signout", s.signout)
+	mux.HandleFunc("POST /api/device/token", s.postOwnToken)
 	mux.HandleFunc("POST /api/apns/subscribe", s.apnsSubscribe)
 	mux.HandleFunc("POST /api/apns/unsubscribe", s.apnsUnsubscribe)
 	// Instance key + profile photos: a shared key for all-members content (avatars).
@@ -1129,28 +1130,20 @@ func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 // whether they are the SOLE admin (so the home server's client can refuse to
 // drop the last recovery copy of the only admin key without a teardown).
 //
-// The home page runs on a different origin, so this one endpoint answers CORS
-// for exactly that origin — the response reveals nothing without a valid device
+// The home page runs on a different origin, so this endpoint answers CORS for
+// exactly that origin (allowHome) — the response reveals nothing without a valid device
 // token, and only the caller's own facts with one.
 func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
-	if o := r.Header.Get("Origin"); o != "" && o == s.homeOrigin {
-		w.Header().Set("Access-Control-Allow-Origin", o)
-		w.Header().Set("Vary", "Origin")
-	}
+	s.allowHome(w, r)
 	token := r.URL.Query().Get("token")
-	if !s.tokenOK(token) {
-		httpjson.Error(w, http.StatusForbidden, "not a member")
-		return
-	}
-	uid, ok := s.db.deviceTokenUser(token)
+	uid, ok := s.meOrRefuse(w, token)
 	if !ok {
-		httpjson.Write(w, http.StatusOK, map[string]any{"device_count": 0})
 		return
 	}
 	pinned, _ := s.db.userPresenceInfo(uid)
 	me := map[string]any{
 		"user_id":      uid,
-		"device_count": s.db.deviceCount(uid),
+		"device_count": s.db.devicesInUse(uid, token), "only_here": s.db.keyOnlyHere(uid, token),
 		"role":         s.db.userRole(uid),
 		// The caller's pinned Away flag (not the effective state) — what the
 		// profile sheet's toggle reflects.
@@ -1166,28 +1159,6 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 	// DM privacy (issue #578): what the caller's own settings toggle reflects.
 	me["dm_privacy"] = s.db.userDMPrivacy(uid)
 	httpjson.Write(w, http.StatusOK, me)
-}
-
-// signout revokes the caller's own device token (sign out on this device) and drops
-// its push subscriptions. Other devices keep working; the key survives on them.
-func (s *Server) signout(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Token string `json:"token"`
-	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpjson.Error(w, http.StatusBadRequest, "bad request")
-		return
-	}
-	// Token-gate like every data endpoint; an unknown token has nothing to revoke, so
-	// treat it as already signed out (idempotent) rather than acting on it.
-	if !s.tokenOK(body.Token) {
-		httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
-		return
-	}
-	_ = s.db.deleteDeviceToken(body.Token)
-	_ = s.db.deleteSubscriptionsForToken(body.Token)
-	_ = s.db.deleteAPNsTokensForToken(body.Token)
-	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // getThreads returns the caller's threads, each with their wrapped key + members.
@@ -3206,6 +3177,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	} else if !s.db.userExists(userID) {
 		httpjson.Error(w, http.StatusBadRequest, "unknown user")
 		return
+	} else if body.Wrapped == "" && s.refuseJoined(w, userID) {
+		// 🤖 A link without their key makes a second key for someone who has
+		// one: they'd be signed in to an account that can't read anything.
+		return
 	}
 	if body.Agent {
 		if body.Listen != "" && body.Listen != "mention" && body.Listen != "name" {
@@ -3457,20 +3432,6 @@ func (s *Server) renameUser(w http.ResponseWriter, r *http.Request) {
 		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-// removeUser deletes a person from the instance (admin roster management).
-func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
-	if err := s.db.removeUser(r.PathValue("id")); err != nil {
-		httpjson.Error(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	// Removal is a moderation action — it lands in the audit log (issue #578).
-	s.db.addAudit(s.adminActor(r), "member.removed", r.PathValue("id"), "", "", "")
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -4110,6 +4071,8 @@ func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request) {
 // ---- group name ---------------------------------------------------------
 
 func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
+	// Home's list reads a space's name from here once somebody has chosen one.
+	s.allowHome(w, r)
 	// `avatar` lets clients decide whether to render /api/server-avatar without a
 	// speculative image fetch (used by the join cards, home Save-passkey card, and
 	// the native add-chat screens).

@@ -676,7 +676,9 @@ async function dropPasskeyWrap(id) {
   }
   try {
     const r = await verbs.removeKeyEntry(state.token, id);
-    if (r && vault) { vault.keys = r.keys; vault.version = r.version; }
+    // 🤖 The new version only if this tab knows everything in it. If another
+    // device had saved since, the next save must look at that first.
+    if (r && vault) { vault.keys = r.keys; if (vault.version === r.from) vault.version = r.version; }
   } catch { /* inert leftover; livePasskeys already discounts it */ }
 }
 
