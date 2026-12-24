@@ -14,6 +14,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { TWO_KEYS_WORDS, wordsFor } from "../web/static/twokeys.js";
 
 const [bin] = process.argv.slice(2);
 if (!bin) { console.error("usage: node home/test/saved-keys.browser.mjs <home binary>"); process.exit(2); }
@@ -148,7 +149,7 @@ const cases = {
   "access replaced on purpose": async () => {
     const a = await account([{ ...others()[0], starred: true }, others()[1]]);
     const p = await enrol(a, { url: ONE, name: "", credentials: key("again") });
-    await p.click("text=Replace my saved access");
+    await p.click(`text=${TWO_KEYS_WORDS.two.replace}`);
     await done(p);
     assert.deepEqual(await entryOf(a, ONE), { url: ONE, name: "One", starred: true, credentials: key("again") }, "the new key, the same name and star");
     await press(a, TWO, ".star", "Enter");
@@ -159,8 +160,8 @@ const cases = {
   "keeping what's saved": async () => {
     const a = await account(others());
     const p = await enrol(a, { url: ONE, name: "Fake", credentials: key("again") });
-    await p.click("text=Keep what I have");
-    await p.waitForFunction(() => document.getElementById("status").textContent.startsWith("Kept"));
+    await p.click(`text=${TWO_KEYS_WORDS.two.keep}`);
+    await p.waitForSelector(`text=${TWO_KEYS_WORDS.kept.title}`);
     assert.deepEqual(await entryOf(a, ONE), others()[0]);
   },
   "a key that lands while another is being saved is asked about": async () => {
@@ -178,9 +179,9 @@ const cases = {
       await route.continue();
     });
     const p = await enrol(a, { url: NEW, name: "Second", credentials: key("second") });
-    await p.waitForSelector("text=You already have “First” saved");
+    await p.waitForSelector(`text=${wordsFor("two", { url: NEW, name: "First" }).title}`);
     assert.deepEqual((await entryOf(a, NEW)).credentials, key("first"), "not replaced before they say so");
-    await p.click("text=Replace my saved access");
+    await p.click(`text=${TWO_KEYS_WORDS.two.replace}`);
     await done(p);
     assert.deepEqual((await entryOf(a, NEW)).credentials, key("second"));
   },

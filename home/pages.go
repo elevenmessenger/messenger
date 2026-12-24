@@ -66,13 +66,16 @@ func (s *Server) serveAASA(w http.ResponseWriter, r *http.Request) {
 		`"J5NDF5PCD8.com.elevenmessenger.messenger.mac"]}}`))
 }
 
-// serveEnroll serves the enrolment popup. Same CSP as the main page — no inline
-// scripts, no cross-origin fetches; the only cross-origin move is a postMessage
-// back to the opener, which CSP doesn't govern.
+// serveEnroll serves the enrolment page. No inline scripts. 🤖 connect-src
+// admits https: for one move: when a space is saved over a different key, the
+// browser asks that space whether the saved one still works (twokeys.js). This
+// server can't name the space here, because the address rides in the fragment,
+// and it stays blind to it. So the page narrows this to that one origin itself,
+// before it does anything else (limitConnections).
 func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy",
 		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
-			"img-src 'self' data:; connect-src 'self'; "+
+			"img-src 'self' data:; connect-src 'self' https:; "+
 			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	w.Header().Set("Cache-Control", "no-cache") // pages must never outlive a deploy
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

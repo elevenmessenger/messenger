@@ -739,6 +739,38 @@ them sharing it count as one device.
 a device with a working token, or an admin. "Remove" in *Your devices* works as
 before: it never signed a browser out of the spaces themselves.
 
+## 🤖 Two keys to one space
+
+A list holds one key for each space. Someone who was removed and invited back,
+or joined again in another browser, has two, for two different members. Saving
+the second asks which one to keep (`home/web/static/twokeys.js`):
+
+- **Both work, or the page can't tell:** it says what replacing the saved key
+  would lose, and keeping is the main button. Afterwards it says this browser's
+  key isn't saved, and goes back to the space.
+- **The saved key has stopped working, and this one works:** saving this one is
+  the main button.
+
+**It always asks,** even when the saved key opens nothing. Anyone can make a link
+to `/enroll`, and the key in it could be somebody else's.
+
+**How it knows.** The browser asks the space, at `/api/me`, about each key's
+token. Home's server isn't involved. "Stopped working" means one thing: the
+space's own 403 with "not a member". No answer in 5 seconds, an old space, one
+with another home, or any other reply counts as "can't tell".
+
+**What a hostile link could learn.** The list's token only goes to the address
+saved beside it. A link has to name exactly that address to be asked about at
+all, redirects are refused, and the page limits its own connections to home and
+that one origin (`limitConnections`), because home's server can't know which to
+allow. The way back uses the list's address too, not the link's.
+
+**What the space learns.** It's asked about two of its members from one browser,
+moments apart, so whoever runs it could work out they're the same person. It's
+asked about the link's key first, and unless that one is a member's, the list's
+key isn't mentioned. Someone who runs a space could still send a member a link
+to it, and learn which member opened it if that person saved the space.
+
 ## 🤖 When a space signs someone out
 
 An admin removes a member, or their token is cancelled some other way, and the
