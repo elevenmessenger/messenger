@@ -551,6 +551,11 @@ open with the note itself) carry the 🤖 on their first line.
   Refer to Eleven by name, or as "it" where a pronoun is unavoidable (recast
   the sentence when "it" reads awkwardly). Audit Eleven-adjacent prose for
   stray pronouns before shipping.
+- 🤖 **The system isn't the actor in member-facing copy** (Paul, 2026-12-24).
+  Where an account, list, space, browser or device would be doing something, use
+  the passive: "One will be kept on your Eleven account", not "Your account keeps
+  one". Buttons and instructions to the person stay active ("Save this one
+  instead"). Older strings change when they're next touched, through copy review.
 - 🤖 **The Eleven app icon already exists — use it, don't invent a mark.** The
   logo is a purple rounded tile with the white double-slash "11". Canonical PNGs:
   `web/static/icon-{180,192,512}.png` (the PWA/web icons) and the native icon
