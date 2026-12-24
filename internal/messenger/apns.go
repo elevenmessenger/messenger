@@ -102,10 +102,10 @@ func (db *DB) deleteAPNsTokensForToken(token string) error {
 // push relay. nil means APNs is disabled (Web Push only), exactly as before.
 type apnsSender interface {
 	send(deviceToken string, sandbox bool, threadID, blob string, id, at int64) error
-	// sendAlert carries a PLAINTEXT banner — only ever the changelog
-	// announcement (announce.go), which is branding-class text, not user
-	// content. Same ErrGone/prune contract as send.
-	sendAlert(deviceToken string, sandbox bool, title, body string) error
+	// sendAlert carries a PLAINTEXT banner to an admin: release notes, or a
+	// count of what's waiting. Branding-class text, never user content. Same
+	// ErrGone/prune contract as send.
+	sendAlert(deviceToken string, sandbox bool, a apns.Alert) error
 }
 
 // directSender is today's transport: the .p8 lives in this instance's env and
@@ -116,8 +116,8 @@ func (d directSender) send(deviceToken string, sandbox bool, threadID, blob stri
 	return d.c.Send(deviceToken, sandbox, threadID, blob, id, at)
 }
 
-func (d directSender) sendAlert(deviceToken string, sandbox bool, title, body string) error {
-	return d.c.SendAlert(deviceToken, sandbox, title, body)
+func (d directSender) sendAlert(deviceToken string, sandbox bool, a apns.Alert) error {
+	return d.c.SendAlert(deviceToken, sandbox, a)
 }
 
 // relaySender forwards to push.elevenmessenger.com. It posts the same
@@ -142,13 +142,15 @@ func (r relaySender) send(deviceToken string, sandbox bool, threadID, blob strin
 	})
 }
 
-func (r relaySender) sendAlert(deviceToken string, sandbox bool, title, body string) error {
+func (r relaySender) sendAlert(deviceToken string, sandbox bool, a apns.Alert) error {
 	// An older relay ignores title/body and forwards an empty-blob push — the
 	// NSE can't decrypt it, so the admin sees the generic "New message"
-	// placeholder until the relay is redeployed. Degraded, never broken.
+	// placeholder until the relay is redeployed. Degraded, never broken. One
+	// that predates kind/space/note drops them, and a tap opens Admin as before.
 	return r.post(map[string]any{
 		"device_token": deviceToken, "sandbox": sandbox,
-		"changelog": true, "title": title, "body": body,
+		"changelog": true, "title": a.Title, "body": a.Body,
+		"kind": a.Kind, "space": a.Space, "note": a.Note,
 	})
 }
 
@@ -232,12 +234,12 @@ func (s *Server) apnsFanOut(threadID, blob string, id, at int64, exceptToken str
 	})
 }
 
-// apnsAnnounce carries the plaintext changelog banner (announce.go) to the
-// admins' iPhones — the APNs twin of the Web Push side of announceChangelog.
+// apnsAnnounce carries a plaintext banner to the admins' iPhones — the APNs
+// twin of the Web Push side of announceChangelog and the other admin pushes.
 // No sender to exclude and no active-skip, for the same reasons as there. The
 // alert payload has a hard OS cap, so the body is truncated tighter than Web
 // Push's.
-func (s *Server) apnsAnnounce(title, body string, recipients map[string]bool) int {
+func (s *Server) apnsAnnounce(a apns.Alert, recipients map[string]bool) int {
 	if s.apns == nil {
 		return 0
 	}
@@ -246,11 +248,13 @@ func (s *Server) apnsAnnounce(title, body string, recipients map[string]bool) in
 		log.Println("apns: list tokens:", err)
 		return 0
 	}
-	if r := []rune(body); len(r) > 800 {
-		body = string(r[:800]) + "…"
+	if r := []rune(a.Body); len(r) > 800 {
+		a.Body = string(r[:800]) + "…"
 	}
 	return s.apnsSendSelected("changelog", tokens, "", false, recipients, func(t APNsToken) error {
-		return s.apns.sendAlert(t.APNsToken, t.Sandbox, title, body)
+		a := a
+		a.Space = apns.SpaceMark(t.TokenHash)
+		return s.apns.sendAlert(t.APNsToken, t.Sandbox, a)
 	})
 }
 

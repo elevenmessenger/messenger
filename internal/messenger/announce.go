@@ -18,6 +18,8 @@ import (
 	"log"
 	"regexp"
 	"strings"
+
+	"lchat/internal/apns"
 )
 
 // The announced-ids watermark lives in config, playing the role of the retired
@@ -67,11 +69,15 @@ func (s *Server) announceChangelog() (fresh, sent int) {
 
 	ids := make([]string, 0, len(s.changelog))
 	var texts []string
+	first := "" // the oldest note this banner tells of
 	for _, e := range s.changelog {
 		ids = append(ids, e.ID)
 		if hadMark && !seen[e.ID] {
 			if t := changelogClean(e.Text); t != "" {
 				texts = append(texts, t)
+				if first == "" {
+					first = e.ID
+				}
 			}
 		}
 	}
@@ -111,6 +117,7 @@ func (s *Server) announceChangelog() (fresh, sent int) {
 		"changelog": true,
 		"title":     title,
 		"body":      body,
+		"note":      first, // a tap makes sure this one, and any after it, is there to read
 	})
 	// skipActive=false: a deploy just restarted the server, so presence is empty
 	// anyway — and this banner is the one signal an admin gets while the Admin
@@ -119,7 +126,7 @@ func (s *Server) announceChangelog() (fresh, sent int) {
 	// The same banner over APNs to the admins' iPhones (apnsAnnounce truncates
 	// tighter for the OS cap; no-op when APNs isn't configured). Plaintext by
 	// the same branding-class argument as the Web Push payload above.
-	sent += s.apnsAnnounce(title, body, recipients)
+	sent += s.apnsAnnounce(apns.Alert{Title: title, Body: body, Kind: apns.KindNotes, Note: first}, recipients)
 	log.Printf("changelog: announced %d entr(y/ies) to %d admin subscription(s)", len(texts), sent)
 	return len(texts), sent
 }

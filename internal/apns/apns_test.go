@@ -129,8 +129,14 @@ func TestBuildAlertPayloadStable(t *testing.T) {
 	// The plaintext changelog banner (internal/messenger/announce.go): no mutable-content (the NSE
 	// never runs — the words are already readable), a `changelog` marker for tap
 	// routing. Pinned like BuildPayload so the messenger and relay can't drift.
-	got := string(BuildAlertPayload("What's new in Test Space", "Updates take seconds."))
+	got := string(BuildAlertPayload(Alert{Title: "What's new in Test Space", Body: "Updates take seconds."}))
 	want := `{"aps":{"alert":{"body":"Updates take seconds.","title":"What's new in Test Space"},"sound":"default"},"changelog":true}`
+	if got != want {
+		t.Errorf("alert envelope drift:\n got: %s\nwant: %s", got, want)
+	}
+	// 🤖 What steers a tap rides beside it (AdminBanner.swift reads these keys).
+	got = string(BuildAlertPayload(Alert{Title: "T", Body: "B", Kind: KindNotes, Space: "0011223344556677", Note: "2026-12-24-x"}))
+	want = `{"aps":{"alert":{"body":"B","title":"T"},"sound":"default"},"changelog":true,"kind":"notes","note":"2026-12-24-x","space":"0011223344556677"}`
 	if got != want {
 		t.Errorf("alert envelope drift:\n got: %s\nwant: %s", got, want)
 	}

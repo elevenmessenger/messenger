@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+
+	"lchat/internal/apns"
+	"lchat/internal/tokens"
 )
 
 // changelogClean mirrors web/static/format.js changelogParagraphs — these cases
@@ -101,13 +104,15 @@ func TestAdminUserIDs(t *testing.T) {
 type stubAPNs struct {
 	mu     sync.Mutex
 	alerts []string // "apnsToken|title|body"
+	last   apns.Alert
 }
 
 func (s *stubAPNs) send(string, bool, string, string, int64, int64) error { return nil }
-func (s *stubAPNs) sendAlert(deviceToken string, _ bool, title, body string) error {
+func (s *stubAPNs) sendAlert(deviceToken string, _ bool, a apns.Alert) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.alerts = append(s.alerts, deviceToken+"|"+title+"|"+body)
+	s.alerts = append(s.alerts, deviceToken+"|"+a.Title+"|"+a.Body)
+	s.last = a
 	return nil
 }
 
@@ -129,11 +134,36 @@ func TestAPNsAnnounceReachesOnlyAdmins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sent := s.apnsAnnounce("What's new", "Notes.", map[string]bool{adminUID: true})
+	sent := s.apnsAnnounce(apns.Alert{Title: "What's new", Body: "Notes.", Kind: apns.KindNotes}, map[string]bool{adminUID: true})
 	if sent != 1 {
 		t.Fatalf("sent=%d, want 1 (admin only)", sent)
 	}
 	if len(stub.alerts) != 1 || stub.alerts[0] != "apns-ada|What's new|Notes." {
 		t.Fatalf("unexpected alerts: %v", stub.alerts)
+	}
+	// The phone finds the space by hashing the tokens it holds.
+	if want := tokens.Hash(adminTok)[:16]; stub.last.Space != want {
+		t.Fatalf("space = %q, want %q", stub.last.Space, want)
+	}
+
+	// 🤖 Each kind of banner says which it is, and release notes say where to
+	// start reading.
+	ids := make([]string, 0, len(s.changelog))
+	for _, e := range s.changelog[:len(s.changelog)-2] {
+		ids = append(ids, e.ID)
+	}
+	mark, _ := json.Marshal(ids)
+	_ = s.db.setConfig(changelogAnnouncedKey, string(mark))
+	s.announceChangelog()
+	if want := s.changelog[len(s.changelog)-2].ID; stub.last.Kind != apns.KindNotes || stub.last.Note != want {
+		t.Fatalf("release notes: kind %q, note %q, want %q", stub.last.Kind, stub.last.Note, want)
+	}
+	s.pushReportNotice()
+	if stub.last.Kind != apns.KindReport || stub.last.Note != "" {
+		t.Fatalf("a report: kind %q, note %q", stub.last.Kind, stub.last.Note)
+	}
+	s.pushJoinNotice()
+	if stub.last.Kind != apns.KindJoin {
+		t.Fatalf("a request to join: kind %q", stub.last.Kind)
 	}
 }

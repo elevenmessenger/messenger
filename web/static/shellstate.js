@@ -70,3 +70,7 @@ export function setBrandingB(v) { brandingB = v; }
 export function setNicknames(v) { nicknames = v; }
 export function setThreadName(v) { threadName = v; }
 export function setInstanceKey(key, b64) { instanceKey = key; instanceKeyB64 = b64; }
+
+// thread id -> "chat" | "split" | "interface": the view an app's thread was
+// last put in, this page load. Unset means the app's own first view.
+export const appThreadView = {};

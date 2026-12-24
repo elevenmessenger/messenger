@@ -378,6 +378,11 @@ Frontend module layout:
 - 🤖 `turnedaway.js` — a space that no longer accepts this browser: how we know
   (only its own "not a member"), and the line that says so. Browser suite:
   `test/turned-away.browser.mjs`. `closedbar.js` puts it in the composer's place.
+- 🤖 `deeplinks.js` — what the address or a tapped notification asked for (a chat,
+  a link to a message, a release note), and going there.
+- 🤖 `adminnotes.js` — release notes posted into Admin's Chat view: which, and only
+  once (rules pure, tested). The iPhone's half: `AdminNotes.swift`. Browser suite:
+  `test/admin-notes.browser.mjs`.
 - 🤖 `signout.js` — what someone is asked before signing out of a space: saved,
   the only device, or neither (rules pure, tested).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier
@@ -922,6 +927,8 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  taps + Apple's accessibility audit in a simulator,
                                    #  an off-screen window on the Mac. LCHAT_SHOTS=<folder>
                                    #  keeps a picture of each.
+./tools/dev test adminbanner       # A tapped "What's new" or report banner on the iPhone, against two real
+                                   #  spaces with the same name (tools/admin-banner-spaces.mjs).
 ./tools/dev test macswitch         # The REAL Mac chat pane (NativeChatView) against a
                                    #  throwaway seeded server: fails if switching chats
                                    #  moves a revealed transcript (docs/performance.md

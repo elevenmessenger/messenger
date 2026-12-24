@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log"
 
+	"lchat/internal/apns"
 	"lchat/internal/buildinfo"
 	"lchat/internal/release"
 )
@@ -107,7 +108,7 @@ func (s *Server) noteReleaseSightings(m *release.Manifest) (alerted bool, sent i
 	// skipActive=false: like the changelog banner, this is the one signal an
 	// admin gets with the app closed — and rare enough to always show.
 	sent = s.sendToRecipients(payload, "release-alert", "", false, recipients)
-	sent += s.apnsAnnounce(title, body, recipients)
+	sent += s.apnsAnnounce(apns.Alert{Title: title, Body: body, Kind: apns.KindRelease}, recipients)
 	log.Printf("release-alert: %s head %s announced to %d admin subscription(s)", ch, e.Version, sent)
 	return true, sent
 }

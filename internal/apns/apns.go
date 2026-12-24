@@ -180,18 +180,53 @@ func BuildPayload(threadID, blob string, id, at int64) []byte {
 // publicly, never user content), so the system shows title/body as-is and the
 // NSE never runs — which is also why the banner works on app builds that
 // predate it. The `changelog` marker lets a tap route to the Admin app.
+// Every banner to an admin carries it, not only release notes, so apps already
+// out there keep opening Admin; `kind` is what tells them apart.
 // Exported so the messenger and the relay can't drift (same rule as
 // BuildPayload).
-func BuildAlertPayload(title, body string) []byte {
+func BuildAlertPayload(a Alert) []byte {
 	m := map[string]any{
 		"aps": map[string]any{
-			"alert": map[string]string{"title": title, "body": body},
+			"alert": map[string]string{"title": a.Title, "body": a.Body},
 			"sound": "default",
 		},
 		"changelog": true,
 	}
+	for k, v := range map[string]string{"kind": a.Kind, "space": a.Space, "note": a.Note} {
+		if v != "" {
+			m[k] = v
+		}
+	}
 	payload, _ := json.Marshal(m)
 	return payload
+}
+
+// 🤖 Alert is one plaintext banner to an admin. The last three only steer a
+// tap, and each is left out when empty.
+type Alert struct {
+	Title, Body string
+	Kind        string // KindNotes, KindReport, KindJoin or KindRelease
+	Space       string // SpaceMark of the receiving device: which space this is
+	Note        string // the first release note it tells of (KindNotes)
+}
+
+const (
+	KindNotes   = "notes"
+	KindReport  = "report"
+	KindJoin    = "join"
+	KindRelease = "release"
+)
+
+// SpaceMark tells a phone in several spaces which one a banner came from: the
+// start of the hash of the token that phone holds for the space. The space
+// doesn't know its own address, and this way neither Apple nor the relay is
+// told it. The app hashes its own tokens and looks for the match
+// (AdminBanner.swift).
+func SpaceMark(tokenHash string) string {
+	if len(tokenHash) < 16 {
+		return ""
+	}
+	return tokenHash[:16]
 }
 
 // 🤖 The approval banner (home/approvalpush.go): "a new device is asking to
@@ -233,8 +268,8 @@ func (c *Client) Send(deviceToken string, sandbox bool, threadID, blob string, i
 
 // SendAlert posts a plaintext banner (BuildAlertPayload) to one device. Same
 // ErrGone/prune contract as Send.
-func (c *Client) SendAlert(deviceToken string, sandbox bool, title, body string) error {
-	return c.post(deviceToken, sandbox, BuildAlertPayload(title, body))
+func (c *Client) SendAlert(deviceToken string, sandbox bool, a Alert) error {
+	return c.post(deviceToken, sandbox, BuildAlertPayload(a))
 }
 
 func (c *Client) post(deviceToken string, sandbox bool, payload []byte) error {

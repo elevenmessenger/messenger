@@ -9,9 +9,9 @@
 // (setSetupBridge in shell.js) — the app itself holds no tokens and no fetch
 // calls of its own. The one thing that DOES live in the thread's event log is
 // the update stream: release notes the app posts (admin.note), read in the
-// companion Chat view — see announceNew below.
+// companion Chat view — see adminnotes.js.
 import { namespace, setupBridge } from "./apps.js";
-import { changelogParagraphs } from "./format.js";
+import { announceNew } from "./adminnotes.js";
 import { joinLinksSection } from "./adminpanel-joinlinks.js";
 import { levelsSection } from "./adminpanel-levels.js";
 import { reportsSection } from "./adminpanel-reports.js";
@@ -37,65 +37,6 @@ function fitHeight(ta) {
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(fit).observe(ta);
   else requestAnimationFrame(fit);
   return fit;
-}
-
-// ── Release notes → the Chat view ─────────────────────────────────────────
-// In place of the retired Announcer bot, the Admin app POSTS each new release
-// note into this thread as an ordinary encrypted event; chatMessage projects it
-// as a bubble from "Admin", so updates read as a conversation — the same
-// one-log-two-views model as To-do, with the chat side read-only (chatReadOnly).
-// State is just the ids already posted; the first-ever run baselines silently
-// (records everything current, posts nothing) so a new admin isn't greeted by
-// the whole backlog — exactly the Announcer's first-tick behaviour.
-//
-// Runs once per thread per page load, when the app renders. The check needs
-// state AFTER the history fold, which is exactly when render() first fires.
-//
-// An emit on a closed socket returns false — and right after a reload the
-// Admin thread often renders BEFORE the WebSocket is up (it reopens as the
-// active thread during boot). An idle thread may never render again (no events
-// arrive to trigger one), so a failed send can't wait for the next render: it
-// retries here, briefly, re-reading state each attempt. `posted` guards the
-// same pass re-sending an entry whose echo hasn't folded back yet.
-const announcedFor = new Set();
-async function announceNew(ctx) {
-  if (announcedFor.has(ctx.threadId)) return;
-  announcedFor.add(ctx.threadId);
-  try {
-    const bridge = setupBridge();
-    if (!bridge || !bridge.changelog) return;
-    const entries = await bridge.changelog(); // oldest-first, [] on failure
-    if (!entries.length) return;
-    const posted = new Set();
-    for (let attempt = 0; attempt < 15; attempt++) {
-      if (attempt) await new Promise((r) => setTimeout(r, 2000));
-      // getState() is undefined until the thread's FIRST event folds — and on a
-      // brand-new Admin thread the baseline we're about to post IS that first
-      // event, so guard the empty store.
-      const seen = new Set((ctx.getState() || {}).seen || []);
-      let unsent = false;
-      if (!seen.size && !posted.size) {
-        // First run: baseline silently — record everything current, post nothing.
-        if (await ctx.emit({ type: "admin.baseline", ids: entries.map((e) => e.id) })) return;
-        unsent = true;
-      } else {
-        for (const e of entries) {
-          if (!e.id || seen.has(e.id) || posted.has(e.id)) continue;
-          const text = changelogParagraphs(e.text).join("\n\n");
-          if (!text) continue;
-          if (await ctx.emit({ type: "admin.note", id: e.id, text })) posted.add(e.id);
-          else {
-            unsent = true;
-            break;
-          }
-        }
-      }
-      if (!unsent) return;
-    }
-    announcedFor.delete(ctx.threadId); // still unsent after ~30s — a later render retries
-  } catch {
-    announcedFor.delete(ctx.threadId);
-  }
 }
 
 export const styles = `
@@ -200,7 +141,7 @@ export function render(state, el, ctx) {
   if (!bridge) return;
 
   // Post any release notes that shipped since the last visit into the Chat
-  // view (this thread's read-only stream) — see announceNew below.
+  // view (this thread's read-only stream) — see adminnotes.js.
   announceNew(ctx);
 
   const section = (title) => {

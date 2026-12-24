@@ -45,12 +45,11 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     // on that message even if the parked feed had been scrolled up into history.
     static var forceScrollThreadID: String?
 
-    // A tapped changelog banner ("What's new in …", internal/messenger/announce.go) awaiting routing.
-    // The payload carries no thread id — the server can't know the Admin thread's
-    // id (its name rides encrypted) — so RootView resolves it locally: the current
-    // space's Admin app-thread if there is one, else just the app. Published for
-    // the same cold-launch reason as pendingThreadID.
-    @Published var pendingChangelogTap = false
+    // 🤖 A tapped banner to an admin ("What's new in …", a report, someone
+    // joining) awaiting routing. It carries no thread id — the server can't know
+    // which thread is Admin, its name rides encrypted — so AdminBannerTap finds
+    // it here. Published for the same cold-launch reason as pendingThreadID.
+    @Published var pendingAdminBanner: AdminBanner?
 
     // 🤖 An "A device wants to open your spaces" push (home/approvalpush.go) arrived or was
     // tapped: RootView looks at the approval inbox straight away, and the
@@ -100,6 +99,8 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
                 }
             }
         }
+        // 🤖 The same door for a banner to an admin: the push itself, as JSON.
+        if let banner = Self.testBanner("LCHAT_TEST_TAP_BANNER") { pendingAdminBanner = banner }
         #endif
         return true
     }
@@ -250,15 +251,15 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
         let origin = info["origin"] as? String
         let messageID = (info["message"] as? NSNumber)?.int64Value
         let approval = info["approval"] != nil
-        let changelog = info["changelog"] != nil
+        let admin = AdminBanner(title: response.notification.request.content.title, userInfo: info)
         DispatchQueue.main.async {
             if let thread {
                 self.parkThreadTap(thread, origin: origin, messageID: messageID)
             } else if approval {
                 // 🤖 "A device wants to open your spaces": bring the approval screen up.
                 self.approvalPing &+= 1
-            } else if changelog {
-                self.pendingChangelogTap = true
+            } else if let admin {
+                self.pendingAdminBanner = admin
             }
             completionHandler()
         }
@@ -285,6 +286,13 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
            !thread.isEmpty {
             parkThreadTap(thread)
         }
+        if let banner = Self.testBanner("LCHAT_TEST_RESUME_BANNER") { pendingAdminBanner = banner }
+    }
+
+    private static func testBanner(_ door: String) -> AdminBanner? {
+        guard let json = ProcessInfo.processInfo.environment[door],
+              let push = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return nil }
+        return AdminBanner(title: push["title"] as? String ?? "", userInfo: push)
     }
     #endif
 }
