@@ -311,6 +311,10 @@ extension HomeSync {
         }
     }
 
+    /// 🤖 Posted on main when a phrase has been saved, from whichever screen,
+    /// so Eleven doesn't ask for one that was just made.
+    static let phraseMade = Notification.Name("lchat.home.phraseMade")
+
     /// Make (or replace) the phrase: wrap the DEK under its KEK and register
     /// it WITH the vault write that carries the wrap (one server step). Re-read
     /// and re-applied on a save race, so another device's save is never lost.
@@ -332,8 +336,10 @@ extension HomeSync {
             let next = Phrase.withPhraseWrap(obj: obj, keys: map, wrap: wrap, added: nowMS, tag: tag)
             let sealed = try HomeVault.sealRawObject(next.obj, keys: next.keys, dek: dek)
             do {
-                return try await client.phraseRegister(keys, token: session.token, proof: proof,
-                                                       blob: sealed, ifMatch: fetch.version)
+                let version = try await client.phraseRegister(keys, token: session.token, proof: proof,
+                                                              blob: sealed, ifMatch: fetch.version)
+                await MainActor.run { NotificationCenter.default.post(name: phraseMade, object: nil) }
+                return version
             } catch PhraseError.vaultChanged {
                 continue
             }
