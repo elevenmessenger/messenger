@@ -24,7 +24,14 @@ final class HeldListTests: XCTestCase {
     }
 
     private func space(_ name: String, _ token: String = "old") -> [String: Any] {
-        ["url": "https://\(name).test", "name": name, "credentials": ["token": token, "userPub": "", "userPriv": ""], "newer": 7]
+        ["url": "https://\(name).test", "name": name, "credentials": ["token": token, "userPub": "", "userPriv": "k" + token], "newer": 7]
+    }
+    /// A space that is only an address on the list: added, but not set up yet.
+    private func stub(_ name: String, _ more: [String: Any] = [:]) -> [String: Any] {
+        ["url": "https://\(name).test", "setup": "https://\(name).test/join/setup#x", "setupAt": 1].merging(more) { $1 }
+    }
+    private func same(_ a: [[String: Any]], _ b: [[String: Any]], _ why: String = "", line: UInt = #line) {
+        XCTAssertEqual(a as NSArray, b as NSArray, why, line: line)
     }
     private func new(_ servers: [[String: Any]], removed: [String] = [], keys: [String: String]? = nil,
                      dek: SymmetricKey? = nil, daysAgo: Double = 1) throws -> Data {
@@ -120,6 +127,59 @@ final class HeldListTests: XCTestCase {
         ])
         XCTAssertEqual(spaces.compactMap { $0["name"] as? String }, ["a", "c"])
         XCTAssertEqual((spaces.first?["credentials"] as? [String: Any])?["token"] as? String, "newer")
+    }
+
+    // An entry without a key never stands in the way of one that has it. Home
+    // deletes the old list, so a key skipped here is lost (savedmerge.js).
+    func testABareAddressOnTheNewListGetsTheOldListsKey() async throws {
+        FakeHeld.bytes = try new([stub("a", ["starred": true]), space("mine", "new")])
+        let r = try await run()
+        XCTAssertEqual(r.added, 2, "the one filled in counts, and so does the one put back")
+        same(try HomeVault.openRawObject(FakeHeld.bytes!, dek: dek)["servers"] as! [[String: Any]],
+             [space("a").merging(["starred": true]) { $1 }, space("mine", "new"), space("b")])
+        XCTAssertEqual(r.contents?.servers.first?.credentials?.userPriv, "kold", "for this device")
+    }
+
+    func testFillingInOneSpaceIsEnoughToSaveAndOnlyOnce() async throws {
+        FakeHeld.bytes = try new([stub("a")])
+        FakeHeld.held = [try old([space("a")])]
+        let first = try await run(), second = try await run()
+        XCTAssertEqual([first.added, second.added], [1, 0])
+        XCTAssertEqual(FakeHeld.writes, 1)
+    }
+
+    func testOnlyTheKeyComesFromTheOldList() {
+        let starred: [String: Any] = ["starred": true]
+        let (obj, added) = HeldList.merge(
+            [space("c").merging(["name": "Old c", "starred": true]) { $1 }, space("a").merging(starred) { $1 }, space("b").merging(starred) { $1 }],
+            into: ["servers": [stub("b", ["name": "Bee", "archived": true]), stub("a", ["name": "a.test"]), space("c", "new")]])
+        XCTAssertEqual(added, 2)
+        same(obj["servers"] as! [[String: Any]],
+             [space("b").merging(["name": "Bee", "archived": true]) { $1 }, space("a"), space("c", "new")],
+             "name, star, archive and order stay, and the setup links are done with")
+    }
+
+    func testABareAddressThatNothingHasAKeyForIsLeftAsItIs() {
+        let noPriv = space("a").merging(["credentials": ["token": "t", "userPriv": ""]]) { $1 }
+        for theirs in [stub("a", ["name": "Old"]), noPriv, ["url": "https://a.test"]] {
+            let (obj, added) = HeldList.merge([theirs], into: ["servers": [stub("a")]])
+            XCTAssertEqual(added, 0)
+            same(obj["servers"] as! [[String: Any]], [stub("a")])
+        }
+    }
+
+    func testStartedFreshTwiceANewerBareAddressDoesntHideAnOlderKey() {
+        same(HeldList.spaces(in: [
+            ["servers": [stub("a", ["name": "Ay", "archived": true]), stub("b"), space("c", "newer")]],
+            ["servers": [stub("a"), space("b"), space("c")]],
+            ["servers": [space("a").merging(["starred": true]) { $1 }, space("b", "oldest")]],
+        ]), [space("a").merging(["name": "Ay", "archived": true]) { $1 }, space("b"), space("c", "newer")])
+    }
+
+    func testAKeyFromBeforeASpaceWasRemovedIsntUsedAgain() {
+        let gone: [[String: Any]] = [["url": "https://a.test", "ts": 1]]
+        same(HeldList.spaces(in: [["servers": [stub("a")]], ["servers": [], "removed": gone], ["servers": [space("a")]]]), [stub("a")])
+        XCTAssertEqual(HeldList.merge([space("a")], into: ["servers": [], "removed": gone]).added, 0)
     }
 
     func testAKeyIsKeptInMemoryUntilSignOut() throws {

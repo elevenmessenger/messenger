@@ -14,7 +14,8 @@ import Foundation
 // What this never does:
 //   - replace the new list. The spaces are added to the newest saved copy, over
 //     the version it was read from, or it starts again.
-//   - change a space that's on the new list, or bring back one removed since.
+//   - change a space that's on the new list with its own key, or bring back one
+//     removed since.
 public enum HeldList {
     /// heldBlobKeep in startfresh.go.
     static let keptMs: Double = 30 * 24 * 60 * 60 * 1000
@@ -113,30 +114,74 @@ public enum HeldList {
     }
 
     /// The spaces in several old lists, newest list first: the newest copy of a
-    /// space wins, and one that a newer list says was removed stays removed.
+    /// space wins, but one without a key takes the key an older copy has. One that
+    /// a newer list says was removed stays removed.
     static func spaces(in lists: [[String: Any]]) -> [[String: Any]] {
-        var seen: Set<String> = [], out: [[String: Any]] = []
+        var gone: Set<String> = [], at: [String: Int] = [:], out: [[String: Any]] = []
         for old in lists {
-            for s in old["servers"] as? [[String: Any]] ?? [] {
-                if let url = s["url"] as? String, seen.insert(url).inserted { out.append(s) }
+            let servers = old["servers"] as? [[String: Any]] ?? []
+            for s in servers {
+                guard let url = s["url"] as? String, !gone.contains(url) else { continue }
+                if let i = at[url] { out[i] = filledIn(out[i], from: s) } else { at[url] = out.count; out.append(s) }
             }
-            for t in old["removed"] as? [[String: Any]] ?? [] {
-                if let url = t["url"] as? String { seen.insert(url) }
-            }
+            // A removal next to an entry for the same space counts for nothing here.
+            gone.formUnion(urls(old["removed"]).subtracting(urls(servers)))
         }
         return out
     }
 
     /// What the person has now wins: a space they rejoined keeps its new
-    /// membership, and one they removed since stays removed.
+    /// membership, one they removed since stays removed, and one the new list has
+    /// only the address of gets its key back, where and as it is. Home deletes the
+    /// old list, so a key left there is lost. `added` counts both kinds.
     static func merge(_ old: [[String: Any]], into obj: [String: Any]) -> (obj: [String: Any], added: Int) {
-        let servers = obj["servers"] as? [[String: Any]] ?? []
-        let have = Set((servers + (obj["removed"] as? [[String: Any]] ?? [])).compactMap { $0["url"] as? String })
-        let back = old.filter { ($0["url"] as? String).map { !have.contains($0) } ?? false }
-        guard !back.isEmpty else { return (obj, 0) }
+        var servers = obj["servers"] as? [[String: Any]] ?? [], added = 0
+        let have = urls(servers).union(urls(obj["removed"]))
+        for held in old {
+            guard let url = held["url"] as? String else { continue }
+            if let i = servers.firstIndex(where: { $0["url"] as? String == url }) {
+                guard !hasKey(servers[i]), hasKey(held) else { continue }
+                servers[i] = filledIn(servers[i], from: held)
+            } else if !have.contains(url) {
+                servers.append(held)
+            } else { continue }
+            added += 1
+        }
+        guard added > 0 else { return (obj, 0) }
         var next = obj
-        next["servers"] = servers + back
-        return (next, back.count)
+        next["servers"] = servers
+        return (next, added)
+    }
+
+    private static func urls(_ list: Any?) -> Set<String> {
+        Set((list as? [[String: Any]] ?? []).compactMap { $0["url"] as? String })
+    }
+
+    // ---- an entry without a key never hides one that has it (savedmerge.js) -----
+
+    static func hasKey(_ entry: [String: Any]) -> Bool {
+        let c = entry["credentials"] as? [String: Any]
+        return [c?["token"], c?["userPriv"]].allSatisfy { ($0 as? String)?.isEmpty == false }
+    }
+
+    /// `entry` as the person has it, with the key an older copy of the same space
+    /// holds. Its name, star and archive stay its own, and a space that has its key
+    /// is done with its setup link.
+    static func filledIn(_ entry: [String: Any], from older: [String: Any]) -> [String: Any] {
+        guard !hasKey(entry), hasKey(older) else { return entry }
+        var out = entry.merging(older) { _, theirs in theirs }
+        for flag in ["starred", "archived"] { out[flag] = entry[flag] as? Bool == true ? true : nil }
+        for done in ["setup", "setupAt"] { out[done] = nil }
+        if let name = realName(entry) ?? realName(older) { out["name"] = name }
+        return out
+    }
+
+    /// Older lists saved the address as the name of a space that had none.
+    private static func realName(_ entry: [String: Any]) -> String? {
+        guard let name = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+              let at = (entry["url"] as? String).flatMap(URLComponents.init(string:)), let host = at.host,
+              name != host + (at.port.map { ":\($0)" } ?? "") else { return nil }
+        return name
     }
 }
 
