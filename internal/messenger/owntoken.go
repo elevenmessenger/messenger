@@ -86,12 +86,15 @@ func (s *Server) signout(w http.ResponseWriter, r *http.Request) {
 		httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
-	kept, _ := s.db.endDeviceToken(body.Token, body.Saved)
+	kept, err := s.db.endDeviceToken(body.Token, body.Saved)
 	_ = s.db.deleteSubscriptionsForToken(body.Token)
 	if !kept {
 		// An iPhone restored from the same list may be using this token, and
 		// only registers for notifications again when it's next opened.
 		_ = s.db.deleteAPNsTokensForToken(body.Token)
+	}
+	if !kept && err == nil {
+		s.hub.dropToken(body.Token) // another tab, still open
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }

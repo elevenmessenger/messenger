@@ -16,9 +16,11 @@ const maxBlobBytes = 64 * 1024
 
 // client is one connected browser. send is the per-client outbound queue; the
 // hub never blocks on a slow client — it drops them instead. userID lets the hub
-// route a thread's traffic only to that thread's members.
+// route a thread's traffic only to that thread's members; token is what the
+// connection was opened with, so signing it out can close it.
 type client struct {
 	userID string
+	token  string
 	send   chan []byte
 }
 
@@ -85,16 +87,35 @@ func (h *Hub) run() {
 // runs the close on the hub goroutine so it can't race broadcast/register. The
 // closed send ends each client's writer, which closes the socket; the client's
 // read loop then unregisters (a no-op, already removed).
-func (h *Hub) shutdown() {
+func (h *Hub) shutdown() { h.drop(func(*client) bool { return true }) }
+
+// drop closes the connections that match, the way shutdown does.
+func (h *Hub) drop(match func(*client) bool) {
 	done := make(chan struct{})
 	h.control <- func() {
 		for c := range h.clients {
-			delete(h.clients, c)
-			close(c.send)
+			if match(c) {
+				delete(h.clients, c)
+				close(c.send)
+			}
 		}
 		close(done)
 	}
 	<-done
+}
+
+// dropUser and dropToken close what a removed member, or a token that's been
+// signed out, still has open. Nothing reaches them anyway, but a page or an app
+// only asks why once its connection has gone (web/static/turnedaway.js,
+// SpaceKeys.swift). Call them once the change is in the database: whoever comes
+// back must be refused, and handleWS checks again after registering.
+func (h *Hub) dropUser(id string) {
+	if id != "" {
+		h.drop(func(c *client) bool { return c.userID == id })
+	}
+}
+func (h *Hub) dropToken(token string) {
+	h.drop(func(c *client) bool { return c.token == token })
 }
 
 // broadcastToThread fans data out to the members of threadID only.
@@ -213,8 +234,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// user it belongs to (empty for legacy non-device tokens — they receive nothing
 	// thread-scoped until migrated).
 	userID, _ := s.db.deviceTokenUser(token)
-	cl := &client{userID: userID, send: make(chan []byte, 32)}
+	cl := &client{userID: userID, token: token, send: make(chan []byte, 32)}
 	s.hub.register <- cl
+	// Cancelled between the check above and now: dropUser has been and gone.
+	if !s.tokenOK(token) {
+		s.hub.unregister <- cl
+		conn.CloseNow()
+		return
+	}
 	// Presence: connecting counts as activity (a device that never sends
 	// "active" frames — native, today — still reads online, then idles out).
 	s.presence.addConn(userID)

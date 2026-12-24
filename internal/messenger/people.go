@@ -169,11 +169,20 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
 	if cancelOnly && s.refuseJoined(w, r.PathValue("id")) {
 		return
 	}
-	if err := s.db.removeUser(r.PathValue("id")); err != nil {
+	if err := s.removeMember(r.PathValue("id")); err != nil {
 		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Removal is a moderation action — it lands in the audit log (issue #578).
 	s.db.addAudit(s.adminActor(r), "member.removed", r.PathValue("id"), "", "", "")
 	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// removeMember takes someone out of the space and closes what they have open.
+func (s *Server) removeMember(id string) error {
+	err := s.db.removeUser(id)
+	if err == nil {
+		s.hub.dropUser(id)
+	}
+	return err
 }
