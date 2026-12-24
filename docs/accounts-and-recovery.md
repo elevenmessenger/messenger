@@ -375,9 +375,11 @@ new, empty list.
   in every browser for the 30 days, however many times it's needed. Another
   account's passkey finds no entry, and home hands an account only its own lists.
 - **The new list is never replaced.** Spaces are added to the newest saved copy, over
-  the version it was read from, up to five tries. A space already there keeps its
-  new membership, one removed since stays removed, and every way into the new list
-  stays as it was.
+  the version it was read from, up to five tries. A space already there with
+  its key keeps its new membership, and one removed since stays removed. One that is
+  there without a key (only its address) gets the old key, and keeps its name, star,
+  archive and place: the rule in `savedmerge.js`, because home deletes the old list.
+  Every way into the new list stays as it was.
 - **Home learns only that it happened.** "Started fresh" is written inside the
   encrypted list (`fresh.at`), which is how a new device knows to say "rejoin
   your spaces".

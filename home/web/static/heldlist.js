@@ -11,13 +11,14 @@
 //   - replace the new list. The spaces are added to the newest saved copy, which
 //     is saved only over the version it was read from. If someone else saved
 //     first, it starts again from theirs.
-//   - change a space that's on the new list, or bring back one removed since.
+//   - change a space that has its key on the new list, or bring back one removed
+//     since. One with only an address there gets its key.
 //   - touch the old list. Home deletes it when its 30 days are up.
 import { b64urlToBytes, openBlob, sealBlob, unpackBlob } from "./crypto.js";
 import { heldSpaces, mergeHeld } from "./lockedout.js";
 
-// bringBackHeld returns { added, old }: how many spaces it saved to the new list,
-// and what the old lists that opened had in them. It throws when home can't be reached, the
+// bringBackHeld returns { added, back }: how many spaces it saved to the new list,
+// or saved a key for, and those entries. It throws when home can't be reached, the
 // new list no longer opens with `dek`, or it kept changing underneath.
 //
 //   held            home's rows: [{ blob }], newest first
@@ -36,14 +37,14 @@ export async function bringBackHeld({ held, unlock, dek, fetchBlob, putBlob, wan
     } catch { /* one that doesn't open says nothing about the others */ }
   }
   const old = heldSpaces(lists);
-  if (!old.servers.length) return { added: 0, old };
+  if (!old.servers.length) return { added: 0, back: [] };
   for (let attempt = 0; attempt < 5; attempt++) {
     const got = await fetchBlob();
     if (!got) throw new Error("no saved list");
     const now = await openBlob(got.bytes, dek);
-    const { obj, added } = mergeHeld(now.obj, old);
-    if (!added || !wanted()) return { added: 0, old };
-    if (await putBlob(await sealBlob(obj, dek, now.keys), got.version) !== null) return { added, old };
+    const { obj, added, back } = mergeHeld(now.obj, old);
+    if (!added || !wanted()) return { added: 0, back: [] };
+    if (await putBlob(await sealBlob(obj, dek, now.keys), got.version) !== null) return { added, back };
   }
   throw new Error("could not save after retry");
 }

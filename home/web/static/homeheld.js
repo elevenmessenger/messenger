@@ -31,7 +31,7 @@ async function bringBack(unlock) {
   const token = state.token, dek = dekKey;
   const here = () => !!vault && state.token === token && dekKey === dek;
   const { held } = await apiJSON("/api/blob/held", { headers: { Authorization: "Bearer " + token } });
-  const { added, old } = await bringBackHeld({
+  const { added, back } = await bringBackHeld({
     held, unlock, dek, wanted: here,
     fetchBlob: () => fetchBlob(token),
     putBlob: (bytes, version) => putBlob(token, bytes, version),
@@ -39,7 +39,8 @@ async function bringBack(unlock) {
   if (!added || !here()) return;
   // Into this tab's copy too, but not the new version: a save already under way
   // sealed a list without these. Under the old version it is told to look again.
-  vault.obj = mergeHeld(vault.obj, old).obj;
+  // Only what was saved: this copy may be older than a removal made elsewhere.
+  vault.obj = mergeHeld(vault.obj, { servers: back }).obj;
   verbs.showVaultIfVisible();
   verbs.vaultStatus(lt(added === 1 ? "fresh.back.one" : "fresh.back.many", { n: added.toLocaleString() }), "ok");
 }

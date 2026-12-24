@@ -71,6 +71,17 @@ const joined = (a, name) => a.page.evaluate(async (name) => {
   now.obj.servers.push({ url: `https://${name.toLowerCase()}.test`, name });
   await core.putBlob(s.state.token, await c.sealBlob(now.obj, s.dekKey, now.keys), got.version);
 }, name);
+// rewrite: the saved list as another device leaves it, opened with this key.
+const rewrite = (a, dek, next) => a.page.evaluate(async ([token, dek, next]) => {
+  const core = await import("/static/backup-core.js"), c = await import("/static/crypto.js");
+  const got = await core.fetchBlob(token), key = await c.importDEK(dek), now = await c.openBlob(got.bytes, key);
+  await core.putBlob(token, await c.sealBlob({ ...now.obj, ...next }, key, now.keys), got.version);
+}, [a.token, dek, next]);
+const entries = (a, dek) => a.page.evaluate(async ([token, dek]) => {
+  const core = await import("/static/backup-core.js"), c = await import("/static/crypto.js");
+  return (await c.openBlob((await core.fetchBlob(token)).bytes, await c.importDEK(dek))).obj.servers;
+}, [a.token, dek]);
+const dekOf = (a) => a.page.evaluate(async () => (await import("/static/homestate.js")).state.dek);
 // anotherBrowser: one that knows nothing yet, with the same saved key. `differs`:
 // its password manager answers like the first one's did.
 async function anotherBrowser(a, { differs = false } = {}) {
@@ -186,6 +197,35 @@ const cases = {
     await sleep(700);
     assert.deepEqual(await listed(a), []);
     assert.ok(!a.page.sent.some((s) => s.includes("/api/blob/held")));
+    return a;
+  },
+  "a bare address gets its key back, and a space removed meanwhile stays removed": async () => {
+    const a = await tried();
+    const key = (n) => ({ token: "t" + n, userPub: "p" + n, userPriv: "k" + n });
+    const commons = { url: "https://a.test", name: "The Commons", credentials: key(1) };
+    const allotment = { url: "https://b.test", name: "Allotment", credentials: key(2) };
+    await rewrite(a, a.dek, { servers: [commons, allotment] });
+    await startFresh(a);
+    const dek = await dekOf(a);
+    await rewrite(a, dek, { servers: [{ url: commons.url, name: "Our commons", starred: true, setup: commons.url + "/join/setup#x", setupAt: 1 }] });
+    await anotherBrowser(a);
+    await a.page.route("**/api/blob/held", (r) => r.abort());
+    await signIn(a);
+    await unlock(a, a.phrase);
+    await spaces(a, "Our commons");
+    for (let t = 0; t < 40 && !(await stored(a))[a.credId]; t++) await sleep(100);
+    // This page has the list open while a space is taken off it somewhere else.
+    await rewrite(a, dek, { removed: [{ url: allotment.url, ts: Date.now() }] });
+    await a.page.unroute("**/api/blob/held");
+    await a.page.click("#account-menu-btn");
+    await a.page.click("#open-devices");
+    await a.page.click("#devices-back"); // the list shows again, and the key is tried again
+    await until(a, "vault-status", COPY["fresh.back.one"]);
+    const back = { ...commons, name: "Our commons" };
+    assert.deepEqual(await entries(a, dek), [{ ...back, starred: true }]);
+    await a.page.click("#spaces .star"); // and this page's next save says the same
+    for (let t = 0; t < 40 && (await entries(a, dek)).some((s) => s.starred); t++) await sleep(100);
+    assert.deepEqual(await entries(a, dek), [back]);
     return a;
   },
   "with a phrase too, both warnings show, the key's first": async () => {
