@@ -14,6 +14,7 @@ import {
   spaceHost as hostOf, spaceLabel as labelOf, pendingSetup,
 } from "/static/serverlist.js";
 import { rejoinDue } from "/static/lockedout.js";
+import { namelessSpaces } from "/static/spacenames.js";
 import { vault, provisioned, billingEnabled } from "/static/homestate.js";
 import { verbs } from "/static/homeverbs.js";
 
@@ -77,6 +78,21 @@ export function renderSpaceList() {
   }
 
   if (archived.length) box.append(archivedButton(archived.length));
+
+  // 🤖 A space saved before it was named: ask it what it's called now.
+  if (namelessSpaces(vault.obj.servers).length)
+    import("/static/homespacenames.js").then((m) => m.lookUpNames()).catch(() => { /* offline: another time */ });
+}
+
+// 🤖 showNames redraws the list with names that just arrived. Never under a row
+// that's being dragged, and whoever was on a row's button stays on it.
+let namesWaiting = false;
+export function showNames() {
+  if (!vault || $("vault").classList.contains("hidden")) return;
+  if (drag) { namesWaiting = true; return; }
+  const on = document.activeElement, row = on && $("spaces").contains(on) ? on.closest("li") : null;
+  renderSpaceList();
+  if (row) rowOf(row.dataset.url)?.querySelector("." + on.classList[0])?.focus({ preventScroll: true });
 }
 
 // ---- archive: undo banner + entry point --------------------------------------
@@ -355,11 +371,10 @@ function serverRow(s, sortable) {
   return li;
 }
 
-function focusHandle(url) {
-  for (const li of $("spaces").querySelectorAll("li")) {
-    if (li.dataset.url === url) { li.querySelector(".drag-handle")?.focus(); return; }
-  }
+function rowOf(url) {
+  return [...$("spaces").querySelectorAll("li")].find((li) => li.dataset.url === url);
 }
+function focusHandle(url) { rowOf(url)?.querySelector(".drag-handle")?.focus(); }
 
 // ---- drag to reorder ----------------------------------------------------------
 // Pointer-based (mouse + touch): the grabbed row lifts and follows the pointer
@@ -415,6 +430,7 @@ function endDrag() {
   li.classList.remove("dragging");
   drag = null;
   if (moved) commitOrder();
+  if (namesWaiting) { namesWaiting = false; showNames(); }
 }
 
 // flipReorder runs `mutate` (the DOM reorder) and animates every row it displaced

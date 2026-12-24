@@ -273,6 +273,9 @@ Frontend module layout:
 - 🤖 `home/web/static/homespaces.js` — the signed-in spaces list: search,
   Starred/More, each row, the archive Undo and entry point, drag/keyboard
   reorder. `home.js`'s `showVault()` calls its `renderSpaceList()`.
+- 🤖 `home/web/static/spacenames.js` + `homespacenames.js` — a saved space with
+  no name is asked what it's called, browser to space, and the answer saved once
+  (rules pure and tested; lazy). It's saved nameless at claim, before it's named.
 - 🤖 `home/web/static/homebilling.js` — paying for and making spaces: upgrade
   (tiers, bands, Stripe checkout/portal), keep a demo space, create a space
   (the fader + proof-of-work), the pay-first claim, the create screen.

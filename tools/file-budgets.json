@@ -10,7 +10,7 @@
     "internal/fleet/control.go": 1665,
     "internal/fleet/updater.go": 1195,
     "internal/messenger/db.go": 5798,
-    "internal/messenger/server.go": 4726,
+    "internal/messenger/server.go": 4725,
     "ios/LChat/Views/FlippedChatFeed.swift": 1022,
     "ios/LChat/Views/NativeChatScreen.swift": 2966,
     "ios/LChat/Views/SignInWithEleven.swift": 1254,
