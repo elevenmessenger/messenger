@@ -441,6 +441,22 @@ func TestServeEnrollPage(t *testing.T) {
 	}
 }
 
+// 🤖 Only two pages may reach a space from the browser: the list, and the
+// enrolment page when it has two keys to choose between (twokeys.js, which
+// narrows it to that one space).
+func TestOnlyTwoPagesReachSpaces(t *testing.T) {
+	ts, _ := newTestServer(t)
+	for page, want := range map[string]string{
+		"/": "connect-src 'self' https:;", "/enroll": "connect-src 'self' https:;",
+		"/restore": "connect-src 'self';", "/sw.js": "default-src 'none';",
+	} {
+		csp := do(t, "GET", ts.URL+page, "", nil, nil).Header.Get("Content-Security-Policy")
+		if !strings.Contains(csp, want) {
+			t.Errorf("%s: want %q in %q", page, want, csp)
+		}
+	}
+}
+
 // The restore page must serve with the same locked-down CSP as the others and
 // carry no secrets (the request rides in the URL fragment).
 func TestServeRestorePage(t *testing.T) {
