@@ -177,7 +177,7 @@ import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
 import { homeOrigin } from "/static/homeorigin.js";
 import { checkAccess, paintTurnedAway, showConnStatus, turnedAway, TURNED_AWAY } from "/static/turnedaway.js";
-import { endOwnToken, followOwnToken, forgetSession, savedHere, sharesListToken, takeOwnToken } from "/static/owntoken.js";
+import { endOwnToken, followOwnToken, forgetSession, justSaved, savedHere, sharesListToken, takeOwnToken } from "/static/owntoken.js";
 import { askSignOut } from "/static/signout.js";
 import {
   pushAvailable,
@@ -2928,7 +2928,7 @@ function renderApp() {
     }
   }
 
-  // Kebab menu (beside ＋): add device / rename / leave.
+  // Kebab menu (beside ＋).
   const menu = document.getElementById("menu");
   const menuBtn = document.getElementById("menu-btn");
   const closeMenu = () => menu.classList.add("hidden");
@@ -2956,11 +2956,11 @@ function renderApp() {
   else document.getElementById("menu-apps").style.display = "none";
   wireItem("menu-theme", showThemePicker);
   wireItem("menu-add-device", addDevice);
-  // Open in the Eleven app — the "Continue on web" regret path (an
-  // add-device link fired over the app scheme; adddevice.js). Mac desktop
-  // browsers only: the Mac app is the one scheme receiver today (iOS parity
-  // tracked in the handoff plan), !isCoarse keeps iPads out (Safari there
-  // reports MacIntel), and inside a native webview the item is noise.
+  wireItem("menu-save", () => launchEnrol(session));
+  document.getElementById("menu-save").hidden = !window.__homeOrigin;
+  // 🤖 Open in the Eleven app: for someone who chose "Continue on web" and
+  // wants the app after all (adddevice.js). Mac desktop browsers only, as no
+  // other app takes the link yet. iPads say MacIntel, so !isCoarse leaves them out.
   if (/Mac/i.test(navigator.platform || "") && !isCoarse
       && !document.documentElement.classList.contains("native")) {
     document.getElementById("menu-open-app").hidden = false;
@@ -8883,7 +8883,7 @@ async function uploadAvatar(file, alt = "") {
 
 function leave() {
   // "Save a way back in" opens the sheet with both ways: sign in with Eleven, or keep the link.
-  askSignOut({ session, saved: savedHere(session), claimed: isEnrolled(), modal, save: addDevice, signOut: doSignout });
+  askSignOut({ session, saved: savedHere(session), justSaved: justSaved(), claimed: isEnrolled(), modal, save: addDevice, saveAgain: () => launchEnrol(session), signOut: doSignout });
 }
 
 // Revoke this device's token server-side (so it stops counting / receiving push) and

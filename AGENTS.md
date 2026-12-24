@@ -293,6 +293,9 @@ Frontend module layout:
 - 🤖 `home/web/static/homebilling.js` — paying for and making spaces: upgrade
   (tiers, bands, Stripe checkout/portal), keep a demo space, create a space
   (the fader + proof-of-work), the pay-first claim, the create screen.
+- 🤖 `home/web/static/twokeys.js` — saving a space over a different key: the
+  question and its words, the browser asking the space itself whether the saved
+  key still works, and limiting `/enroll` to that one space (rules pure, tested).
 - 🤖 `home/web/static/homephrase.js` — phrase sign-in on home: the phrase
   door and sealed-card option, the confirm step's phrase rung, the make card,
   and the phrase row in Ways to unlock (crypto stays in `phrase.js`).
@@ -558,6 +561,11 @@ open with the note itself) carry the 🤖 on their first line.
   Refer to Eleven by name, or as "it" where a pronoun is unavoidable (recast
   the sentence when "it" reads awkwardly). Audit Eleven-adjacent prose for
   stray pronouns before shipping.
+- 🤖 **The system isn't the actor in member-facing copy** (Paul, 2026-12-24).
+  Where an account, list, space, browser or device would be doing something, use
+  the passive: "One will be kept on your Eleven account", not "Your account keeps
+  one". Buttons and instructions to the person stay active ("Save this one
+  instead"). Older strings change when they're next touched, through copy review.
 - 🤖 **The Eleven app icon already exists — use it, don't invent a mark.** The
   logo is a purple rounded tile with the white double-slash "11". Canonical PNGs:
   `web/static/icon-{180,192,512}.png` (the PWA/web icons) and the native icon

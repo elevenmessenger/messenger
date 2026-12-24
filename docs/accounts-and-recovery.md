@@ -773,6 +773,13 @@ Now the list's token is the list's:
 - If a browser can't get its own token, it carries on with the list's, says so
   when it signs out, and tries again at the next load.
 - Saving again hands over the same list token, never the browser's own.
+- Saving from another browser that holds the same key, one added with "Add a
+  device" for example, puts that browser's first token on the list and asks
+  nothing (`home/web/static/savedmerge.js asksFirst`). Everything else on the
+  list stays as it was, archived or starred included. The token it replaces
+  isn't cancelled, so an app or a browser that has it carries on. "The same"
+  means both private keys: if only one copy has a post-quantum key, or they
+  have different ones, the person is still asked before anything is replaced.
 
 **The device count** (`device_count` in `/api/me`) leaves out the list's token
 unless something has connected with it in the last 90 days, which is an app
@@ -787,7 +794,9 @@ would get back in, and never promises what the browser doesn't know:
   own key, or the browser was restored from the list. It's kept beside the
   list's token (`owntoken.js savedHere`) and goes when they sign out. The
   browser can't see the list, so it doesn't know if the space was taken off it
-  since.
+  since. So the plain answer is only for the 10 minutes after home confirmed a
+  save on this page. After that, or after a reload, it doesn't promise the
+  space is on the list, and offers to save it first.
 - *Only on this device, lost for good*: only when the space knows of nothing
   else that could hold the key (`only_here` in `/api/me`). Any other token
   counts, however old, and so does an unopened add-a-device link.
@@ -795,6 +804,19 @@ would get back in, and never promises what the browser doesn't know:
   not saved, and coming back takes another device. A browser that saved before
   December 24, 2026 gets it too until it saves again: all it kept was a flag
   that didn't say whose key was saved and outlived signing out.
+
+**Saving again.** "Save to your Eleven account" is always in the space's menu,
+for someone who started fresh or took the space off their list. Setting out to
+save clears the old "saved" until home confirms the new one, so a trip that was
+cancelled doesn't count: signing out then says the space isn't saved, even if
+the old entry is still on the list. An installed web app finishes the trip in
+another window, so it asks home whether the save landed (`backup.js
+waitingOnHome`), for up to 30 minutes, which is as long as home remembers.
+
+**Not once the space has signed them out.** The key this browser holds opens
+nothing any more, and saving it could replace one that works. So the menu item
+goes, `launchEnrol` does nothing, and signing out offers no save. It says what
+the line in the chats says: ask an admin for a new invite.
 
 **No pile-up.** A member can hold 10 of these browser tokens. After that, ones
 unused for 90 days make room; if there are none, the browser keeps the list's
@@ -808,6 +830,38 @@ them sharing it count as one device.
 a device with a working token, or an admin. "Remove" in *Your devices* works as
 before: it never signed a browser out of the spaces themselves.
 
+## 🤖 Two keys to one space
+
+A list holds one key for each space. Someone who was removed and invited back,
+or joined again in another browser, has two, for two different members. Saving
+the second asks which one to keep (`home/web/static/twokeys.js`):
+
+- **Both work, or the page can't tell:** it says what replacing the saved key
+  would lose, and keeping is the main button. Afterwards it says this browser's
+  key isn't saved, and goes back to the space.
+- **The saved key has stopped working, and this one works:** saving this one is
+  the main button.
+
+**It always asks,** even when the saved key opens nothing. Anyone can make a link
+to `/enroll`, and the key in it could be somebody else's.
+
+**How it knows.** The browser asks the space, at `/api/me`, about each key's
+token. Home's server isn't involved. "Stopped working" means one thing: the
+space's own 403 with "not a member". No answer in 5 seconds, an old space, one
+with another home, or any other reply counts as "can't tell".
+
+**What a hostile link could learn.** The list's token only goes to the address
+saved beside it. A link has to name exactly that address to be asked about at
+all, redirects are refused, and the page limits its own connections to home and
+that one origin (`limitConnections`), because home's server can't know which to
+allow. The way back uses the list's address too, not the link's.
+
+**What the space learns.** It's asked about two of its members from one browser,
+moments apart, so whoever runs it could work out they're the same person. It's
+asked about the link's key first, and unless that one is a member's, the list's
+key isn't mentioned. Someone who runs a space could still send a member a link
+to it, and learn which member opened it if that person saved the space.
+
 ## 🤖 When a space signs someone out
 
 An admin removes a member, or their token is cancelled some other way, and the
@@ -816,6 +870,11 @@ as the page was open. Now one line says so (`web/static/turnedaway.js`): in a
 chat it takes the composer's place, and it's above the space's chats when no
 chat shows it. The chats this browser has kept stay readable.
 
+- **It hears at once.** Removing or banning someone closes every connection
+  they have, once the removal is saved, and signing a token out closes the ones
+  opened with it (`hub.go dropUser`, `dropToken`). Nothing was reaching them by
+  then; this is so the page or app tries again, is refused, and says why. The
+  apps and bots wait longer after each refusal, up to a minute.
 - **Only the space's own word counts.** When the socket won't open, the browser
   asks `/api/me`. The one answer it believes is 403 with "not a member", which
   the space gives only when the token isn't there, never when it couldn't look.
@@ -824,7 +883,8 @@ chat shows it. The chats this browser has kept stay readable.
 - **Not when there's a better way in.** If this browser also knows the saved
   list's token for the same key and that still works, it goes back to it and
   says nothing. If the person signed out or joined again in another tab, the
-  page loads again instead.
+  page loads again instead. A page inside the iPhone or Mac app never does: the
+  app gives it its token, so it would only be refused again, over and over.
 - The browser can't see the saved list itself. If someone has already joined
   again somewhere else, their list may hold a key that works, and this browser
   won't know.
