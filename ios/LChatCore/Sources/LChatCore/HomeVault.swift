@@ -237,14 +237,4 @@ public struct HomeVault {
         let objJSON = try JSONSerialization.data(withJSONObject: raw)
         return try HomeCrypto.sealBlob(objJSON: objJSON, dek: dek, keys: keys)
     }
-
-    /// Upsert a server by url (last-writer-wins), preserving its position or
-    /// appending at the end.
-    public static func upsert(_ contents: inout Contents, _ server: Server) {
-        if let i = contents.servers.firstIndex(where: { $0.url == server.url }) {
-            contents.servers[i] = server
-        } else {
-            contents.servers.append(server)
-        }
-    }
 }

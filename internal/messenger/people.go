@@ -1,0 +1,179 @@
+package messenger
+
+import (
+	"database/sql"
+	"encoding/json"
+	"io"
+	"net/http"
+	"time"
+
+	"lchat/internal/httpjson"
+)
+
+// 🤖 The admin's list of people, and the one answer to "has this person
+// joined?".
+//
+// Joining leaves two marks: a device token and, a moment later, a public key.
+// The token goes when they sign out; the key stays for as long as they're a
+// member. So counting tokens alone mistakes a member who signed out everywhere
+// for an invite nobody used, and cancelling that "invite" deletes the member
+// and every message they wrote.
+
+type User struct {
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	CreatedAt int64  `json:"created_at"`
+	// Devices is how many devices they use (inUseSQL, owntoken.go). 0 is not
+	// "never joined": someone can sign out everywhere and still be a member.
+	Devices int `json:"devices"`
+	// Joined is whether they ever came in. Ask this, never Devices.
+	Joined bool `json:"joined"`
+	// JoinedAt is when they first claimed a device (nil until they join).
+	JoinedAt *int64 `json:"joined_at,omitempty"`
+	// Pending is true while an unused, unexpired invite link is still out there.
+	Pending bool `json:"pending"`
+	// PendingDM is true when that pending invite drops them into a DM (a member's
+	// in-app invite), vs a bare admin invite. The admin doesn't re-send DM invites —
+	// the inviting member does, in-app.
+	PendingDM bool `json:"pending_dm"`
+	// IsAgent marks a bot, so the console can badge it and offer "Edit bot".
+	IsAgent bool `json:"is_agent,omitempty"`
+	// Kind is "ai" or "bot" for agents (drives the admin AI/BOT badge); "" for people.
+	Kind string `json:"kind,omitempty"`
+	// Role is 'admin' | 'moderator' | 'member' (authorisation only, no keys).
+	Role string `json:"role"`
+}
+
+// joinedSQL is true for someone who has ever come in: they have a key, or a
+// device whose key hasn't arrived yet.
+const joinedSQL = `SELECT COALESCE(u.public_key, '') <> ''
+	OR EXISTS (SELECT 1 FROM device_tokens d WHERE d.user_id = u.id)
+	FROM users u WHERE u.id = ?`
+
+func hasJoinedTx(tx *sql.Tx, userID string) (bool, error) {
+	var joined bool
+	err := tx.QueryRow(joinedSQL, userID).Scan(&joined)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return joined, err
+}
+
+// hasJoined answers true when the read fails: every caller is about to do
+// something that must not happen to a member.
+func (db *DB) hasJoined(userID string) bool {
+	var joined bool
+	err := db.sql.QueryRow(joinedSQL, userID).Scan(&joined)
+	if err == sql.ErrNoRows {
+		return false
+	}
+	return err != nil || joined
+}
+
+func (db *DB) listUsers() ([]User, error) {
+	now := time.Now()
+	rows, err := db.sql.Query(`
+		SELECT u.id, u.label, u.created_at, COALESCE(u.is_agent, 0), COALESCE(u.role, 'member'),
+		  (SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = u.id AND `+inUseSQL+`),
+		  (SELECT MIN(d.created_at) FROM device_tokens d WHERE d.user_id = u.id),
+		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
+		     AND k.used_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)),
+		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
+		     AND k.thread_id IS NOT NULL AND k.used_at IS NULL),
+		  COALESCE((SELECT kind FROM bot_configs b WHERE b.user_id = u.id), 'ai'),
+		  COALESCE(u.public_key, '') <> ''
+		FROM users u ORDER BY u.created_at DESC`, idleSince(now), now.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []User{}
+	for rows.Next() {
+		var u User
+		var joinedAt sql.NullInt64
+		var pending, pendingDM, isAgent int
+		var hasKey bool
+		var kind string
+		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Role, &u.Devices, &joinedAt, &pending, &pendingDM, &kind, &hasKey); err != nil {
+			return nil, err
+		}
+		if joinedAt.Valid {
+			j := joinedAt.Int64
+			u.JoinedAt = &j
+		}
+		u.Joined = hasKey || joinedAt.Valid // any token at all, as in joinedSQL
+		u.Pending = pending > 0
+		u.PendingDM = pendingDM > 0
+		u.IsAgent = isAgent != 0
+		if u.IsAgent {
+			u.Kind = kind
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// joinedPerson is hasJoined for people only. A bot is run by the admin, who may
+// re-mint its invite or remove it whether or not it has ever connected.
+func (s *Server) joinedPerson(userID string) bool {
+	return !s.db.isAgent(userID) && s.db.hasJoined(userID)
+}
+
+// refuseJoined answers 409 and reports true when an invite call is aimed at
+// someone who has already joined.
+func (s *Server) refuseJoined(w http.ResponseWriter, userID string) bool {
+	if !s.joinedPerson(userID) {
+		return false
+	}
+	httpjson.Error(w, http.StatusConflict, "already joined")
+	return true
+}
+
+// fromConsole reports whether an admin call that doesn't say who it's for came
+// from the web console (web/static/admin.js) rather than an app.
+//
+// The console signs in with the admin token and the apps with a member's own
+// device token. But the console takes whatever token its link carries, and an
+// admin's device token opens it too. So its shape counts as well: a browser
+// (they always send Origin on a POST) that sent no Content-Type. The web app
+// always sends one, and the native apps send no Origin.
+func (s *Server) fromConsole(r *http.Request) bool {
+	if s.adminActor(r) == "console" {
+		return true
+	}
+	return r.Header.Get("Origin") != "" && r.Header.Get("Content-Type") == ""
+}
+
+// removeUser deletes a person from the instance (admin roster management).
+//
+// One call serves two buttons: "Remove" on an unused invite in the console, and
+// "Remove" on a member's profile in the apps. Only the second may delete someone
+// who has joined, and their messages with them, so callers say which they mean:
+// {"member": true} or {"member": false}. Released apps say neither and must keep
+// working, so a call that doesn't say is told apart by fromConsole.
+func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		Member *bool `json:"member"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
+		httpjson.Error(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	cancelOnly := s.fromConsole(r)
+	if body.Member != nil {
+		cancelOnly = !*body.Member
+	}
+	if cancelOnly && s.refuseJoined(w, r.PathValue("id")) {
+		return
+	}
+	if err := s.db.removeUser(r.PathValue("id")); err != nil {
+		httpjson.Error(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Removal is a moderation action — it lands in the audit log (issue #578).
+	s.db.addAudit(s.adminActor(r), "member.removed", r.PathValue("id"), "", "", "")
+	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
+}
