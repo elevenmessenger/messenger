@@ -415,9 +415,8 @@ final class MacAppState: ObservableObject {
     }
 
     // The ⌘K bridge for the NATIVE surface: the active NativeChatView publishes
-    // its thread list here (the webview's lchatPaletteItems equivalent), and
-    // the palette requests a thread by writing nativeOpenThread, which the
-    // active NativeChatView consumes.
+    // its thread list here, and the palette requests a thread by writing
+    // nativeOpenThread, which the active NativeChatView consumes.
     @Published var nativeChats: [NativePaletteChat] = []
     // Bumped by File ▸ Find Chat (⌘F) — the active surface focuses its search.
     @Published var focusSearchTick = 0

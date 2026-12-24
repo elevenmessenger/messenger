@@ -9,6 +9,7 @@
 //
 //   swift tools/make-dev-icon.swift          # AppIconDev (orange)
 //   swift tools/make-dev-icon.swift live     # AppIconDevLive (green)
+//   swift tools/make-dev-icon.swift ios      # the iPhone's, green
 //
 // Committed output; re-run only if the canonical icon changes.
 import AppKit
@@ -21,6 +22,22 @@ let variants: [String: (set: String, angle: Double)] = [
     "live": ("AppIconDevLive", -123.0),
 ]
 let name = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "dev"
+
+// The iPhone wants one full-bleed picture, from its own icon.
+if name == "ios" {
+    let root = "ios/LChat/Assets.xcassets/", out = root + "AppIconDevLive.appiconset"
+    guard let icon = CIImage(contentsOf: URL(fileURLWithPath: root + "AppIcon.appiconset/icon-1024.png")) else {
+        fatalError("run from the repo root")
+    }
+    let green = icon.applyingFilter("CIHueAdjust", parameters: [kCIInputAngleKey: variants["live"]!.angle * .pi / 180.0])
+    try! FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    try! CIContext().writePNGRepresentation(of: green, to: URL(fileURLWithPath: out + "/icon-1024.png"),
+                                            format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+    let list = root + "AppIcon.appiconset/Contents.json"
+    try! String(contentsOfFile: list, encoding: .utf8).write(toFile: out + "/Contents.json", atomically: true, encoding: .utf8)
+    print("wrote \(out)")
+    exit(0)
+}
 guard let variant = variants[name] else {
     fatalError("unknown variant \(name) — expected: \(variants.keys.sorted().joined(separator: ", "))")
 }

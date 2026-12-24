@@ -60,9 +60,10 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     /// The last APNs token, for home's approval-push registration too.
     static var storedToken: String? { UserDefaults.standard.string(forKey: tokenKey) }
 
-    /// Xcode/dev builds get APNs sandbox tokens.
+    /// Xcode/dev builds get APNs sandbox tokens, and so does a test build
+    /// (./tools/dev testbuild): Release, but signed for development.
     static var sandbox: Bool {
-        #if DEBUG
+        #if DEBUG || TESTBUILD
         return true
         #else
         return false
@@ -158,16 +159,11 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
 
     private func subscribe(_ inst: SavedInstance, apnsToken: String) {
         guard let base = inst.baseURL else { return }
-        #if DEBUG
-        let sandbox = true // Xcode/dev builds get APNs sandbox tokens
-        #else
-        let sandbox = false
-        #endif
         var req = URLRequest(url: base.appendingPathComponent("api/apns/subscribe"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "token": inst.deviceToken, "apns_token": apnsToken, "sandbox": sandbox,
+            "token": inst.deviceToken, "apns_token": apnsToken, "sandbox": Self.sandbox,
         ])
         URLSession.shared.dataTask(with: req).resume() // best-effort
     }

@@ -16,6 +16,12 @@
 //                                  no cable); id defaults to the first paired device,
 //                                  or LCHAT_IOS_DEVICE. --register adds a new phone to
 //                                  the Apple team first
+//   ./tools/dev testbuild mac|ios <version> <build>
+//                                  "Eleven Test", to try before a release: Release
+//                                  settings, green icon, the released version's numbers.
+//                                  Only builds: prints where it is and how to install it.
+//                                  The Mac one has its own empty keychain; the iPhone one
+//                                  replaces the released app on the phone
 //   ./tools/dev up [flags]         Start the local dev server (persistent, reusable config)
 //                                  + the webhook-ingest sidecar. Flags after the command
 //                                  pass straight to tools/lchat-dev-up.mjs: --clean,
@@ -63,6 +69,7 @@ import path from "node:path";
 import { readFileSync, readdirSync, statSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { readConfig } from "./dev-config.mjs";
 import { ascAuth, firstPairediPhone, installBuildArgs } from "./ios-device.mjs";
+import { APPS, notIsolated, testBuildArgs } from "./test-build.mjs";
 import { parsePerfLines, recordAndReport, runContext } from "./perf/mac-report.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -292,6 +299,38 @@ const commands = {
     run("xcrun", ["devicectl", "device", "process", "launch", "--device", device,
                   bundleIdFromProject()]);
     console.log("✓ Installed and launched on the device");
+  },
+
+  "testbuild": () => {
+    const [which, version, build] = cmdArgs;
+    if (!APPS[which] || !/^\d+\.\d+\.\d+$/.test(version || "") || !/^\d+$/.test(build || "")) {
+      console.error("Usage: ./tools/dev testbuild mac|ios <version> <build>, the released app's, like 0.9.18 32");
+      process.exit(2);
+    }
+    if (needsXcodegen()) run("xcodegen", ["generate"], { cwd: IOS_DIR });
+    const derived = path.join(IOS_DIR, "build-test");
+    const auth = ascAuth();
+    process.on("exit", auth.cleanup);
+    process.on("SIGINT", () => process.exit(130));
+    console.log(`Building the ${which === "mac" ? "Mac" : "iPhone"} test build...`);
+    const r = spawnSync("xcodebuild", testBuildArgs(which, { ios: IOS_DIR, derived, version, build, auth: auth.flags }),
+      { cwd: IOS_DIR, encoding: "utf8", env: goEnv(), maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0) {
+      console.error((r.stdout || "").split("\n").filter((l) => l.includes("error:")).slice(-20).join("\n") || r.stderr || String(r.error));
+      process.exit(r.status ?? 1);
+    }
+    const app = path.join(derived, "Build/Products", which === "mac" ? "Release" : "Release-iphoneos", APPS[which]);
+    if (which === "mac") {
+      const signed = execFileSync("codesign", ["-d", "--entitlements", "-", "--xml", app], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      const why = notIsolated(signed);
+      if (why) {
+        console.error(`Don't open this build: ${why}.`);
+        process.exit(1);
+      }
+    }
+    console.log(`✓ ${app}`);
+    console.log(which === "mac" ? "  Open it from there or copy it anywhere but /Applications."
+      : `  Install it, in place of the released app: xcrun devicectl device install app --device <id> "${app}"`);
   },
 
   "up": async () => {

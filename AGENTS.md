@@ -891,6 +891,11 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  = point DEVELOPER_DIR at an Xcode with that
                                    #  platform.
 ./tools/dev alt [slug]             # Build + launch a side-by-side dev alt of the Mac app
+./tools/dev testbuild mac|ios <version> <build>
+                                   # "Eleven Test", for trying before a release: Release
+                                   #  settings, green icon. Builds only; prints how to
+                                   #  install it. The Mac one can't see the real app's
+                                   #  spaces; the iPhone one replaces the released app
 ./tools/dev up [flags]             # Start local dev server (persistent config)
                                    #  + the webhook-ingest sidecar (--no-hooks skips)
                                    #  flags pass to lchat-dev-up: --clean, --onboarding,
