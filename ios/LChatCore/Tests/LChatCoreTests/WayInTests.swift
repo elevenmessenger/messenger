@@ -71,8 +71,10 @@ final class WayInTests: XCTestCase {
     }
 
     func testTheWordsNameTheDeviceOrTheDevices() async {
-        for id in ["skip.warn", "sure.warn"] {
+        for id in ["skip.warn", "sure.warn", "fresh.1"] {
             XCTAssertFalse(LockoutCopy.t(id, ["device": "iPhone"]).contains("{"))
+        }
+        for id in ["skip.warn", "sure.warn"] {
             XCTAssertNotNil(LockoutCopy.strings[id + ".devices"])
         }
     }

@@ -34,6 +34,9 @@ final class LockedScreenUITests: FakeHomeTestCase {
         see("Your spaces are locked with your phrase.")
         try check("sheet-phrase", buttons: ["Close", "Ask someone to re-invite you", "Add from a link",
                                             "Start fresh", "Use a different account", "Copy code"])
+        button("Start fresh").tap()
+        see("The ones on this iPhone are saved again for you.")
+        try check("fresh", buttons: ["Close", "Start fresh", "Not now"], behind: ["Use your sign-in phrase", "I’ve lost my phrase"])
 
         launch("both.codes")
         button("Unlock from another device").tap()

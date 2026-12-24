@@ -1,7 +1,7 @@
 // 🤖 Lockout copy drift gate: the native apps carry the same strings in ios/LChatCore/Sources/LChatCore/LockoutCopy.swift; this reads
 // that table with a line regex (one `"id": "text",` per line between the
 // BEGIN/END markers — no Swift parser needed) and requires it to equal
-// home/web/static/lockoutcopy.js's LOCKOUT_COPY exactly: same ids, same words, but for the two in APART.
+// home/web/static/lockoutcopy.js's LOCKOUT_COPY exactly: same ids, same words, but for the one in APART.
 //
 //   node home/test/lockoutcopy.test.mjs
 import assert from "node:assert/strict";
@@ -27,12 +27,10 @@ for (const line of src.slice(begin, end).split("\n").slice(1)) {
   native[m[1]] = JSON.parse('"' + m[2] + '"');
 }
 
-// The two that don't match, and what the apps say meanwhile. fresh.1 stays apart:
-// an app saves the spaces it holds by itself, so the web's words are wrong there.
-// fresh.rejoin.sub goes to the apps with their next version, and then leaves here.
+// The one that doesn't match, and what the apps say. An app saves the spaces it
+// holds by itself, so the web's words are wrong there.
 const APART = {
-  "fresh.1": "Your current spaces stay as they are. You rejoin each one with a new invite.",
-  "fresh.rejoin.sub": "Ask someone in each space for a new invite. Each one you join lands here.",
+  "fresh.1": "Your current spaces stay as they are. The ones on this {device} are saved again for you. If you’re signed in to others in a browser, you can save those again there. You rejoin the rest with a new invite.",
 };
 for (const [id, words] of Object.entries(APART)) assert.notEqual(LOCKOUT_COPY[id], words, id + " is the same everywhere, so take it out of APART");
 assert.deepEqual(native, { ...LOCKOUT_COPY, ...APART });
