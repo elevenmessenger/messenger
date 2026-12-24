@@ -16,10 +16,16 @@ package main
 //   - The held copy is the only copy. The old list's earlier versions go too,
 //     or "we keep it for 30 days, then delete it" would not be true.
 //
-// 🤖 A client only offers this when the account has no passkey that could still
-// open the list, and no phrase unless the person says they have lost it (the new
-// one replaces it). That is a judgement about the blob's keys map, so it is the client's to make; the server asks for what every key
-// change asks for, a fresh ceremony proof and this session's own link token.
+// 🤖 A client only offers this when nothing left could open the list here: no
+// passkey with a key to it, unless each one was tried and didn't open it on this
+// device, and no phrase, unless the person says they have lost it (the new one
+// replaces it). That is a judgement about the blob's keys map, so it is the
+// client's to make; the server asks for what every key change asks for, a fresh
+// ceremony proof and this session's own link token.
+//
+// 🤖 The held list keeps its keys map, so within the 30 days a passkey that does
+// open it, used where it still works, brings the old spaces back like a device
+// does. The server only ever hands an account its own held lists.
 
 import (
 	"errors"
@@ -64,7 +70,7 @@ func (s *Server) phraseFresh(w http.ResponseWriter, r *http.Request) {
 }
 
 // heldBlobsHandler is GET /api/blob/held: the account's held lists, newest
-// first, for a device that may still have a key to one. An account that never
+// first, for a device or a passkey that may still open one. An account that never
 // started fresh gets an empty list, not a 404.
 func (s *Server) heldBlobsHandler(w http.ResponseWriter, r *http.Request) {
 	uid, ok := s.linkUser(r)

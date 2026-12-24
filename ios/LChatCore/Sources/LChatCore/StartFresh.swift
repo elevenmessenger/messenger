@@ -9,7 +9,8 @@ import Foundation
 // Start fresh gives a signed-in account whose list nothing can open a new list
 // under a new phrase. Home holds the old locked list for 30 days. A device
 // that still has a key to the old one keeps its spaces, says why it needs
-// unlocking, and puts them on the new list once it is (HomeSync.push).
+// unlocking, and puts them on the new list once it is (HomeSync.push). A saved
+// key that still opens the old one brings its spaces back too (HeldList.swift).
 public enum LockedOut {
     /// What someone without another device can still use.
     public struct Ways: Equatable, Sendable {
@@ -21,7 +22,9 @@ public enum LockedOut {
         /// A phrase is the only thing that opens the list, so someone who has
         /// lost theirs can say so and start fresh too.
         public var lost = false
-        /// 🤖 Every passkey with a key to the list was used here and didn't open it.
+        /// 🤖 Every passkey with a key to the list was used here and didn't open
+        /// it. They may work somewhere this person can't get to, so they don't
+        /// stand in the way of starting fresh, which says to try there first.
         public var tried = false
         public init(phrase: Bool = false, passkey: Bool = false, device: Bool = false, fresh: Bool = false,
                     lost: Bool = false, tried: Bool = false) {
@@ -43,13 +46,14 @@ public enum LockedOut {
         // A phrase needs both halves: home signs it in, the wrap opens the list.
         let phrase = HomeSync.serverHasPhrase(anchors) && Phrase.hasEntry(keys)
         let rest = keys.filter { $0.key != Phrase.entry }
-        let nothingElse = !HomeDeviceKey.hasWayInBeyondDevices(rest, livePasskeys: live)
         let passkeys = rest.keys.filter { HomeDeviceKey.kind(of: $0) == .passkey && live.contains($0) }
+        let allTried = !passkeys.isEmpty && tried.isSuperset(of: passkeys)
+        let nothingElse = !HomeDeviceKey.hasWayInBeyondDevices(rest, livePasskeys: allTried ? [] : live)
         return Ways(phrase: phrase,
                     passkey: !passkeys.isEmpty,
                     device: rest.keys.contains { HomeDeviceKey.kind(of: $0) == .device },
                     fresh: !phrase && nothingElse, lost: phrase && nothingElse,
-                    tried: !passkeys.isEmpty && tried.isSuperset(of: passkeys))
+                    tried: allTried)
     }
 
     /// The ways left and the support code ("" = home didn't say). Ways that
@@ -93,7 +97,10 @@ public enum LockedOut {
     /// A session was stored or dropped: an unlock ends "locked", and a
     /// sign-out ends both.
     static func sessionStored(_ session: HomeSession?) {
-        if session == nil { UserDefaults.standard.removeObject(forKey: key("startedFresh")) }
+        if session == nil {
+            UserDefaults.standard.removeObject(forKey: key("startedFresh"))
+            HeldList.forget()
+        }
         if session?.dek != nil || session == nil {
             UserDefaults.standard.removeObject(forKey: key("newKeyElsewhere"))
         }

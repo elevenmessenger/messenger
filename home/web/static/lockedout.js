@@ -5,14 +5,17 @@
 //
 // Start fresh gives a signed-in account whose list nothing can open a new,
 // empty list under a new phrase. The old locked list is held for 30 days, and
-// a device that still has a key to it brings its spaces back by itself.
+// a device or a saved key that still opens it brings its spaces back by itself.
 import { hasWayInBeyondDevices, keyEntryKind } from "./devicekey.js";
 import { PHRASE_ENTRY } from "./phrase.js";
+import { filledIn } from "./savedmerge.js";
 
 // How long home keeps the old list (heldBlobKeep in startfresh.go).
 export const HELD_MS = 30 * 24 * 60 * 60 * 1000;
 // This browser has already looked at the held list of the fresh start at <ms>.
-export const HELD_SEEN_KEY = "home_held_seen";
+// It was "home_held_seen" while a look could leave a space's key behind, so a
+// browser that looked then looks once more.
+export const HELD_SEEN_KEY = "home_held_seen_2";
 
 // waysBack: what someone without another device can still use. keys is the
 // locked list's keys map and anchors the account's sign-in methods; null means
@@ -21,7 +24,10 @@ export const HELD_SEEN_KEY = "home_held_seen";
 // the only thing that opens it, so someone who has lost theirs can say so and
 // start fresh too (the new phrase replaces the old one). `device`: some device
 // still holds a key to the list. `tried`, the passkeys whose key didn't open it
-// here, comes back as true when that's every passkey with a key to it.
+// here, comes back as true when that's every passkey with a key to it. Then they
+// don't stand in the way of starting fresh: they may work somewhere this person
+// can't get to. The screen says to try there first, and a key that turns up
+// within the 30 days brings the old list back (heldlist.js).
 export function waysBack({ keys, anchors, webauthn = true, tried = [] }) {
   if (!keys || !anchors) return { phrase: false, passkey: false, device: false, fresh: false, lost: false, tried: false };
   const live = anchors.filter((a) => a.kind === "passkey").map((a) => a.id);
@@ -29,14 +35,15 @@ export function waysBack({ keys, anchors, webauthn = true, tried = [] }) {
   const phrase = anchors.some((a) => a.kind === "phrase") && !!keys[PHRASE_ENTRY];
   const passkeys = Object.keys(keys).filter((k) => keyEntryKind(k) === "passkey" && live.includes(k));
   const { [PHRASE_ENTRY]: _half, ...rest } = keys;
-  const nothingElse = !hasWayInBeyondDevices(rest, live);
+  const allTried = passkeys.length > 0 && passkeys.every((k) => tried.includes(k));
+  const nothingElse = !hasWayInBeyondDevices(rest, allTried ? [] : live);
   return {
     phrase,
     passkey: passkeys.length > 0 && webauthn,
     device: Object.keys(keys).some((k) => keyEntryKind(k) === "device"),
     fresh: !phrase && nothingElse,
     lost: phrase && nothingElse,
-    tried: passkeys.length > 0 && passkeys.every((k) => tried.includes(k)),
+    tried: allTried,
   };
 }
 
@@ -56,18 +63,53 @@ export function rejoinDue(obj) {
   return freshAt(obj) > 0 && !(obj.servers || []).length;
 }
 
-// heldDue: is the old list still kept, and has this browser not looked yet?
-// Returns the mark to remember once it has, or "".
-export function heldDue(obj, seen, now) {
+// heldKept: may home still have the old list?
+export function heldKept(obj, now) {
   const at = freshAt(obj);
-  return at && now - at < HELD_MS && seen !== String(at) ? String(at) : "";
+  return at > 0 && now - at < HELD_MS;
 }
 
-// mergeHeld adds the old list's spaces to the new one. What the person has now
-// wins: a space they rejoined keeps its new membership, and one they removed
-// since stays removed. Returns { obj, added }, never changing its input.
+// heldDue: …and has this browser not looked yet? Returns the mark to remember
+// once it has, or "".
+export function heldDue(obj, seen, now) {
+  const at = String(freshAt(obj));
+  return heldKept(obj, now) && seen !== at ? at : "";
+}
+
+// The spaces a list says are gone. One that's on the list too isn't.
+function goneFrom({ servers, removed }) {
+  const on = new Set((servers || []).map((s) => s && s.url));
+  return (removed || []).filter((t) => t && t.url && !on.has(t.url)).map((t) => t.url);
+}
+
+// heldSpaces: the spaces in several old lists, newest list first. Someone may
+// have started fresh twice. The newest copy of a space wins, but one without a
+// key takes the key an older copy has (savedmerge.js). A space that a newer list
+// says was removed stays removed.
+export function heldSpaces(lists) {
+  const found = new Map(), gone = new Set();
+  for (const old of lists) {
+    for (const s of old.servers || []) {
+      if (!s || !s.url || gone.has(s.url)) continue;
+      found.set(s.url, found.has(s.url) ? filledIn(found.get(s.url), s) : s);
+    }
+    for (const url of goneFrom(old)) gone.add(url);
+  }
+  return { servers: [...found.values()] };
+}
+
+// mergeHeld puts the old list's spaces on the new one. What the person has now
+// wins: a space they rejoined keeps its new membership, one they removed since
+// stays removed, and one the new list has only the address of gets its key back,
+// where and as it is. Home deletes the old list, so a key left there is lost.
+// Returns { obj, added, back }: the new list, how many spaces came back or got
+// their key, and those entries. It never changes its input.
 export function mergeHeld(obj, held) {
-  const have = new Set([...(obj.servers || []), ...(obj.removed || [])].map((s) => s.url));
-  const back = ((held && held.servers) || []).filter((s) => s && s.url && !have.has(s.url));
-  return { obj: back.length ? { ...obj, servers: [...(obj.servers || []), ...back] } : obj, added: back.length };
+  const servers = obj.servers || [], old = ((held && held.servers) || []).filter((s) => s && s.url);
+  const oldBy = new Map(old.map((s) => [s.url, s]));
+  const next = servers.map((s) => filledIn(s, oldBy.get(s.url)));
+  const have = new Set([...servers, ...(obj.removed || [])].map((s) => s.url));
+  const missing = old.filter((s) => !have.has(s.url));
+  const back = [...next.filter((s, i) => s !== servers[i]), ...missing];
+  return { obj: back.length ? { ...obj, servers: [...next, ...missing] } : obj, added: back.length, back };
 }

@@ -20,9 +20,14 @@ struct KeyFixView: View {
             try await SavedKey.answer(credentialID: credentialID, anchor: anchor())
         } add: { kek in
             guard let session = HomeSessionStore.load() else { return .left }
-            return try await PasskeyEntry.add(credentialID: credentialID, kek: kek, session: session) {
+            let how = try await PasskeyEntry.add(credentialID: credentialID, kek: kek, session: session) {
                 HomeSessionStore.load()?.token == session.token
             }
+            if how == .added || how == .there { // it may open a list set aside by a fresh start
+                HeldList.keep(credentialID, kek: kek)
+                Task { await HeldList.look() }
+            }
+            return how
         })
     }
 

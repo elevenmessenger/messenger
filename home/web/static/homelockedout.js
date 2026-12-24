@@ -6,14 +6,14 @@
 // lockedscreen.js decide what is offered.
 //
 // Lazy: home.js's openLockedOut imports it on the first tap.
-import { b64urlToBytes, generateDEK, openBlob, sealBlob, unpackBlob } from "/static/crypto.js";
+import { generateDEK, sealBlob, unpackBlob } from "/static/crypto.js";
 import { apiJSON, checkRemoved, fetchBlob } from "/static/backup-core.js";
-import { ensureDevice, unlockWithDevice, withDeviceWrap, wrapDEKForDevice } from "/static/devicekey.js";
+import { ensureDevice, withDeviceWrap, wrapDEKForDevice } from "/static/devicekey.js";
 import { derivePhrase, withPhraseWrap, wrapDEKForPhrase } from "/static/phrase.js";
 import { phraseRegisterer } from "/static/phraseauth.js";
-import { freshList, heldDue, HELD_SEEN_KEY, mergeHeld, waysBack } from "/static/lockedout.js";
+import { freshList, HELD_SEEN_KEY, waysBack } from "/static/lockedout.js";
 import {
-  device, dekKey, LOCKOUT_SCREENS, setAnchors, setDevice, setLivePasskeys, setPendingIntent, setVault, state, vault,
+  device, LOCKOUT_SCREENS, setAnchors, setDevice, setLivePasskeys, setPendingIntent, setVault, state,
 } from "/static/homestate.js";
 import { phraseAccountTag, sealedInfo, triedKeys } from "/static/homephrase.js";
 import { lockedLead, startSignOut, unlockBy, withdrawRequest } from "/static/homedevices.js";
@@ -27,6 +27,7 @@ const PROOF_MIN_MS = 3 * 60 * 1000; // making a phrase takes a while
 let wired = false;
 let supportCode = "";
 let lostPhrase = false; // they came to Start fresh by "I've lost my phrase"
+let triedKey = false; // …or with a saved key that didn't open the list here
 let justFresh = false; // "You're set up again" shows once, in this page
 
 function userError(id) {
@@ -50,6 +51,7 @@ export function open(step = "out") {
   verbs.hideVault();
   verbs.setStatus("");
   if (step === "fresh") {
+    $("fresh-key").classList.toggle("hidden", !triedKey);
     $("fresh-lost").classList.toggle("hidden", !lostPhrase);
     say("fresh-status", "");
     show("start-fresh", "fresh-title");
@@ -80,6 +82,7 @@ async function openOut() {
 }
 function paintWays(w) {
   lostPhrase = !!(w && w.lost);
+  triedKey = !!(w && w.tried);
   const o = otherWays(w, lockedLead());
   $("out-note").textContent = o.note;
   $("out-note").classList.toggle("hidden", !o.note);
@@ -191,31 +194,6 @@ export function paintRejoin() {
   if (!wired) wire();
   $("fresh-done").classList.toggle("hidden", !justFresh);
   $("fresh-rejoin").classList.remove("hidden");
-}
-
-// bringBackHeld: this browser opens the new list, and may still have its key to
-// the old one. If so, the old list's spaces join the new list.
-export async function bringBackHeld() {
-  const seen = () => { try { return localStorage.getItem(HELD_SEEN_KEY) || ""; } catch { return ""; } };
-  const mark = vault && dekKey && device ? heldDue(vault.obj, seen(), Date.now()) : "";
-  if (!mark) return;
-  const { held } = await apiJSON("/api/blob/held", { headers: { Authorization: "Bearer " + state.token } });
-  let added = 0;
-  const before = vault.obj;
-  for (const h of held || []) {
-    const bytes = b64urlToBytes(h.blob);
-    const dek = await unlockWithDevice(unpackBlob(bytes).keys, device);
-    if (!dek) continue;
-    const merged = mergeHeld(vault.obj, (await openBlob(bytes, dek)).obj);
-    vault.obj = merged.obj;
-    added += merged.added;
-  }
-  if (added) {
-    try { await verbs.saveVault(); } catch (e) { if (vault) vault.obj = before; throw e; }
-    verbs.showVaultIfVisible();
-    verbs.vaultStatus(lt(added === 1 ? "fresh.back.one" : "fresh.back.many", { n: added.toLocaleString() }), "ok");
-  }
-  try { localStorage.setItem(HELD_SEEN_KEY, mark); } catch { /* looks again next time */ }
 }
 
 function wire() {

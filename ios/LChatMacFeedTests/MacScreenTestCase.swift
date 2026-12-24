@@ -86,4 +86,10 @@ class MacScreenTestCase: XCTestCase {
             fflush(stdout)
         }
     }
+
+    /// A key press for the sheet that's up.
+    func keyDown(_ c: String, _ code: UInt16) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.attachedSheet?.windowNumber ?? 0,
+                         context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)!
+    }
 }

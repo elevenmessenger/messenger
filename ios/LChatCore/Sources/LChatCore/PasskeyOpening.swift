@@ -18,8 +18,10 @@ public enum PasskeyOpening {
 
 extension HomeVault {
     /// Open a fetched list with a passkey's answer. Throws only for a list that
-    /// can't be read at all, whoever is asking.
+    /// can't be read at all, whoever is asking. Either way the answer may open a
+    /// list that was set aside by a fresh start, so HeldList keeps its key.
     public static func openWithPasskey(_ bytes: Data, credentialID: String, prf: Data) throws -> PasskeyOpening {
+        HeldList.keep(credentialID, prf: prf)
         guard let wrapped = try HomeCrypto.unpack(bytes).keys[credentialID] else { return .noKey }
         guard let dek = try? HomeCrypto.unwrapDEK(wrapped, kek: HomeCrypto.kekFromPRF(prf)),
               let body = try? HomeCrypto.openBlob(bytes, dek: dek).obj else { return .wrongKey }

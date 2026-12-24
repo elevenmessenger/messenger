@@ -2,7 +2,7 @@
 //   node --test home/test/lockedout.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { freshList, HELD_MS, heldDue, mergeHeld, rejoinDue, waysBack } from "../web/static/lockedout.js";
+import { freshList, HELD_MS, heldDue, heldKept, mergeHeld, rejoinDue, waysBack } from "../web/static/lockedout.js";
 
 const DEV = "device/" + "A".repeat(22);
 const apple = { kind: "siwa", id: "a" };
@@ -38,6 +38,16 @@ test("tried means every key that opens the list was tried here", () => {
   assert.equal(tried(["credAAAA"], { keys: {} }), false, "nothing to have tried");
 });
 
+test("Start fresh is offered once every key was tried here, and not before", () => {
+  const keys = { [DEV]: "w", credAAAA: "w", credBBBB: "w" }, anchors = [passkey, { kind: "passkey", id: "credBBBB" }];
+  assert.equal(waysBack({ keys, anchors, tried: ["credAAAA"] }).fresh, false);
+  const all = waysBack({ keys, anchors, tried: ["credAAAA", "credBBBB"] });
+  assert.deepEqual([all.fresh, all.lost, all.passkey], [true, false, true], "the key stays in the list too");
+  const phrase = waysBack({ keys: { ...keys, "phrase/v1": "w" }, anchors: [...anchors, phraseRow], tried: ["credAAAA", "credBBBB"] });
+  assert.deepEqual([phrase.fresh, phrase.lost], [false, true], "a phrase still opens it, unless it's lost");
+  assert.equal(waysBack({ keys: { ...keys, "recovery/v9": "w" }, anchors, tried: ["credAAAA", "credBBBB"] }).fresh, false);
+});
+
 test("an unknown newer kind of key counts as a way in", () => {
   assert.equal(waysBack({ keys: { [DEV]: "w", "recovery/v9": "w" }, anchors: [apple] }).fresh, false);
 });
@@ -70,6 +80,12 @@ test("the old list is looked for once per browser, while it's kept", () => {
   assert.equal(heldDue({ servers: [] }, "", 2000), "");
 });
 
+test("a key looks for the old list for 30 days after a fresh start, however often", () => {
+  assert.equal(heldKept(freshList(1000), 1000 + HELD_MS - 1), true);
+  assert.equal(heldKept(freshList(1000), 1000 + HELD_MS), false);
+  assert.equal(heldKept({ servers: [] }, 2000), false);
+});
+
 test("the old spaces come back beside what's there now", () => {
   const now = { ...freshList(1), servers: [{ url: "https://a.test", token: "new" }], removed: [{ url: "https://c.test", at: 5 }] };
   const held = { servers: [{ url: "https://a.test", token: "old" }, { url: "https://b.test", token: "b" }, { url: "https://c.test" }, {}] };
@@ -77,5 +93,5 @@ test("the old spaces come back beside what's there now", () => {
   assert.equal(added, 1);
   assert.deepEqual(obj.servers, [{ url: "https://a.test", token: "new" }, { url: "https://b.test", token: "b" }]);
   assert.equal(now.servers.length, 1);
-  assert.deepEqual(mergeHeld(now, null), { obj: now, added: 0 });
+  assert.deepEqual(mergeHeld(now, null), { obj: now, added: 0, back: [] });
 });
