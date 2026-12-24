@@ -8,7 +8,7 @@ const store = new Map();
 globalThis.localStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k),
 };
-const { confirmSaved, ownTokenDue, noteListed, savedHere, tokenForList, takeOwnToken, sharesListToken, endOwnToken, forgetSession } = await import("../web/static/owntoken.js");
+const { confirmSaved, justSaved, ownTokenDue, unconfirmSaved, noteListed, savedHere, tokenForList, takeOwnToken, sharesListToken, endOwnToken, forgetSession } = await import("../web/static/owntoken.js");
 
 const me = { token: "list", name: "Sam", userPub: "P", userPriv: "K" };
 const session = () => JSON.parse(store.get("lchat_session") || "null");
@@ -106,4 +106,16 @@ test("savedHere: only once home confirms it, and only about this key", async () 
   store.set("lchat_session", JSON.stringify({ ...me, token: "t2", userPub: "another person" }));
   tokenForList(session());
   assert.equal(savedHere(), false, "their own save has only started");
+});
+
+test("saving again: the last save stops counting until this one is confirmed", () => {
+  tokenForList(me);
+  confirmSaved();
+  assert.deepEqual([savedHere(me), justSaved()], [true, true]);
+  assert.equal(justSaved(Date.now() + 11 * 60 * 1000), false, "moments ago, not today");
+  unconfirmSaved();
+  assert.deepEqual([savedHere(me), justSaved()], [false, false]);
+  assert.equal(tokenForList(me), "list", "the list is still handed the same token");
+  confirmSaved();
+  assert.deepEqual([savedHere(me), justSaved()], [true, true]);
 });

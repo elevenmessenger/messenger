@@ -96,7 +96,7 @@ export const LOCKOUT_COPY = {
   // Start fresh
   "fresh.title": "Start fresh?",
   "fresh.sub": "You’ll set up new keys and keep your account. Here’s what happens:",
-  "fresh.1": "Your current spaces stay as they are. You rejoin each one with a new invite.",
+  "fresh.1": "Your spaces won’t be deleted, but your new list will start empty. If you’re still signed in to a space in a browser, open it there and save it to your Eleven account. For the others, you’ll need a new invite.",
   "fresh.2": "The old locked list is kept for 30 days. If your other device turns up, you can still open it from there.",
   "fresh.3": "You make a phrase now, so this can’t happen again.",
   "fresh.key": "Your saved key may still open your spaces where you saved it. If you can get to that browser or app, try there first.",
@@ -110,7 +110,7 @@ export const LOCKOUT_COPY = {
   "fresh.done": "You’re set up again",
   "fresh.done.sub": "Your phrase can open your spaces on any device.",
   "fresh.rejoin": "Rejoin your spaces",
-  "fresh.rejoin.sub": "Ask someone in each space for a new invite. Each one you join lands here.",
+  "fresh.rejoin.sub": "Still signed in to a space in a browser? Open it there and choose Save to your Eleven account from its menu. For the others, ask someone there for a new invite. Each one lands here.",
   "fresh.ask": "Ask for an invite",
   "fresh.back.one": "1 space from your old list is back.",
   "fresh.back.many": "{n} spaces from your old list are back.",

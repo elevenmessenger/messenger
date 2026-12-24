@@ -19,6 +19,7 @@ const SESSION_KEY = "lchat_session";
 const LIST_KEY = "lchat_list_token";
 const ENROLLED_KEY = "lchat_home_enrolled"; // backup.js
 const PENDING_KEY = "lchat_home_enrol_pending"; // backup.js
+const PENDING_SINCE_KEY = "lchat_home_enrol_since"; // backup.js
 const PATIENCE_MS = 4000; // it holds up the first paint, so not for long
 
 function read(key) {
@@ -46,9 +47,28 @@ export function noteListed(session, { used, saved = savedHere(session) }) {
 
 // confirmSaved: home says the save it was last handed went through.
 export function confirmSaved() {
-  const listed = read(LIST_KEY);
-  if (listed) localStorage.setItem(LIST_KEY, JSON.stringify({ ...listed, saved: true }));
+  setSaved(true);
+  confirmedAt = Date.now();
 }
+
+// unconfirmSaved: a save is starting. The last one stops counting until home
+// confirms this one: they may be saving again because the list lost the space,
+// or be asked at home to choose between two keys and keep the other.
+export function unconfirmSaved() {
+  setSaved(false);
+  confirmedAt = 0;
+}
+
+function setSaved(saved) {
+  const listed = read(LIST_KEY);
+  if (listed) localStorage.setItem(LIST_KEY, JSON.stringify({ ...listed, saved }));
+}
+
+// justSaved: home confirmed it moments ago, in front of whoever is here. Not
+// kept, because it stops being certain.
+let confirmedAt = 0;
+const JUST_MS = 10 * 60 * 1000;
+export const justSaved = (now = Date.now()) => now - confirmedAt < JUST_MS;
 
 // savedHere: this session's own key was confirmed saved to the list. False for
 // a browser that saved before this was recorded: all that one kept is a flag
@@ -138,5 +158,5 @@ export async function endOwnToken(session) {
 // forgetSession: what this browser saved, or was saving, goes with whoever
 // saved it. The next person here hasn't.
 export function forgetSession() {
-  for (const key of [SESSION_KEY, LIST_KEY, ENROLLED_KEY, PENDING_KEY]) localStorage.removeItem(key);
+  for (const key of [SESSION_KEY, LIST_KEY, ENROLLED_KEY, PENDING_KEY, PENDING_SINCE_KEY]) localStorage.removeItem(key);
 }

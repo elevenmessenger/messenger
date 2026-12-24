@@ -1,6 +1,6 @@
 // Tests for the passkey-backup banner visibility rule.  node test/backup.test.mjs
 import assert from "node:assert/strict";
-import { autoRestoreRequested, backupBannerState, parseReturnNonce, parseRestoreReturn, REMIND_RUNGS_MS } from "../web/static/backup.js";
+import { autoRestoreRequested, backupBannerState, parseReturnNonce, parseRestoreReturn, REMIND_RUNGS_MS, waitingOnHome } from "../web/static/backup.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -42,6 +42,18 @@ await test("save owed → owed, over every quiet rule but enrolment", () => {
   assert.equal(backupBannerState({ ...base, deferredAt: now, remindStage: 0 }), "owed");
   assert.equal(backupBannerState({ ...base, enrolled: true }), "hidden", "saved after all → nothing to say");
   assert.equal(backupBannerState({ ...base, saveOwed: false }), "show");
+});
+
+// 🤖 An installed app hears of a finished save only by asking, so it has to ask
+// when someone who has saved before saves again.
+await test("waiting on home: from leaving until it's confirmed, or home has forgotten", () => {
+  const left = { nonce: "n", since: now - 60_000, enrolled: false, saved: false, now };
+  assert.equal(waitingOnHome(left), true);
+  assert.equal(waitingOnHome({ ...left, enrolled: true }), true, "saving again");
+  assert.equal(waitingOnHome({ ...left, enrolled: true, saved: true }), false, "confirmed");
+  assert.equal(waitingOnHome({ ...left, nonce: null }), false, "nothing on its way");
+  assert.equal(waitingOnHome({ ...left, since: now - 31 * 60_000 }), false, "cancelled long ago");
+  assert.equal(waitingOnHome({ ...left, since: 0 }), false);
 });
 
 await test("snoozed in the future → hidden", () => {

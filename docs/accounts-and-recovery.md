@@ -718,7 +718,9 @@ would get back in, and never promises what the browser doesn't know:
   own key, or the browser was restored from the list. It's kept beside the
   list's token (`owntoken.js savedHere`) and goes when they sign out. The
   browser can't see the list, so it doesn't know if the space was taken off it
-  since.
+  since. So the plain answer is only for the 10 minutes after home confirmed a
+  save on this page. After that, or after a reload, it doesn't promise the
+  space is on the list, and offers to save it first.
 - *Only on this device, lost for good*: only when the space knows of nothing
   else that could hold the key (`only_here` in `/api/me`). Any other token
   counts, however old, and so does an unopened add-a-device link.
@@ -726,6 +728,19 @@ would get back in, and never promises what the browser doesn't know:
   not saved, and coming back takes another device. A browser that saved before
   December 24, 2026 gets it too until it saves again: all it kept was a flag
   that didn't say whose key was saved and outlived signing out.
+
+**Saving again.** "Save to your Eleven account" is always in the space's menu,
+for someone who started fresh or took the space off their list. Setting out to
+save clears the old "saved" until home confirms the new one, so a trip that was
+cancelled doesn't count: signing out then says the space isn't saved, even if
+the old entry is still on the list. An installed web app finishes the trip in
+another window, so it asks home whether the save landed (`backup.js
+waitingOnHome`), for up to 30 minutes, which is as long as home remembers.
+
+**Not once the space has signed them out.** The key this browser holds opens
+nothing any more, and saving it could replace one that works. So the menu item
+goes, `launchEnrol` does nothing, and signing out offers no save. It says what
+the line in the chats says: ask an admin for a new invite.
 
 **No pile-up.** A member can hold 10 of these browser tokens. After that, ones
 unused for 90 days make room; if there are none, the browser keeps the list's
