@@ -344,6 +344,21 @@ const cases = {
     await removed(other, alone);
     await signOut(alone, "away");
   },
+  "each button of the sign-out question fits on a line": async () => {
+    const page = await restored(await member());
+    await stillIn(page);
+    for (const width of [1280, 390, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      assert.equal(await asked(page), "again");
+      const lines = await sheet(page).locator("button").evaluateAll((all) => all.map((b) => {
+        const r = document.createRange();
+        r.selectNodeContents(b);
+        return [b.textContent, new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size, r.getBoundingClientRect().width <= b.clientWidth];
+      }));
+      for (const [text, n, fits] of lines) assert(n === 1 && fits, `${text}, at ${width} px`);
+      await cancel(page);
+    }
+  },
   "the menu fits each of its items on a line, and has only the ones that apply": async () => {
     const page = await restored(await member());
     for (const width of [1280, 721, 390, 320]) {
@@ -378,12 +393,12 @@ if (process.env.LCHAT_SHOTS) cases["pictures of the five questions"] = async () 
   const out = await member(), gone = await restored(out);
   await removed(out, gone);
   const pages = { away: gone, again: before, saved: await restored(saved), only: await here(alone), elsewhere: await here(two) };
-  for (const [name, page] of Object.entries(pages)) for (const [size, width, height] of [["phone", 390, 844], ["desktop", 1280, 800]]) {
+  for (const [name, page] of Object.entries(pages)) for (const [size, width, height] of [["narrow", 320, 700], ["phone", 390, 844], ["desktop", 1280, 800]]) {
     await page.setViewportSize({ width, height });
     for (const colorScheme of ["light", "dark"]) {
       await page.emulateMedia({ colorScheme });
       if (name === "saved") {
-        if (size === "phone") await page.evaluate(() => document.getElementById("back-btn").click());
+        if (size !== "desktop") await page.evaluate(() => document.getElementById("back-btn").click());
         await page.locator("#menu-btn").click();
         await page.screenshot({ path: path.join(process.env.LCHAT_SHOTS, `web-menu-${size}-${colorScheme}.png`) });
         await page.locator("#menu-btn").click();
