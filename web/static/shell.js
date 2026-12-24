@@ -6066,7 +6066,7 @@ async function saveGroupSettings(patch) {
 async function removeFromSpace(uid) {
   try {
     const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/remove`, {
-      method: "POST",
+      method: "POST", body: JSON.stringify({ member: true }), // not just an invite
       headers: adminAuth(),
     });
     if (r.ok) await loadRoster();

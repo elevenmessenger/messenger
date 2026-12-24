@@ -3,6 +3,8 @@ import { buildInviteFragment, buildInviteLink } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { formatBytes } from "/static/format.js";
 import { fillModelSelect } from "/static/aimodels.js";
+import { ALREADY_JOINED, peopleSummary } from "/static/adminpeople.js";
+import { h } from "/static/dom.js";
 
 const ADMIN_KEY = "lchat_admin_token";
 
@@ -650,6 +652,7 @@ async function mintInvite(label, userId, agent, config, grantsAdmin, tierID) {
     tier_id: tierID || "",
     ...(config || {}), // model, system_prompt, docs — agent only
   });
+  if (res.status === 409) return void loadUsers(ALREADY_JOINED); // the list was stale
   if (!res.ok) {
     toast("Couldn't create invite");
     return null;
@@ -680,35 +683,32 @@ async function shortLinksLive() {
   return shortLinksKnown;
 }
 
-async function loadUsers() {
+async function loadUsers(note) {
   const res = await api("GET", "/api/admin/users");
-  if (res.ok) renderUsers((await res.json()).users || []);
+  if (res.ok) renderUsers((await res.json()).users || [], note);
 }
 
-function renderUsers(users) {
+function renderUsers(users, note) {
   const box = document.getElementById("people");
   box.innerHTML = "";
   // Bootstrap mode: the admin's bare invite exists only to create the FIRST member.
   // Once anyone has joined, adding more happens in-app (members invite each other,
   // which connects the newcomer via a DM) — so hide the bare invite and point there.
-  const anyJoined = users.some((u) => u.devices > 0);
+  const { text, anyJoined, rows } = peopleSummary(users);
   document.getElementById("bootstrapInvite").classList.toggle("hidden", anyJoined);
   document.getElementById("inviteGuidance").classList.toggle("hidden", !anyJoined);
   if (!users.length) {
     box.innerHTML = `<p class="sub">No one yet. Invite the first person above.</p>`;
     return;
   }
-  // People are shown only as a count — their names are end-to-end encrypted, so
-  // neither the server nor this console ever sees them. To act on a specific
-  // person (e.g. remove them), do it from the app, where names are visible. Bots
-  // are admin-authored, so they stay named and editable below.
-  const joinedCount = users.filter((u) => !u.is_agent && u.devices > 0).length;
-  const summary = document.createElement("p");
-  summary.className = "sub";
-  summary.textContent = `${joinedCount} ${joinedCount === 1 ? "member" : "members"}`;
-  box.appendChild(summary);
-  for (const u of users) {
-    if (!u.is_agent && u.devices > 0) continue; // joined people are counted, not listed
+  // People are only a count (adminpeople.js says why): act on one from the app.
+  box.appendChild(h("p", { class: "sub" }, text));
+  if (note) {
+    const p = h("p", { class: "sub", tabindex: "-1" }, note);
+    box.appendChild(p);
+    p.focus(); // the button that was pressed is gone
+  }
+  for (const u of rows) {
     const row = document.createElement("div");
     row.className = "invite";
 
@@ -780,6 +780,7 @@ function renderUsers(users) {
     remove.onclick = async () => {
       if (!confirm(u.is_agent ? `Remove ${u.label || "this bot"}? This can't be undone.` : "Cancel this pending invite? This can't be undone.")) return;
       const res = await api("POST", `/api/admin/users/${encodeURIComponent(u.id)}/remove`);
+      if (res.status === 409) return loadUsers(ALREADY_JOINED); // joined since this list loaded
       toast(res.ok ? "Removed" : "Couldn't remove");
       if (res.ok) loadUsers();
     };

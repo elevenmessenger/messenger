@@ -154,7 +154,7 @@ func TestModerationAuditHooks(t *testing.T) {
 		t.Fatal("member group-remove should work")
 	}
 	// Admin removes the member from the whole space — audited.
-	req, _ := http.NewRequest("POST", ts.URL+"/api/admin/users/"+uidM+"/remove", nil)
+	req, _ := http.NewRequest("POST", ts.URL+"/api/admin/users/"+uidM+"/remove", strings.NewReader(`{"member":true}`))
 	req.Header.Set("Authorization", "Bearer "+tokAdm)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
