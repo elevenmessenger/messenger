@@ -146,6 +146,9 @@ are called directly; don't reintroduce one-line wrappers.
   relay-only ephemeral frames) / `edit` / `delete` / `typing`; ignores unknown
   types (e.g. the client keepalive `ping`). Reactions are not a frame type —
   they ride inside encrypted message events, folded client-side.
+- 🤖 `internal/messenger/adminrole.go` — who is an admin: the check every admin
+  call makes, and making or unmaking one. There's always one left, and unused
+  admin invites end with their maker. The role never carries a key.
 - 🤖 `internal/messenger/people.go` — the admin's list of people and
   `hasJoined`. A member who signed out everywhere has no device tokens, so never
   read "no devices" as "never joined" (`web/static/adminpeople.js` is the page's half).

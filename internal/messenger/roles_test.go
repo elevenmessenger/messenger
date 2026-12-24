@@ -125,7 +125,7 @@ func TestRoleBasedAdminAuth(t *testing.T) {
 
 	adminUID, _ := srv.db.createUser("")
 	srv.db.createKeyInvite("adm", adminUID, "", testClaimHash, 0)
-	srv.db.setInviteGrantsAdmin("adm")
+	srv.db.setInviteGrantsAdmin("adm", "console")
 	adminTok, _, _ := srv.db.claimKeyInvite("adm", "", "", testClaimSecret)
 
 	memberUID, _ := srv.db.createUser("")
@@ -269,7 +269,7 @@ func TestMeExposesRoleAndSetupState(t *testing.T) {
 	ts, srv := newTestServer(t)
 	uid, _ := srv.db.createUser("")
 	srv.db.createKeyInvite("adm", uid, "", testClaimHash, 0)
-	srv.db.setInviteGrantsAdmin("adm")
+	srv.db.setInviteGrantsAdmin("adm", "console")
 	tok, _, _ := srv.db.claimKeyInvite("adm", "", "", testClaimSecret)
 
 	me := func() (role string, setup bool) {
@@ -337,7 +337,7 @@ func TestMeSoleAdmin(t *testing.T) {
 
 	adminUID, _ := srv.db.createUser("")
 	srv.db.createKeyInvite("adm", adminUID, "", testClaimHash, 0)
-	srv.db.setInviteGrantsAdmin("adm")
+	srv.db.setInviteGrantsAdmin("adm", "console")
 	adminTok, _, _ := srv.db.claimKeyInvite("adm", "", "", testClaimSecret)
 
 	memberUID, _ := srv.db.createUser("")
