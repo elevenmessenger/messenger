@@ -8,7 +8,7 @@ const store = new Map();
 globalThis.localStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k),
 };
-const { ownTokenDue, noteListed, tokenForList, takeOwnToken, sharesListToken, endOwnToken, forgetSession } = await import("../web/static/owntoken.js");
+const { confirmSaved, ownTokenDue, noteListed, savedHere, tokenForList, takeOwnToken, sharesListToken, endOwnToken, forgetSession } = await import("../web/static/owntoken.js");
 
 const me = { token: "list", name: "Sam", userPub: "P", userPriv: "K" };
 const session = () => JSON.parse(store.get("lchat_session") || "null");
@@ -84,6 +84,26 @@ test("signing out says when the token is the list's, and leaves nothing behind",
   assert.deepEqual(asked.at(-1)[1], { token: "own", saved: false });
   answer = () => { throw new TypeError("offline"); };
   await endOwnToken(me);
+  store.set("lchat_home_enrolled", "1");
+  store.set("lchat_home_enrol_pending", "nonce");
   forgetSession();
-  assert.equal(store.size, 0);
+  assert.equal(store.size, 0, "what they saved isn't said of the next person");
+});
+
+test("savedHere: only once home confirms it, and only about this key", async () => {
+  assert.equal(savedHere(), false);
+  store.set("lchat_home_enrolled", "1");
+  assert.equal(savedHere(), false, "an old record that doesn't say whose key it was");
+  await takeOwnToken();
+  assert.equal(savedHere(), false, "and moving off the list's token doesn't make it one");
+  tokenForList(session());
+  assert.equal(savedHere(), false, "a save that has only started");
+  confirmSaved();
+  assert.equal(savedHere(), true);
+  tokenForList(session());
+  assert.equal(savedHere(), true, "saving again and backing out doesn't undo the first");
+  assert.equal(savedHere({ token: "t2", userPub: "another person" }), false);
+  store.set("lchat_session", JSON.stringify({ ...me, token: "t2", userPub: "another person" }));
+  tokenForList(session());
+  assert.equal(savedHere(), false, "their own save has only started");
 });
