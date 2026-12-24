@@ -93,5 +93,5 @@ test("the old spaces come back beside what's there now", () => {
   assert.equal(added, 1);
   assert.deepEqual(obj.servers, [{ url: "https://a.test", token: "new" }, { url: "https://b.test", token: "b" }]);
   assert.equal(now.servers.length, 1);
-  assert.deepEqual(mergeHeld(now, null), { obj: now, added: 0 });
+  assert.deepEqual(mergeHeld(now, null), { obj: now, added: 0, back: [] });
 });

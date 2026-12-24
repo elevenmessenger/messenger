@@ -8,11 +8,14 @@
 // a device or a saved key that still opens it brings its spaces back by itself.
 import { hasWayInBeyondDevices, keyEntryKind } from "./devicekey.js";
 import { PHRASE_ENTRY } from "./phrase.js";
+import { filledIn } from "./savedmerge.js";
 
 // How long home keeps the old list (heldBlobKeep in startfresh.go).
 export const HELD_MS = 30 * 24 * 60 * 60 * 1000;
 // This browser has already looked at the held list of the fresh start at <ms>.
-export const HELD_SEEN_KEY = "home_held_seen";
+// It was "home_held_seen" while a look could leave a space's key behind, so a
+// browser that looked then looks once more.
+export const HELD_SEEN_KEY = "home_held_seen_2";
 
 // waysBack: what someone without another device can still use. keys is the
 // locked list's keys map and anchors the account's sign-in methods; null means
@@ -73,27 +76,40 @@ export function heldDue(obj, seen, now) {
   return heldKept(obj, now) && seen !== at ? at : "";
 }
 
-// heldSpaces: the spaces in several old lists, newest list first. Someone may
-// have started fresh twice. The newest copy of a space wins, and one that a newer
-// list says was removed stays removed.
-export function heldSpaces(lists) {
-  const seen = new Set(), servers = [];
-  for (const old of lists) {
-    for (const s of old.servers || []) {
-      if (!s || !s.url || seen.has(s.url)) continue;
-      seen.add(s.url);
-      servers.push(s);
-    }
-    for (const t of old.removed || []) if (t && t.url) seen.add(t.url);
-  }
-  return { servers };
+// The spaces a list says are gone. One that's on the list too isn't.
+function goneFrom({ servers, removed }) {
+  const on = new Set((servers || []).map((s) => s && s.url));
+  return (removed || []).filter((t) => t && t.url && !on.has(t.url)).map((t) => t.url);
 }
 
-// mergeHeld adds the old list's spaces to the new one. What the person has now
-// wins: a space they rejoined keeps its new membership, and one they removed
-// since stays removed. Returns { obj, added }, never changing its input.
+// heldSpaces: the spaces in several old lists, newest list first. Someone may
+// have started fresh twice. The newest copy of a space wins, but one without a
+// key takes the key an older copy has (savedmerge.js). A space that a newer list
+// says was removed stays removed.
+export function heldSpaces(lists) {
+  const found = new Map(), gone = new Set();
+  for (const old of lists) {
+    for (const s of old.servers || []) {
+      if (!s || !s.url || gone.has(s.url)) continue;
+      found.set(s.url, found.has(s.url) ? filledIn(found.get(s.url), s) : s);
+    }
+    for (const url of goneFrom(old)) gone.add(url);
+  }
+  return { servers: [...found.values()] };
+}
+
+// mergeHeld puts the old list's spaces on the new one. What the person has now
+// wins: a space they rejoined keeps its new membership, one they removed since
+// stays removed, and one the new list has only the address of gets its key back,
+// where and as it is. Home deletes the old list, so a key left there is lost.
+// Returns { obj, added, back }: the new list, how many spaces came back or got
+// their key, and those entries. It never changes its input.
 export function mergeHeld(obj, held) {
-  const have = new Set([...(obj.servers || []), ...(obj.removed || [])].map((s) => s.url));
-  const back = ((held && held.servers) || []).filter((s) => s && s.url && !have.has(s.url));
-  return { obj: back.length ? { ...obj, servers: [...(obj.servers || []), ...back] } : obj, added: back.length };
+  const servers = obj.servers || [], old = ((held && held.servers) || []).filter((s) => s && s.url);
+  const oldBy = new Map(old.map((s) => [s.url, s]));
+  const next = servers.map((s) => filledIn(s, oldBy.get(s.url)));
+  const have = new Set([...servers, ...(obj.removed || [])].map((s) => s.url));
+  const missing = old.filter((s) => !have.has(s.url));
+  const back = [...next.filter((s, i) => s !== servers[i]), ...missing];
+  return { obj: back.length ? { ...obj, servers: [...next, ...missing] } : obj, added: back.length, back };
 }
