@@ -276,6 +276,9 @@ Frontend module layout:
 - 🤖 `home/web/static/spacenames.js` + `homespacenames.js` — a saved space with
   no name is asked what it's called, browser to space, and the answer saved once
   (rules pure and tested; lazy). It's saved nameless at claim, before it's named.
+- 🤖 `home/web/static/savedmerge.js` — putting two copies of the saved list
+  together (pure, tested): an entry without a key never replaces one that has
+  it, and what the person changed in this tab still counts. Every merge uses it.
 - 🤖 `home/web/static/homebilling.js` — paying for and making spaces: upgrade
   (tiers, bands, Stripe checkout/portal), keep a demo space, create a space
   (the fader + proof-of-work), the pay-first claim, the create screen.

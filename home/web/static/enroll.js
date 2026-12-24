@@ -32,6 +32,7 @@ import {
 } from "/static/devicekey.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
 import { clearTombstone, spaceLabel, spaceName } from "/static/serverlist.js";
+import { hasKey, withEnrolled } from "/static/savedmerge.js";
 import { joinWhereLine } from "/static/joinreturn.js";
 import { keepSavedSeed, seedConflict } from "/static/pqcarry.js";
 import { afterReuse, bootShowsCard, NO_WEBAUTHN_LINE } from "/static/enrollgate.js";
@@ -104,17 +105,6 @@ function goBack(withNonce) {
 }
 
 // ---- merge one entry into the (possibly new) blob ----------------------------
-
-// Upsert the entry into a servers list by url (last-writer-wins per url),
-// replacing IN PLACE — enrolment must never shuffle a curated list, and the
-// starred flag survives the upgrade.
-function upsert(servers, entry) {
-  const list = (servers || []).slice();
-  const i = list.findIndex((s) => s.url === entry.url);
-  if (i < 0) return [...list, entry];
-  list[i] = list[i].starred ? { ...entry, starred: true } : entry;
-  return list;
-}
 
 // The credentials that actually grant access to an instance — what a replace
 // would swap out. Compared to decide whether an incoming entry is a benign
@@ -442,28 +432,32 @@ async function applyEntry({ token, dek, got, opened, explicit = false }) {
   // Two cases merge silently instead: an identical re-save (harmless no-op),
   // and an existing entry with NO credentials — the address-only stub the
   // create-a-space flow saves. There's nothing to clobber; enrolment upgrades
-  // the stub with this space's key (and its real name).
-  let cur = got;
-  const existing = (opened.obj.servers || []).find((s) => s.url === payload.entry.url);
-  if (existing && existing.credentials && (credFingerprint(existing) !== credFingerprint(payload.entry) || seedConflict(existing, payload.entry))) {
-    const ok = await confirmReplace(existing);
-    if (!ok) {
-      // The replace prompt replaced the action buttons, so this is terminal:
-      // leave a clear message; the user goes back / closes the window.
-      $("actions").classList.add("hidden");
-      setStatus("Kept your existing access to this chat — nothing changed.", "ok");
-      return;
-    }
-  }
+  // the stub with this space's key (and its real name). 🤖 A payload with no
+  // key of its own replaces nothing either (savedmerge.js), so it asks nothing.
+  let cur = got, agreed = "";
 
   // Add the entry and save, retrying once on a version race. An explicit save
   // beats a removal tombstone (serverlist.js): re-enrolling a space the user
   // deleted on the home page must actually bring it back.
   for (let attempt = 0; attempt < 2; attempt++) {
+    const saved = (opened.obj.servers || []).find((s) => s.url === payload.entry.url);
+    // 🤖 Asked about the list as it is now: a different key that landed while
+    // this was saving is one the person hasn't said may go.
+    const clash = hasKey(saved) && hasKey(payload.entry) &&
+      (credFingerprint(saved) !== credFingerprint(payload.entry) || seedConflict(saved, payload.entry));
+    if (clash && agreed !== JSON.stringify(saved.credentials)) {
+      if (!(await confirmReplace(saved))) {
+        // The replace prompt replaced the action buttons, so this is terminal:
+        // leave a clear message; the user goes back / closes the window.
+        $("actions").classList.add("hidden");
+        setStatus("Kept your existing access to this chat — nothing changed.", "ok");
+        return;
+      }
+      agreed = JSON.stringify(saved.credentials);
+    }
     // An older device re-saving the same identity must not wipe the ML-KEM
     // seed a newer one saved (pqcarry.js).
-    const saved = (opened.obj.servers || []).find((s) => s.url === payload.entry.url);
-    let obj = { ...opened.obj, servers: upsert(opened.obj.servers, keepSavedSeed(saved, payload.entry)) };
+    let obj = { ...opened.obj, servers: withEnrolled(opened.obj.servers, keepSavedSeed(saved, payload.entry)) };
     obj.removed = clearTombstone(obj.removed, payload.entry.url);
     if (!obj.removed) delete obj.removed;
     // 🤖 Every save leaves this browser able to open the list on its own.

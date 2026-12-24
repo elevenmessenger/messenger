@@ -13,6 +13,7 @@ import { BANDS, bandName, bandsOffered, tierForBand, regionCurrency, approxLocal
 import { makePhraseAnswer } from "/static/phrase.js";
 import { mountFader } from "/static/fader.js";
 import { spaceName, clearTombstone, spaceHost as hostOf, spaceLabel as labelOf } from "/static/serverlist.js";
+import { withStub } from "/static/savedmerge.js";
 import {
   state, vault, billingTiers, tierLink, bandLink, claimLinkHost, claimLinkName, livePasskeys, makePhraseLink,
   setTierLink, setBandLink, setClaimLinkHost, setClaimLinkName, setMakePhraseLink,
@@ -315,9 +316,7 @@ async function doClaim(host, btn) {
     // that entry WHOLE — its credentials, star and place. Otherwise an
     // address-only stub: the banner's name is display-only (anyone can craft
     // a #claim link), so it's never saved — enrolment brings the real one.
-    if (!(vault.obj.servers || []).some((s) => s.url === url)) {
-      vault.obj.servers = [...(vault.obj.servers || []), { url }];
-    }
+    vault.obj.servers = withStub(vault.obj.servers, { url });
     vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
     try {
       await verbs.saveVault();
@@ -391,13 +390,12 @@ async function requestSpace() {
     throw new Error(reply.message || reply.error || `Couldn't create a space (HTTP ${res.status}).`);
   }
   const url = reply.url;
-  vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
   // 🤖 An address-only stub: no name yet (it's born nameless), and never the
   // address standing in for one — the list shows "Unnamed space" until the
   // enrolment entry merges the real name over it.
   // 🤖 …carrying its one-time setup link until enrolment replaces the entry
   // (serverlist.js pendingSetup), so the list can still finish setting it up.
-  vault.obj.servers.push(reply.setup_link ? { url, setup: reply.setup_link, setupAt: Date.now() } : { url });
+  vault.obj.servers = withStub(vault.obj.servers, reply.setup_link ? { url, setup: reply.setup_link, setupAt: Date.now() } : { url });
   vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
   try {
     await verbs.saveVault();
@@ -453,8 +451,7 @@ export async function claimPaidCreate(session, region) {
     }
     if (!res.ok) throw new Error(reply.message || reply.error || `Couldn't finish the setup (HTTP ${res.status}).`);
     const url = reply.url;
-    vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== url);
-    vault.obj.servers.push(reply.setup_link ? { url, setup: reply.setup_link, setupAt: Date.now() } : { url }); // see requestSpace
+    vault.obj.servers = withStub(vault.obj.servers, reply.setup_link ? { url, setup: reply.setup_link, setupAt: Date.now() } : { url }); // see requestSpace
     vault.obj.removed = clearTombstone(vault.obj.removed, url);
     try { await verbs.saveVault(); } catch { /* the space exists; the entry lands on the next save */ }
     clearPendingCreate();
