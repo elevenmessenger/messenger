@@ -128,17 +128,6 @@ async function signOut(page, expected) {
   await until("signed out", async () => !(await session(page)));
   assert.deepEqual(await page.evaluate(() => ["lchat_list_token", "lchat_home_enrolled"].filter((k) => localStorage.getItem(k))), [], "nothing about who was here is left behind");
 }
-// here: a browser that joined on its own, with nothing saved.
-async function here(who, also = {}) {
-  const page = await tab(who);
-  await page.goto(SPACE + "/api/version");
-  await page.evaluate((all) => { for (const k in all) localStorage.setItem(k, all[k]); }, { lchat_session: JSON.stringify(who.session), ...also });
-  await page.goto(SPACE);
-  await reads(page);
-  return page;
-}
-const stillIn = async (page) => { await page.reload(); await reads(page); };
-
 // addDevice: the same key on another of their devices, with a token of its own.
 async function addDevice(who) {
   const T = C.randomSecret(), inv = await C.deriveInvite(T);
@@ -150,6 +139,16 @@ async function addDevice(who) {
 const saveNow = (page, session, opts = { auto: true }) => page.evaluate(async ([s, o]) =>
   (await import("/static/backup.js")).launchEnrol(s || JSON.parse(localStorage.getItem("lchat_session")), o), [session, opts]);
 const replaceButton = (page) => page.getByRole("button", { name: "Replace my saved access" });
+// here: a browser that joined on its own, with nothing saved.
+async function here(who, also = {}) {
+  const page = await tab(who);
+  await page.goto(SPACE + "/api/version");
+  await page.evaluate((all) => { for (const k in all) localStorage.setItem(k, all[k]); }, { lchat_session: JSON.stringify(who.session), ...also });
+  await page.goto(SPACE);
+  await reads(page);
+  return page;
+}
+const stillIn = async (page) => { await page.reload(); await reads(page); };
 
 const cases = {
   "two browsers restored from the list: signing out of one is signing out of one": async () => {
@@ -232,16 +231,6 @@ const cases = {
     await post(`/api/key-invite/${inv.id}/claim`, { claim_secret: inv.claimSecret });
     await signOut(page, "elsewhere");
   },
-  "an old record of a save isn't taken as one, and doesn't pass to the next person": async () => {
-    const who = await member({ saved: false }), page = await here(who, { lchat_home_enrolled: "1" });
-    await signOut(page, "elsewhere");
-    const next = await member({ saved: false });
-    await page.goto(SPACE + "/api/version");
-    await page.evaluate((s) => localStorage.setItem("lchat_session", JSON.stringify(s)), next.session);
-    await page.goto(SPACE);
-    await reads(page);
-    await signOut(page, "only");
-  },
   "another of their devices saves the same key: nothing to ask, and the list keeps the rest": async () => {
     const other = { url: "https://drama.example", name: "Drama", credentials: { token: "d", userPub: "dp", userPriv: "dk" } };
     for (const [flag, order] of [["starred", (choir) => [choir, other]], ["archived", (choir) => [other, choir]]]) {
@@ -301,6 +290,16 @@ const cases = {
       await until(what + ", " + choice, () => who.listed(), (l) => { assert.deepEqual(l, after); return true; });
       await page.context().close();
     }
+  },
+  "an old record of a save isn't taken as one, and doesn't pass to the next person": async () => {
+    const who = await member({ saved: false }), page = await here(who, { lchat_home_enrolled: "1" });
+    await signOut(page, "elsewhere");
+    const next = await member({ saved: false });
+    await page.goto(SPACE + "/api/version");
+    await page.evaluate((s) => localStorage.setItem("lchat_session", JSON.stringify(s)), next.session);
+    await page.goto(SPACE);
+    await reads(page);
+    await signOut(page, "only");
   },
   "removing the member still ends everything": async () => {
     const who = await member(), a = await restored(who), own = (await session(a)).token;
