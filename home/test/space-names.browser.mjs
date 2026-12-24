@@ -10,28 +10,16 @@
 // LCHAT_CHROMIUM names a browser to use when Playwright's own isn't installed.
 // The rules themselves: spacenames.test.mjs.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { randomSecret, deriveInvite } from "../../web/static/crypto.js";
+import { startHome, startSpace } from "../../test/testservers.mjs";
 
 const [homeBin, spaceBin] = process.argv.slice(2);
 if (!homeBin || !spaceBin) { console.error("usage: node home/test/space-names.browser.mjs <home binary> <lchat binary>"); process.exit(2); }
 const { chromium } = await import(process.env.LCHAT_PLAYWRIGHT || "playwright").catch(() => {
   throw new Error("Playwright not found: point LCHAT_PLAYWRIGHT at its index.mjs");
 });
-const freePort = () => new Promise((done) => {
-  const s = createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => done(p)); });
-});
-const [homePort, spacePort] = [await freePort(), await freePort()];
-const HOME = `http://localhost:${homePort}`, SPACE = `http://localhost:${spacePort}`, ADMIN = "space-names-test";
-const dir = mkdtempSync(path.join(tmpdir(), "eleven-names-"));
-const running = [
-  spawn(homeBin, ["-addr", `127.0.0.1:${homePort}`, "-db", path.join(dir, "home.db"), "-origin", HOME], { stdio: "ignore" }),
-  spawn(spaceBin, [], { stdio: "ignore", env: { ...process.env, ADDR: `127.0.0.1:${spacePort}`, LCHAT_DB: path.join(dir, "space.db"), LCHAT_ADMIN_TOKEN: ADMIN, LCHAT_HOME_ORIGIN: HOME } }),
-];
+const ADMIN = "space-names-test", home = await startHome(homeBin), spaceServer = await startSpace(spaceBin, { admin: ADMIN, home: home.url });
+const HOME = home.url, SPACE = spaceServer.url;
 const browser = await chromium.launch({ executablePath: process.env.LCHAT_CHROMIUM || undefined });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -252,7 +240,6 @@ try {
   }
 } finally {
   await browser.close();
-  for (const s of running) s.kill();
-  rmSync(dir, { recursive: true, force: true });
+  await Promise.all([home.close(), spaceServer.close()]);
 }
 process.exit(failed ? 1 : 0);
