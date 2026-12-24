@@ -740,6 +740,11 @@ as the page was open. Now one line says so (`web/static/turnedaway.js`): in a
 chat it takes the composer's place, and it's above the space's chats when no
 chat shows it. The chats this browser has kept stay readable.
 
+- **It hears at once.** Removing or banning someone closes every connection
+  they have, once the removal is saved, and signing a token out closes the ones
+  opened with it (`hub.go dropUser`, `dropToken`). Nothing was reaching them by
+  then; this is so the page or app tries again, is refused, and says why. The
+  apps and bots wait longer after each refusal, up to a minute.
 - **Only the space's own word counts.** When the socket won't open, the browser
   asks `/api/me`. The one answer it believes is 403 with "not a member", which
   the space gives only when the token isn't there, never when it couldn't look.

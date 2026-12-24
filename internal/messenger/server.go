@@ -3451,7 +3451,7 @@ func (s *Server) banUser(w http.ResponseWriter, r *http.Request) {
 	// Capture the key BEFORE removal deletes the row; a keyless member (a
 	// pending invitee) has nothing durable to ban — removal alone covers them.
 	pub := s.db.userPublicKey(uid)
-	if err := s.db.removeUser(uid); err != nil {
+	if err := s.removeMember(uid); err != nil {
 		httpjson.Error(w, http.StatusInternalServerError, "db error")
 		return
 	}

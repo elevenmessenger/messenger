@@ -92,9 +92,11 @@ const cases = {
     const who = await member(), { page, composer } = who;
     await composer.click();
     await page.keyboard.type("Who has the keys?");
-    await remove(who);
-    await drop(page);
-    await bar(page).waitFor();
+    let sockets = 0;
+    page.on("websocket", () => sockets++);
+    await remove(who); // the space hangs up, and that's how the page hears
+    await bar(page).waitFor({ timeout: 6000 });
+    assert.equal(sockets, 1, "one try, which is refused");
     assert.equal(await bar(page).innerText(), LINE);
     assert.equal(await bar(page).locator("button").count(), 0);
     assert.equal(await above(page).isVisible(), false, "once is enough");
@@ -103,6 +105,7 @@ const cases = {
     await readable(page);
     await sleep(3500);
     assert.equal(await page.locator("#conn-status").isVisible(), false, "it isn't reconnecting");
+    assert.equal(sockets, 1, "nor trying to");
     // Another chat, and back.
     for (const { name } of who.threads) {
       await page.locator("#thread-list").getByText(name, { exact: true }).click();
