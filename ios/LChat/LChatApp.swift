@@ -55,22 +55,11 @@ final class AppState: ObservableObject {
     private var sealedAvatarAttempted: Set<String> = []
 
     init() {
+        #if DEBUG
+        TestDoors.open() // 🤖 a made-up sign-in and spaces, for LChatUITests
+        #endif
         instances = InstancesStore.load()
         #if DEBUG
-        // 🤖 A sign-in with no key, straight onto the locked screen
-        // (LockedScreenUITests), or with a made-up one, to approve another
-        // device (ApprovalSheetUITests). Never against the real home.
-        if HomeBase.url != HomeBase.production,
-           let token = ProcessInfo.processInfo.environment["LCHAT_TEST_HOME_TOKEN"], !token.isEmpty {
-            let key = (ProcessInfo.processInfo.environment["LCHAT_TEST_HOME_KEY"]).flatMap { Data(base64urlEncoded: $0) }
-            HomeSessionStore.save(key.map { HomeSession(token: token, credentialID: "x", dek: .init(data: $0)) } ?? HomeSession(token: token))
-            // A UI test can't turn the simulator dark from inside (it hangs).
-            if ProcessInfo.processInfo.environment["LCHAT_TEST_DARK"] != nil {
-                NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main) { n in
-                    MainActor.assumeIsolated { (n.object as? UIWindow)?.overrideUserInterfaceStyle = .dark }
-                }
-            }
-        }
         // The sim rig's door (LChatUITests, 2026-07-21): a dev-server join
         // link in the environment seeds the space natively — no accounts
         // flow, no hands. Debug-only, and only into an empty install.
@@ -411,6 +400,7 @@ struct RootView: View {
     // 🤖 Set when the last save before sign-out didn't land (SignOutGuard):
     // the wipe waits for the member's choice.
     @State private var unsavedSignOut: HomePushOutcome?
+    @State private var keysLost: KeysLost? // 🤖 …or it did, and the account has other keys
     // Create-a-space (the goes-to-eleven flow): whether home offers it (GET
     // /api/features), and the in-flight model while the instrument is up
     // (item-based presentation — no present-before-content race).
@@ -436,7 +426,8 @@ struct RootView: View {
                                        // confirmation says so (the web's guard).
                                        Task {
                                            signOutRisk = await HomeSync.signOutRisk()
-                                           confirmSignOut = true
+                                           keysLost = signOutRisk == .none ? KeysLost(app.instances) : nil
+                                           confirmSignOut = keysLost == nil
                                        }
                                    },
                                    onCreate: { createModel = makeCreateModel() })
@@ -485,6 +476,7 @@ struct RootView: View {
         } message: {
             Text(SignOutGuard.unsavedMessage(after: unsavedSignOut ?? .failed, device: DeviceName.current))
         }
+        .keysLostQuestion($keysLost, device: DeviceName.current) { signOut(losingKeys: true) }
         // Load server photos once at launch (and when the server set changes) so both
         // the toolbar space button and the switcher show them without opening anything.
         .task(id: Set(app.instances.map(\.id))) { await app.loadServerAvatars() }
@@ -936,7 +928,7 @@ struct RootView: View {
     // seconds-old changes are in the account before the wipe; then wipe, drop
     // the in-memory mirrors, and fold to first-run in place. The destructive
     // confirmation already happened (RootView's dialog).
-    private func signOut(force: Bool = false) {
+    private func signOut(force: Bool = false, losingKeys: Bool = false) {
         Task {
             if let session = HomeSessionStore.load() {
                 // 🤖 Save first; wipe only what the account already holds
@@ -946,6 +938,7 @@ struct RootView: View {
                     unsavedSignOut = outcome
                     return
                 }
+                if !force, !losingKeys, let lost = KeysLost(app.instances) { return keysLost = lost }
                 // 🤖 This device's key is about to be wiped — take its wrap out
                 // of the vault too (never the last way in; best effort).
                 await HomeSync.retireDeviceWrap(token: session.token)

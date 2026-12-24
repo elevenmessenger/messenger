@@ -65,6 +65,7 @@ final class MacHomeSignIn: ObservableObject {
     /// of Eleven — the window and Settings say so until the next sign-in.
     @Published private(set) var removedNotice = HomeRemoval.wasRemoved
     @Published var unsavedSignOut: HomePushOutcome? // 🤖 MacUnsavedSignOut.swift
+    @Published var keysLost: KeysLost? // 🤖 the same
 
     /// 🤖 Unlock from another device — the sealed landing's
     /// device unlock (LChatCore ApprovalRequester, the iOS twin's exact flow). The
@@ -187,7 +188,7 @@ final class MacHomeSignIn: ObservableObject {
     /// sign-in restores them. A last sync push first (so seconds-old changes
     /// reach the account), then the full local wipe, then a fresh relaunch
     /// (the running UI is saturated with the wiped state).
-    func signOut(from app: MacAppState, force: Bool = false) async {
+    func signOut(from app: MacAppState, force: Bool = false, losingKeys: Bool = false) async {
         if let session = HomeSessionStore.load() {
             // 🤖 Save first; wipe only what the account holds (SignOutGuard).
             let instances = app.instancesInRailOrder()
@@ -196,6 +197,7 @@ final class MacHomeSignIn: ObservableObject {
                 unsavedSignOut = outcome
                 return
             }
+            if !force, !losingKeys, let lost = KeysLost(instances) { return keysLost = lost }
             // 🤖 This Mac's key is about to be wiped — take its wrap out of the
             // vault too (never the last way in; best effort).
             await HomeSync.retireDeviceWrap(token: session.token)
@@ -706,7 +708,7 @@ struct HomeSignInSection: View {
                         // saved spaces, the confirmation says so.
                         Task {
                             signOutRisk = await HomeSync.signOutRisk()
-                            confirmSignOut = true
+                            confirmSignOut = !model.asksAboutKeys(signOutRisk, app)
                         }
                     }
                 }

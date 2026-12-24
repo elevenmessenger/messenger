@@ -115,7 +115,7 @@ struct Sidebar: View {
                 showDevices = false
                 Task {
                     signOutRisk = await HomeSync.signOutRisk()
-                    confirmSignOut = true
+                    confirmSignOut = !signOut.asksAboutKeys(signOutRisk, app)
                 }
             }
         }
@@ -227,7 +227,7 @@ struct Sidebar: View {
                     // the confirmation says so.
                     Task {
                         signOutRisk = await HomeSync.signOutRisk()
-                        confirmSignOut = true
+                        confirmSignOut = !signOut.asksAboutKeys(signOutRisk, app)
                     }
                 }
             }
