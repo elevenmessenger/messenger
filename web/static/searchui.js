@@ -7,7 +7,7 @@ import { SearchIndex, snippetFor } from "/static/search.js";
 import { allMessages as storeAllMessages, getBackfillMark as storeBackfillMark, runBackfill as storeRunBackfill } from "/static/store.js";
 import { decrypt } from "/static/crypto.js";
 import { scrollToMessage } from "/static/apps/chat.js";
-import { session, threads, threadKeys, myUserId, threadName } from "/static/shellstate.js";
+import { session, threads, threadKeys, myUserId, threadName, activeId } from "/static/shellstate.js";
 import { relTime } from "/static/format.js";
 
 // The shell behaviours search rides: navigation into a result's thread, the
@@ -386,7 +386,7 @@ export async function fetchMessagePage(threadId, before) {
 // Open the hit's thread and land on the message: page history back (bounded,
 // DOM-guided — the oldest rendered bubble's data-id is the cursor) until the
 // sid is in the feed, then reuse the reply-jump's scroll + flash.
-export async function jumpToMessage(tid, sid) {
+export async function jumpToMessage(tid, sid, { loading = tid !== activeId } = {}) {
   await openThreadFn(tid);
   const pane = document.getElementById("app-pane");
   let feed = pane && pane.querySelector(".chatapp-feed");
@@ -405,6 +405,10 @@ export async function jumpToMessage(tid, sid) {
     if (!oldest || oldest <= sid) break;
     if (!(await chatAppLoadOlder(tid, oldest))) break;
   }
+  // 🤖 A chat that's still opening goes straight to the message. Its first
+  // load redraws the feed, and a feed still gliding away from the bottom is
+  // put back there.
+  if (loading) feed.querySelector(`.msg[data-id="${sid}"]`)?.scrollIntoView({ block: "center" });
   scrollToMessage(feed, sid);
   // Move focus with the navigation (the result button may now be hidden —
   // mobile swaps the sidebar for the thread — and focus must never strand on
