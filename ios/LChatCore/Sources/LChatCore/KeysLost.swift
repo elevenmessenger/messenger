@@ -34,11 +34,12 @@ public struct KeysLost: Equatable {
 extension SpaceKeys {
     /// The device's spaces that the list has another key to, while a key only
     /// this device holds would go when it signs out. A key made by joining here
-    /// isn't one of them: the save before signing out takes it.
+    /// isn't one of them: the save before signing out takes it. Nor is a key no
+    /// other has replaced since they started fresh: that save puts it back.
     func lost(_ instances: [SavedInstance]) -> [SavedInstance] {
         let only = unsaved(instances).filter {
-            guard let space = spaces[$0.origin] else { return false }
-            return !space.saved.isEmpty && space.joined != $0.userPub
+            guard let space = spaces[$0.origin], let last = space.saved.last else { return false }
+            return last != $0.userPub && space.joined != $0.userPub
         }
         return instances.filter { inst in only.contains { $0.origin == inst.origin } }
     }

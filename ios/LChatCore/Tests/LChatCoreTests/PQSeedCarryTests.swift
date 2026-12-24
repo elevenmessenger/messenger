@@ -61,7 +61,7 @@ final class PQSeedCarryTests: XCTestCase {
         // A different keypair: the stale seed is dropped, never paired with it.
         var keys = SpaceKeys()
         keys.saw("P", at: "https://a.example")
-        keys.joined(inst(pub: "P2", priv: "K2")) // joined again here, so it goes over the saved one
+        keys.joined(inst(pub: "P2", priv: "K2"), over: nil) // joined again here, so it goes over the saved one
         XCTAssertNil(seed(HomeSync.patchedVault(vault(saved), instances: [inst(pub: "P2", priv: "K2")], keys: keys)))
     }
 }

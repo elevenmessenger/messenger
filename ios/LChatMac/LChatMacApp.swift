@@ -744,7 +744,7 @@ final class MacAppState: ObservableObject {
             // saved to your Eleven account yet") retries on each activation.
             if !fresh, HomeSaveStatus.shared.state == .failed { syncHome() }
             if let contents = await pullList() {
-                _ = applyVault(contents.servers, removed: contents.removed)
+                _ = applyVault(contents)
             }
         }
     }
@@ -783,9 +783,10 @@ final class MacAppState: ObservableObject {
     /// order to the rail (Mac-only chats tail). Returns how many servers were
     /// NEW to this Mac. The caller pushes after, so the write-back reflects
     /// the merged state (the iOS data-loss lesson).
-    func applyVault(_ servers: [HomeVault.Server], removed: [HomeVault.Tombstone]? = nil) -> Int {
+    func applyVault(_ list: HomeVault.Contents) -> Int {
+        let servers = list.servers, removed = list.removed
         dropTombstoned(removed)
-        let keys = SpaceKeys.update { $0.saw(servers) }
+        let keys = SpaceKeys.update { $0.saw(list) }
         var added = 0
         for s in servers {
             guard let creds = s.credentials else { continue }   // bookmark entry
@@ -835,7 +836,7 @@ final class MacAppState: ObservableObject {
     /// the SavedInstance, ensure a rail entry, select it, and push the vault —
     /// applyVault's one-server sibling for a space born on this Mac.
     func addInstance(_ inst: SavedInstance) {
-        SpaceKeys.update { $0.joined(inst) }
+        SpaceKeys.update { [had = instances.first { $0.origin == inst.origin }] in $0.joined(inst, over: had) }
         if let i = instances.firstIndex(where: { $0.origin == inst.origin }) {
             instances[i] = inst
         } else {

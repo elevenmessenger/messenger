@@ -19,6 +19,14 @@ import Foundation
 // space has said that copy works. Its own key is set aside rather than lost, as
 // it may be the only one. If the list has nothing better, nothing changes.
 //
+// Starting fresh gives the person a new list, and home deletes the old one after
+// 30 days. So a key counts as saved only once the new list has it too: until
+// then this device's copy may be the last. What the old list held is still
+// remembered, so its keys are never taken for newer ones. Combining two accounts
+// can change the date on a list that was never replaced (laterFresh in
+// home/web/static/lockedout.js). That list still has its keys, so reading it
+// settles those at once, and the rest cost a question at sign-out at most.
+//
 // Kept in the keychain, as the spaces are, and wiped with them at sign-out
 // (AppReset clears the whole service). Apart from keys set aside, only public
 // keys are remembered.
@@ -26,26 +34,51 @@ public struct SpaceKeys: Codable, Equatable {
     struct Space: Codable, Equatable {
         /// Every key seen in the list for this space, the latest last.
         var saved: [String] = []
+        /// Those of them not seen since the person last started fresh.
+        var beforeFresh: [String]?
         /// The key made here by joining, until the list has it.
         var joined: String?
-        /// Keys the list has never held, whose token the space turned away here.
+        /// Keys the list doesn't have, replaced here by the list's or by joining again.
         var setAside: [SavedInstance]?
     }
     var spaces: [String: Space] = [:]
+    /// The "started fresh" date on the list last seen.
+    var freshAt: Double?
 
     public init() {}
 
     /// The person joined this space on this device. A key the list has already
-    /// held isn't a new one, however it got here.
-    public mutating func joined(_ inst: SavedInstance) {
-        guard !inst.userPriv.isEmpty, isUnsaved(inst) else { return }
+    /// held isn't a new one, however it got here. `ours` is the copy it replaces:
+    /// if the list doesn't have that key, it's set aside.
+    public mutating func joined(_ inst: SavedInstance, over ours: SavedInstance?) {
+        guard !inst.userPriv.isEmpty else { return }
+        if let ours, !ours.userPriv.isEmpty, !ours.sameIdentity(as: inst), isUnsaved(ours) { setAside(ours) }
+        guard spaces[inst.origin]?.saved.contains(inst.userPub) != true else { return }
         spaces[inst.origin, default: Space()].joined = inst.userPub
+    }
+
+    private mutating func setAside(_ ours: SavedInstance) {
+        var aside = (spaces[ours.origin]?.setAside ?? []).filter { !$0.sameIdentity(as: ours) }
+        aside.append(ours)
+        spaces[ours.origin, default: Space()].setAside = aside
     }
 
     /// The list as it is now, just read or just written. A key joined here stops
     /// waiting once the list has it, or once the list has moved on without it.
-    public mutating func saw(_ servers: [HomeVault.Server]) {
-        for s in servers { if let c = s.credentials, !c.userPriv.isEmpty { saw(c.userPub, at: s.url) } }
+    public mutating func saw(_ list: HomeVault.Contents) {
+        saw(list.servers.compactMap { s in
+            s.credentials.flatMap { $0.userPriv.isEmpty ? nil : (s.url, $0.userPub) }
+        }, freshAt: list.freshAt)
+    }
+
+    /// Any other date means another list, an earlier one too: it comes from the
+    /// clock of whichever device started fresh.
+    mutating func saw(_ list: [(url: String, pub: String)], freshAt at: Double?) {
+        if at != freshAt {
+            freshAt = at
+            for (url, space) in spaces { spaces[url]?.beforeFresh = space.saved }
+        }
+        list.forEach { saw($0.pub, at: $0.url) }
     }
 
     mutating func saw(_ pub: String, at origin: String) {
@@ -53,17 +86,20 @@ public struct SpaceKeys: Codable, Equatable {
         if space.joined == pub || space.saved.last != pub { space.joined = nil }
         space.saved.removeAll { $0 == pub }
         space.saved.append(pub)
+        space.beforeFresh?.removeAll { $0 == pub }
         space.setAside?.removeAll { $0.userPub == pub } // the list has it now
         spaces[origin] = space
     }
 
-    /// The list has never held this device's key, as far as it knows.
+    /// The list has never held this device's key, as far as it knows, or not
+    /// since the person started fresh.
     public func isUnsaved(_ inst: SavedInstance) -> Bool {
-        spaces[inst.origin]?.saved.contains(inst.userPub) != true
+        guard let space = spaces[inst.origin], space.saved.contains(inst.userPub) else { return true }
+        return space.beforeFresh?.contains(inst.userPub) == true
     }
 
-    /// Every key this device holds that the list has never held, set aside or in
-    /// use: what signing out would lose.
+    /// Every such key this device holds, set aside or in use: what signing out
+    /// would lose.
     public func unsaved(_ instances: [SavedInstance]) -> [SavedInstance] {
         instances.filter { !$0.userPriv.isEmpty && isUnsaved($0) } + spaces.values.flatMap { $0.setAside ?? [] }
     }
@@ -109,11 +145,7 @@ public struct SpaceKeys: Codable, Equatable {
     public func land(_ saved: SavedInstance, on ours: SavedInstance) -> SavedInstance {
         let out = landing(saved, on: ours)
         guard !ours.userPriv.isEmpty, !ours.sameIdentity(as: out), isUnsaved(ours) else { return out }
-        let kept = Self.update { keys in
-            var aside = (keys.spaces[ours.origin]?.setAside ?? []).filter { !$0.sameIdentity(as: ours) }
-            aside.append(ours)
-            keys.spaces[ours.origin, default: Space()].setAside = aside
-        }
+        let kept = Self.update { $0.setAside(ours) }
         return kept == Self.load() ? out : ours
     }
 

@@ -201,7 +201,7 @@ public enum HomeSync {
                                               client: client) {
                 case .landed:
                     markWritten(session)
-                    SpaceKeys.update { k in instances.forEach { if !$0.userPriv.isEmpty { k.saw($0.userPub, at: $0.origin) } } }
+                    SpaceKeys.update { $0.saw(instances.filter { !$0.userPriv.isEmpty }.map { ($0.origin, $0.userPub) }, freshAt: nil) }
                     WayIn.owe() // one device's key is now all there is
                     return .landed
                 case .raced:
@@ -233,7 +233,7 @@ public enum HomeSync {
             if let _ = try? await client.putBlob(token: session.token, bytes: sealed,
                                                  ifMatch: fetch.version) {
                 if addsASpace(before: obj, after: patched) { WayIn.owe() }
-                SpaceKeys.update { k in savedKeys(patched).forEach { k.saw($0.pub, at: $0.url) } }
+                SpaceKeys.update { $0.saw(savedKeys(patched), freshAt: freshAt(patched)) }
                 return .landed
             }
             // nil = 409 (someone else wrote meanwhile) → loop refetches + reapplies.
@@ -248,6 +248,11 @@ public enum HomeSync {
             Set(((o["servers"] as? [[String: Any]]) ?? []).compactMap { $0["url"] as? String })
         }
         return !urls(after).subtracting(urls(before)).isEmpty
+    }
+
+    /// The list's "started fresh" date, as HomeVault.Contents.freshAt reads it.
+    static func freshAt(_ obj: [String: Any]) -> Double? {
+        ((obj["fresh"] as? [String: Any])?["at"] as? NSNumber)?.doubleValue
     }
 
     /// The key saved for each space, for SpaceKeys to remember.
