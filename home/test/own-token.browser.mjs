@@ -13,30 +13,19 @@
 // the cases with those words in their name.
 // The rules themselves: test/owntoken.test.mjs, test/signout.test.mjs, internal/messenger/owntoken_test.go.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import * as C from "../../web/static/crypto.js";
 import { SIGN_OUT_WORDS } from "../../web/static/signout.js";
 import { TWO_KEYS_WORDS } from "../web/static/twokeys.js";
+import { startHome, startSpace } from "../../test/testservers.mjs";
 
 const [homeBin, spaceBin] = process.argv.slice(2);
 if (!homeBin || !spaceBin) { console.error("usage: node home/test/own-token.browser.mjs <home binary> <lchat binary>"); process.exit(2); }
 const { chromium } = await import(process.env.LCHAT_PLAYWRIGHT || "playwright").catch(() => {
   throw new Error("Playwright not found: point LCHAT_PLAYWRIGHT at its index.mjs");
 });
-const freePort = () => new Promise((done) => {
-  const s = createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => done(p)); });
-});
-const [homePort, spacePort] = [await freePort(), await freePort()];
-const HOME = `http://localhost:${homePort}`, SPACE = `http://localhost:${spacePort}`, ADMIN = "own-token-test";
-const dir = mkdtempSync(path.join(tmpdir(), "eleven-own-token-"));
-const running = [
-  spawn(homeBin, ["-addr", `127.0.0.1:${homePort}`, "-db", path.join(dir, "home.db"), "-origin", HOME], { stdio: "ignore" }),
-  spawn(spaceBin, [], { stdio: "ignore", env: { ...process.env, ADDR: `127.0.0.1:${spacePort}`, LCHAT_DB: path.join(dir, "space.db"), LCHAT_ADMIN_TOKEN: ADMIN, LCHAT_HOME_ORIGIN: HOME } }),
-];
+const ADMIN = "own-token-test", home = await startHome(homeBin), space = await startSpace(spaceBin, { admin: ADMIN, home: home.url });
+const HOME = home.url, SPACE = space.url;
 const browser = await chromium.launch({ executablePath: process.env.LCHAT_CHROMIUM || undefined });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(what, read, ok = Boolean) {
@@ -505,7 +494,6 @@ try {
   }
 } finally {
   await browser.close();
-  running.forEach((p) => p.kill());
-  rmSync(dir, { recursive: true, force: true });
+  await Promise.all([home.close(), space.close()]);
 }
 process.exit(failed ? 1 : 0);
