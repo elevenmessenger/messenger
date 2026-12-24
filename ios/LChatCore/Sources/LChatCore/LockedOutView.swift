@@ -217,17 +217,24 @@ public struct RejoinSpacesCard: View {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true)
                 }
                 .font(.headline)
-                Text(LockoutCopy.t("fresh.done.sub")).font(.callout).foregroundStyle(.secondary)
+                Text(LockoutCopy.t("fresh.done.sub")).font(.callout).foregroundStyle(.quiet)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(LockoutCopy.t("fresh.rejoin")).font(.headline)
-                Text(LockoutCopy.t("fresh.rejoin.sub")).font(.callout).foregroundStyle(.secondary)
+                Text(LockoutCopy.t("fresh.rejoin.sub")).font(.callout).foregroundStyle(.quiet)
             }
-            ShareLink(LockoutCopy.t("fresh.ask"), item: LockoutCopy.t("invite.text"))
-                .buttonStyle(.bordered)
+            ShareLink(item: LockoutCopy.t("invite.text")) {
+                Label(LockoutCopy.t("fresh.ask"), systemImage: "square.and.arrow.up")
+                    #if os(iOS)
+                    .foregroundStyle(ReadableColor.accentText)
+                    #endif
+            }
+            .buttonStyle(.bordered)
+            .tint(nil) // the plain grey button: a tint colours it, and the words read worse on that
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 420, alignment: .leading)
+        .readableColors()
     }
 }
 
@@ -248,7 +255,7 @@ public struct ApproverCard: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(LockoutCopy.t("approver.title", ["device": deviceNoun])).font(.callout.weight(.semibold))
-            Text(LockoutCopy.t("approver.sub")).font(.callout).foregroundStyle(.secondary)
+            Text(LockoutCopy.t("approver.sub")).font(.callout).foregroundStyle(.quiet)
             HStack(spacing: 20) {
                 Button(LockoutCopy.t("approver.go"), action: signIn).fontWeight(.semibold)
                 Button(LockoutCopy.t("approver.later")) { snoozed = true }
@@ -258,5 +265,6 @@ public struct ApproverCard: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 4)
+        .readableColors()
     }
 }
