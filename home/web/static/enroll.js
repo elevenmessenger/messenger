@@ -31,10 +31,11 @@ import {
   deviceWrapCount, MAX_DEVICE_WRAPS, forgetDevice, isTombstoned, withoutTombstone,
 } from "/static/devicekey.js";
 import { formatCeremonyError } from "/static/ceremony-errors.js";
-import { clearTombstone, spaceLabel, spaceName } from "/static/serverlist.js";
-import { hasKey, withEnrolled } from "/static/savedmerge.js";
+import { clearTombstone, spaceName } from "/static/serverlist.js";
+import { asksFirst, withEnrolled } from "/static/savedmerge.js";
 import { joinWhereLine } from "/static/joinreturn.js";
-import { keepSavedSeed, seedConflict } from "/static/pqcarry.js";
+import { keepSavedSeed, sameIdentity } from "/static/pqcarry.js";
+import { askWhich, limitConnections, savedHasStopped, showKept } from "/static/twokeys.js";
 import { afterReuse, bootShowsCard, NO_WEBAUTHN_LINE } from "/static/enrollgate.js";
 import { OWED_KEY, owesWayIn, TRIP_KEY, tripRecord } from "/static/wayin.js";
 
@@ -66,6 +67,7 @@ function readPayload() {
 }
 
 const payload = readPayload();
+limitConnections(payload && payload.entry.url); // 🤖 before anything here talks to anyone
 // Drop the secret-bearing fragment from the address bar as soon as we've read it.
 try { history.replaceState(null, "", location.pathname); } catch {}
 
@@ -105,14 +107,6 @@ function goBack(withNonce) {
 }
 
 // ---- merge one entry into the (possibly new) blob ----------------------------
-
-// The credentials that actually grant access to an instance — what a replace
-// would swap out. Compared to decide whether an incoming entry is a benign
-// re-save (identical) or a genuine change worth an explicit confirmation.
-function credFingerprint(entry) {
-  const c = entry.credentials || {};
-  return JSON.stringify([c.token || "", c.userPub || "", c.userPriv || ""]);
-}
 
 // Ceremony options are pre-fetched on load (see boot) so a button click reaches
 // navigator.credentials.* WITHOUT an intervening network await — Safari drops
@@ -429,11 +423,13 @@ async function applyEntry({ token, dek, got, opened, explicit = false }) {
   // this page with an arbitrary fragment, so a page that knows the host could
   // try to clobber a real saved entry with junk — a silent add wouldn't reveal
   // that. Require an explicit, host-specific replace confirmation.
-  // Two cases merge silently instead: an identical re-save (harmless no-op),
-  // and an existing entry with NO credentials — the address-only stub the
-  // create-a-space flow saves. There's nothing to clobber; enrolment upgrades
-  // the stub with this space's key (and its real name). 🤖 A payload with no
-  // key of its own replaces nothing either (savedmerge.js), so it asks nothing.
+  // Three cases merge silently instead: an identical re-save (harmless no-op),
+  // 🤖 the same key from another of the person's browsers (only the token is
+  // new, and nobody without the key can send it), and an existing entry with NO
+  // credentials — the address-only stub the create-a-space flow saves. There's
+  // nothing to clobber; enrolment upgrades the stub with this space's key (and
+  // its real name). 🤖 A payload with no key of its own replaces nothing either,
+  // so it asks nothing. The rule: savedmerge.js asksFirst.
   let cur = got, agreed = "";
 
   // Add the entry and save, retrying once on a version race. An explicit save
@@ -443,16 +439,8 @@ async function applyEntry({ token, dek, got, opened, explicit = false }) {
     const saved = (opened.obj.servers || []).find((s) => s.url === payload.entry.url);
     // 🤖 Asked about the list as it is now: a different key that landed while
     // this was saving is one the person hasn't said may go.
-    const clash = hasKey(saved) && hasKey(payload.entry) &&
-      (credFingerprint(saved) !== credFingerprint(payload.entry) || seedConflict(saved, payload.entry));
-    if (clash && agreed !== JSON.stringify(saved.credentials)) {
-      if (!(await confirmReplace(saved))) {
-        // The replace prompt replaced the action buttons, so this is terminal:
-        // leave a clear message; the user goes back / closes the window.
-        $("actions").classList.add("hidden");
-        setStatus("Kept your existing access to this chat — nothing changed.", "ok");
-        return;
-      }
+    if (asksFirst(saved, payload.entry) && agreed !== JSON.stringify(saved.credentials)) {
+      if (!(await confirmReplace(saved))) return; // it says so, with the way back
       agreed = JSON.stringify(saved.credentials);
     }
     // An older device re-saving the same identity must not wipe the ML-KEM
@@ -519,41 +507,22 @@ function offerCreate() {
   actions.append(create, retry, back);
 }
 
-// confirmReplace shows a distinct, space-specific prompt before overwriting an
-// existing entry (never the generic "add" copy), and resolves the user's choice.
-// 🤖 It names the space by the EXISTING entry's name — that one comes from the
-// person's own saved list, so it's trustworthy — and never repeats the
-// fragment's (attacker-influenced) name or the space's address. All text is
-// set via textContent, never interpolated as HTML.
-function confirmReplace(existing) {
-  // 🤖 This asks the person something, so the card must be up: the join's
+// 🤖 confirmReplace asks before another key goes over the saved one, and resolves
+// the person's choice (twokeys.js has the words and the rules). It names the
+// space as their own list does, never as the link does.
+const card = () => ({ card: $("enroll-body"), title: $("enroll-title"), body: $("enroll-sub"), actions: $("actions"), name: $("entry-name") });
+async function confirmReplace(saved) {
+  const which = sameIdentity(saved, payload.entry) ? "same"
+    : await savedHasStopped(saved, payload.entry) ? "dead" : "two";
+  // This asks the person something, so the card must be up: the join's
   // hands-free save keeps the one-moment face over it, and a replace guard
   // waiting behind that face would hang the save invisibly.
   showBody();
-  return new Promise((resolve) => {
-    const actions = $("actions");
-    actions.textContent = "";
-    setStatus("");
-
-    const q = document.createElement("p");
-    q.textContent = `You already have “${spaceLabel(existing)}” saved. Replace your saved access to it? ` +
-      "What you have now will be overwritten.";
-
-    const replace = document.createElement("button");
-    replace.textContent = "Replace my saved access";
-
-    const cancel = document.createElement("button");
-    cancel.className = "secondary";
-    cancel.textContent = "Keep what I have";
-
-    // Disable both so a double-click can't resolve twice; these replaced the
-    // action buttons, so setBusy/enable won't touch them anyway.
-    const settle = (v) => { replace.disabled = true; cancel.disabled = true; resolve(v); };
-    replace.addEventListener("click", () => settle(true));
-    cancel.addEventListener("click", () => settle(false));
-
-    actions.append(q, replace, cancel);
-  });
+  setStatus("");
+  const replace = await askWhich({ which, saved, ...card() });
+  if (replace) setStatus("Saving your access…", "busy");
+  else showKept({ saved, close: !!payload.native, ...card() });
+  return replace;
 }
 
 // 🤖 parkWayIn: only device keys open the list this save just wrote, so the

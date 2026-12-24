@@ -39,7 +39,7 @@ test("enroll.js: every prompt shows the card before asking", () => {
     const at = src.indexOf("function " + fn + "(");
     assert.ok(at >= 0, fn + " exists");
     const body = src.slice(at, src.indexOf("\n}\n", at));
-    const ask = body.search(/actions\.textContent = ""|new Promise/);
+    const ask = body.search(/actions\.textContent = ""|askWhich\(/);
     const show = body.indexOf("showBody()");
     assert.ok(show >= 0 && show < ask, fn + " calls showBody() before building its prompt");
   }

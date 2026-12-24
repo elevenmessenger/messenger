@@ -58,7 +58,7 @@ async function member() {
   for (const name of ["Rota", "Basses"]) {
     const gk = await C.generateKey();
     const { thread_id } = await post("/api/threads", { token, kind: "group", name_blob: await C.encrypt(gk.key, { name }), members: [{ user_id, wrapped: await C.wrapThreadKey(gk.b64, kp.publicKey) }] });
-    threads.push({ id: thread_id, name });
+    threads.push({ id: thread_id, name, key: gk.b64 });
   }
   const session = { token, userPub: kp.publicKey, userPriv: kp.privateKey, name: "Sam" };
   const page = await (await browser.newContext()).newPage();
@@ -96,9 +96,11 @@ const cases = {
     await page.locator("#menu-btn").click();
     await composer.click();
     await page.keyboard.type("Who has the keys?");
-    await remove(who);
-    await drop(page);
-    await bar(page).waitFor();
+    let sockets = 0;
+    page.on("websocket", () => sockets++);
+    await remove(who); // the space hangs up, and that's how the page hears
+    await bar(page).waitFor({ timeout: 6000 });
+    assert.equal(sockets, 1, "one try, which is refused");
     assert.equal(await bar(page).innerText(), LINE);
     assert.equal(await bar(page).locator("button").count(), 0);
     assert.equal(await above(page).isVisible(), false, "once is enough");
@@ -107,6 +109,7 @@ const cases = {
     await readable(page);
     await sleep(3500);
     assert.equal(await page.locator("#conn-status").isVisible(), false, "it isn't reconnecting");
+    assert.equal(sockets, 1, "nor trying to");
     // Another chat, and back.
     for (const { name } of who.threads) {
       await page.locator("#thread-list").getByText(name, { exact: true }).click();
@@ -174,6 +177,32 @@ const cases = {
     await until("connected", () => page.evaluate(async () => (await import("/static/shellstate.js")).ws?.readyState), (s) => s === 1);
     await quiet(page, 2000);
     await readable(page);
+  },
+  "a page inside an app: it stops, and doesn't load itself over and over": async () => {
+    const who = await member(), { session, threads } = who, open = [];
+    // As the apps seed one (FeedWebCache.swift, CommandHost.swift).
+    for (const extra of [{ view: "interface", app: "todo" }, { mode: "command" }]) {
+      const page = await (await browser.newContext()).newPage();
+      page.seen = { loads: 0, sockets: 0 };
+      page.on("load", () => page.seen.loads++);
+      page.on("websocket", () => page.seen.sockets++);
+      await page.addInitScript((seed) => { window.__lchatEmbed = seed; },
+        { token: session.token, name: "Sam", myUserId: who.user_id, threadId: threads[1].id, threadKey: threads[1].key, ...extra });
+      await page.goto(SPACE);
+      await until("connected", () => page.evaluate(async () => (await import("/static/shellstate.js")).ws?.readyState), (s) => s === 1);
+      open.push(page);
+    }
+    await remove(who);
+    for (const page of open) await drop(page);
+    await sleep(6000);
+    for (const page of open) {
+      assert.deepEqual(page.seen, { loads: 1, sockets: 2 }, "one more try, which is refused");
+      assert.equal(await above(page).isVisible(), false);
+      // Opened again while it's refused, as the app does with a page it lost.
+      await page.reload();
+      await sleep(3000);
+      assert.equal(page.seen.loads, 2);
+    }
   },
   "signed out here, in another tab: this one isn't told to ask an admin": async () => {
     const { page, session } = await member();
