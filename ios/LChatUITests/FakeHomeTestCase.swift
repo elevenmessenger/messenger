@@ -17,11 +17,17 @@ class FakeHomeTestCase: XCTestCase {
     private var home: String { ProcessInfo.processInfo.environment["FAKE_HOME"] ?? "" }
 
     /// `key`: an account this phone can open, rather than a locked one.
-    func launch(_ token: String, key: String? = nil) {
+    /// `passkey`: signed out, with a made-up passkey that signs in to `token`
+    /// but whose answer doesn't open the list.
+    func launch(_ token: String, key: String? = nil, passkey: String? = nil) {
         app = XCUIApplication()
         app.launchEnvironment["LCHAT_TEST_HOME_KEY"] = key
         app.launchEnvironment["LCHAT_HOME_BASE"] = home
-        app.launchEnvironment["LCHAT_TEST_HOME_TOKEN"] = token
+        if let passkey {
+            app.launchEnvironment["LCHAT_TEST_PASSKEY"] = "\(token)/\(passkey)/" + String(repeating: "A", count: 43)
+        } else {
+            app.launchEnvironment["LCHAT_TEST_HOME_TOKEN"] = token
+        }
         if look == "largest" {
             app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }

@@ -169,15 +169,10 @@ final class MacHomeSignIn: ObservableObject {
             }
             phase = .syncing // the sheet is down; the blob fetch + restore runs
             phase = try await restore(result, into: app) // adopts the session on success
-        } catch is CryptoKitError {
-            // The ceremony RAN but the PRF-derived key didn't open the vault —
-            // in practice 1Password's native provider, whose PRF doesn't match
-            // its own browser extension's (what the backup is wrapped in). The
-            // browser ceremony is exactly the one that works: failover.
-            signInViaBrowser()
         } catch {
-            // Post-ceremony failures that aren't a key mismatch (the blob
-            // fetch died, etc.) — the browser wouldn't fare better; say so.
+            // Post-ceremony failures that aren't a key mismatch (those are
+            // passkeyDidntOpen's): the blob fetch died, etc. The browser
+            // wouldn't fare better; say so.
             phase = .failed(error.localizedDescription)
         }
     }
@@ -343,8 +338,11 @@ final class MacHomeSignIn: ObservableObject {
               let url = URL(string: HomeBase.url.appending(path: "/restore").absoluteString
                             + "#" + json.base64urlEncodedString()) else { return }
         phase = .browser
-        NSWorkspace.shared.open(url)
+        Self.openInBrowser(url)
     }
+
+    /// The tests stand in for the browser here.
+    static var openInBrowser: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     /// Routes the custom-scheme callback (LChatMacApp.onOpenURL). Returns
     /// whether the URL was a handoff callback (claimed even when nothing is
@@ -590,8 +588,8 @@ final class MacHomeSignIn: ObservableObject {
     /// save writes the vault, wrapped to this Mac); a vault this Mac already
     /// has a wrap in opens silently; any other vault lands sealed, with
     /// approve-from-a-device (or a passkey) as the unlock.
-    private func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod,
-                              into app: MacAppState) async -> Phase {
+    func finishAnchor(_ fin: HomeClient.AnchorFinish, method: SignInMethod,
+                      into app: MacAppState) async -> Phase {
         HomeCeremonyProof.note(fin.proof) // 🤖 kept for adding a way in (a phrase)
         // 🤖 Signed in either way. A look that failed isn't a locked account:
         // SealedRecheck has the unlock screen say so and offer to try again.
@@ -660,14 +658,13 @@ final class MacHomeSignIn: ObservableObject {
                               dek: sealed.dek), method: .passkey)
             return servers.isEmpty ? .emptyBackup : .restored(0)
         }
-        guard let opened = try HomeVault.open(fetch.bytes,
-                                              credentialID: result.credentialID,
-                                              prf: result.prf) else {
-            return .failed("That sign-in doesn't unlock these spaces.")
+        let opening = try HomeVault.openWithPasskey(fetch.bytes, credentialID: result.credentialID, prf: result.prf)
+        guard case .opened(let contents, let dek) = opening else {
+            return await passkeyDidntOpen(opening, result, into: app)
         }
         adopt(HomeSession(token: result.token, credentialID: result.credentialID,
-                          dek: opened.dek), method: .passkey)
-        let added = app.applyVault(opened.contents.servers, removed: opened.contents.removed)
+                          dek: dek), method: .passkey)
+        let added = app.applyVault(contents.servers, removed: contents.removed)
         app.syncHome()
         return added > 0 ? .restored(added) : .emptyBackup
     }

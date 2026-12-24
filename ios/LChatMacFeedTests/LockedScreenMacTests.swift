@@ -26,6 +26,8 @@ final class LockedScreenMacTests: MacScreenTestCase {
         window?.close()
         (window, app, model) = (nil, nil, nil)
         if Keychain.testItems != nil { HomeSessionStore.clear() }
+        LockedOut.forgetTriedPasskeys()
+        UserDefaults.standard.removeObject(forKey: MacHomeSignIn.lastSignInKey)
     }
 
     // ---- harness ---------------------------------------------------------------
@@ -128,5 +130,47 @@ final class LockedScreenMacTests: MacScreenTestCase {
         await press("Use your sign-in phrase")
         await press("Cancel")
         await check("back", .aqua, buttons: ["Unlock from another device", "Use your phrase or another way"])
+    }
+
+    // ---- signed out, with a passkey that signs in and can't open the list -----------
+
+    /// First run, signed out, holding a made-up passkey (HomeAuth.testAnswer).
+    private func signIn(_ token: String, passkey: String) async throws -> [URL] {
+        try await tearDown()
+        await pause(0.3)
+        var opened: [URL] = []
+        let browser = MacHomeSignIn.openInBrowser
+        MacHomeSignIn.openInBrowser = { opened.append($0) }
+        HomeAuth.testAnswer = "\(token)/\(passkey)/" + String(repeating: "A", count: 43)
+        defer { HomeAuth.testAnswer = nil; MacHomeSignIn.openInBrowser = browser }
+        app = MacAppState()
+        model = MacHomeSignIn()
+        window = NSWindow(contentRect: NSRect(x: -4000, y: 200, width: 720, height: 540),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+        window.title = "Locked screens"
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: MacFirstRun(model: model).environmentObject(app)
+            .frame(width: 720, height: 540).background(Color(nsColor: .windowBackgroundColor)))
+        window.orderBack(nil)
+        await see("Welcome to Eleven")
+        await model.signIn(into: app)
+        return opened
+    }
+
+    func testAPasskeyWithNoKeyToTheListSignsInAndShowsTheLock() async throws {
+        let opened = try await signIn("both.wait", passkey: "credBBBBBBBBBBBBBBBB")
+        await see("Your spaces are locked on this Mac.")
+        await check("passkey-no-key", .aqua, buttons: ["Unlock from another device", "Use your phrase or another way"])
+        XCTAssertEqual(opened, [], "the browser can't open it either")
+    }
+
+    func testAPasskeyWhoseKeyDoesntOpenHereSignsInAndTriesTheBrowser() async throws {
+        let opened = try await signIn("key.wait", passkey: "credAAAAAAAAAAAAAAAA")
+        XCTAssertEqual(opened.map(\.path), ["/restore"])
+        XCTAssertTrue(model.sessionExists, "signed in, whatever the browser does")
+        await see("Finishing sign-in in your browser…")
+        await check("passkey-wrong-key", .aqua, buttons: ["Unlock from another device", "Use your phrase or another way"])
+        await press("Use your phrase or another way")
+        await see("Use your saved key")
     }
 }

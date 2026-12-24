@@ -22,7 +22,7 @@
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { commitFor, newApprovalKeys, openHandover, sealLabel, wrapForNewDevice } from "../home/web/static/approvals.js";
-import { exportDEK, importDEK, sealBlob } from "../home/web/static/crypto.js";
+import { exportDEK, importDEK, kekFromPRF, sealBlob, wrapDEK } from "../home/web/static/crypto.js";
 import { derivePhrase, wrapDEKForPhrase } from "../home/web/static/phrase.js";
 
 export const PHRASE = "correct-horse-battery-staple-orbit-velvet-lantern";
@@ -32,7 +32,10 @@ const KEY_ID = "credAAAAAAAAAAAAAAAA", DEVICE = "device/" + "A".repeat(22);
 export async function fakeHome(port = 0) {
   const dek = await importDEK(KEY);
   const kek = (await derivePhrase(PHRASE)).kek;
-  const wrap = { [KEY_ID]: "x", [DEVICE]: "x", "phrase/v1": await wrapDEKForPhrase(dek, kek) };
+  // The passkey's key was made somewhere it answers differently: a made-up
+  // passkey signing in here (LCHAT_TEST_PASSKEY) finds it doesn't open.
+  const elsewhere = await wrapDEK(dek, await kekFromPRF(new Uint8Array(32).fill(7)));
+  const wrap = { [KEY_ID]: elsewhere, [DEVICE]: "x", "phrase/v1": await wrapDEKForPhrase(dek, kek) };
   const has = { key: [KEY_ID, "phrase/v1", DEVICE], both: ["phrase/v1", DEVICE], device: [DEVICE], phrase: ["phrase/v1"], unread: [DEVICE] };
   const requests = new Map(), asks = new Map();
   let asked = 0;

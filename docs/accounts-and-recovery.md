@@ -247,6 +247,13 @@ work this way (the keychain-held DEK).
   the rest of the sign-in (`passkeyTried` in `homephrase.js`, by credential id in
   `sessionStorage`): it leads with another device, or the phrase, and keeps the
   passkey in the sheet, because it may work in another browser. The entry stays.
+- 🤖 **The same in the apps** (`PasskeyOpening.swift`): a passkey with no entry,
+  or one that doesn't open, signs a signed-out person in and lands them on this
+  device's own key or the locked screen, which stops leading with a passkey that
+  was tried until the app is next started. Someone already signed in keeps that
+  sign-in, since the passkey they picked may be another account's. When an entry
+  doesn't open, the Mac still opens the browser by itself: 1Password's extension
+  often answers with the key that works.
 - **Flows.** A fresh account through any door mints its DEK in the browser
   and wraps it to that browser; the first space enrolment saves the blob
   with no ceremony (blob-existence stays the creation-eligibility gate). An
