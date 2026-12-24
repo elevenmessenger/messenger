@@ -592,7 +592,8 @@ const commands = {
   "test locked": () => {
     const which = cmdArgs.length ? cmdArgs : ["ios", "mac"];
     const port = process.env.LCHAT_FAKE_HOME_PORT || "18777";
-    const home = spawn("node", [path.join(REPO_ROOT, "tools", "fake-home.mjs"), port], { stdio: "ignore" });
+    run("go", ["build", "-p", "4", "-o", "lchat", "./cmd/lchat"], { env: goEnv() }); // a real space to be signed out of
+    const home = spawn("node", [path.join(REPO_ROOT, "tools", "fake-home.mjs"), port, path.join(REPO_ROOT, "lchat")], { stdio: "ignore" });
     process.on("exit", () => home.kill());
     const shots = process.env.LCHAT_SHOTS ? { TEST_RUNNER_SHOTS: path.resolve(process.env.LCHAT_SHOTS) } : {};
     const url = `http://localhost:${port}`;
@@ -603,14 +604,14 @@ const commands = {
       const r = spawnSync("xcodebuild", [
         "-project", path.join(IOS_DIR, "LChat.xcodeproj"), "-scheme", "LChat", "-jobs", "4",
         "-destination", `platform=iOS Simulator,id=${device.udid}`, "-parallel-testing-enabled", "NO",
-        "-derivedDataPath", path.join(IOS_DIR, "build-iosfeed"), "-only-testing:LChatUITests/LockedScreenUITests", "-only-testing:LChatUITests/ApprovalSheetUITests", "-only-testing:LChatUITests/SignOutUITests", "test",
+        "-derivedDataPath", path.join(IOS_DIR, "build-iosfeed"), "-only-testing:LChatUITests/LockedScreenUITests", "-only-testing:LChatUITests/ApprovalSheetUITests", "-only-testing:LChatUITests/SignOutUITests", "-only-testing:LChatUITests/SignedOutUITests", "test",
       ], { cwd: IOS_DIR, encoding: "utf8", env: { ...goEnv(), TEST_RUNNER_FAKE_HOME: url, ...shots }, maxBuffer: 256 * 1024 * 1024 });
       console.log(r.stdout.split("\n").filter((l) => /error:|^AUDIT|Test Case.*(passed|failed)/.test(l)).join("\n"));
       if (r.status !== 0) process.exit(r.status ?? 1);
     }
     if (which.includes("mac")) {
       console.log("Running the locked screens and the approval window on the Mac (host identity .feedtest, isolated keychain)...");
-      const r = macFeedXcodebuild(["LChatMacFeedTests/LockedScreenMacTests", "LChatMacFeedTests/ApprovalWindowTests", "LChatMacFeedTests/SignOutMacTests"], { TEST_RUNNER_LCHAT_HOME_BASE: url, ...shots });
+      const r = macFeedXcodebuild(["LChatMacFeedTests/LockedScreenMacTests", "LChatMacFeedTests/ApprovalWindowTests", "LChatMacFeedTests/SignOutMacTests", "LChatMacFeedTests/SignedOutMacTests"], { TEST_RUNNER_LCHAT_HOME_BASE: url, ...shots });
       if (shots.TEST_RUNNER_SHOTS) {
         const pictures = {};
         for (const [, name, part] of r.stdout.matchAll(/^SHOT (\S+) (\S+)$/gm)) pictures[name] = (pictures[name] || "") + part;

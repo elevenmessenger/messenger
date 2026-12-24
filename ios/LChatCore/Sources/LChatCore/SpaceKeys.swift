@@ -217,15 +217,20 @@ public extension SpaceHolder {
     }
 
     /// After any read of the list: a space that turned this device away gets the
-    /// list's key, if the space says that one works. Otherwise nothing changes.
+    /// list's key, if the space says that one works. Otherwise nothing changes,
+    /// and the person is told (SignedOutBySpace).
     @discardableResult
     func rescueSpaces(from servers: [HomeVault.Server], removed: [HomeVault.Tombstone]?) -> Task<Void, Never> {
         Task { @MainActor [weak self] in
             let live = servers.filter { HomeVault.tombstonedAt(removed, url: $0.url) == 0 }
-            guard let held = self?.instances, await SpaceKeys.check(live, for: held), let self else { return }
-            let next = SpaceKeys.load().rescued(self.instances, from: live)
-            guard next != self.instances else { return }
-            self.rekey(next)
+            guard let held = self?.instances else { return }
+            let found = await SpaceKeys.check(live, for: held)
+            guard let self else { return }
+            if found {
+                let next = SpaceKeys.load().rescued(self.instances, from: live)
+                if next != self.instances { self.rekey(next) }
+            }
+            SignedOutBySpace.shared.read(live, for: self.instances)
         }
     }
 }

@@ -285,6 +285,8 @@ Frontend module layout:
   once the space accepts it. Every push and every merge asks it.
 - 🤖 `ios/LChatCore/Sources/LChatCore/KeysLost.swift` — signing out of a device
   that holds a key the list has another one to: when to ask, and the words.
+- 🤖 `ios/LChatCore/Sources/LChatCore/SignedOutBySpace.swift` — a space that has
+  signed the person out: when the apps may say so, and the line itself.
 - 🤖 `home/web/static/homebilling.js` — paying for and making spaces: upgrade
   (tiers, bands, Stripe checkout/portal), keep a demo space, create a space
   (the fader + proof-of-work), the pay-first claim, the create screen.

@@ -117,6 +117,7 @@ struct NativeFeedView: View {
         var isActive = true
     }
     @StateObject private var pane = PaneActivity()
+    @ObservedObject private var signedOut = SignedOutBySpace.shared // 🤖 no message box then
 
     private let mentionAvatar: (String) -> AvatarSource?
 
@@ -654,7 +655,7 @@ struct NativeFeedView: View {
             // reply-thread view's messages while it's open, the feed's
             // otherwise.
             onReplyLatest: {
-                guard isActive, !model.dmClosed,
+                guard isActive, !model.dmClosed, !signedOut.contains(instance),
                       let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
                 // With the docked pane open the thread's composer IS the
                 // pane's bar — ⌘R just puts the caret there (its fixed reply
@@ -672,7 +673,7 @@ struct NativeFeedView: View {
             // just refocuses), the feed's otherwise (opens that message's
             // thread, root-resolved like the menu verb).
             onReplyInThreadLatest: {
-                guard isActive, !model.dmClosed,
+                guard isActive, !model.dmClosed, !signedOut.contains(instance),
                       let m = ChatFeedModel.latestReplyTarget(in: hotkeyMessages) else { return }
                 replyInThread(m)
             },
@@ -946,8 +947,10 @@ struct NativeFeedView: View {
             // An ended DM (#578): the server refuses new messages, so the
             // composer gives way to the closed banner — the one honest action
             // left is Reopen.
-            if model.dmClosed {
-                dmClosedBanner
+            if signedOut.contains(instance) {
+                SignedOutLine().font(.system(size: 13)).background(FrostedBand())
+            } else if model.dmClosed {
+                ClosedDMBar(onReopenDM: onReopenDM)
             } else {
                 // The material band lives on the input row INSIDE `composer`,
                 // never on this whole inset: staged previews/banners float
@@ -1293,44 +1296,6 @@ struct NativeFeedView: View {
     private var hotkeyMessages: [ChatFeedModel.Message] {
         guard let rootID = threadRootID else { return visibleFeedMessages }
         return ChatFeedModel.threadItems(in: model.messages, root: rootID)
-    }
-
-    // The ended-DM banner that takes the composer's place (#578): inline in
-    // the composer's layout slot — never floating over the feed. A refused
-    // reopen swaps the line for its reason (their DM door / a blip), the
-    // web's dm-closed-bar behaviour.
-    @State private var reopenBusy = false
-    @State private var reopenNote: String?
-
-    private var dmClosedBanner: some View {
-        HStack(spacing: 10) {
-            Text(reopenNote ?? "This conversation is closed.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Reopen") {
-                guard let onReopenDM else { return }
-                reopenNote = nil
-                reopenBusy = true
-                Task {
-                    switch await onReopenDM() {
-                    case .ok:
-                        break // the flag flips (store + model); the composer returns
-                    case .dmsClosed:
-                        reopenNote = "They're not accepting direct messages right now."
-                    case .failed:
-                        reopenNote = "Couldn't reopen — try again."
-                    }
-                    reopenBusy = false
-                }
-            }
-            .disabled(reopenBusy || onReopenDM == nil)
-            .accessibilityHint("Reopens this conversation for both of you")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-        .background(FrostedBand())
     }
 
     // The native composer — the first native SEND path: the message is
@@ -1820,7 +1785,7 @@ struct NativeFeedView: View {
                             })
             // An ended DM refuses new messages — the pane goes composer-less,
             // like the channel bar giving way to the closed banner.
-            if !model.dmClosed {
+            if !model.dmClosed, !signedOut.contains(instance) {
                 Divider()
                 paneComposer
             }
