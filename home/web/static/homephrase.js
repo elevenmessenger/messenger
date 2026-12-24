@@ -481,7 +481,7 @@ export function renderPhraseGroup() {
   name.textContent = pt("manage.phrase");
   const sub = document.createElement("span");
   sub.className = "method-added";
-  const added = has ? phraseAddedAt(vault.obj) : 0;
+  const added = has && vault ? phraseAddedAt(vault.obj) : 0; // a locked list doesn't say when
   sub.textContent = has
     ? (added ? pt("manage.phrase.set", { date: fmtPhraseDate(added) }) : "Opens your spaces on any device.")
     : pt("manage.phrase.none");

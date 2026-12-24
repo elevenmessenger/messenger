@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import {
   AUTHENTICATOR, account, anotherManager, entryFor, lockedOn, neverLeaves, opened, opensAlone, rows, run, shot, signIn,
-  signInOptions, sleep, stored, untouched,
+  signInOptions, sleep, stored, untouched, locked,
 } from "./passkeyrig.mjs";
 import { LOCKOUT_COPY as COPY } from "../web/static/lockoutcopy.js";
 
@@ -87,6 +87,17 @@ const cases = {
     await until(a, "wu-pm-status", COPY["keyfix.done"]);
     assert.match(await text(a, "wu-pm-list"), /Opens your spaces/);
     await opensAlone(a);
+    return a;
+  },
+  "Ways to unlock while the list is locked: the phrase is there, and nothing that needs it open": async () => {
+    const a = await account();
+    await signIn(a);
+    await locked(a);
+    await waysToUnlock(a);
+    assert.match(await text(a, "wu-phrase-list"), /Opens your spaces on any device\.$/);
+    assert.match(await text(a, "wu-pm-list"), new RegExp(SIGNS_ONLY + "$"));
+    for (const id of ["wu-phrase-go", "devices-add"]) assert.equal(await a.page.locator("#" + id).isVisible(), false, id);
+    assert.equal(await a.page.locator(FIX).count(), 0);
     return a;
   },
   "it didn't save: Try again saves it without asking for the key twice": async () => {
