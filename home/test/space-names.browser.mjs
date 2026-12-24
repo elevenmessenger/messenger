@@ -187,6 +187,29 @@ const cases = {
     assert.equal(await a.page.evaluate(() => !!window.hit || !!document.querySelector("#spaces .name img")), false);
     await quiet(a);
   },
+  // The page asks home two things after signing in, and each answer redraws the
+  // list. Someone may be on a row by then.
+  "a late answer from home leaves the keyboard where it was": async () => {
+    const a = await account([entry("one", { name: "One" }), entry("two", { name: "Two" })]);
+    const later = {};
+    for (const [route, json] of [["features", { spaces: true }], ["spaces", { spaces: [], billing: { tiers: [] } }]]) {
+      const held = new Promise((r) => { later[route] = r; });
+      await a.ctx.route(HOME + "/api/" + route, async (r) => { await held; await r.fulfill({ json }).catch(() => { /* the page has gone */ }); });
+    }
+    await a.page.reload();
+    await signIn(a);
+    const on = () => a.page.evaluate(() => [document.activeElement.className, document.activeElement.closest("li")?.dataset.url]);
+    const row = a.page.locator('#spaces li[data-url="https://two.test"]');
+    for (const [route, button] of [["features", ".star"], ["spaces", ".row-archive"]]) {
+      await row.locator(button).focus();
+      const was = await on();
+      await row.evaluate((li) => { li.dataset.drawn = "before"; });
+      later[route]();
+      await until("redrawn after " + route, () => row.getAttribute("data-drawn"), (v) => v === null);
+      assert.deepEqual(await on(), was, "after " + route);
+    }
+    await quiet(a);
+  },
   "the next star is saved, and the keyboard stays put": async () => {
     const a = await account([entry("one"), entry("two", { name: "Two" })]);
     let answer;
