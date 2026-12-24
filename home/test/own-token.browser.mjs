@@ -372,12 +372,12 @@ const cases = {
     const who = await member(), page = await restored(who), other = await member({ saved: false });
     await stillIn(page);
     await who.relist([{ url: SPACE, name: "Choir", credentials: other.session }]);
-    for (const [choice, held, says] of [["Keep what I have", other.session, "elsewhere"], ["Replace my saved access", who.session, "saved"]]) {
+    for (const [choice, held, says] of [[TWO_KEYS_WORDS.two.keep, other.session, "elsewhere"], [TWO_KEYS_WORDS.two.replace, who.session, "saved"]]) {
       await menuSave(page);
       await atHome(page);
       await saveThere(page);
       await page.getByRole("button", { name: choice }).click();
-      if (says === "elsewhere") { await page.getByText("nothing changed").waitFor(); await page.goto(SPACE); }
+      if (says === "elsewhere") await page.getByRole("button", { name: "Back to Choir" }).click();
       await backInSpace(page);
       assert.deepEqual(await who.listed(), held);
       assert.equal(await asked(page), says);
