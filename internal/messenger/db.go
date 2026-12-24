@@ -857,6 +857,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_one_space_thread ON threads(kind) WHERE ki
 		// scrubbed below for rows created before this migration.
 		"ALTER TABLE push_subscriptions ADD COLUMN token_hash TEXT",
 		"ALTER TABLE apns_tokens ADD COLUMN token_hash TEXT",
+		// The token kept in a member's saved list, and when each was last used (owntoken.go).
+		"ALTER TABLE device_tokens ADD COLUMN saved INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE device_tokens ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0",
 		// Bot flag: a user driven by an agent (see agent/), not a person. Only
 		// used to badge them in the UI — it grants no privilege.
 		"ALTER TABLE users ADD COLUMN is_agent INTEGER NOT NULL DEFAULT 0",
@@ -1693,18 +1696,12 @@ func setUserRoleTx(tx *sql.Tx, id, role string) error {
 	return err
 }
 
-// deviceCount returns how many devices (tokens) a user currently has signed in — so
-// the client can warn before signing out the LAST one (which loses their keys).
+// deviceCount returns how many tokens a user has, i.e. whether they've joined.
+// What a person is told is devicesInUse (owntoken.go).
 func (db *DB) deviceCount(userID string) int {
 	var n int
 	db.sql.QueryRow("SELECT COUNT(*) FROM device_tokens WHERE user_id = ?", userID).Scan(&n)
 	return n
-}
-
-// deleteDeviceToken revokes a single device token (signing out on that device).
-func (db *DB) deleteDeviceToken(token string) error {
-	_, err := db.sql.Exec("DELETE FROM device_tokens WHERE token_hash = ?", tokens.Hash(token))
-	return err
 }
 
 func (db *DB) deviceTokenValid(token string) bool {

@@ -377,6 +377,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/bot-config", s.declareBotKind)
 	mux.HandleFunc("GET /api/me", s.getMe)
 	mux.HandleFunc("POST /api/device/signout", s.signout)
+	mux.HandleFunc("POST /api/device/token", s.postOwnToken)
 	mux.HandleFunc("POST /api/apns/subscribe", s.apnsSubscribe)
 	mux.HandleFunc("POST /api/apns/unsubscribe", s.apnsUnsubscribe)
 	// Instance key + profile photos: a shared key for all-members content (avatars).
@@ -1147,7 +1148,7 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 	pinned, _ := s.db.userPresenceInfo(uid)
 	me := map[string]any{
 		"user_id":      uid,
-		"device_count": s.db.deviceCount(uid),
+		"device_count": s.db.devicesInUse(uid, token),
 		"role":         s.db.userRole(uid),
 		// The caller's pinned Away flag (not the effective state) — what the
 		// profile sheet's toggle reflects.
@@ -1163,28 +1164,6 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 	// DM privacy (issue #578): what the caller's own settings toggle reflects.
 	me["dm_privacy"] = s.db.userDMPrivacy(uid)
 	httpjson.Write(w, http.StatusOK, me)
-}
-
-// signout revokes the caller's own device token (sign out on this device) and drops
-// its push subscriptions. Other devices keep working; the key survives on them.
-func (s *Server) signout(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Token string `json:"token"`
-	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpjson.Error(w, http.StatusBadRequest, "bad request")
-		return
-	}
-	// Token-gate like every data endpoint; an unknown token has nothing to revoke, so
-	// treat it as already signed out (idempotent) rather than acting on it.
-	if !s.tokenOK(body.Token) {
-		httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
-		return
-	}
-	_ = s.db.deleteDeviceToken(body.Token)
-	_ = s.db.deleteSubscriptionsForToken(body.Token)
-	_ = s.db.deleteAPNsTokensForToken(body.Token)
-	httpjson.Write(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // getThreads returns the caller's threads, each with their wrapped key + members.

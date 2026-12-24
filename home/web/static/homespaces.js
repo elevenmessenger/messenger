@@ -20,10 +20,19 @@ import { verbs } from "/static/homeverbs.js";
 
 const $ = (id) => document.getElementById(id);
 
-// renderSpaceList draws the signed-in list into #spaces. It's the body of the
-// list block that used to sit inline in home.js's showVault, moved verbatim.
+// renderSpaceList draws the signed-in list into #spaces.
+// 🤖 It's drawn again whenever something arrives (home's features, the billing
+// ledger, a name), so whoever was on a button in it stays on that button.
 export function renderSpaceList() {
   const box = $("spaces");
+  const on = document.activeElement;
+  const held = on && box.contains(on) && on.classList[0];
+  const url = held && on.closest("li")?.dataset.url;
+  drawSpaceList(box);
+  if (held) (url ? rowOf(url) : box)?.querySelector("." + held)?.focus({ preventScroll: true });
+}
+
+function drawSpaceList(box) {
   box.textContent = "";
 
   // Archived spaces are pulled out first — hidden from the main list, reachable
@@ -85,14 +94,12 @@ export function renderSpaceList() {
 }
 
 // 🤖 showNames redraws the list with names that just arrived. Never under a row
-// that's being dragged, and whoever was on a row's button stays on it.
+// that's being dragged.
 let namesWaiting = false;
 export function showNames() {
   if (!vault || $("vault").classList.contains("hidden")) return;
   if (drag) { namesWaiting = true; return; }
-  const on = document.activeElement, row = on && $("spaces").contains(on) ? on.closest("li") : null;
   renderSpaceList();
-  if (row) rowOf(row.dataset.url)?.querySelector("." + on.classList[0])?.focus({ preventScroll: true });
 }
 
 // ---- archive: undo banner + entry point --------------------------------------

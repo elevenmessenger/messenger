@@ -724,7 +724,7 @@ function renderUsers(users, note) {
       tag.className = "bot-tag";
       label.appendChild(tag);
     }
-    const joined = u.devices > 0;
+    const joined = !!u.joined_at; // a bot that's been quiet for months has still joined
     const date = (t) => new Date(t * 1000).toLocaleDateString();
     const status = document.createElement("div");
     status.className = "status";

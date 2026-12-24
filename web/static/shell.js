@@ -176,6 +176,7 @@ import { joinLinksBridge } from "/static/joinlinksbridge.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, autoRestoreRequested, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, isSaveOwed, deferBackupNudges, setSpaceName } from "/static/backup.js";
 import { homeOrigin } from "/static/homeorigin.js";
+import { endOwnToken, followOwnToken, forgetSession, sharesListToken, takeOwnToken } from "/static/owntoken.js";
 import {
   pushAvailable,
   pushEnabled,
@@ -982,13 +983,13 @@ const CUSTOM_APPS_TIMEOUT_MS = 4000;
 // Paths that never start it (embed, signed-out, A2HS) get 0 back and just fade.
 
 // If we've just returned from the home server's /restore page, adopt the
-// recovered session before routing (checkRestoreReturn writes it to storage).
-// Otherwise route straight away — the extra tick only happens on a real return.
-if (!embed && !session && location.hash.includes("lchat_restore=")) {
-  checkRestoreReturn().then((restored) => {
-    if (restored) setSession(loadSession());
-    route();
-  });
+// recovered session before routing (checkRestoreReturn writes it to storage),
+// and never connect with the saved list's own token if we can help it
+// (owntoken.js). Otherwise route straight away, with no extra tick.
+const restoring = !embed && !session && location.hash.includes("lchat_restore=");
+if (!embed) followOwnToken(() => session, setSession);
+if (restoring || (!embed && sharesListToken())) {
+  Promise.resolve(restoring && checkRestoreReturn()).then(takeOwnToken).then(() => { setSession(loadSession()); route(); });
 } else {
   route();
 }
@@ -8927,19 +8928,14 @@ async function leave() {
 // Revoke this device's token server-side (so it stops counting / receiving push) and
 // clear the local session.
 function doSignout() {
-  fetch("/api/device/signout", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token }),
-  })
-    .catch(() => {})
+  endOwnToken(session)
     .finally(async () => {
       // The local message store goes with the session (#457): the next person
       // on this browser profile must find nothing readable.
       try {
         await wipeStore();
       } catch {}
-      localStorage.removeItem(SESSION_KEY);
+      forgetSession();
       location.reload();
     });
 }

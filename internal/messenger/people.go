@@ -23,8 +23,8 @@ type User struct {
 	ID        string `json:"id"`
 	Label     string `json:"label"`
 	CreatedAt int64  `json:"created_at"`
-	// Devices is how many devices are signed in right now. 0 is not "never
-	// joined": someone can sign out everywhere and still be a member.
+	// Devices is how many devices they use (inUseSQL, owntoken.go). 0 is not
+	// "never joined": someone can sign out everywhere and still be a member.
 	Devices int `json:"devices"`
 	// Joined is whether they ever came in. Ask this, never Devices.
 	Joined bool `json:"joined"`
@@ -71,10 +71,10 @@ func (db *DB) hasJoined(userID string) bool {
 }
 
 func (db *DB) listUsers() ([]User, error) {
-	now := time.Now().Unix()
+	now := time.Now()
 	rows, err := db.sql.Query(`
 		SELECT u.id, u.label, u.created_at, COALESCE(u.is_agent, 0), COALESCE(u.role, 'member'),
-		  (SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = u.id),
+		  (SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = u.id AND `+inUseSQL+`),
 		  (SELECT MIN(d.created_at) FROM device_tokens d WHERE d.user_id = u.id),
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
 		     AND k.used_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)),
@@ -82,7 +82,7 @@ func (db *DB) listUsers() ([]User, error) {
 		     AND k.thread_id IS NOT NULL AND k.used_at IS NULL),
 		  COALESCE((SELECT kind FROM bot_configs b WHERE b.user_id = u.id), 'ai'),
 		  COALESCE(u.public_key, '') <> ''
-		FROM users u ORDER BY u.created_at DESC`, now)
+		FROM users u ORDER BY u.created_at DESC`, idleSince(now), now.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func (db *DB) listUsers() ([]User, error) {
 			j := joinedAt.Int64
 			u.JoinedAt = &j
 		}
-		u.Joined = hasKey || u.Devices > 0
+		u.Joined = hasKey || joinedAt.Valid // any token at all, as in joinedSQL
 		u.Pending = pending > 0
 		u.PendingDM = pendingDM > 0
 		u.IsAgent = isAgent != 0

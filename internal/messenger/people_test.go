@@ -192,7 +192,7 @@ func signedOutInvitee(t *testing.T) (db *DB, inviter, invitee, dm string) {
 	if _, err := db.insertMessage(dm, "from-bea", invitee); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.deleteDeviceToken(tok); err != nil {
+	if _, err := db.endDeviceToken(tok, false); err != nil {
 		t.Fatal(err)
 	}
 	return db, inviter, invitee, dm
@@ -221,5 +221,43 @@ func TestLeftoverInviteDeadAfterSignOut(t *testing.T) {
 	}
 	if _, ok, _ := db.claimKeyInvite("inv2", "Someone", "other-key", testClaimSecret); ok {
 		t.Fatal("a leftover link signed someone in as a member who had signed out")
+	}
+}
+
+// After someone signs out everywhere, the token in their saved list is still
+// good (owntoken.go). It makes them joined, not signed in, and the console must
+// neither delete them nor cancel it.
+func TestOnlyTheSavedListsTokenLeft(t *testing.T) {
+	r := newOwnRig(t) // no key yet, so the token is the only sign they joined
+	browser := r.own(r.list, true)
+	r.signOut(browser, false)
+
+	look := func() User {
+		t.Helper()
+		users, err := r.s.db.listUsers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return findUser(t, users, r.uid)
+	}
+	if u := look(); !u.Joined || u.Devices != 0 {
+		t.Errorf("joined = %v with %d devices, want a member with none", u.Joined, u.Devices)
+	}
+	if code := removeAs(t, r.url, r.uid, "admintok", `{"member":false}`, nil); code != 409 {
+		t.Errorf("console cancel: %d, want 409", code)
+	}
+	r.wantValid("the list's token", r.list, true)
+
+	r.s.db.tokenSeen(r.list) // an app restored from the list connects with it
+	if u := look(); u.Devices != 1 {
+		t.Errorf("devices = %d with an app on the list's token, want 1", u.Devices)
+	}
+
+	// One that has gone quiet, a bot's say, still joined when it did.
+	if _, err := r.s.db.sql.Exec("UPDATE device_tokens SET saved = 0, last_seen = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if u := look(); !u.Joined || u.JoinedAt == nil || u.Devices != 0 {
+		t.Errorf("idle: joined = %v, at %v, with %d devices", u.Joined, u.JoinedAt, u.Devices)
 	}
 }

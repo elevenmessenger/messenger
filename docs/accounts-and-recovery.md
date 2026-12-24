@@ -643,6 +643,44 @@ person's keychain, and deleting the synced item would also delete it from
 their other Apple devices, so removal doesn't touch it. Revisit alongside
 DEK rotation before that flag ships.
 
+## 🤖 Each browser has its own token for a space
+
+A space knows a browser by its token, and the saved list holds a token for
+each space. Until December 2026 a browser that restored a space from the list
+kept using the list's token, and so did the browser that first saved it.
+Signing out in any of them cancelled it for all of them and for the list,
+which locked people out of spaces whose key they still had.
+
+Now the list's token is the list's:
+
+- A browser holding it asks the space for its own at the next load, before it
+  connects (`web/static/owntoken.js`, `POST /api/device/token`). That covers
+  a restore, a first save, and browsers that saved themselves before this.
+- The space marks the list's token as `saved`. Signing out never cancels a
+  saved token, so the list can't be left holding a dead one. Removing the
+  member still ends every token they have.
+- If a browser can't get its own token, it carries on with the list's, says so
+  when it signs out, and tries again at the next load.
+- Saving again hands over the same list token, never the browser's own.
+
+**The device count** (`device_count` in `/api/me`) leaves out the list's token
+unless something has connected with it in the last 90 days, which is an app
+restored from the list. Other tokens stop counting after 90 days without a
+connection. A closed private window looks just like a laptop that's shut, so it
+counts until then.
+
+**No pile-up.** A member can hold 10 of these browser tokens. After that, ones
+unused for 90 days make room; if there are none, the browser keeps the list's
+token.
+
+**The apps don't do this.** Signing out of an app never cancels a space's
+token, so an iPhone or Mac can share the list's without harming anyone. Two of
+them sharing it count as one device.
+
+**What this doesn't fix.** A list whose token was already cancelled still needs
+a device with a working token, or an admin. "Remove" in *Your devices* works as
+before: it never signed a browser out of the spaces themselves.
+
 ## Handoff: onboarding that travels
 
 The goal (Paul, 2026-07-16): with identity at the *front* of onboarding, a

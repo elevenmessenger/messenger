@@ -355,6 +355,9 @@ Frontend module layout:
   fragment).
 - `onboardingui.js` — one Eleven: the scripted setup/welcome conversations +
   the quick forms, bridging the flow engine into the chat app.
+- 🤖 `owntoken.js` — moves a browser off the saved list's token onto one of its
+  own, so signing out can't cancel the list's (server: `owntoken.go`; the why:
+  `docs/accounts-and-recovery.md § Each browser has its own token`).
 - `billingui.js` — paid access levels + billing (internal/messenger/subscriptions.go): the tier
   list load/render, per-tier key unwrap, and member subscribe/cancel/resume/
   change/portal calls. The verbs newchat/groupactions use stay in the seam.
