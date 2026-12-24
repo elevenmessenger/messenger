@@ -730,6 +730,11 @@ the old entry is still on the list. An installed web app finishes the trip in
 another window, so it asks home whether the save landed (`backup.js
 waitingOnHome`), for up to 30 minutes, which is as long as home remembers.
 
+**Not once the space has signed them out.** The key this browser holds opens
+nothing any more, and saving it could replace one that works. So the menu item
+goes, `launchEnrol` does nothing, and signing out offers no save. It says what
+the line in the chats says: ask an admin for a new invite.
+
 **No pile-up.** A member can hold 10 of these browser tokens. After that, ones
 unused for 90 days make room; if there are none, the browser keeps the list's
 token.

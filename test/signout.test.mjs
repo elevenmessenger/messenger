@@ -14,6 +14,12 @@ test("again: saved before now, so it's what they did and not a promise about tod
   assert.equal(signOutCase({ saved: false, justSaved: true, onlyHere: false }), "elsewhere", "somebody else's save");
 });
 
+test("away: a space that has signed them out, whatever was saved before", () => {
+  for (const saved of [true, false]) for (const justSaved of [true, false]) for (const onlyHere of [true, false])
+    assert.equal(signOutCase({ away: true, saved, justSaved, onlyHere }), "away");
+  assert.doesNotMatch(SIGN_OUT_WORDS.away.body, /account|save/i);
+});
+
 test("only: not saved, and the space says there's nowhere else", () => {
   assert.equal(signOutCase({ saved: false, claimed: false, onlyHere: true }), "only");
 });

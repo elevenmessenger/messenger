@@ -1,5 +1,5 @@
 // 🤖 What someone is asked before this browser signs out of a space
-// (docs/accounts-and-recovery.md § Each browser has its own token). Four
+// (docs/accounts-and-recovery.md § Each browser has its own token). Five
 // answers to one question: how would they get back in?
 //
 //   saved      home has just confirmed a save of this very key, so they can
@@ -7,18 +7,23 @@
 //   again      it did so before. They may have started fresh since, or removed
 //              the space from their list, and the space can't ask: that would
 //              tell home who is in which space. So it says when to save again.
+//   away       the space has already signed this browser out. The key it holds
+//              opens nothing now, on this browser or on their list, so there's
+//              nothing to save and no way back but a new invite.
 //   only       the space knows of nowhere else the key could be.
 //   elsewhere  everything in between, including "can't tell": it makes neither
 //              of the other two promises, and offers to save first.
 
 import { h } from "./dom.js";
+import { turnedAway, TURNED_AWAY } from "./turnedaway.js";
 
 const WAIT_MS = 4000; // for the space's answer; after that it's "can't tell"
 
 // signOutCase is the rule, pure. onlyHere is the space's only_here
 // (keyOnlyHere, owntoken.go), and only a plain `true` counts. claimed: this
 // browser was told it had saved, by a record that doesn't say whose key it was.
-export function signOutCase({ saved, justSaved, claimed, onlyHere }) {
+export function signOutCase({ away, saved, justSaved, claimed, onlyHere }) {
+  if (away) return "away";
   if (saved) return justSaved ? "saved" : "again";
   return onlyHere === true && !claimed ? "only" : "elsewhere";
 }
@@ -31,6 +36,10 @@ export const SIGN_OUT_WORDS = {
   again: {
     title: "Sign out of this space?",
     body: "This signs out this browser only. You saved this space to your Eleven account, so you can sign in with Eleven to come back. If you’ve started fresh or removed the space there since, save it again first.",
+  },
+  away: {
+    title: "Sign out of this space?",
+    body: TURNED_AWAY,
   },
   elsewhere: {
     title: "Sign out of this space?",
@@ -56,11 +65,13 @@ export async function askSignOut({ session, saved, justSaved, claimed, modal, sa
   if (asking) return;
   asking = true;
   try {
-    const which = signOutCase({ saved, justSaved, claimed, onlyHere: !saved && await onlyHere(session) });
+    const here = !saved && !turnedAway() && await onlyHere(session);
+    const which = signOutCase({ away: turnedAway(), saved, justSaved, claimed, onlyHere: here });
     const { title, body } = SIGN_OUT_WORDS[which];
     const backdrop = modal();
     const button = (cls, text, then) => h("button", { class: cls, type: "button", onclick: () => { backdrop.close(); if (then) then(); } }, text);
     const cancel = button("linkish", "Cancel");
+    const plain = [button("danger-fill", "Sign out", signOut), button("secondary", "Cancel")];
     const card = backdrop.querySelector(".sheet");
     card.setAttribute("aria-labelledby", "signout-title");
     card.setAttribute("aria-describedby", "signout-body");
@@ -68,10 +79,10 @@ export async function askSignOut({ session, saved, justSaved, claimed, modal, sa
       h("h2", { id: "signout-title" }, title),
       h("p", { class: "sub", id: "signout-body" }, body),
       h("div", { class: "sheet-acts" }, {
-        saved: [button("danger-fill", "Sign out", signOut), button("secondary", "Cancel")],
+        saved: plain, away: plain,
         again: [button("danger-fill", "Sign out", signOut), button("secondary", "Save it again", saveAgain), cancel],
       }[which] || [button("", "Save a way back in", save), button("secondary", "Sign out anyway", signOut), cancel]));
     // Enter straight after opening must not sign anyone out.
-    if (saved) card.querySelector(".sheet-acts").lastChild.focus();
+    if (saved || which === "away") card.querySelector(".sheet-acts").lastChild.focus();
   } finally { asking = false; }
 }

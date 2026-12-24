@@ -29,7 +29,7 @@ const port = await new Promise((done) => {
 const SPACE = `http://localhost:${port}`, ADMIN = "turned-away-test", SHOTS = process.env.LCHAT_SHOTS;
 const dir = mkdtempSync(path.join(tmpdir(), "eleven-turned-away-"));
 let space;
-const start = () => { space = spawn(bin, [], { stdio: "ignore", env: { ...process.env, ADDR: `127.0.0.1:${port}`, LCHAT_DB: path.join(dir, "space.db"), LCHAT_ADMIN_TOKEN: ADMIN } }); };
+const start = () => { space = spawn(bin, [], { stdio: "ignore", env: { ...process.env, LCHAT_HOME_ORIGIN: "off", ADDR: `127.0.0.1:${port}`, LCHAT_DB: path.join(dir, "space.db"), LCHAT_ADMIN_TOKEN: ADMIN } }); };
 const stop = () => new Promise((done) => { space.once("exit", done); space.kill("SIGKILL"); });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(what, read, ok = Boolean) {
@@ -90,6 +90,10 @@ const quiet = async (page, ms = 7000) => { for (let t = 0; t < ms; t += 250) { a
 const cases = {
   "removed with a chat open: told, in the composer's place, and can still read": async () => {
     const who = await member(), { page, composer } = who;
+    await page.locator("#menu-btn").click();
+    assert.equal(await page.locator("#menu-about").isVisible(), true);
+    assert.equal(await page.locator("#menu-save").isVisible(), false, "there's no home server to save to");
+    await page.locator("#menu-btn").click();
     await composer.click();
     await page.keyboard.type("Who has the keys?");
     await remove(who);

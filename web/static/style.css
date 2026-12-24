@@ -469,6 +469,9 @@ select:disabled { opacity: 0.5; cursor: default; }
   padding: 6px;
   z-index: 20;
 }
+/* As wide as its longest item: 254px is what's left of the button in the sidebar,
+   and on a phone 320px wide. Larger text wraps. */
+#menu { width: max-content; max-width: 254px; }
 .menu-item {
   display: block;
   width: 100%;
@@ -481,6 +484,7 @@ select:disabled { opacity: 0.5; cursor: default; }
   white-space: normal;
   text-decoration: none; /* menu-upgrade is an <a>; buttons ignore this */
 }
+.menu-item[hidden] { display: none; } /* or the display above shows it */
 .menu-item:hover { background: var(--bubble-them); }
 /* Menu rows read danger by text colour alone — the red pill border
    (button.danger) is for standalone buttons, not flat list rows. */
@@ -2588,7 +2592,7 @@ input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-off
    composer's place and above its chats. */
 .dm-closed-bar.signed-out { text-align: center; color: var(--ink); text-wrap: pretty; padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
 .signed-out-line { flex: none; margin: 8px 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; font-size: 14px; line-height: 1.4; color: var(--ink); }
-.turned-away .backup-banner { display: none; } /* the key it would save no longer opens this space */
+.turned-away :is(.backup-banner, #menu-save) { display: none; } /* the key it would save no longer opens this space */
 /* Both are on screen in a wide window: once is enough. */
 @media (min-width: 721px) {
   body:has(.thread-view:not(.hidden) .dm-closed-bar.signed-out) .signed-out-line { display: none; }

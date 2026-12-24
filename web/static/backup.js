@@ -25,6 +25,7 @@ import { bytesToB64url, b64urlToBytes, generateUserKeypair, unwrapThreadKey } fr
 import { homeOrigin, isHomeOverridden } from "./homeorigin.js";
 // 🤖 Which token goes into the list, and which stays this browser's own.
 import { confirmSaved, noteListed, savedHere, tokenForList, unconfirmSaved } from "./owntoken.js";
+import { turnedAway } from "./turnedaway.js";
 
 const SESSION_KEY = "lchat_session"; // where shell.js keeps the signed-in session
 
@@ -316,7 +317,8 @@ function renderBanner(el, session) {
 // back with a fake success marker to suppress the backup reminder.
 export function launchEnrol(session, opts = {}) {
   const home = homeOrigin();
-  if (!home) return;
+  // 🤖 A key the space no longer accepts must not take the place of one that works.
+  if (!home || turnedAway()) return;
   const native = isNativeWrapper();
   // "Stay" contexts keep THIS page alive and run the ceremony elsewhere: the
   // native wrapper opens the system browser, and an iOS home-screen app opens
