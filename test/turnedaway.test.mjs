@@ -25,6 +25,11 @@ test("nextStep: the line is only for when there's no better way in", () => {
   assert.equal(nextStep({ mine: "mine", stored: { token: "newer" }, listed: "" }), "reload", "joined again in another tab");
 });
 
+test("nextStep: a page inside an app never loads itself again", () => {
+  for (const stored of [null, { token: "mine" }, { token: "a browser's, from before" }]) for (const listed of ["", "member", "unknown"])
+    assert.equal(nextStep({ mine: "mine", stored, listed, embedded: true }), "say");
+});
+
 test("the list's token is only a way back for the same key", () => {
   store.set("lchat_session", JSON.stringify({ token: "own", userPub: "P", userPriv: "K" }));
   assert.equal(listedToken("own"), "");

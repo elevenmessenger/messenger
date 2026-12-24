@@ -6,6 +6,7 @@
 // that was open before the space was set up still holds a bare address for it.
 // So the key always comes from a copy that has it, while what the person did in
 // this tab (a star, the order, an archive, a removal) still counts.
+import { sameKeys, seedConflict } from "./pqcarry.js";
 import { mergeRemoved, partitionArchived, spaceName } from "./serverlist.js";
 
 export function hasKey(entry) {
@@ -45,11 +46,28 @@ export function filledIn(entry, older) {
   return out;
 }
 
+// asksFirst: a space's save would put another key over the one on the list, so
+// the person has to say it may. Not for the very same key from another of their
+// browsers: each has a token of its own, and that's all that differs.
+export function asksFirst(saved, entry) {
+  if (!hasKey(saved) || !hasKey(entry)) return false;
+  if (sameKeys(saved, entry)) return false;
+  const id = (e) => JSON.stringify(["token", "userPub", "userPriv"].map((k) => e.credentials[k] || ""));
+  return id(saved) !== id(entry) || seedConflict(saved, entry);
+}
+
 // withEnrolled puts a space's own save on the list, in place: the new key, with
-// the name, star and archive the person already had for it.
+// the name, star and archive the person already had for it. If it's the same key
+// with another token, only the token changes. It comes from a browser that's
+// using the space now, and the one on the list may have been signed out. If it
+// wasn't, it goes on working for whoever has it.
 export function withEnrolled(servers, entry) {
   const list = servers || [], saved = list.find((s) => s.url === entry.url);
   if (!saved) return [...list, entry];
+  if (hasKey(saved) && hasKey(entry) && sameKeys(saved, entry) && saved.credentials.token !== entry.credentials.token) {
+    const renewed = { ...saved, credentials: { ...saved.credentials, token: entry.credentials.token } };
+    return list.map((s) => (s === saved ? placed(keyed(renewed, entry), saved) : s));
+  }
   return list.map((s) => (s === saved ? placed(keyed(entry, saved), saved) : s));
 }
 

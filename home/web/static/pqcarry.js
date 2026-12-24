@@ -15,7 +15,7 @@ function creds(entry) {
 // sameIdentity: both entries hold the same P-256 keypair. Not the token:
 // each of a member's devices signs in with its own, and the saved entry
 // carries whichever device saved last.
-function sameIdentity(a, b) {
+export function sameIdentity(a, b) {
   const x = creds(a), y = creds(b);
   return !!x.userPriv && x.userPub === y.userPub && x.userPriv === y.userPriv;
 }
@@ -35,4 +35,11 @@ export function keepSavedSeed(saved, incoming) {
 export function seedConflict(saved, incoming) {
   const a = creds(saved).userPqPriv, b = creds(incoming).userPqPriv;
   return !!a && !!b && a !== b;
+}
+
+// sameKeys: both entries open exactly the same things. The same keypair, and
+// the same seed or none on either side: one that only one copy has is a
+// difference.
+export function sameKeys(a, b) {
+  return sameIdentity(a, b) && (creds(a).userPqPriv || "") === (creds(b).userPqPriv || "");
 }
