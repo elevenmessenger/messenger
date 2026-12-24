@@ -589,9 +589,15 @@ member", a dead token is never saved, and the app reads the list again at once.
 If the list has another key or token for that space, the app asks the space about
 that one too, and takes it only if the space says it belongs to a member. If that
 replaces a key the list has never held, the old one is set aside in the keychain,
-not discarded. The iPhone and the Mac follow the same rule. If the list has
-nothing that works, as when someone was removed and not invited back, nothing
-changes on the device.
+not discarded. The iPhone and the Mac follow the same rule.
+
+If the list has nothing that works, as when someone was removed and not invited
+back, everything stays on the device to read, and the app says the space has
+signed them out (`SignedOutBySpace.swift`). The line takes the message box's
+place in a chat, and on the iPhone it's above the space's chats too. It needs the
+space's own refusal and a list read since, so a lost connection, an error or a
+sleeping space never shows it. Someone who isn't signed in to Eleven, or whose
+list is locked, isn't told yet.
 
 Every chat kept in memory is tied to its token as well as its thread key, so an
 open chat is built again when the token is replaced. The chats already on the

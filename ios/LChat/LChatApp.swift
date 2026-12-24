@@ -543,7 +543,7 @@ struct RootView: View {
             nav.selectInstance(inst, remember: false)
             push.enablePush()
         }
-        .modifier(NewKeys(app: app, nav: nav, push: push) { pullHome() })
+        .modifier(NewKeys(app: app, nav: nav, push: push, path: $path) { pullHome() })
         // A tap that arrives while we're already up: the published id changes and
         // this fires. (onAppear covers the cold-launch case where it was set first.)
         .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }

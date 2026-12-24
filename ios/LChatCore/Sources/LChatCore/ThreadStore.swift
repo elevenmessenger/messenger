@@ -224,14 +224,14 @@ public final class ThreadStore: ObservableObject {
 
         await api.ensurePubkey(instance.userPub)
 
-        // Independent of the fetches below — runs concurrently, off the hot
-        // path (refresh refires on every socket frame).
+        // Independent of the fetches below: concurrent, off the hot path.
         async let nickFetchAsync = api.nicknames()
         async let prefsFetchAsync = api.prefs()
         async let gatesAsync = api.featureGates()
         async let blocksAsync = api.blocks()
 
         let people = await api.roster()
+        if people.isEmpty, !roster.isEmpty { return } // 🤖 a read that failed (you're always in it): keep what's here
         if myUserId.isEmpty, let me = people.first(where: { $0.public_key == instance.userPub }) {
             myUserId = me.user_id
         }
