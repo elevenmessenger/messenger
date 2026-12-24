@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"lchat/internal/apns"
@@ -32,11 +33,16 @@ func testKeyPEM(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 }
 
+// toApple is the last envelope the stub Apple server was sent.
+var toApple atomic.Value
+
 // newTestRelay wires the real router (s.handler) over a temp DB, with the APNs
 // client pointed at a stub standing in for Apple.
 func newTestRelay(t *testing.T) *httptest.Server {
 	t.Helper()
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		toApple.Store(string(b))
 		if strings.Contains(r.URL.Path, deadDevice) {
 			w.WriteHeader(http.StatusGone)
 			return
@@ -201,6 +207,16 @@ func TestPushChangelogAlert(t *testing.T) {
 	body := `{"device_token":"` + liveDevice + `","changelog":true,"title":"What's new","body":"Notes."}`
 	if resp := do(t, "POST", base+"/api/push", tok, body); resp.StatusCode != http.StatusOK {
 		t.Fatalf("changelog push: status %d", resp.StatusCode)
+	}
+	// 🤖 What steers a tap goes through, and an older space's banner, which
+	// has none of it, goes out as it always did.
+	if got := toApple.Load().(string); strings.Contains(got, "kind") {
+		t.Errorf("an older space's banner gained a field: %s", got)
+	}
+	body = `{"device_token":"` + liveDevice + `","changelog":true,"title":"What's new","body":"Notes.","kind":"notes","space":"0011","note":"n1"}`
+	do(t, "POST", base+"/api/push", tok, body)
+	if got := toApple.Load().(string); !strings.Contains(got, `"kind":"notes","note":"n1","space":"0011"`) {
+		t.Errorf("the relay dropped where the tap goes: %s", got)
 	}
 	// Dead tokens prune through the changelog path too.
 	body = `{"device_token":"` + deadDevice + `","changelog":true,"title":"What's new","body":"Notes."}`

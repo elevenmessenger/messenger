@@ -163,11 +163,11 @@ import { loadTiers, applyTiers, setTierShown, subscribeToLevel, cancelLevelSub, 
 import { sendScriptedBubble, sendTypedPayload, scriptedSaid, liveElevenAgent, maybeStartWelcome, openSetupQuickForm } from "/static/onboardingui.js";
 import { verbs } from "/static/shellverbs.js"; // the behaviour seam (docs/shell-modules.md)
 import { scheduleMessageSearch, wireSearch, searchIdx } from "/static/searchui.js"; // message search over the local store (#586)
-import { initialThreadId, openInitialMessageLink } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
+import { initialThreadId, openInitialMessageLink, openNotes, openInitialNotes, forgetTap } from "/static/deeplinks.js"; // what a link or a tapped notification asked for
 import { wireMediaView, openMediaView, closeMediaView, mediaInvalidate, mediaModerationChanged } from "/static/mediaview.js"; // Media/Links/Docs overlay
 import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { THEME_META, THEME_ORDER, currentTheme, currentAppearance, setTheme, setAppearance, currentTextSize, setTextSize, onThemeApplied } from "/static/theme.js"; // applies the saved theme/text-size on import
-import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS, PLACES_UI, threadApp, tiers, setTiers, tierKeys, tierKeyB64, pendingJoinThread, setPendingJoinThread, ACTIVE_KEY, MAX_UPLOAD, pinned, muted, sealedBranding, setSealedBranding, brandingB, setBrandingB } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
+import { session, roster, myUserId, threads, threadKeys, activeId, ws, setSession, setRoster, setMyUserId, setThreads, setActiveId, setWs, nicknames, setNicknames, threadName, instanceKey, instanceKeyB64, setInstanceKey, threadKeyB64, unread, hidden, dmClosed, embed, ENABLE_AI, ENABLE_BOTS, ENABLE_APPS, PLACES_UI, threadApp, tiers, setTiers, tierKeys, tierKeyB64, pendingJoinThread, setPendingJoinThread, ACTIVE_KEY, MAX_UPLOAD, pinned, muted, appThreadView, sealedBranding, setSealedBranding, brandingB, setBrandingB } from "/static/shellstate.js"; // the shared shell state (docs/shell-modules.md)
 
 import { openLightbox } from "/static/lightbox.js";
 import { begin as perfBegin, afterPaint, sinceLoad } from "/static/perf.js"; // always-on spans + long-frame watcher (docs/performance.md)
@@ -229,7 +229,7 @@ Object.assign(verbs, {
   decryptRosterLabels, openThreadById, seedAppState, welcomePending, isAdmin,
   removeFromSpace, banFromSpace,
   cacheTiersRaw, existingDM, createThread,
-  manageGroupApps, openSpaceApp,
+  manageGroupApps, openSpaceApp, openInView,
 });
 
 onThemeApplied(pushTheme); // live-retint mounted sandbox frames on theme change
@@ -947,11 +947,6 @@ window.__lchatMenuPick = (token, id) => {
 };
 
 // App state.
-// A thread's chosen VIEW. "chat" (a DM-style conversation) is always the default
-// view; an app-thread also offers the "interface" view (its interactive UI). More
-// views (custom, per-thread) are planned — a view dropdown, not just this toggle.
-// Sticks per thread for the session. Only meaningful when threadApp[id] is set.
-const appThreadView = {}; // thread id -> "chat" | "interface"
 // For a GROUP chat with apps added (see groupAppsFor): which added app its
 // Interface pane shows. Sticks per thread for the session, like appThreadView.
 const groupAppView = {}; // thread id -> app name
@@ -1401,6 +1396,7 @@ async function boot() {
     if (navigator.serviceWorker) {
       navigator.serviceWorker.addEventListener("message", (e) => {
         if (e.data && e.data.type === "open-thread" && e.data.thread) openThreadById(e.data.thread);
+        if (e.data && e.data.type === "open-notes") openNotes(e.data.note);
       });
     }
     // First-run: open the admin's setup conversation before the reveal, so the
@@ -1412,6 +1408,7 @@ async function boot() {
     // A tapped "Copy link" permalink (#l=, issue #893): resolve + jump last, so
     // it always wins over whatever thread the normal boot flow landed in.
     await openInitialMessageLink();
+    await openInitialNotes();
   } catch (e) {
     console.error(e);
     // A failed network boot over a successful cached paint is the OFFLINE case
@@ -4100,6 +4097,7 @@ function refreshGroupAppsUI(id) {
 }
 
 async function openThread(id) {
+  forgetTap(id);
   closeMediaView(); // navigating threads dismisses any open Media/Links/Docs overlay (no-op if none is open)
   // The space thread has no chat surface — a stray navigation to it (an old
   // deep link, a stale saved id) opens its home instead of a ghost chat.
@@ -7089,13 +7087,14 @@ setAppThreadResolver(resolveAppThread);
 // on a narrow/mobile layout, switch to the Interface pane so the list is what shows.
 setThreadOpener((id) => {
   if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id]) && matchMedia("(max-width: 720px)").matches) appThreadView[id] = "interface";
-  if (id === activeId) {
-    applyAppThreadView(id);
-    paintViewToggle(id);
-  } else {
-    openThread(id);
-  }
+  openInView(id);
 });
+// Open a thread in the view it's set to; the one already open just switches.
+function openInView(id) {
+  if (id !== activeId) return openThread(id);
+  applyAppThreadView(id);
+  paintViewToggle(id);
+}
 // ctx.open — show an app INSTANCE where that copy legitimately lives, per
 // place: a space copy opens its sidebar home (never the raw space thread,
 // which has no chat surface to land on), a copy added to the chat you're in
@@ -7114,12 +7113,7 @@ setInstanceOpener((appName, tid) => {
     return;
   }
   if (threadApp[tid] && appWantsChatView(threadApp[tid]) && !appChatOnly(threadApp[tid]) && matchMedia("(max-width: 720px)").matches) appThreadView[tid] = "interface";
-  if (tid === activeId) {
-    applyAppThreadView(tid);
-    paintViewToggle(tid);
-  } else {
-    openThread(tid);
-  }
+  openInView(tid);
 });
 
 // "App mode": the app renders full-pane; the chat feed / composer / shared-app
