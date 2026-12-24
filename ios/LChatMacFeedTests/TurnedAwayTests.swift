@@ -30,7 +30,7 @@ final class TurnedAwayTests: XCTestCase {
         XCTAssertTrue(app.spaceLives.live(for: app.instances[0]) === live)
 
         SpaceKeys.accept(works, as: "u-new")
-        SpaceKeys.update { $0.saw(self.list(works)) } // as reading the list does
+        SpaceKeys.update { $0.saw(.init(servers: self.list(works))) } // as reading the list does
         await app.rescueSpaces(from: list(works), removed: nil).value
         let next = app.spaceLives.live(for: app.instances[0])
         XCTAssertFalse(next === live)

@@ -46,10 +46,32 @@ final class KeysLostTests: XCTestCase {
         // Joined again here, after the list had an older key: the save takes it.
         var again = SpaceKeys()
         again.saw("p-other", at: choir.origin)
-        again.joined(choir)
+        again.joined(choir, over: nil)
         XCTAssertNil(KeysLost([choir], keys: again))
         again.saw("p-third", at: choir.origin) // unless someone else saved one first
         XCTAssertEqual(KeysLost([choir], keys: again)?.names, ["Choir"])
+    }
+
+    /// The old list had this key; the new one has another, or no Choir at all.
+    func testAfterStartingFreshElsewhere() {
+        let choir = inst("Choir"), new = inst("Choir", "new")
+        var keys = SpaceKeys()
+        keys.saw([(choir.origin, "p-here")], freshAt: nil)
+        XCTAssertNil(KeysLost([choir], keys: keys))
+        keys.saw([], freshAt: 5000)
+        XCTAssertNil(KeysLost([choir], keys: keys), "no other key: the save before signing out puts it back")
+        var again = keys
+        keys.saw([(choir.origin, "p-new")], freshAt: 5000)
+        XCTAssertEqual(KeysLost([choir], keys: keys)?.names, ["Choir"])
+        // Joined again on this device instead, and saved.
+        again.joined(new, over: choir)
+        again.saw([(choir.origin, "p-new")], freshAt: 5000)
+        XCTAssertEqual(KeysLost([new], keys: again)?.names, ["Choir"])
+        // Two accounts combined: another date, the same keys.
+        var same = SpaceKeys()
+        same.saw([(choir.origin, "p-here")], freshAt: nil)
+        same.saw([(choir.origin, "p-here")], freshAt: 5000)
+        XCTAssertNil(KeysLost([choir], keys: same))
     }
 
     func testAKeySetAsideCountsOnceUnderTheSpacesNameNow() {
