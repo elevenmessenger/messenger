@@ -912,6 +912,8 @@ Simple command-line interface for common dev tasks. Run from anywhere in the rep
                                    #  taps + Apple's accessibility audit in a simulator,
                                    #  an off-screen window on the Mac. LCHAT_SHOTS=<folder>
                                    #  keeps a picture of each.
+./tools/dev test adminbanner       # A tapped "What's new" or report banner on the iPhone, against two real
+                                   #  spaces with the same name (tools/admin-banner-spaces.mjs).
 ./tools/dev test macswitch         # The REAL Mac chat pane (NativeChatView) against a
                                    #  throwaway seeded server: fails if switching chats
                                    #  moves a revealed transcript (docs/performance.md

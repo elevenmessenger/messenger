@@ -78,11 +78,12 @@ final class AppState: ObservableObject {
            let link = ProcessInfo.processInfo.environment["LCHAT_DEV_JOIN"],
            !link.isEmpty {
             Task { @MainActor in
-                guard self.instances.isEmpty,
-                      let inst = try? await SpaceClaim.claim(
-                          setupLink: link, screenName: "Sim") else { return }
-                self.instances.append(inst)
-                InstancesStore.save(self.instances)
+                guard self.instances.isEmpty else { return }
+                for one in link.split(separator: " ") { // several spaces, one link each
+                    guard let inst = try? await SpaceClaim.claim(setupLink: String(one), screenName: "Sim") else { continue }
+                    self.instances.append(inst)
+                    InstancesStore.save(self.instances)
+                }
             }
         }
         #endif
@@ -516,7 +517,6 @@ struct RootView: View {
             pullHome()
             resumeKnocks()
             recheckSealed()
-            routeChangelogTap()
             // The DEK-sync migrate-by-addition moment (#1089, flag-gated):
             // an existing signed-in install adds the synchronizable DEK item
             // on its first unlocked launch — write-gated on the account
@@ -550,7 +550,7 @@ struct RootView: View {
         // A tap that arrives while we're already up: the published id changes and
         // this fires. (onAppear covers the cold-launch case where it was set first.)
         .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }
-        .onChange(of: push.pendingChangelogTap) { _, _ in routeChangelogTap() }
+        .modifier(AdminBannerTap(app: app, nav: nav, push: push, path: $path, currentSpaceID: $currentSpaceID))
         // 🤖 An approval push (arriving, or tapped): look at the inbox now
         // and bring the approval screen up on it.
         .onChange(of: push.approvalPing) { _, _ in
@@ -609,7 +609,6 @@ struct RootView: View {
             // home page (or another device) lands here without a re-sign-in.
             if phase == .active {
                 routeNotificationTap()
-                routeChangelogTap()
                 pullHome()
                 resumeKnocks()
                 recheckSealed()
@@ -879,18 +878,6 @@ struct RootView: View {
         if landOn != nil {
             NotificationCenter.default.post(name: .lchatJumpToMessage, object: nil)
         }
-    }
-
-    // A tapped "What's new" banner (the release-notes push, internal/messenger/announce.go). The
-    // payload carries no thread id — the Admin thread's name rides encrypted, so
-    // the server can't address it — so resolve locally: open the CURRENT space's
-    // Admin app-thread if it has one, else just land in the app. The banner
-    // title names the space, so a multi-space admin can see which one updated.
-    private func routeChangelogTap() {
-        guard scenePhase == .active, push.pendingChangelogTap else { return }
-        push.pendingChangelogTap = false
-        guard let admin = nav.store?.threads.first(where: { $0.appId == "admin" }) else { return }
-        if path.last != .thread(admin.id) { path = [.chats, .thread(admin.id)] }
     }
 
     // Opening a space is an ordinary navigation: the chat list slides in with
