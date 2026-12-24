@@ -192,6 +192,19 @@ const cases = {
     await done(await enrol(a, { url: NEW, name: "Fake" }));
     assert.deepEqual(await entryOf(a, NEW), want);
   },
+  "two accounts in one browser, at the same version, each get their own list": async () => {
+    const a = await account(others());
+    const read = await a.page.evaluate(async (mine) => {
+      const core = await import("/static/backup-core.js"), c = await import("/static/crypto.js");
+      const same = (x, y) => c.bytesToB64url(x) === c.bytesToB64url(y);
+      const ours = await core.fetchBlob(mine), other = await core.runRegister();
+      const theirs = await c.sealBlob({ v: 1, servers: [] }, await c.generateDEK(), { [other.credId]: "x" });
+      for (let v = "0"; v !== ours.version;) v = await core.putBlob(other.token, theirs, v);
+      const first = await core.fetchBlob(mine), second = await core.fetchBlob(other.token);
+      return { version: first.version === second.version, ours: same(first.bytes, ours.bytes), theirs: same(second.bytes, theirs) };
+    }, a.token);
+    assert.deepEqual(read, { version: true, ours: true, theirs: true });
+  },
 };
 
 const only = process.env.ONLY;
