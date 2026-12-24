@@ -10,12 +10,9 @@
 // LCHAT_SHOTS=<folder> keeps pictures; ONLY=<words> runs the cases with those
 // words in their name. The rules themselves: test/turnedaway.test.mjs.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import * as C from "../web/static/crypto.js";
+import { startSpace } from "./testservers.mjs";
 
 const LINE = "This space has signed you out. To come back, ask one of its admins for a new invite.";
 const [bin] = process.argv.slice(2);
@@ -23,14 +20,7 @@ if (!bin) { console.error("usage: node test/turned-away.browser.mjs <lchat binar
 const { chromium } = await import(process.env.LCHAT_PLAYWRIGHT || "playwright").catch(() => {
   throw new Error("Playwright not found: point LCHAT_PLAYWRIGHT at its index.mjs");
 });
-const port = await new Promise((done) => {
-  const s = createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => done(p)); });
-});
-const SPACE = `http://localhost:${port}`, ADMIN = "turned-away-test", SHOTS = process.env.LCHAT_SHOTS;
-const dir = mkdtempSync(path.join(tmpdir(), "eleven-turned-away-"));
-let space;
-const start = () => { space = spawn(bin, [], { stdio: "ignore", env: { ...process.env, LCHAT_HOME_ORIGIN: "off", ADDR: `127.0.0.1:${port}`, LCHAT_DB: path.join(dir, "space.db"), LCHAT_ADMIN_TOKEN: ADMIN } }); };
-const stop = () => new Promise((done) => { space.once("exit", done); space.kill("SIGKILL"); });
+const ADMIN = "turned-away-test", space = await startSpace(bin, { admin: ADMIN }), SPACE = space.url, SHOTS = process.env.LCHAT_SHOTS;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(what, read, ok = Boolean) {
   let last;
@@ -138,11 +128,11 @@ const cases = {
   },
   "a space that's down says nothing, and comes back": async () => {
     const { page } = await member();
-    await stop();
+    await space.stop();
     await quiet(page);
     assert.equal(await page.locator("#conn-status").innerText(), "Reconnecting…");
     await readable(page);
-    start();
+    space.start();
     await until("connected again", () => page.locator("#conn-status").isVisible(), (v) => !v);
     assert.equal(await shown(page), false);
   },
@@ -236,7 +226,6 @@ if (SHOTS) cases["pictures"] = async () => {
   }
 };
 
-start();
 const browser = await chromium.launch({ executablePath: process.env.LCHAT_CHROMIUM || undefined });
 let failed = 0;
 try {
@@ -249,7 +238,6 @@ try {
   }
 } finally {
   await browser.close();
-  space.kill();
-  rmSync(dir, { recursive: true, force: true });
+  await space.close();
 }
 process.exit(failed ? 1 : 0);

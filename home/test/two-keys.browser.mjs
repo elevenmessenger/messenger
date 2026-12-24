@@ -11,30 +11,16 @@
 // words in their name. The rules themselves: twokeys.test.mjs. Against a real
 // space: own-token.browser.mjs.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdtempSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { wordsFor } from "../web/static/twokeys.js";
+import { startHome } from "../../test/testservers.mjs";
 
 const [bin] = process.argv.slice(2);
 if (!bin) { console.error("usage: node home/test/two-keys.browser.mjs <home binary>"); process.exit(2); }
 const { chromium } = await import(process.env.LCHAT_PLAYWRIGHT || "playwright").catch(() => {
   throw new Error("Playwright not found: point LCHAT_PLAYWRIGHT at its index.mjs");
 });
-const port = await new Promise((done) => {
-  const s = createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => done(p)); });
-});
-const HOME = `http://localhost:${port}`, CHOIR = "https://choir.test";
-const dir = mkdtempSync(path.join(tmpdir(), "eleven-two-keys-"));
-// The shell keeps home running until this script's end of the pipe closes, then
-// stops it and removes its folder. That happens however the script ends: done,
-// crashed, stopped or killed.
-const server = spawn("/bin/sh", ["-c", `trap : INT TERM HUP; dir=$1; shift; "$@" & home=$!; cat > /dev/null; kill $home; wait $home; rm -rf "$dir"`,
-  "sh", dir, bin, "-addr", `127.0.0.1:${port}`, "-db", path.join(dir, "home.db"), "-origin", HOME], { stdio: ["pipe", "ignore", "ignore"] });
-const gone = once(server, "exit");
+const home = await startHome(bin), HOME = home.url, CHOIR = "https://choir.test";
 const browser = await chromium.launch({ executablePath: process.env.LCHAT_CHROMIUM || undefined });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -283,7 +269,6 @@ try {
   }));
 } finally {
   await browser.close();
-  server.stdin.end();
-  await gone;
+  await home.close();
 }
 process.exit(failed ? 1 : 0);

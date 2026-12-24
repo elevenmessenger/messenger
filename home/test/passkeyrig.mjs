@@ -2,23 +2,16 @@
 // real home server on a spare port with a throwaway database. The tests that use
 // passkeys share it: passkey-entry, key-fix and fresh-key (.browser.mjs).
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
+import { startHome } from "../../test/testservers.mjs";
 
 const [bin, shots] = process.argv.slice(2);
 if (!bin) { console.error(`usage: node ${path.relative(".", process.argv[1])} <home binary> [folder for screenshots]`); process.exit(2); }
 const { chromium } = await import(process.env.LCHAT_PLAYWRIGHT || "playwright").catch(() => {
   throw new Error("Playwright not found: point LCHAT_PLAYWRIGHT at its index.mjs");
 });
-const port = await new Promise((done) => {
-  const s = createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => done(p)); });
-});
-export const HOME = `http://localhost:${port}`;
-const dir = mkdtempSync(path.join(tmpdir(), "eleven-keys-"));
-const server = spawn(bin, ["-addr", `127.0.0.1:${port}`, "-db", path.join(dir, "home.db"), "-origin", HOME], { stdio: "ignore" });
+const home = await startHome(bin);
+export const HOME = home.url;
 const browser = await chromium.launch({ executablePath: process.env.LCHAT_CHROMIUM || undefined });
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const PHRASE = "correct-horse-battery-staple-orbit-velvet-lantern";
@@ -204,8 +197,7 @@ export async function run(cases) {
     }));
   } finally {
     await browser.close();
-    server.kill();
-    rmSync(dir, { recursive: true, force: true });
+    await home.close();
   }
   console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
   process.exit(failures ? 1 : 0);

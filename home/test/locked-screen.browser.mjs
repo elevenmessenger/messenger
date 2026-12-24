@@ -11,25 +11,17 @@
 // plays the other device from here over the real relay (approvals.js).
 // LCHAT_CHROMIUM names a browser to use when Playwright's own isn't installed.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { formatSAS, newApprovalKeys, sasFor, wrapForNewDevice } from "../web/static/approvals.js";
 import { importDEK } from "../web/static/crypto.js";
+import { startHome } from "../../test/testservers.mjs";
 
 const [bin, shots] = process.argv.slice(2);
 if (!bin) { console.error("usage: node home/test/locked-screen.browser.mjs <home binary> [screenshots folder]"); process.exit(2); }
 const { chromium } = await import(process.env.LCHAT_PLAYWRIGHT || "playwright").catch(() => {
   throw new Error("Playwright not found: point LCHAT_PLAYWRIGHT at its index.mjs");
 });
-const port = await new Promise((done) => {
-  const s = createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => done(p)); });
-});
-const HOME = `http://localhost:${port}`;
-const dir = mkdtempSync(path.join(tmpdir(), "eleven-locked-"));
-const server = spawn(bin, ["-addr", `127.0.0.1:${port}`, "-db", path.join(dir, "home.db"), "-origin", HOME], { stdio: "ignore" });
+const home = await startHome(bin), HOME = home.url;
 const browser = await chromium.launch({ executablePath: process.env.LCHAT_CHROMIUM || undefined });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const PHRASE = "correct-horse-battery-staple-orbit-velvet-lantern";
@@ -311,8 +303,7 @@ try {
   }));
 } finally {
   await browser.close();
-  server.kill();
-  rmSync(dir, { recursive: true, force: true });
+  await home.close();
 }
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);
