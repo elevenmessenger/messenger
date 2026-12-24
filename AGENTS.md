@@ -319,6 +319,9 @@ Frontend module layout:
   exchange and its inbox), `HomeApprovalViews.swift` (the screen, an iPhone
   sheet) and `ios/LChatMac/MacApprovalWindow.swift` (the Mac's own window and
   its keyboard rules).
+- 🤖 `home/web/static/heldlist.js` + `homeheld.js` — after Start fresh, the old
+  list's spaces coming back for 30 days: by this browser's own key, or a saved key
+  that opens it (rules pure and tested; lazy).
 - 🤖 `home/web/static/lockedout.js` + `homelockedout.js` — "Other ways in"
   and Start fresh: what is offered to someone locked out
   (pure, tested), and the screens (lazy). Server: `home/startfresh.go`,

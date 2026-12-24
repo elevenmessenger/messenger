@@ -347,6 +347,12 @@ new, empty list.
 - **Offered only when we know.** `waysBack` (`lockedout.js`, `StartFresh.swift`)
   needs both the list's keys and the account's sign-in methods. If either read
   failed, or there's a kind of key this build doesn't know, it isn't offered.
+- **A saved key that was tried counts too.** A passkey with a key to the list
+  normally stands in the way of starting fresh, because it opens the list. Once
+  every one of them has been used here and didn't (some password managers derive a
+  different key in each app), it's offered, and the first warning on "Start fresh?"
+  says to try where the key was saved. Return never starts it: focus is on the
+  heading, and no button is the default.
 - **Losing a phrase counts.** We can't tell a lost phrase from a saved one, so when
   a phrase is the only thing left, a quiet "I've lost my phrase" leads to the same
   screen, which warns that the old phrase stops working. The new one replaces it.
@@ -362,6 +368,18 @@ new, empty list.
   reads the held list with the key it still has and adds those spaces to the new
   one (`GET /api/blob/held`). An iPhone or Mac keeps its spaces on the device, so
   it just saves them again.
+- **So does a saved key.** The held list keeps its entries, so a passkey that opened
+  the old list still does, wherever it derives the same key. When one is used, its
+  derived key waits in memory until the new list is open, is tried on the held
+  lists, and is dropped (`heldlist.js` + `homeheld.js`). It works
+  in every browser for the 30 days, however many times it's needed. Another
+  account's passkey finds no entry, and home hands an account only its own lists.
+- **The new list is never replaced.** Spaces are added to the newest saved copy, over
+  the version it was read from, up to five tries. A space already there with
+  its key keeps its new membership, and one removed since stays removed. One that is
+  there without a key (only its address) gets the old key, and keeps its name, star,
+  archive and place: the rule in `savedmerge.js`, because home deletes the old list.
+  Every way into the new list stays as it was.
 - **Home learns only that it happened.** "Started fresh" is written inside the
   encrypted list (`fresh.at`), which is how a new device knows to say "rejoin
   your spaces".

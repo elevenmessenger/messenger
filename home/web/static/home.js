@@ -362,11 +362,11 @@ async function rekeyedElsewhere() {
 }
 
 // 🤖 bringBackHeld: after a fresh start, a browser that still has its key to
-// the old list brings those spaces back (homelockedout.js), once.
+// the old list brings those spaces back (homeheld.js), once.
 function bringBackHeld() {
   let seen = "";
   try { seen = localStorage.getItem(HELD_SEEN_KEY) || ""; } catch { /* looks each visit */ }
-  if (vault && heldDue(vault.obj, seen, Date.now())) import("/static/homelockedout.js").then((m) => m.bringBackHeld()).catch(() => { /* next visit */ });
+  if (vault && heldDue(vault.obj, seen, Date.now())) import("/static/homeheld.js").then((m) => m.withThisBrowser()).catch(() => { /* next visit */ });
 }
 
 // 🤖 deviceRemoved: this browser was removed in "Your devices" — home said

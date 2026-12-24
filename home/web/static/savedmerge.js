@@ -35,6 +35,16 @@ export function placed(entry, like) {
   return out;
 }
 
+// filledIn: `entry` as the person has it, with the key an older copy of the same
+// space holds. One that has its own key, or an older copy without one, changes
+// nothing.
+export function filledIn(entry, older) {
+  if (hasKey(entry) || !hasKey(older)) return entry;
+  const out = placed(keyed(older, entry), entry), name = spaceName(entry);
+  if (name) out.name = name;
+  return out;
+}
+
 // withEnrolled puts a space's own save on the list, in place: the new key, with
 // the name, star and archive the person already had for it.
 export function withEnrolled(servers, entry) {
